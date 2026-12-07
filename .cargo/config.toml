@@ -1,0 +1,11 @@
+# Signs every executable Cargo runs (tests, e2e peers, bins) with the team's
+# Developer ID (TeamIdentifier=974QD84WVC) before it runs, so macOS does not
+# re-verify each unsigned rebuild (see scripts/cargo_debug_signing_runner.sh).
+[target.aarch64-apple-darwin]
+runner = "scripts/cargo_debug_signing_runner.sh"
+
+[env]
+# tokio-quiche builds BoringSSL (boring-sys) with CMake. A shell-level
+# CMAKE_TOOLCHAIN_FILE pointing at a vcpkg toolchain that is not installed
+# makes that configure fail; BoringSSL needs no toolchain file here.
+CMAKE_TOOLCHAIN_FILE = { value = "", force = true }

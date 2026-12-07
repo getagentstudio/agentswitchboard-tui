@@ -1,0 +1,280 @@
+//! Shared harness for the real-socket runs: a scripted source in place of
+//! the Router, and a link pair on stock tokio-quiche over loopback UDP.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use agentstudio_link_quiche::{
+    DaemonHandle, EffectiveQuicheConfigReceipt, GatewayCommand, GatewayHandle, GatewayOutput,
+    NegativeControls, ScriptedSource, SourceEvent, SourcePage, TlsIdentityFiles, TokioLinkClock,
+    WindowProfile, connect_gateway, start_daemon, write_tls_identity,
+};
+use agentstudio_link_wire::{
+    EventNumber, PageEnd, PageQuery, PageRange, PageRequest, RequestId, RouterFrame, ScreenFocus,
+    SessionRef, SwitchNumber,
+};
+use tokio::sync::mpsc;
+
+use crate::relay::{Relay, Shape};
+
+/// How long any single expected outcome may take on loopback before the
+/// run counts it as not arriving.
+pub const OUTCOME_LIMIT: Duration = Duration::from_secs(10);
+
+pub fn session(name: &str) -> SessionRef {
+    SessionRef {
+        session_id: name.to_owned(),
+        history: 1,
+    }
+}
+
+pub fn focus(number: u64, name: &str) -> ScreenFocus {
+    ScreenFocus {
+        switch_number: SwitchNumber(number),
+        session: session(name),
+    }
+}
+
+/// A deterministic item: its bytes name the session, request and index.
+pub fn item(seed: u64, len: usize) -> RouterFrame {
+    let bytes = (0..len)
+        .map(|index| ((seed as usize * 31 + index) % 251) as u8)
+        .collect();
+    RouterFrame::new(bytes).unwrap()
+}
+
+pub fn newest_page(request: u64, session_name: &str, screen: &ScreenFocus) -> PageRequest {
+    PageRequest {
+        request_id: RequestId(request),
+        session: session(session_name),
+        query: PageQuery::History {
+            range: PageRange::Newest { max_items: 64 },
+        },
+        focus: screen.clone(),
+    }
+}
+
+/// The scripted Router: pages by item sizes, reads and cancels counted.
+#[derive(Default)]
+pub struct ScriptedSessions {
+    pub page_items: BTreeMap<String, Vec<usize>>,
+    pub page_endings: BTreeMap<String, PageEnd>,
+    /// Sessions whose page bytes the harness writes raw.
+    pub raw_sessions: Vec<String>,
+    pub reads: Vec<RequestId>,
+    pub read_at: BTreeMap<RequestId, tokio::time::Instant>,
+    pub cancelled: Vec<RequestId>,
+    pub cancelled_at: BTreeMap<RequestId, tokio::time::Instant>,
+}
+
+impl ScriptedSessions {
+    pub fn with_page(mut self, session_name: &str, item_sizes: Vec<usize>) -> Self {
+        self.page_items.insert(session_name.to_owned(), item_sizes);
+        self
+    }
+
+    pub fn expected_items(&self, session_name: &str, request: RequestId) -> Vec<RouterFrame> {
+        self.page_items
+            .get(session_name)
+            .map(|sizes| {
+                sizes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, size)| item(request.0 * 1000 + index as u64, *size))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+impl ScriptedSource for ScriptedSessions {
+    fn read_page(&mut self, request: &PageRequest) -> SourcePage {
+        self.reads.push(request.request_id);
+        self.read_at
+            .insert(request.request_id, tokio::time::Instant::now());
+        if self.raw_sessions.contains(&request.session.session_id) {
+            let mut page = SourcePage::ending(PageEnd::Cancelled);
+            page.raw_bytes_follow = true;
+            return page;
+        }
+        if let Some(end) = self.page_endings.get(&request.session.session_id) {
+            return SourcePage::ending(end.clone());
+        }
+        let items = self.expected_items(&request.session.session_id, request.request_id);
+        SourcePage::whole(items, 100)
+    }
+
+    fn cancel_read(&mut self, request: RequestId) {
+        self.cancelled.push(request);
+        self.cancelled_at
+            .insert(request, tokio::time::Instant::now());
+    }
+
+    fn follow_from(&mut self, _session: &SessionRef, _after: EventNumber) -> Vec<SourceEvent> {
+        Vec::new()
+    }
+}
+
+/// Native resident memory of a process, in bytes, read with `ps`.
+pub fn native_rss_bytes(pid: u32) -> Option<u64> {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let kib: u64 = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .ok()?;
+    Some(kib * 1024)
+}
+
+/// Both ends of one link on loopback.
+pub struct LinkPair {
+    pub gateway: GatewayHandle,
+    pub outputs: mpsc::UnboundedReceiver<GatewayOutput>,
+    pub daemon: DaemonHandle,
+    pub source: Arc<Mutex<ScriptedSessions>>,
+    pub receipt: EffectiveQuicheConfigReceipt,
+    pub daemon_addr: std::net::SocketAddr,
+    pub relay: Option<Relay>,
+    pub profile: WindowProfile,
+    _identity_dir: tempfile::TempDir,
+}
+
+impl LinkPair {
+    pub async fn start(
+        source: ScriptedSessions,
+        profile: WindowProfile,
+        gateway_controls: NegativeControls,
+        daemon_controls: NegativeControls,
+    ) -> Self {
+        Self::start_on(source, profile, gateway_controls, daemon_controls, None).await
+    }
+
+    /// As `start`, with the gateway dialling through a relay slowed by
+    /// `shape` when `path` is `Some`.
+    pub async fn start_on(
+        source: ScriptedSessions,
+        profile: WindowProfile,
+        gateway_controls: NegativeControls,
+        daemon_controls: NegativeControls,
+        path: Option<Option<Shape>>,
+    ) -> Self {
+        let identity_dir = tempfile::tempdir().unwrap();
+        let identity: TlsIdentityFiles = write_tls_identity(identity_dir.path()).unwrap();
+        let source = Arc::new(Mutex::new(source));
+        let daemon = DaemonHandle::new(source.clone(), daemon_controls);
+        let server = start_daemon(
+            "127.0.0.1:0".parse().unwrap(),
+            profile,
+            daemon.clone(),
+            &identity,
+        )
+        .await
+        .unwrap();
+        let (gateway, outputs) =
+            GatewayHandle::new(Arc::new(TokioLinkClock::starting_now()), gateway_controls);
+        let relay = match path {
+            Some(shape) => Some(Relay::start(server.local_addr, shape).await),
+            None => None,
+        };
+        let dial_to = relay
+            .as_ref()
+            .map_or(server.local_addr, |relay| relay.local_addr);
+        let (_, receipt) = connect_gateway(&gateway, dial_to, profile).await.unwrap();
+        assert_eq!(
+            receipt, server.receipt,
+            "both ends record the same settings"
+        );
+        Self {
+            gateway,
+            outputs,
+            daemon,
+            source,
+            receipt,
+            daemon_addr: server.local_addr,
+            relay,
+            profile,
+            _identity_dir: identity_dir,
+        }
+    }
+
+    /// Dials the gateway's next connection to `address`.
+    pub async fn dial_again(&self, address: std::net::SocketAddr) {
+        connect_gateway(&self.gateway, address, self.profile)
+            .await
+            .unwrap();
+    }
+
+    pub async fn published(&mut self, id: u64) -> Option<agentstudio_link_wire::CheckedPage> {
+        self.expect(|output| match output {
+            GatewayOutput::PagePublished { request, page, .. } if *request == RequestId(id) => {
+                Some(page.clone())
+            }
+            _ => None,
+        })
+        .await
+    }
+
+    pub async fn ended(&mut self, id: u64) -> Option<PageEnd> {
+        self.expect(|output| match output {
+            GatewayOutput::PageEnded { request, end } if *request == RequestId(id) => {
+                Some(end.clone())
+            }
+            _ => None,
+        })
+        .await
+    }
+
+    pub fn send(&self, command: GatewayCommand) {
+        self.gateway.send(command);
+    }
+
+    /// Waits for the first output `pick` accepts, within the outcome limit.
+    pub async fn expect<T>(
+        &mut self,
+        mut pick: impl FnMut(&GatewayOutput) -> Option<T>,
+    ) -> Option<T> {
+        let deadline = tokio::time::Instant::now() + OUTCOME_LIMIT;
+        loop {
+            let output = tokio::time::timeout_at(deadline, self.outputs.recv())
+                .await
+                .ok()??;
+            if let Some(found) = pick(&output) {
+                return Some(found);
+            }
+        }
+    }
+
+    /// Waits until `condition` holds, checking every 10 ms, within the limit.
+    pub async fn wait_until(&self, what: &str, condition: impl Fn(&Self) -> bool) {
+        let deadline = tokio::time::Instant::now() + OUTCOME_LIMIT;
+        while !condition(self) {
+            assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    pub async fn follow_open(&self) {
+        self.wait_until("the daemon opened the follow", |pair| {
+            pair.daemon.stats().follows_opened > 0
+        })
+        .await;
+    }
+
+    pub async fn reads_started(&self, requests: &[RequestId]) {
+        self.wait_until("the scripted source started the reads", |pair| {
+            let reads = pair.source.lock().unwrap().reads.clone();
+            requests.iter().all(|request| reads.contains(request))
+        })
+        .await;
+    }
+
+    pub async fn hello_accepted(&mut self) {
+        let accepted = self
+            .expect(|output| matches!(output, GatewayOutput::HelloAccepted { .. }).then_some(()))
+            .await;
+        assert!(accepted.is_some(), "the daemon accepted the hello");
+    }
+}

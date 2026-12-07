@@ -1,0 +1,211 @@
+//! Every message on the link (R17, R19, M4). Each item travels as the
+//! Router's frame bytes, which this crate never opens (R5). No message grants,
+//! spends or repays an allowance (R19, D4).
+
+use crate::endings::{ControlRefusal, FollowEnd, PageEnd, StreamRefusal};
+use crate::limits::MAX_ROUTER_FRAME_BYTES;
+
+/// The wire version every message names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WireVersion(pub u16);
+
+/// The only wire version M3 serves.
+pub const CURRENT_WIRE_VERSION: WireVersion = WireVersion(1);
+
+/// The gateway's number for one connection; only data naming the current
+/// number is let through (M5, R33).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConnectionNumber(pub u64);
+
+/// A session and which history of it (its attachment generation).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionRef {
+    pub session_id: String,
+    pub history: u64,
+}
+
+/// The longest session id the envelope carries.
+pub const MAX_SESSION_ID_BYTES: usize = 256;
+
+/// An event number in a session's history (a cut, or a follow position).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EventNumber(pub u64);
+
+/// The screen's switch number; it only goes up, and the daemon applies the
+/// highest it has seen (R10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SwitchNumber(pub u64);
+
+/// The gateway's id for one page, search or inspect request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RequestId(pub u64);
+
+/// Which session is on the screen, carried by every request and every switch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScreenFocus {
+    pub switch_number: SwitchNumber,
+    pub session: SessionRef,
+}
+
+/// The application a stream belongs to, so the link can carry more than one
+/// application; sessions is the first (R17, requirement 14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ApplicationTag {
+    Sessions,
+}
+
+/// The stream kinds. Command is reserved: a command stream opened in M3 is
+/// refused (R17).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StreamKind {
+    Control,
+    LiveFollow,
+    Page,
+    Command,
+}
+
+/// The first frame on every stream the gateway opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamHeader {
+    pub application: ApplicationTag,
+    pub kind: StreamKind,
+}
+
+/// What a page-kind call asks for: a history page, a search or an inspect.
+/// Search and inspect are finite calls on their own page-kind stream,
+/// counted in the same limits as pages (R30).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageQuery {
+    History { range: PageRange },
+    Search { text: String },
+    Inspect { event: EventNumber },
+}
+
+/// The longest search text the envelope carries.
+pub const MAX_SEARCH_TEXT_BYTES: usize = 1024;
+
+/// Which part of the history a page covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageRange {
+    /// The newest page at the newest cut.
+    Newest { max_items: u16 },
+    /// The page before `cursor`, at the cut `as_of`.
+    Before {
+        cursor: EventNumber,
+        as_of: EventNumber,
+        max_items: u16,
+    },
+}
+
+/// A page-kind request, sent up on its own page stream (D13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageRequest {
+    pub request_id: RequestId,
+    pub session: SessionRef,
+    pub query: PageQuery,
+    pub focus: ScreenFocus,
+}
+
+/// Where a live follow attempt starts. Why the gateway chose the position
+/// (a new witnessed baseline, a certified continuation or a re-read of a
+/// missing stretch) is the follow machine's business, not the wire's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowStart {
+    /// From the newest event on.
+    Fresh,
+    /// The events after `position`, each once and in order.
+    After { position: EventNumber },
+}
+
+/// The opening request on a live follow stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowRequest {
+    pub session: SessionRef,
+    pub start: FollowStart,
+    pub focus: ScreenFocus,
+}
+
+/// One Router frame carried as bytes the link never opens (R5).
+#[derive(Clone, PartialEq, Eq)]
+pub struct RouterFrame(Vec<u8>);
+
+impl RouterFrame {
+    /// Wraps the Router's bytes, refusing a frame over the frame limit; it is
+    /// never cut or split (R5).
+    pub fn new(bytes: Vec<u8>) -> Result<Self, OversizedRouterFrame> {
+        if bytes.len() > MAX_ROUTER_FRAME_BYTES {
+            return Err(OversizedRouterFrame { len: bytes.len() });
+        }
+        Ok(Self(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for RouterFrame {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "RouterFrame({} bytes)", self.0.len())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("router frame of {len} bytes exceeds the frame limit")]
+pub struct OversizedRouterFrame {
+    pub len: usize,
+}
+
+/// One live event on a follow: its event number, the follow's own frame
+/// count (a gap is a break in this count, R12) and the Router's frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowEvent {
+    pub event: EventNumber,
+    pub frame_count: u64,
+    pub frame: RouterFrame,
+}
+
+/// Every message on the link. The list has no grant, credit, debit or
+/// repayment message (R19).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkMessage {
+    /// First frame on a stream the gateway opens.
+    StreamOpen(StreamHeader),
+    /// Gateway to daemon on the control stream: the first message.
+    Hello,
+    /// Daemon to gateway: the hello's version is served.
+    HelloAccepted,
+    /// Daemon to gateway on the control stream, before any request.
+    ControlRefused(ControlRefusal),
+    /// Gateway to daemon on the control stream.
+    Switch(ScreenFocus),
+    /// Daemon to gateway: this stream is refused at its header.
+    StreamRefused(StreamRefusal),
+    PageRequest(PageRequest),
+    PageItem(RouterFrame),
+    PageEnd(PageEnd),
+    FollowRequest(FollowRequest),
+    FollowEvent(FollowEvent),
+    FollowEnd(FollowEnd),
+}
+
+/// One frame on the link: every message names its wire version and
+/// connection (R17).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkFrame {
+    pub version: WireVersion,
+    pub connection: ConnectionNumber,
+    pub message: LinkMessage,
+}

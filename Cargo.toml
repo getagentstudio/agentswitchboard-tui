@@ -1,5 +1,12 @@
 [workspace]
-members = ["crates/agentstudio-gateway-contract", "crates/agentstudio-gateway", "crates/agentstudio-gateway-proof"]
+members = [
+  "crates/agentstudio-gateway-contract",
+  "crates/agentstudio-gateway",
+  "crates/agentstudio-gateway-proof",
+  "crates/agentstudio-link-wire",
+  "crates/agentstudio-link-core",
+  "crates/agentstudio-link-quiche",
+]
 default-members = ["crates/agentstudio-gateway-contract", "crates/agentstudio-gateway"]
 resolver = "3"
 
@@ -29,3 +36,9 @@ thiserror = "2"
 state-machine-core = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "68bcff9ec61ef34640e74fff2cbcbb2de82a8780" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "fs", "io-util"] }
 tokio-util = "0.7"
+# M3 link (gw/DEL-03). Property-based state-machine tests (Hegel).
+hegeltest = "=0.54.3"
+# Stock crates.io tokio-quiche, public interfaces only, no fork (D2, D3, R31).
+tokio-quiche = { version = "=0.23.0", default-features = false }
+# Deterministic simulated network for V6 (D17).
+turmoil = "=0.7.2"

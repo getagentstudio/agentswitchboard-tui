@@ -1,0 +1,167 @@
+//! A UDP relay on loopback between the gateway and the daemon: it can slow
+//! the path (a rate and a one-way delay per direction, the "phone" path of
+//! V8: 256 KiB/s and 150 ms round trip) and black it out (V13's fence case).
+//! The relay is test infrastructure; it changes nothing in either end.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use tokio::net::UdpSocket;
+use tokio::sync::{Mutex, mpsc};
+use tokio::time::Instant;
+
+/// One direction's slowing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub bytes_per_second: u64,
+    pub one_way_delay: Duration,
+}
+
+/// V8's slowed path: 256 KiB/s with 150 ms of round-trip delay.
+pub const PHONE_PATH: Shape = Shape {
+    bytes_per_second: 256 * 1024,
+    one_way_delay: Duration::from_millis(75),
+};
+
+/// Most bytes queued in one direction before the tail is dropped.
+const QUEUE_LIMIT_BYTES: usize = 256 * 1024;
+
+pub struct Relay {
+    pub local_addr: SocketAddr,
+    blackout: Arc<AtomicBool>,
+}
+
+impl Relay {
+    /// Starts a relay that forwards to `daemon`, slowed by `shape` if any.
+    pub async fn start(daemon: SocketAddr, shape: Option<Shape>) -> Self {
+        let front = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let back = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        back.connect(daemon).await.unwrap();
+        let local_addr = front.local_addr().unwrap();
+        let blackout = Arc::new(AtomicBool::new(false));
+        let gateway_addr: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
+
+        let up = direction(shape, {
+            let back = back.clone();
+            move |datagram: Vec<u8>| {
+                let back = back.clone();
+                async move {
+                    let _ = back.send(&datagram).await;
+                }
+            }
+        });
+        let down = direction(shape, {
+            let front = front.clone();
+            let gateway_addr = gateway_addr.clone();
+            move |datagram: Vec<u8>| {
+                let front = front.clone();
+                let gateway_addr = gateway_addr.clone();
+                async move {
+                    if let Some(addr) = *gateway_addr.lock().await {
+                        let _ = front.send_to(&datagram, addr).await;
+                    }
+                }
+            }
+        });
+
+        {
+            let blackout = blackout.clone();
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 65_536];
+                while let Ok((len, from)) = front.recv_from(&mut buffer).await {
+                    *gateway_addr.lock().await = Some(from);
+                    if !blackout.load(Ordering::SeqCst) {
+                        up.send(buffer[..len].to_vec());
+                    }
+                }
+            });
+        }
+        {
+            let blackout = blackout.clone();
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 65_536];
+                while let Ok(len) = back.recv(&mut buffer).await {
+                    if !blackout.load(Ordering::SeqCst) {
+                        down.send(buffer[..len].to_vec());
+                    }
+                }
+            });
+        }
+        Self {
+            local_addr,
+            blackout,
+        }
+    }
+
+    /// Drops every datagram in both directions until `restore`.
+    pub fn black_out(&self) {
+        self.blackout.store(true, Ordering::SeqCst);
+    }
+
+    pub fn restore(&self) {
+        self.blackout.store(false, Ordering::SeqCst);
+    }
+}
+
+/// One direction: datagrams leave in order, no faster than the rate, each
+/// after the one-way delay.
+struct Direction {
+    queue: mpsc::UnboundedSender<Vec<u8>>,
+    queued: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Direction {
+    fn send(&self, datagram: Vec<u8>) {
+        let len = datagram.len();
+        if self.queued.load(Ordering::SeqCst) + len > QUEUE_LIMIT_BYTES {
+            return;
+        }
+        self.queued.fetch_add(len, Ordering::SeqCst);
+        let _ = self.queue.send(datagram);
+    }
+}
+
+fn direction<F, Fut>(shape: Option<Shape>, deliver: F) -> Direction
+where
+    F: Fn(Vec<u8>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let (queue, mut datagrams) = mpsc::unbounded_channel::<Vec<u8>>();
+    let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = queued.clone();
+    let (timed, mut leaving) = mpsc::unbounded_channel::<(Instant, Vec<u8>)>();
+    tokio::spawn(async move {
+        let mut next_free = Instant::now();
+        while let Some(datagram) = datagrams.recv().await {
+            let now = Instant::now();
+            let depart = match shape {
+                Some(shape) => {
+                    let start = next_free.max(now);
+                    let serialise = Duration::from_secs_f64(
+                        datagram.len() as f64 / shape.bytes_per_second as f64,
+                    );
+                    next_free = start + serialise;
+                    next_free
+                }
+                None => now,
+            };
+            // Leaving the queue frees its room; the delay is propagation.
+            let _ = timed.send((depart, datagram));
+        }
+    });
+    tokio::spawn(async move {
+        while let Some((depart, datagram)) = leaving.recv().await {
+            tokio::time::sleep_until(depart).await;
+            counter.fetch_sub(datagram.len(), Ordering::SeqCst);
+            let arrive = depart + shape.map_or(Duration::ZERO, |shape| shape.one_way_delay);
+            let delivery = deliver(datagram);
+            tokio::spawn(async move {
+                tokio::time::sleep_until(arrive).await;
+                delivery.await;
+            });
+        }
+    });
+    Direction { queue, queued }
+}

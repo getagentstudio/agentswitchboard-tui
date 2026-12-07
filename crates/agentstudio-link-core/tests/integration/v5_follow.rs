@@ -1,0 +1,342 @@
+//! V5 for the follow machine (M6): live events handed on in order and never
+//! repeated; the position moves only on a witness; after any loss the follow
+//! resumes after the witnessed position only under certified continuation,
+//! and otherwise waits for a new witnessed baseline (R12, R15, R24).
+
+use agentstudio_link_core::{
+    Coverage, FollowEffect, FollowMachine, FollowState, FollowTerminal, LinkInstant, WitnessAnswer,
+    WitnessVerdict,
+};
+use agentstudio_link_wire::limits::{FOLLOW_FIRST_FRAME_LIMIT, FOLLOW_OPEN_LIMIT};
+use agentstudio_link_wire::{EventNumber, FollowEnd, FollowStart};
+use hegel::TestCase;
+use hegel::generators as gs;
+
+const HISTORY: u64 = 3;
+
+/// The rules' view of one follow, kept apart from the machine's fields.
+#[derive(Debug)]
+struct Oracle {
+    /// Every event handed on, across all attempts and baselines.
+    handed: Vec<u64>,
+    last_handed: u64,
+    witnessed: u64,
+    /// Since the last baseline: a lost report, a "no" or unknown coverage.
+    doubt: bool,
+    next_frame: u64,
+    phase: Phase,
+    now: u64,
+    open_started: Option<u64>,
+    attempt_started: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Attempt,
+    Repairing,
+    Waiting,
+    AwaitingBaseline,
+    Ended,
+}
+
+struct FollowLink {
+    machine: FollowMachine,
+    oracle: Oracle,
+}
+
+impl FollowLink {
+    fn certified(&self) -> bool {
+        !self.oracle.doubt && self.oracle.witnessed == self.oracle.last_handed
+    }
+
+    fn at(&self) -> LinkInstant {
+        LinkInstant::from_millis(self.oracle.now)
+    }
+
+    fn start_attempt(&mut self, position: u64, effect: FollowEffect) {
+        assert_eq!(
+            effect,
+            FollowEffect::OpenAttempt(FollowStart::After {
+                position: EventNumber(position)
+            })
+        );
+        self.oracle.phase = Phase::Attempt;
+        self.oracle.next_frame = 1;
+        self.oracle.attempt_started = self.oracle.now;
+        if self.oracle.open_started.is_none() {
+            self.oracle.open_started = Some(self.oracle.now);
+        }
+    }
+}
+
+#[hegel::state_machine]
+impl FollowLink {
+    #[rule]
+    fn event_in_order(&mut self, tc: TestCase) {
+        let skip = tc.draw(gs::integers::<u64>().max_value(3));
+        let event = self.oracle.last_handed + 1 + skip;
+        let effect = self
+            .machine
+            .on_event(EventNumber(event), self.oracle.next_frame);
+        match self.oracle.phase {
+            Phase::Attempt => {
+                assert_eq!(effect, FollowEffect::HandOn(EventNumber(event)));
+                self.oracle.handed.push(event);
+                self.oracle.last_handed = event;
+                self.oracle.next_frame += 1;
+                self.oracle.open_started = None;
+                if skip > 0 {
+                    tc.event("reach: router numbers skip, not a gap");
+                }
+            }
+            Phase::Repairing => assert_eq!(effect, FollowEffect::Dropped),
+            Phase::Waiting | Phase::AwaitingBaseline | Phase::Ended => {
+                assert_eq!(effect, FollowEffect::Refused);
+            }
+        }
+    }
+
+    #[rule]
+    fn event_after_a_gap_or_repeat(&mut self, tc: TestCase) {
+        tc.assume(self.oracle.phase == Phase::Attempt);
+        let gap = tc.draw(gs::booleans());
+        let frame = if gap {
+            self.oracle.next_frame + 1 + tc.draw(gs::integers::<u64>().max_value(3))
+        } else {
+            tc.assume(self.oracle.next_frame > 1);
+            self.oracle.next_frame - 1
+        };
+        let effect = self
+            .machine
+            .on_event(EventNumber(self.oracle.last_handed + 1), frame);
+        if gap {
+            tc.event("reach: gap repaired by re-read");
+            assert_eq!(
+                effect,
+                FollowEffect::RereadStretch {
+                    after: EventNumber(self.oracle.last_handed)
+                }
+            );
+            self.oracle.phase = Phase::Repairing;
+        } else {
+            assert_eq!(effect, FollowEffect::Dropped);
+        }
+    }
+
+    #[rule]
+    fn reread_attempt_opens(&mut self, tc: TestCase) {
+        tc.assume(self.oracle.phase == Phase::Repairing);
+        assert_eq!(
+            self.machine.on_reread_open(self.at()),
+            FollowEffect::Accepted
+        );
+        self.oracle.phase = Phase::Attempt;
+        self.oracle.next_frame = 1;
+        self.oracle.attempt_started = self.oracle.now;
+        // The re-read starts at the last handed event: its first frames
+        // repeat what was handed on and must be dropped, never shown twice.
+        let repeat = self
+            .machine
+            .on_event(EventNumber(self.oracle.last_handed), 1);
+        assert_eq!(repeat, FollowEffect::Dropped);
+        self.oracle.next_frame = 2;
+        self.oracle.open_started = None;
+    }
+
+    #[rule]
+    fn witness_answer(&mut self, tc: TestCase) {
+        let through = tc.draw(gs::integers::<u64>().max_value(self.oracle.last_handed + 3));
+        let verdict = tc.draw(gs::sampled_from(vec![
+            WitnessVerdict::Yes,
+            WitnessVerdict::No,
+        ]));
+        let coverage = tc.draw(gs::sampled_from(vec![Coverage::Known, Coverage::Unknown]));
+        let history = if tc.draw(gs::booleans()) {
+            HISTORY
+        } else {
+            HISTORY + 1
+        };
+        let before = self.machine.witnessed();
+        self.machine.on_witness(WitnessAnswer {
+            through: EventNumber(through),
+            history,
+            coverage,
+            verdict,
+        });
+        let applies = history == HISTORY && self.oracle.phase != Phase::Ended;
+        let moves = applies
+            && verdict == WitnessVerdict::Yes
+            && coverage == Coverage::Known
+            && !self.oracle.doubt
+            && through > self.oracle.witnessed
+            && through <= self.oracle.last_handed;
+        if applies && (verdict == WitnessVerdict::No || coverage == Coverage::Unknown) {
+            self.oracle.doubt = true;
+            tc.event("reach: a no or unknown coverage freezes the position");
+        }
+        if moves {
+            self.oracle.witnessed = through;
+            tc.event("reach: witness advances the position");
+        } else {
+            assert_eq!(
+                self.machine.witnessed(),
+                before,
+                "no advancement without a witness"
+            );
+        }
+    }
+
+    #[rule]
+    fn report_lost(&mut self, tc: TestCase) {
+        self.machine.on_report_lost();
+        self.oracle.doubt = true;
+        tc.event("reach: lost report");
+    }
+
+    #[rule]
+    fn router_ends_the_attempt(&mut self, tc: TestCase) {
+        let end = tc.draw(gs::sampled_from(vec![
+            FollowEnd::Continue,
+            FollowEnd::StartAgain,
+            FollowEnd::Stop,
+        ]));
+        let effect = self.machine.on_follow_end(end, self.at());
+        if !matches!(self.oracle.phase, Phase::Attempt | Phase::Repairing) {
+            assert_eq!(effect, FollowEffect::Refused);
+            return;
+        }
+        match end {
+            FollowEnd::Continue if self.certified() => {
+                tc.event("reach: certified continuation");
+                // Never from what was handed on beyond the witness, never
+                // from a position before a loss: exactly the witness.
+                let position = self.oracle.witnessed;
+                self.start_attempt(position, effect);
+            }
+            FollowEnd::Continue => {
+                tc.event("reach: router cut-off under doubt rebases");
+                assert_eq!(effect, FollowEffect::NeedBaseline);
+                self.oracle.phase = Phase::AwaitingBaseline;
+            }
+            FollowEnd::StartAgain | FollowEnd::Stop => {
+                assert_eq!(effect, FollowEffect::Ended(FollowTerminal::Ended(end)));
+                self.oracle.phase = Phase::Ended;
+            }
+        }
+    }
+
+    #[rule]
+    fn link_lost_then_reconnected(&mut self, tc: TestCase) {
+        let effect = self.machine.on_link_lost();
+        if self.oracle.phase == Phase::Ended {
+            assert_eq!(effect, FollowEffect::Refused);
+            return;
+        }
+        self.oracle.phase = Phase::Waiting;
+        if tc.draw(gs::booleans()) {
+            // A reconnect is always a new witnessed baseline, however
+            // certain the position looked before the loss.
+            assert_eq!(self.machine.on_connected(), FollowEffect::NeedBaseline);
+            self.oracle.phase = Phase::AwaitingBaseline;
+            if self.certified() {
+                tc.event("reach: reconnect rebases even when certified");
+            }
+        }
+    }
+
+    #[rule]
+    fn baseline_witnessed(&mut self, tc: TestCase) {
+        let advance = tc.draw(gs::integers::<u64>().max_value(5));
+        let cut = self.oracle.last_handed + advance;
+        let effect = self
+            .machine
+            .on_baseline_witnessed(HISTORY, EventNumber(cut), self.at());
+        if self.oracle.phase != Phase::AwaitingBaseline {
+            assert_eq!(effect, FollowEffect::Refused);
+            return;
+        }
+        tc.event("reach: new witnessed baseline");
+        self.oracle.last_handed = cut;
+        self.oracle.witnessed = cut;
+        self.oracle.doubt = false;
+        self.start_attempt(cut, effect);
+    }
+
+    #[rule]
+    fn advance_clock(&mut self, tc: TestCase) {
+        let step = tc.draw(gs::integers::<u64>().max_value(8_000));
+        self.oracle.now += step;
+        let effect = self.machine.on_tick(self.at());
+        let open_limit = FOLLOW_OPEN_LIMIT.as_millis() as u64;
+        let attempt_limit = FOLLOW_FIRST_FRAME_LIMIT.as_millis() as u64;
+        if self.oracle.phase == Phase::Ended {
+            assert_eq!(effect, None);
+            return;
+        }
+        if let Some(started) = self.oracle.open_started
+            && self.oracle.now >= started + open_limit
+        {
+            tc.event("reach: follow opening failed across attempts");
+            assert_eq!(
+                effect,
+                Some(FollowEffect::Ended(FollowTerminal::OpeningFailed))
+            );
+            self.oracle.phase = Phase::Ended;
+            return;
+        }
+        if self.oracle.phase == Phase::Attempt
+            && self.oracle.next_frame == 1
+            && self.oracle.now >= self.oracle.attempt_started + attempt_limit
+        {
+            tc.event("reach: silent attempt noticed");
+            assert_eq!(effect, Some(FollowEffect::AttemptSilent));
+            self.oracle.phase = Phase::Waiting;
+            return;
+        }
+        assert_eq!(effect, None);
+    }
+
+    #[invariant(always_run)]
+    fn handed_events_are_in_order_once_and_the_position_is_witnessed(&self, _: TestCase) {
+        assert!(
+            self.oracle.handed.windows(2).all(|pair| pair[0] < pair[1]),
+            "handed events repeat or go backwards: {:?}",
+            self.oracle.handed
+        );
+        assert_eq!(self.machine.last_handed().0, self.oracle.last_handed);
+        assert_eq!(self.machine.witnessed().0, self.oracle.witnessed);
+        assert!(self.machine.witnessed() <= self.machine.last_handed());
+        assert_eq!(self.machine.is_certified(), self.certified());
+        let phase = match self.machine.state() {
+            FollowState::Opening { .. } | FollowState::Live => Phase::Attempt,
+            FollowState::Repairing { .. } => Phase::Repairing,
+            FollowState::Waiting => Phase::Waiting,
+            FollowState::AwaitingBaseline => Phase::AwaitingBaseline,
+            FollowState::Ended(_) => Phase::Ended,
+        };
+        assert_eq!(phase, self.oracle.phase);
+    }
+}
+
+#[hegel::test(test_cases = 400)]
+fn v5_follow_machine_resumes_only_under_certified_continuation(tc: TestCase) {
+    let start = tc.draw(gs::integers::<u64>().max_value(100));
+    let (machine, effect) =
+        FollowMachine::after_baseline(HISTORY, EventNumber(start), LinkInstant::from_millis(0));
+    let mut link = FollowLink {
+        machine,
+        oracle: Oracle {
+            handed: Vec::new(),
+            last_handed: start,
+            witnessed: start,
+            doubt: false,
+            next_frame: 1,
+            phase: Phase::Attempt,
+            now: 0,
+            open_started: None,
+            attempt_started: 0,
+        },
+    };
+    link.start_attempt(start, effect);
+    hegel::stateful::machine(link).run(tc);
+}

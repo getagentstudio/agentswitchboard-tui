@@ -1,0 +1,208 @@
+//! V8: on real sockets a stalled or abandoned page never blocks control or
+//! live text; exact sizes and clean endings hold.
+
+use agentstudio_link_quiche::{
+    DaemonCommand, GatewayCommand, GatewayOutput, NegativeControls, SourceEvent, WindowProfile,
+};
+use agentstudio_link_wire::limits::{
+    DAEMON_TRACKED_MEMORY_BYTES, GATEWAY_TRACKED_MEMORY_BYTES, MAX_ITEM_BYTES,
+};
+use agentstudio_link_wire::{EventNumber, PageEnd, PageQuery, PageRequest, RequestId};
+
+use crate::support::{LinkPair, ScriptedSessions, focus, item, newest_page, session};
+
+async fn product_pair(source: ScriptedSessions) -> LinkPair {
+    let mut pair = LinkPair::start(
+        source,
+        WindowProfile::Narrow,
+        NegativeControls::none(),
+        NegativeControls::none(),
+    )
+    .await;
+    assert!(
+        pair.receipt.is_bbr_v2_with_fixed_windows(),
+        "{}",
+        pair.receipt.summary()
+    );
+    println!("settings receipt: {}", pair.receipt.summary());
+    pair.hello_accepted().await;
+    pair
+}
+
+fn assert_memory_within_limits(pair: &LinkPair) {
+    let gateway = pair.gateway.stats();
+    let daemon = pair.daemon.stats();
+    println!(
+        "tracked link memory: gateway peak {} B, daemon peak {} B",
+        gateway.peak_tracked_bytes, daemon.peak_tracked_bytes
+    );
+    assert!(gateway.peak_tracked_bytes <= GATEWAY_TRACKED_MEMORY_BYTES);
+    assert!(daemon.peak_tracked_bytes <= DAEMON_TRACKED_MEMORY_BYTES);
+}
+
+async fn published(pair: &mut LinkPair, id: u64) -> Option<agentstudio_link_wire::CheckedPage> {
+    pair.expect(|output| match output {
+        GatewayOutput::PagePublished { request, page, .. } if *request == RequestId(id) => {
+            Some(page.clone())
+        }
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_a_384_kib_item_crosses_64_kib_windows_whole_and_byte_equal_on_bbr_v2() {
+    let source = ScriptedSessions::default().with_page("a", vec![MAX_ITEM_BYTES, 1_000]);
+    let mut pair = product_pair(source).await;
+    let screen = focus(1, "a");
+    pair.send(GatewayCommand::RequestPage(newest_page(1, "a", &screen)));
+    let page = published(&mut pair, 1)
+        .await
+        .expect("the page is published");
+    let expected = pair
+        .source
+        .lock()
+        .unwrap()
+        .expected_items("a", RequestId(1));
+    assert_eq!(page.items, expected, "items byte for byte equal");
+    assert_eq!(
+        pair.gateway.stats().publications.get(&RequestId(1)),
+        Some(&1)
+    );
+    assert_memory_within_limits(&pair);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_a_stalled_page_never_blocks_live_text_or_control_and_completes_on_local_room() {
+    let source = ScriptedSessions::default().with_page("b", vec![200_000, 200_000, 100_000]);
+    let mut pair = product_pair(source).await;
+    let screen = focus(1, "a");
+    pair.send(GatewayCommand::OpenFollow {
+        session: session("a"),
+        after: EventNumber(0),
+        focus: screen.clone(),
+    });
+    // The page's consumer stops reading before the page arrives.
+    pair.send(GatewayCommand::PausePageReading(RequestId(7)));
+    pair.send(GatewayCommand::RequestPage(newest_page(7, "b", &screen)));
+    pair.follow_open().await;
+    pair.reads_started(&[RequestId(7)]).await;
+    for event in 1..=60 {
+        pair.daemon.send(DaemonCommand::Live {
+            session: session("a"),
+            event: SourceEvent {
+                event: EventNumber(event),
+                frame: item(event, 64),
+            },
+        });
+    }
+    let mut live = Vec::new();
+    while live.len() < 60 {
+        let next = pair
+            .expect(|output| match output {
+                GatewayOutput::LiveEvent { event, .. } => Some(event.0),
+                _ => None,
+            })
+            .await;
+        live.push(next.expect("live text keeps arriving behind a stalled page"));
+    }
+    assert_eq!(live, (1..=60).collect::<Vec<u64>>(), "in order, once");
+    // A control message (a switch) still goes through.
+    pair.send(GatewayCommand::Switch(focus(2, "b")));
+    assert!(pair.gateway.stats().publications.is_empty());
+    // Room returns locally; the daemon has nothing new to send for it.
+    pair.send(GatewayCommand::ResumePageReading(RequestId(7)));
+    let page = published(&mut pair, 7)
+        .await
+        .expect("the stalled page completes after local room returns");
+    assert_eq!(page.items.len(), 3);
+    assert!(pair.gateway.stats().local_wake_reads > 0);
+    assert_memory_within_limits(&pair);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_two_cancelled_pages_release_and_the_third_starts_without_waiting() {
+    let source = ScriptedSessions::default().with_page("a", vec![200_000, 200_000]);
+    let mut pair = product_pair(source).await;
+    let screen = focus(1, "a");
+    for id in [1, 2] {
+        pair.send(GatewayCommand::PausePageReading(RequestId(id)));
+        pair.send(GatewayCommand::RequestPage(newest_page(id, "a", &screen)));
+    }
+    pair.reads_started(&[RequestId(1), RequestId(2)]).await;
+    pair.send(GatewayCommand::CancelPage(RequestId(1)));
+    pair.send(GatewayCommand::CancelPage(RequestId(2)));
+    for id in [1, 2] {
+        let ended = pair
+            .expect(|output| match output {
+                GatewayOutput::PageEnded { request, end } if *request == RequestId(id) => {
+                    Some(end.clone())
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(ended, Some(PageEnd::Cancelled));
+    }
+    pair.send(GatewayCommand::RequestPage(newest_page(3, "a", &screen)));
+    assert!(published(&mut pair, 3).await.is_some(), "the third starts");
+    let deadline = tokio::time::Instant::now() + agentstudio_link_wire::limits::RELEASE_TIME;
+    loop {
+        let cancelled = pair.source.lock().unwrap().cancelled.clone();
+        if cancelled.contains(&RequestId(1)) && cancelled.contains(&RequestId(2)) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the scripted reads were not cancelled within the release time: {cancelled:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(pair.gateway.stats().publications.get(&RequestId(1)), None);
+    assert_eq!(pair.gateway.stats().publications.get(&RequestId(2)), None);
+    assert_memory_within_limits(&pair);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_forty_requests_on_one_connection_are_all_served() {
+    let source = ScriptedSessions::default().with_page("a", vec![4_000, 4_000]);
+    let mut pair = product_pair(source).await;
+    let screen = focus(1, "a");
+    for id in 1..=40 {
+        pair.send(GatewayCommand::RequestPage(newest_page(id, "a", &screen)));
+        assert!(
+            published(&mut pair, id).await.is_some(),
+            "request {id} served (stream numbers are handed out again)"
+        );
+    }
+    assert_eq!(pair.gateway.stats().publications.len(), 40);
+    assert_memory_within_limits(&pair);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_a_newer_search_stops_the_older_one() {
+    let source = ScriptedSessions::default().with_page("a", vec![150_000, 150_000]);
+    let mut pair = product_pair(source).await;
+    let screen = focus(1, "a");
+    let search = |id: u64, text: &str| PageRequest {
+        request_id: RequestId(id),
+        session: session("a"),
+        query: PageQuery::Search {
+            text: text.to_owned(),
+        },
+        focus: screen.clone(),
+    };
+    pair.send(GatewayCommand::PausePageReading(RequestId(1)));
+    pair.send(GatewayCommand::RequestPage(search(1, "build")));
+    pair.send(GatewayCommand::RequestPage(search(2, "builds")));
+    let older = pair
+        .expect(|output| match output {
+            GatewayOutput::PageEnded { request, end } if *request == RequestId(1) => {
+                Some(end.clone())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(older, Some(PageEnd::Cancelled));
+    assert!(published(&mut pair, 2).await.is_some());
+    assert_eq!(pair.gateway.stats().publications.get(&RequestId(1)), None);
+}

@@ -1,0 +1,143 @@
+#![allow(clippy::unwrap_used)]
+
+use agentstudio_link_wire::RouterFrame;
+
+use super::*;
+
+fn at(millis: u64) -> LinkInstant {
+    LinkInstant::from_millis(millis)
+}
+
+fn stream(connection: u64, stream_id: u64) -> StreamRef {
+    StreamRef {
+        connection: ConnectionNumber(connection),
+        stream_id,
+    }
+}
+
+fn whole_page() -> CheckedPage {
+    CheckedPage {
+        items: vec![RouterFrame::new(vec![1, 2, 3]).unwrap()],
+        end: PageEnd::Whole {
+            as_of: 9,
+            item_count: 1,
+        },
+    }
+}
+
+#[test]
+fn three_cancels_then_a_fourth_request_starts_at_once() {
+    let mut table = PageTable::new();
+    for id in 1..=3 {
+        table.ask(RequestId(id), PageKind::History, at(0));
+        table
+            .start_reading(RequestId(id), stream(1, id * 4), 10, at(0))
+            .unwrap();
+        table.cancel(RequestId(id), at(1));
+    }
+    assert_eq!(table.abandoning_count(), 3);
+    assert_eq!(table.room_held_bytes(), 0, "cancel frees room at once");
+    table.ask(RequestId(4), PageKind::History, at(2));
+    assert_eq!(table.next_startable(10), Some(RequestId(4)));
+    table
+        .start_reading(RequestId(4), stream(1, 16), 10, at(2))
+        .unwrap();
+}
+
+#[test]
+fn a_cancel_and_a_hand_over_in_either_order_show_the_page_whole_or_not_at_all() {
+    let mut table = PageTable::new();
+    table.ask(RequestId(1), PageKind::History, at(0));
+    table
+        .start_reading(RequestId(1), stream(1, 0), 10, at(0))
+        .unwrap();
+    table.stream_finished(stream(1, 0), Ok(whole_page()));
+    table.cancel(RequestId(1), at(1));
+    assert_eq!(table.hand_over(RequestId(1)), vec![PageEffect::Refused]);
+    assert_eq!(table.publications(RequestId(1)), 0);
+
+    table.ask(RequestId(2), PageKind::History, at(0));
+    table
+        .start_reading(RequestId(2), stream(1, 4), 10, at(0))
+        .unwrap();
+    table.stream_finished(stream(1, 4), Ok(whole_page()));
+    assert_eq!(
+        table.hand_over(RequestId(2)),
+        vec![PageEffect::Publish {
+            request: RequestId(2),
+            page: whole_page()
+        }]
+    );
+    assert_eq!(
+        table.cancel(RequestId(2), at(1)),
+        vec![PageEffect::Accepted]
+    );
+    assert_eq!(table.publications(RequestId(2)), 1);
+}
+
+#[test]
+fn a_lost_link_ends_the_attempt_not_the_request() {
+    let mut table = PageTable::new();
+    table.ask(RequestId(1), PageKind::History, at(0));
+    table
+        .start_reading(RequestId(1), stream(1, 0), 10, at(0))
+        .unwrap();
+    table.part_arrived(stream(1, 0), 4096, at(1));
+    table.link_lost(ConnectionNumber(1));
+    assert_eq!(table.state(RequestId(1)), Some(&PageState::Asked));
+    // Late data from the old connection's stream is refused.
+    assert_eq!(
+        table.part_arrived(stream(1, 0), 10, at(2)),
+        vec![PageEffect::Refused]
+    );
+    table
+        .start_reading(RequestId(1), stream(2, 0), 10, at(3))
+        .unwrap();
+    assert_eq!(
+        table.on_tick(at(30_000)),
+        vec![
+            PageEffect::ShutdownRead(stream(2, 0)),
+            PageEffect::Ended {
+                request: RequestId(1),
+                end: PageEnd::Failed {
+                    reason: PageFailureReason::DeadlinePassed
+                }
+            }
+        ],
+        "the deadline counts from when the screen asked, across attempts"
+    );
+}
+
+#[test]
+fn a_refused_or_expired_page_ends_named_with_zero_publication() {
+    let mut table = PageTable::new();
+    table.ask(RequestId(1), PageKind::History, at(0));
+    table
+        .start_reading(RequestId(1), stream(1, 0), 10, at(0))
+        .unwrap();
+    let expired = CheckedPage {
+        items: Vec::new(),
+        end: PageEnd::Expired,
+    };
+    assert_eq!(
+        table.stream_finished(stream(1, 0), Ok(expired)),
+        vec![PageEffect::Ended {
+            request: RequestId(1),
+            end: PageEnd::Expired
+        }]
+    );
+    assert_eq!(table.hand_over(RequestId(1)), vec![PageEffect::Refused]);
+    assert_eq!(table.publications(RequestId(1)), 0);
+}
+
+#[test]
+fn a_newer_search_cancels_the_older_one() {
+    let mut table = PageTable::new();
+    table.ask(RequestId(1), PageKind::Search, at(0));
+    let effects = table.ask(RequestId(2), PageKind::Search, at(1));
+    assert!(effects.contains(&PageEffect::Ended {
+        request: RequestId(1),
+        end: PageEnd::Cancelled
+    }));
+    assert_eq!(table.state(RequestId(2)), Some(&PageState::Asked));
+}

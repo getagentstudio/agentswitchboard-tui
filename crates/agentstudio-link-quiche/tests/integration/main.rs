@@ -1,0 +1,8 @@
+//! V6: the real gateway and daemon sides against each other over a
+//! simulated network (Turmoil); only the transport, the Router and the
+//! plugin's witness answers are stand-ins (D17).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod mux_transport;
+mod turmoil_link;
