@@ -65,14 +65,35 @@ fn wrong_build_half_page_publisher_fails_a_cut_page_shows_nothing_then_once() {
     pages
         .start_reading(RequestId(1), stream(1, 0), 4, at(0))
         .unwrap();
-    pages.part_arrived(stream(1, 0), 16_384, at(1));
-    pages.link_lost(ConnectionNumber(1));
+    // Half a page arrives: it is taken in, nothing of it is handed on.
+    assert_eq!(
+        pages.part_arrived(stream(1, 0), 16_384, at(1)),
+        vec![PageEffect::Accepted]
+    );
+    assert_eq!(
+        pages.link_lost(ConnectionNumber(1)),
+        vec![PageEffect::Accepted]
+    );
     assert_eq!(pages.publications(RequestId(1)), 0);
     pages
         .start_reading(RequestId(1), stream(2, 0), 4, at(2))
         .unwrap();
-    pages.stream_finished(stream(2, 0), Ok(whole()));
-    pages.hand_over(RequestId(1));
+    assert_eq!(
+        pages.part_arrived(stream(2, 0), 32, at(3)),
+        vec![PageEffect::Accepted]
+    );
+    assert_eq!(
+        pages.stream_finished(stream(2, 0), Ok(whole())),
+        vec![PageEffect::Accepted]
+    );
+    assert_eq!(
+        pages.hand_over(RequestId(1)),
+        vec![PageEffect::Publish {
+            request: RequestId(1),
+            page: whole()
+        }],
+        "the page read again is handed on whole"
+    );
     assert_eq!(pages.hand_over(RequestId(1)), vec![PageEffect::Refused]);
     assert_eq!(pages.publications(RequestId(1)), 1);
 }

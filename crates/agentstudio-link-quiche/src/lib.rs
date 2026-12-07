@@ -18,8 +18,8 @@ pub mod transport;
 pub use clock::{LinkClock, TokioLinkClock};
 pub use controls::NegativeControls;
 pub use daemon::{
-    DaemonCommand, DaemonLink, DaemonStats, LIVE_LANE_BOUND_BYTES, ScriptedSource, SourceEvent,
-    SourcePage,
+    DaemonCommand, DaemonLink, DaemonStats, HistoryWrite, LIVE_LANE_BOUND_BYTES, ScriptedSource,
+    SourceEvent, SourcePage,
 };
 pub use gateway::{GatewayCommand, GatewayLink, GatewayOutput, GatewayStats};
 pub use peers::{

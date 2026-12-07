@@ -45,6 +45,33 @@ fn three_cancels_then_a_fourth_request_starts_at_once() {
 }
 
 #[test]
+fn abandoned_streams_never_pass_six_when_open_reads_are_cancelled_or_expire() {
+    // V5's shrunk counterexample: five abandoned, then reads started behind
+    // them, then the deadline ends every open read.
+    let mut table = PageTable::new();
+    for id in 1..=5 {
+        table.ask(RequestId(id), PageKind::History, at(0));
+        table
+            .start_reading(RequestId(id), stream(1, id * 4), 10, at(0))
+            .unwrap();
+        table.cancel(RequestId(id), at(0));
+    }
+    for id in 6..=7 {
+        table.ask(RequestId(id), PageKind::History, at(0));
+    }
+    table
+        .start_reading(RequestId(6), stream(1, 24), 10, at(0))
+        .unwrap();
+    assert_eq!(
+        table.start_reading(RequestId(7), stream(1, 28), 10, at(0)),
+        Err(StartRefusal::NoAbandoningPlace),
+        "the sixth place is claimed by the read already running"
+    );
+    table.on_tick(at(30_000));
+    assert_eq!(table.abandoning_count(), 6);
+}
+
+#[test]
 fn a_cancel_and_a_hand_over_in_either_order_show_the_page_whole_or_not_at_all() {
     let mut table = PageTable::new();
     table.ask(RequestId(1), PageKind::History, at(0));

@@ -1,17 +1,26 @@
 //! V5 for the gateway's connection machine (M5) and page machine (M7),
 //! driven together: one connection showing data, pages whole and at most
-//! once per request, room within its limit counting abandoned requests,
-//! every request ended by its deadline, refusals change nothing.
+//! once per request and byte for byte what the stream finished with, every
+//! ending named exactly, room within its limit with an abandoned request's
+//! room free at once, every request ended by its deadline, refusals change
+//! nothing.
+//!
+//! Every `reach:` label is recorded after the assertion that decides its
+//! step, so a label in the statistics means the deciding check ran.
 
 use std::collections::BTreeMap;
 
 use agentstudio_link_core::{
     ConnectionEvent, ConnectionMachine, DataAdmission, LinkInstant, PAGE_ROOM_BYTES,
-    PAGE_ROOM_LIMIT_BYTES, PageEffect, PageKind, PageOutcome, PageState, PageTable, StreamRef,
+    PAGE_ROOM_LIMIT_BYTES, PageEffect, PageKind, PageOutcome, PageState, PageTable, StartRefusal,
+    StreamRef,
 };
-use agentstudio_link_wire::limits::{PAGE_ABANDONING_SLOTS, PAGE_DEADLINE, RELEASE_TIME};
+use agentstudio_link_wire::limits::{
+    PAGE_ABANDONING_SLOTS, PAGE_DEADLINE, PAGE_READING_SLOTS, RELEASE_TIME,
+};
 use agentstudio_link_wire::{
-    CheckedPage, ConnectionNumber, FramingError, PageEnd, PageRefusalReason, RequestId, RouterFrame,
+    CheckedPage, ConnectionNumber, FramingError, PageEnd, PageFailureReason, PageRefusalReason,
+    RequestId, RouterFrame,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -29,11 +38,23 @@ enum Expected {
     Ended,
 }
 
+impl Expected {
+    /// Reading and handing over each hold one whole body of room.
+    fn holds_room(self) -> bool {
+        matches!(self, Expected::Reading { .. } | Expected::Checked)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ExpectedRequest {
     asked_at: u64,
     search: bool,
     status: Expected,
+    /// The page its stream finished with: what must be handed on, byte for
+    /// byte, if it is handed on at all.
+    checked: Option<CheckedPage>,
+    /// The exact named ending the rules give it once it has ended.
+    ending: Option<PageEnd>,
 }
 
 #[derive(Debug, Default)]
@@ -43,7 +64,12 @@ struct Oracle {
     closing: Option<u64>,
     last_number: u64,
     requests: BTreeMap<u64, ExpectedRequest>,
+    /// Abandoned streams not yet gone, with when each was abandoned.
     abandoned: BTreeMap<(u64, u64), u64>,
+    /// The room ledger, kept by transitions alone: a whole body is added
+    /// when a read starts and given back the moment the request stops
+    /// reading or handing over. An abandoned stream keeps none of it.
+    held_room: usize,
     next_request: u64,
     next_stream: u64,
     now: u64,
@@ -53,9 +79,7 @@ impl Oracle {
     fn room_users(&self) -> usize {
         self.requests
             .values()
-            .filter(|request| {
-                matches!(request.status, Expected::Reading { .. } | Expected::Checked)
-            })
+            .filter(|request| request.status.holds_room())
             .count()
     }
 
@@ -66,6 +90,42 @@ impl Oracle {
                 Expected::Reading { stream: reading } if reading == stream => Some(*id),
                 _ => None,
             })
+    }
+
+    fn reading(&self) -> usize {
+        self.requests
+            .values()
+            .filter(|request| matches!(request.status, Expected::Reading { .. }))
+            .count()
+    }
+
+    /// Room for a whole body, a stream number, and a place to be abandoned
+    /// in that no other read has claimed: at most six streams are ever
+    /// being abandoned, whatever is cancelled or expires afterwards.
+    fn can_start(&self, stream_numbers_free: u64) -> bool {
+        self.room_users() < PAGE_READING_SLOTS
+            && self.abandoned.len() + self.reading() < PAGE_ABANDONING_SLOTS
+            && stream_numbers_free > 0
+    }
+
+    /// Moves a request and keeps the room ledger.
+    fn move_to(&mut self, id: u64, status: Expected) {
+        let Some(request) = self.requests.get_mut(&id) else {
+            panic!("the oracle moved request {id}, which it never asked");
+        };
+        match (request.status.holds_room(), status.holds_room()) {
+            (true, false) => self.held_room -= PAGE_ROOM_BYTES,
+            (false, true) => self.held_room += PAGE_ROOM_BYTES,
+            _ => {}
+        }
+        request.status = status;
+    }
+
+    fn end(&mut self, id: u64, end: PageEnd) {
+        self.move_to(id, Expected::Ended);
+        if let Some(request) = self.requests.get_mut(&id) {
+            request.ending = Some(end);
+        }
     }
 }
 
@@ -82,15 +142,29 @@ fn stream_ref((connection, stream_id): (u64, u64)) -> StreamRef {
     }
 }
 
-fn whole(items: u32) -> CheckedPage {
+/// A generated whole page whose bytes differ per request and per item, so
+/// a page handed on for the wrong request or with a changed item fails.
+fn generated_page(tc: &TestCase, request: u64) -> CheckedPage {
+    let lengths = tc.draw(gs::vecs(gs::integers::<usize>().min_value(1).max_value(48)).max_size(4));
+    let items: Vec<RouterFrame> = lengths
+        .iter()
+        .enumerate()
+        .map(|(index, length)| {
+            let seed = request as usize * 31 + index * 7;
+            RouterFrame::new(
+                (0..*length)
+                    .map(|offset| ((seed + offset) % 251) as u8)
+                    .collect(),
+            )
+            .unwrap()
+        })
+        .collect();
     CheckedPage {
-        items: (0..items)
-            .map(|index| RouterFrame::new(vec![index as u8; 8]).unwrap())
-            .collect(),
         end: PageEnd::Whole {
-            as_of: 77,
-            item_count: items,
+            as_of: request,
+            item_count: items.len() as u32,
         },
+        items,
     }
 }
 
@@ -119,9 +193,70 @@ fn observe(link: &GatewayLink) -> String {
 impl GatewayLink {
     fn refused_without_change(&mut self, tc: &TestCase, effects: &[PageEffect], before: &str) {
         if effects == [PageEffect::Refused] {
-            tc.event("reach: page refusal without mutation");
             assert_eq!(observe(self), before, "a refusal changed the machine");
+            tc.event("reach: page refusal without mutation");
         }
+    }
+
+    fn at(&self) -> LinkInstant {
+        LinkInstant::from_millis(self.oracle.now)
+    }
+
+    /// Asks for a history page and records it in the oracle.
+    fn ask_history(&mut self) -> u64 {
+        self.oracle.next_request += 1;
+        let id = self.oracle.next_request;
+        let effects = self.pages.ask(RequestId(id), PageKind::History, self.at());
+        assert_eq!(effects, vec![PageEffect::Accepted]);
+        self.oracle.requests.insert(
+            id,
+            ExpectedRequest {
+                asked_at: self.oracle.now,
+                search: false,
+                status: Expected::Waiting,
+                checked: None,
+                ending: None,
+            },
+        );
+        id
+    }
+
+    /// Starts a read the oracle says is allowed, on a fresh stream.
+    fn start_allowed(&mut self, id: u64, connection: u64) -> (u64, u64) {
+        assert!(self.oracle.can_start(1), "the caller checked capacity");
+        self.oracle.next_stream += 4;
+        let stream = (connection, self.oracle.next_stream);
+        let result = self
+            .pages
+            .start_reading(RequestId(id), stream_ref(stream), 1, self.at());
+        assert_eq!(result, Ok(()));
+        self.oracle.move_to(id, Expected::Reading { stream });
+        stream
+    }
+
+    /// Cancels a reading request: its stream is shut for reading, its room
+    /// is free at once, and the stream is counted until it is gone.
+    fn cancel_reading(&mut self, id: u64, stream: (u64, u64)) {
+        let room_before = self.pages.room_held_bytes();
+        let effects = self.pages.cancel(RequestId(id), self.at());
+        assert_eq!(
+            effects,
+            vec![
+                PageEffect::ShutdownRead(stream_ref(stream)),
+                PageEffect::Ended {
+                    request: RequestId(id),
+                    end: PageEnd::Cancelled
+                }
+            ]
+        );
+        assert_eq!(
+            self.pages.room_held_bytes(),
+            room_before - PAGE_ROOM_BYTES,
+            "an abandoned request's room is free at once"
+        );
+        assert!(self.pages.is_abandoning(stream_ref(stream)));
+        self.oracle.end(id, PageEnd::Cancelled);
+        self.oracle.abandoned.insert(stream, self.oracle.now);
     }
 }
 
@@ -168,6 +303,32 @@ impl GatewayLink {
         }
     }
 
+    /// Dial and authenticate in one step when nothing is open or closing.
+    #[rule]
+    fn connect(&mut self, tc: TestCase) {
+        tc.assume(
+            self.oracle.dialling.is_none()
+                && self.oracle.current.is_none()
+                && self.oracle.closing.is_none(),
+        );
+        assert!(
+            self.connection
+                .apply(ConnectionEvent::DestinationKnown)
+                .is_ok()
+        );
+        self.oracle.last_number += 1;
+        let number = self.oracle.last_number;
+        assert!(
+            self.connection
+                .apply(ConnectionEvent::Authenticated {
+                    number: ConnectionNumber(number),
+                })
+                .is_ok()
+        );
+        self.oracle.current = Some(number);
+        tc.event("reach: connected");
+    }
+
     #[rule]
     fn lose_connection(&mut self, tc: TestCase) {
         let number = match self.oracle.current {
@@ -180,18 +341,27 @@ impl GatewayLink {
         });
         assert_eq!(result.is_ok(), legal);
         if legal {
-            tc.event("reach: connection lost with pages");
-            self.pages.link_lost(ConnectionNumber(number));
+            assert_eq!(
+                self.pages.link_lost(ConnectionNumber(number)),
+                vec![PageEffect::Accepted]
+            );
             self.oracle.current = None;
             self.oracle.closing = Some(number);
-            for request in self.oracle.requests.values_mut() {
-                if let Expected::Reading { stream } = request.status
-                    && stream.0 == number
-                {
-                    request.status = Expected::Waiting;
-                }
+            let lost: Vec<u64> = self
+                .oracle
+                .requests
+                .iter()
+                .filter_map(|(id, request)| match request.status {
+                    Expected::Reading { stream } if stream.0 == number => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            for id in lost {
+                // The attempt ends and its room is freed; the request stays.
+                self.oracle.move_to(id, Expected::Waiting);
             }
             self.oracle.abandoned.retain(|stream, _| stream.0 != number);
+            tc.event("reach: connection lost with pages");
         }
     }
 
@@ -214,16 +384,19 @@ impl GatewayLink {
     #[rule]
     fn data_naming_a_connection(&mut self, tc: TestCase) {
         let number = tc.draw(gs::integers::<u64>().max_value(6));
-        let expected = if self.oracle.current == Some(number) {
+        let current = self.oracle.current == Some(number);
+        let expected = if current {
             DataAdmission::Current
         } else {
-            tc.event("reach: old connection data dropped");
             DataAdmission::Dropped
         };
         assert_eq!(
             self.connection.admit_data(ConnectionNumber(number)),
             expected
         );
+        if !current {
+            tc.event("reach: old connection data dropped");
+        }
     }
 
     #[rule]
@@ -235,26 +408,34 @@ impl GatewayLink {
         ]));
         self.oracle.next_request += 1;
         let id = self.oracle.next_request;
-        let effects = self.pages.ask(
-            RequestId(id),
-            kind,
-            LinkInstant::from_millis(self.oracle.now),
-        );
+        let effects = self.pages.ask(RequestId(id), kind, self.at());
+        let mut expected_effects = Vec::new();
         if kind == PageKind::Search {
-            let now = self.oracle.now;
-            for (older, request) in self.oracle.requests.iter_mut() {
-                if request.search && !matches!(request.status, Expected::Shown | Expected::Ended) {
-                    if let Expected::Reading { stream } = request.status {
-                        self.oracle.abandoned.insert(stream, now);
-                    }
-                    request.status = Expected::Ended;
-                    tc.event("reach: newer search cancels older");
-                    assert!(effects.contains(&PageEffect::Ended {
-                        request: RequestId(*older),
-                        end: PageEnd::Cancelled
-                    }));
+            let older: Vec<(u64, Expected)> = self
+                .oracle
+                .requests
+                .iter()
+                .filter(|(_, request)| {
+                    request.search && !matches!(request.status, Expected::Shown | Expected::Ended)
+                })
+                .map(|(older, request)| (*older, request.status))
+                .collect();
+            for (older, status) in older {
+                if let Expected::Reading { stream } = status {
+                    expected_effects.push(PageEffect::ShutdownRead(stream_ref(stream)));
+                    self.oracle.abandoned.insert(stream, self.oracle.now);
                 }
+                expected_effects.push(PageEffect::Ended {
+                    request: RequestId(older),
+                    end: PageEnd::Cancelled,
+                });
+                self.oracle.end(older, PageEnd::Cancelled);
             }
+        }
+        expected_effects.push(PageEffect::Accepted);
+        assert_eq!(effects, expected_effects);
+        if expected_effects.len() > 1 {
+            tc.event("reach: newer search cancels older");
         }
         self.oracle.requests.insert(
             id,
@@ -262,6 +443,8 @@ impl GatewayLink {
                 asked_at: self.oracle.now,
                 search: kind == PageKind::Search,
                 status: Expected::Waiting,
+                checked: None,
+                ending: None,
             },
         );
     }
@@ -275,30 +458,27 @@ impl GatewayLink {
             .filter(|(_, request)| request.status == Expected::Waiting)
             .map(|(id, _)| *id)
             .collect();
+        tc.assume(self.oracle.current.is_some() && !waiting.is_empty());
         let Some(connection) = self.oracle.current else {
             return;
         };
-        tc.assume(!waiting.is_empty());
         let id = tc.draw(gs::sampled_from(waiting));
         let stream_numbers_free = tc.draw(gs::integers::<u64>().max_value(3));
         self.oracle.next_stream += 4;
         let stream = (connection, self.oracle.next_stream);
-        let allowed = self.oracle.room_users() < 3
-            && self.oracle.abandoned.len() < PAGE_ABANDONING_SLOTS
-            && stream_numbers_free > 0;
+        let allowed = self.oracle.can_start(stream_numbers_free);
+        let abandoning = self.oracle.abandoned.len();
         let result = self.pages.start_reading(
             RequestId(id),
             stream_ref(stream),
             stream_numbers_free,
-            LinkInstant::from_millis(self.oracle.now),
+            self.at(),
         );
         assert_eq!(result.is_ok(), allowed, "start capacity: {result:?}");
         if allowed {
-            if self.oracle.abandoned.len() >= 3 {
+            self.oracle.move_to(id, Expected::Reading { stream });
+            if abandoning >= 3 {
                 tc.event("reach: read started while three streams abandoning");
-            }
-            if let Some(request) = self.oracle.requests.get_mut(&id) {
-                request.status = Expected::Reading { stream };
             }
         }
     }
@@ -323,13 +503,14 @@ impl GatewayLink {
             )
         };
         let before = observe(self);
-        let effects = self.pages.part_arrived(
-            stream_ref(stream),
-            1024,
-            LinkInstant::from_millis(self.oracle.now),
-        );
-        let expected_known = self.oracle.reading_on(stream).is_some();
-        assert_eq!(effects != [PageEffect::Refused], expected_known);
+        let effects = self.pages.part_arrived(stream_ref(stream), 1024, self.at());
+        // A part is never handed on: a known stream only takes it in.
+        let expected = if self.oracle.reading_on(stream).is_some() {
+            PageEffect::Accepted
+        } else {
+            PageEffect::Refused
+        };
+        assert_eq!(effects, vec![expected]);
         self.refused_without_change(&tc, &effects, &before);
     }
 
@@ -346,47 +527,96 @@ impl GatewayLink {
             .collect();
         tc.assume(!reading.is_empty());
         let stream = tc.draw(gs::sampled_from(reading));
+        let Some(id) = self.oracle.reading_on(stream) else {
+            panic!("the drawn stream is being read");
+        };
         let outcome = tc.draw(gs::integers::<u8>().max_value(3));
-        let checked = match outcome {
-            0 => Ok(whole(tc.draw(gs::integers::<u32>().max_value(4)))),
-            1 => Ok(CheckedPage {
-                items: Vec::new(),
-                end: PageEnd::Refused {
+        let (checked, ending) = match outcome {
+            0 => (Ok(generated_page(&tc, id)), None),
+            1 => {
+                let end = PageEnd::Refused {
                     reason: PageRefusalReason::NotAdmitted,
-                },
-            }),
-            2 => Ok(CheckedPage {
-                items: Vec::new(),
-                end: PageEnd::Expired,
-            }),
-            _ => Err(FramingError::TrailingBytesAfterEnding),
+                };
+                (
+                    Ok(CheckedPage {
+                        items: Vec::new(),
+                        end: end.clone(),
+                    }),
+                    Some(end),
+                )
+            }
+            2 => (
+                Ok(CheckedPage {
+                    items: Vec::new(),
+                    end: PageEnd::Expired,
+                }),
+                Some(PageEnd::Expired),
+            ),
+            _ => (
+                Err(FramingError::TrailingBytesAfterEnding),
+                Some(PageEnd::Failed {
+                    reason: PageFailureReason::BadFrame,
+                }),
+            ),
         };
-        self.pages.stream_finished(stream_ref(stream), checked);
-        let id = self.oracle.reading_on(stream).unwrap();
-        let request = self.oracle.requests.get_mut(&id).unwrap();
-        request.status = if outcome == 0 {
-            Expected::Checked
-        } else {
-            tc.event("reach: refused, expired or bad page ends with nothing shown");
-            Expected::Ended
-        };
+        let page = checked.as_ref().ok().cloned();
+        let effects = self.pages.stream_finished(stream_ref(stream), checked);
+        match ending {
+            None => {
+                assert_eq!(effects, vec![PageEffect::Accepted]);
+                self.oracle.move_to(id, Expected::Checked);
+                if let Some(request) = self.oracle.requests.get_mut(&id) {
+                    request.checked = page;
+                }
+            }
+            Some(end) => {
+                assert_eq!(
+                    effects,
+                    vec![PageEffect::Ended {
+                        request: RequestId(id),
+                        end: end.clone()
+                    }]
+                );
+                self.oracle.end(id, end);
+                tc.event("reach: refused, expired or bad page ends named with nothing shown");
+            }
+        }
     }
 
     #[rule]
     fn hand_over(&mut self, tc: TestCase) {
         tc.assume(!self.oracle.requests.is_empty());
-        let ids: Vec<u64> = self.oracle.requests.keys().copied().collect();
+        let checked: Vec<u64> = self
+            .oracle
+            .requests
+            .iter()
+            .filter(|(_, request)| request.status == Expected::Checked)
+            .map(|(id, _)| *id)
+            .collect();
+        let ids: Vec<u64> = if !checked.is_empty() && tc.draw(gs::booleans()) {
+            checked
+        } else {
+            self.oracle.requests.keys().copied().collect()
+        };
         let id = tc.draw(gs::sampled_from(ids));
         let before = observe(self);
         let effects = self.pages.hand_over(RequestId(id));
-        let request = self.oracle.requests.get_mut(&id).unwrap();
+        let request = &self.oracle.requests[&id];
         if request.status == Expected::Checked {
-            // A build that never publishes a valid page fails here.
-            assert!(
-                matches!(effects.as_slice(), [PageEffect::Publish { request, .. }] if request.0 == id),
-                "a whole, checked, uncancelled page must be handed on: {effects:?}"
+            // A build that never publishes a valid page fails here, and so
+            // does one that hands on anything but the checked bytes.
+            let Some(page) = request.checked.clone() else {
+                panic!("a checked request carries its page");
+            };
+            assert_eq!(
+                effects,
+                vec![PageEffect::Publish {
+                    request: RequestId(id),
+                    page
+                }],
+                "a whole, checked, uncancelled page is handed on byte for byte"
             );
-            request.status = Expected::Shown;
+            self.oracle.move_to(id, Expected::Shown);
             tc.event("reach: page handed on whole");
         } else {
             assert_eq!(effects, vec![PageEffect::Refused]);
@@ -399,24 +629,142 @@ impl GatewayLink {
         tc.assume(!self.oracle.requests.is_empty());
         let ids: Vec<u64> = self.oracle.requests.keys().copied().collect();
         let id = tc.draw(gs::sampled_from(ids));
-        self.pages
-            .cancel(RequestId(id), LinkInstant::from_millis(self.oracle.now));
-        let now = self.oracle.now;
-        let request = self.oracle.requests.get_mut(&id).unwrap();
-        match request.status {
-            Expected::Waiting => request.status = Expected::Ended,
-            Expected::Checked => {
-                tc.event("reach: cancel during hand-over");
-                request.status = Expected::Ended;
-            }
+        match self.oracle.requests[&id].status {
             Expected::Reading { stream } => {
+                self.cancel_reading(id, stream);
                 tc.event("reach: cancel while reading");
-                request.status = Expected::Ended;
-                self.oracle.abandoned.insert(stream, now);
+            }
+            status @ (Expected::Waiting | Expected::Checked) => {
+                let room_before = self.pages.room_held_bytes();
+                let effects = self.pages.cancel(RequestId(id), self.at());
+                assert_eq!(
+                    effects,
+                    vec![PageEffect::Ended {
+                        request: RequestId(id),
+                        end: PageEnd::Cancelled
+                    }]
+                );
+                self.oracle.end(id, PageEnd::Cancelled);
+                if status == Expected::Checked {
+                    assert_eq!(self.pages.room_held_bytes(), room_before - PAGE_ROOM_BYTES);
+                    assert_eq!(
+                        self.pages.hand_over(RequestId(id)),
+                        vec![PageEffect::Refused]
+                    );
+                    tc.event("reach: cancel during hand-over");
+                }
             }
             Expected::Shown | Expected::Ended => {
+                let before = observe(self);
+                let effects = self.pages.cancel(RequestId(id), self.at());
+                assert_eq!(effects, vec![PageEffect::Accepted]);
+                assert_eq!(observe(self), before);
                 tc.event("reach: cancel after the end has no effect");
             }
+        }
+    }
+
+    /// A whole page read to its finish, then a cancel and the hand-over in
+    /// a drawn order: the page is handed on whole or not at all (R11).
+    #[rule]
+    fn whole_page_then_cancel_and_hand_over_in_either_order(&mut self, tc: TestCase) {
+        tc.assume(self.oracle.current.is_some() && self.oracle.can_start(1));
+        let Some(connection) = self.oracle.current else {
+            return;
+        };
+        let cancel_first = tc.draw(gs::booleans());
+        let id = self.ask_history();
+        let stream = self.start_allowed(id, connection);
+        let page = generated_page(&tc, id);
+        assert_eq!(
+            self.pages.part_arrived(stream_ref(stream), 512, self.at()),
+            vec![PageEffect::Accepted]
+        );
+        assert_eq!(
+            self.pages
+                .stream_finished(stream_ref(stream), Ok(page.clone())),
+            vec![PageEffect::Accepted]
+        );
+        self.oracle.move_to(id, Expected::Checked);
+        if let Some(request) = self.oracle.requests.get_mut(&id) {
+            request.checked = Some(page.clone());
+        }
+        if cancel_first {
+            assert_eq!(
+                self.pages.cancel(RequestId(id), self.at()),
+                vec![PageEffect::Ended {
+                    request: RequestId(id),
+                    end: PageEnd::Cancelled
+                }]
+            );
+            self.oracle.end(id, PageEnd::Cancelled);
+            assert_eq!(
+                self.pages.hand_over(RequestId(id)),
+                vec![PageEffect::Refused]
+            );
+            assert_eq!(self.pages.publications(RequestId(id)), 0);
+            tc.event("reach: cancel during hand-over");
+        } else {
+            assert_eq!(
+                self.pages.hand_over(RequestId(id)),
+                vec![PageEffect::Publish {
+                    request: RequestId(id),
+                    page
+                }]
+            );
+            self.oracle.move_to(id, Expected::Shown);
+            assert_eq!(
+                self.pages.cancel(RequestId(id), self.at()),
+                vec![PageEffect::Accepted]
+            );
+            assert_eq!(self.pages.publications(RequestId(id)), 1);
+            tc.event("reach: hand-over then a late cancel");
+        }
+    }
+
+    /// Several reads started and abandoned in a row until three to six
+    /// streams are abandoning, then a read started behind them while a
+    /// place for an abandoned stream is still free.
+    #[rule]
+    fn reads_abandoned_in_a_row(&mut self, tc: TestCase) {
+        let target = tc.draw(
+            gs::integers::<usize>()
+                .min_value(3)
+                .max_value(PAGE_ABANDONING_SLOTS),
+        );
+        tc.assume(
+            self.oracle.current.is_some()
+                && self.oracle.can_start(1)
+                && self.oracle.abandoned.len() < target,
+        );
+        let Some(connection) = self.oracle.current else {
+            return;
+        };
+        while self.oracle.abandoned.len() < target && self.oracle.can_start(1) {
+            let id = self.ask_history();
+            let stream = self.start_allowed(id, connection);
+            self.cancel_reading(id, stream);
+        }
+        let id = self.ask_history();
+        if self.oracle.can_start(1) {
+            self.start_allowed(id, connection);
+            if self.oracle.abandoned.len() >= 3 {
+                tc.event("reach: read started while three streams abandoning");
+            }
+        } else {
+            self.oracle.next_stream += 4;
+            let refused = self.pages.start_reading(
+                RequestId(id),
+                stream_ref((connection, self.oracle.next_stream)),
+                1,
+                self.at(),
+            );
+            assert_eq!(
+                refused,
+                Err(StartRefusal::NoAbandoningPlace),
+                "no unclaimed place to be abandoned in: the read waits"
+            );
+            tc.event("reach: abandoning places all claimed refuse a new read");
         }
     }
 
@@ -438,19 +786,37 @@ impl GatewayLink {
         self.oracle.now += step;
         let now = self.oracle.now;
         let effects = self.pages.on_tick(LinkInstant::from_millis(now));
-        for (id, request) in self.oracle.requests.iter_mut() {
-            let open = !matches!(request.status, Expected::Shown | Expected::Ended);
-            if open && now >= request.asked_at + DEADLINE_MS {
-                if let Expected::Reading { stream } = request.status {
-                    self.oracle.abandoned.insert(stream, now);
-                }
-                request.status = Expected::Ended;
-                tc.event("reach: request failed at its deadline");
-                assert!(effects.iter().any(|effect| matches!(
-                    effect,
-                    PageEffect::Ended { request, .. } if request.0 == *id
-                )));
+        let expired: Vec<(u64, Expected)> = self
+            .oracle
+            .requests
+            .iter()
+            .filter(|(_, request)| {
+                !matches!(request.status, Expected::Shown | Expected::Ended)
+                    && now >= request.asked_at + DEADLINE_MS
+            })
+            .map(|(id, request)| (*id, request.status))
+            .collect();
+        let failed = PageEnd::Failed {
+            reason: PageFailureReason::DeadlinePassed,
+        };
+        for (id, status) in &expired {
+            if let Expected::Reading { stream } = status {
+                assert!(effects.contains(&PageEffect::ShutdownRead(stream_ref(*stream))));
+                self.oracle.abandoned.insert(*stream, now);
             }
+            assert!(effects.contains(&PageEffect::Ended {
+                request: RequestId(*id),
+                end: failed.clone()
+            }));
+            self.oracle.end(*id, failed.clone());
+        }
+        let ended_effects = effects
+            .iter()
+            .filter(|effect| matches!(effect, PageEffect::Ended { .. }))
+            .count();
+        assert_eq!(ended_effects, expired.len(), "only expired requests end");
+        if !expired.is_empty() {
+            tc.event("reach: request failed at its deadline");
         }
         let stuck = self.oracle.abandoned.len() >= PAGE_ABANDONING_SLOTS
             && self
@@ -478,9 +844,13 @@ impl GatewayLink {
                 (Expected::Reading { stream }, PageState::Reading { stream: actual, .. }) => {
                     stream_ref(stream) == *actual
                 }
-                (Expected::Checked, PageState::HandingOver { .. }) => true,
+                (Expected::Checked, PageState::HandingOver { page }) => {
+                    expected.checked.as_ref() == Some(page)
+                }
                 (Expected::Shown, PageState::Ended(PageOutcome::Shown)) => true,
-                (Expected::Ended, PageState::Ended(PageOutcome::Ended(_))) => true,
+                (Expected::Ended, PageState::Ended(PageOutcome::Ended(end))) => {
+                    expected.ending.as_ref() == Some(end)
+                }
                 _ => false,
             };
             assert!(
@@ -491,12 +861,17 @@ impl GatewayLink {
             assert!(publications <= 1, "a page is handed on at most once");
             assert_eq!(publications == 1, expected.status == Expected::Shown);
         }
+        // Memory set aside, counting abandoned requests not yet released:
+        // the ledger holds a whole body per request reading or handing
+        // over, and an abandoned stream holds a place but none of the room.
         assert_eq!(
-            self.pages.room_held_bytes(),
+            self.oracle.held_room,
             self.oracle.room_users() * PAGE_ROOM_BYTES
         );
+        assert_eq!(self.pages.room_held_bytes(), self.oracle.held_room);
         assert!(self.pages.room_held_bytes() <= PAGE_ROOM_LIMIT_BYTES);
         assert_eq!(self.pages.abandoning_count(), self.oracle.abandoned.len());
+        assert!(self.pages.abandoning_count() <= PAGE_ABANDONING_SLOTS);
         for request in self.pages.open_requests() {
             let asked_at = self.oracle.requests[&request.0].asked_at;
             assert!(
@@ -514,5 +889,5 @@ fn v5_gateway_connection_and_page_machines_hold_their_rules(tc: TestCase) {
         pages: PageTable::new(),
         oracle: Oracle::default(),
     };
-    hegel::stateful::machine(link).run(tc);
+    hegel::stateful::machine(link).steps(100).run(tc);
 }

@@ -7,7 +7,10 @@ use agentstudio_link_quiche::{
 use agentstudio_link_wire::limits::{
     DAEMON_TRACKED_MEMORY_BYTES, GATEWAY_TRACKED_MEMORY_BYTES, MAX_ITEM_BYTES,
 };
-use agentstudio_link_wire::{EventNumber, PageEnd, PageQuery, PageRequest, RequestId};
+use agentstudio_link_wire::{
+    CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, LinkFrame, LinkMessage, PageEnd,
+    PageQuery, PageRequest, RequestId, encode_link_frame,
+};
 
 use crate::support::{LinkPair, ScriptedSessions, focus, item, newest_page, session};
 
@@ -107,9 +110,27 @@ async fn v8_a_stalled_page_never_blocks_live_text_or_control_and_completes_on_lo
         live.push(next.expect("live text keeps arriving behind a stalled page"));
     }
     assert_eq!(live, (1..=60).collect::<Vec<u64>>(), "in order, once");
-    // A control message (a switch) still goes through.
+    // A control message (a switch) still goes through: it is applied at
+    // the daemon while the page is still blocked at the gateway.
+    let switch_frame = encode_link_frame(&LinkFrame {
+        version: CURRENT_WIRE_VERSION,
+        connection: ConnectionNumber(1),
+        message: LinkMessage::Switch(focus(2, "b")),
+    })
+    .unwrap();
     pair.send(GatewayCommand::Switch(focus(2, "b")));
-    assert!(pair.gateway.stats().publications.is_empty());
+    pair.wait_until("the daemon applied the switch", |pair| {
+        pair.daemon.stats().applied_switch == Some(2)
+    })
+    .await;
+    assert!(
+        pair.gateway.stats().publications.is_empty(),
+        "the switch arrived while the page was still blocked"
+    );
+    println!(
+        "a {}-byte switch frame reached the daemon behind a blocked page",
+        switch_frame.len()
+    );
     // Room returns locally; the daemon has nothing new to send for it.
     pair.send(GatewayCommand::ResumePageReading(RequestId(7)));
     let page = published(&mut pair, 7)
@@ -117,6 +138,64 @@ async fn v8_a_stalled_page_never_blocks_live_text_or_control_and_completes_on_lo
         .expect("the stalled page completes after local room returns");
     assert_eq!(page.items.len(), 3);
     assert!(pair.gateway.stats().local_wake_reads > 0);
+    assert_memory_within_limits(&pair);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_a_384_kib_live_item_arrives_whole_while_two_pages_are_being_read() {
+    let source = ScriptedSessions::default().with_page("b", vec![200_000, 200_000]);
+    let mut pair = product_pair(source).await;
+    let screen = focus(1, "a");
+    pair.send(GatewayCommand::OpenFollow {
+        session: session("a"),
+        after: EventNumber(0),
+        focus: screen.clone(),
+    });
+    // Two pages are being read: their consumers hold them mid-page.
+    for id in [1, 2] {
+        pair.send(GatewayCommand::PausePageReading(RequestId(id)));
+        pair.send(GatewayCommand::RequestPage(newest_page(id, "b", &screen)));
+    }
+    pair.follow_open().await;
+    pair.reads_started(&[RequestId(1), RequestId(2)]).await;
+    let large = item(1, MAX_ITEM_BYTES);
+    pair.daemon.send(DaemonCommand::Live {
+        session: session("a"),
+        event: SourceEvent {
+            event: EventNumber(1),
+            frame: large.clone(),
+        },
+    });
+    let arrived = pair
+        .expect(|output| match output {
+            GatewayOutput::LiveEvent { event, frame } if *event == EventNumber(1) => {
+                Some(frame.clone())
+            }
+            _ => None,
+        })
+        .await
+        .expect("the 384 KiB live item arrives");
+    assert_eq!(arrived, large, "whole and byte for byte");
+    assert!(
+        pair.gateway.stats().publications.is_empty(),
+        "both pages were still being read when it arrived"
+    );
+    for id in [1, 2] {
+        pair.send(GatewayCommand::ResumePageReading(RequestId(id)));
+    }
+    let mut completed = Vec::new();
+    while completed.len() < 2 {
+        let request = pair
+            .expect(|output| match output {
+                GatewayOutput::PagePublished { request, .. } => Some(*request),
+                _ => None,
+            })
+            .await
+            .expect("both pages complete once room returns");
+        completed.push(request);
+    }
+    completed.sort();
+    assert_eq!(completed, vec![RequestId(1), RequestId(2)]);
     assert_memory_within_limits(&pair);
 }
 

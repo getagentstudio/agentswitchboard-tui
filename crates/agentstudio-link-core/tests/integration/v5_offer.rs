@@ -124,7 +124,19 @@ impl DaemonOffers {
             .is_none_or(|(applied, _)| number > applied);
         if newer {
             self.oracle.applied = Some((number, name));
-        } else {
+        }
+        let applied = self
+            .machine
+            .applied()
+            .map(|focus| (focus.switch_number.0, focus.session.session_id.clone()));
+        assert_eq!(
+            applied,
+            self.oracle
+                .applied
+                .map(|(number, name)| (number, name.to_string())),
+            "the highest switch seen stays applied"
+        );
+        if !newer {
             tc.event("reach: late lower switch ignored");
         }
     }
@@ -289,11 +301,9 @@ impl DaemonOffers {
             .any(|stream_id| matches!(Self::role(*stream_id), LaneRole::Page(_)));
         let page_offered = non_control.is_some_and(|write| write.history)
             && on_screen_ready.contains(&non_control.map_or(u64::MAX, |write| write.stream_id));
+        let waited_before = self.oracle.page_waited_turns;
         if page_waiting && !page_offered {
             self.oracle.page_waited_turns += 1;
-            if self.oracle.page_waited_turns == LIVE_OFFERS_BEFORE_PAGE_TURN {
-                tc.event("reach: page waited four live offers");
-            }
         } else {
             self.oracle.page_waited_turns = 0;
         }
@@ -301,6 +311,12 @@ impl DaemonOffers {
             self.oracle.page_waited_turns <= LIVE_OFFERS_BEFORE_PAGE_TURN,
             "live text starved the on-screen page"
         );
+        if self.oracle.page_waited_turns == LIVE_OFFERS_BEFORE_PAGE_TURN {
+            tc.event("reach: page waited four live offers");
+        }
+        if page_offered && waited_before > 0 {
+            tc.event("reach: waiting page got its turn");
+        }
     }
 }
 

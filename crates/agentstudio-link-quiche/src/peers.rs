@@ -242,6 +242,9 @@ impl DaemonSide {
             .largest_history_write
             .max(current.largest_history_write);
         stats.offered_order = current.offered_order.clone();
+        if current.applied_switch.is_some() {
+            stats.applied_switch = current.applied_switch;
+        }
     }
 }
 

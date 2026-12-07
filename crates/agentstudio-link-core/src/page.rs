@@ -2,7 +2,8 @@
 //!
 //! It owns every page, search and inspect request from asked to ended
 //! (R8, R9, R11, R16, R18, R30). A request reads only when a reading place,
-//! a place for a cancelled stream and a stream number are all free; room for
+//! a place for a cancelled stream and a stream number are all free (a read
+//! holds its place for a cancelled stream while it reads); room for
 //! a whole frame is set aside before reading; the answer is handed on only
 //! whole and checked, at most once; a cancel frees the room at once while
 //! the stopped stream is counted until it is gone. A lost connection ends
@@ -182,7 +183,9 @@ impl PageTable {
         if self.room_held_bytes() + PAGE_ROOM_BYTES > PAGE_ROOM_LIMIT_BYTES {
             return Err(StartRefusal::NoReadingPlace);
         }
-        if self.abandoning.len() >= PAGE_ABANDONING_SLOTS {
+        // Every read keeps a place to be abandoned in, so a cancel or a
+        // deadline never takes the abandoned streams past their limit.
+        if self.abandoning.len() + self.reading_count() >= PAGE_ABANDONING_SLOTS {
             return Err(StartRefusal::NoAbandoningPlace);
         }
         if stream_numbers_free == 0 {

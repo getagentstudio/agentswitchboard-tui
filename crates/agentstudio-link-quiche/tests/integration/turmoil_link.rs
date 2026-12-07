@@ -11,11 +11,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agentstudio_link_core::{Coverage, FollowEffect, WitnessAnswer, WitnessVerdict};
+use agentstudio_link_core::{
+    Coverage, FollowEffect, FollowTerminal, WitnessAnswer, WitnessVerdict,
+};
 use agentstudio_link_quiche::{
     DaemonCommand, DaemonHandle, GatewayCommand, GatewayHandle, GatewayOutput, LinkSide,
     NegativeControls, ScriptedSource, SourceEvent, SourcePage, TokioLinkClock,
 };
+use agentstudio_link_wire::limits::PAGE_DEADLINE;
 use agentstudio_link_wire::{
     ConnectionNumber, ControlRefusal, EventNumber, FollowEnd, PageEnd, PageFailureReason,
     PageQuery, PageRange, PageRefusalReason, PageRequest, RequestId, RouterFrame, ScreenFocus,
@@ -74,17 +77,42 @@ struct ScriptedRouter {
     endings: BTreeMap<String, PageEnd>,
     page_items: Option<u64>,
     item_bytes: Option<usize>,
+    /// Items per page for one session, ahead of `page_items`.
+    page_items_for: BTreeMap<String, u64>,
     /// Every live event the session wrote, in order.
     log: Vec<u64>,
+    /// Sessions whose reads the Router takes and then never answers, with
+    /// how many more reads stay silent.
+    silent_reads: BTreeMap<String, u32>,
+    /// A follow opened after this position gets nothing: the Router took
+    /// the re-read and has not answered it yet.
+    silent_follow_after: Option<u64>,
+    /// The position each follow was opened after, in order.
+    follows_after: Vec<u64>,
 }
 
 impl ScriptedSource for ScriptedRouter {
     fn read_page(&mut self, request: &PageRequest) -> SourcePage {
         self.reads.push(request.request_id);
+        if let Some(remaining) = self.silent_reads.get_mut(&request.session.session_id)
+            && *remaining > 0
+        {
+            *remaining -= 1;
+            // Taken, and nothing written for it: the daemon goes silent on
+            // this request while the connection stays up.
+            let mut silent = SourcePage::ending(PageEnd::Cancelled);
+            silent.raw_bytes_follow = true;
+            return silent;
+        }
         match self.endings.get(&request.session.session_id) {
             Some(end) => SourcePage::ending(end.clone()),
             None => {
-                let count = self.page_items.unwrap_or(3);
+                let count = self
+                    .page_items_for
+                    .get(&request.session.session_id)
+                    .copied()
+                    .or(self.page_items)
+                    .unwrap_or(3);
                 SourcePage::whole(
                     (0..count)
                         .map(|index| page_frame(request.request_id.0, index, self.item_bytes))
@@ -100,6 +128,10 @@ impl ScriptedSource for ScriptedRouter {
     }
 
     fn follow_from(&mut self, _session: &SessionRef, after: EventNumber) -> Vec<SourceEvent> {
+        self.follows_after.push(after.0);
+        if self.silent_follow_after == Some(after.0) {
+            return Vec::new();
+        }
         self.log
             .iter()
             .filter(|event| **event > after.0)
@@ -211,6 +243,70 @@ async fn next<T>(
         if let Some(found) = pick(&output) {
             return Some(found);
         }
+    }
+}
+
+/// Live events handed on until `through` arrives (or one is late), in the
+/// order they came.
+async fn collect_live(
+    outputs: &mut mpsc::UnboundedReceiver<GatewayOutput>,
+    handed: &mut Vec<u64>,
+    through: u64,
+) {
+    while handed.last().copied().unwrap_or(0) < through {
+        let event = next(outputs, Duration::from_secs(5), |output| match output {
+            GatewayOutput::LiveEvent { event, .. } => Some(event.0),
+            _ => None,
+        })
+        .await
+        .unwrap_or_else(|| panic!("live events up to {through} arrive: {handed:?}"));
+        handed.push(event);
+    }
+}
+
+/// The session writes `events` to its log; with `live`, the daemon also
+/// sends each on the follow as it is written.
+fn write_events(
+    router: &Arc<Mutex<ScriptedRouter>>,
+    daemon: &DaemonHandle,
+    events: std::ops::RangeInclusive<u64>,
+    live: bool,
+) {
+    for event in events {
+        router.lock().unwrap().log.push(event);
+        if live {
+            daemon.send(DaemonCommand::Live {
+                session: session("a"),
+                event: SourceEvent {
+                    event: EventNumber(event),
+                    frame: frame(event),
+                },
+            });
+        }
+    }
+}
+
+async fn follow_effect(
+    outputs: &mut mpsc::UnboundedReceiver<GatewayOutput>,
+) -> Option<FollowEffect> {
+    next(outputs, Duration::from_secs(5), |output| match output {
+        GatewayOutput::Follow(effect) => Some(*effect),
+        _ => None,
+    })
+    .await
+}
+
+async fn wait_for_follow_after(router: &Arc<Mutex<ScriptedRouter>>, after: u64, opened: usize) {
+    while router
+        .lock()
+        .unwrap()
+        .follows_after
+        .iter()
+        .filter(|position| **position == after)
+        .count()
+        < opened
+    {
+        tokio::time::sleep(TURN).await;
     }
 }
 
@@ -561,14 +657,20 @@ fn turmoil_link_a_cancel_delayed_behind_the_pages_data_shows_nothing_and_release
         gateway.send(GatewayCommand::PausePageReading(RequestId(1)));
         gateway.send(GatewayCommand::RequestPage(page(1, "a")));
         wait_for_read(&router, RequestId(1)).await;
-        // The daemon fills the stream's credit and waits: the read is open.
+        // The daemon fills the stream's credit and waits: the read is open
+        // and the page's data sits at the gateway.
         tokio::time::sleep(Duration::from_millis(200)).await;
-        gateway.send(GatewayCommand::CancelPage(RequestId(1)));
-        tokio::time::sleep(TURN * 2).await;
+        // Everything the gateway sends from now on waits one second behind
+        // the page's data: the cancel is delayed, not lost.
         turmoil::hold("gateway", "daemon");
+        gateway.send(GatewayCommand::CancelPage(RequestId(1)));
         // The page's data is all here; the screen would read it now.
         gateway.send(GatewayCommand::ResumePageReading(RequestId(1)));
         tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(
+            router.lock().unwrap().cancelled.is_empty(),
+            "the cancel is still held: the source has seen nothing of it"
+        );
         turmoil::release("gateway", "daemon");
         let released = tokio::time::Instant::now();
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -582,11 +684,14 @@ fn turmoil_link_a_cancel_delayed_behind_the_pages_data_shows_nothing_and_release
             .find(|(request, _)| *request == RequestId(1))
             .map(|(_, at)| *at)
             .expect("the scripted source saw its read cancelled");
+        let after_release = at
+            .checked_duration_since(released)
+            .expect("the source saw the cancel only once the hold was released");
         assert!(
-            at.saturating_duration_since(released) <= agentstudio_link_wire::limits::RELEASE_TIME,
-            "released {:?} after the cancel arrived",
-            at.saturating_duration_since(released)
+            after_release <= agentstudio_link_wire::limits::RELEASE_TIME,
+            "the read was released {after_release:?} after the delayed cancel arrived"
         );
+        println!("delayed cancel: source released the read {after_release:?} after the hold");
         let ended = next(
             &mut outputs,
             Duration::from_secs(1),
@@ -606,13 +711,16 @@ fn turmoil_link_a_cancel_delayed_behind_the_pages_data_shows_nothing_and_release
 
 /// The new session's page request arrives before its switch message: the
 /// daemon applies the switch from the request and offers the new session
-/// first from that moment.
+/// first from that moment. The old session's page is 1 MB and in flight;
+/// the new one is 30 KB, inside one stream window, so it is never held by
+/// its own credit and the offer order alone decides what lands first.
 #[test]
 fn turmoil_link_a_switch_delayed_behind_the_new_sessions_request_still_puts_it_first() {
     let mut sim = simulation();
     let router = Arc::new(Mutex::new(ScriptedRouter {
         page_items: Some(100),
         item_bytes: Some(10_000),
+        page_items_for: BTreeMap::from([("b".to_owned(), 3)]),
         ..ScriptedRouter::default()
     }));
     let daemon = start_daemon(&mut sim, router.clone());
@@ -637,13 +745,31 @@ fn turmoil_link_a_switch_delayed_behind_the_new_sessions_request_still_puts_it_f
         )));
         wait_for_read(&router, RequestId(2)).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
-        gateway.send(GatewayCommand::Switch(switched));
-        let order = daemon.stats().offered_order;
-        assert!(!order.is_empty(), "history was offered after the switch");
-        assert!(
-            order[0].1,
-            "the first history offered after the request is the new session's: {order:?}"
+        // Read before the switch message is sent: the request alone moved
+        // the daemon to the new session, and from its arrival nothing of
+        // the old page was written until the new page was all written.
+        let before_switch = daemon.stats();
+        assert_eq!(
+            before_switch.applied_switch,
+            Some(2),
+            "the request's switch number is applied before the switch message"
         );
+        let order = before_switch.offered_order;
+        let new_written: usize = order
+            .iter()
+            .filter(|write| write.on_screen)
+            .map(|write| write.bytes)
+            .sum();
+        let last_new = order.iter().rposition(|write| write.on_screen);
+        assert!(
+            new_written > 30_000,
+            "the new page was written before the switch message: {order:?}"
+        );
+        assert!(
+            last_new.is_some_and(|last| order[..last].iter().all(|write| write.on_screen)),
+            "no old-page write came before the new page's last: {order:?}"
+        );
+        gateway.send(GatewayCommand::Switch(switched));
         let first = next(
             &mut outputs,
             Duration::from_secs(30),
@@ -824,4 +950,366 @@ fn turmoil_link_both_wrong_resumes_fail_and_the_witnessed_baseline_holds() {
         repeats, 4,
         "it repeats what was applied but not yet witnessed: {from_old_witness:?}"
     );
+}
+
+/// The daemon takes two requests and goes silent on both while the
+/// connection stays up (live text still crosses it). The gateway gives the
+/// connection up: one request is asked again on the next connection and
+/// answered there, once; the other stays silent and fails at its own
+/// deadline, counted from when the screen asked, across both attempts.
+#[test]
+fn turmoil_link_a_daemon_silent_after_taking_requests_asks_again_or_fails_at_the_deadline() {
+    let mut sim = simulation();
+    let mut scripted = ScriptedRouter::default();
+    scripted.silent_reads.insert("quiet-once".to_owned(), 1);
+    scripted.silent_reads.insert("quiet".to_owned(), u32::MAX);
+    let router = Arc::new(Mutex::new(scripted));
+    let daemon = start_daemon(&mut sim, router.clone());
+    sim.client("gateway", async move {
+        let (gateway, mut outputs) = GatewayHandle::new(
+            Arc::new(TokioLinkClock::starting_now()),
+            NegativeControls::none(),
+        );
+        dial(&gateway).await;
+        hello(&mut outputs).await;
+        gateway.send(GatewayCommand::OpenFollow {
+            session: session("a"),
+            after: EventNumber(0),
+            focus: screen(),
+        });
+        let asked = tokio::time::Instant::now();
+        gateway.send(GatewayCommand::RequestPage(page(1, "quiet-once")));
+        gateway.send(GatewayCommand::RequestPage(page(2, "quiet")));
+        wait_for_read(&router, RequestId(1)).await;
+        wait_for_read(&router, RequestId(2)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // The connection is up: live text crosses it while the daemon says
+        // nothing on either request.
+        write_events(&router, &daemon, 1..=3, true);
+        let mut handed = Vec::new();
+        collect_live(&mut outputs, &mut handed, 3).await;
+        assert_eq!(handed, vec![1, 2, 3]);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(
+            gateway.stats().publications.is_empty(),
+            "nothing of a silent request is shown"
+        );
+        // The gateway gives the silent connection up and dials again.
+        gateway.send(GatewayCommand::AbandonConnection);
+        assert!(
+            next(&mut outputs, Duration::from_secs(5), |output| {
+                matches!(output, GatewayOutput::ConnectionLost { .. }).then_some(())
+            })
+            .await
+            .is_some()
+        );
+        let second = dial(&gateway).await;
+        let published = next(
+            &mut outputs,
+            Duration::from_secs(10),
+            |output| match output {
+                GatewayOutput::PagePublished {
+                    request,
+                    connection,
+                    page,
+                } if *request == RequestId(1) => Some((*connection, page.items.clone())),
+                _ => None,
+            },
+        )
+        .await
+        .expect("the request is made again on the new connection and answered");
+        assert_eq!(published.0, second);
+        let expected: Vec<RouterFrame> = (0..3).map(|index| page_frame(1, index, None)).collect();
+        assert_eq!(published.1, expected, "equal to what the source wrote");
+        let ended = next(
+            &mut outputs,
+            Duration::from_secs(40),
+            |output| match output {
+                GatewayOutput::PageEnded { request, end } if *request == RequestId(2) => {
+                    Some(end.clone())
+                }
+                _ => None,
+            },
+        )
+        .await;
+        let waited = asked.elapsed();
+        assert_eq!(
+            ended,
+            Some(PageEnd::Failed {
+                reason: PageFailureReason::DeadlinePassed
+            }),
+            "the request that stays silent fails by its time limit"
+        );
+        assert!(
+            waited >= PAGE_DEADLINE && waited < PAGE_DEADLINE + Duration::from_secs(1),
+            "it fails at the deadline counted from the ask, across attempts: {waited:?}"
+        );
+        let reads = router.lock().unwrap().reads.clone();
+        let count = |id| reads.iter().filter(|read| **read == RequestId(id)).count();
+        assert_eq!(count(1), 2, "asked again on the new connection");
+        assert_eq!(count(2), 2, "asked again, still silent");
+        let publications = gateway.stats().publications;
+        assert_eq!(publications.get(&RequestId(1)), Some(&1));
+        assert_eq!(publications.get(&RequestId(2)), None);
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
+/// The Router cuts the follow off with every report witnessed: certified
+/// continuation reads again from the witnessed position. It then finds that
+/// position can no longer be read and ends the follow as start again: the
+/// follow ends, nothing more is handed on, and it is not opened again.
+#[test]
+fn turmoil_link_a_position_that_can_no_longer_be_read_ends_the_follow_as_start_again() {
+    let mut sim = simulation();
+    let router = Arc::new(Mutex::new(ScriptedRouter::default()));
+    let daemon = start_daemon(&mut sim, router.clone());
+    sim.client("gateway", async move {
+        let (gateway, mut outputs) = GatewayHandle::new(
+            Arc::new(TokioLinkClock::starting_now()),
+            NegativeControls::none(),
+        );
+        dial(&gateway).await;
+        hello(&mut outputs).await;
+        gateway.send(GatewayCommand::OpenFollow {
+            session: session("a"),
+            after: EventNumber(0),
+            focus: screen(),
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        write_events(&router, &daemon, 1..=5, true);
+        let mut handed = Vec::new();
+        collect_live(&mut outputs, &mut handed, 5).await;
+        gateway.send(GatewayCommand::Witness(WitnessAnswer {
+            through: EventNumber(5),
+            history: 1,
+            coverage: Coverage::Known,
+            verdict: WitnessVerdict::Yes,
+        }));
+        daemon.send(DaemonCommand::EndFollow {
+            session: session("a"),
+            end: FollowEnd::Continue,
+        });
+        let ending = next(
+            &mut outputs,
+            Duration::from_secs(5),
+            |output| match output {
+                GatewayOutput::FollowEnded(end) => Some(*end),
+                _ => None,
+            },
+        )
+        .await;
+        assert_eq!(ending, Some(FollowEnd::Continue));
+        assert_eq!(
+            follow_effect(&mut outputs).await,
+            Some(FollowEffect::OpenAttempt(
+                agentstudio_link_wire::FollowStart::After {
+                    position: EventNumber(5)
+                }
+            )),
+            "certified continuation reads again from the witnessed position"
+        );
+        wait_for_follow_after(&router, 5, 1).await;
+        // The Router can no longer read from 5: it ends the follow.
+        daemon.send(DaemonCommand::EndFollow {
+            session: session("a"),
+            end: FollowEnd::StartAgain,
+        });
+        let ending = next(
+            &mut outputs,
+            Duration::from_secs(5),
+            |output| match output {
+                GatewayOutput::FollowEnded(end) => Some(*end),
+                _ => None,
+            },
+        )
+        .await;
+        assert_eq!(ending, Some(FollowEnd::StartAgain));
+        assert_eq!(
+            follow_effect(&mut outputs).await,
+            Some(FollowEffect::Ended(FollowTerminal::Ended(
+                FollowEnd::StartAgain
+            ))),
+            "the follow ends as start again"
+        );
+        write_events(&router, &daemon, 6..=8, true);
+        let more = next(
+            &mut outputs,
+            Duration::from_secs(2),
+            |output| match output {
+                GatewayOutput::LiveEvent { event, .. } => Some(format!("live {}", event.0)),
+                GatewayOutput::Follow(effect) => Some(format!("{effect:?}")),
+                _ => None,
+            },
+        )
+        .await;
+        assert_eq!(more, None, "nothing more is handed on or opened");
+        assert_eq!(handed, vec![1, 2, 3, 4, 5]);
+        assert_eq!(
+            router.lock().unwrap().follows_after,
+            vec![0, 5],
+            "no attempt after the follow ended"
+        );
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
+/// A live piece that does not continue from the text held: the stretch
+/// after the last event handed on is asked for again. The connection is
+/// lost while that stretch is being read again; after the reconnect a new
+/// witnessed baseline is taken and the follow resumes after its cut, with
+/// nothing repeated and nothing from inside the baseline handed on.
+#[test]
+fn turmoil_link_a_live_piece_out_of_step_rereads_and_a_loss_during_the_reread_rebases() {
+    let mut sim = simulation();
+    let router = Arc::new(Mutex::new(ScriptedRouter {
+        silent_follow_after: Some(5),
+        ..ScriptedRouter::default()
+    }));
+    let daemon = start_daemon(&mut sim, router.clone());
+    sim.client("gateway", async move {
+        let (gateway, mut outputs) = GatewayHandle::new(
+            Arc::new(TokioLinkClock::starting_now()),
+            NegativeControls::none(),
+        );
+        dial(&gateway).await;
+        hello(&mut outputs).await;
+        gateway.send(GatewayCommand::OpenFollow {
+            session: session("a"),
+            after: EventNumber(0),
+            focus: screen(),
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        write_events(&router, &daemon, 1..=5, true);
+        let mut handed = Vec::new();
+        collect_live(&mut outputs, &mut handed, 5).await;
+        // Piece 6 is lost before the link; 7 does not continue from 5.
+        write_events(&router, &daemon, 6..=6, false);
+        daemon.send(DaemonCommand::SkipLiveFrame {
+            session: session("a"),
+        });
+        write_events(&router, &daemon, 7..=7, true);
+        assert_eq!(
+            follow_effect(&mut outputs).await,
+            Some(FollowEffect::RereadStretch {
+                after: EventNumber(5)
+            }),
+            "the text after the last event handed on is asked for again"
+        );
+        // The Router has taken the re-read and not answered it: the stretch
+        // is being read again when the connection is lost.
+        wait_for_follow_after(&router, 5, 1).await;
+        turmoil::partition("gateway", "daemon");
+        gateway.send(GatewayCommand::AbandonConnection);
+        assert!(
+            next(&mut outputs, Duration::from_secs(5), |output| {
+                matches!(output, GatewayOutput::ConnectionLost { .. }).then_some(())
+            })
+            .await
+            .is_some()
+        );
+        write_events(&router, &daemon, 8..=9, false);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        turmoil::repair("gateway", "daemon");
+        dial(&gateway).await;
+        assert_eq!(
+            follow_effect(&mut outputs).await,
+            Some(FollowEffect::NeedBaseline),
+            "after the loss, a new witnessed baseline"
+        );
+        gateway.send(GatewayCommand::BaselineWitnessed {
+            history: 1,
+            cut: EventNumber(9),
+        });
+        assert_eq!(
+            follow_effect(&mut outputs).await,
+            Some(FollowEffect::OpenAttempt(
+                agentstudio_link_wire::FollowStart::After {
+                    position: EventNumber(9)
+                }
+            )),
+            "the follow resumes after the baseline's cut"
+        );
+        wait_for_follow_after(&router, 9, 1).await;
+        write_events(&router, &daemon, 10..=12, true);
+        collect_live(&mut outputs, &mut handed, 12).await;
+        assert_eq!(
+            handed,
+            vec![1, 2, 3, 4, 5, 10, 11, 12],
+            "6 to 9 are inside the baseline; nothing repeats"
+        );
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
+/// After a reconnect, the old connection's last live events arrive late on
+/// the new one: each is dropped and counted, and what is handed on is
+/// exactly the source's events, each once and in order.
+#[test]
+fn turmoil_link_old_connection_live_data_on_the_new_connection_is_dropped_and_counted() {
+    let mut sim = simulation();
+    let router = Arc::new(Mutex::new(ScriptedRouter::default()));
+    let daemon = start_daemon(&mut sim, router.clone());
+    sim.client("gateway", async move {
+        let (gateway, mut outputs) = GatewayHandle::new(
+            Arc::new(TokioLinkClock::starting_now()),
+            NegativeControls::none(),
+        );
+        let first = dial(&gateway).await;
+        hello(&mut outputs).await;
+        gateway.send(GatewayCommand::OpenFollow {
+            session: session("a"),
+            after: EventNumber(0),
+            focus: screen(),
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        write_events(&router, &daemon, 1..=5, true);
+        let mut handed = Vec::new();
+        collect_live(&mut outputs, &mut handed, 5).await;
+        turmoil::partition("gateway", "daemon");
+        gateway.send(GatewayCommand::AbandonConnection);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        turmoil::repair("gateway", "daemon");
+        let second = dial(&gateway).await;
+        assert_ne!(first, second);
+        assert_eq!(
+            follow_effect(&mut outputs).await,
+            Some(FollowEffect::NeedBaseline)
+        );
+        gateway.send(GatewayCommand::BaselineWitnessed {
+            history: 1,
+            cut: EventNumber(5),
+        });
+        wait_for_follow_after(&router, 5, 1).await;
+        let stale_before = gateway.stats().stale_frames_dropped;
+        // The old connection's last three events, delivered late on the new
+        // connection's follow stream, still naming the old connection.
+        for event in 3..=5 {
+            daemon.send(DaemonCommand::LateLiveFromConnection {
+                session: session("a"),
+                connection: first,
+                event: SourceEvent {
+                    event: EventNumber(event),
+                    frame: frame(event),
+                },
+            });
+        }
+        write_events(&router, &daemon, 6..=8, true);
+        collect_live(&mut outputs, &mut handed, 8).await;
+        assert_eq!(
+            handed,
+            (1..=8).collect::<Vec<u64>>(),
+            "exactly the source's events, each once, in order"
+        );
+        let dropped = gateway.stats().stale_frames_dropped - stale_before;
+        assert_eq!(
+            dropped, 3,
+            "each late old-connection event is dropped and counted"
+        );
+        Ok(())
+    });
+    sim.run().unwrap();
 }

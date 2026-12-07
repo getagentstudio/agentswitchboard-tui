@@ -85,6 +85,19 @@ pub enum DaemonCommand {
     },
     /// Abandon a page stream's write half (a reset, so no clean finish).
     ResetPage { request: RequestId },
+    /// The session stream loses one piece before the link: the next live
+    /// event's frame count does not continue from the last (V6's live piece
+    /// that does not continue from the text held).
+    SkipLiveFrame { session: SessionRef },
+    /// A live event that names an older connection, delivered on this one's
+    /// follow stream (V6: data from the old connection arriving after the
+    /// new one is in use). Its frame count is the lane's next, so only the
+    /// connection it names tells it apart.
+    LateLiveFromConnection {
+        session: SessionRef,
+        connection: ConnectionNumber,
+        event: SourceEvent,
+    },
 }
 
 /// Counters a check can read.
@@ -99,8 +112,19 @@ pub struct DaemonStats {
     pub follows_opened: u64,
     /// Every history write's size, to check pieces stay at 16 KiB or less.
     pub largest_history_write: usize,
-    /// The order of first bytes offered per request after each switch.
-    pub offered_order: Vec<(u64, bool)>,
+    /// Every history write since the last applied switch, in order.
+    pub offered_order: Vec<HistoryWrite>,
+    /// The switch number the offers follow now, once any was applied.
+    pub applied_switch: Option<u64>,
+}
+
+/// One history write as the daemon made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryWrite {
+    pub stream_id: u64,
+    /// The write belonged to the session on the screen when it was made.
+    pub on_screen: bool,
+    pub bytes: usize,
 }
 
 #[derive(Debug)]
@@ -288,6 +312,7 @@ impl DaemonLink {
         if self.offers.apply_focus(focus) {
             self.stats.offered_order.clear();
         }
+        self.stats.applied_switch = self.offers.applied().map(|applied| applied.switch_number.0);
     }
 
     fn stream_opened(
@@ -518,10 +543,11 @@ impl DaemonLink {
             if write.history {
                 self.stats.largest_history_write =
                     self.stats.largest_history_write.max(write.bytes.len());
-                self.stats.offered_order.push((
-                    write.stream_id,
-                    write.class == agentstudio_link_wire::OfferClass::OnScreen,
-                ));
+                self.stats.offered_order.push(HistoryWrite {
+                    stream_id: write.stream_id,
+                    on_screen: write.class == agentstudio_link_wire::OfferClass::OnScreen,
+                    bytes: write.bytes.len(),
+                });
             }
             match transport.stream_send(write.stream_id, &write.bytes, false) {
                 Ok(sent) if sent < write.bytes.len() => {
@@ -578,6 +604,33 @@ impl DaemonLink {
                     self.streams.insert(stream_id, DaemonStream::Refused);
                 }
             }
+            DaemonCommand::SkipLiveFrame { session } => {
+                if let Some((_, frame_count)) = self.follow_lanes.get_mut(&session) {
+                    *frame_count += 1;
+                }
+            }
+            DaemonCommand::LateLiveFromConnection {
+                session,
+                connection,
+                event,
+            } => {
+                let Some((stream_id, frame_count)) = self.follow_lanes.get(&session).copied()
+                else {
+                    return;
+                };
+                let frame = LinkFrame {
+                    version: self.served_version,
+                    connection,
+                    message: LinkMessage::FollowEvent(FollowEvent {
+                        event: event.event,
+                        frame_count: frame_count + 1,
+                        frame: event.frame,
+                    }),
+                };
+                if let Ok(bytes) = encode_link_frame(&frame) {
+                    self.offers.enqueue(stream_id, bytes);
+                }
+            }
         }
     }
 
@@ -604,7 +657,11 @@ impl DaemonLink {
                 let on_screen = self.offers.applied().is_some_and(|focus| {
                     self.page_sessions.get(&stream_id) == Some(&focus.session)
                 });
-                self.stats.offered_order.push((stream_id, on_screen));
+                self.stats.offered_order.push(HistoryWrite {
+                    stream_id,
+                    on_screen,
+                    bytes: written,
+                });
             }
             match sent {
                 Ok(sent) if sent < bytes.len() => {

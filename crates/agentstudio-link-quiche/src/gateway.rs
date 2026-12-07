@@ -17,7 +17,7 @@ use agentstudio_link_core::{
 };
 use agentstudio_link_wire::{
     ApplicationTag, CURRENT_WIRE_VERSION, CheckedPage, ConnectionNumber, ControlRefusal,
-    EventNumber, FollowRequest, FollowStart, FramingError, LinkFrame, LinkFrameDecoder,
+    EventNumber, FollowEnd, FollowRequest, FollowStart, FramingError, LinkFrame, LinkFrameDecoder,
     LinkMessage, OfferClass, PageEnd, PageQuery, PageRequest, PageStreamReader, RequestId,
     RouterFrame, ScreenFocus, SessionRef, StreamHeader, StreamKind, WireVersion, encode_link_frame,
 };
@@ -77,6 +77,9 @@ pub enum GatewayOutput {
         event: EventNumber,
         frame: RouterFrame,
     },
+    /// The follow's named ending as it arrived on the current connection,
+    /// before the follow machine acts on it.
+    FollowEnded(FollowEnd),
     Follow(FollowEffect),
     ConnectionLost {
         connection: ConnectionNumber,
@@ -582,6 +585,7 @@ impl GatewayLink {
             }
             LinkMessage::FollowEnd(end) => {
                 let effect = follow.machine.on_follow_end(end, now);
+                self.emit(GatewayOutput::FollowEnded(end));
                 self.follow_effect(effect);
             }
             _ => {}
@@ -717,7 +721,11 @@ impl GatewayLink {
         self.run_commands(number);
         if self.connection.current() != Some(number) {
             // A command in this turn retired the connection: nothing more
-            // starts on it (M5).
+            // starts on it (M5), and what it had already delivered is
+            // dropped and counted before the binding closes it (R33).
+            if !self.controls.without_reconnect_fence {
+                self.drop_stale(transport);
+            }
             return;
         }
         if local_wake && !self.controls.without_local_wake {

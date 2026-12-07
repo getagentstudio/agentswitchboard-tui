@@ -110,7 +110,6 @@ impl FollowLink {
             .machine
             .on_event(EventNumber(self.oracle.last_handed + 1), frame);
         if gap {
-            tc.event("reach: gap repaired by re-read");
             assert_eq!(
                 effect,
                 FollowEffect::RereadStretch {
@@ -118,8 +117,10 @@ impl FollowLink {
                 }
             );
             self.oracle.phase = Phase::Repairing;
+            tc.event("reach: gap repaired by re-read");
         } else {
             assert_eq!(effect, FollowEffect::Dropped);
+            tc.event("reach: repeated frame dropped");
         }
     }
 
@@ -145,16 +146,31 @@ impl FollowLink {
 
     #[rule]
     fn witness_answer(&mut self, tc: TestCase) {
-        let through = tc.draw(gs::integers::<u64>().max_value(self.oracle.last_handed + 3));
-        let verdict = tc.draw(gs::sampled_from(vec![
-            WitnessVerdict::Yes,
-            WitnessVerdict::No,
-        ]));
-        let coverage = tc.draw(gs::sampled_from(vec![Coverage::Known, Coverage::Unknown]));
-        let history = if tc.draw(gs::booleans()) {
-            HISTORY
+        // Half the answers are a well-formed "yes" for a stretch the shim
+        // handed on since the witness, so an answer that may advance is
+        // reached; the rest range over everything: stale, future, "no",
+        // unknown coverage and another history.
+        let advanceable = self.oracle.last_handed > self.oracle.witnessed;
+        let (through, verdict, coverage, history) = if advanceable && tc.draw(gs::booleans()) {
+            let through = tc.draw(
+                gs::integers::<u64>()
+                    .min_value(self.oracle.witnessed + 1)
+                    .max_value(self.oracle.last_handed),
+            );
+            (through, WitnessVerdict::Yes, Coverage::Known, HISTORY)
         } else {
-            HISTORY + 1
+            let through = tc.draw(gs::integers::<u64>().max_value(self.oracle.last_handed + 3));
+            let verdict = tc.draw(gs::sampled_from(vec![
+                WitnessVerdict::Yes,
+                WitnessVerdict::No,
+            ]));
+            let coverage = tc.draw(gs::sampled_from(vec![Coverage::Known, Coverage::Unknown]));
+            let history = if tc.draw(gs::booleans()) {
+                HISTORY
+            } else {
+                HISTORY + 1
+            };
+            (through, verdict, coverage, history)
         };
         let before = self.machine.witnessed();
         self.machine.on_witness(WitnessAnswer {
@@ -170,11 +186,16 @@ impl FollowLink {
             && !self.oracle.doubt
             && through > self.oracle.witnessed
             && through <= self.oracle.last_handed;
-        if applies && (verdict == WitnessVerdict::No || coverage == Coverage::Unknown) {
+        let freezes = applies && (verdict == WitnessVerdict::No || coverage == Coverage::Unknown);
+        if freezes {
             self.oracle.doubt = true;
-            tc.event("reach: a no or unknown coverage freezes the position");
         }
         if moves {
+            assert_eq!(
+                self.machine.witnessed(),
+                EventNumber(through),
+                "a yes with known coverage and no doubt moves the position to it"
+            );
             self.oracle.witnessed = through;
             tc.event("reach: witness advances the position");
         } else {
@@ -183,13 +204,20 @@ impl FollowLink {
                 before,
                 "no advancement without a witness"
             );
+            if freezes {
+                assert!(!self.machine.is_certified());
+                tc.event("reach: a no or unknown coverage freezes the position");
+            }
         }
     }
 
     #[rule]
     fn report_lost(&mut self, tc: TestCase) {
+        let before = self.machine.witnessed();
         self.machine.on_report_lost();
         self.oracle.doubt = true;
+        assert_eq!(self.machine.witnessed(), before);
+        assert!(!self.machine.is_certified(), "a lost report ends certainty");
         tc.event("reach: lost report");
     }
 
@@ -207,20 +235,21 @@ impl FollowLink {
         }
         match end {
             FollowEnd::Continue if self.certified() => {
-                tc.event("reach: certified continuation");
                 // Never from what was handed on beyond the witness, never
                 // from a position before a loss: exactly the witness.
                 let position = self.oracle.witnessed;
                 self.start_attempt(position, effect);
+                tc.event("reach: certified continuation");
             }
             FollowEnd::Continue => {
-                tc.event("reach: router cut-off under doubt rebases");
                 assert_eq!(effect, FollowEffect::NeedBaseline);
                 self.oracle.phase = Phase::AwaitingBaseline;
+                tc.event("reach: router cut-off under doubt rebases");
             }
             FollowEnd::StartAgain | FollowEnd::Stop => {
                 assert_eq!(effect, FollowEffect::Ended(FollowTerminal::Ended(end)));
                 self.oracle.phase = Phase::Ended;
+                tc.event("reach: follow ended as start again or stop");
             }
         }
     }
@@ -255,11 +284,11 @@ impl FollowLink {
             assert_eq!(effect, FollowEffect::Refused);
             return;
         }
-        tc.event("reach: new witnessed baseline");
         self.oracle.last_handed = cut;
         self.oracle.witnessed = cut;
         self.oracle.doubt = false;
         self.start_attempt(cut, effect);
+        tc.event("reach: new witnessed baseline");
     }
 
     #[rule]
@@ -276,21 +305,21 @@ impl FollowLink {
         if let Some(started) = self.oracle.open_started
             && self.oracle.now >= started + open_limit
         {
-            tc.event("reach: follow opening failed across attempts");
             assert_eq!(
                 effect,
                 Some(FollowEffect::Ended(FollowTerminal::OpeningFailed))
             );
             self.oracle.phase = Phase::Ended;
+            tc.event("reach: follow opening failed across attempts");
             return;
         }
         if self.oracle.phase == Phase::Attempt
             && self.oracle.next_frame == 1
             && self.oracle.now >= self.oracle.attempt_started + attempt_limit
         {
-            tc.event("reach: silent attempt noticed");
             assert_eq!(effect, Some(FollowEffect::AttemptSilent));
             self.oracle.phase = Phase::Waiting;
+            tc.event("reach: silent attempt noticed");
             return;
         }
         assert_eq!(effect, None);
@@ -338,5 +367,5 @@ fn v5_follow_machine_resumes_only_under_certified_continuation(tc: TestCase) {
         },
     };
     link.start_attempt(start, effect);
-    hegel::stateful::machine(link).run(tc);
+    hegel::stateful::machine(link).steps(100).run(tc);
 }

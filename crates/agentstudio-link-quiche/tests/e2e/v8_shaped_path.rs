@@ -6,15 +6,17 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use agentstudio_link_core::FollowEffect;
 use agentstudio_link_quiche::{
-    DaemonCommand, GatewayCommand, GatewayOutput, NegativeControls, SourceEvent, WindowProfile,
+    DaemonCommand, GatewayCommand, GatewayOutput, HistoryWrite, NegativeControls, SourceEvent,
+    WindowProfile,
 };
 use agentstudio_link_wire::limits::{
     DAEMON_TRACKED_MEMORY_BYTES, GATEWAY_TRACKED_MEMORY_BYTES, MAX_ITEM_BYTES, MAX_LINK_BODY_BYTES,
     OFFER_PIECE_BYTES, RELEASE_TIME,
 };
 use agentstudio_link_wire::{
-    ConnectionNumber, EventNumber, FramingError, LinkFrame, LinkMessage, PageEnd,
+    ConnectionNumber, EventNumber, FollowEnd, FramingError, LinkFrame, LinkMessage, PageEnd,
     PageFailureReason, RequestId, WireVersion, encode_link_frame,
 };
 use tokio::time::Instant;
@@ -151,32 +153,39 @@ fn assert_memory(pair: &LinkPair) {
 /// What V8's shaped-path offer and order oracle reads from one switch.
 #[derive(Debug)]
 pub struct SwitchOutcome {
-    /// From the new session's first offer to its last, no piece of the old
-    /// page went in between (its 30 KB page never fills a stream window, so
-    /// it is never blocked; an old piece offered before the new session had
-    /// anything ready is allowed: an empty rank is skipped, R13).
-    pub new_session_offered_ahead_of_the_old_page: bool,
+    /// Bytes of the old page the daemon wrote after the new session's
+    /// request arrived and before the new session's last write: what the
+    /// switch waited behind. The new session's 30 KB page is ready from its
+    /// request on and never fills a stream window, so the product writes
+    /// none (an empty rank is skipped only when it is empty, R13).
+    pub old_page_bytes_ahead_of_the_new_session: usize,
     pub largest_history_write: usize,
     pub new_session_published_first: bool,
+    /// From the new request to the new session's page being shown.
+    pub new_page_shown_after: Duration,
 }
 
 impl SwitchOutcome {
-    /// V8: the new session's bytes leave ahead of the rest of the old page,
-    /// and no single write of history is larger than one piece.
+    /// V8: the new session's bytes leave ahead of the rest of the old page
+    /// (it is ready from the moment its request arrives, so no byte of the
+    /// old page may be written before its last), and no single write of
+    /// history is larger than one piece.
     pub fn passes_offer_and_order_oracle(&self) -> bool {
-        self.new_session_offered_ahead_of_the_old_page
+        self.old_page_bytes_ahead_of_the_new_session == 0
             && self.largest_history_write <= OFFER_PIECE_BYTES
     }
 }
 
-/// True when the on-screen offers form one unbroken run.
-fn offered_ahead(order: &[(u64, bool)]) -> bool {
-    let first = order.iter().position(|(_, on_screen)| *on_screen);
-    let last = order.iter().rposition(|(_, on_screen)| *on_screen);
-    match (first, last) {
-        (Some(first), Some(last)) => order[first..=last].iter().all(|(_, on_screen)| *on_screen),
-        _ => false,
-    }
+/// Old-page bytes written before the new session's last write.
+fn old_bytes_ahead(order: &[HistoryWrite]) -> usize {
+    let Some(last) = order.iter().rposition(|write| write.on_screen) else {
+        return order.iter().map(|write| write.bytes).sum();
+    };
+    order[..last]
+        .iter()
+        .filter(|write| !write.on_screen)
+        .map(|write| write.bytes)
+        .sum()
 }
 
 /// On the slowed path, a 1 MB page of session a is in flight; the screen
@@ -203,42 +212,61 @@ pub async fn switch_on_the_slowed_path(daemon_controls: NegativeControls) -> Swi
     pair.reads_started(&[RequestId(1)]).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let switched = Instant::now();
+    // The request names the switch, so the daemon applies it, and starts
+    // its record of history writes, in the same step that makes the new
+    // session's page ready. The switch message follows and changes nothing.
     pair.send(GatewayCommand::RequestPage(newest_page(
         2,
         "b",
         &focus(2, "b"),
     )));
+    pair.reads_started(&[RequestId(2)]).await;
     pair.send(GatewayCommand::Switch(focus(2, "b")));
-    let first = pair
-        .expect(|output| match output {
-            GatewayOutput::PagePublished { request, .. } => Some(*request),
-            _ => None,
-        })
-        .await;
-    println!(
-        "first page after the switch: {first:?} in {:?}",
-        switched.elapsed()
-    );
-    let stats = pair.daemon.stats();
-    println!(
-        "daemon offers after the switch (stream, on screen): {:?}; largest history write {} B",
-        stats.offered_order.iter().take(12).collect::<Vec<_>>(),
-        stats.largest_history_write
-    );
+    let mut first = None;
+    let mut new_page_shown_after = None;
+    while new_page_shown_after.is_none() {
+        let published = pair
+            .expect(|output| match output {
+                GatewayOutput::PagePublished { request, .. } => Some(*request),
+                _ => None,
+            })
+            .await
+            .expect("the new session's page is shown");
+        first.get_or_insert(published);
+        if published == RequestId(2) {
+            new_page_shown_after = Some(switched.elapsed());
+        }
+    }
+    let new_page_shown_after = new_page_shown_after.unwrap_or_default();
     // Let the new session's page drain fully before the order is read.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let stats = pair.daemon.stats();
-    SwitchOutcome {
-        new_session_offered_ahead_of_the_old_page: offered_ahead(&stats.offered_order),
+    let outcome = SwitchOutcome {
+        old_page_bytes_ahead_of_the_new_session: old_bytes_ahead(&stats.offered_order),
         largest_history_write: stats.largest_history_write,
         new_session_published_first: first == Some(RequestId(2)),
-    }
+        new_page_shown_after,
+    };
+    println!(
+        "switch on the slowed path ({}): first writes after the request {:?}; {outcome:?}",
+        if daemon_controls.whole_page_writes {
+            "whole-page writes"
+        } else {
+            "product"
+        },
+        stats.offered_order.iter().take(8).collect::<Vec<_>>(),
+    );
+    outcome
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v8_on_the_slowed_path_a_switch_puts_the_new_session_first_in_pieces() {
     let outcome = switch_on_the_slowed_path(NegativeControls::none()).await;
     assert!(outcome.passes_offer_and_order_oracle(), "{outcome:?}");
+    assert_eq!(
+        outcome.old_page_bytes_ahead_of_the_new_session, 0,
+        "nothing of the old page is written until the new session's page is: {outcome:?}"
+    );
     assert!(outcome.new_session_published_first, "{outcome:?}");
 }
 
@@ -369,17 +397,52 @@ async fn v8_a_follow_the_gateway_stops_reading_for_a_minute_is_cut_off_within_me
         "the daemon cuts the follow off"
     );
     pair.send(GatewayCommand::ResumeFollowReading);
-    let ended = pair
+    // What the gateway reads after resuming: the events queued before the
+    // cut-off, then the follow's named ending on the wire, then the follow
+    // machine's answer to it. Nothing written after the cut-off arrives.
+    let mut ending = None;
+    let mut last_event = warm_up.last;
+    while ending.is_none() {
+        let output = pair
+            .expect(|output| match output {
+                GatewayOutput::LiveEvent { .. } | GatewayOutput::FollowEnded(_) => {
+                    Some(output.clone())
+                }
+                _ => None,
+            })
+            .await
+            .expect("the cut-off reaches the gateway");
+        match output {
+            GatewayOutput::LiveEvent { event, .. } => {
+                assert_eq!(event.0, last_event + 1, "in order, once, up to the cut-off");
+                last_event = event.0;
+            }
+            GatewayOutput::FollowEnded(end) => ending = Some(end),
+            _ => {}
+        }
+    }
+    let effect = pair
         .expect(|output| match output {
             GatewayOutput::Follow(effect) => Some(*effect),
             _ => None,
         })
         .await;
-    println!("the gateway's follow after resuming: {ended:?}");
-    assert!(
-        ended.is_some(),
-        "the cut-off reaches the gateway as a named ending"
+    println!(
+        "the gateway after resuming: events through {last_event} of {}, wire ending {ending:?}, \
+         then {effect:?}",
+        run.last
     );
+    assert_eq!(
+        ending,
+        Some(FollowEnd::Continue),
+        "the daemon's cut-off is the named ending continue (R17)"
+    );
+    assert_eq!(
+        effect,
+        Some(FollowEffect::NeedBaseline),
+        "nothing was witnessed, so the gateway takes a new witnessed baseline"
+    );
+    assert!(last_event < run.last, "the follow was cut off, not drained");
     assert_memory(&pair);
 }
 
