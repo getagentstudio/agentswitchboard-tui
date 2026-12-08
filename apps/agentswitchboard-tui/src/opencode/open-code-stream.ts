@@ -2,41 +2,82 @@ import type { LocationPublicRef, OpenCodeEvent } from "#opencode-client";
 import type { CompositionTrace } from "#app/launch/launch-transport";
 import type { TranscriptEvent } from "#app/session/session-attachment";
 
-type StreamWriter = (bytes: string) => void;
+interface StreamListener {
+  readonly send: (bytes: string) => void;
+  readonly close: () => void;
+}
+
 type AttachmentWarning = Extract<OpenCodeEvent, { type: "tui.toast.show" }>;
 
+export interface OpenCodeStreamOptions {
+  readonly keepaliveIntervalMs?: number;
+  readonly onReconnect?: () => void;
+}
+
 export class OpenCodeStream {
-  private readonly listeners = new Set<StreamWriter>();
+  private readonly listeners = new Set<StreamListener>();
   private sequence = 0;
+  private openCount = 0;
   private warning?: AttachmentWarning;
   private readonly seen: Set<string>;
   private readonly encoder = new TextEncoder();
+  private readonly keepaliveIntervalMs: number;
+  private readonly onReconnect?: () => void;
 
   constructor(
     private readonly trace: CompositionTrace,
     private readonly location: LocationPublicRef,
     existingEntries: readonly { readonly id: string }[] = [],
+    options?: OpenCodeStreamOptions,
   ) {
     this.seen = new Set(existingEntries.map((entry) => entry.id));
+    this.keepaliveIntervalMs = options?.keepaliveIntervalMs ?? 15_000;
+    this.onReconnect = options?.onReconnect;
+  }
+
+  listenerCount(): number {
+    return this.listeners.size;
+  }
+
+  openCountTotal(): number {
+    return this.openCount;
+  }
+
+  markMessageLoaded(messageId: string): void {
+    this.seen.add(messageId);
   }
 
   open(signal: AbortSignal): Response {
     let cleanup: () => void = (): void => {};
+    let closed = false;
+    const isReconnect = this.openCount > 0;
+    this.openCount += 1;
+
     const body = new ReadableStream<Uint8Array>({
       start: (controller): void => {
-        const send: StreamWriter = (bytes): void => controller.enqueue(this.encoder.encode(bytes));
+        const send = (bytes: string): void => {
+          if (closed) return;
+          controller.enqueue(this.encoder.encode(bytes));
+        };
+        const stop = (): void => {
+          if (closed) return;
+          closed = true;
+          cleanup();
+          try {
+            controller.close();
+          } catch {
+            // Stream controller already closed.
+          }
+        };
+        const listener: StreamListener = { send, close: stop };
         const keepalive = setInterval((): void => {
           send(": keepalive\n\n");
           this.trace({ kind: "sse-keepalive" });
-        }, 15_000);
+        }, this.keepaliveIntervalMs);
 
-        const stop = (): void => {
-          cleanup();
-          controller.close();
-        };
         cleanup = (): void => {
           clearInterval(keepalive);
-          this.listeners.delete(send);
+          this.listeners.delete(listener);
           signal.removeEventListener("abort", stop);
           cleanup = (): void => {};
           this.trace({ kind: "sse-closed" });
@@ -49,21 +90,84 @@ export class OpenCodeStream {
         signal.addEventListener("abort", stop, { once: true });
 
         const connected = {
-          id: "evt_fixture_connected",
+          id: `evt_fixture_connected_${this.openCount}`,
           type: "server.connected",
           data: {},
         } satisfies OpenCodeEvent;
-        send(encodeEvent(connected));
+        send(encodeRawEvent(connected));
         // A terminal Gateway frame can arrive before OpenCode opens its SSE stream.
-        if (this.warning) send(encodeEvent(this.warning));
-        this.trace({ kind: "sse-connected" });
-        this.listeners.add(send);
+        if (this.warning) send(encodeRawEvent(this.warning));
+        this.trace({ kind: "sse-connected", reconnect: isReconnect });
+        this.listeners.add(listener);
+        if (isReconnect) {
+          this.onReconnect?.();
+        }
       },
       cancel(): void {
+        closed = true;
         cleanup();
       },
     });
     return new Response(body, { headers: { "content-type": "text/event-stream" } });
+  }
+
+  /**
+   * Simulate or handle a failure of the screen's OWN local SSE stream (R27):
+   * closes all connected client streams so OpenCode's native reconnect runs and reloads open tabs.
+   * Distinct from a gateway link drop, which keeps client SSE streams open with keepalives.
+   */
+  forceDisconnectClientStreams(): void {
+    for (const listener of [...this.listeners]) {
+      listener.close();
+    }
+  }
+
+  /**
+   * Emit a plugin RPC event (`rpc.<rpcId>.<eventName>`) over the screen's SSE stream (R25).
+   * Always includes `location` so OpenCode routes it to our loaded TUI plugin.
+   */
+  emitRpcEvent(rpcId: string, eventName: string, data: unknown): void {
+    const event = {
+      id: `evt_rpc_${++this.sequence}`,
+      created: Date.now(),
+      type: `rpc.${rpcId}.${eventName}`,
+      location: this.location,
+      data,
+    };
+    this.sendRaw(event);
+  }
+
+  /**
+   * Emit an incremental text delta for the last text part of a loaded assistant message (R23).
+   */
+  publishTextDelta(sessionId: string, assistantMessageId: string, delta: string): void {
+    if (!this.seen.has(assistantMessageId)) {
+      // R21: Never emit step/text updates for a message the screen has not loaded.
+      return;
+    }
+    const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;
+    this.sendRaw({
+      id: `evt_delta_${durable.seq}`,
+      created: Date.now(),
+      durable,
+      type: "session.text.delta",
+      data: { sessionID: sessionId, assistantMessageID: assistantMessageId, ordinal: 0, text: delta },
+    });
+  }
+
+  /**
+   * Emit the full text so far for a loaded assistant message (R23 safe replacement).
+   */
+  publishTextFull(sessionId: string, assistantMessageId: string, text: string): void {
+    if (!this.seen.has(assistantMessageId)) return;
+    const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;
+    this.sendRaw({
+      id: `evt_full_${durable.seq}`,
+      created: Date.now(),
+      durable,
+      type: "session.text.ended",
+      data: { sessionID: sessionId, assistantMessageID: assistantMessageId, ordinal: 0, text },
+    });
   }
 
   publish(sessionId: string, event: TranscriptEvent): void {
@@ -95,8 +199,8 @@ export class OpenCodeStream {
           type: "session.step.started",
           data: {
             ...data,
-            agent: "fixture",
-            model: { id: "fixture", providerID: "fixture" },
+            agent: "switchboard",
+            model: { id: "switchboard", providerID: "switchboard" },
             started: created,
           },
         });
@@ -182,11 +286,15 @@ export class OpenCodeStream {
   }
 
   private send(event: OpenCodeEvent): void {
-    const bytes = encodeEvent(event);
-    for (const send of this.listeners) send(bytes);
+    this.sendRaw(event);
+  }
+
+  private sendRaw(event: Record<string, unknown>): void {
+    const bytes = encodeRawEvent(event);
+    for (const listener of this.listeners) listener.send(bytes);
   }
 }
 
-function encodeEvent(event: OpenCodeEvent): string {
+function encodeRawEvent(event: Record<string, unknown>): string {
   return `data: ${JSON.stringify(event)}\n\n`;
 }

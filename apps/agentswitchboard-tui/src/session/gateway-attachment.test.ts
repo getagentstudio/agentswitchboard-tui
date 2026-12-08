@@ -34,7 +34,18 @@ function createControlledClient(...observations: readonly GatewayFrame[]): Gatew
   async function* feed(): AsyncGenerator<GatewayFrame> {
     yield* observations;
   }
-  return { inspect: () => Effect.succeed(inspection), observe: () => Effect.succeed(feed()) };
+  return {
+    inspect: () => Effect.succeed(inspection),
+    observe: () => Effect.succeed(feed()),
+    readPage: () =>
+      Effect.succeed({
+        target,
+        epoch: 1n,
+        asOfSequence: 1n,
+        items: [],
+        hasMore: false,
+      }),
+  };
 }
 
 const cursor = (sequence: bigint): { readonly epoch: bigint; readonly sequence: bigint } => ({
@@ -54,6 +65,7 @@ test("does not make pre-cut history visible through the private attachment", asy
           item: { itemId: "msg_1", kind: { kind: "notice" }, text: "Partial" },
         },
       },
+      rawData: "{}",
     },
     { kind: "ended", reason: "completed" },
   );
@@ -75,6 +87,7 @@ test("advances across non-transcript records and applies assistant edits under o
         sequence: 2n,
         event: { kind: "turnStarted", turnId: "turn-1", inputId: "input-1" },
       },
+      rawData: "{}",
     },
     {
       kind: "resultSuffix",

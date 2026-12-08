@@ -115,10 +115,10 @@ test("only the explicit marker completes history and a result-only suffix is pub
   expect(afterCut.at(3)).toMatchObject({ records: [{ sequence: 101n }, { sequence: 102n }] });
 });
 
-test("rejects an entire terminal suffix if its replay diverges, skips a cursor or contains malformed data", async (): Promise<void> => {
+test("rejects an entire terminal suffix if its replay diverges, rewinds cursor or contains malformed data", async (): Promise<void> => {
   for (const [final, reason] of [
     [result(record(99n, "different")), "Divergent terminal replay"],
-    [result(record(100n), record(102n)), "missing a record"],
+    [result(record(100n), record(98n)), "unordered or divergent"],
     [
       result(record(100n), '{"sequence":101,"event":{"kind":"unknown"}}'),
       "Malformed Gateway terminal record",
@@ -137,6 +137,112 @@ test("rejects an entire terminal suffix if its replay diverges, skips a cursor o
     await expect(read()).rejects.toThrow(reason);
     expect(seen.map((entry) => entry.kind)).toEqual(["history", "snapshotEnd"]);
   }
+});
+
+test("R1/R4: accepts sparse strictly-increasing sequences while preserving nested tool input numbers untouched", async (): Promise<void> => {
+  const routerItemJson = JSON.stringify({
+    id: "item_raw_num",
+    turn: "turn-1",
+    order: "9007199254740993",
+    firstSeenAtMs: 1700000000000,
+    body: {
+      kind: "assistant",
+      group: { id: "grp-1", order: "9007199254740993" },
+      body: {
+        kind: "toolCall",
+        call: {
+          sourceName: { cut: false, text: "probe" },
+          kind: "other",
+          action: {
+            kind: "other",
+            input: {
+              kind: "value",
+              value: { epoch: 7, sequence: 9007199254740991, afterSequence: 42 },
+            },
+          },
+          state: { kind: "completed", output: { cut: false, text: "ok" } },
+          locations: [],
+        },
+      },
+    },
+  });
+  const sparseFirst = frame(
+    "item",
+    `{"phase":"history","cursor":${cursor(9_007_199_254_740_992n)},"record":{"sequence":9007199254740992,"event":{"kind":"sessionItem","item":${routerItemJson}}}}`,
+  );
+  const sparseSecond = item("history", 9_007_199_254_741_005n, "after sparse gap");
+  const observed = await Array.fromAsync(
+    frames(
+      sparseFirst,
+      sparseSecond,
+      frame("snapshotEnd", `{"cursor":${cursor(9_007_199_254_741_005n)}}`),
+      item("live", 9_007_199_254_741_020n, "sparse live"),
+      frame("ended", '{"reason":"completed"}'),
+    ),
+  );
+  expect(observed.map((entry) => entry.kind)).toEqual([
+    "history",
+    "history",
+    "snapshotEnd",
+    "live",
+    "ended",
+  ]);
+  const first = observed[0];
+  expect(first?.kind).toBe("history");
+  if (first?.kind === "history" && first.record.event.kind === "sessionItem") {
+    const body = first.record.event.item.body;
+    expect(body.kind).toBe("assistant");
+    if (
+      body.kind === "assistant" &&
+      body.body.kind === "toolCall" &&
+      body.body.call.action.kind === "other" &&
+      body.body.call.action.input.kind === "value"
+    ) {
+      const value = body.body.call.action.input.value as Record<string, unknown>;
+      expect(typeof value.epoch).toBe("number");
+      expect(value.epoch).toBe(7);
+      expect(typeof value.sequence).toBe("number");
+      expect(value.sequence).toBe(9007199254740991);
+      expect(typeof value.afterSequence).toBe("number");
+      expect(value.afterSequence).toBe(42);
+    }
+  }
+  // Divergent replay at an existing sparse position must still fail.
+  await expect(
+    Array.fromAsync(
+      frames(
+        item("history", 10n, "original"),
+        item("history", 25n, "next"),
+        item("history", 10n, "mutated"),
+        frame("ended", '{"reason":"completed"}'),
+      ),
+    ),
+  ).rejects.toThrow("Divergent replay");
+  // Out-of-order backwards sequence must still fail.
+  await expect(
+    Array.fromAsync(
+      frames(
+        item("history", 10n, "first"),
+        item("history", 25n, "second"),
+        item("history", 18n, "backwards"),
+        frame("ended", '{"reason":"completed"}'),
+      ),
+    ),
+  ).rejects.toThrow("cursor ordering");
+});
+
+test("R5: rejects protocolError SSE frames and frames exceeding 512 KiB with zero partial output", async (): Promise<void> => {
+  await expect(
+    Array.fromAsync(
+      frames(
+        frame("protocolError", '{"code":"frameTooLarge","message":"Item exceeded 512 KiB limit"}'),
+      ),
+    ),
+  ).rejects.toThrow("ProtocolError");
+  const over512KiB = "a".repeat(512 * 1024 + 1);
+  await expect(Array.fromAsync(frames(frame("heartbeat", over512KiB)))).rejects.toThrow(
+    "too large",
+  );
 });
 
 test("rejects early EOF, byte overflow and out-of-phase items, and accepts one explicit gap", async (): Promise<void> => {

@@ -1,6 +1,8 @@
 import { Effect } from "#gateway/effect-runtime";
 import type { GatewayClient } from "#gateway/transport/gateway-client";
 import type { GatewayRecord, GatewayTarget } from "#gateway/transport/gateway-frames";
+import type { GatewayPageReader } from "#app/opencode/publication-gate";
+import { stableMessageId } from "#app/session/item-mapping";
 import {
   type AttachmentAdmission,
   type AttachmentObservation,
@@ -99,10 +101,17 @@ export function createGatewayAttachment(client: GatewayClient): SessionAttachmen
             await frames.return(undefined);
           },
         });
+        const pageReader: GatewayPageReader = {
+          readPage(query, signal) {
+            const effectiveSignal = signal ?? lifetime.signal;
+            return Effect.runPromise(client.readPage(target, query, effectiveSignal));
+          },
+        };
         return {
           kind: "attached",
           attachment: {
             observations,
+            pageReader,
             close(): void {
               openDeadline.removeEventListener("abort", opening);
               lifetime.abort();
@@ -161,6 +170,42 @@ function projectRecord(
       return { kind: "turn", status: "busy" };
     case "turnEnded":
       return { kind: "turn", status: "idle" };
+    case "sessionItem": {
+      const item = event.item;
+      const body = item.body;
+      const id =
+        body.kind === "assistant" ? stableMessageId(body.group.id) : stableMessageId(item.id);
+      const kind: TranscriptEntry["kind"] =
+        body.kind === "user" ? "user" : body.kind === "assistant" ? "assistant" : "notice";
+      const text =
+        body.kind === "user"
+          ? body.body.text.text
+          : body.kind === "assistant"
+            ? body.body.kind === "message" || body.body.kind === "thinking"
+              ? body.body.text.text
+              : body.body.kind === "other"
+                ? body.body.text ?? body.body.sourceKind
+                : `[${body.body.kind}]`
+            : body.body.kind === "notice" || body.body.kind === "settingChange"
+              ? body.body.text
+              : body.body.kind === "oversizedNotice"
+                ? `Item omitted (${body.body.originalKind})`
+                : body.body.kind === "other"
+                  ? body.body.text ?? body.body.sourceKind
+                  : "";
+      if (body.kind === "session" && body.body.kind === "usage") {
+        return { kind: "progress" };
+      }
+      const entry = {
+        id,
+        text,
+        kind,
+        created: item.firstSeenAtMs,
+        completed: true,
+      } satisfies TranscriptEntry;
+      entries.set(entry.id, entry);
+      return { kind: "entry", entry };
+    }
     case "resyncRequired":
       throw new Error("Expected a Gateway gap for resync");
     default: {

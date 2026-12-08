@@ -1,13 +1,17 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::observation_records::{Cursor, EndReason, GapReason, OrderedRecord};
+use crate::{
+    observation_records::{Cursor, EndReason, GapReason, OrderedRecord},
+    session_contract::SessionRef,
+};
 
 pub const VERSION_HEADER: &str = "agentstudio-wire-version";
 pub const WIRE_VERSION: &str = "1";
 pub const REQUEST_BYTES: usize = 256 * 1024;
 pub const RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-pub const SSE_DATA_BYTES: usize = 1024 * 1024;
+pub const MAX_ITEM_FRAME_BYTES: usize = 512 * 1024;
+pub const SSE_DATA_BYTES: usize = MAX_ITEM_FRAME_BYTES;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
@@ -39,6 +43,7 @@ pub enum EnvelopeCode {
     InvalidFrame,
     ScopeDenied,
     FrameTooLarge,
+    ProtocolError,
     Unavailable,
 }
 
@@ -144,4 +149,172 @@ pub struct EndedFrame {
 #[serde(rename_all = "camelCase")]
 pub struct HeartbeatFrame {
     pub server_ts_ms: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProtocolErrorFrame {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadPageArguments {
+    pub target: SessionRef,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_sequence: Option<u64>,
+    pub limit: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadPageResult {
+    pub target: SessionRef,
+    pub epoch: u64,
+    pub as_of_sequence: u64,
+    pub items: Vec<OrderedRecord>,
+    pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oldest_sequence: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newest_sequence: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PluginLinkState {
+    Connected,
+    Reconnecting { as_of_ms: u64 },
+    CatchingUp { as_of_ms: u64 },
+    Lost { reason: String, as_of_ms: u64 },
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PluginApprovalState {
+    None,
+    Unavailable { reason: String },
+    WaitingApproval { count: u32, message: String },
+    WaitingQuestion { count: u32, message: String },
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginStatusRequest {
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginStatusResponse {
+    pub link: PluginLinkState,
+    pub approval: PluginApprovalState,
+    pub stale_session_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginStaleEvent {
+    pub session_id: String,
+    pub reason: String,
+    pub refresh_now: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginLoadKind {
+    First,
+    Older,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginWitnessBeginEvent {
+    pub group_id: String,
+    pub kind: PluginLoadKind,
+    pub session_id: String,
+    pub machine_id: String,
+    pub consumer_id: String,
+    pub link_id: String,
+    pub attachment_id: String,
+    pub history_id: String,
+    pub generation: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginWitnessAckRequest {
+    pub group_id: String,
+    pub session_id: String,
+    pub machine_id: String,
+    pub consumer_id: String,
+    pub link_id: String,
+    pub attachment_id: String,
+    pub history_id: String,
+    pub generation: u64,
+    pub accepted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginWitnessAckResponse {
+    pub recorded: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginWitnessCheckEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    pub marker_nonce: String,
+    pub session_id: String,
+    pub machine_id: String,
+    pub consumer_id: String,
+    pub link_id: String,
+    pub attachment_id: String,
+    pub history_id: String,
+    pub generation: u64,
+    pub range_start: String,
+    pub range_end: String,
+    pub expect_digest: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginWitnessAnswerRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    pub marker_nonce: String,
+    pub session_id: String,
+    pub machine_id: String,
+    pub consumer_id: String,
+    pub link_id: String,
+    pub attachment_id: String,
+    pub history_id: String,
+    pub generation: u64,
+    pub range_start: String,
+    pub range_end: String,
+    pub matched: bool,
+    pub actual_digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginWitnessAnswerResponse {
+    pub accepted: bool,
 }

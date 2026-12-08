@@ -20,9 +20,9 @@ use tokio_util::sync::CancellationToken;
 
 use agentstudio_gateway_contract::{
     local_gateway_wire::{
-        EnvelopeCode, EnvelopeError, EnvelopeRefusal, REQUEST_BYTES, RESPONSE_BYTES, RequestId,
-        SSE_DATA_BYTES, TextContent, ToolRequest, ToolResponse, ToolResult, VERSION_HEADER,
-        WIRE_VERSION,
+        EnvelopeCode, EnvelopeError, EnvelopeRefusal, REQUEST_BYTES, RESPONSE_BYTES,
+        ReadPageArguments, RequestId, TextContent, ToolRequest, ToolResponse, ToolResult,
+        VERSION_HEADER, WIRE_VERSION,
     },
     session_contract::{InspectArguments, ObserveArguments, SessionRef},
 };
@@ -221,7 +221,7 @@ async fn dispatch(
             }
             if arguments.timeout_seconds == 0
                 || !(1..=4096).contains(&arguments.max_events)
-                || !(1..=SSE_DATA_BYTES).contains(&arguments.max_bytes)
+                || !(1..=RESPONSE_BYTES).contains(&arguments.max_bytes)
                 || arguments.after_sequence.is_some()
                 || arguments.epoch.is_some()
                 || !parts
@@ -246,6 +246,26 @@ async fn dispatch(
                 Ok(observation) => {
                     encode_observation(observation, cancellation, id, target, limits)
                 }
+                Err(error) => encode_source_error(id, error),
+            }
+        }
+        "session_read_page" => {
+            let Ok(arguments) = serde_json::from_str::<ReadPageArguments>(params.arguments.get())
+            else {
+                return refusal(EnvelopeCode::InvalidFrame);
+            };
+            if !arguments.target.is_valid() || &arguments.target != allowed_target {
+                return refusal(EnvelopeCode::ScopeDenied);
+            }
+            if !(1..=64).contains(&arguments.limit) {
+                return refusal(EnvelopeCode::InvalidFrame);
+            }
+            eprintln!(
+                "gateway-dispatch tool=session_read_page request={id:?} before={:?} limit={}",
+                arguments.before_sequence, arguments.limit
+            );
+            match source.read_page(arguments).await {
+                Ok(result) => encode_tool_response(id, result, false),
                 Err(error) => encode_source_error(id, error),
             }
         }
@@ -310,6 +330,10 @@ fn refusal(code: EnvelopeCode) -> GatewayResponse {
         EnvelopeCode::FrameTooLarge => (
             StatusCode::PAYLOAD_TOO_LARGE,
             "Gateway frame exceeds its byte limit",
+        ),
+        EnvelopeCode::ProtocolError => (
+            StatusCode::BAD_GATEWAY,
+            "Gateway source violated the 512 KiB item frame protocol limit",
         ),
         EnvelopeCode::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "Gateway is unavailable"),
     };

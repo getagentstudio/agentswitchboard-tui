@@ -28,7 +28,6 @@ export class SessionProjection {
     if (event.cursor.epoch < this.cursor.epoch) return { kind: "duplicate" };
     if (event.cursor.epoch !== this.cursor.epoch) return { kind: "invalidated" };
     if (event.cursor.sequence <= this.cursor.sequence) return { kind: "duplicate" };
-    if (event.cursor.sequence !== this.cursor.sequence + 1n) return { kind: "invalidated" };
     this.cursor = event.cursor;
     if (event.kind === "entry") {
       const previous = this.entryPositions.get(event.entry.id);

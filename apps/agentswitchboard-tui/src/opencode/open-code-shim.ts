@@ -8,40 +8,72 @@ import type {
   ProviderInfo,
   ServerInfo,
   SessionInfo,
-  SessionMessageInfo,
   SessionMessagesResponse,
   SessionsResponse,
   VcsGetOutput,
 } from "#opencode-client";
 import { Schema } from "#gateway/effect-runtime";
+import { parseWireJson } from "#gateway/contract/exact-u64";
+import {
+  PluginStatusRequest,
+  PluginWitnessAckRequest,
+  PluginWitnessAnswerRequest,
+} from "#gateway/contract/generated-contract";
 import type { CompositionTrace, InProcessFetch } from "#app/launch/launch-transport";
 import type { OpenCodeStream } from "#app/opencode/open-code-stream";
-import type { AttachedSession, TranscriptEntry } from "#app/session/session-attachment";
-import type { SessionProjection } from "#app/session/session-projection";
+import type { SessionPublicationGate } from "#app/opencode/publication-gate";
+import {
+  SWITCHBOARD_PLUGIN_RPC_ID,
+  type PluginApprovalState,
+  type PluginLinkState,
+  type PluginStatusResponse,
+} from "#app/plugins/generated-plugin-contract";
+import type { AttachedSession } from "#app/session/session-attachment";
 
-interface ShimOptions {
-  readonly attached: AttachedSession;
-  readonly temporaryDirectory: string;
-  readonly projection: SessionProjection;
-  readonly events: OpenCodeStream;
-  readonly trace: CompositionTrace;
+export interface PluginEntryDescriptor {
+  readonly id: string;
+  readonly path: string;
 }
 
-const fixtureModel = { id: "fixture", providerID: "fixture" };
-const fixtureAgent = {
-  id: "fixture",
-  name: "Fixture",
-  model: fixtureModel,
+export interface ShimStatusController {
+  setLinkState(link: PluginLinkState): void;
+  setApprovalState(approval: PluginApprovalState): void;
+  markSessionStale(sessionId: string, reason: string, refreshNow?: boolean): void;
+  clearSessionStale(sessionId: string): void;
+  getStatus(): PluginStatusResponse;
+  getRefusedWriteCount(): number;
+}
+
+export interface ShimOptions {
+  readonly attached: AttachedSession;
+  readonly additionalSessions?: readonly AttachedSession[];
+  readonly temporaryDirectory: string;
+  readonly publicationGate: SessionPublicationGate;
+  readonly additionalGates?: ReadonlyMap<string, SessionPublicationGate>;
+  readonly events: OpenCodeStream;
+  readonly trace: CompositionTrace;
+  readonly pluginDirectory?: string;
+  readonly extraPlugins?: readonly PluginEntryDescriptor[];
+  readonly initialLinkState?: PluginLinkState;
+  readonly initialApprovalState?: PluginApprovalState;
+  readonly onPluginRpcCall?: (method: string, payload: unknown) => void;
+}
+
+const switchboardModel = { id: "switchboard", providerID: "switchboard" };
+const switchboardAgent = {
+  id: "switchboard",
+  name: "Switchboard",
+  model: switchboardModel,
   request: { settings: {}, headers: {}, body: {} },
   mode: "primary",
   hidden: false,
   permissions: [],
 } satisfies AgentInfo;
-const fixtureCatalog = [
+const switchboardCatalog = [
   {
-    ...fixtureModel,
-    modelID: fixtureModel.id,
-    name: "Fixture model",
+    ...switchboardModel,
+    modelID: switchboardModel.id,
+    name: "Switchboard model",
     status: "active",
     enabled: true,
     capabilities: { tools: false, input: ["text"], output: ["text"] },
@@ -51,12 +83,12 @@ const fixtureCatalog = [
     cost: [],
   },
 ] satisfies ModelInfo[];
-const fixtureProviders = [
+const switchboardProviders = [
   {
-    id: fixtureModel.providerID,
-    name: "In-process fixture",
+    id: switchboardModel.providerID,
+    name: "Switchboard Gateway",
     activation: "enabled",
-    package: "fixture",
+    package: "switchboard",
   },
 ] satisfies ProviderInfo[];
 const emptyLocationLists = new Set([
@@ -67,11 +99,11 @@ const emptyLocationLists = new Set([
   "/api/reference",
   "/api/shell",
   "/api/form",
-  "/api/plugin",
   "/api/vcs/status",
   "/api/vcs/branch",
   "/api/vcs/diff",
 ]);
+
 const pageQuery = Schema.Struct({
   limit: Schema.optionalKey(
     Schema.NumberFromString.check(
@@ -99,7 +131,20 @@ const pageQuery = Schema.Struct({
   cursor: Schema.optionalKey(Schema.String),
 });
 
-export function createOpenCodeShim(options: ShimOptions): InProcessFetch {
+export interface OpenCodeShimHandle {
+  readonly fetch: InProcessFetch;
+  readonly status: ShimStatusController;
+}
+
+/**
+ * Create the Stage 1 OpenCode HTTP/SSE shim (R20-R29, R52, R53):
+ * - Keeps NO session history store of its own; every `/api/session/:id/message`
+ *   request flows through `SessionPublicationGate` backed by the real local gateway.
+ * - Lists our effect-free local plugins via `GET /api/plugin`.
+ * - Allowlists ONLY our plugin's typed RPC routes (`POST /api/rpc/switchboard.stage1/*`)
+ *   and refuses every other M3 write with zero gateway forwarding.
+ */
+export function createOpenCodeShimWithController(options: ShimOptions): OpenCodeShimHandle {
   const { attached } = options;
   const { directory, projectId, name } = attached.workspace;
   const fixtureLocation = { directory };
@@ -116,24 +161,94 @@ export function createOpenCodeShim(options: ShimOptions): InProcessFetch {
   } satisfies LocationPublicInfo;
   const atLocation = <ResponseData>(data: ResponseData): Response =>
     Response.json({ location: fixtureLocation, data });
-  const session = {
-    id: attached.id,
-    projectID: projectId,
-    location: fixtureLocation,
-    agent: fixtureAgent.id,
-    model: fixtureModel,
-    title: attached.title,
+
+  const toSessionInfo = (item: AttachedSession): SessionInfo => ({
+    id: item.id,
+    projectID: item.workspace.projectId,
+    location: { directory: item.workspace.directory },
+    agent: switchboardAgent.id,
+    model: switchboardModel,
+    title: item.title,
     cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-    time: { created: attached.created, updated: attached.created },
-  } satisfies SessionInfo;
-  const sessionPath = `/api/session/${encodeURIComponent(session.id)}`;
+    time: { created: item.created, updated: item.created },
+  });
 
-  return (request): Response => {
+  const allSessions = [attached, ...(options.additionalSessions ?? [])];
+  const sessionsById = new Map<string, SessionInfo>(
+    allSessions.map((item) => [item.id, toSessionInfo(item)]),
+  );
+  const gatesById = new Map<string, SessionPublicationGate>([[attached.id, options.publicationGate]]);
+  if (options.additionalGates) {
+    for (const [id, gate] of options.additionalGates) gatesById.set(id, gate);
+  }
+
+  let currentLink: PluginLinkState = options.initialLinkState ?? { kind: "connected" };
+  let currentApproval: PluginApprovalState = options.initialApprovalState ?? { kind: "none" };
+  const staleIds = new Set<string>();
+  let refusedWriteCount = 0;
+
+  const statusPayload = (): PluginStatusResponse => ({
+    link: currentLink,
+    approval: currentApproval,
+    staleSessionIds: [...staleIds],
+  });
+
+  const broadcastStatus = (): void => {
+    options.events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "statusChanged", statusPayload());
+  };
+
+  const statusController: ShimStatusController = {
+    setLinkState(link): void {
+      currentLink = link;
+      broadcastStatus();
+    },
+    setApprovalState(approval): void {
+      currentApproval = approval;
+      broadcastStatus();
+    },
+    markSessionStale(sessionId, reason, refreshNow = false): void {
+      staleIds.add(sessionId);
+      options.events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", {
+        sessionId,
+        reason,
+        refreshNow,
+      });
+      broadcastStatus();
+    },
+    clearSessionStale(sessionId): void {
+      if (staleIds.delete(sessionId)) broadcastStatus();
+    },
+    getStatus: statusPayload,
+    getRefusedWriteCount: (): number => refusedWriteCount,
+  };
+
+  const pluginInventory = (): readonly Record<string, unknown>[] => {
+    const entries: Record<string, unknown>[] = [];
+    if (options.pluginDirectory) {
+      entries.push({
+        id: SWITCHBOARD_PLUGIN_RPC_ID,
+        source: { type: "local", path: options.pluginDirectory },
+        features: { tui: true },
+        state: { status: "active" },
+      });
+    }
+    for (const extra of options.extraPlugins ?? []) {
+      entries.push({
+        id: extra.id,
+        source: { type: "local", path: extra.path },
+        features: { tui: true },
+        state: { status: "active" },
+      });
+    }
+    return entries;
+  };
+
+  const routeFetch: InProcessFetch = async (request): Promise<Response> => {
     const url = new URL(request.url);
     const pathname = url.pathname;
     const query = url.searchParams;
-    const response = respond();
+    const response = await respond();
     options.trace({
       kind: "route",
       method: request.method,
@@ -142,23 +257,50 @@ export function createOpenCodeShim(options: ShimOptions): InProcessFetch {
     });
     return response;
 
-    function respond(): Response {
+    async function respond(): Promise<Response> {
       if (request.method === "POST" && pathname === "/api/rpc/opencode.goal/get") {
         return unavailable();
       }
+
+      // Allowlist ONLY our typed Stage 1 plugin RPC calls in M3 (R25, R28).
+      const rpcPrefix = `/api/rpc/${SWITCHBOARD_PLUGIN_RPC_ID}/`;
+      if (request.method === "POST" && pathname.startsWith(rpcPrefix)) {
+        const method = pathname.slice(rpcPrefix.length);
+        return handlePluginRpc(method, request);
+      }
+
+      // Refuse EVERY other non-GET write in M3 read-only mode (R28).
       if (request.method !== "GET") {
-        return refuse(400, "BadRequest", "Session mutations are disabled in attach-only mode");
+        refusedWriteCount += 1;
+        options.trace({ kind: "m3-write-refused", method: request.method, path: pathname });
+        return refuse(400, "BadRequest", "Session mutations are disabled in M3 read-only mode");
       }
-      if (
-        pathname.startsWith("/api/session/") &&
-        pathname !== "/api/session/active" &&
-        pathname !== sessionPath &&
-        !pathname.startsWith(`${sessionPath}/`)
-      ) {
-        return refuse(404, "NotFound", "Session is outside this attachment");
+
+      const sessionMatch = /^\/api\/session\/([^/]+)(\/.*)?$/.exec(pathname);
+      if (sessionMatch && pathname !== "/api/session/active") {
+        const sessionId = decodeURIComponent(sessionMatch[1]!);
+        const subroute = sessionMatch[2] ?? "";
+        const info = sessionsById.get(sessionId);
+        if (!info) {
+          return refuse(404, "NotFound", "Session is outside this attachment");
+        }
+        if (subroute === "") {
+          return Response.json({ data: info });
+        }
+        if (subroute === "/message") {
+          const gate = gatesById.get(sessionId);
+          if (!gate) return refuse(404, "NotFound", "Session gate unavailable");
+          return handleTranscriptPage(gate, query, request.signal);
+        }
+        if (subroute === "/inbox" || subroute === "/form" || subroute === "/permission") {
+          // R28: Never list waiting approvals or forms to OpenCode's composer-blocking prompt in M3.
+          return Response.json({ data: [] });
+        }
+        return unavailable();
       }
+
       const requestedSession = query.get("sessionID");
-      if (requestedSession !== null && requestedSession !== session.id) {
+      if (requestedSession !== null && !sessionsById.has(requestedSession)) {
         return refuse(404, "NotFound", "Session is outside this attachment");
       }
 
@@ -179,20 +321,20 @@ export function createOpenCodeShim(options: ShimOptions): InProcessFetch {
           return Response.json(location);
         case "/api/event":
           return options.events.open(request.signal);
-        case "/api/session":
+        case "/api/plugin":
           return Response.json({
-            data: sessionMatches(query, session) ? [session] : [],
+            location,
+            data: pluginInventory(),
+          });
+        case "/api/session": {
+          const matched = [...sessionsById.values()].filter((item) => sessionMatches(query, item));
+          return Response.json({
+            data: matched,
             cursor: {},
           } satisfies SessionsResponse);
+        }
         case "/api/session/active":
           return Response.json({ data: {} });
-        case sessionPath:
-          return Response.json({ data: session });
-        case `${sessionPath}/message`:
-          return transcriptPage(options.projection, query);
-        case `${sessionPath}/inbox`:
-        case `${sessionPath}/form`:
-        case `${sessionPath}/permission`:
         case "/api/permission/request":
         case "/api/permission/saved":
           return Response.json({ data: [] });
@@ -211,76 +353,138 @@ export function createOpenCodeShim(options: ShimOptions): InProcessFetch {
             data: { resources: [], templates: [] },
           } satisfies McpResourceCatalogOutput);
         case "/api/experimental/migration/v1":
-          // A fresh fixture profile has no v1 state to migrate.
           return Response.json({
             status: "completed",
           } satisfies ExperimentalMigrationV1StatusOutput);
         case "/api/agent":
-          return atLocation([fixtureAgent]);
+          return atLocation([switchboardAgent]);
         case "/api/model":
-          return atLocation(fixtureCatalog);
+          return atLocation(switchboardCatalog);
         case "/api/provider":
-          return atLocation(fixtureProviders);
+          return atLocation(switchboardProviders);
         default:
           return emptyLocationLists.has(pathname) ? atLocation([]) : unavailable();
       }
     }
+
+    async function handlePluginRpc(method: string, req: Request): Promise<Response> {
+      let bodyText: string;
+      let parsed: unknown;
+      try {
+        bodyText = await req.text();
+        parsed = parseWireJson(bodyText);
+      } catch {
+        return refuse(400, "BadRequest", "Invalid plugin RPC JSON payload");
+      }
+      // OpenCode's RPC channel wraps method inputs in `{ input: <payload> }` (protocol/src/groups/rpc.ts).
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        Array.isArray(parsed) ||
+        !("input" in parsed)
+      ) {
+        return refuse(400, "BadRequest", "Expected OpenCode RpcInput envelope { input }");
+      }
+      const raw = parsed.input;
+      const strict = { onExcessProperty: "error" } as const;
+      switch (method) {
+        case "status": {
+          let decoded: typeof PluginStatusRequest.Type;
+          try {
+            decoded = Schema.decodeUnknownSync(PluginStatusRequest, strict)(raw);
+          } catch {
+            return refuse(400, "BadRequest", "Invalid plugin status request");
+          }
+          options.onPluginRpcCall?.("status", decoded);
+          return Response.json({ output: statusPayload() });
+        }
+        case "witnessAck": {
+          let decoded: typeof PluginWitnessAckRequest.Type;
+          try {
+            decoded = Schema.decodeUnknownSync(PluginWitnessAckRequest, strict)(raw);
+          } catch {
+            return refuse(400, "BadRequest", "Invalid witnessAck payload");
+          }
+          options.onPluginRpcCall?.("witnessAck", decoded);
+          const gate = gatesById.get(decoded.sessionId);
+          const recorded = gate
+            ? gate.receiveWitnessAck({
+                ...decoded,
+                generation: Number(decoded.generation),
+              })
+            : false;
+          return Response.json({ output: { recorded } });
+        }
+        case "witnessAnswer": {
+          let decoded: typeof PluginWitnessAnswerRequest.Type;
+          try {
+            decoded = Schema.decodeUnknownSync(PluginWitnessAnswerRequest, strict)(raw);
+          } catch {
+            return refuse(400, "BadRequest", "Invalid witnessAnswer payload");
+          }
+          options.onPluginRpcCall?.("witnessAnswer", decoded);
+          const gate = gatesById.get(decoded.sessionId);
+          const accepted = gate
+            ? gate.receiveWitnessAnswer({
+                ...decoded,
+                generation: Number(decoded.generation),
+              })
+            : false;
+          if (accepted) statusController.clearSessionStale(decoded.sessionId);
+          return Response.json({ output: { accepted } });
+        }
+        default:
+          return refuse(404, "NotFound", `Unknown plugin RPC method: ${method}`);
+      }
+    }
   };
+
+  return { fetch: routeFetch, status: statusController };
+}
+
+export function createOpenCodeShim(options: ShimOptions): InProcessFetch {
+  return createOpenCodeShimWithController(options).fetch;
 }
 
 function sessionMatches(query: URLSearchParams, session: SessionInfo): boolean {
   const directory = query.get("directory");
   const projectId = query.get("projectID");
   const parentId = query.get("parentID");
+  const search = query.get("search");
   return (
     (directory === null || directory === session.location.directory) &&
     (projectId === null || projectId === session.projectID) &&
     (parentId === null || parentId === "null") &&
+    (search === null ||
+      search.trim().length === 0 ||
+      (session.title ?? "").toLowerCase().includes(search.trim().toLowerCase())) &&
     query.get("archived") !== "true"
   );
 }
 
-function transcriptPage(projection: SessionProjection, query: URLSearchParams): Response {
+async function handleTranscriptPage(
+  gate: SessionPublicationGate,
+  query: URLSearchParams,
+  signal: AbortSignal,
+): Promise<Response> {
   let decoded: typeof pageQuery.Type;
   try {
     decoded = Schema.decodeUnknownSync(pageQuery)(Object.fromEntries(query));
   } catch {
     return refuse(400, "BadRequest", "Invalid transcript page");
   }
-  const { limit = 50, order = "desc", cursor, type } = decoded;
-  const entries = projection
-    .history()
-    .map(toOpenCodeMessage)
-    .filter((message): boolean => !type || message.type === type);
-  if (order === "desc") entries.reverse();
-  const offset =
-    cursor === undefined ? 0 : entries.findIndex((entry): boolean => entry.id === cursor) + 1;
-  if (cursor !== undefined && offset === 0)
-    return refuse(400, "BadRequest", "Unknown transcript cursor");
-
-  const data = entries.slice(offset, offset + limit);
-  const next = offset + limit < entries.length ? data.at(-1)?.id : undefined;
-  return Response.json({ data, cursor: { next } } satisfies SessionMessagesResponse);
-}
-
-function toOpenCodeMessage(entry: TranscriptEntry): SessionMessageInfo {
-  const message = { id: entry.id, time: { created: entry.created }, text: entry.text };
-  switch (entry.kind) {
-    case "user":
-      return { ...message, type: "user" };
-    case "notice":
-      return { ...message, type: "synthetic", description: entry.text };
-    case "assistant":
-      return {
-        id: entry.id,
-        type: "assistant",
-        time: { created: entry.created, ...(entry.completed ? { completed: entry.created } : {}) },
-        agent: fixtureAgent.id,
-        model: fixtureModel,
-        content: [{ type: "text", text: entry.text }],
-        ...(entry.completed ? { finish: "stop" } : {}),
-      };
+  const { limit = 20, order = "desc", cursor, type } = decoded;
+  const answer = await gate.handlePageRequest({ limit, order, cursor, type, signal });
+  if (answer.status === 409) {
+    return refuse(409, "Conflict", answer.error ?? "Stale transcript cursor");
   }
+  if (answer.status === 503) {
+    return refuse(503, "ServiceUnavailable", answer.error ?? "Witness declined page load");
+  }
+  return Response.json({
+    data: [...(answer.data ?? [])],
+    cursor: answer.nextCursor !== undefined ? { next: answer.nextCursor } : {},
+  } satisfies SessionMessagesResponse);
 }
 
 function unavailable(): Response {

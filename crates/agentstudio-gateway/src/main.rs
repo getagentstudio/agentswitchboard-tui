@@ -9,12 +9,16 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args_os().skip(1);
-    let path = match (args.next(), args.next(), args.next()) {
-        (Some(option), Some(path), None) if option == "--fixture-socket" => PathBuf::from(path),
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (path, recorded) = match args.as_slice() {
+        [option, path] if option == "--fixture-socket" => (PathBuf::from(path), false),
+        [option, path, mode] if option == "--fixture-socket" && mode == "--recorded-turns" => {
+            (PathBuf::from(path), true)
+        }
         _ => {
             return Err(
-                "Usage: agentstudio-gateway --fixture-socket <absolute socket path>".into(),
+                "Usage: agentstudio-gateway --fixture-socket <absolute socket path> [--recorded-turns]"
+                    .into(),
             );
         }
     };
@@ -22,7 +26,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut reset = signal(SignalKind::user_defined2())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let source = Arc::new(FixtureSessionSource::default());
+    let source = Arc::new(if recorded {
+        FixtureSessionSource::recorded_turns()?
+    } else {
+        FixtureSessionSource::default()
+    });
     let stop = CancellationToken::new();
     let server = GatewayServer::bind(&path, source.clone(), fixture_target()).await?;
     let serving = server.serve(stop.clone());

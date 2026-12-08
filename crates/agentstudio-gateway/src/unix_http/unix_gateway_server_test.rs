@@ -158,11 +158,193 @@ async fn real_socket_preserves_fitting_result_before_any_cursor_without_manufact
 }
 
 #[tokio::test]
-async fn real_socket_does_not_invent_a_cursor_for_oversized_first_item() {
-    let response = observe_before_position(SSE_DATA_BYTES + 1, true).await;
+async fn real_socket_refuses_oversized_first_item_as_protocol_error_with_zero_partial_output() {
+    use agentstudio_gateway_contract::local_gateway_wire::MAX_ITEM_FRAME_BYTES;
+    let response = observe_before_position(MAX_ITEM_FRAME_BYTES + 1, true).await;
     assert!(response.starts_with("HTTP/1.1 200 OK"));
-    assert!(response.contains("event: gap\ndata: {\"cursor\":null,\"reason\":\"eventTooLarge\"}"));
+    assert!(
+        response.contains("event: protocolError\ndata: {\"code\":\"frameTooLarge\""),
+        "{response}"
+    );
+    assert!(!response.contains("event: item"), "{response}");
+    assert!(!response.contains("event: gap"), "{response}");
     assert_eq!(response.matches("event: ").count(), 1);
+}
+
+#[tokio::test]
+async fn real_socket_serves_stage1_fixture_pages_and_cancels_source_on_mid_history_close() {
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = directory.path().join("gateway.sock");
+    let stop = CancellationToken::new();
+    let target = fixture_target();
+    let fixture = Arc::new(FixtureSessionSource::recorded_turns().unwrap());
+    let server = GatewayServer::bind(&socket, fixture, target.clone())
+        .await
+        .unwrap();
+    let serving = tokio::spawn(server.serve(stop.clone()));
+
+    // Step 2b: Stage 1 minimal fixture page-read route over real Unix-HTTP socket.
+    let newest_body = serde_json::json!({
+        "jsonrpc": "2.0", "id": "page-1", "method": "tools/call",
+        "params": {
+            "name": "session_read_page",
+            "arguments": { "target": target, "limit": 5 }
+        }
+    })
+    .to_string();
+    let newest_raw = exchange(&socket, &unary_request(&newest_body)).await;
+    assert!(newest_raw.starts_with("HTTP/1.1 200 OK"), "{newest_raw}");
+    let newest_json: serde_json::Value =
+        serde_json::from_str(newest_raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let newest_result = &newest_json["result"]["structuredContent"];
+    assert_eq!(newest_result["items"].as_array().unwrap().len(), 5);
+    assert_eq!(newest_result["hasMore"], serde_json::json!(true));
+    let oldest_seq = newest_result["oldestSequence"].as_u64().unwrap();
+
+    // Older cursor page + end-of-history.
+    let older_body = serde_json::json!({
+        "jsonrpc": "2.0", "id": "page-2", "method": "tools/call",
+        "params": {
+            "name": "session_read_page",
+            "arguments": { "target": target, "beforeSequence": oldest_seq, "limit": 20 }
+        }
+    })
+    .to_string();
+    let older_raw = exchange(&socket, &unary_request(&older_body)).await;
+    let older_json: serde_json::Value =
+        serde_json::from_str(older_raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let older_result = &older_json["result"]["structuredContent"];
+    assert_eq!(older_result["items"].as_array().unwrap().len(), 9);
+    assert_eq!(older_result["hasMore"], serde_json::json!(false));
+
+    stop.cancel();
+    serving.await.unwrap().unwrap();
+}
+
+struct MidHistoryCancelSource {
+    read_count: Arc<std::sync::atomic::AtomicUsize>,
+    cancelled: CancellationToken,
+}
+
+impl SessionSource for MidHistoryCancelSource {
+    async fn inspect(
+        &self,
+        request: InspectArguments,
+    ) -> Result<agentstudio_gateway_contract::session_contract::InspectResult, SessionSourceError>
+    {
+        Arc::new(FixtureSessionSource::default())
+            .inspect(request)
+            .await
+    }
+
+    async fn observe(
+        &self,
+        _: ObserveArguments,
+        cancellation: CancellationToken,
+    ) -> Result<crate::session::session_source::ObservationStream, SessionSourceError> {
+        use agentstudio_gateway_contract::observation_records::{
+            Cursor, OrderedRecord, SessionObservation, TranscriptEvent, TranscriptItem,
+            TranscriptItemKind,
+        };
+        struct SourceRetireGuard {
+            cancellation: CancellationToken,
+            retired: CancellationToken,
+        }
+        impl Drop for SourceRetireGuard {
+            fn drop(&mut self) {
+                if self.cancellation.is_cancelled() {
+                    self.retired.cancel();
+                }
+            }
+        }
+        let read_count = self.read_count.clone();
+        let guard = SourceRetireGuard {
+            cancellation: cancellation.clone(),
+            retired: self.cancelled.clone(),
+        };
+        let stream = futures_util::stream::unfold((1_u64, guard), move |(seq, guard)| {
+            let read_count = read_count.clone();
+            async move {
+                if seq > 2 {
+                    guard.cancellation.cancelled().await;
+                    return None;
+                }
+                read_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let record = OrderedRecord {
+                    sequence: seq,
+                    event: TranscriptEvent::ItemStarted {
+                        item: TranscriptItem {
+                            item_id: format!("msg_{seq}"),
+                            kind: TranscriptItemKind::Notice,
+                            text: Some(format!("history item {seq}")),
+                        },
+                    },
+                };
+                Some((
+                    SessionObservation::History {
+                        cursor: Cursor {
+                            epoch: 1,
+                            sequence: seq,
+                        },
+                        record,
+                    },
+                    (seq + 1, guard),
+                ))
+            }
+        });
+        Ok(Box::pin(stream))
+    }
+}
+
+#[tokio::test]
+async fn real_socket_cancels_and_retires_source_when_watch_closes_mid_history() {
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = directory.path().join("gateway.sock");
+    let stop = CancellationToken::new();
+    let target = fixture_target();
+    let read_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cancelled = CancellationToken::new();
+    let server = GatewayServer::bind(
+        &socket,
+        MidHistoryCancelSource {
+            read_count: read_count.clone(),
+            cancelled: cancelled.clone(),
+        },
+        target.clone(),
+    )
+    .await
+    .unwrap();
+    let serving = tokio::spawn(server.serve(stop.clone()));
+    let body = serde_json::json!({
+        "jsonrpc": "2.0", "id": "mid-cancel", "method": "tools/call",
+        "params": {
+            "name": "events_observe",
+            "arguments": { "target": target, "timeoutSeconds": 10, "maxEvents": 100, "maxBytes": 1048576 }
+        }
+    })
+    .to_string();
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: gateway\r\nAgentStudio-Wire-Version: 1\r\nAccept: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut peer = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    peer.write_all(request.as_bytes()).await.unwrap();
+    let mut buf = vec![0_u8; 4096];
+    let n = time::timeout(Duration::from_secs(2), peer.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(n > 0);
+    // Close the watch mid-history.
+    drop(peer);
+    time::timeout(Duration::from_secs(2), cancelled.cancelled())
+        .await
+        .unwrap();
+    assert_eq!(read_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+    stop.cancel();
+    serving.await.unwrap().unwrap();
 }
 
 async fn observe_before_position(item_text_bytes: usize, emit_as_history: bool) -> String {
