@@ -181,7 +181,9 @@ export async function runCompiledV10AndV11Schedules(
       `V10 compiled Schedule E (screen SSE reconnect): same PID=${pidAfterDrop} reconnected /api/event (${sseClosedIdx}<${sseReconnectIdx}), reloaded open tab (pages 1->2), voided gen=1, confirmed gen=${String(reconnectAnswerE.generation)} confirmedPosition=30`,
     );
 
-    // Schedule F (V11): Observe compiled TUI footer transitions:
+    // Schedule F (V11): Observe compiled TUI footer transitions on a VALID lag frame with a
+    // slow catch-up page response (3.6s > 3.0s) proving Link: catching up never flips to
+    // Link: connected on a timer and transitions strictly AFTER witness confirmation at pos 30:
     // Link: connected -> Link: reconnecting -> Link: catching up -> Link: connected -> Link: lost
     const sockF = join(temporary, "v11f.sock");
     const initialF = makeSimpleHistory();
@@ -210,7 +212,7 @@ export async function runCompiledV10AndV11Schedules(
       ...initialF,
       makeFollowupRow(30n, "v11_a2", "V11 caught-up row after gap"),
     ]);
-    gwF.setDelays({ inspectDelayMs: 450, pageDelayMs: 450 });
+    gwF.setDelays({ inspectDelayMs: 450, pageDelayMs: 3_600 });
     gwF.pushGap("lag");
 
     const reconnectingScreen = await terminal.visible(
@@ -223,6 +225,16 @@ export async function runCompiledV10AndV11Schedules(
       "v11-catching-up",
       "Link: catching up",
     );
+    // Hold past 3.1s while the 3.6s catch-up page is still in flight: MUST stay catching up!
+    await Bun.sleep(3_100);
+    const stillCatchingUpScreen = terminal.screen(paneF);
+    terminal.save(`${paneF.name}-v11-still-catching-up-3100ms.txt`, stillCatchingUpScreen);
+    must(
+      stillCatchingUpScreen.includes("Link: catching up") &&
+        !stillCatchingUpScreen.includes("Link: connected"),
+      `V11 Schedule F switched away from Link: catching up before catch-up witness confirmed: ${extractLinkFooterLine(stillCatchingUpScreen)}`,
+    );
+
     const recoveredScreen = await terminal.visible(
       paneF,
       "v11-reconnected",
@@ -234,8 +246,7 @@ export async function runCompiledV10AndV11Schedules(
       "V11 Schedule F PID changed across gateway gap reconnect",
     );
 
-    gwF.stop();
-    gwF = undefined;
+    gwF.endObserve("completed");
     const lostScreen = await terminal.visible(
       paneF,
       "v11-lost",
@@ -243,8 +254,43 @@ export async function runCompiledV10AndV11Schedules(
       "V11 caught-up row after gap",
     );
     await terminal.detach(paneF);
+    gwF.stop();
+    gwF = undefined;
 
     const traceF = appTrace(paneF);
+    const lagGapIdx = traceF.findIndex(
+      (ev) => ev.kind === "attachment-gap" && ev.reason === "lag",
+    );
+    const attachmentErrorsF = traceF.filter((ev) => ev.kind === "attachment-error");
+    must(
+      lagGapIdx >= 0,
+      `V11 Schedule F missing attachment-gap(reason=lag): ${JSON.stringify(traceF)}`,
+    );
+    must(
+      attachmentErrorsF.length === 0,
+      `V11 Schedule F logged unexpected attachment-error(s): ${JSON.stringify(attachmentErrorsF)}`,
+    );
+    const witnessConfirm30Idx = traceF.findIndex(
+      (ev) =>
+        ev.kind === "witness-answer" &&
+        ev.matched === true &&
+        ev.accepted === true &&
+        ev.positionFrozen === false &&
+        ev.confirmedPosition === "30",
+    );
+    const catchingUpIdx = traceF.findIndex(
+      (ev) => ev.kind === "link-state" && ev.state === "catchingUp",
+    );
+    const recoveredConnectedIdx = traceF.findIndex(
+      (ev, idx) =>
+        idx > catchingUpIdx && ev.kind === "link-state" && ev.state === "connected",
+    );
+    must(
+      catchingUpIdx > lagGapIdx &&
+        witnessConfirm30Idx > catchingUpIdx &&
+        recoveredConnectedIdx > witnessConfirm30Idx,
+      `V11 Schedule F connected returned before pos-30 witness confirmation: lag=${lagGapIdx} catchingUp=${catchingUpIdx} confirm30=${witnessConfirm30Idx} connected=${recoveredConnectedIdx}`,
+    );
     const linkStates = traceF
       .filter((ev) => ev.kind === "link-state" && typeof ev.state === "string")
       .map((ev) => String(ev.state));
@@ -267,17 +313,23 @@ export async function runCompiledV10AndV11Schedules(
       initialConnected: extractLinkFooterLine(connectedScreen),
       reconnecting: extractLinkFooterLine(reconnectingScreen),
       catchingUp: extractLinkFooterLine(catchingUpScreen),
+      stillCatchingUpAt3100ms: extractLinkFooterLine(stillCatchingUpScreen),
       recoveredConnected: extractLinkFooterLine(recoveredScreen),
       lost: extractLinkFooterLine(lostScreen),
     };
     v10v11Steps.push({
       step: "compiled-v11-schedule-f-banner-transitions",
       pid: pidF,
+      lagGapIdx,
+      catchingUpIdx,
+      witnessConfirm30Idx,
+      recoveredConnectedIdx,
+      attachmentErrors: 0,
       linkStates,
       footers,
     });
     outcomes.push(
-      `V11 compiled Schedule F (banner transitions): observed rendered footer transitions connected -> reconnecting -> catching up -> connected -> lost with retained rows (same PID=${pidF})`,
+      `V11 compiled Schedule F (banner transitions): valid lag gap (0 attachment-errors), Link: catching up held >3.1s until pos-30 witness confirmed (${witnessConfirm30Idx}<${recoveredConnectedIdx}), then connected -> lost with retained rows (same PID=${pidF})`,
     );
   } finally {
     gwE?.stop();

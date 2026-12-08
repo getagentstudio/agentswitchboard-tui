@@ -453,7 +453,6 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
           const confirmed = accepted && decoded.matched && !(gate?.isPositionFrozen() ?? true);
           if (confirmed) {
             statusController.clearSessionStale(decoded.sessionId);
-            options.onWitnessConfirmed?.(decoded.sessionId);
           }
           options.trace({
             kind: "witness-answer",
@@ -466,6 +465,9 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
             positionFrozen: gate ? gate.isPositionFrozen() : true,
             generation: gate ? gate.getGeneration() : 0,
           });
+          if (confirmed) {
+            options.onWitnessConfirmed?.(decoded.sessionId);
+          }
           return Response.json({ output: { accepted } });
         }
         default:

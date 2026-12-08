@@ -58,6 +58,8 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
   const activeControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const pendingLiveBeforeAttach: ScriptedRecord[] = [];
   let history: readonly ScriptedRecord[] = [...options.history];
+  let lastEmittedSequence =
+    history.length > 0 ? history[history.length - 1]!.sequence : 0n;
   let inspectDelayMs = options.inspectDelayMs ?? 0;
   let pageDelayMs = options.pageDelayMs ?? 0;
   let pageRequests = 0;
@@ -180,6 +182,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
             }
             const cutSeq =
               history.length > 0 ? history[history.length - 1]!.sequence : 0n;
+            lastEmittedSequence = cutSeq;
             controller.enqueue(
               encoder.encode(
                 formatSseFrame("snapshotEnd", {
@@ -189,6 +192,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
             );
             activeControllers.add(controller);
             for (const queued of pendingLiveBeforeAttach.splice(0, pendingLiveBeforeAttach.length)) {
+              lastEmittedSequence = queued.sequence;
               controller.enqueue(
                 encoder.encode(
                   formatSseFrame("item", {
@@ -235,6 +239,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
         pendingLiveBeforeAttach.push(record);
         return;
       }
+      lastEmittedSequence = record.sequence;
       enqueueToObservers(
         formatSseFrame("item", {
           cursor: { epoch: epoch.toString(), sequence: record.sequence.toString() },
@@ -244,7 +249,12 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
       );
     },
     pushGap(reason: "lag" | "epoch"): void {
-      enqueueToObservers(formatSseFrame("gap", { reason }));
+      enqueueToObservers(
+        formatSseFrame("gap", {
+          cursor: { epoch: epoch.toString(), sequence: lastEmittedSequence.toString() },
+          reason,
+        }),
+      );
       for (const controller of [...activeControllers]) {
         try {
           controller.close();

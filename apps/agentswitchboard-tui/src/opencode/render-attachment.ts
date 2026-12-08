@@ -132,7 +132,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       let projection = new SessionProjection(snapshot);
       let gateRef: SessionPublicationGate | undefined;
       let pluginWitnessActive = false;
-      let pendingCatchUpResolve: (() => void) | undefined;
+      let awaitingCatchUpConfirm = false;
 
       const events = new OpenCodeStream(
         options.trace,
@@ -222,16 +222,16 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
           options.trace({ kind: "plugin-rpc", method });
         },
         onWitnessConfirmed: (): void => {
-          if (pendingCatchUpResolve) {
-            const resolve = pendingCatchUpResolve;
-            pendingCatchUpResolve = undefined;
-            resolve();
+          if (awaitingCatchUpConfirm && !renderer.signal.aborted) {
+            awaitingCatchUpConfirm = false;
+            setLink({ kind: "connected" });
           }
         },
       });
       route = shim.fetch;
 
       const setLink = (link: PluginLinkState): void => {
+        if (link.kind !== "catchingUp") awaitingCatchUpConfirm = false;
         shim.status.setLinkState(link);
         options.trace({ kind: "link-state", state: link.kind });
       };
@@ -282,16 +282,12 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
             activePageReader = nextAdmission.attachment.pageReader;
             projection = new SessionProjection(nextInitial.value.snapshot);
             gate.markTextUnsafeForDelta();
-            const catchUpDone = pluginWitnessActive
-              ? new Promise<void>((resolve) => {
-                  pendingCatchUpResolve = resolve;
-                })
-              : Promise.resolve();
-            shim.status.markSessionStale(snapshot.session.id, "gateway-catching-up", true);
-            await Promise.race([catchUpDone, sleepAbortable(3_000, renderer.signal)]);
-            pendingCatchUpResolve = undefined;
-            if (renderer.signal.aborted) return false;
-            setLink({ kind: "connected" });
+            if (pluginWitnessActive) {
+              awaitingCatchUpConfirm = true;
+              shim.status.markSessionStale(snapshot.session.id, "gateway-catching-up", true);
+            } else {
+              setLink({ kind: "connected" });
+            }
             return true;
           } catch (error) {
             if (renderer.signal.aborted) return false;
@@ -368,6 +364,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
                 }
                 if (
                   pluginWitnessActive &&
+                  !awaitingCatchUpConfirm &&
                   !gate.hasActiveUnwitnessedBody() &&
                   !gate.isPositionFrozen() &&
                   applied.event.cursor.sequence > gate.getConfirmedPosition()
