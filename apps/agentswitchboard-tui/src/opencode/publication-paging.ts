@@ -81,6 +81,7 @@ export async function fetchWholeMessagePage(params: {
   readonly messageLimit: number;
   readonly signal: AbortSignal | undefined;
   readonly maxGatewayCalls?: number;
+  readonly isStillLive?: () => boolean;
 }): Promise<WholeMessagePageResult> {
   let cursorBefore = params.beforeSequence;
   let collectedRecords: GatewayRecord[] = [];
@@ -105,6 +106,9 @@ export async function fetchWholeMessagePage(params: {
       },
       params.signal,
     );
+    if (params.isStillLive && !params.isStillLive()) {
+      return { ok: false, error: "Page load retired before body release", gatewayCalls };
+    }
     epoch = page.epoch;
     asOfSequence = page.asOfSequence;
     collectedRecords = [...page.items, ...collectedRecords];
@@ -233,4 +237,88 @@ function findOldestSequenceForSuffix(
     }
   }
   return undefined;
+}
+
+export type OlderStepFetchResult =
+  | {
+      readonly ok: true;
+      readonly messagesAsc: readonly SessionMessageInfo[];
+      readonly hasMore: boolean;
+      readonly oldestSequence?: bigint;
+      readonly epoch: bigint;
+      readonly gatewayCalls: number;
+    }
+  | {
+      readonly ok: false;
+      readonly retired: boolean;
+      readonly error: string;
+      readonly gatewayCalls: number;
+    };
+
+/**
+ * Accumulate at least one unseen whole message (or reach history end) for an older-page step,
+ * re-checking `isStillLive()` after every awaited gateway read so retired loads never mutate state (F3).
+ */
+export async function fetchUniqueOlderStep(params: {
+  readonly pageReader: GatewayPageReader;
+  readonly defaultEpoch: bigint;
+  readonly defaultAsOfSequence: bigint;
+  readonly beforeSequence: bigint;
+  readonly messageLimit: number;
+  readonly typeFilter?: string;
+  readonly existingSeenIds: ReadonlySet<string>;
+  readonly signal?: AbortSignal;
+  readonly maxGatewayCalls?: number;
+  readonly isStillLive: () => boolean;
+}): Promise<OlderStepFetchResult> {
+  let currentBefore: bigint | undefined = params.beforeSequence;
+  let accumulated: SessionMessageInfo[] = [];
+  let hasMore = false;
+  let oldestSeq: bigint | undefined;
+  let epoch = params.defaultEpoch;
+  let gatewayCalls = 0;
+  const localSeen = new Set(params.existingSeenIds);
+
+  while (currentBefore !== undefined) {
+    const fetched = await fetchWholeMessagePage({
+      pageReader: params.pageReader,
+      defaultEpoch: epoch,
+      defaultAsOfSequence: params.defaultAsOfSequence,
+      beforeSequence: currentBefore,
+      messageLimit: params.messageLimit,
+      signal: params.signal,
+      maxGatewayCalls: params.maxGatewayCalls,
+    });
+    gatewayCalls += fetched.gatewayCalls;
+    if (!params.isStillLive()) {
+      return { ok: false, retired: true, error: "Older page load retired before body release", gatewayCalls };
+    }
+    if (!fetched.ok) {
+      return { ok: false, retired: false, error: fetched.error, gatewayCalls };
+    }
+    epoch = fetched.epoch;
+    const filtered = params.typeFilter
+      ? fetched.messagesAsc.filter((msg) => msg.type === params.typeFilter)
+      : fetched.messagesAsc;
+    const fresh: SessionMessageInfo[] = [];
+    for (const msg of filtered) {
+      if (localSeen.has(msg.id)) continue;
+      localSeen.add(msg.id);
+      fresh.push(msg);
+    }
+    accumulated = [...fresh, ...accumulated];
+    hasMore = fetched.hasMore;
+    oldestSeq = fetched.oldestSequence;
+    if (accumulated.length > 0 || !hasMore) break;
+    currentBefore = oldestSeq;
+  }
+
+  return {
+    ok: true,
+    messagesAsc: accumulated,
+    hasMore,
+    oldestSequence: oldestSeq,
+    epoch,
+    gatewayCalls,
+  };
 }

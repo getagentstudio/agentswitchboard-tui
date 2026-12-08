@@ -127,3 +127,28 @@ export function correlateObservation(input: {
   must(lease.length === ordinal, "Multiple source leases opened during an observation barrier");
   return { requestId, stream, lease: leaseId };
 }
+
+/**
+ * Verify V4 mid-history watch count and bind gateway source retirement strictly to that watch (F6).
+ */
+export function assertV4WatchCountAndClose(params: {
+  readonly observedItems: number;
+  readonly expectedItems: number;
+  readonly closeLinesBefore: readonly string[];
+  readonly closeLinesAfter: readonly string[];
+}): string {
+  must(
+    params.observedItems === params.expectedItems,
+    `V4 history watch ended prematurely: compared ${params.observedItems} of ${params.expectedItems} required items`,
+  );
+  must(
+    params.closeLinesAfter.length === params.closeLinesBefore.length + 1,
+    `V4 expected exactly 1 new fixture-observe-close line for this watch (before=${params.closeLinesBefore.length}, after=${params.closeLinesAfter.length})`,
+  );
+  const newClose = params.closeLinesAfter[params.closeLinesAfter.length - 1] ?? "";
+  must(
+    /^fixture-observe-close id=\d+$/.test(newClose),
+    `V4 unexpected gateway observe-close line: ${newClose}`,
+  );
+  return newClose;
+}

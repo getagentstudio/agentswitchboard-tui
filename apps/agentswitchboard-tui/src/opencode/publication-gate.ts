@@ -16,6 +16,7 @@ import {
 } from "#app/opencode/publication-live-barrier";
 import {
   CursorLedger,
+  fetchUniqueOlderStep,
   fetchWholeMessagePage,
   projectGatewayRecordsToMessages,
   type GatewayPageReader,
@@ -158,7 +159,11 @@ export class SessionPublicationGate {
    * Held whenever any page body is in flight or confirmed position is frozen pending repair.
    */
   onLiveEvent(event: TranscriptEvent): void {
-    if (this.hasActiveUnwitnessedBody() || this.witness.isPositionFrozen()) {
+    if (
+      this.hasActiveUnwitnessedBody() ||
+      this.witness.isPositionFrozen() ||
+      this.liveBarrier.getHeldCount() > 0
+    ) {
       this.liveBarrier.enqueue(event);
       return;
     }
@@ -232,12 +237,47 @@ export class SessionPublicationGate {
     return this.witness.receiveWitnessAnswer(answer);
   }
 
-  issueBatchMarker(params: {
+  async issueBatchMarker(params: {
     readonly rangeStart: bigint;
     readonly rangeEnd: bigint;
     readonly expectedSnapshot: OwnedSessionSnapshot;
   }): Promise<boolean> {
-    return this.witness.issueBatchMarker(params);
+    const confirmed = await this.witness.issueBatchMarker(params);
+    if (confirmed && !this.hasActiveUnwitnessedBody() && !this.witness.isPositionFrozen()) {
+      const drainedMax = this.releaseHeldLiveEvents(this.witness.getConfirmedPosition());
+      if (
+        drainedMax !== undefined &&
+        drainedMax > this.witness.getConfirmedPosition() &&
+        this.options.channel.enabled()
+      ) {
+        void this.issueBatchMarker({
+          rangeStart: this.witness.getConfirmedPosition(),
+          rangeEnd: drainedMax,
+          expectedSnapshot: this.currentExpectedSnapshot(),
+        });
+      }
+    }
+    return confirmed;
+  }
+
+  private isGroupLive(group: LoadGroup): boolean {
+    return group.state !== "retired" && group.generation === this.witness.getGeneration();
+  }
+
+  private createLoadGroup(kind: "first" | "older", cutSequence: bigint, seedIds?: ReadonlySet<string>): LoadGroup {
+    const prefix = kind === "first" ? "F" : "G";
+    return {
+      id: `${prefix}${++this.nextGroupCounter}`,
+      kind,
+      cutSequence,
+      generation: this.witness.getGeneration(),
+      state: "awaitingAck",
+      step: 1,
+      seenMessageIds: new Set(seedIds),
+      emittedMessagesAsc: [],
+      endedHistory: false,
+      moreAfterLoad: kind === "older",
+    };
   }
 
   private async handleFirstPage(
@@ -246,26 +286,18 @@ export class SessionPublicationGate {
     typeFilter: string | undefined,
     signal: AbortSignal | undefined,
   ): Promise<PageAnswer> {
-    // R22: A first-page refresh NEVER clears an active older chain group G!
-    // Instead, serialize the body release behind any in-flight unwitnessed body (R52).
+    // R22: A first-page refresh NEVER clears an active older chain group G; serialize body release (R52).
     return this.runSerializedBody(async () => {
-      const groupId = `F${++this.nextGroupCounter}`;
-      const group: LoadGroup = {
-        id: groupId,
-        kind: "first",
-        cutSequence: 0n,
-        generation: this.witness.getGeneration(),
-        state: "awaitingAck",
-        step: 1,
-        seenMessageIds: new Set(),
-        emittedMessagesAsc: [],
-        endedHistory: false,
-        moreAfterLoad: false,
-      };
+      const group = this.createLoadGroup("first", 0n);
       this.activeFirstGroup = group;
 
       try {
         const acked = await this.witness.beginLoadHandshake(group);
+        if (!this.isGroupLive(group)) {
+          this.retireGroup(group);
+          if (this.activeFirstGroup?.id === group.id) this.activeFirstGroup = undefined;
+          return { status: 503, error: "First page load retired during handshake" };
+        }
         if (!acked) {
           this.retireGroup(group);
           this.activeFirstGroup = undefined;
@@ -282,8 +314,14 @@ export class SessionPublicationGate {
           messageLimit: limit,
           signal,
           maxGatewayCalls: this.options.maxGatewayPageCalls,
+          isStillLive: () => this.isGroupLive(group),
         });
         this.gatewayPageRequests += fetched.gatewayCalls;
+        if (!this.isGroupLive(group)) {
+          this.retireGroup(group);
+          if (this.activeFirstGroup?.id === group.id) this.activeFirstGroup = undefined;
+          return { status: 503, error: "First page load retired before body release" };
+        }
         if (!fetched.ok) {
           this.retireGroup(group);
           this.activeFirstGroup = undefined;
@@ -302,19 +340,17 @@ export class SessionPublicationGate {
         group.moreAfterLoad = fetched.hasMore;
         group.endedHistory = !fetched.hasMore;
 
-        // Publish a minted cursor good for starting an older chain from this cut (R22).
-        let nextCursor: string | undefined;
-        if (fetched.hasMore && fetched.oldestSequence !== undefined) {
-          nextCursor = this.cursors.mint({
-            role: "published",
-            groupId: group.id,
-            cutSequence: fetched.asOfSequence,
-            step: 0,
-            beforeSequence: fetched.oldestSequence,
-          });
-        }
+        const nextCursor =
+          fetched.hasMore && fetched.oldestSequence !== undefined
+            ? this.cursors.mint({
+                role: "published",
+                groupId: group.id,
+                cutSequence: fetched.asOfSequence,
+                step: 0,
+                beforeSequence: fetched.oldestSequence,
+              })
+            : undefined;
 
-        // Update tracked screen state & loaded IDs.
         this.currentScreenMessagesAsc = [...messagesAsc];
         this.currentScreenMore = fetched.hasMore;
         this.loadedMessageIds.clear();
@@ -323,7 +359,6 @@ export class SessionPublicationGate {
         this.liveBarrier.seedLoadedTextBaselines(messagesAsc);
 
         const data = order === "desc" ? [...messagesAsc].reverse() : [...messagesAsc];
-
         if (this.options.channel.enabled()) {
           this.scheduleGroupWitness(group, fetched.asOfSequence);
         } else {
@@ -333,13 +368,7 @@ export class SessionPublicationGate {
           this.releaseHeldLiveEvents(fetched.asOfSequence);
         }
 
-        return {
-          status: 200,
-          data,
-          nextCursor,
-          groupId: group.id,
-          cutSequence: fetched.asOfSequence,
-        };
+        return { status: 200, data, nextCursor, groupId: group.id, cutSequence: fetched.asOfSequence };
       } catch (error) {
         this.retireGroup(group);
         this.activeFirstGroup = undefined;
@@ -356,33 +385,23 @@ export class SessionPublicationGate {
     signal: AbortSignal | undefined,
   ): Promise<PageAnswer> {
     const cursor = this.cursors.lookupActive(cursorToken);
-    if (!cursor) {
-      return { status: 409, error: "Stale or unknown page cursor" };
-    }
+    if (!cursor) return { status: 409, error: "Stale or unknown page cursor" };
 
     if (cursor.role === "published") {
-      // Starting a brand-new older chain G from a published cursor retires any aborted prior older chain (R22 / P27.3).
       cursor.consumed = true;
       if (this.activeOlderGroup) {
         this.retireGroup(this.activeOlderGroup);
         this.activeOlderGroup = undefined;
       }
       return this.runSerializedBody(async () => {
-        const groupId = `G${++this.nextGroupCounter}`;
-        const group: LoadGroup = {
-          id: groupId,
-          kind: "older",
-          cutSequence: cursor.cutSequence,
-          generation: this.witness.getGeneration(),
-          state: "awaitingAck",
-          step: 1,
-          seenMessageIds: new Set(this.loadedMessageIds),
-          emittedMessagesAsc: [],
-          endedHistory: false,
-          moreAfterLoad: true,
-        };
+        const group = this.createLoadGroup("older", cursor.cutSequence, this.loadedMessageIds);
         this.activeOlderGroup = group;
         const acked = await this.witness.beginLoadHandshake(group);
+        if (!this.isGroupLive(group)) {
+          this.retireGroup(group);
+          if (this.activeOlderGroup?.id === group.id) this.activeOlderGroup = undefined;
+          return { status: 503, error: "Older page load retired during handshake" };
+        }
         if (!acked) {
           this.retireGroup(group);
           this.activeOlderGroup = undefined;
@@ -412,53 +431,35 @@ export class SessionPublicationGate {
     typeFilter: string | undefined,
     signal: AbortSignal | undefined,
   ): Promise<PageAnswer> {
-    // R21: Never hand over an empty page that says more exists, and ensure each older page
-    // either adds at least one whole new message or ends the history, with unique IDs across the chain.
-    let currentBefore: bigint | undefined = beforeSequence;
-    let accumulated: SessionMessageInfo[] = [];
-    let hasMore = false;
-    let oldestSeq: bigint | undefined;
-
-    while (currentBefore !== undefined) {
-      const fetched = await fetchWholeMessagePage({
-        pageReader: this.options.pageReader,
-        defaultEpoch: this.currentEpoch,
-        defaultAsOfSequence: this.witness.getConfirmedPosition(),
-        beforeSequence: currentBefore,
-        messageLimit: limit,
-        signal,
-        maxGatewayCalls: this.options.maxGatewayPageCalls,
-      });
-      this.gatewayPageRequests += fetched.gatewayCalls;
-      if (!fetched.ok) {
-        this.retireGroup(group);
-        if (this.activeOlderGroup?.id === group.id) this.activeOlderGroup = undefined;
-        return { status: 503, error: fetched.error };
-      }
-      this.currentEpoch = fetched.epoch;
-      const filtered = typeFilter
-        ? fetched.messagesAsc.filter((msg) => msg.type === typeFilter)
-        : fetched.messagesAsc;
-
-      // Filter out any already-seen message IDs to enforce chain uniqueness (R21).
-      const fresh: SessionMessageInfo[] = [];
-      for (const msg of filtered) {
-        if (group.seenMessageIds.has(msg.id)) continue;
-        group.seenMessageIds.add(msg.id);
-        fresh.push(msg);
-      }
-
-      accumulated = [...fresh, ...accumulated];
-      hasMore = fetched.hasMore;
-      oldestSeq = fetched.oldestSequence;
-
-      if (accumulated.length > 0 || !hasMore) {
-        break;
-      }
-      currentBefore = oldestSeq;
+    const stepResult = await fetchUniqueOlderStep({
+      pageReader: this.options.pageReader,
+      defaultEpoch: this.currentEpoch,
+      defaultAsOfSequence: this.witness.getConfirmedPosition(),
+      beforeSequence,
+      messageLimit: limit,
+      typeFilter,
+      existingSeenIds: group.seenMessageIds,
+      signal,
+      maxGatewayCalls: this.options.maxGatewayPageCalls,
+      isStillLive: () => this.isGroupLive(group),
+    });
+    this.gatewayPageRequests += stepResult.gatewayCalls;
+    if (!stepResult.ok || !this.isGroupLive(group)) {
+      this.retireGroup(group);
+      if (this.activeOlderGroup?.id === group.id) this.activeOlderGroup = undefined;
+      return {
+        status: 503,
+        error: stepResult.ok ? "Older page load retired before body release" : stepResult.error,
+      };
     }
 
+    this.currentEpoch = stepResult.epoch;
+    const accumulated = stepResult.messagesAsc;
+    const hasMore = stepResult.hasMore;
+    const oldestSeq = stepResult.oldestSequence;
+
     for (const msg of accumulated) {
+      group.seenMessageIds.add(msg.id);
       this.loadedMessageIds.add(msg.id);
     }
     group.emittedMessagesAsc.unshift(...accumulated);
@@ -502,6 +503,7 @@ export class SessionPublicationGate {
   }
 
   private scheduleGroupWitness(group: LoadGroup, cutSequence: bigint): void {
+    if (!this.isGroupLive(group)) return;
     group.state = "awaitingWitness";
     const expected = computeOwnedProjection(this.currentExpectedSnapshot());
     queueMicrotask(() => {
@@ -514,14 +516,22 @@ export class SessionPublicationGate {
     cutSequence: bigint,
     expectDigest: string,
   ): Promise<void> {
-    if (group.state === "retired") return;
+    if (!this.isGroupLive(group)) {
+      if (group.kind === "first" && this.activeFirstGroup?.id === group.id) {
+        this.activeFirstGroup = undefined;
+      }
+      if (group.kind === "older" && this.activeOlderGroup?.id === group.id) {
+        this.activeOlderGroup = undefined;
+      }
+      return;
+    }
     const confirmed = await this.witness.awaitMarker({
       groupId: group.id,
       rangeStart: this.witness.getConfirmedPosition(),
       rangeEnd: cutSequence,
       expectDigest,
     });
-    if (confirmed) {
+    if (confirmed && this.isGroupLive(group)) {
       group.state = "witnessed";
     } else {
       this.retireGroup(group);
@@ -539,10 +549,15 @@ export class SessionPublicationGate {
     }
   }
 
-  private releaseHeldLiveEvents(witnessedCut: bigint): void {
+  private releaseHeldLiveEvents(witnessedCut: bigint): bigint | undefined {
+    let maxSeq: bigint | undefined;
     for (const event of this.liveBarrier.drainEventsAfterCut(witnessedCut)) {
+      if (maxSeq === undefined || event.cursor.sequence > maxSeq) {
+        maxSeq = event.cursor.sequence;
+      }
       this.deliverLiveEvent(event);
     }
+    return maxSeq;
   }
 
   private deliverLiveEvent(event: TranscriptEvent): void {
@@ -564,6 +579,7 @@ export class SessionPublicationGate {
     if (!group) return;
     group.state = "retired";
     this.cursors.retireGroup(group.id);
+    this.witness.retireGroup(group.id);
   }
 
   private async runSerializedBody<TResult>(task: () => Promise<TResult>): Promise<TResult> {

@@ -65,7 +65,7 @@ export class WitnessTracker {
   private confirmedPosition = 0n;
   private positionFrozen = false;
   private pendingAck?: PendingAck;
-  private outstandingMarker?: OutstandingMarker;
+  private readonly outstandingMarkers = new Map<string, OutstandingMarker>();
 
   private readonly witnessTimeoutMs: number;
   private readonly fallbackPauseMs: number;
@@ -88,7 +88,7 @@ export class WitnessTracker {
   }
 
   hasPendingHandshakeOrMarker(): boolean {
-    return this.pendingAck !== undefined || this.outstandingMarker !== undefined;
+    return this.pendingAck !== undefined || this.outstandingMarkers.size > 0;
   }
 
   freezePosition(): void {
@@ -108,7 +108,23 @@ export class WitnessTracker {
     this.generation += 1;
     this.positionFrozen = true;
     this.cancelPendingAck(false);
-    this.cancelOutstandingMarker(false);
+    this.cancelAllOutstandingMarkers(false);
+  }
+
+  /**
+   * Settle any pending ACK or outstanding markers belonging to a retired group (F2).
+   */
+  retireGroup(groupId: string): void {
+    if (this.pendingAck?.groupId === groupId) {
+      this.cancelPendingAck(false);
+    }
+    for (const [nonce, marker] of [...this.outstandingMarkers.entries()]) {
+      if (marker.groupId === groupId) {
+        this.outstandingMarkers.delete(nonce);
+        clearTimeout(marker.timer);
+        marker.resolve(false);
+      }
+    }
   }
 
   async beginLoadHandshake(group: {
@@ -180,10 +196,9 @@ export class WitnessTracker {
    * or digest mismatch never advances `confirmedPosition`, freezes it, and triggers repair.
    */
   receiveWitnessAnswer(answer: PluginWitnessAnswerRequest): boolean {
-    const marker = this.outstandingMarker;
+    const marker = this.outstandingMarkers.get(answer.markerNonce);
     if (!marker) return false;
     if (
-      answer.markerNonce !== marker.nonce ||
       answer.sessionId !== this.options.sessionId ||
       answer.machineId !== this.options.binding.machineId ||
       answer.consumerId !== this.options.binding.consumerId ||
@@ -198,7 +213,7 @@ export class WitnessTracker {
       return false;
     }
     clearTimeout(marker.timer);
-    this.outstandingMarker = undefined;
+    this.outstandingMarkers.delete(marker.nonce);
 
     const validYes = answer.matched && answer.actualDigest === marker.expectDigest;
     if (!validYes) {
@@ -226,7 +241,7 @@ export class WitnessTracker {
     readonly rangeEnd: bigint;
     readonly expectedSnapshot: OwnedSessionSnapshot;
   }): Promise<boolean> {
-    if (this.outstandingMarker !== undefined) {
+    if (this.outstandingMarkers.size > 0) {
       // Missed middle marker / overlapping range: freeze position and refuse advance (R24).
       this.positionFrozen = true;
       return false;
@@ -256,8 +271,9 @@ export class WitnessTracker {
     const nonce = `mk_${this.generation}_${++this.nextNonceCounter}`;
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
-        if (this.outstandingMarker?.nonce === nonce) {
-          this.outstandingMarker = undefined;
+        const active = this.outstandingMarkers.get(nonce);
+        if (active) {
+          this.outstandingMarkers.delete(nonce);
           this.positionFrozen = true;
           this.generation += 1;
           this.options.channel.emitStale(this.options.sessionId, "witness-timeout", true);
@@ -265,7 +281,7 @@ export class WitnessTracker {
         }
       }, this.witnessTimeoutMs);
 
-      this.outstandingMarker = {
+      this.outstandingMarkers.set(nonce, {
         groupId: params.groupId,
         nonce,
         generation: this.generation,
@@ -274,7 +290,7 @@ export class WitnessTracker {
         expectDigest: params.expectDigest,
         resolve,
         timer,
-      };
+      });
 
       this.options.channel.emitCheck({
         ...(params.groupId !== undefined ? { groupId: params.groupId } : {}),
@@ -301,11 +317,11 @@ export class WitnessTracker {
     pending.resolve(accepted);
   }
 
-  private cancelOutstandingMarker(accepted: boolean): void {
-    if (!this.outstandingMarker) return;
-    const marker = this.outstandingMarker;
-    this.outstandingMarker = undefined;
-    clearTimeout(marker.timer);
-    marker.resolve(accepted);
+  private cancelAllOutstandingMarkers(accepted: boolean): void {
+    for (const [nonce, marker] of [...this.outstandingMarkers.entries()]) {
+      this.outstandingMarkers.delete(nonce);
+      clearTimeout(marker.timer);
+      marker.resolve(accepted);
+    }
   }
 }

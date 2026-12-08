@@ -221,6 +221,31 @@ export async function runCompiledV10AndV11Schedules(
         reconnectAnswerTab2.actualDigest !== initialAnswerTab2.actualDigest,
       "V10 Schedule E expected fresh gen-2 digests on both reloaded tabs",
     );
+
+    // F4: Push a live update directly to the additional tab `ses_second` and assert it is
+    // delivered through the extra-session live monitor and witnessed at pos=40 with 0 repair pages!
+    gwE.pushLiveToSession(
+      "ses_second",
+      makeFollowupRow(40n, "v10_t2_live40", "Tab 2 live update delivered via extra monitor"),
+    );
+    const liveAnswerTab2 = await until(
+      "compiled V10 Schedule E tab-2 live-batch seq-40 witness-answer (F4)",
+      (): Record<string, unknown> | undefined =>
+        appTrace(paneE).find(
+          (ev) =>
+            ev.kind === "witness-answer" &&
+            ev.sessionId === "ses_second" &&
+            ev.matched === true &&
+            ev.accepted === true &&
+            ev.positionFrozen === false &&
+            ev.confirmedPosition === "40",
+        ),
+    );
+    must(
+      gwE.pageRequestsFor("ses_second") === 2 &&
+        liveAnswerTab2.actualDigest !== reconnectAnswerTab2.actualDigest,
+      `F4 additional-tab live update triggered unexpected page or unchanged digest (pages=${gwE.pageRequestsFor("ses_second")})`,
+    );
     await terminal.detach(paneE);
     const traceE = appTrace(paneE);
     const sseClosedIdx = traceE.findIndex((ev) => ev.kind === "sse-closed");
@@ -279,9 +304,10 @@ export async function runCompiledV10AndV11Schedules(
       staleTab2,
       reconnectAnswerTab1,
       reconnectAnswerTab2,
+      liveAnswerTab2,
     });
     outcomes.push(
-      `V10 compiled Schedule E (two-tab screen SSE reconnect): same PID=${pidAfterDrop} reconnected /api/event (${sseClosedIdx}<${sseReconnectIdx}), reloaded BOTH open tabs (ses_fixture pages 1->2, ses_second pages 1->2), voided gen=1, confirmed gen=${String(reconnectAnswerTab1.generation)}/${String(reconnectAnswerTab2.generation)} pos=30`,
+      `V10 compiled Schedule E (two-tab SSE reconnect + F4 extra-tab live): same PID=${pidAfterDrop} reconnected /api/event (${sseClosedIdx}<${sseReconnectIdx}), reloaded BOTH tabs (pages 1->2 each), confirmed gen=${String(reconnectAnswerTab1.generation)}/${String(reconnectAnswerTab2.generation)} pos=30, and delivered live seq=40 on ses_second (0 repairs)`,
     );
 
     // Schedule F (V11): Observe compiled TUI footer transitions on a VALID lag frame with a

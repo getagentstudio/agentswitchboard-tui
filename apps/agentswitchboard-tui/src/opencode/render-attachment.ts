@@ -17,6 +17,11 @@ import {
   type GatewayPageReader,
 } from "#app/opencode/publication-gate";
 import {
+  monitorExtraSession,
+  sleepAbortable,
+  type ExtraSessionState,
+} from "#app/opencode/render-monitors";
+import {
   SWITCHBOARD_PLUGIN_RPC_ID,
   type PluginApprovalState,
   type PluginLinkState,
@@ -25,8 +30,6 @@ import { materializeStage1Plugin } from "#app/plugins/plugin-materializer";
 import { SessionProjection } from "#app/session/session-projection";
 import type {
   AttachedSession,
-  AttachmentObservation,
-  SessionAttachment,
   SessionAttachmentPort,
 } from "#app/session/session-attachment";
 import type { LaunchProfile } from "#app/launch/launch-profile";
@@ -52,24 +55,6 @@ const launchConfig: TuiInput["config"] = {
     throw new Error("TUI configuration is managed by the app");
   },
 };
-
-function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve(false);
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(true);
-    }, ms);
-    const onAbort = (): void => {
-      clearTimeout(timer);
-      resolve(false);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
 
 export async function renderAttachment(options: RenderOptions): Promise<void> {
   // Keep the guards installed across all renderer scopes and before any vendored imports.
@@ -141,10 +126,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       let awaitingCatchUpConfirm = false;
       const additionalSessions: AttachedSession[] = [];
       const additionalGates = new Map<string, SessionPublicationGate>();
-      const extraAttachments: {
-        readonly attachment: SessionAttachment;
-        readonly reader: ReadableStreamDefaultReader<AttachmentObservation>;
-      }[] = [];
+      const extraAttachments: ExtraSessionState[] = [];
 
       const events = new OpenCodeStream(
         options.trace,
@@ -241,22 +223,42 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         }
         const extraAttachment = extraAdmission.attachment;
         const extraReader = extraAttachment.observations.getReader();
-        extraAttachments.push({ attachment: extraAttachment, reader: extraReader });
         const extraInitial = await extraReader.read();
         if (extraInitial.done || extraInitial.value.kind !== "snapshot") {
+          extraAttachment.close();
+          await extraReader.cancel().catch((): void => {});
           throw new Error(`Extra session ${extraSessionId} ended before its initial snapshot`);
         }
         const extraSnap = extraInitial.value.snapshot;
-        const extraPageReader: GatewayPageReader = extraAttachment.pageReader ?? {
-          readPage(): Promise<never> {
-            return Promise.reject(new Error("Extra gateway page reader is unavailable"));
+        let currentExtraPageReader = extraAttachment.pageReader;
+        const extraPageReader: GatewayPageReader = {
+          readPage(query, signal) {
+            if (!currentExtraPageReader) {
+              return Promise.reject(new Error("Extra gateway page reader is unavailable"));
+            }
+            return currentExtraPageReader.readPage(query, signal);
           },
         };
-        additionalSessions.push(extraSnap.session);
-        additionalGates.set(
-          extraSnap.session.id,
-          createGateForSession(extraSnap.session, extraSnap.cursor.epoch, extraPageReader),
+        const extraGate = createGateForSession(
+          extraSnap.session,
+          extraSnap.cursor.epoch,
+          extraPageReader,
         );
+        additionalSessions.push(extraSnap.session);
+        additionalGates.set(extraSnap.session.id, extraGate);
+        extraAttachments.push({
+          sessionId: extraSnap.session.id,
+          attachment: extraAttachment,
+          reader: extraReader,
+          get pageReader() {
+            return currentExtraPageReader;
+          },
+          set pageReader(next) {
+            currentExtraPageReader = next;
+          },
+          projection: new SessionProjection(extraSnap),
+          gate: extraGate,
+        });
       }
 
       const shim = createOpenCodeShimWithController({
@@ -447,6 +449,16 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       };
 
       const monitoring = monitorEvents();
+      const extraMonitoring = extraAttachments.map((extra) =>
+        monitorExtraSession({
+          extra,
+          port,
+          status: shim.status,
+          trace: options.trace,
+          signal: renderer.signal,
+          isPluginWitnessActive: () => pluginWitnessActive,
+        }),
+      );
       try {
         await Effect.runPromise(
           run(tuiInput).pipe(
@@ -471,7 +483,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
           extra.attachment.close();
           await extra.reader.cancel().catch((): void => {});
         }
-        await monitoring;
+        await Promise.all([monitoring, ...extraMonitoring]);
       }
     } finally {
       activeAttachment.close();

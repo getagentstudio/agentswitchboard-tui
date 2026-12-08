@@ -25,6 +25,7 @@ export interface ScriptedGatewayHandle {
   setSessionHistory(sessionId: string, next: readonly ScriptedRecord[]): void;
   setDelays(delays: { readonly inspectDelayMs?: number; readonly pageDelayMs?: number }): void;
   pushLive(record: ScriptedRecord): void;
+  pushLiveToSession(sessionId: string, record: ScriptedRecord): void;
   pushGap(reason: "lag" | "epoch"): void;
   endObserve(reason?: "completed" | "cancelled"): void;
   stop(): void;
@@ -59,7 +60,12 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
   const epoch = options.epoch ?? 1n;
   const encoder = new TextEncoder();
   const activeControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  const activeControllersBySession = new Map<
+    string,
+    Set<ReadableStreamDefaultController<Uint8Array>>
+  >();
   const pendingLiveBeforeAttach: ScriptedRecord[] = [];
+  const pendingLiveBySession = new Map<string, ScriptedRecord[]>();
   let history: readonly ScriptedRecord[] = [...options.history];
   const sessionHistories = new Map<string, readonly ScriptedRecord[]>(
     Object.entries(options.sessionHistories ?? {}),
@@ -206,7 +212,21 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
               ),
             );
             activeControllers.add(controller);
-            for (const queued of pendingLiveBeforeAttach.splice(0, pendingLiveBeforeAttach.length)) {
+            let sessionSet = activeControllersBySession.get(sessionId);
+            if (!sessionSet) {
+              sessionSet = new Set();
+              activeControllersBySession.set(sessionId, sessionSet);
+            }
+            sessionSet.add(controller);
+            const queuedForSession = pendingLiveBySession.get(sessionId) ?? [];
+            const queuedAll =
+              sessionId === "ses_fixture"
+                ? [
+                    ...pendingLiveBeforeAttach.splice(0, pendingLiveBeforeAttach.length),
+                    ...queuedForSession.splice(0, queuedForSession.length),
+                  ]
+                : queuedForSession.splice(0, queuedForSession.length);
+            for (const queued of queuedAll) {
               lastEmittedSequence = queued.sequence;
               controller.enqueue(
                 encoder.encode(
@@ -223,6 +243,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
             for (const controller of [...activeControllers]) {
               activeControllers.delete(controller);
             }
+            activeControllersBySession.delete(sessionId);
           },
         });
         return new Response(stream, {
@@ -268,6 +289,30 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
           record: { sequence: record.sequence, event: record.event },
         }),
       );
+    },
+    pushLiveToSession(targetSessionId: string, record: ScriptedRecord): void {
+      const targets = activeControllersBySession.get(targetSessionId);
+      if (!targets || targets.size === 0) {
+        const queued = pendingLiveBySession.get(targetSessionId) ?? [];
+        queued.push(record);
+        pendingLiveBySession.set(targetSessionId, queued);
+        return;
+      }
+      const bytes = encoder.encode(
+        formatSseFrame("item", {
+          cursor: { epoch: epoch.toString(), sequence: record.sequence.toString() },
+          phase: "live",
+          record: { sequence: record.sequence, event: record.event },
+        }),
+      );
+      for (const controller of [...targets]) {
+        try {
+          controller.enqueue(bytes);
+        } catch {
+          targets.delete(controller);
+          activeControllers.delete(controller);
+        }
+      }
     },
     pushGap(reason: "lag" | "epoch"): void {
       enqueueToObservers(

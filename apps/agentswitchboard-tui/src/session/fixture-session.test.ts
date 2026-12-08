@@ -1,10 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { createData } from "../../../../vendors/opencode/packages/client/src/solid/data.ts";
+import { OpenCode, type SessionMessageInfo } from "#opencode-client";
 import { Schema } from "#gateway/effect-runtime";
 import { parseWireJson } from "#gateway/contract/exact-u64";
 import { RouterItem } from "#gateway/contract/generated-contract";
 import { SessionMessage } from "../../../../vendors/opencode/packages/schema/src/session-message.ts";
 import { sessionTodos } from "../../../../vendors/opencode/packages/tui/src/util/todo.ts";
+import { syntheticOrigin } from "#app/launch/launch-transport";
+import { createOpenCodeShim } from "#app/opencode/open-code-shim";
+import { OpenCodeStream } from "#app/opencode/open-code-stream";
+import { SessionPublicationGate } from "#app/opencode/publication-gate";
 import { FixtureSession } from "#app/session/fixture-session";
 import { fixtureSessionId } from "#app/session/fixture-display";
 import {
@@ -220,7 +226,7 @@ describe("V3: Router v1-r4 Item -> OpenCode 521ceac schema and part mapping", ()
     }
   });
 
-  test("maps all 53 official Router Item.fixtures.json examples cleanly and rejects empty completed tool content in OpenCode schema", (): void => {
+  test("maps all 53 official Router Item.fixtures.json examples cleanly through real shim + OpenCode 521ceac reducer and rejects empty completed tool content", async (): Promise<void> => {
     const raw = JSON.parse(
       readFileSync(
         new URL(
@@ -230,15 +236,148 @@ describe("V3: Router v1-r4 Item -> OpenCode 521ceac schema and part mapping", ()
         "utf8",
       ),
     ) as { readonly examples: readonly { readonly name: string; readonly value: unknown }[] };
+    expect(raw.examples.length).toBe(53);
+
+    const precedingAssistant = Schema.decodeUnknownSync(RouterItem, { onExcessProperty: "error" })({
+      id: "000_usage_host_msg",
+      turn: "t_usage_host",
+      order: "0",
+      firstSeenAtMs: 1_700_000_000_000,
+      body: {
+        kind: "assistant",
+        group: { id: "grp_usage_host", order: "0" },
+        body: { kind: "message", text: { cut: false, text: "Usage carrier" } },
+      },
+    });
+
+    const recordsForShim: {
+      readonly sequence: bigint;
+      readonly event: { readonly kind: "sessionItem"; readonly item: typeof RouterItem.Type };
+    }[] = [];
+    let projectedExamples = 0;
+    let seq = 1n;
+
     for (const example of raw.examples) {
       const item = Schema.decodeUnknownSync(RouterItem, { onExcessProperty: "error" })(
         example.value,
       );
-      const projected = projectRouterItemsToOpenCodeMessages([item]);
-      for (const message of projected) {
-        decodeOpenCodeMessage(message);
+      if (item.body.kind === "session" && item.body.body.kind === "usage") {
+        const projected = projectRouterItemsToOpenCodeMessages([precedingAssistant, item]);
+        expect(projected.length).toBe(1);
+        const carrier = projected[0];
+        expect(carrier?.type).toBe("assistant");
+        if (carrier?.type === "assistant") {
+          decodeOpenCodeMessage(carrier);
+          expect(carrier.cost !== undefined || carrier.tokens !== undefined).toBe(true);
+        }
+        projectedExamples += 1;
+      } else {
+        const projected = projectRouterItemsToOpenCodeMessages([item]);
+        expect(projected.length).toBeGreaterThan(0);
+        for (const message of projected) decodeOpenCodeMessage(message);
+        projectedExamples += 1;
       }
+      const uniqueOrder = seq.toString();
+      const uniqueBody =
+        item.body.kind === "assistant"
+          ? { ...item.body, group: { id: `v3_grp_${example.name}`, order: uniqueOrder } }
+          : item.body;
+      recordsForShim.push({
+        sequence: seq,
+        event: {
+          kind: "sessionItem",
+          item: { ...item, id: `v3_${example.name}`, order: uniqueOrder, body: uniqueBody },
+        },
+      });
+      seq += 1n;
     }
+    expect(projectedExamples).toBe(53);
+
+    // Feed all 53 official variants through REAL OpenCode shim -> REAL OpenCode 521ceac `createData` reducer!
+    const dir = "/v3-all-variants";
+    const events = new OpenCodeStream((): void => {}, { directory: dir });
+    const gate = new SessionPublicationGate({
+      sessionId: "ses_v3",
+      sessionTitle: "V3 All Variants",
+      binding: {
+        machineId: "local",
+        consumerId: "v3-test",
+        linkId: "unix",
+        attachmentId: "att-v3",
+        historyId: "epoch-1",
+      },
+      fallbackPauseMs: 0,
+      pageReader: {
+        async readPage() {
+          return {
+            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_v3" },
+            epoch: 1n,
+            asOfSequence: seq - 1n,
+            items: recordsForShim,
+            hasMore: false,
+            oldestSequence: 1n,
+            newestSequence: seq - 1n,
+          };
+        },
+      },
+      channel: {
+        enabled: () => false,
+        emitBegin: () => {},
+        emitCheck: () => {},
+        emitStale: () => {},
+        publishLiveEvent: () => {},
+      },
+    });
+    const shimFetch = createOpenCodeShim({
+      attached: {
+        id: "ses_v3",
+        title: "V3 All Variants",
+        workspace: { directory: dir, projectId: "prj_v3", name: "v3" },
+        created: 1_700_000_000_000,
+      },
+      temporaryDirectory: "/tmp",
+      publicationGate: gate,
+      events,
+      trace: (): void => {},
+    });
+    const api = OpenCode.make({
+      baseUrl: syntheticOrigin,
+      fetch: ((input: RequestInfo | URL, init?: RequestInit) =>
+        shimFetch(new Request(input, init))) as typeof fetch,
+    });
+    const data = createData({
+      api: () => api,
+      directory: dir,
+      initialMessageLimit: () => 200,
+      event: { on: () => () => {}, listen: () => () => {} },
+    });
+    await data.session.message.sync("ses_v3");
+    const stored: readonly SessionMessageInfo[] = [...data.session.message.list("ses_v3")];
+    expect(stored.length).toBeGreaterThanOrEqual(50);
+    const assistants = stored.filter((m) => m.type === "assistant");
+    const allParts = assistants.flatMap((m) => m.content);
+    const toolParts = allParts.filter((p) => p.type === "tool");
+    expect(stored.some((m) => m.type === "user" && m.text.length > 0)).toBe(true);
+    expect(stored.some((m) => m.type === "synthetic" && m.text.includes("Item omitted"))).toBe(true);
+    expect(stored.some((m) => m.type === "synthetic" && m.description === "Setting changed")).toBe(true);
+    expect(allParts.some((p) => p.type === "text" && p.text.includes("[truncated;"))).toBe(true);
+    expect(allParts.some((p) => p.type === "reasoning" && p.text.length > 0)).toBe(true);
+    expect(toolParts.some((p) => p.state.status === "streaming")).toBe(true);
+    expect(toolParts.some((p) => p.state.status === "running")).toBe(true);
+    expect(toolParts.some((p) => p.state.status === "completed")).toBe(true);
+    expect(toolParts.some((p) => p.state.status === "error" && p.state.error.type === "tool_failed")).toBe(true);
+    expect(toolParts.some((p) => p.state.status === "error" && p.state.error.type === "tool_declined")).toBe(true);
+    expect(toolParts.some((p) => p.name === "shell" && p.state.status === "completed")).toBe(true);
+    expect(toolParts.some((p) => p.name === "patch")).toBe(true);
+    expect(toolParts.some((p) => p.name === "read")).toBe(true);
+    expect(toolParts.some((p) => p.name === "grep")).toBe(true);
+    expect(toolParts.some((p) => p.name === "glob")).toBe(true);
+    expect(toolParts.some((p) => p.name === "websearch")).toBe(true);
+    expect(toolParts.some((p) => p.name === "webfetch")).toBe(true);
+    expect(toolParts.some((p) => p.name === "subagent")).toBe(true);
+    expect(toolParts.some((p) => p.name === "todowrite")).toBe(true);
+    expect(assistants.some((m) => m.cost !== undefined || m.tokens !== undefined)).toBe(true);
+    expect(sessionTodos(stored).length).toBeGreaterThan(0);
 
     // Negative control (V3): a wrong build emitting empty content for a completed tool fails OpenCode 521ceac's schema.
     expect(() =>

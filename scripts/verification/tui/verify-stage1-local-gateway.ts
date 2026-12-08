@@ -19,12 +19,14 @@ import {
   verifySocket,
   type Executable,
 } from "./fixture-terminal.ts";
+import { assertV4WatchCountAndClose } from "./fixture-receipts.ts";
 import { isBlockedEffectMutantError } from "./mutant-error-oracle.ts";
 import { runCompiledV10AndV11Schedules } from "./v10-v11-compiled-schedules.ts";
 import {
   allocateRuntimeDir,
   runCompiledV12ScriptedFaultSchedules,
 } from "./v12-compiled-schedules.ts";
+import { runCompiledV12SilentAndOrderSchedule } from "./v12-silent-and-order-schedule.ts";
 
 const usage = [
   "Usage: bun scripts/verification/tui/verify-stage1-local-gateway.ts",
@@ -181,7 +183,7 @@ async function runCompiledRecordedTurnsAndPlugins(
     verifySocket(socket);
     terminal.verifyImage(gwProcess.pid, gateway);
 
-    // V4: Verify byte-for-byte framing & mid-history cancellation directly on the same real gateway.
+    // V4: Verify byte-for-byte framing & mid-history cancellation directly on the same real gateway (F6).
     const recordedRaw = readFileSync(
       join(
         repoRoot,
@@ -191,6 +193,9 @@ async function runCompiledRecordedTurnsAndPlugins(
     );
     const recorded = JSON.parse(recordedRaw) as { readonly turns: readonly { readonly item: unknown }[] };
     const gwClient = createGatewayClient({ socketPath: socket, platformFetch: fetch });
+    const closesBeforeV4 = completeLines(gatewayLog).filter((line) =>
+      line.startsWith("fixture-observe-close "),
+    );
     const v4Abort = new AbortController();
     const v4Frames = await Effect.runPromise(gwClient.observe(target, v4Abort.signal));
     let v4Count = 0;
@@ -210,12 +215,24 @@ async function runCompiledRecordedTurnsAndPlugins(
     } finally {
       v4Abort.abort();
     }
-    await until("V4 mid-history observe close logged", (): true | undefined =>
-      completeLines(gatewayLog).some((line) => line.startsWith("fixture-observe-close "))
-        ? true
-        : undefined,
+    const closesAfterV4 = await until(
+      "V4 mid-history observe close logged for this watch",
+      (): readonly string[] | undefined => {
+        const current = completeLines(gatewayLog).filter((line) =>
+          line.startsWith("fixture-observe-close "),
+        );
+        return current.length > closesBeforeV4.length ? current : undefined;
+      },
     );
-    outcomes.push("V4: 1-item-per-frame equality + mid-history cancellation retires gateway source");
+    const v4CloseLine = assertV4WatchCountAndClose({
+      observedItems: v4Count,
+      expectedItems: 3,
+      closeLinesBefore: closesBeforeV4,
+      closeLinesAfter: closesAfterV4,
+    });
+    outcomes.push(
+      `V4: 1-item-per-frame equality (3/3 items verified) + mid-history cancellation retired gateway source (${v4CloseLine})`,
+    );
 
     // V1 + V10 + V11: Launch signed compiled agstui with unchanged config & waitingApproval status line.
     const pane = terminal.launch("stage1", socket, ["--approval-status", "waitingApproval"]);
@@ -401,6 +418,9 @@ async function main(): Promise<void> {
     const v12Res = await runCompiledV12ScriptedFaultSchedules(built.app, built.gateway, outputDir);
     outcomes.push(...v12Res.outcomes);
 
+    const v12GRes = await runCompiledV12SilentAndOrderSchedule(built.app, outputDir);
+    outcomes.push(...v12GRes.outcomes);
+
     const v10v11Res = await runCompiledV10AndV11Schedules(built.app, outputDir);
     outcomes.push(...v10v11Res.outcomes);
 
@@ -419,7 +439,7 @@ async function main(): Promise<void> {
           gatewaySigning: built.gatewaySigning,
           gatewayCodesign: built.gatewayCodesign,
           mutantErrorSample: ptyRes.mutantErrorSample,
-          v12Steps: v12Res.v12Steps,
+          v12Steps: [...v12Res.v12Steps, v12GRes.scheduleGStep],
           v10v11Steps: v10v11Res.v10v11Steps,
           outcomes,
           passed: outcomes.length,

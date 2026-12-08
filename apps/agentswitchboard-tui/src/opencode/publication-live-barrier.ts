@@ -144,7 +144,12 @@ export function applyLiveEntryToScreenMessages(
         ...existing,
         content: nextContent,
         ...(entry.completed && !alreadyCompleted
-          ? { time: { ...existing.time, completed: entry.created }, finish: "stop" }
+          ? {
+              time: { ...existing.time, completed: entry.created },
+              finish: "stop",
+              cost: 0,
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            }
           : {}),
       };
       return;
@@ -159,7 +164,13 @@ export function applyLiveEntryToScreenMessages(
         ...(entry.completed ? { completed: entry.created } : {}),
       },
       content: [{ type: "text", text: entry.text }],
-      ...(entry.completed ? { finish: "stop" } : {}),
+      ...(entry.completed
+        ? {
+            finish: "stop",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          }
+        : {}),
     });
     return;
   }
