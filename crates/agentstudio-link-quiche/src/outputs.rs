@@ -1,12 +1,15 @@
 //! The queue from the gateway to the screen (the shim), counted in the
 //! gateway's tracked link memory (A6 counts "the queue to the screen"): an
 //! output's bytes are added when the link emits it and taken off when the
-//! shim receives it, so a shim that stops reading shows up in the budget.
+//! shim receives it. The queue has a ceiling, `GATEWAY_OUTPUT_QUEUE_BYTES`:
+//! the gateway asks `has_room_for` before it hands a page on or reads live
+//! text, and waits while the shim is not reading.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use agentstudio_link_wire::RouterFrame;
+use agentstudio_link_wire::limits::GATEWAY_OUTPUT_QUEUE_BYTES;
 use tokio::sync::mpsc;
 
 use crate::gateway::GatewayOutput;
@@ -65,6 +68,13 @@ impl OutputQueue {
 
     pub(crate) fn queued_bytes(&self) -> usize {
         self.queued_bytes.load(Ordering::SeqCst)
+    }
+
+    /// True if an output carrying `carried` bytes fits the queue's ceiling
+    /// now. The link waits rather than queue past it (R14).
+    pub(crate) fn has_room_for(&self, carried: usize) -> bool {
+        self.queued_bytes() + std::mem::size_of::<GatewayOutput>() + carried
+            <= GATEWAY_OUTPUT_QUEUE_BYTES
     }
 }
 

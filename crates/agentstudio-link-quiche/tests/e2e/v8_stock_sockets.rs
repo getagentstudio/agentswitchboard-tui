@@ -4,8 +4,11 @@
 use agentstudio_link_quiche::{
     DaemonCommand, GatewayCommand, GatewayOutput, NegativeControls, SourceEvent, WindowProfile,
 };
+use std::time::Duration;
+
 use agentstudio_link_wire::limits::{
-    DAEMON_TRACKED_MEMORY_BYTES, GATEWAY_TRACKED_MEMORY_BYTES, MAX_ITEM_BYTES,
+    DAEMON_TRACKED_MEMORY_BYTES, GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_TRACKED_MEMORY_BYTES,
+    MAX_ITEM_BYTES,
 };
 use agentstudio_link_wire::{
     CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, LinkFrame, LinkMessage, PageEnd,
@@ -237,6 +240,65 @@ async fn v8_the_queue_to_the_screen_counts_in_the_gateways_tracked_memory() {
         pair.gateway.stats().tracked_bytes < 300_000
     })
     .await;
+    assert_memory_within_limits(&pair);
+}
+
+/// A shim that stops taking outputs while eleven 300,000 B pages are asked:
+/// together 3.3 MB, more than the gateway's 3 MiB. The queue to the screen
+/// stays within its ceiling and the gateway's tracked memory within its
+/// limit for as long as the shim does not read; once it reads again, every
+/// page is shown once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_a_shim_that_stops_reading_holds_the_gateway_within_its_limit_until_it_drains() {
+    let source = ScriptedSessions::default().with_page("a", vec![300_000]);
+    let mut pair = product_pair(source).await;
+    let screen = focus(1, "a");
+    for id in 1..=11 {
+        pair.send(GatewayCommand::RequestPage(newest_page(id, "a", &screen)));
+    }
+    let mut largest_queue = 0;
+    let mut largest_tracked = 0;
+    let undrained_until = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < undrained_until {
+        largest_queue = largest_queue.max(pair.outputs.queued_bytes());
+        largest_tracked = largest_tracked.max(pair.gateway.stats().tracked_bytes);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let held = pair.gateway.stats();
+    println!(
+        "shim not reading for 3 s: {} of 11 pages handed on, largest queue {largest_queue} B \
+         (ceiling {GATEWAY_OUTPUT_QUEUE_BYTES}), largest tracked {largest_tracked} B, peak {} B \
+         (limit {GATEWAY_TRACKED_MEMORY_BYTES})",
+        held.publications.len(),
+        held.peak_tracked_bytes
+    );
+    assert!(largest_queue <= GATEWAY_OUTPUT_QUEUE_BYTES);
+    assert!(held.peak_tracked_bytes <= GATEWAY_TRACKED_MEMORY_BYTES);
+    assert!(
+        held.publications.len() < 11,
+        "pages wait for the shim instead of piling up in the queue"
+    );
+    // The shim reads again: every page is shown, once.
+    let mut shown = Vec::new();
+    while shown.len() < 11 {
+        let request = pair
+            .expect(|output| match output {
+                GatewayOutput::PagePublished { request, .. } => Some(*request),
+                _ => None,
+            })
+            .await
+            .unwrap_or_else(|| panic!("delivery resumes once the shim drains: {shown:?}"));
+        shown.push(request.0);
+    }
+    shown.sort_unstable();
+    assert_eq!(shown, (1..=11).collect::<Vec<u64>>());
+    assert!(
+        pair.gateway
+            .stats()
+            .publications
+            .values()
+            .all(|count| *count == 1)
+    );
     assert_memory_within_limits(&pair);
 }
 

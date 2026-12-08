@@ -161,6 +161,26 @@ impl PageTable {
             * PAGE_ROOM_BYTES
     }
 
+    /// The bytes of a whole, checked page waiting to be handed on, if this
+    /// request has one.
+    pub fn checked_page_bytes(&self, request: RequestId) -> Option<usize> {
+        match self.state(request) {
+            Some(PageState::HandingOver { page }) => {
+                Some(page.items.iter().map(|item| item.len()).sum())
+            }
+            _ => None,
+        }
+    }
+
+    /// The bytes of every whole, checked page waiting to be handed on: they
+    /// stay inside each request's room until the screen can take them.
+    pub fn handing_over_bytes(&self) -> usize {
+        self.requests
+            .keys()
+            .filter_map(|request| self.checked_page_bytes(*request))
+            .sum()
+    }
+
     /// Requests still open (not ended).
     pub fn open_requests(&self) -> impl Iterator<Item = RequestId> + '_ {
         self.requests

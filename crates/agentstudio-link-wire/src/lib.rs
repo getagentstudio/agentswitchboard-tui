@@ -13,7 +13,9 @@ pub mod messages;
 pub mod page_stream;
 
 pub use classes::OfferClass;
-pub use codec::{EncodeError, FramingError, LinkFrameDecoder, decode_link_body, encode_link_frame};
+pub use codec::{
+    EncodeError, FramingError, LinkFrameDecoder, NextFrame, decode_link_body, encode_link_frame,
+};
 pub use endings::{
     ControlRefusal, FollowEnd, PageEnd, PageFailureReason, PageRefusalReason, StreamRefusal,
 };

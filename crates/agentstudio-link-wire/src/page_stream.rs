@@ -10,7 +10,7 @@
 //! it (R14). A frame naming another connection is dropped and counted
 //! before it can add to the page (R17).
 
-use crate::codec::{FramingError, LinkFrameDecoder};
+use crate::codec::{FramingError, LinkFrameDecoder, NextFrame};
 use crate::endings::PageEnd;
 use crate::limits::PAGE_ROOM_BYTES;
 use crate::messages::{ConnectionNumber, LinkMessage, RouterFrame};
@@ -55,10 +55,20 @@ impl PageStreamReader {
         if self.end.is_some() {
             return Err(FramingError::TrailingBytesAfterEnding);
         }
-        while let Some(frame) = self.decoder.next_frame(&mut input, self.room_left())? {
+        // The connection a frame names is read before the room it would take
+        // is held against the page: a frame of another connection, of any
+        // legal size, is dropped and never fails the page.
+        while let Some(step) =
+            self.decoder
+                .next_frame(&mut input, self.room_left(), Some(self.connection))?
+        {
             if self.end.is_some() {
                 return Err(FramingError::TrailingBytesAfterEnding);
             }
+            let NextFrame::Frame(frame) = step else {
+                self.stale_frames_dropped += 1;
+                continue;
+            };
             if frame.connection != self.connection {
                 self.stale_frames_dropped += 1;
                 continue;

@@ -139,6 +139,35 @@ fn frames_naming_another_connection_are_dropped_before_they_add_to_the_page() {
 }
 
 #[test]
+fn a_stale_frame_larger_than_the_room_left_is_dropped_and_the_page_still_checks() {
+    // The page holds one 300,000 B item of its own; 228,384 B of room are
+    // left. An individually legal 300,000 B item naming an older connection
+    // arrives: it is dropped by its tag, never set aside, and never fails
+    // the page. The page's own ending and clean finish then check it.
+    let own = item(1, 300_000);
+    let mut bytes = encoded_on(2, LinkMessage::PageItem(own.clone()));
+    bytes.extend(encoded_on(1, LinkMessage::PageItem(item(9, 300_000))));
+    bytes.extend(encoded_on(2, LinkMessage::PageEnd(whole(1))));
+    let mut reader = PageStreamReader::new(ConnectionNumber(2));
+    for chunk in bytes.chunks(16 * 1024) {
+        reader.on_bytes(chunk).unwrap();
+        assert!(
+            reader.tracked_bytes() <= PAGE_ROOM_BYTES + LENGTH_PREFIX_BYTES,
+            "the stale frame is never set aside: {}",
+            reader.tracked_bytes()
+        );
+    }
+    assert_eq!(reader.take_stale_frames_dropped(), 1);
+    assert_eq!(
+        reader.on_fin().unwrap(),
+        CheckedPage {
+            items: vec![own],
+            end: whole(1)
+        }
+    );
+}
+
+#[test]
 fn a_frame_that_would_pass_the_page_room_fails_before_it_is_set_aside() {
     let first = item(1, 300_000);
     let second = item(2, 300_000);

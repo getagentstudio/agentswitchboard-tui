@@ -278,6 +278,35 @@ impl EnvelopeWriter {
     }
 }
 
+/// The head of a body that says which connection it belongs to: the
+/// envelope's length, the wire version and the connection number.
+const FRAME_HEAD_BYTES: usize = ENVELOPE_LENGTH_BYTES + 2 + 8;
+
+/// What the decoder is doing with the frame in progress.
+#[derive(Debug, Default)]
+enum FrameState {
+    /// Reading the 4-byte length.
+    #[default]
+    Prefix,
+    /// The whole body is set aside and filling.
+    Reading { expected: usize },
+    /// The body is larger than the room the caller has left: only its head
+    /// is read, to see which connection it names.
+    Head { declared: usize, room: usize },
+    /// A body naming another connection: its bytes are passed over, never
+    /// kept.
+    Skipping { declared: usize, remaining: usize },
+}
+
+/// One step of reading frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NextFrame {
+    Frame(LinkFrame),
+    /// A frame larger than the room left that names another connection was
+    /// passed over whole, with nothing of it set aside (R17).
+    OtherConnectionSkipped,
+}
+
 /// Reads frames from one stream's bytes, in whatever parts they arrive.
 ///
 /// The decoder sets aside exactly the declared body length only after the
@@ -288,7 +317,7 @@ pub struct LinkFrameDecoder {
     prefix: [u8; LENGTH_PREFIX_BYTES],
     prefix_filled: usize,
     body: Vec<u8>,
-    expected_body: Option<usize>,
+    state: FrameState,
     largest_reservation: usize,
 }
 
@@ -300,24 +329,30 @@ impl LinkFrameDecoder {
     /// Feeds bytes as they arrive and returns every frame they complete.
     pub fn feed(&mut self, mut input: &[u8]) -> Result<Vec<LinkFrame>, FramingError> {
         let mut frames = Vec::new();
-        while let Some(frame) = self.next_frame(&mut input, MAX_LINK_BODY_BYTES)? {
-            frames.push(frame);
+        while let Some(step) = self.next_frame(&mut input, MAX_LINK_BODY_BYTES, None)? {
+            if let NextFrame::Frame(frame) = step {
+                frames.push(frame);
+            }
         }
         Ok(frames)
     }
 
     /// Takes bytes from `input` until one frame completes, which it returns,
-    /// or `input` is used up. A declared body larger than `room` (and never
-    /// more than one link body) is refused before any memory is set aside
-    /// for it, so a caller can hold several frames within one budget.
+    /// or `input` is used up. A body over one link body is refused before
+    /// any memory is set aside. A body larger than `room` is read only as
+    /// far as its head: if it names a connection other than `current`, it
+    /// is passed over without being kept; if it names `current` (or there is
+    /// no current connection to compare), it is refused, so a caller can
+    /// hold several frames within one budget.
     pub fn next_frame(
         &mut self,
         input: &mut &[u8],
         room: usize,
-    ) -> Result<Option<LinkFrame>, FramingError> {
+        current: Option<ConnectionNumber>,
+    ) -> Result<Option<NextFrame>, FramingError> {
         while !input.is_empty() {
-            match self.expected_body {
-                None => {
+            match self.state {
+                FrameState::Prefix => {
                     let wanted = LENGTH_PREFIX_BYTES - self.prefix_filled;
                     let taken = wanted.min(input.len());
                     self.prefix[self.prefix_filled..self.prefix_filled + taken]
@@ -325,38 +360,98 @@ impl LinkFrameDecoder {
                     self.prefix_filled += taken;
                     *input = &input[taken..];
                     if self.prefix_filled == LENGTH_PREFIX_BYTES {
-                        let declared = u32::from_be_bytes(self.prefix) as usize;
-                        if declared > MAX_LINK_BODY_BYTES {
-                            return Err(FramingError::OversizedLinkBody { declared });
-                        }
-                        if declared > room {
-                            return Err(FramingError::OverPageRoom { declared, room });
-                        }
-                        if declared < ENVELOPE_LENGTH_BYTES {
-                            return Err(FramingError::MalformedEnvelope(
-                                "body shorter than envelope length",
-                            ));
-                        }
-                        self.body = Vec::with_capacity(declared);
-                        self.largest_reservation = self.largest_reservation.max(declared);
-                        self.expected_body = Some(declared);
+                        self.begin_body(room, current)?;
                     }
                 }
-                Some(expected) => {
+                FrameState::Reading { expected } => {
                     let wanted = expected - self.body.len();
                     let taken = wanted.min(input.len());
                     self.body.extend_from_slice(&input[..taken]);
                     *input = &input[taken..];
                     if self.body.len() == expected {
                         let body = std::mem::take(&mut self.body);
-                        self.expected_body = None;
-                        self.prefix_filled = 0;
-                        return decode_link_body(&body).map(Some);
+                        self.end_frame();
+                        return decode_link_body(&body).map(|frame| Some(NextFrame::Frame(frame)));
+                    }
+                }
+                FrameState::Head { declared, room } => {
+                    let wanted = FRAME_HEAD_BYTES - self.body.len();
+                    let taken = wanted.min(input.len());
+                    self.body.extend_from_slice(&input[..taken]);
+                    *input = &input[taken..];
+                    if self.body.len() == FRAME_HEAD_BYTES {
+                        let mut named = [0; 8];
+                        named.copy_from_slice(&self.body[ENVELOPE_LENGTH_BYTES + 2..]);
+                        let named = ConnectionNumber(u64::from_be_bytes(named));
+                        if current.is_none_or(|current| current == named) {
+                            return Err(FramingError::OverPageRoom { declared, room });
+                        }
+                        self.body = Vec::new();
+                        self.state = FrameState::Skipping {
+                            declared,
+                            remaining: declared - FRAME_HEAD_BYTES,
+                        };
+                        if declared == FRAME_HEAD_BYTES {
+                            self.end_frame();
+                            return Ok(Some(NextFrame::OtherConnectionSkipped));
+                        }
+                    }
+                }
+                FrameState::Skipping {
+                    declared,
+                    remaining,
+                } => {
+                    let taken = remaining.min(input.len());
+                    *input = &input[taken..];
+                    let remaining = remaining - taken;
+                    self.state = FrameState::Skipping {
+                        declared,
+                        remaining,
+                    };
+                    if remaining == 0 {
+                        self.end_frame();
+                        return Ok(Some(NextFrame::OtherConnectionSkipped));
                     }
                 }
             }
         }
         Ok(None)
+    }
+
+    /// The length prefix is in: check the declared body and decide how much
+    /// of it to set aside.
+    fn begin_body(
+        &mut self,
+        room: usize,
+        current: Option<ConnectionNumber>,
+    ) -> Result<(), FramingError> {
+        let declared = u32::from_be_bytes(self.prefix) as usize;
+        if declared > MAX_LINK_BODY_BYTES {
+            return Err(FramingError::OversizedLinkBody { declared });
+        }
+        if declared < ENVELOPE_LENGTH_BYTES {
+            return Err(FramingError::MalformedEnvelope(
+                "body shorter than envelope length",
+            ));
+        }
+        if declared > room {
+            if current.is_none() || declared < FRAME_HEAD_BYTES {
+                return Err(FramingError::OverPageRoom { declared, room });
+            }
+            // Only the head is read: which connection does it name?
+            self.body = Vec::with_capacity(FRAME_HEAD_BYTES);
+            self.state = FrameState::Head { declared, room };
+            return Ok(());
+        }
+        self.body = Vec::with_capacity(declared);
+        self.largest_reservation = self.largest_reservation.max(declared);
+        self.state = FrameState::Reading { expected: declared };
+        Ok(())
+    }
+
+    fn end_frame(&mut self) {
+        self.state = FrameState::Prefix;
+        self.prefix_filled = 0;
     }
 
     /// True while a frame is partly read.
@@ -376,16 +471,27 @@ impl LinkFrameDecoder {
 
     /// Checks the stream finished cleanly between frames.
     pub fn finish(&self) -> Result<(), FramingError> {
-        match self.expected_body {
-            Some(expected) => Err(FramingError::TruncatedFrame {
+        match self.state {
+            FrameState::Reading { expected } => Err(FramingError::TruncatedFrame {
                 received: self.body.len(),
                 expected,
             }),
-            None if self.prefix_filled > 0 => Err(FramingError::TruncatedFrame {
+            FrameState::Head { declared, .. } => Err(FramingError::TruncatedFrame {
+                received: self.body.len(),
+                expected: declared,
+            }),
+            FrameState::Skipping {
+                declared,
+                remaining,
+            } => Err(FramingError::TruncatedFrame {
+                received: declared - remaining,
+                expected: declared,
+            }),
+            FrameState::Prefix if self.prefix_filled > 0 => Err(FramingError::TruncatedFrame {
                 received: self.prefix_filled,
                 expected: LENGTH_PREFIX_BYTES,
             }),
-            None => Ok(()),
+            FrameState::Prefix => Ok(()),
         }
     }
 }

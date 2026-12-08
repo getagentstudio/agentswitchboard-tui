@@ -22,6 +22,8 @@ use agentstudio_link_wire::{
     RouterFrame, ScreenFocus, SessionRef, StreamHeader, StreamKind, WireVersion, encode_link_frame,
 };
 
+use agentstudio_link_wire::limits::MAX_LINK_BODY_BYTES;
+
 use crate::clock::LinkClock;
 use crate::controls::NegativeControls;
 use crate::outputs::{GatewayOutputs, OutputQueue, output_queue};
@@ -181,6 +183,9 @@ pub struct GatewayLink {
     read_buffer: Vec<u8>,
     /// The read in progress was made by the link's own wake, not a packet.
     reading_on_local_wake: bool,
+    /// Whole, checked pages in the order they finished, waiting for room in
+    /// the queue to the screen; each keeps its page room meanwhile.
+    awaiting_hand_over: VecDeque<RequestId>,
 }
 
 impl GatewayLink {
@@ -204,6 +209,7 @@ impl GatewayLink {
             stats: GatewayStats::default(),
             read_buffer: vec![0; READ_CHUNK],
             reading_on_local_wake: false,
+            awaiting_hand_over: VecDeque::new(),
         };
         (link, receiver)
     }
@@ -395,6 +401,7 @@ impl GatewayLink {
                 .map(|(bytes, _)| bytes.len())
                 .sum::<usize>();
         }
+        tracked += self.pages.handing_over_bytes();
         tracked += self.outputs.queued_bytes();
         self.stats.tracked_bytes = tracked;
         self.stats.peak_tracked_bytes = self.stats.peak_tracked_bytes.max(tracked);
@@ -467,12 +474,24 @@ impl GatewayLink {
                 return;
             }
         };
+        let follow_stream = matches!(
+            self.connections
+                .get(&number)
+                .and_then(|streams| streams.streams.get(&stream_id)),
+            Some(GatewayStream::Follow { .. })
+        );
         loop {
             if let Some(request) = page_request
                 && self.paused_pages.contains(&request)
             {
                 // A stalled consumer: leave the bytes in the transport so its
                 // window, not our memory, holds the sender back.
+                return;
+            }
+            if follow_stream && !self.outputs.has_room_for(MAX_LINK_BODY_BYTES) {
+                // The screen is not taking what is queued: live text stays in
+                // the transport, whose window holds the daemon back, until
+                // there is room for one more whole frame (R14).
                 return;
             }
             let (len, fin) = match transport.stream_recv(stream_id, &mut self.read_buffer) {
@@ -708,8 +727,10 @@ impl GatewayLink {
                 let now = self.now();
                 let effects = self.pages.stream_finished(stream, checked, now);
                 self.page_effects(number, effects);
-                let effects = self.pages.hand_over(request);
-                self.page_effects(number, effects);
+                if self.pages.checked_page_bytes(request).is_some() {
+                    self.awaiting_hand_over.push_back(request);
+                }
+                self.hand_over_waiting_pages(number);
             }
             Some(GatewayStream::Abandoned) => {
                 self.pages.stream_gone(stream);
@@ -721,6 +742,27 @@ impl GatewayLink {
             Some(GatewayStream::Follow { ended: true, .. })
             | Some(GatewayStream::Control(_))
             | None => {}
+        }
+    }
+
+    /// Hands checked pages on, in the order they finished, while the queue
+    /// to the screen has room for each. A page that does not fit waits in
+    /// its own room, which keeps further pages from starting, so the
+    /// gateway stays within its limit however long the screen stops reading
+    /// (R14). A page cancelled or expired while waiting leaves the line.
+    fn hand_over_waiting_pages(&mut self, number: ConnectionNumber) {
+        while let Some(&request) = self.awaiting_hand_over.front() {
+            match self.pages.checked_page_bytes(request) {
+                None => {
+                    self.awaiting_hand_over.pop_front();
+                }
+                Some(bytes) if self.outputs.has_room_for(bytes) => {
+                    self.awaiting_hand_over.pop_front();
+                    let effects = self.pages.hand_over(request);
+                    self.page_effects(number, effects);
+                }
+                Some(_) => return,
+            }
         }
     }
 
@@ -780,6 +822,7 @@ impl GatewayLink {
         if local_wake && !self.controls.without_local_wake {
             self.read(number, transport, false);
         }
+        self.hand_over_waiting_pages(number);
         self.start_pages(number, transport);
         self.open_follow(number, transport);
         self.apply_shutdowns(number, transport);

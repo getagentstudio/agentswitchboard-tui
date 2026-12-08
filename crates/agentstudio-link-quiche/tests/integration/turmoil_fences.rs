@@ -75,6 +75,65 @@ fn live(daemon: &DaemonHandle, name: &str, event: u64) {
     });
 }
 
+/// On the second connection, a page holds one 300,000 B item of its own,
+/// so 228,384 B of its room are left; then an individually legal
+/// 300,000 B item naming the first connection arrives, larger than that
+/// room. It is dropped by its tag, never fails the page, and the page's own
+/// ending and clean finish show it with its own item alone.
+#[test]
+fn turmoil_fences_a_stale_item_larger_than_the_room_left_never_fails_the_page() {
+    let mut sim = simulation();
+    let router = Arc::new(Mutex::new(ScriptedRouter {
+        silent_reads: BTreeMap::from([("raw".to_owned(), u32::MAX)]),
+        ..ScriptedRouter::default()
+    }));
+    let daemon = start_daemon(&mut sim, router.clone());
+    sim.client("gateway", async move {
+        let (gateway, mut outputs) = GatewayHandle::new(
+            Arc::new(TokioLinkClock::starting_now()),
+            NegativeControls::none(),
+        );
+        let (first, second) = second_connection(&gateway, &mut outputs).await;
+        let stale_before = gateway.stats().stale_frames_dropped;
+        gateway.send(GatewayCommand::RequestPage(page(1, "raw")));
+        wait_for_read(&router, RequestId(1)).await;
+        let own = RouterFrame::new(vec![1; 300_000]).unwrap();
+        let mut bytes = encoded(second, LinkMessage::PageItem(own.clone()));
+        bytes.extend(encoded(
+            first,
+            LinkMessage::PageItem(RouterFrame::new(vec![9; 300_000]).unwrap()),
+        ));
+        bytes.extend(encoded(second, LinkMessage::PageEnd(whole(1))));
+        daemon.send(DaemonCommand::RawPageBytes {
+            request: RequestId(1),
+            bytes,
+            fin: true,
+        });
+        let outcome = next(
+            &mut outputs,
+            Duration::from_secs(10),
+            |output| match output {
+                GatewayOutput::PagePublished { request, page, .. } if *request == RequestId(1) => {
+                    Some(Ok(page.items.clone()))
+                }
+                GatewayOutput::PageEnded { request, end } if *request == RequestId(1) => {
+                    Some(Err(end.clone()))
+                }
+                _ => None,
+            },
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            Some(Ok(vec![own])),
+            "the stale item is dropped and the page is shown with its own item"
+        );
+        assert_eq!(gateway.stats().stale_frames_dropped - stale_before, 1);
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
 /// On the second connection, a page stream carries an item and an ending
 /// that name the first connection: each is dropped and counted before it
 /// can join the page. The page is shown with only its own item; a page
