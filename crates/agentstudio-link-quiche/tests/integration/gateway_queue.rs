@@ -7,7 +7,7 @@
 //! `MuxTransport` per connection stands in for QUIC, the test writes what
 //! the daemon would send, and a hand-set clock replaces Tokio's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -16,7 +16,8 @@ use agentstudio_link_quiche::{
     GatewayCommand, GatewayLink, GatewayOutput, GatewayOutputs, LinkClock, NegativeControls,
 };
 use agentstudio_link_wire::limits::{
-    GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_TRACKED_MEMORY_BYTES, PAGE_DEADLINE,
+    GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_PAGE_ASKS_IN_FLIGHT, GATEWAY_TRACKED_MEMORY_BYTES,
+    PAGE_DEADLINE,
 };
 use agentstudio_link_wire::{
     CURRENT_WIRE_VERSION, ConnectionNumber, LinkFrame, LinkFrameDecoder, LinkMessage, PageEnd,
@@ -292,6 +293,25 @@ fn gateway_queue_a_page_still_waiting_for_room_at_its_deadline_ends_unshown() {
     assert_eq!(gateway.stats().publications.get(&RequestId(2)), None);
 }
 
+/// Control pressure from the daemon while the shim does not read: a length
+/// the gateway refuses, then one byte per read, so each read the gateway
+/// makes is refused again. Returns the largest queue seen.
+fn refused_control_reads(
+    gateway: &mut GatewayLink,
+    connection: &mut Connection,
+    outputs: &GatewayOutputs,
+) -> usize {
+    let control = connection.control_stream();
+    connection.deliver(control, vec![0xFF; 4], false);
+    let mut largest = outputs.queued_bytes();
+    for _ in 0..100_000 {
+        connection.deliver(control, vec![0], false);
+        gateway.read(connection.number, &mut connection.transport, true);
+        largest = largest.max(outputs.queued_bytes());
+    }
+    largest
+}
+
 /// While the shim does not read, the daemon repeats its hello acceptance
 /// 200,000 times on the control stream and then sends a control frame the
 /// gateway refuses, followed by one byte at a time. The queue never passes
@@ -322,14 +342,7 @@ fn gateway_queue_repeated_control_outputs_never_take_the_queue_past_its_ceiling(
         "200,000 repeated hello acceptances: {largest} B queued, ceiling {GATEWAY_OUTPUT_QUEUE_BYTES} B"
     );
 
-    // A length the gateway refuses, then one byte per read: each read the
-    // gateway makes is refused again.
-    first.deliver(control, vec![0xFF; 4], false);
-    for _ in 0..100_000 {
-        first.deliver(control, vec![0], false);
-        gateway.read(first.number, &mut first.transport, true);
-        largest = largest.max(outputs.queued_bytes());
-    }
+    largest = largest.max(refused_control_reads(&mut gateway, &mut first, &outputs));
     gateway.turn(first.number, &mut first.transport, false);
     largest = largest.max(outputs.queued_bytes());
     println!(
@@ -354,4 +367,97 @@ fn gateway_queue_repeated_control_outputs_never_take_the_queue_past_its_ceiling(
         )),
         "the cancelled page's ending is queued"
     );
+}
+
+/// Under control pressure, with the shim not reading, the screen asks until
+/// the gateway stops taking asks, and its refusals fill the queue until it
+/// cannot take one more output. Every ask taken then reaches its deadline at
+/// once: their endings need far more room than is left. The queue stays
+/// within its ceiling and the gateway within 3 MiB; once the shim reads
+/// again, every ask taken gets exactly one `DeadlinePassed` ending and every
+/// ask not taken gets its refusal and no ending.
+#[test]
+fn gateway_queue_every_ask_taken_gets_exactly_one_ending_when_all_expire_into_a_full_queue() {
+    let clock = HandSetClock::starting_at_zero();
+    let (mut gateway, mut outputs) = GatewayLink::new(clock.clone(), NegativeControls::none());
+    let mut first = connect(&mut gateway);
+    let each = std::mem::size_of::<GatewayOutput>();
+    let mut largest = refused_control_reads(&mut gateway, &mut first, &outputs);
+
+    let mut asked = Vec::new();
+    while GATEWAY_OUTPUT_QUEUE_BYTES - outputs.queued_bytes() >= each && asked.len() < 5_000 {
+        let id = asked.len() as u64 + 1;
+        gateway.push_command(GatewayCommand::RequestPage(page(id, "a")));
+        gateway.turn(first.number, &mut first.transport, false);
+        asked.push(id);
+        largest = largest.max(outputs.queued_bytes());
+    }
+    assert!(
+        GATEWAY_OUTPUT_QUEUE_BYTES - outputs.queued_bytes() < each,
+        "the queue cannot take one more output: {} B queued",
+        outputs.queued_bytes()
+    );
+
+    clock.set(PAGE_DEADLINE.as_millis() as u64);
+    gateway.turn(first.number, &mut first.transport, false);
+    largest = largest.max(outputs.queued_bytes());
+    let held = gateway.stats().owed_outputs_waiting;
+    println!(
+        "{} asks, largest queue {largest} B (ceiling {GATEWAY_OUTPUT_QUEUE_BYTES} B), \
+         {held} endings held at the deadline, tracked peak {} B",
+        asked.len(),
+        gateway.stats().peak_tracked_bytes
+    );
+    assert!(largest <= GATEWAY_OUTPUT_QUEUE_BYTES);
+    assert!(gateway.stats().peak_tracked_bytes <= GATEWAY_TRACKED_MEMORY_BYTES);
+    assert_eq!(
+        held, GATEWAY_PAGE_ASKS_IN_FLIGHT,
+        "every ending is held while the queue has no room"
+    );
+
+    // The shim reads again.
+    let mut shown = drain(&mut outputs);
+    gateway.turn(first.number, &mut first.transport, false);
+    shown.extend(drain(&mut outputs));
+
+    let refused: BTreeSet<u64> = shown
+        .iter()
+        .filter_map(|output| match output {
+            GatewayOutput::PageAskRefused { request } => Some(request.0),
+            _ => None,
+        })
+        .collect();
+    let mut endings: BTreeMap<u64, Vec<PageEnd>> = BTreeMap::new();
+    for output in &shown {
+        if let GatewayOutput::PageEnded { request, end } = output {
+            endings.entry(request.0).or_default().push(end.clone());
+        }
+    }
+    let taken: Vec<u64> = asked
+        .iter()
+        .copied()
+        .filter(|id| !refused.contains(id))
+        .collect();
+    assert_eq!(taken.len(), GATEWAY_PAGE_ASKS_IN_FLIGHT);
+    assert_eq!(
+        taken.len() + refused.len(),
+        asked.len(),
+        "every ask not taken was told so"
+    );
+    let deadline_passed = PageEnd::Failed {
+        reason: PageFailureReason::DeadlinePassed,
+    };
+    for id in &taken {
+        assert_eq!(
+            endings.get(id),
+            Some(&vec![deadline_passed.clone()]),
+            "ask {id} gets exactly one ending"
+        );
+    }
+    assert!(
+        refused.iter().all(|id| !endings.contains_key(id)),
+        "an ask not taken is owed no ending"
+    );
+    assert_eq!(gateway.stats().owed_outputs_waiting, 0);
+    assert_eq!(gateway.stats().outputs_dropped_at_ceiling, 0);
 }

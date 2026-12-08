@@ -41,7 +41,11 @@ fn small_outputs_sent_to_a_shim_that_never_reads_stop_at_the_ceiling() {
     // The shim takes one: one more fits, and nothing else changed.
     assert!(outputs.recv().now_or_never().flatten().is_some());
     assert_eq!(queue.send(small(0)), Ok(()));
-    assert_eq!(queue.send(small(0)), Err(QueueAtCeiling));
+    assert_eq!(
+        queue.send(small(0)),
+        Err(QueueAtCeiling(small(0))),
+        "a refused output is handed back"
+    );
     assert_eq!(queue.refused_at_ceiling(), 1_001);
 }
 

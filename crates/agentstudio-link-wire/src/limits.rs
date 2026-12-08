@@ -58,7 +58,12 @@ pub const DAEMON_TRACKED_MEMORY_BYTES: usize = 4 * MIB + MIB / 2;
 /// take waits in its own page room, and live text and control frames stay in
 /// the transport, until the screen takes what is queued.
 pub const GATEWAY_OUTPUT_QUEUE_BYTES: usize = 768 * KIB;
-/// The top of that queue, kept for what the link itself owes the screen
+/// Page, search and inspect asks the gateway holds at once, counting every
+/// ask not yet ended and every ending not yet in the queue to the screen. An
+/// ask past it is not taken, so the endings the link owes stay bounded (R14,
+/// R17).
+pub const GATEWAY_PAGE_ASKS_IN_FLIGHT: usize = 64;
+/// The top of the queue to the screen, kept for what the link itself owes it
 /// (page endings, a lost connection, follow effects): pages, live text and
 /// control frames are taken in only below it.
 pub const GATEWAY_OUTPUT_RESERVE_BYTES: usize = 64 * KIB;

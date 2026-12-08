@@ -7,8 +7,8 @@
 //! counts, any output that would take the queue past it. Below that, the
 //! gateway asks `has_room_for` before it hands a page on or reads live text
 //! or control frames, which keeps `GATEWAY_OUTPUT_RESERVE_BYTES` free for
-//! the endings and effects the link itself owes the screen, so in practice
-//! nothing reaches the ceiling (R14).
+//! the endings and effects the link itself owes the screen (R14). An owed
+//! ending the queue refuses is handed back for the gateway to hold.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -34,9 +34,10 @@ pub struct GatewayOutputs {
     queued_bytes: Arc<AtomicUsize>,
 }
 
-/// An output the queue did not take: it would have passed the ceiling.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct QueueAtCeiling;
+/// An output the queue did not take, handed back: it would have passed the
+/// ceiling. The gateway holds what it owes the screen and tries again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QueueAtCeiling(pub(crate) GatewayOutput);
 
 pub(crate) fn output_queue() -> (OutputQueue, GatewayOutputs) {
     let (sender, receiver) = mpsc::unbounded_channel();
@@ -67,7 +68,7 @@ fn queued_size(output: &GatewayOutput) -> usize {
 
 impl OutputQueue {
     /// Queues an output if it fits under the ceiling; otherwise refuses it,
-    /// counts the refusal and queues nothing.
+    /// counts the refusal, queues nothing and hands the output back.
     pub(crate) fn send(&self, output: GatewayOutput) -> Result<(), QueueAtCeiling> {
         let bytes = queued_size(&output);
         // Counted before it can be received, so the count never goes below
@@ -82,7 +83,7 @@ impl OutputQueue {
                 });
         if reserved.is_err() {
             self.refused_at_ceiling.fetch_add(1, Ordering::SeqCst);
-            return Err(QueueAtCeiling);
+            return Err(QueueAtCeiling(output));
         }
         if self.sender.send(output).is_err() {
             // Nobody is watching any more: nothing waits in the queue.

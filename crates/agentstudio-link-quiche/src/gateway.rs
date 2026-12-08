@@ -22,11 +22,14 @@ use agentstudio_link_wire::{
     RouterFrame, ScreenFocus, SessionRef, StreamHeader, StreamKind, WireVersion, encode_link_frame,
 };
 
-use agentstudio_link_wire::limits::MAX_LINK_BODY_BYTES;
+use agentstudio_link_wire::limits::{
+    GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_OUTPUT_RESERVE_BYTES, GATEWAY_PAGE_ASKS_IN_FLIGHT,
+    GATEWAY_TRACKED_MEMORY_BYTES, MAX_LINK_BODY_BYTES, PAGE_READING_SLOTS, PAGE_ROOM_BYTES,
+};
 
 use crate::clock::LinkClock;
 use crate::controls::NegativeControls;
-use crate::outputs::{GatewayOutputs, OutputQueue, output_queue};
+use crate::outputs::{GatewayOutputs, OutputQueue, QueueAtCeiling, output_queue};
 use crate::transport::{BIDI_STREAM_STEP, LinkTransport, TransportError, first_local_bidi_stream};
 
 /// What the shim (or a test harness standing in for it) asks of the link.
@@ -75,6 +78,12 @@ pub enum GatewayOutput {
         request: RequestId,
         end: PageEnd,
     },
+    /// The gateway did not take this ask: `GATEWAY_PAGE_ASKS_IN_FLIGHT`
+    /// asks are already in flight. Nothing was asked of the daemon and no
+    /// ending will follow; the screen may ask again later.
+    PageAskRefused {
+        request: RequestId,
+    },
     LiveEvent {
         event: EventNumber,
         frame: RouterFrame,
@@ -98,9 +107,13 @@ pub struct GatewayStats {
     pub peak_tracked_bytes: usize,
     pub stale_frames_dropped: u64,
     /// Outputs the queue to the screen refused because they would have
-    /// taken it past its ceiling. The gateway's own gates keep this at zero;
-    /// the ceiling holds even if they do not (R14).
+    /// taken it past its ceiling (R14), whether held or dropped.
     pub outputs_refused_at_ceiling: u64,
+    /// Owed outputs (page endings, a lost connection) the queue refused,
+    /// held now until it has room. Never more than `OWED_OUTPUTS_MAX`.
+    pub owed_outputs_waiting: usize,
+    /// Outputs refused at the ceiling and not held: anything not owed.
+    pub outputs_dropped_at_ceiling: u64,
     pub publications: BTreeMap<RequestId, u32>,
     pub local_wake_reads: u64,
     pub packet_reads: u64,
@@ -173,6 +186,34 @@ const READ_CHUNK: usize = 16 * 1024;
 /// hello's answer and a refusal, or one refused frame).
 const CONTROL_READ_OUTPUT_BYTES: usize = std::mem::size_of::<GatewayOutput>();
 
+/// The most owed outputs held at once: one ending per ask in flight (an ask
+/// counts as in flight until its ending is in the queue) and one lost
+/// connection, since a newer loss replaces an older one still held.
+pub const OWED_OUTPUTS_MAX: usize = GATEWAY_PAGE_ASKS_IN_FLIGHT + 1;
+
+// Every owed output held at once fits the queue's reserve once the screen
+// reads again, and in A6's 3 MiB beside the page rooms, one live frame and a
+// full queue.
+const _: () = assert!(
+    OWED_OUTPUTS_MAX * std::mem::size_of::<GatewayOutput>() <= GATEWAY_OUTPUT_RESERVE_BYTES
+);
+const _: () = assert!(
+    PAGE_READING_SLOTS * PAGE_ROOM_BYTES
+        + MAX_LINK_BODY_BYTES
+        + GATEWAY_OUTPUT_QUEUE_BYTES
+        + OWED_OUTPUTS_MAX * std::mem::size_of::<GatewayOutput>()
+        <= GATEWAY_TRACKED_MEMORY_BYTES
+);
+
+/// Outputs the link owes the screen and never drops: a request's ending
+/// (R17, R18) and a lost connection.
+fn is_owed(output: &GatewayOutput) -> bool {
+    matches!(
+        output,
+        GatewayOutput::PageEnded { .. } | GatewayOutput::ConnectionLost { .. }
+    )
+}
+
 pub struct GatewayLink {
     clock: Arc<dyn LinkClock>,
     controls: NegativeControls,
@@ -194,6 +235,9 @@ pub struct GatewayLink {
     /// Whole, checked pages in the order they finished, waiting for room in
     /// the queue to the screen; each keeps its page room meanwhile.
     awaiting_hand_over: VecDeque<RequestId>,
+    /// Owed outputs the queue to the screen refused, in order, until it has
+    /// room; at most `OWED_OUTPUTS_MAX`.
+    owed_outputs: VecDeque<GatewayOutput>,
 }
 
 impl GatewayLink {
@@ -218,6 +262,7 @@ impl GatewayLink {
             read_buffer: vec![0; READ_CHUNK],
             reading_on_local_wake: false,
             awaiting_hand_over: VecDeque::new(),
+            owed_outputs: VecDeque::new(),
         };
         (link, receiver)
     }
@@ -246,10 +291,69 @@ impl GatewayLink {
         self.commands.push_back(command);
     }
 
-    /// Queues an output for the screen. One that would take the queue past
-    /// its ceiling is refused and counted (`outputs_refused_at_ceiling`).
-    fn emit(&self, output: GatewayOutput) {
-        let _ = self.outputs.send(output);
+    /// Queues an output for the screen. An owed output goes behind any owed
+    /// output already held, and is held if the queue refuses it, so none is
+    /// lost and they reach the screen in order. Anything else the queue
+    /// refuses at its ceiling is dropped and counted.
+    fn emit(&mut self, output: GatewayOutput) {
+        self.flush_owed_outputs();
+        if is_owed(&output) && !self.owed_outputs.is_empty() {
+            self.hold_owed(output);
+            return;
+        }
+        if let Err(QueueAtCeiling(refused)) = self.outputs.send(output) {
+            if is_owed(&refused) {
+                self.hold_owed(refused);
+            } else {
+                self.stats.outputs_dropped_at_ceiling += 1;
+            }
+        }
+    }
+
+    fn hold_owed(&mut self, output: GatewayOutput) {
+        if matches!(output, GatewayOutput::ConnectionLost { .. })
+            && let Some(held) = self
+                .owed_outputs
+                .iter_mut()
+                .find(|held| matches!(held, GatewayOutput::ConnectionLost { .. }))
+        {
+            // The newer loss tells the screen everything the older one did.
+            *held = output;
+            return;
+        }
+        if self.owed_outputs.len() >= OWED_OUTPUTS_MAX {
+            // Unreachable while asks in flight are capped; the bound holds
+            // regardless.
+            self.stats.outputs_dropped_at_ceiling += 1;
+            return;
+        }
+        self.owed_outputs.push_back(output);
+    }
+
+    /// Moves held owed outputs into the queue, in order, while it has room.
+    fn flush_owed_outputs(&mut self) {
+        while let Some(held) = self.owed_outputs.pop_front() {
+            if let Err(QueueAtCeiling(refused)) = self.outputs.send(held) {
+                self.owed_outputs.push_front(refused);
+                return;
+            }
+        }
+    }
+
+    /// Room in the queue below its reserve, with nothing owed still held:
+    /// what the gateway asks before it takes in more from the daemon.
+    fn queue_has_room_for(&self, carried: usize) -> bool {
+        self.owed_outputs.is_empty() && self.outputs.has_room_for(carried)
+    }
+
+    /// Asks not yet ended plus endings not yet in the queue to the screen.
+    fn page_asks_in_flight(&self) -> usize {
+        let endings_held = self
+            .owed_outputs
+            .iter()
+            .filter(|held| matches!(held, GatewayOutput::PageEnded { .. }))
+            .count();
+        self.pages.open_requests().count() + endings_held
     }
 
     fn now(&self) -> LinkInstant {
@@ -419,7 +523,9 @@ impl GatewayLink {
         }
         tracked += self.pages.handing_over_bytes();
         tracked += self.outputs.queued_bytes();
+        tracked += self.owed_outputs.len() * std::mem::size_of::<GatewayOutput>();
         self.stats.outputs_refused_at_ceiling = self.outputs.refused_at_ceiling();
+        self.stats.owed_outputs_waiting = self.owed_outputs.len();
         self.stats.tracked_bytes = tracked;
         self.stats.peak_tracked_bytes = self.stats.peak_tracked_bytes.max(tracked);
     }
@@ -438,6 +544,7 @@ impl GatewayLink {
             self.stats.local_wake_reads += 1;
         }
         self.reading_on_local_wake = !packet_arrived;
+        self.flush_owed_outputs();
         let current = self.connection.current() == Some(number);
         if !current && !self.controls.without_reconnect_fence {
             self.drop_stale(transport);
@@ -505,13 +612,13 @@ impl GatewayLink {
                 // window, not our memory, holds the sender back.
                 return;
             }
-            if follow_stream && !self.outputs.has_room_for(MAX_LINK_BODY_BYTES) {
+            if follow_stream && !self.queue_has_room_for(MAX_LINK_BODY_BYTES) {
                 // The screen is not taking what is queued: live text stays in
                 // the transport, whose window holds the daemon back, until
                 // there is room for one more whole frame (R14).
                 return;
             }
-            if control_stream && !self.outputs.has_room_for(CONTROL_READ_OUTPUT_BYTES) {
+            if control_stream && !self.queue_has_room_for(CONTROL_READ_OUTPUT_BYTES) {
                 // The same for the control stream: one read can queue at
                 // most a hello answer and a refused frame, and the daemon can
                 // repeat both, so it waits in the transport too (R14).
@@ -784,7 +891,7 @@ impl GatewayLink {
                 None => {
                     self.awaiting_hand_over.pop_front();
                 }
-                Some(bytes) if self.outputs.has_room_for(bytes) => {
+                Some(bytes) if self.queue_has_room_for(bytes) => {
                     self.awaiting_hand_over.pop_front();
                     let effects = self.pages.hand_over(request, now);
                     self.page_effects(number, effects);
@@ -837,6 +944,9 @@ impl GatewayLink {
         if self.connection.current() != Some(number) {
             return;
         }
+        // What the link still owes the screen goes first, before anything
+        // new is read, handed on or ended this turn.
+        self.flush_owed_outputs();
         self.run_commands(number);
         if self.connection.current() != Some(number) {
             // A command in this turn retired the connection: nothing more
@@ -867,6 +977,14 @@ impl GatewayLink {
         while let Some(command) = self.commands.pop_front() {
             match command {
                 GatewayCommand::RequestPage(request) => {
+                    if self.page_asks_in_flight() >= GATEWAY_PAGE_ASKS_IN_FLIGHT {
+                        // Not taken, so it is owed no ending: the endings
+                        // the link holds stay bounded (R14).
+                        self.emit(GatewayOutput::PageAskRefused {
+                            request: request.request_id,
+                        });
+                        continue;
+                    }
                     let kind = match request.query {
                         PageQuery::History { .. } => PageKind::History,
                         PageQuery::Search { .. } => PageKind::Search,
