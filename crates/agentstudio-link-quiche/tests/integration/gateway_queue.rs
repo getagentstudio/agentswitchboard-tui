@@ -551,6 +551,101 @@ fn gateway_queue_held_endings_and_the_loss_reach_the_screen_with_no_connection()
     );
 }
 
+/// Answers, with `items`, every page the gateway has asked for and the test
+/// has not answered yet, then reads and turns.
+fn answer_new_asks(
+    gateway: &mut GatewayLink,
+    connection: &mut Connection,
+    answered: &mut BTreeSet<u64>,
+    items: &[RouterFrame],
+) {
+    let new_asks: Vec<u64> = connection
+        .asked()
+        .keys()
+        .map(|request| request.0)
+        .filter(|id| !answered.contains(id))
+        .collect();
+    for id in new_asks {
+        connection.answer(RequestId(id), items);
+        answered.insert(id);
+    }
+    step(gateway, connection);
+}
+
+/// 300 pages of 64 empty items each are asked one after another while the
+/// shim does not read. A queued page is charged each item's slot, so the
+/// queue stops taking pages long before all 300 are shown: pages wait,
+/// the queue stays within its ceiling and the gateway within 3 MiB. Once
+/// the shim reads again, every page is shown once.
+#[test]
+fn gateway_queue_pages_of_empty_items_are_charged_their_slots_and_wait_for_the_shim() {
+    let clock = HandSetClock::starting_at_zero();
+    let (mut gateway, mut outputs) = GatewayLink::new(clock, NegativeControls::none());
+    let mut first = connect(&mut gateway);
+    let empty_items = vec![item(0, 0); 64];
+    let pages = 300u64;
+    let mut answered = BTreeSet::new();
+    let mut largest = 0;
+    for id in 1..=pages {
+        gateway.push_command(GatewayCommand::RequestPage(page(id, "a")));
+        gateway.turn(first.number, &mut first.transport, false);
+        answer_new_asks(&mut gateway, &mut first, &mut answered, &empty_items);
+        largest = largest.max(outputs.queued_bytes());
+    }
+    let held = gateway.stats().clone();
+    let shown_while_undrained = held.publications.len();
+    let slot_storage = shown_while_undrained * 64 * std::mem::size_of::<RouterFrame>();
+    println!(
+        "{shown_while_undrained} of {pages} pages queued while the shim did not read: \
+         {} B queued ({slot_storage} B of item slots), largest {largest} B \
+         (ceiling {GATEWAY_OUTPUT_QUEUE_BYTES} B), tracked peak {} B",
+        outputs.queued_bytes(),
+        held.peak_tracked_bytes
+    );
+    assert!(
+        (shown_while_undrained as u64) < pages,
+        "the queue holds pages back once their slots fill it"
+    );
+    assert!(
+        outputs.queued_bytes() >= slot_storage,
+        "the queue counts the item slots it holds"
+    );
+    assert!(largest <= GATEWAY_OUTPUT_QUEUE_BYTES);
+    assert!(held.peak_tracked_bytes <= GATEWAY_TRACKED_MEMORY_BYTES);
+
+    // The shim reads again: every ask the gateway took is shown, once; an
+    // ask past the in-flight limit (pages waiting for the shim count) was
+    // refused and is never shown.
+    let mut shown = Vec::new();
+    for _ in 0..1_000 {
+        shown.extend(drain(&mut outputs));
+        if gateway.stats().publications.len() == answered.len()
+            && first.asked().len() == answered.len()
+        {
+            break;
+        }
+        gateway.turn(first.number, &mut first.transport, false);
+        answer_new_asks(&mut gateway, &mut first, &mut answered, &empty_items);
+    }
+    shown.extend(drain(&mut outputs));
+    let (_, refused) = endings_and_refusals(&shown);
+    println!("{} asks refused at the in-flight limit", refused.len());
+    for id in 1..=pages {
+        let publications = publications_of(&shown, id);
+        if refused.contains(&id) {
+            assert!(publications.is_empty(), "refused ask {id} is never shown");
+        } else {
+            assert_eq!(publications.len(), 1, "page {id} is shown once");
+            assert_eq!(publications[0].1.len(), 64);
+        }
+    }
+    assert_eq!(
+        answered.len() + refused.len(),
+        pages as usize,
+        "every ask was taken and shown, or refused"
+    );
+}
+
 /// 2,100 page requests asked, answered and shown one after another on one
 /// connection: the gateway keeps no request body once a request ends, its
 /// page machine and publication counters remember at most a fixed number of

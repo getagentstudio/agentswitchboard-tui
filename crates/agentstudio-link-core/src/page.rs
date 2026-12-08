@@ -207,13 +207,12 @@ impl PageTable {
             * PAGE_ROOM_BYTES
     }
 
-    /// The bytes of a whole, checked page waiting to be handed on, if this
-    /// request has one.
+    /// The room a whole, checked page waiting to be handed on takes, if this
+    /// request has one: each item's bytes and its slot in the item list,
+    /// charged as the page reader charged them.
     pub fn checked_page_bytes(&self, request: RequestId) -> Option<usize> {
         match self.state(request) {
-            Some(PageState::HandingOver { page, .. }) => {
-                Some(page.items.iter().map(|item| item.len()).sum())
-            }
+            Some(PageState::HandingOver { page, .. }) => Some(page.storage_bytes()),
             _ => None,
         }
     }

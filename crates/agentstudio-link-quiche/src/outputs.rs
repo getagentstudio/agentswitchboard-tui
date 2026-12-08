@@ -13,7 +13,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use agentstudio_link_wire::RouterFrame;
 use agentstudio_link_wire::limits::{GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_OUTPUT_RESERVE_BYTES};
 use tokio::sync::mpsc;
 
@@ -56,10 +55,10 @@ pub(crate) fn output_queue() -> (OutputQueue, GatewayOutputs) {
 }
 
 /// What one output holds while it waits: its own size plus the bytes of
-/// the items or frame it carries.
+/// the frame it carries, or a page's items with their slots.
 fn queued_size(output: &GatewayOutput) -> usize {
     let carried = match output {
-        GatewayOutput::PagePublished { page, .. } => page.items.iter().map(RouterFrame::len).sum(),
+        GatewayOutput::PagePublished { page, .. } => page.storage_bytes(),
         GatewayOutput::LiveEvent { frame, .. } => frame.len(),
         _ => 0,
     };

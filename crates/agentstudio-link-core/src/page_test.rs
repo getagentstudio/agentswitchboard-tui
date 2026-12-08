@@ -215,7 +215,11 @@ fn a_checked_page_whose_turn_comes_at_its_deadline_ends_unshown() {
     let deadline = PAGE_DEADLINE.as_millis() as u64;
     // Checked a millisecond before the deadline; the screen has no room yet.
     table.stream_finished(stream(1, 0), Ok(whole_page()), at(deadline - 1));
-    assert_eq!(table.checked_page_bytes(RequestId(1)), Some(3));
+    assert_eq!(
+        table.checked_page_bytes(RequestId(1)),
+        Some(whole_page().storage_bytes()),
+        "the item's bytes and its slot"
+    );
     assert_eq!(
         table.hand_over(RequestId(1), at(deadline)),
         vec![PageEffect::Ended {
@@ -241,11 +245,19 @@ fn a_checked_page_waiting_when_its_connection_is_lost_is_let_go_and_asked_again(
         .start_reading(RequestId(1), stream(1, 4), 10, at(0))
         .unwrap();
     table.stream_finished(stream(1, 4), Ok(whole_page()), at(1));
-    assert_eq!(table.checked_page_bytes(RequestId(1)), Some(3));
+    assert_eq!(
+        table.checked_page_bytes(RequestId(1)),
+        Some(whole_page().storage_bytes()),
+        "the item's bytes and its slot"
+    );
 
     // Losing another connection leaves it waiting.
     table.link_lost(ConnectionNumber(2));
-    assert_eq!(table.checked_page_bytes(RequestId(1)), Some(3));
+    assert_eq!(
+        table.checked_page_bytes(RequestId(1)),
+        Some(whole_page().storage_bytes()),
+        "the item's bytes and its slot"
+    );
 
     table.link_lost(ConnectionNumber(1));
     assert_eq!(table.state(RequestId(1)), Some(&PageState::Asked));

@@ -28,6 +28,19 @@ pub struct CheckedPage {
     pub end: PageEnd,
 }
 
+impl CheckedPage {
+    /// The memory the page's items take: each item's bytes and its slot in
+    /// the item list, as the reader charged them against the page's room.
+    /// Every holder of a checked page (waiting to be handed on, queued for
+    /// the screen) counts it this way.
+    pub fn storage_bytes(&self) -> usize {
+        self.items
+            .iter()
+            .map(|item| item.len() + PAGE_ITEM_SLOT_BYTES)
+            .sum()
+    }
+}
+
 /// Reads one page stream's bytes as they arrive and checks its ending.
 #[derive(Debug)]
 pub struct PageStreamReader {
