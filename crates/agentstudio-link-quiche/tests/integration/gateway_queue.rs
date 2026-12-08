@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use agentstudio_link_core::LinkInstant;
 use agentstudio_link_core::page::REMEMBERED_ENDED_REQUESTS;
+use agentstudio_link_core::{LinkInstant, PageAskRefusal};
 use agentstudio_link_quiche::{
     GatewayCommand, GatewayHandle, GatewayLink, GatewayOutput, GatewayOutputs, GatewaySide,
     LinkClock, LinkSide, NegativeControls,
@@ -506,7 +506,7 @@ fn endings_and_refusals(shown: &[GatewayOutput]) -> (BTreeMap<u64, Vec<PageEnd>>
             GatewayOutput::PageEnded { request, end } => {
                 endings.entry(request.0).or_default().push(end.clone());
             }
-            GatewayOutput::PageAskRefused { request } => {
+            GatewayOutput::PageAskRefused { request, .. } => {
                 refused.insert(request.0);
             }
             _ => {}
@@ -789,6 +789,71 @@ fn gateway_queue_pages_of_empty_items_are_charged_their_slots_and_wait_for_the_s
         answered.len() + refused.len(),
         pages as usize,
         "every ask was taken and shown, or refused"
+    );
+}
+
+/// F12 at the cap: 1,282 requests with scattered even numbers 10 to 2,572
+/// are asked, answered and shown in order, so 258 are forgotten and the
+/// lowest two fold into the floor 12. A never-asked 11 asks nothing of the
+/// daemon and the screen is told why (R17); an exact replay of 14 asks
+/// nothing and shows nothing (V5); a never-asked 13 is asked and shown once;
+/// the gateway stays within 3 MiB (R14).
+#[test]
+fn gateway_queue_at_the_folded_floor_a_lower_number_is_refused_with_its_reason() {
+    let clock = HandSetClock::starting_at_zero();
+    let (mut gateway, mut outputs) = GatewayLink::new(clock, NegativeControls::none());
+    let mut first = connect(&mut gateway);
+    let answer = [item(7, 100)];
+    for index in 0..1_282u64 {
+        let id = 10 + 2 * index;
+        gateway.push_command(GatewayCommand::RequestPage(page(id, "a")));
+        gateway.turn(first.number, &mut first.transport, false);
+        first.answer(RequestId(id), &answer);
+        step(&mut gateway, &mut first);
+        assert_eq!(publications_of(&drain(&mut outputs), id).len(), 1);
+    }
+
+    // A never-asked number at or below the floor: refused, with its reason.
+    let asked_before = first.pages_asked();
+    gateway.push_command(GatewayCommand::RequestPage(page(11, "a")));
+    gateway.turn(first.number, &mut first.transport, false);
+    assert_eq!(first.pages_asked(), asked_before, "no daemon ask for 11");
+    assert_eq!(gateway.stats().page_request_bodies, 0, "no body installed");
+    assert_eq!(
+        drain(&mut outputs),
+        vec![GatewayOutput::PageAskRefused {
+            request: RequestId(11),
+            reason: PageAskRefusal::BelowReplayFloor,
+        }],
+        "the screen is told why 11 was not taken"
+    );
+
+    // An exact replay kept in a range: refused silently.
+    gateway.push_command(GatewayCommand::RequestPage(page(14, "a")));
+    gateway.turn(first.number, &mut first.transport, false);
+    first.answer_if_asked(RequestId(14), &answer);
+    step(&mut gateway, &mut first);
+    assert_eq!(first.pages_asked(), asked_before, "no daemon ask for 14");
+    assert!(
+        drain(&mut outputs).is_empty(),
+        "a replay is dropped without a word"
+    );
+
+    // A never-asked number above the floor: taken and shown once.
+    gateway.push_command(GatewayCommand::RequestPage(page(13, "a")));
+    gateway.turn(first.number, &mut first.transport, false);
+    assert_eq!(first.pages_asked(), asked_before + 1, "13 is asked");
+    first.answer(RequestId(13), &answer);
+    step(&mut gateway, &mut first);
+    assert_eq!(
+        publications_of(&drain(&mut outputs), 13),
+        vec![(first.number, answer.to_vec())]
+    );
+    let stats = gateway.stats();
+    assert!(stats.peak_tracked_bytes <= GATEWAY_TRACKED_MEMORY_BYTES);
+    println!(
+        "after 1,282 scattered requests: tracked {} B, peak {} B",
+        stats.tracked_bytes, stats.peak_tracked_bytes
     );
 }
 

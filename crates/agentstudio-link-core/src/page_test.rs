@@ -405,6 +405,56 @@ fn a_lower_number_never_asked_is_taken_while_a_forgotten_one_is_refused() {
     assert_eq!(table.next_startable(10), None);
 }
 
+/// F12 at the cap: 1,282 requests with scattered even numbers 10 to 2,572
+/// end in order. 1,024 stay remembered; the 258 forgotten exceed the 256
+/// kept ranges, so 10 and 12 fold into the floor 12. A never-asked 11, at
+/// or below that floor, is refused with a reason the screen is told (R17);
+/// an exact replay (14, kept in a range, or 600, remembered) is refused
+/// silently; a never-asked 13 above the floor is taken.
+#[test]
+fn at_the_folded_floor_a_lower_number_is_refused_with_a_reason_and_a_replay_silently() {
+    let mut table = PageTable::new();
+    for index in 0..1_282u64 {
+        let id = 10 + 2 * index;
+        shown(&mut table, id, id);
+    }
+    let forgotten = table.forgotten_requests();
+    assert_eq!(
+        forgotten.ranges(),
+        crate::ended_ids::MAX_FORGOTTEN_ID_RANGES
+    );
+    assert_eq!(forgotten.floor(), Some(RequestId(12)));
+
+    let refused_before = table.refused_events();
+    assert_eq!(
+        table.ask(RequestId(11), PageKind::History, at(5_000)),
+        vec![PageEffect::AskRefused {
+            request: RequestId(11),
+            reason: PageAskRefusal::BelowReplayFloor,
+        }],
+        "a number at or below the floor is refused with its reason"
+    );
+    assert_eq!(table.refused_events(), refused_before + 1);
+    assert_eq!(table.state(RequestId(11)), None, "nothing was opened");
+    assert_eq!(table.next_startable(10), None, "nothing to read");
+
+    for replay in [14, 524, 600, 2_572] {
+        assert_eq!(
+            table.ask(RequestId(replay), PageKind::History, at(5_000)),
+            vec![PageEffect::Refused],
+            "an exact replay of {replay} is refused silently"
+        );
+    }
+    assert_eq!(table.next_startable(10), None);
+
+    shown(&mut table, 13, 5_000);
+    assert_eq!(
+        table.publications(RequestId(13)),
+        1,
+        "a new number above the floor is taken and shown once"
+    );
+}
+
 #[test]
 fn a_newer_search_cancels_the_older_one() {
     let mut table = PageTable::new();

@@ -14,6 +14,7 @@ fn numbers_forgotten_in_sequence_take_one_range_and_a_gap_stays_free() {
     assert_eq!(forgotten.floor(), None);
     assert!(forgotten.contains(id(2)));
     assert!(forgotten.contains(id(1_026)));
+    assert_eq!(forgotten.lookup(id(500)), Some(ForgottenAs::Ended));
     assert!(!forgotten.contains(id(1)), "a number never ended is free");
     assert!(!forgotten.contains(id(1_027)));
 }
@@ -50,6 +51,11 @@ fn scattered_numbers_past_the_cap_fold_the_lowest_range_into_the_floor() {
     assert!(forgotten.contains(id(11)), "at or below the floor counts");
     assert!(!forgotten.contains(id(15)), "a gap above the floor is free");
     assert!(forgotten.contains(id(14)));
+    // Only a kept range says the number itself ended; the floor cannot.
+    assert_eq!(forgotten.lookup(id(14)), Some(ForgottenAs::Ended));
+    assert_eq!(forgotten.lookup(id(11)), Some(ForgottenAs::AtOrBelowFloor));
+    assert_eq!(forgotten.lookup(id(12)), Some(ForgottenAs::AtOrBelowFloor));
+    assert_eq!(forgotten.lookup(id(15)), None);
     assert!(forgotten.tracked_bytes() <= FORGOTTEN_ID_RANGES_MAX_BYTES);
     // A number at or below the floor adds nothing.
     forgotten.insert(id(3));

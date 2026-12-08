@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use agentstudio_link_core::{
     ConnectionEvent, ConnectionMachine, ConnectionState, FollowEffect, FollowMachine, LinkInstant,
-    PageEffect, PageKind, PageTable, StreamRef, WitnessAnswer,
+    PageAskRefusal, PageEffect, PageKind, PageTable, StreamRef, WitnessAnswer,
 };
 use agentstudio_link_wire::{
     ApplicationTag, CURRENT_WIRE_VERSION, CheckedPage, ConnectionNumber, ControlRefusal,
@@ -85,11 +85,13 @@ pub enum GatewayOutput {
         request: RequestId,
         end: PageEnd,
     },
-    /// The gateway did not take this ask: `GATEWAY_PAGE_ASKS_IN_FLIGHT`
-    /// asks are already in flight. Nothing was asked of the daemon and no
-    /// ending will follow; the screen may ask again later.
+    /// The gateway did not take this ask, for the reason named (R17):
+    /// `GATEWAY_PAGE_ASKS_IN_FLIGHT` asks are already in flight, or the
+    /// number is at or below the replay floor. Nothing was asked of the
+    /// daemon and no ending will follow.
     PageAskRefused {
         request: RequestId,
+        reason: PageAskRefusal,
     },
     LiveEvent {
         event: EventNumber,
@@ -1023,6 +1025,9 @@ impl GatewayLink {
                 PageEffect::ConnectionStuck => {
                     self.push_command(GatewayCommand::AbandonConnection);
                 }
+                PageEffect::AskRefused { request, reason } => {
+                    self.emit(GatewayOutput::PageAskRefused { request, reason });
+                }
                 PageEffect::Accepted | PageEffect::Refused => {}
             }
         }
@@ -1082,6 +1087,7 @@ impl GatewayLink {
                         // the link holds stay bounded (R14).
                         self.emit(GatewayOutput::PageAskRefused {
                             request: request.request_id,
+                            reason: PageAskRefusal::AsksInFlight,
                         });
                         continue;
                     }
@@ -1093,8 +1099,9 @@ impl GatewayLink {
                     let id = request.request_id;
                     let effects = self.pages.ask(id, kind, now);
                     // Only an accepted ask installs its body: a refused
-                    // duplicate never replaces what a retry replays (R9).
-                    if effects.as_slice() != [PageEffect::Refused] {
+                    // duplicate never replaces what a retry replays (R9),
+                    // and an ask refused with a reason opens nothing.
+                    if effects.last() == Some(&PageEffect::Accepted) {
                         self.requests.insert(id, request);
                     }
                     self.page_effects(number, effects);

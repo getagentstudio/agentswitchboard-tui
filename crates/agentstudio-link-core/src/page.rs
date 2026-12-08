@@ -22,7 +22,7 @@ use agentstudio_link_wire::{
 };
 
 use crate::clock::LinkInstant;
-use crate::ended_ids::ForgottenRequestIds;
+use crate::ended_ids::{ForgottenAs, ForgottenRequestIds};
 
 /// Room set aside per page being read or handed over: one whole link body,
 /// which the page reader never lets a page pass.
@@ -90,9 +90,27 @@ pub enum PageEffect {
     ConnectionStuck,
     /// The step applied with nothing for the gateway to do.
     Accepted,
-    /// The step names an unknown request or stream, or an old connection;
-    /// nothing changed and the refusal is counted.
+    /// The step names an unknown request or stream, or an old connection,
+    /// or replays a request already ended; nothing changed and the refusal
+    /// is counted. Nothing is owed the screen.
     Refused,
+    /// An ask not taken, for a reason the screen is told (R17): nothing was
+    /// opened, nothing is asked of the daemon, and no ending follows.
+    AskRefused {
+        request: RequestId,
+        reason: PageAskRefusal,
+    },
+}
+
+/// Why an ask was not taken, as the screen is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageAskRefusal {
+    /// The gateway already holds its most asks in flight; ask again later.
+    AsksInFlight,
+    /// The number is at or below the floor the forgotten request numbers
+    /// folded into: it may replay a request already ended, which must not
+    /// be shown twice (V5). Ask again with a new number.
+    BelowReplayFloor,
 }
 
 #[derive(Clone, Debug)]
@@ -292,9 +310,10 @@ impl PageTable {
     }
 
     /// The number belongs to a request that already ended, remembered in
-    /// full or forgotten.
+    /// full or forgotten exactly.
     fn has_ended(&self, request: RequestId) -> bool {
-        self.forgotten.contains(request) || self.ended.iter().any(|(ended, _)| *ended == request)
+        self.forgotten.lookup(request) == Some(ForgottenAs::Ended)
+            || self.ended.iter().any(|(ended, _)| *ended == request)
     }
 
     fn abandon(&mut self, stream: StreamRef, now: LinkInstant) -> PageEffect {
@@ -302,10 +321,20 @@ impl PageTable {
         PageEffect::ShutdownRead(stream)
     }
 
-    /// The screen asks. A newer search cancels every older open search.
+    /// The screen asks. A newer search cancels every older open search. A
+    /// number open or known to have ended is a duplicate and is refused
+    /// silently; a number at or below the forgotten floor, which may be new,
+    /// is refused with a reason the screen is told.
     pub fn ask(&mut self, request: RequestId, kind: PageKind, now: LinkInstant) -> Vec<PageEffect> {
         if self.requests.contains_key(&request) || self.has_ended(request) {
             return self.refuse();
+        }
+        if self.forgotten.lookup(request) == Some(ForgottenAs::AtOrBelowFloor) {
+            self.refused_events += 1;
+            return vec![PageEffect::AskRefused {
+                request,
+                reason: PageAskRefusal::BelowReplayFloor,
+            }];
         }
         let mut effects = Vec::new();
         if kind == PageKind::Search {

@@ -5,8 +5,10 @@
 //! Numbers are kept as disjoint closed ranges, merged as soon as they touch,
 //! so requests ended in sequence take one range however many there are. The
 //! ranges are capped: past `MAX_FORGOTTEN_ID_RANGES` the lowest range folds
-//! into a floor, at or below which every number counts as ended. Only a
-//! long run of scattered, non-adjacent endings reaches the cap.
+//! into a floor, at or below which a number can no longer be told apart
+//! from a replay. The page machine refuses such an ask with a named reason
+//! the screen sees (R17), never silently. Only a long run of scattered,
+//! non-adjacent endings reaches the cap.
 
 use std::collections::BTreeMap;
 
@@ -24,6 +26,17 @@ pub const FORGOTTEN_ID_RANGES_MAX_BYTES: usize = MAX_FORGOTTEN_ID_RANGES
     * FORGOTTEN_ID_RANGE_RECORD_BYTES
     + std::mem::size_of::<Option<RequestId>>();
 
+/// How a request number is known to the forgotten set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForgottenAs {
+    /// Inside a kept range: this exact number ended, so an ask for it is a
+    /// replay.
+    Ended,
+    /// At or below the floor the cap folded ranges into: it may have ended
+    /// or may never have been asked; the set can no longer tell.
+    AtOrBelowFloor,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ForgottenRequestIds {
     /// Closed ranges, first number to last, disjoint and never adjacent.
@@ -38,16 +51,28 @@ impl ForgottenRequestIds {
         Self::default()
     }
 
-    /// True if this number belongs to a forgotten ended request.
-    pub fn contains(&self, request: RequestId) -> bool {
+    /// How the set knows this number, if at all. A kept range wins: the
+    /// floor only covers numbers whose ranges were folded away.
+    pub fn lookup(&self, request: RequestId) -> Option<ForgottenAs> {
         let id = request.0;
-        if self.floor.is_some_and(|floor| id <= floor) {
-            return true;
-        }
-        self.ranges
+        let in_range = self
+            .ranges
             .range(..=id)
             .next_back()
-            .is_some_and(|(_, last)| id <= *last)
+            .is_some_and(|(_, last)| id <= *last);
+        if in_range {
+            Some(ForgottenAs::Ended)
+        } else if self.floor.is_some_and(|floor| id <= floor) {
+            Some(ForgottenAs::AtOrBelowFloor)
+        } else {
+            None
+        }
+    }
+
+    /// True if this number counts as a forgotten ended request, exactly or
+    /// at or below the floor.
+    pub fn contains(&self, request: RequestId) -> bool {
+        self.lookup(request).is_some()
     }
 
     /// Remembers a forgotten request's number, merging it with the ranges

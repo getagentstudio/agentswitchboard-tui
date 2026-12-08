@@ -23,6 +23,6 @@ pub use follow::{
 };
 pub use offer::{LaneKind, OfferMachine, OfferWrite, TurnPlan};
 pub use page::{
-    PAGE_ROOM_BYTES, PAGE_ROOM_LIMIT_BYTES, PageEffect, PageKind, PageOutcome, PageState,
-    PageTable, StartRefusal, StreamRef,
+    PAGE_ROOM_BYTES, PAGE_ROOM_LIMIT_BYTES, PageAskRefusal, PageEffect, PageKind, PageOutcome,
+    PageState, PageTable, StartRefusal, StreamRef,
 };
