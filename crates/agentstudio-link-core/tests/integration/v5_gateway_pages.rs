@@ -32,8 +32,13 @@ const RELEASE_MS: u64 = RELEASE_TIME.as_millis() as u64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Expected {
     Waiting,
-    Reading { stream: (u64, u64) },
-    Checked,
+    Reading {
+        stream: (u64, u64),
+    },
+    /// Read whole and checked on this connection, waiting to be handed on.
+    Checked {
+        connection: u64,
+    },
     Shown,
     Ended,
 }
@@ -41,7 +46,7 @@ enum Expected {
 impl Expected {
     /// Reading and handing over each hold one whole body of room.
     fn holds_room(self) -> bool {
-        matches!(self, Expected::Reading { .. } | Expected::Checked)
+        matches!(self, Expected::Reading { .. } | Expected::Checked { .. })
     }
 }
 
@@ -347,21 +352,40 @@ impl GatewayLink {
             );
             self.oracle.current = None;
             self.oracle.closing = Some(number);
-            let lost: Vec<u64> = self
+            let lost: Vec<(u64, bool)> = self
                 .oracle
                 .requests
                 .iter()
                 .filter_map(|(id, request)| match request.status {
-                    Expected::Reading { stream } if stream.0 == number => Some(*id),
+                    Expected::Reading { stream } if stream.0 == number => Some((*id, false)),
+                    Expected::Checked { connection } if connection == number => Some((*id, true)),
                     _ => None,
                 })
                 .collect();
-            for id in lost {
+            let mut checked_let_go = false;
+            for (id, checked) in lost {
                 // The attempt ends and its room is freed; the request stays.
+                // A checked page this connection delivered is let go: it is
+                // never handed on under another connection (R33).
                 self.oracle.move_to(id, Expected::Waiting);
+                if checked {
+                    if let Some(request) = self.oracle.requests.get_mut(&id) {
+                        request.checked = None;
+                    }
+                    assert_eq!(self.pages.checked_page_bytes(RequestId(id)), None);
+                    assert_eq!(
+                        self.pages.hand_over(RequestId(id), self.at()),
+                        vec![PageEffect::Refused],
+                        "a lost connection's checked page is never handed on"
+                    );
+                    checked_let_go = true;
+                }
             }
             self.oracle.abandoned.retain(|stream, _| stream.0 != number);
             tc.event("reach: connection lost with pages");
+            if checked_let_go {
+                tc.event("reach: connection lost with a checked page waiting");
+            }
         }
     }
 
@@ -568,7 +592,12 @@ impl GatewayLink {
         match ending {
             None => {
                 assert_eq!(effects, vec![PageEffect::Accepted]);
-                self.oracle.move_to(id, Expected::Checked);
+                self.oracle.move_to(
+                    id,
+                    Expected::Checked {
+                        connection: stream.0,
+                    },
+                );
                 if let Some(request) = self.oracle.requests.get_mut(&id) {
                     request.checked = page;
                 }
@@ -594,7 +623,7 @@ impl GatewayLink {
             .oracle
             .requests
             .iter()
-            .filter(|(_, request)| request.status == Expected::Checked)
+            .filter(|(_, request)| matches!(request.status, Expected::Checked { .. }))
             .map(|(id, _)| *id)
             .collect();
         let ids: Vec<u64> = if !checked.is_empty() && tc.draw(gs::booleans()) {
@@ -604,9 +633,11 @@ impl GatewayLink {
         };
         let id = tc.draw(gs::sampled_from(ids));
         let before = observe(self);
-        let effects = self.pages.hand_over(RequestId(id));
+        // Every open request is inside its deadline here: the clock rule
+        // ends those past it.
+        let effects = self.pages.hand_over(RequestId(id), self.at());
         let request = &self.oracle.requests[&id];
-        if request.status == Expected::Checked {
+        if matches!(request.status, Expected::Checked { .. }) {
             // A build that never publishes a valid page fails here, and so
             // does one that hands on anything but the checked bytes.
             let Some(page) = request.checked.clone() else {
@@ -628,6 +659,40 @@ impl GatewayLink {
         }
     }
 
+    /// A checked page's turn comes only at or after its deadline (it waited
+    /// for room in the queue to the screen, and the gateway read the clock
+    /// before its next tick): it ends with its deadline passed, unshown.
+    #[rule]
+    fn hand_over_at_or_after_the_deadline(&mut self, tc: TestCase) {
+        let checked: Vec<u64> = self
+            .oracle
+            .requests
+            .iter()
+            .filter(|(_, request)| matches!(request.status, Expected::Checked { .. }))
+            .map(|(id, _)| *id)
+            .collect();
+        tc.assume(!checked.is_empty());
+        let id = tc.draw(gs::sampled_from(checked));
+        let late = tc.draw(gs::integers::<u64>().max_value(1_000));
+        let turn_at = self.oracle.requests[&id].asked_at + DEADLINE_MS + late;
+        let effects = self
+            .pages
+            .hand_over(RequestId(id), LinkInstant::from_millis(turn_at));
+        let failed = PageEnd::Failed {
+            reason: PageFailureReason::DeadlinePassed,
+        };
+        assert_eq!(
+            effects,
+            vec![PageEffect::Ended {
+                request: RequestId(id),
+                end: failed.clone()
+            }],
+            "a page whose turn comes at its deadline is never shown"
+        );
+        self.oracle.end(id, failed);
+        tc.event("reach: a checked page's turn at its deadline ends it unshown");
+    }
+
     #[rule]
     fn cancel(&mut self, tc: TestCase) {
         tc.assume(!self.oracle.requests.is_empty());
@@ -638,7 +703,7 @@ impl GatewayLink {
                 self.cancel_reading(id, stream);
                 tc.event("reach: cancel while reading");
             }
-            status @ (Expected::Waiting | Expected::Checked) => {
+            status @ (Expected::Waiting | Expected::Checked { .. }) => {
                 let room_before = self.pages.room_held_bytes();
                 let effects = self.pages.cancel(RequestId(id), self.at());
                 assert_eq!(
@@ -649,10 +714,10 @@ impl GatewayLink {
                     }]
                 );
                 self.oracle.end(id, PageEnd::Cancelled);
-                if status == Expected::Checked {
+                if matches!(status, Expected::Checked { .. }) {
                     assert_eq!(self.pages.room_held_bytes(), room_before - PAGE_ROOM_BYTES);
                     assert_eq!(
-                        self.pages.hand_over(RequestId(id)),
+                        self.pages.hand_over(RequestId(id), self.at()),
                         vec![PageEffect::Refused]
                     );
                     tc.event("reach: cancel during hand-over");
@@ -689,7 +754,7 @@ impl GatewayLink {
                 .stream_finished(stream_ref(stream), Ok(page.clone()), self.at()),
             vec![PageEffect::Accepted]
         );
-        self.oracle.move_to(id, Expected::Checked);
+        self.oracle.move_to(id, Expected::Checked { connection });
         if let Some(request) = self.oracle.requests.get_mut(&id) {
             request.checked = Some(page.clone());
         }
@@ -703,14 +768,14 @@ impl GatewayLink {
             );
             self.oracle.end(id, PageEnd::Cancelled);
             assert_eq!(
-                self.pages.hand_over(RequestId(id)),
+                self.pages.hand_over(RequestId(id), self.at()),
                 vec![PageEffect::Refused]
             );
             assert_eq!(self.pages.publications(RequestId(id)), 0);
             tc.event("reach: cancel during hand-over");
         } else {
             assert_eq!(
-                self.pages.hand_over(RequestId(id)),
+                self.pages.hand_over(RequestId(id), self.at()),
                 vec![PageEffect::Publish {
                     request: RequestId(id),
                     page
@@ -848,8 +913,15 @@ impl GatewayLink {
                 (Expected::Reading { stream }, PageState::Reading { stream: actual, .. }) => {
                     stream_ref(stream) == *actual
                 }
-                (Expected::Checked, PageState::HandingOver { page }) => {
+                (
+                    Expected::Checked { connection },
+                    PageState::HandingOver {
+                        page,
+                        connection: actual,
+                    },
+                ) => {
                     expected.checked.as_ref() == Some(page)
+                        && ConnectionNumber(connection) == *actual
                 }
                 (Expected::Shown, PageState::Ended(PageOutcome::Shown)) => true,
                 (Expected::Ended, PageState::Ended(PageOutcome::Ended(end))) => {

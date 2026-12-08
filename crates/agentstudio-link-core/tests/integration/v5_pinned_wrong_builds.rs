@@ -50,7 +50,7 @@ fn wrong_build_reject_all_fails_a_valid_page_is_handed_on() {
     pages.part_arrived(stream(1, 0), 32, at(10));
     pages.stream_finished(stream(1, 0), Ok(whole()), at(10));
     assert_eq!(
-        pages.hand_over(RequestId(1)),
+        pages.hand_over(RequestId(1), at(10)),
         vec![PageEffect::Publish {
             request: RequestId(1),
             page: whole()
@@ -87,14 +87,17 @@ fn wrong_build_half_page_publisher_fails_a_cut_page_shows_nothing_then_once() {
         vec![PageEffect::Accepted]
     );
     assert_eq!(
-        pages.hand_over(RequestId(1)),
+        pages.hand_over(RequestId(1), at(3)),
         vec![PageEffect::Publish {
             request: RequestId(1),
             page: whole()
         }],
         "the page read again is handed on whole"
     );
-    assert_eq!(pages.hand_over(RequestId(1)), vec![PageEffect::Refused]);
+    assert_eq!(
+        pages.hand_over(RequestId(1), at(3)),
+        vec![PageEffect::Refused]
+    );
     assert_eq!(pages.publications(RequestId(1)), 1);
 }
 

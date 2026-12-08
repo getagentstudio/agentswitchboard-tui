@@ -97,6 +97,10 @@ pub struct GatewayStats {
     pub tracked_bytes: usize,
     pub peak_tracked_bytes: usize,
     pub stale_frames_dropped: u64,
+    /// Outputs the queue to the screen refused because they would have
+    /// taken it past its ceiling. The gateway's own gates keep this at zero;
+    /// the ceiling holds even if they do not (R14).
+    pub outputs_refused_at_ceiling: u64,
     pub publications: BTreeMap<RequestId, u32>,
     pub local_wake_reads: u64,
     pub packet_reads: u64,
@@ -164,6 +168,10 @@ enum Decoded {
 }
 
 const READ_CHUNK: usize = 16 * 1024;
+/// What a control-stream read may queue beyond the one output
+/// `has_room_for` already counts: one read queues at most two outputs (the
+/// hello's answer and a refusal, or one refused frame).
+const CONTROL_READ_OUTPUT_BYTES: usize = std::mem::size_of::<GatewayOutput>();
 
 pub struct GatewayLink {
     clock: Arc<dyn LinkClock>,
@@ -238,8 +246,10 @@ impl GatewayLink {
         self.commands.push_back(command);
     }
 
+    /// Queues an output for the screen. One that would take the queue past
+    /// its ceiling is refused and counted (`outputs_refused_at_ceiling`).
     fn emit(&self, output: GatewayOutput) {
-        self.outputs.send(output);
+        let _ = self.outputs.send(output);
     }
 
     fn now(&self) -> LinkInstant {
@@ -343,7 +353,13 @@ impl GatewayLink {
         let _ = self.connection.apply(ConnectionEvent::Lost { number });
         let _ = self.connection.apply(ConnectionEvent::OldClosed { number });
         self.retired.insert(number);
+        // A checked page this connection delivered and the screen had no
+        // room for yet is let go and asked again: it never leaves under the
+        // next connection's number (R33).
         self.pages.link_lost(number);
+        let pages = &self.pages;
+        self.awaiting_hand_over
+            .retain(|request| pages.checked_page_bytes(*request).is_some());
         if let Some(follow) = self.follow.as_mut() {
             follow.machine.on_link_lost();
             follow.stream = None;
@@ -403,6 +419,7 @@ impl GatewayLink {
         }
         tracked += self.pages.handing_over_bytes();
         tracked += self.outputs.queued_bytes();
+        self.stats.outputs_refused_at_ceiling = self.outputs.refused_at_ceiling();
         self.stats.tracked_bytes = tracked;
         self.stats.peak_tracked_bytes = self.stats.peak_tracked_bytes.max(tracked);
     }
@@ -474,12 +491,12 @@ impl GatewayLink {
                 return;
             }
         };
-        let follow_stream = matches!(
-            self.connections
-                .get(&number)
-                .and_then(|streams| streams.streams.get(&stream_id)),
-            Some(GatewayStream::Follow { .. })
-        );
+        let stream = self
+            .connections
+            .get(&number)
+            .and_then(|streams| streams.streams.get(&stream_id));
+        let follow_stream = matches!(stream, Some(GatewayStream::Follow { .. }));
+        let control_stream = matches!(stream, Some(GatewayStream::Control(_)));
         loop {
             if let Some(request) = page_request
                 && self.paused_pages.contains(&request)
@@ -492,6 +509,12 @@ impl GatewayLink {
                 // The screen is not taking what is queued: live text stays in
                 // the transport, whose window holds the daemon back, until
                 // there is room for one more whole frame (R14).
+                return;
+            }
+            if control_stream && !self.outputs.has_room_for(CONTROL_READ_OUTPUT_BYTES) {
+                // The same for the control stream: one read can queue at
+                // most a hello answer and a refused frame, and the daemon can
+                // repeat both, so it waits in the transport too (R14).
                 return;
             }
             let (len, fin) = match transport.stream_recv(stream_id, &mut self.read_buffer) {
@@ -599,12 +622,14 @@ impl GatewayLink {
             let Some(streams) = self.connections.get_mut(&number) else {
                 return;
             };
-            match frame.message {
-                LinkMessage::HelloAccepted => {
+            // The screen hears the hello's answer once per connection: a
+            // repeat from the daemon changes nothing and queues nothing (R14).
+            match (frame.message, streams.hello) {
+                (LinkMessage::HelloAccepted, HelloState::Sent) => {
                     streams.hello = HelloState::Accepted;
                     Some(GatewayOutput::HelloAccepted { connection: number })
                 }
-                LinkMessage::ControlRefused(refusal) => {
+                (LinkMessage::ControlRefused(refusal), HelloState::Sent | HelloState::Accepted) => {
                     streams.hello = HelloState::Refused;
                     Some(GatewayOutput::ControlRefused(refusal))
                 }
@@ -749,8 +774,11 @@ impl GatewayLink {
     /// to the screen has room for each. A page that does not fit waits in
     /// its own room, which keeps further pages from starting, so the
     /// gateway stays within its limit however long the screen stops reading
-    /// (R14). A page cancelled or expired while waiting leaves the line.
+    /// (R14). A page cancelled, expired or let go with its connection while
+    /// waiting leaves the line; one whose turn comes at its deadline ends
+    /// unshown (R18).
     fn hand_over_waiting_pages(&mut self, number: ConnectionNumber) {
+        let now = self.now();
         while let Some(&request) = self.awaiting_hand_over.front() {
             match self.pages.checked_page_bytes(request) {
                 None => {
@@ -758,7 +786,7 @@ impl GatewayLink {
                 }
                 Some(bytes) if self.outputs.has_room_for(bytes) => {
                     self.awaiting_hand_over.pop_front();
-                    let effects = self.pages.hand_over(request);
+                    let effects = self.pages.hand_over(request, now);
                     self.page_effects(number, effects);
                 }
                 Some(_) => return,
@@ -822,13 +850,15 @@ impl GatewayLink {
         if local_wake && !self.controls.without_local_wake {
             self.read(number, transport, false);
         }
+        // Deadlines first: a waiting page whose deadline has come ends here
+        // and is never handed on below (R18).
+        self.tick(number);
         self.hand_over_waiting_pages(number);
         self.start_pages(number, transport);
         self.open_follow(number, transport);
         self.apply_shutdowns(number, transport);
         self.release_gone_streams(number, transport);
         self.flush(number, transport);
-        self.tick(number);
         self.update_tracked();
     }
 

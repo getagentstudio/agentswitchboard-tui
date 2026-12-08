@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use agentstudio_link_quiche::{LinkTransport, TransportError};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-const KIND_DATA: u8 = 1;
-const KIND_FIN: u8 = 2;
+pub const KIND_DATA: u8 = 1;
+pub const KIND_FIN: u8 = 2;
 const KIND_STOP: u8 = 3;
 const KIND_RESET: u8 = 4;
 const KIND_CREDIT: u8 = 5;

@@ -61,9 +61,12 @@ pub enum PageState {
         last_progress: LinkInstant,
         bytes_read: usize,
     },
-    /// The whole, checked page, waiting for its turn to be handed on.
+    /// The whole, checked page, waiting for its turn to be handed on. It
+    /// belongs to the connection it was read on and is let go if that
+    /// connection is lost first (R33).
     HandingOver {
         page: CheckedPage,
+        connection: ConnectionNumber,
     },
     Ended(PageOutcome),
 }
@@ -165,7 +168,7 @@ impl PageTable {
     /// request has one.
     pub fn checked_page_bytes(&self, request: RequestId) -> Option<usize> {
         match self.state(request) {
-            Some(PageState::HandingOver { page }) => {
+            Some(PageState::HandingOver { page, .. }) => {
                 Some(page.items.iter().map(|item| item.len()).sum())
             }
             _ => None,
@@ -347,7 +350,10 @@ impl PageTable {
         match checked {
             Ok(page) if matches!(page.end, PageEnd::Whole { .. }) => {
                 if let Some(entry) = self.requests.get_mut(&request) {
-                    entry.state = PageState::HandingOver { page };
+                    entry.state = PageState::HandingOver {
+                        page,
+                        connection: stream.connection,
+                    };
                 }
                 vec![PageEffect::Accepted]
             }
@@ -362,13 +368,23 @@ impl PageTable {
     }
 
     /// The page's turn to go to the screen: hand it on whole, exactly once.
-    pub fn hand_over(&mut self, request: RequestId) -> Vec<PageEffect> {
+    /// A page whose turn comes at or after its deadline ends expired and is
+    /// never shown, however long it waited checked (R18).
+    pub fn hand_over(&mut self, request: RequestId, now: LinkInstant) -> Vec<PageEffect> {
         let Some(entry) = self.requests.get_mut(&request) else {
             return self.refuse();
         };
-        let PageState::HandingOver { page } = &entry.state else {
+        let PageState::HandingOver { page, .. } = &entry.state else {
             return self.refuse();
         };
+        if now.has_reached(entry.deadline) {
+            return vec![self.end(
+                request,
+                PageEnd::Failed {
+                    reason: PageFailureReason::DeadlinePassed,
+                },
+            )];
+        }
         let page = page.clone();
         entry.state = PageState::Ended(PageOutcome::Shown);
         *self.published.entry(request).or_insert(0) += 1;
@@ -405,12 +421,17 @@ impl PageTable {
     }
 
     /// The connection is lost: its attempts end, their requests are asked
-    /// again on the next connection, and its stopped streams go with it.
+    /// again on the next connection, and its stopped streams go with it. A
+    /// checked page it delivered that was still waiting to be handed on is
+    /// let go with its room: nothing of an old connection is shown (R33).
     pub fn link_lost(&mut self, connection: ConnectionNumber) -> Vec<PageEffect> {
         for entry in self.requests.values_mut() {
-            if let PageState::Reading { stream, .. } = entry.state
-                && stream.connection == connection
-            {
+            let attempt_connection = match &entry.state {
+                PageState::Reading { stream, .. } => Some(stream.connection),
+                PageState::HandingOver { connection, .. } => Some(*connection),
+                PageState::Asked | PageState::Ended(_) => None,
+            };
+            if attempt_connection == Some(connection) {
                 entry.state = PageState::Asked;
             }
         }

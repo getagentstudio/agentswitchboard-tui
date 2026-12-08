@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod gateway_queue;
 mod mux_transport;
 mod turmoil_fences;
 mod turmoil_link;

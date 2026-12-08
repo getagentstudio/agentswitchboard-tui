@@ -54,10 +54,14 @@ pub const GATEWAY_TRACKED_MEMORY_BYTES: usize = 3 * MIB;
 /// The link's own tracked memory on the daemon, commands included (A6).
 pub const DAEMON_TRACKED_MEMORY_BYTES: usize = 4 * MIB + MIB / 2;
 /// The queue from the gateway to the screen (A6 counts it in the gateway's
-/// 3 MiB): room for one whole page plus live text. A checked page the queue
-/// cannot take waits in its own page room, and live text stays in the
-/// transport, until the screen takes what is queued.
+/// 3 MiB): a hard ceiling no output passes. A checked page the queue cannot
+/// take waits in its own page room, and live text and control frames stay in
+/// the transport, until the screen takes what is queued.
 pub const GATEWAY_OUTPUT_QUEUE_BYTES: usize = 768 * KIB;
+/// The top of that queue, kept for what the link itself owes the screen
+/// (page endings, a lost connection, follow effects): pages, live text and
+/// control frames are taken in only below it.
+pub const GATEWAY_OUTPUT_RESERVE_BYTES: usize = 64 * KIB;
 
 // The gateway's parts fit A6's 3 MiB: three page rooms (reading or waiting
 // to be handed on), one live frame being read, and the queue to the screen.
@@ -65,11 +69,15 @@ const _: () = assert!(
     PAGE_READING_SLOTS * PAGE_ROOM_BYTES + MAX_LINK_BODY_BYTES + GATEWAY_OUTPUT_QUEUE_BYTES
         <= GATEWAY_TRACKED_MEMORY_BYTES
 );
-// An empty queue always takes a whole page (plus the output around it), so
-// a waiting page never waits for room that cannot come.
-const _: () = assert!(GATEWAY_OUTPUT_QUEUE_BYTES > PAGE_ROOM_BYTES + 4 * KIB);
-// Live text is read only while the queue has room for one more whole frame.
-const _: () = assert!(GATEWAY_OUTPUT_QUEUE_BYTES > MAX_LINK_BODY_BYTES + 4 * KIB);
+// An empty queue always takes a whole page (plus the output around it) below
+// the reserve, so a waiting page never waits for room that cannot come.
+const _: () =
+    assert!(GATEWAY_OUTPUT_QUEUE_BYTES - GATEWAY_OUTPUT_RESERVE_BYTES > PAGE_ROOM_BYTES + 4 * KIB);
+// Live text is read only while the queue has room below the reserve for one
+// more whole frame.
+const _: () = assert!(
+    GATEWAY_OUTPUT_QUEUE_BYTES - GATEWAY_OUTPUT_RESERVE_BYTES > MAX_LINK_BODY_BYTES + 4 * KIB
+);
 
 /// How many live offers the on-screen session's live text may take in a row
 /// before its ready page gets the next usable turn (A29).

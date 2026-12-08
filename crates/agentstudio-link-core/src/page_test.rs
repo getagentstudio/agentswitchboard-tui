@@ -80,7 +80,10 @@ fn a_cancel_and_a_hand_over_in_either_order_show_the_page_whole_or_not_at_all() 
         .unwrap();
     table.stream_finished(stream(1, 0), Ok(whole_page()), at(1));
     table.cancel(RequestId(1), at(1));
-    assert_eq!(table.hand_over(RequestId(1)), vec![PageEffect::Refused]);
+    assert_eq!(
+        table.hand_over(RequestId(1), at(1)),
+        vec![PageEffect::Refused]
+    );
     assert_eq!(table.publications(RequestId(1)), 0);
 
     table.ask(RequestId(2), PageKind::History, at(0));
@@ -89,7 +92,7 @@ fn a_cancel_and_a_hand_over_in_either_order_show_the_page_whole_or_not_at_all() 
         .unwrap();
     table.stream_finished(stream(1, 4), Ok(whole_page()), at(1));
     assert_eq!(
-        table.hand_over(RequestId(2)),
+        table.hand_over(RequestId(2), at(1)),
         vec![PageEffect::Publish {
             request: RequestId(2),
             page: whole_page()
@@ -153,7 +156,10 @@ fn a_refused_or_expired_page_ends_named_with_zero_publication() {
             end: PageEnd::Expired
         }]
     );
-    assert_eq!(table.hand_over(RequestId(1)), vec![PageEffect::Refused]);
+    assert_eq!(
+        table.hand_over(RequestId(1), at(1)),
+        vec![PageEffect::Refused]
+    );
     assert_eq!(table.publications(RequestId(1)), 0);
 }
 
@@ -176,7 +182,10 @@ fn a_whole_page_finishing_at_its_deadline_before_the_tick_is_never_shown() {
             }
         }]
     );
-    assert_eq!(table.hand_over(RequestId(1)), vec![PageEffect::Refused]);
+    assert_eq!(
+        table.hand_over(RequestId(1), at(deadline)),
+        vec![PageEffect::Refused]
+    );
     assert!(
         table.on_tick(at(deadline)).is_empty(),
         "the tick finds it already ended, once"
@@ -191,9 +200,83 @@ fn a_whole_page_finishing_at_its_deadline_before_the_tick_is_never_shown() {
     table.stream_finished(stream(1, 4), Ok(whole_page()), at(deadline - 1));
     assert_eq!(table.publications(RequestId(2)), 0);
     assert!(matches!(
-        table.hand_over(RequestId(2)).as_slice(),
+        table.hand_over(RequestId(2), at(deadline - 1)).as_slice(),
         [PageEffect::Publish { .. }]
     ));
+}
+
+#[test]
+fn a_checked_page_whose_turn_comes_at_its_deadline_ends_unshown() {
+    let mut table = PageTable::new();
+    table.ask(RequestId(1), PageKind::History, at(0));
+    table
+        .start_reading(RequestId(1), stream(1, 0), 10, at(0))
+        .unwrap();
+    let deadline = PAGE_DEADLINE.as_millis() as u64;
+    // Checked a millisecond before the deadline; the screen has no room yet.
+    table.stream_finished(stream(1, 0), Ok(whole_page()), at(deadline - 1));
+    assert_eq!(table.checked_page_bytes(RequestId(1)), Some(3));
+    assert_eq!(
+        table.hand_over(RequestId(1), at(deadline)),
+        vec![PageEffect::Ended {
+            request: RequestId(1),
+            end: PageEnd::Failed {
+                reason: PageFailureReason::DeadlinePassed
+            }
+        }]
+    );
+    assert_eq!(table.publications(RequestId(1)), 0);
+    assert_eq!(table.room_held_bytes(), 0, "its room is let go");
+    assert!(
+        table.on_tick(at(deadline)).is_empty(),
+        "the tick finds it already ended, once"
+    );
+}
+
+#[test]
+fn a_checked_page_waiting_when_its_connection_is_lost_is_let_go_and_asked_again() {
+    let mut table = PageTable::new();
+    table.ask(RequestId(1), PageKind::History, at(0));
+    table
+        .start_reading(RequestId(1), stream(1, 4), 10, at(0))
+        .unwrap();
+    table.stream_finished(stream(1, 4), Ok(whole_page()), at(1));
+    assert_eq!(table.checked_page_bytes(RequestId(1)), Some(3));
+
+    // Losing another connection leaves it waiting.
+    table.link_lost(ConnectionNumber(2));
+    assert_eq!(table.checked_page_bytes(RequestId(1)), Some(3));
+
+    table.link_lost(ConnectionNumber(1));
+    assert_eq!(table.state(RequestId(1)), Some(&PageState::Asked));
+    assert_eq!(table.checked_page_bytes(RequestId(1)), None);
+    assert_eq!(table.room_held_bytes(), 0, "its room is let go");
+    assert_eq!(
+        table.hand_over(RequestId(1), at(2)),
+        vec![PageEffect::Refused],
+        "the first connection's page is never handed on"
+    );
+
+    // Read again on the next connection, and shown once with that answer.
+    table
+        .start_reading(RequestId(1), stream(2, 4), 10, at(3))
+        .unwrap();
+    let again = CheckedPage {
+        items: vec![RouterFrame::new(vec![7; 5]).unwrap()],
+        end: PageEnd::Whole {
+            as_of: 10,
+            item_count: 1,
+        },
+    };
+    table.stream_finished(stream(2, 4), Ok(again.clone()), at(4));
+    assert_eq!(
+        table.hand_over(RequestId(1), at(5)),
+        vec![PageEffect::Publish {
+            request: RequestId(1),
+            page: again
+        }]
+    );
+    assert_eq!(table.publications(RequestId(1)), 1);
 }
 
 #[test]
