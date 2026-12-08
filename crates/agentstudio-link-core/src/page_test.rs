@@ -323,7 +323,9 @@ fn ended_requests_are_remembered_up_to_a_fixed_number_and_memory_stays_bounded()
         "memory stopped growing at the limit"
     );
     assert!(
-        table.tracked_bytes() <= REMEMBERED_ENDED_REQUESTS * ENDED_REQUEST_RECORD_BYTES,
+        table.tracked_bytes()
+            <= REMEMBERED_ENDED_REQUESTS * ENDED_REQUEST_RECORD_BYTES
+                + std::mem::size_of::<Option<RequestId>>(),
         "{} B",
         table.tracked_bytes()
     );
@@ -338,8 +340,24 @@ fn ended_requests_are_remembered_up_to_a_fixed_number_and_memory_stays_bounded()
         vec![PageEffect::Accepted],
         "a cancel after a remembered ending has no effect"
     );
-    // The oldest endings are forgotten.
+    // The oldest endings are forgotten in full, yet a replay of one is
+    // still refused: its number is below the forgotten floor (V5, at most
+    // once per request).
     assert_eq!(table.state(RequestId(1)), None);
+    let refused_before = table.refused_events();
+    assert_eq!(
+        table.ask(RequestId(1), PageKind::History, at(3_000)),
+        vec![PageEffect::Refused],
+        "a forgotten request number asked again is refused"
+    );
+    assert_eq!(table.refused_events(), refused_before + 1);
+    assert_eq!(table.state(RequestId(1)), None, "nothing was opened");
+    assert_eq!(table.next_startable(10), None, "nothing to read");
+    assert_eq!(
+        table.cancel(RequestId(1), at(3_000)),
+        vec![PageEffect::Accepted],
+        "a cancel after a forgotten ending has no effect"
+    );
 }
 
 #[test]

@@ -110,8 +110,11 @@ pub enum StartRefusal {
     NoStreamNumber,
 }
 
-/// Ended requests remembered, oldest first: a request number asked again
-/// while it is remembered is refused. The oldest is forgotten past this.
+/// Ended requests remembered in full, oldest first. The oldest is forgotten
+/// past this, but its number still raises the forgotten floor: the screen
+/// numbers its requests in increasing order and never reuses a number, so
+/// any number at or below the highest forgotten one is a replay and is
+/// refused (V5: a page is shown at most once per request).
 pub const REMEMBERED_ENDED_REQUESTS: usize = 1024;
 /// Tracked memory per open request: its entry, twice over for the map's
 /// nodes, which may be half empty.
@@ -130,6 +133,9 @@ pub struct PageTable {
     /// The most recent endings, oldest first, at most
     /// `REMEMBERED_ENDED_REQUESTS`; each state is `Ended`.
     ended: VecDeque<(RequestId, PageState)>,
+    /// The highest request number forgotten from `ended`; any ask at or
+    /// below it is refused.
+    forgotten_floor: Option<RequestId>,
     abandoning: BTreeMap<StreamRef, LinkInstant>,
     refused_events: u64,
 }
@@ -175,6 +181,7 @@ impl PageTable {
         self.requests.len() * OPEN_REQUEST_RECORD_BYTES
             + self.ended.capacity() * ENDED_REQUEST_RECORD_BYTES
             + self.abandoning.len() * ABANDONED_STREAM_RECORD_BYTES
+            + std::mem::size_of::<Option<RequestId>>()
     }
 
     pub fn reading_count(&self) -> usize {
@@ -267,19 +274,27 @@ impl PageTable {
     }
 
     /// Moves an open request to the remembered endings, forgetting the
-    /// oldest ending past the limit.
+    /// oldest ending past the limit and raising the forgotten floor to it.
     fn retire(&mut self, request: RequestId, outcome: PageOutcome) {
         if self.requests.remove(&request).is_none() {
             return;
         }
-        if self.ended.len() >= REMEMBERED_ENDED_REQUESTS {
-            self.ended.pop_front();
+        if self.ended.len() >= REMEMBERED_ENDED_REQUESTS
+            && let Some((forgotten, _)) = self.ended.pop_front()
+        {
+            self.forgotten_floor = Some(
+                self.forgotten_floor
+                    .map_or(forgotten, |floor| floor.max(forgotten)),
+            );
         }
         self.ended.push_back((request, PageState::Ended(outcome)));
     }
 
-    fn is_remembered_ending(&self, request: RequestId) -> bool {
-        self.ended.iter().any(|(ended, _)| *ended == request)
+    /// The number belongs to a request that already ended: remembered, or
+    /// at or below the highest number forgotten.
+    fn has_ended(&self, request: RequestId) -> bool {
+        self.forgotten_floor.is_some_and(|floor| request <= floor)
+            || self.ended.iter().any(|(ended, _)| *ended == request)
     }
 
     fn abandon(&mut self, stream: StreamRef, now: LinkInstant) -> PageEffect {
@@ -289,7 +304,7 @@ impl PageTable {
 
     /// The screen asks. A newer search cancels every older open search.
     pub fn ask(&mut self, request: RequestId, kind: PageKind, now: LinkInstant) -> Vec<PageEffect> {
-        if self.requests.contains_key(&request) || self.is_remembered_ending(request) {
+        if self.requests.contains_key(&request) || self.has_ended(request) {
             return self.refuse();
         }
         let mut effects = Vec::new();
@@ -444,10 +459,10 @@ impl PageTable {
     /// The screen cancels. Asked and handing-over requests end with nothing
     /// shown; a reading request's stream is shut for reading and its room is
     /// freed now, while the stream is counted until it is gone. A cancel
-    /// after a remembered ending has no effect.
+    /// after the request ended, remembered or forgotten, has no effect.
     pub fn cancel(&mut self, request: RequestId, now: LinkInstant) -> Vec<PageEffect> {
         let Some(entry) = self.requests.get(&request) else {
-            if self.is_remembered_ending(request) {
+            if self.has_ended(request) {
                 return vec![PageEffect::Accepted];
             }
             return self.refuse();

@@ -26,11 +26,31 @@ pub(crate) struct OutputQueue {
     refused_at_ceiling: AtomicU64,
 }
 
+/// Run after the shim takes an output and its room is free: hands the queue
+/// what the link still owes the screen.
+pub(crate) type DeliverOwedOutputs = Arc<dyn Fn() + Send + Sync>;
+
 /// The shim's receiving end of the queue.
-#[derive(Debug)]
 pub struct GatewayOutputs {
     receiver: mpsc::UnboundedReceiver<GatewayOutput>,
     queued_bytes: Arc<AtomicUsize>,
+    /// Set by the gateway handle: taking an output also moves held endings
+    /// and a held loss into the room it freed, with or without a
+    /// connection driving the link (R17, R18).
+    deliver_owed_outputs: Option<DeliverOwedOutputs>,
+}
+
+impl std::fmt::Debug for GatewayOutputs {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GatewayOutputs")
+            .field("queued_bytes", &self.queued_bytes)
+            .field(
+                "delivers_owed_outputs",
+                &self.deliver_owed_outputs.is_some(),
+            )
+            .finish()
+    }
 }
 
 /// An output the queue did not take, handed back: it would have passed the
@@ -50,6 +70,7 @@ pub(crate) fn output_queue() -> (OutputQueue, GatewayOutputs) {
         GatewayOutputs {
             receiver,
             queued_bytes,
+            deliver_owed_outputs: None,
         },
     )
 }
@@ -109,12 +130,26 @@ impl OutputQueue {
 }
 
 impl GatewayOutputs {
-    /// The next output, once the link has emitted one.
+    /// The next output, once the link has emitted one. Taking it frees its
+    /// room, into which what the link still owes the screen is moved at
+    /// once, so the shim's ordinary reading delivers held endings and a held
+    /// loss even after the connection that would have driven the link is
+    /// gone.
     pub async fn recv(&mut self) -> Option<GatewayOutput> {
         let output = self.receiver.recv().await?;
         self.queued_bytes
             .fetch_sub(queued_size(&output), Ordering::SeqCst);
+        // Run with nothing of the queue borrowed: the drain takes the
+        // gateway's own lock and sends on the queue's other end.
+        if let Some(deliver_owed_outputs) = &self.deliver_owed_outputs {
+            deliver_owed_outputs();
+        }
         Some(output)
+    }
+
+    /// What taking an output runs next, set once by the gateway handle.
+    pub(crate) fn deliver_owed_outputs_on_take(&mut self, deliver: DeliverOwedOutputs) {
+        self.deliver_owed_outputs = Some(deliver);
     }
 
     /// Bytes emitted and not yet received.

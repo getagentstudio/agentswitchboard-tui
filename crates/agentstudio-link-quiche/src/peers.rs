@@ -74,11 +74,22 @@ pub struct GatewayHandle {
 
 impl GatewayHandle {
     pub fn new(clock: Arc<dyn LinkClock>, controls: NegativeControls) -> (Self, GatewayOutputs) {
-        let (link, receiver) = GatewayLink::new(clock.clone(), controls);
+        let (link, mut receiver) = GatewayLink::new(clock.clone(), controls);
+        let link = Arc::new(Mutex::new(link));
+        // The shim's reading drives what the link still owes it: no
+        // transport turn and no extra call is needed after a connection
+        // closes into a full queue. Weak, so the receiver never keeps a
+        // dropped gateway alive.
+        let owed_link: Weak<Mutex<GatewayLink>> = Arc::downgrade(&link);
+        receiver.deliver_owed_outputs_on_take(Arc::new(move || {
+            if let Some(link) = owed_link.upgrade() {
+                lock(&link).deliver_owed_outputs();
+            }
+        }));
         let (wake, _) = watch::channel(0);
         (
             Self {
-                link: Arc::new(Mutex::new(link)),
+                link,
                 wake: Arc::new(wake),
                 clock,
             },

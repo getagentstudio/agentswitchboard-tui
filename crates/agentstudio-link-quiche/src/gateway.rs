@@ -224,7 +224,8 @@ const PUBLICATION_RECORD_BYTES: usize = 2
 // A6's 3 MiB holds everything the gateway keeps at its largest: three page
 // rooms, one live frame being read, a full queue to the screen, every owed
 // output held, the open asks with their bodies, the remembered endings with
-// their publication counters, and the stopped streams still counted.
+// their publication counters and the forgotten floor, and the stopped
+// streams still counted.
 const _: () = assert!(
     PAGE_READING_SLOTS * PAGE_ROOM_BYTES
         + MAX_LINK_BODY_BYTES
@@ -232,6 +233,7 @@ const _: () = assert!(
         + OWED_OUTPUTS_MAX * std::mem::size_of::<GatewayOutput>()
         + GATEWAY_PAGE_ASKS_IN_FLIGHT * (OPEN_REQUEST_RECORD_BYTES + REQUEST_BODY_RECORD_MAX_BYTES)
         + REMEMBERED_ENDED_REQUESTS * (ENDED_REQUEST_RECORD_BYTES + PUBLICATION_RECORD_BYTES)
+        + std::mem::size_of::<Option<RequestId>>()
         + PAGE_ABANDONING_SLOTS * ABANDONED_STREAM_RECORD_BYTES
         <= GATEWAY_TRACKED_MEMORY_BYTES
 );
@@ -389,9 +391,12 @@ impl GatewayLink {
 
     /// Hands the screen what the link still owes it (held endings and a
     /// lost connection), as far as the queue has room, with or without a
-    /// connection. The shim calls it after it takes outputs; every turn and
-    /// read does it first (R17, R18).
+    /// connection. Through the gateway handle, every output the shim takes
+    /// runs it; every turn and read runs it first (R17, R18).
     pub fn deliver_owed_outputs(&mut self) {
+        if self.owed_outputs.is_empty() {
+            return;
+        }
         self.flush_owed_outputs();
         self.update_tracked();
     }

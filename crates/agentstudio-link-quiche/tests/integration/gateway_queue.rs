@@ -5,7 +5,10 @@
 //!
 //! The real `GatewayLink`, driven turn by turn without a network: one
 //! `MuxTransport` per connection stands in for QUIC, the test writes what
-//! the daemon would send, and a hand-set clock replaces Tokio's.
+//! the daemon would send, and a hand-set clock replaces Tokio's. Where the
+//! shim's own reading matters, the link is driven through the real
+//! `GatewayHandle` and its per-connection `GatewaySide`, as a transport
+//! binding drives it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -14,7 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use agentstudio_link_core::LinkInstant;
 use agentstudio_link_core::page::REMEMBERED_ENDED_REQUESTS;
 use agentstudio_link_quiche::{
-    GatewayCommand, GatewayLink, GatewayOutput, GatewayOutputs, LinkClock, NegativeControls,
+    GatewayCommand, GatewayHandle, GatewayLink, GatewayOutput, GatewayOutputs, GatewaySide,
+    LinkClock, LinkSide, NegativeControls,
 };
 use agentstudio_link_wire::limits::{
     GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_PAGE_ASKS_IN_FLIGHT, GATEWAY_TRACKED_MEMORY_BYTES,
@@ -109,6 +113,23 @@ impl Connection {
             .count()
     }
 
+    /// Answers `request` as `answer` does, but only on a stream asked for it
+    /// after everything already answered: a replay the gateway refused has
+    /// no new stream to answer on.
+    fn answer_if_asked(&mut self, request: RequestId, items: &[RouterFrame]) {
+        self.collect_sent();
+        let asks_for_request = self
+            .sent
+            .iter()
+            .filter(|(_, message)| {
+                matches!(message, LinkMessage::PageRequest(asked) if asked.request_id == request)
+            })
+            .count();
+        if asks_for_request > 1 {
+            self.answer(request, items);
+        }
+    }
+
     fn deliver(&mut self, stream_id: u64, bytes: Vec<u8>, fin: bool) {
         self.transport.deliver(MuxFrame {
             stream_id,
@@ -171,6 +192,72 @@ fn connect(gateway: &mut GatewayLink) -> Connection {
     connection.deliver(control, encoded(number, LinkMessage::HelloAccepted), false);
     step(gateway, &mut connection);
     connection
+}
+
+/// The two ways the tests drive a gateway: the bare `GatewayLink`, or the
+/// `GatewayHandle` through one connection's `GatewaySide`, as a transport
+/// binding does.
+trait DrivenGateway {
+    fn command(&mut self, command: GatewayCommand);
+    fn turn_on(&mut self, connection: &mut Connection);
+    fn read_on(&mut self, connection: &mut Connection);
+}
+
+impl DrivenGateway for GatewayLink {
+    fn command(&mut self, command: GatewayCommand) {
+        self.push_command(command);
+    }
+
+    fn turn_on(&mut self, connection: &mut Connection) {
+        self.turn(connection.number, &mut connection.transport, false);
+    }
+
+    fn read_on(&mut self, connection: &mut Connection) {
+        self.read(connection.number, &mut connection.transport, true);
+    }
+}
+
+/// A gateway handle and the side a binding holds for its one connection.
+struct BoundGateway {
+    handle: GatewayHandle,
+    side: GatewaySide,
+}
+
+impl DrivenGateway for BoundGateway {
+    fn command(&mut self, command: GatewayCommand) {
+        self.handle.send(command);
+    }
+
+    fn turn_on(&mut self, connection: &mut Connection) {
+        self.side.on_turn(&mut connection.transport, false);
+    }
+
+    fn read_on(&mut self, connection: &mut Connection) {
+        self.side.on_packets(&mut connection.transport);
+    }
+}
+
+/// As `connect`, through the gateway handle and a binding's side.
+fn connect_through_the_handle(handle: &GatewayHandle) -> (BoundGateway, Connection) {
+    let number = handle.dial().expect("the gateway dials");
+    let (side, _wake) = handle.side_for(number);
+    let mut gateway = BoundGateway {
+        handle: handle.clone(),
+        side,
+    };
+    let mut connection = Connection {
+        number,
+        transport: MuxTransport::new(false),
+        decoders: BTreeMap::new(),
+        sent: Vec::new(),
+    };
+    gateway.side.on_established(&mut connection.transport);
+    gateway.turn_on(&mut connection);
+    let control = connection.control_stream();
+    connection.deliver(control, encoded(number, LinkMessage::HelloAccepted), false);
+    gateway.read_on(&mut connection);
+    gateway.turn_on(&mut connection);
+    (gateway, connection)
 }
 
 /// What the daemon sent is read, then one turn runs.
@@ -307,7 +394,7 @@ fn gateway_queue_a_page_still_waiting_for_room_at_its_deadline_ends_unshown() {
 /// the gateway refuses, then one byte per read, so each read the gateway
 /// makes is refused again. Returns the largest queue seen.
 fn refused_control_reads(
-    gateway: &mut GatewayLink,
+    gateway: &mut impl DrivenGateway,
     connection: &mut Connection,
     outputs: &GatewayOutputs,
 ) -> usize {
@@ -316,7 +403,7 @@ fn refused_control_reads(
     let mut largest = outputs.queued_bytes();
     for _ in 0..100_000 {
         connection.deliver(control, vec![0], false);
-        gateway.read(connection.number, &mut connection.transport, true);
+        gateway.read_on(connection);
         largest = largest.max(outputs.queued_bytes());
     }
     largest
@@ -385,7 +472,7 @@ fn gateway_queue_repeated_control_outputs_never_take_the_queue_past_its_ceiling(
 /// held. Returns the asks and the largest queue seen.
 fn every_ask_taken_expires_into_a_full_queue(
     clock: &HandSetClock,
-    gateway: &mut GatewayLink,
+    gateway: &mut impl DrivenGateway,
     first: &mut Connection,
     outputs: &GatewayOutputs,
 ) -> (Vec<u64>, usize) {
@@ -394,8 +481,8 @@ fn every_ask_taken_expires_into_a_full_queue(
     let mut asked = Vec::new();
     while GATEWAY_OUTPUT_QUEUE_BYTES - outputs.queued_bytes() >= each && asked.len() < 5_000 {
         let id = asked.len() as u64 + 1;
-        gateway.push_command(GatewayCommand::RequestPage(page(id, "a")));
-        gateway.turn(first.number, &mut first.transport, false);
+        gateway.command(GatewayCommand::RequestPage(page(id, "a")));
+        gateway.turn_on(first);
         asked.push(id);
         largest = largest.max(outputs.queued_bytes());
     }
@@ -405,7 +492,7 @@ fn every_ask_taken_expires_into_a_full_queue(
         outputs.queued_bytes()
     );
     clock.set(PAGE_DEADLINE.as_millis() as u64);
-    gateway.turn(first.number, &mut first.transport, false);
+    gateway.turn_on(first);
     largest = largest.max(outputs.queued_bytes());
     (asked, largest)
 }
@@ -545,6 +632,65 @@ fn gateway_queue_held_endings_and_the_loss_reach_the_screen_with_no_connection()
         loss.is_some(),
         "the loss reaches the screen with no connection"
     );
+    assert!(
+        loss > last_ending,
+        "the loss comes after the endings held before it"
+    );
+}
+
+/// Through the gateway handle and a binding's side: every ask taken expires
+/// into a full queue, then the connection closes (the binding's close
+/// callback) holding 64 endings and the loss. After that nothing drives the
+/// link: no turn, no read, no explicit delivery call. The shim only takes
+/// outputs, and that alone delivers every ending, then the loss.
+#[test]
+fn gateway_queue_the_shims_reading_alone_delivers_held_endings_and_the_loss_after_close() {
+    let clock = HandSetClock::starting_at_zero();
+    let (handle, mut outputs) = GatewayHandle::new(clock.clone(), NegativeControls::none());
+    let (mut gateway, mut first) = connect_through_the_handle(&handle);
+    let (asked, _) =
+        every_ask_taken_expires_into_a_full_queue(&clock, &mut gateway, &mut first, &outputs);
+    assert_eq!(
+        handle.stats().owed_outputs_waiting,
+        GATEWAY_PAGE_ASKS_IN_FLIGHT
+    );
+
+    // The transport closes: the binding reports it, and then stops.
+    gateway.side.on_closed();
+    let lost = first.number;
+    drop(gateway);
+    drop(first);
+    assert_eq!(handle.current_connection(), None);
+
+    // The shim reads, and does nothing else.
+    let shown = drain(&mut outputs);
+    assert_eq!(handle.current_connection(), None, "nothing was redialled");
+    assert_eq!(handle.stats().owed_outputs_waiting, 0, "nothing is held");
+
+    let (endings, refused) = endings_and_refusals(&shown);
+    let taken: Vec<u64> = asked
+        .iter()
+        .copied()
+        .filter(|id| !refused.contains(id))
+        .collect();
+    assert_eq!(taken.len(), GATEWAY_PAGE_ASKS_IN_FLIGHT);
+    let deadline_passed = PageEnd::Failed {
+        reason: PageFailureReason::DeadlinePassed,
+    };
+    for id in &taken {
+        assert_eq!(
+            endings.get(id),
+            Some(&vec![deadline_passed.clone()]),
+            "ask {id} gets exactly one ending from the shim's reading alone"
+        );
+    }
+    let last_ending = shown
+        .iter()
+        .rposition(|output| matches!(output, GatewayOutput::PageEnded { .. }));
+    let loss = shown.iter().position(
+        |output| matches!(output, GatewayOutput::ConnectionLost { connection } if *connection == lost),
+    );
+    assert!(loss.is_some(), "the loss reaches the shim");
     assert!(
         loss > last_ending,
         "the loss comes after the endings held before it"
@@ -709,4 +855,25 @@ fn gateway_queue_two_thousand_requests_in_a_row_keep_what_the_gateway_remembers_
         Some(&1)
     );
     assert!(drain(&mut outputs).is_empty(), "nothing new for the screen");
+
+    // The first request, long forgotten in full, replayed: still refused.
+    // Nothing is asked of the daemon, even if it were answered, and
+    // nothing is shown a second time.
+    gateway.push_command(GatewayCommand::RequestPage(page(1, "a")));
+    gateway.turn(first.number, &mut first.transport, false);
+    first.answer_if_asked(RequestId(1), &[item(7, 100)]);
+    step(&mut gateway, &mut first);
+    assert_eq!(
+        first.pages_asked(),
+        asked_before,
+        "no daemon ask for a replayed, forgotten request number"
+    );
+    assert_eq!(gateway.stats().page_request_bodies, 0, "no body installed");
+    let after_replay = drain(&mut outputs);
+    assert_eq!(
+        publications_of(&after_replay, 1),
+        vec![],
+        "request 1 is never shown a second time"
+    );
+    assert!(after_replay.is_empty(), "nothing new for the screen");
 }
