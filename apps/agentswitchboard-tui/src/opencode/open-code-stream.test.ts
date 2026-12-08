@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { OpenCode, type OpenCodeEvent } from "#opencode-client";
 import { installLaunchTransport, syntheticOrigin } from "#app/launch/launch-transport";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
+import { SessionPublicationGate } from "#app/opencode/publication-gate";
 import { SWITCHBOARD_PLUGIN_RPC_ID } from "#app/plugins/generated-plugin-contract";
 
 const directory = "/switchboard-fixture/workspace";
@@ -148,6 +149,162 @@ test("R21: never emits session.text.delta or session.text.ended for an unloaded 
   events.publishTextDelta("ses_1", "msg_loaded", "hello");
   const chunk = decoder.decode((await reader.read()).value);
   expect(chunk).toContain("msg_loaded");
+  expect(chunk).toContain('"delta":"hello"');
   expect(chunk).not.toContain("msg_unloaded");
+  abort.abort();
+});
+
+test("F2 (R23 + R21): real gate + real SSE stream emits delta on append and full text on rewrite, non-last part, reconnect, and drops unloaded updates", async (): Promise<void> => {
+  const events = new OpenCodeStream((): void => {}, { directory });
+  const gate = new SessionPublicationGate({
+    sessionId: "ses_r23",
+    sessionTitle: "R23 Live Delta",
+    binding: {
+      machineId: "019a0000-0000-7000-8000-000000000001",
+      consumerId: "c1",
+      linkId: "l1",
+      attachmentId: "a1",
+      historyId: "h1",
+    },
+    pageReader: {
+      readPage: async () => ({
+        target: {
+          endpoint: { serviceId: "00000000-0000-4000-8000-000000000001", endpointId: "claude-local" },
+          sessionId: "ses_r23",
+        },
+        epoch: 1n,
+        asOfSequence: 10n,
+        items: [],
+        hasMore: false,
+      }),
+    },
+    fallbackPauseMs: 0,
+    channel: {
+      enabled: () => false,
+      emitBegin: () => {},
+      emitCheck: () => {},
+      emitStale: () => {},
+      publishLiveEvent: (sessionId, ev) => {
+        events.publish(sessionId, ev, {
+          planTextUpdate: (messageId, fullText, isLastTextPart) =>
+            gate.planTextUpdate(messageId, fullText, isLastTextPart),
+          isMessageLoaded: (messageId) => gate.hasLoadedMessage(messageId),
+        });
+      },
+    },
+  });
+
+  const abort = new AbortController();
+  const res = events.open(abort.signal);
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  await reader.read(); // server.connected
+
+  const drainOne = async (): Promise<{ readonly type: string; readonly data: Record<string, unknown> }> => {
+    const chunk = await reader.read();
+    const text = decoder.decode(chunk.value).trim();
+    const json = text.replace(/^data:\s*/, "");
+    return JSON.parse(json) as { readonly type: string; readonly data: Record<string, unknown> };
+  };
+
+  // 1. Unloaded row update (R21): MUST emit zero SSE events.
+  gate.onLiveEvent({
+    kind: "entry",
+    cursor: { epoch: 1n, sequence: 11n },
+    entry: {
+      id: "msg_unloaded_row",
+      kind: "assistant",
+      created: 1_700_000_000_000,
+      text: "Should never emit",
+      isUpdate: true,
+    },
+  });
+
+  // 2. Brand-new assistant entry "Hello": emits step.started, text.started, text.ended("Hello").
+  gate.onLiveEvent({
+    kind: "entry",
+    cursor: { epoch: 1n, sequence: 12n },
+    entry: { id: "msg_live_1", kind: "assistant", created: 1_700_000_000_001, text: "Hello" },
+  });
+  const e1 = await drainOne();
+  const e2 = await drainOne();
+  const e3 = await drainOne();
+  expect([e1.type, e2.type, e3.type]).toEqual([
+    "session.step.started",
+    "session.text.started",
+    "session.text.ended",
+  ]);
+  expect(e3.data.assistantMessageID).toBe("msg_live_1");
+  expect(e3.data.text).toBe("Hello");
+
+  // 3. Strict prefix append "Hello world" on last text part: MUST emit ONLY session.text.delta(" world")!
+  gate.onLiveEvent({
+    kind: "entry",
+    cursor: { epoch: 1n, sequence: 13n },
+    entry: {
+      id: "msg_live_1",
+      kind: "assistant",
+      created: 1_700_000_000_002,
+      text: "Hello world",
+      isUpdate: true,
+      isLastTextPart: true,
+    },
+  });
+  const deltaEv = await drainOne();
+  expect(deltaEv.type).toBe("session.text.delta");
+  expect(deltaEv.data.assistantMessageID).toBe("msg_live_1");
+  expect(deltaEv.data.delta).toBe(" world");
+
+  // 4. Non-prefix rewrite "Goodbye world": MUST emit session.text.ended("Goodbye world") (NOT delta).
+  gate.onLiveEvent({
+    kind: "entry",
+    cursor: { epoch: 1n, sequence: 14n },
+    entry: {
+      id: "msg_live_1",
+      kind: "assistant",
+      created: 1_700_000_000_003,
+      text: "Goodbye world",
+      isUpdate: true,
+      isLastTextPart: true,
+    },
+  });
+  const rewriteEv = await drainOne();
+  expect(rewriteEv.type).toBe("session.text.ended");
+  expect(rewriteEv.data.text).toBe("Goodbye world");
+
+  // 5. Non-last text part update: MUST emit session.text.ended (NOT delta) even on prefix extension!
+  gate.onLiveEvent({
+    kind: "entry",
+    cursor: { epoch: 1n, sequence: 15n },
+    entry: {
+      id: "msg_live_1",
+      kind: "assistant",
+      created: 1_700_000_000_004,
+      text: "Goodbye world plus",
+      isUpdate: true,
+      isLastTextPart: false,
+    },
+  });
+  const nonLastEv = await drainOne();
+  expect(nonLastEv.type).toBe("session.text.ended");
+  expect(nonLastEv.data.text).toBe("Goodbye world plus");
+
+  // 6. After reconnect invalidation: next prefix append MUST emit full session.text.ended (NOT delta).
+  gate.markTextUnsafeForDelta();
+  gate.onLiveEvent({
+    kind: "entry",
+    cursor: { epoch: 1n, sequence: 16n },
+    entry: {
+      id: "msg_live_1",
+      kind: "assistant",
+      created: 1_700_000_000_005,
+      text: "Goodbye world plus!",
+      isUpdate: true,
+      isLastTextPart: true,
+    },
+  });
+  const afterReconnectEv = await drainOne();
+  expect(afterReconnectEv.type).toBe("session.text.ended");
+  expect(afterReconnectEv.data.text).toBe("Goodbye world plus!");
   abort.abort();
 });

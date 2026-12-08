@@ -8,7 +8,11 @@ import type {
   PluginWitnessAnswerRequest,
 } from "#app/plugins/generated-plugin-contract";
 import type { TranscriptEvent } from "#app/session/session-attachment";
-import { LiveEventBarrier, type TextDeltaDecision } from "#app/opencode/publication-live-barrier";
+import {
+  applyLiveEntryToScreenMessages,
+  LiveEventBarrier,
+  type TextDeltaDecision,
+} from "#app/opencode/publication-live-barrier";
 import {
   CursorLedger,
   fetchWholeMessagePage,
@@ -63,6 +67,7 @@ export interface PublicationGateOptions {
   readonly channel: WitnessChannel;
   readonly witnessTimeoutMs?: number;
   readonly fallbackPauseMs?: number;
+  readonly maxGatewayPageCalls?: number;
 }
 
 /**
@@ -135,14 +140,30 @@ export class SessionPublicationGate {
 
   /**
    * Handle an incoming live event from the gateway (R52, R23).
-   * Held whenever any page body is in flight or position is awaiting a witness.
+   * Held whenever any page body is in flight or confirmed position is frozen pending repair.
    */
   onLiveEvent(event: TranscriptEvent): void {
-    if (this.hasActiveUnwitnessedBody()) {
+    if (this.hasActiveUnwitnessedBody() || this.witness.isPositionFrozen()) {
       this.liveBarrier.enqueue(event);
       return;
     }
     this.deliverLiveEvent(event);
+  }
+
+  currentExpectedSnapshot(): OwnedSessionSnapshot {
+    return {
+      messages: this.currentScreenMessagesAsc,
+      more: this.currentScreenMore,
+      status: this.currentScreenStatus,
+      pending: [],
+      sessionInfo: {
+        id: this.options.sessionId,
+        title: this.options.sessionTitle,
+        revert: null,
+      },
+      permissions: [],
+      forms: [],
+    };
   }
 
   planTextUpdate(
@@ -245,8 +266,15 @@ export class SessionPublicationGate {
           beforeSequence: undefined,
           messageLimit: limit,
           signal,
+          maxGatewayCalls: this.options.maxGatewayPageCalls,
         });
         this.gatewayPageRequests += fetched.gatewayCalls;
+        if (!fetched.ok) {
+          this.retireGroup(group);
+          this.activeFirstGroup = undefined;
+          this.witness.freezePosition();
+          return { status: 503, error: fetched.error };
+        }
         this.currentEpoch = fetched.epoch;
         const messagesAsc = typeFilter
           ? fetched.messagesAsc.filter((msg) => msg.type === typeFilter)
@@ -383,8 +411,14 @@ export class SessionPublicationGate {
         beforeSequence: currentBefore,
         messageLimit: limit,
         signal,
+        maxGatewayCalls: this.options.maxGatewayPageCalls,
       });
       this.gatewayPageRequests += fetched.gatewayCalls;
+      if (!fetched.ok) {
+        this.retireGroup(group);
+        if (this.activeOlderGroup?.id === group.id) this.activeOlderGroup = undefined;
+        return { status: 503, error: fetched.error };
+      }
       this.currentEpoch = fetched.epoch;
       const filtered = typeFilter
         ? fetched.messagesAsc.filter((msg) => msg.type === typeFilter)
@@ -453,19 +487,7 @@ export class SessionPublicationGate {
 
   private scheduleGroupWitness(group: LoadGroup, cutSequence: bigint): void {
     group.state = "awaitingWitness";
-    const expected = computeOwnedProjection({
-      messages: this.currentScreenMessagesAsc,
-      more: this.currentScreenMore,
-      status: this.currentScreenStatus,
-      pending: [],
-      sessionInfo: {
-        id: this.options.sessionId,
-        title: this.options.sessionTitle,
-        revert: null,
-      },
-      permissions: [],
-      forms: [],
-    });
+    const expected = computeOwnedProjection(this.currentExpectedSnapshot());
     queueMicrotask(() => {
       void this.completeGroupWitness(group, cutSequence, expected.ok ? expected.digest : "");
     });
@@ -494,8 +516,9 @@ export class SessionPublicationGate {
     if (group.kind === "older" && this.activeOlderGroup?.id === group.id) {
       this.activeOlderGroup = undefined;
     }
-    // R52: Release held live events ONLY when ALL open page loads are witnessed or retired!
-    if (!this.hasActiveUnwitnessedBody()) {
+    // R52: Never drain held live events across an unconfirmed cut; release ONLY after
+    // positive confirmation when no unwitnessed bodies remain and position is unfrozen.
+    if (confirmed && !this.hasActiveUnwitnessedBody() && !this.witness.isPositionFrozen()) {
       this.releaseHeldLiveEvents(cutSequence);
     }
   }
@@ -508,7 +531,12 @@ export class SessionPublicationGate {
 
   private deliverLiveEvent(event: TranscriptEvent): void {
     if (event.kind === "entry") {
+      if (event.entry.isUpdate === true && !this.loadedMessageIds.has(event.entry.id)) {
+        // R21: Never publish live text/step updates for an unloaded message row.
+        return;
+      }
       this.loadedMessageIds.add(event.entry.id);
+      applyLiveEntryToScreenMessages(this.currentScreenMessagesAsc, event.entry);
     }
     this.options.channel.publishLiveEvent(this.options.sessionId, event);
   }

@@ -354,4 +354,239 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
       text: "Hello world, and more!",
     });
   });
+
+  test("F1 (R21 / V10): 97-part assistant group with limit=1 returns all 97 parts intact and fails closed if budget exceeded", async (): Promise<void> => {
+    // Construct 1 earlier user message U0 + 97 assistant text items in one assistant group (total 98 records).
+    const makeAssistantPartRecord = (index: number): GatewayRecord => ({
+      sequence: BigInt(index + 1),
+      event: {
+        kind: "sessionItem",
+        item: {
+          id: `asst_part_${index}`,
+          turn: "t_97",
+          order: String(index + 1),
+          firstSeenAtMs: 1_700_000_000_000 + index,
+          body: {
+            kind: "assistant",
+            group: { id: "grp_97", order: "2" },
+            body: {
+              kind: "message",
+              text: { cut: false, text: `part-${index}` },
+            },
+          },
+        },
+      },
+    });
+
+    const userRecord: GatewayRecord = {
+      sequence: 1n,
+      event: {
+        kind: "sessionItem",
+        item: {
+          id: "u0_before_97",
+          turn: "t_0",
+          order: "1",
+          firstSeenAtMs: 1_700_000_000_000,
+          body: {
+            kind: "user",
+            body: {
+              kind: "message",
+              sender: "",
+              text: { cut: false, text: "Prompt before 97-part reply" },
+            },
+          },
+        },
+      },
+    };
+    const partRecords = Array.from({ length: 97 }, (_, idx) => makeAssistantPartRecord(idx + 1));
+    const allRecords = [userRecord, ...partRecords];
+    const { reader } = makeGatewayPageReader(allRecords);
+    const events = new OpenCodeStream((): void => {}, { directory: fixtureDirectory });
+    const noPluginChannel = {
+      enabled: () => false,
+      emitBegin: () => {},
+      emitCheck: () => {},
+      emitStale: () => {},
+      publishLiveEvent: () => {},
+    };
+    const gate = new SessionPublicationGate({
+      sessionId: fixtureSessionId,
+      sessionTitle: fixtureSession.title,
+      binding: defaultBinding,
+      pageReader: reader,
+      fallbackPauseMs: 0,
+      channel: noPluginChannel,
+    });
+    const shim = createOpenCodeShimWithController({
+      events,
+      publicationGate: gate,
+      attached: fixtureSession,
+      temporaryDirectory: "/tmp/stage1-f1-test",
+      trace: (): void => {},
+    });
+    const transport = installLaunchTransport(shim.fetch, (): void => {});
+    try {
+      const firstRes = await fetch(
+        `${syntheticOrigin}/api/session/${fixtureSessionId}/message?limit=1&order=desc`,
+      );
+      expect(firstRes.status).toBe(200);
+      const firstBody = (await firstRes.json()) as {
+        readonly data: readonly { readonly id: string; readonly type: string; readonly content?: readonly { readonly text?: string }[] }[];
+        readonly cursor: { readonly next?: string };
+      };
+      expect(firstBody.data).toHaveLength(1);
+      expect(firstBody.data[0]?.id).toBe("msg_grp_97");
+      expect(firstBody.data[0]?.content).toHaveLength(97);
+      expect(firstBody.data[0]?.content?.[0]?.text).toBe("part-1");
+      expect(firstBody.data[0]?.content?.[96]?.text).toBe("part-97");
+      expect(firstBody.cursor.next).toBeDefined();
+
+      // Follow-up cursor fetches U0 cleanly without losing or duplicating any part of grp_97!
+      const secondRes = await fetch(
+        `${syntheticOrigin}/api/session/${fixtureSessionId}/message?limit=1&order=desc&cursor=${encodeURIComponent(firstBody.cursor.next!)}`,
+      );
+      expect(secondRes.status).toBe(200);
+      const secondBody = (await secondRes.json()) as {
+        readonly data: readonly { readonly id: string; readonly type: string }[];
+        readonly cursor: { readonly next?: string };
+      };
+      expect(secondBody.data.map((m) => m.id)).toEqual(["msg_u0_before_97"]);
+      expect(secondBody.cursor.next).toBeUndefined();
+
+      // 2. Same 97-part group alone (no preceding U0): history exhaustion proves whole message.
+      const soloGate = new SessionPublicationGate({
+        sessionId: fixtureSessionId,
+        sessionTitle: fixtureSession.title,
+        binding: defaultBinding,
+        pageReader: makeGatewayPageReader(partRecords).reader,
+        fallbackPauseMs: 0,
+        channel: noPluginChannel,
+      });
+      const soloPage = await soloGate.handlePageRequest({ limit: 1, order: "desc" });
+      expect(soloPage.status).toBe(200);
+      expect(soloPage.data).toHaveLength(1);
+      const soloMsg = soloPage.data?.[0];
+      expect(soloMsg?.type === "assistant" ? soloMsg.content.length : 0).toBe(97);
+      expect(soloPage.nextCursor).toBeUndefined();
+
+      // 3. Fail-closed control: when safety budget is exhausted before boundary is proven, return 503 (never partial 200!).
+      const cappedGate = new SessionPublicationGate({
+        sessionId: fixtureSessionId,
+        sessionTitle: fixtureSession.title,
+        binding: defaultBinding,
+        pageReader: makeGatewayPageReader(allRecords).reader,
+        fallbackPauseMs: 0,
+        maxGatewayPageCalls: 1,
+        channel: noPluginChannel,
+      });
+      const cappedRes = await cappedGate.handlePageRequest({ limit: 1, order: "desc" });
+      expect(cappedRes.status).toBe(503);
+      expect(cappedRes.data).toBeUndefined();
+      expect(cappedGate.hasLoadedMessage("msg_grp_97")).toBe(false);
+    } finally {
+      transport.close();
+    }
+  });
+
+  test("R52: failed witness or timeout with live events on both sides of the cut does NOT drain across unconfirmed cut", async (): Promise<void> => {
+    const records = makeRecords(2);
+    const { reader } = makeGatewayPageReader(records);
+    const publishedLive: bigint[] = [];
+    const staleReasons: string[] = [];
+    let checkEvents: PluginWitnessCheckEvent[] = [];
+
+    const gate = new SessionPublicationGate({
+      sessionId: fixtureSessionId,
+      sessionTitle: fixtureSession.title,
+      binding: defaultBinding,
+      pageReader: reader,
+      witnessTimeoutMs: 40,
+      channel: {
+        enabled: () => true,
+        emitBegin: (ev) => {
+          queueMicrotask(() => {
+            gate.receiveWitnessAck({ ...ev, accepted: true });
+          });
+        },
+        emitCheck: (check) => {
+          checkEvents.push(check);
+        },
+        emitStale: (_sid, reason) => {
+          staleReasons.push(reason);
+        },
+        publishLiveEvent: (_sid, ev) => {
+          publishedLive.push(ev.cursor.sequence);
+        },
+      },
+    });
+
+    const page1 = await gate.handlePageRequest({ limit: 2, order: "desc" });
+    expect(page1.status).toBe(200);
+    await Bun.sleep(5);
+    expect(checkEvents).toHaveLength(1);
+
+    // Enqueue live events on BOTH sides of the attempted cut (seq 4 <= cut 6, seq 9 > cut 6).
+    gate.onLiveEvent({
+      kind: "entry",
+      cursor: { epoch: 1n, sequence: 4n },
+      entry: { id: "msg_pre_cut", kind: "assistant", created: 1, text: "before cut" },
+    });
+    gate.onLiveEvent({
+      kind: "entry",
+      cursor: { epoch: 1n, sequence: 9n },
+      entry: { id: "msg_post_cut", kind: "assistant", created: 2, text: "after cut" },
+    });
+    expect(gate.getHeldLiveCount()).toBe(2);
+
+    // Witness FAILS (mismatch): must freeze position and MUST NOT drain held live events across the unconfirmed cut!
+    const failedCheck = checkEvents[0]!;
+    gate.receiveWitnessAnswer({
+      groupId: failedCheck.groupId,
+      markerNonce: failedCheck.markerNonce,
+      sessionId: failedCheck.sessionId,
+      ...defaultBinding,
+      generation: failedCheck.generation,
+      rangeStart: failedCheck.rangeStart,
+      rangeEnd: failedCheck.rangeEnd,
+      matched: false,
+      actualDigest: "wrong",
+    });
+    await Bun.sleep(10);
+    expect(gate.isPositionFrozen()).toBe(true);
+    expect(gate.getConfirmedPosition()).toBe(0n);
+    expect(publishedLive).toEqual([]);
+    expect(gate.getHeldLiveCount()).toBe(2);
+    expect(staleReasons).toContain("witness-mismatch");
+
+    // Additional live event arriving while frozen also stays held (never bypasses frozen cut).
+    gate.onLiveEvent({
+      kind: "entry",
+      cursor: { epoch: 1n, sequence: 12n },
+      entry: { id: "msg_after_freeze", kind: "assistant", created: 3, text: "while frozen" },
+    });
+    expect(publishedLive).toEqual([]);
+    expect(gate.getHeldLiveCount()).toBe(3);
+
+    // Now a fresh repair page load confirms cut 6 -> ONLY events > confirmed cut 6 release!
+    checkEvents = [];
+    const repairPage = await gate.handlePageRequest({ limit: 2, order: "desc" });
+    expect(repairPage.status).toBe(200);
+    await Bun.sleep(5);
+    const repairCheck = checkEvents[0]!;
+    gate.receiveWitnessAnswer({
+      groupId: repairCheck.groupId,
+      markerNonce: repairCheck.markerNonce,
+      sessionId: repairCheck.sessionId,
+      ...defaultBinding,
+      generation: repairCheck.generation,
+      rangeStart: repairCheck.rangeStart,
+      rangeEnd: repairCheck.rangeEnd,
+      matched: true,
+      actualDigest: repairCheck.expectDigest,
+    });
+    await Bun.sleep(10);
+    expect(gate.isPositionFrozen()).toBe(false);
+    expect(gate.getConfirmedPosition()).toBe(6n);
+    expect(publishedLive).toEqual([9n, 12n]);
+  });
 });

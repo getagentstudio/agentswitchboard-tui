@@ -14,6 +14,15 @@ export interface OpenCodeStreamOptions {
   readonly onReconnect?: () => void;
 }
 
+export interface LiveTextBridge {
+  readonly planTextUpdate: (
+    messageId: string,
+    fullText: string,
+    isLastTextPart: boolean,
+  ) => { readonly kind: "delta" | "full"; readonly text: string };
+  readonly isMessageLoaded: (messageId: string) => boolean;
+}
+
 export class OpenCodeStream {
   private readonly listeners = new Set<StreamListener>();
   private sequence = 0;
@@ -145,13 +154,17 @@ export class OpenCodeStream {
       // R21: Never emit step/text updates for a message the screen has not loaded.
       return;
     }
-    const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;
-    this.sendRaw({
-      id: `evt_delta_${durable.seq}`,
+    this.send({
+      id: `evt_delta_${++this.sequence}`,
       created: Date.now(),
-      durable,
       type: "session.text.delta",
-      data: { sessionID: sessionId, assistantMessageID: assistantMessageId, ordinal: 0, text: delta },
+      data: { sessionID: sessionId, assistantMessageID: assistantMessageId, ordinal: 0, delta },
+    });
+    this.trace({
+      kind: "sse-text-delta",
+      sessionId,
+      messageId: assistantMessageId,
+      deltaLength: delta.length,
     });
   }
 
@@ -161,7 +174,7 @@ export class OpenCodeStream {
   publishTextFull(sessionId: string, assistantMessageId: string, text: string): void {
     if (!this.seen.has(assistantMessageId)) return;
     const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;
-    this.sendRaw({
+    this.send({
       id: `evt_full_${durable.seq}`,
       created: Date.now(),
       durable,
@@ -170,7 +183,7 @@ export class OpenCodeStream {
     });
   }
 
-  publish(sessionId: string, event: TranscriptEvent): void {
+  publish(sessionId: string, event: TranscriptEvent, textBridge?: LiveTextBridge): void {
     const { cursor } = event;
     if (event.kind === "progress") return;
     if (event.kind === "turn") {
@@ -184,6 +197,11 @@ export class OpenCodeStream {
     }
     const { entry } = event;
     const alreadySeen = this.seen.has(entry.id);
+    const isLoaded = alreadySeen || (textBridge?.isMessageLoaded(entry.id) ?? false);
+    if (entry.kind === "assistant" && entry.isUpdate === true && !isLoaded) {
+      // R21: Never emit step/text updates for a message the screen has not loaded.
+      return;
+    }
     this.seen.add(entry.id);
     // OpenCode's sequence is numeric. A renderer-local counter preserves exact Router cursors in the projection.
     const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;
@@ -191,6 +209,7 @@ export class OpenCodeStream {
     const created = entry.created;
     if (entry.kind === "assistant") {
       const data = { sessionID: sessionId, assistantMessageID: entry.id };
+      const isLastTextPart = entry.isLastTextPart !== false;
       if (!alreadySeen) {
         this.send({
           id: eventId,
@@ -211,14 +230,41 @@ export class OpenCodeStream {
           type: "session.text.started",
           data: { ...data, ordinal: 0 },
         });
+        textBridge?.planTextUpdate(entry.id, entry.text, isLastTextPart);
+        this.send({
+          id: `${eventId}_text`,
+          created,
+          durable,
+          type: "session.text.ended",
+          data: { ...data, ordinal: 0, text: entry.text },
+        });
+      } else {
+        const decision = textBridge
+          ? textBridge.planTextUpdate(entry.id, entry.text, isLastTextPart)
+          : { kind: "full" as const, text: entry.text };
+        if (decision.kind === "delta") {
+          this.send({
+            id: `${eventId}_delta`,
+            created,
+            type: "session.text.delta",
+            data: { ...data, ordinal: 0, delta: decision.text },
+          });
+          this.trace({
+            kind: "sse-text-delta",
+            sessionId,
+            messageId: entry.id,
+            deltaLength: decision.text.length,
+          });
+        } else {
+          this.send({
+            id: `${eventId}_text`,
+            created,
+            durable,
+            type: "session.text.ended",
+            data: { ...data, ordinal: 0, text: decision.text },
+          });
+        }
       }
-      this.send({
-        id: `${eventId}_text`,
-        created,
-        durable,
-        type: "session.text.ended",
-        data: { ...data, ordinal: 0, text: entry.text },
-      });
       if (entry.completed) {
         this.send({
           id: `${eventId}_end`,

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Schema } from "#gateway/effect-runtime";
+import { parseWireJson } from "#gateway/contract/exact-u64";
 import { RouterItem } from "#gateway/contract/generated-contract";
 import { SessionMessage } from "../../../../vendors/opencode/packages/schema/src/session-message.ts";
 import { sessionTodos } from "../../../../vendors/opencode/packages/tui/src/util/todo.ts";
@@ -424,5 +425,19 @@ describe("V3: Router v1-r4 Item -> OpenCode 521ceac schema and part mapping", ()
       expect(synth.text).toContain("big.bin");
       expect(synth.text).toContain("99999");
     }
+  });
+
+  test("F3 (R4 / V1): preserves 9007199254740993 end-to-end from parseWireJson through item-mapping into visible tool input", (): void => {
+    const rawItemJson =
+      '{"id":"item_f3_unsafe","turn":"t_f3","order":"1","firstSeenAtMs":1700000000000,"body":{"kind":"assistant","group":{"id":"grp_f3","order":"1"},"body":{"kind":"toolCall","call":{"kind":"other","sourceName":{"cut":false,"text":"id_lookup"},"action":{"kind":"other","input":{"kind":"value","value":{"recordId":9007199254740993,"nested":{"cursorId":9007199254740995}}}},"locations":[],"state":{"kind":"completed","output":{"cut":false,"text":"matched"}}}}}}';
+    const parsed = parseWireJson(rawItemJson);
+    const decoded = Schema.decodeUnknownSync(RouterItem, { onExcessProperty: "error" })(parsed);
+    const messages = projectRouterItemsToOpenCodeMessages([decoded]);
+    for (const msg of messages) decodeOpenCodeMessage(msg);
+    const serialized = JSON.stringify(messages);
+    expect(serialized).toContain("9007199254740993");
+    expect(serialized).toContain("9007199254740995");
+    expect(serialized).not.toContain("9007199254740992");
+    expect(serialized).not.toContain("9007199254740996");
   });
 });

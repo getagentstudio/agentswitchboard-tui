@@ -72,8 +72,10 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
           throw new Error("External package installs are disabled in attach-only mode");
         },
       },
-      log: (level, message): void => {
-        if (level === "error" || level === "warn") options.trace({ kind: "tui-error", message });
+      log: (level, message, tags): void => {
+        if (level === "error" || level === "warn") {
+          options.trace({ kind: "tui-error", message, tags: JSON.stringify(tags) });
+        }
         if (message === "event stream connected") options.trace({ kind: "tui-sse-connected" });
       },
     };
@@ -142,12 +144,28 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
           channel: {
             enabled: (): boolean => pluginWitnessActive,
             emitBegin: (begin): void => {
+              options.trace({
+                kind: "witness-begin",
+                groupId: begin.groupId,
+                loadKind: begin.kind,
+                generation: begin.generation,
+              });
               events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessBegin", begin);
             },
             emitCheck: (check): void => {
+              options.trace({
+                kind: "witness-check",
+                groupId: check.groupId ?? "",
+                markerNonce: check.markerNonce,
+                rangeStart: check.rangeStart,
+                rangeEnd: check.rangeEnd,
+                expectDigest: check.expectDigest,
+                generation: check.generation,
+              });
               events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessCheck", check);
             },
             emitStale: (sessionId, reason, refreshNow): void => {
+              options.trace({ kind: "witness-stale", sessionId, reason, refreshNow });
               events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", {
                 sessionId,
                 reason,
@@ -155,7 +173,11 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
               });
             },
             publishLiveEvent: (sessionId, event): void => {
-              events.publish(sessionId, event);
+              events.publish(sessionId, event, {
+                planTextUpdate: (messageId, fullText, isLastTextPart) =>
+                  gate.planTextUpdate(messageId, fullText, isLastTextPart),
+                isMessageLoaded: (messageId) => gate.hasLoadedMessage(messageId),
+              });
             },
           },
         });
@@ -217,6 +239,18 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
               }
               if (applied.kind === "accepted") {
                 gate.onLiveEvent(applied.event);
+                if (
+                  pluginWitnessActive &&
+                  !gate.hasActiveUnwitnessedBody() &&
+                  !gate.isPositionFrozen() &&
+                  applied.event.cursor.sequence > gate.getConfirmedPosition()
+                ) {
+                  void gate.issueBatchMarker({
+                    rangeStart: gate.getConfirmedPosition(),
+                    rangeEnd: applied.event.cursor.sequence,
+                    expectedSnapshot: gate.currentExpectedSnapshot(),
+                  });
+                }
               }
             }
           } catch (error) {

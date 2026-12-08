@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { Effect } from "#gateway/effect-runtime";
@@ -18,13 +19,18 @@ import {
   verifySocket,
   type Executable,
 } from "./fixture-terminal.ts";
+import {
+  allocateRuntimeDir,
+  runCompiledV12ScriptedFaultSchedules,
+} from "./v12-compiled-schedules.ts";
 
 const usage = [
   "Usage: bun scripts/verification/tui/verify-stage1-local-gateway.ts",
   "  [--app <absolute agstui> --app-sha256 <hex>]",
   "  [--gateway <absolute agentstudio-gateway> --gateway-sha256 <hex>]",
-  "  [--output <new absolute receipt directory>]",
-  "Compiles (when omitted), signs with Developer ID 974QD84WVC, and runs Stage 1 V1/V4/V10/V11/V12 checks.",
+  "  [--output <absolute receipt directory>]",
+  "  [--no-sign]",
+  "Compiles (when omitted), signs with Developer ID 974QD84WVC by default, and runs Stage 1 V1/V4/V10/V11/V12 checks.",
 ].join("\n");
 
 const repoRoot = join(import.meta.dirname, "../../..");
@@ -49,8 +55,21 @@ function findDeveloperIdHash(): string | undefined {
   return match?.[1];
 }
 
-function signBinary(path: string, identifier: string, identity: string | undefined): string {
-  if (!identity) return "unsigned (974QD84WVC identity unavailable)";
+function signBinary(
+  path: string,
+  identifier: string,
+  identity: string | undefined,
+  noSign: boolean,
+): { readonly summary: string; readonly codesignDetails: string } {
+  if (noSign) {
+    return { summary: "unsigned (--no-sign)", codesignDetails: "skipped (--no-sign)" };
+  }
+  if (!identity) {
+    return {
+      summary: "unsigned (974QD84WVC identity unavailable)",
+      codesignDetails: "974QD84WVC identity unavailable",
+    };
+  }
   const signed = spawnSync(
     "codesign",
     ["--force", "--sign", identity, "--identifier", identifier, path],
@@ -59,23 +78,35 @@ function signBinary(path: string, identifier: string, identity: string | undefin
   must(signed.status === 0, `codesign failed for ${path}: ${signed.stderr}`);
   const verify = spawnSync("codesign", ["--verify", "--strict", path], { encoding: "utf8" });
   must(verify.status === 0, `codesign verify failed for ${path}: ${verify.stderr}`);
-  return `signed (${identity}, ${identifier})`;
+  const details = spawnSync("codesign", ["-dv", path], { encoding: "utf8" });
+  return {
+    summary: `signed (${identity}, ${identifier})`,
+    codesignDetails: `${details.stdout}${details.stderr}`.trim(),
+  };
 }
 
-async function resolveOrBuildBinaries(values: {
-  readonly app?: string;
-  readonly "app-sha256"?: string;
-  readonly gateway?: string;
-  readonly "gateway-sha256"?: string;
-}, workDir: string): Promise<{
+async function resolveOrBuildBinaries(
+  values: {
+    readonly app?: string;
+    readonly "app-sha256"?: string;
+    readonly gateway?: string;
+    readonly "gateway-sha256"?: string;
+    readonly "no-sign"?: boolean;
+  },
+  workDir: string,
+): Promise<{
   readonly app: Executable;
   readonly gateway: Executable;
   readonly appSigning: string;
+  readonly appCodesign: string;
   readonly gatewaySigning: string;
+  readonly gatewayCodesign: string;
 }> {
-  const identity = findDeveloperIdHash();
+  const noSign = Boolean(values["no-sign"]);
+  const identity = noSign ? undefined : findDeveloperIdHash();
   let app: Executable;
   let appSigning = "pre-supplied";
+  let appCodesign = "pre-supplied";
   if (values.app && values["app-sha256"]) {
     app = executable(values.app, values["app-sha256"]);
     await verifyDigest(app);
@@ -86,12 +117,15 @@ async function resolveOrBuildBinaries(values: {
       encoding: "utf8",
     });
     must(built.status === 0, `Failed to compile agstui: ${built.stderr}`);
-    appSigning = signBinary(appPath, "dev.shravansunder.agstui.debug", identity);
+    const signRes = signBinary(appPath, "dev.shravansunder.agstui.debug", identity, noSign);
+    appSigning = signRes.summary;
+    appCodesign = signRes.codesignDetails;
     app = executable(appPath, await sha256File(appPath));
   }
 
   let gateway: Executable;
   let gatewaySigning = "pre-supplied";
+  let gatewayCodesign = "pre-supplied";
   if (values.gateway && values["gateway-sha256"]) {
     gateway = executable(values.gateway, values["gateway-sha256"]);
     await verifyDigest(gateway);
@@ -104,23 +138,45 @@ async function resolveOrBuildBinaries(values: {
     const builtGwPath = join(repoRoot, "target/debug/agentstudio-gateway");
     const gwPath = join(workDir, "agentstudio-gateway");
     copyFileSync(builtGwPath, gwPath);
-    gatewaySigning = signBinary(gwPath, "dev.shravansunder.agentstudio-gateway.debug", identity);
+    const signRes = signBinary(
+      gwPath,
+      "dev.shravansunder.agentstudio-gateway.debug",
+      identity,
+      noSign,
+    );
+    gatewaySigning = signRes.summary;
+    gatewayCodesign = signRes.codesignDetails;
     gateway = executable(gwPath, await sha256File(gwPath));
   }
 
-  return { app, gateway, appSigning, gatewaySigning };
+  return { app, gateway, appSigning, appCodesign, gatewaySigning, gatewayCodesign };
+}
+
+function traceMentionsMutantFailure(event: Record<string, unknown>, mutantDir: string): boolean {
+  if (event.kind !== "tui-error") return false;
+  const serialized = JSON.stringify(event);
+  const identifiesMutant =
+    serialized.includes("mutant-effect-plugin") ||
+    serialized.includes("mutant.effect") ||
+    serialized.includes(mutantDir);
+  const identifiesBlockedEffect =
+    serialized.includes("Cannot find module") ||
+    serialized.includes("effect") ||
+    serialized.includes("ResolveMessage");
+  return identifiesMutant && identifiesBlockedEffect;
 }
 
 async function runCompiledRecordedTurnsAndPlugins(
   app: Executable,
   gateway: Executable,
   outputDir: string,
-): Promise<readonly string[]> {
+): Promise<{ readonly outcomes: readonly string[]; readonly mutantErrorSample: Record<string, unknown> }> {
   const outcomes: string[] = [];
-  const temporary = mkdtempSync("/private/tmp/ag-stage1-pty-");
+  const temporary = allocateRuntimeDir(outputDir, "s1p-");
   const evidence = join(outputDir, "compiled-stage1");
   let terminal: TerminalHarness | undefined;
   let gwProcess: Bun.Subprocess | undefined;
+  let mutantErrorSample: Record<string, unknown> = {};
 
   try {
     terminal = new TerminalHarness(app, temporary, evidence);
@@ -160,7 +216,7 @@ async function runCompiledRecordedTurnsAndPlugins(
             `V4 byte/value mismatch at frame ${v4Count}`,
           );
           v4Count += 1;
-          if (v4Count === 3) break; // Close mid-history to prove immediate cancellation (R6/V4).
+          if (v4Count === 3) break;
         }
       }
     } finally {
@@ -189,16 +245,25 @@ async function runCompiledRecordedTurnsAndPlugins(
     );
     terminal.verifyRunning(pane);
 
-    // Verify real local gateway served pages (R20 / V10: zero shim history store!).
     const gwLines = completeLines(gatewayLog);
     must(
       gwLines.some((line) => line.includes("gateway-dispatch tool=session_read_page")),
       "V10 failed: page request did not reach real local gateway",
     );
-    const trace = appTrace(pane);
+    const baselineTrace = appTrace(pane);
     must(
-      trace.some((event) => event.kind === "plugin-rpc" && event.method === "status"),
+      baselineTrace.some((event) => event.kind === "plugin-rpc" && event.method === "status"),
       "V11 failed: compiled app did not invoke Switchboard plugin status RPC",
+    );
+    // F5 Clean Baseline Control: zero mutant or blocked-module-import errors during normal startup!
+    must(
+      !baselineTrace.some(
+        (event) =>
+          event.kind === "tui-error" &&
+          (JSON.stringify(event).includes("Cannot find module") ||
+            JSON.stringify(event).includes("mutant-effect-plugin")),
+      ),
+      `F5 baseline control failed: unexpected plugin import error in clean run: ${JSON.stringify(baselineTrace)}`,
     );
     must(
       !screen.includes("Allow once") && !screen.includes("Always allow"),
@@ -235,7 +300,7 @@ async function runCompiledRecordedTurnsAndPlugins(
     );
     await terminal.detach(pane);
 
-    // V11 Negative Control: Effect-importing mutant plugin MUST fail to load in compiled agstui!
+    // V11 Negative Control (F5): Effect-importing mutant plugin MUST fail with mutant-specific import error!
     const mutantDir = join(temporary, "mutant-effect-plugin");
     mkdirSync(mutantDir, { recursive: true, mode: 0o700 });
     writeFileSync(
@@ -269,17 +334,14 @@ async function runCompiledRecordedTurnsAndPlugins(
       "Link: connected",
       "Approvals: unavailable",
     );
-    await until("mutant effect plugin failure logged in compiled app trace", (): true | undefined =>
-      appTrace(mutantPane).some(
-        (event) =>
-          event.kind === "tui-error" &&
-          typeof event.message === "string" &&
-          event.message.includes("plugin operation failed"),
-      )
-        ? true
-        : undefined,
+    const matchedMutantError = await until(
+      "specific mutant effect import failure logged in compiled app trace",
+      (): Record<string, unknown> | undefined =>
+        appTrace(mutantPane).find((event) => traceMentionsMutantFailure(event, mutantDir)),
     );
-    // Stop gateway 2 while on the session screen and verify rendered rows stay visible beside Link: lost (R26/V11).
+    mutantErrorSample = matchedMutantError;
+
+    // Stop gateway 2 while on session screen and verify rendered rows stay visible beside Link: lost (R26/V11).
     await stopProcess(gwProcess);
     gwProcess = undefined;
     await terminal.visible(
@@ -290,7 +352,7 @@ async function runCompiledRecordedTurnsAndPlugins(
       "Link: lost",
     );
     outcomes.push(
-      "V11 negative + R26 retained rows: effect-importing mutant fails load, unavailable approvals distinct from none, and session rows stay visible with Link: lost",
+      "V11 negative (F5) + R26 retained rows: mutant effect import failed specifically while baseline clean, unavailable approvals distinct from none, and session rows stay visible with Link: lost",
     );
     await terminal.detach(mutantPane);
   } finally {
@@ -305,7 +367,7 @@ async function runCompiledRecordedTurnsAndPlugins(
     }
   }
 
-  return outcomes;
+  return { outcomes, mutantErrorSample };
 }
 
 async function main(): Promise<void> {
@@ -316,6 +378,7 @@ async function main(): Promise<void> {
       gateway: { type: "string" },
       "gateway-sha256": { type: "string" },
       output: { type: "string" },
+      "no-sign": { type: "boolean" },
       help: { type: "boolean" },
     },
   });
@@ -324,30 +387,24 @@ async function main(): Promise<void> {
     return;
   }
 
-  const workDir = mkdtempSync("/private/tmp/ag-stage1-verify-");
-  const outputDir = values.output ?? join(workDir, "receipts");
+  const outputDir = values.output ?? mkdtempSync(join(tmpdir(), "ag-stage1-verify-"));
   if (!isAbsolute(outputDir)) throw new Error("--output requires an absolute path");
   mkdirSync(outputDir, { recursive: true, mode: 0o700 });
+  const workDir = join(outputDir, "bin");
+  mkdirSync(workDir, { recursive: true, mode: 0o700 });
 
   const outcomes: string[] = [];
   let completed = false;
   try {
     const built = await resolveOrBuildBinaries(values, workDir);
-    const ptyOutcomes = await runCompiledRecordedTurnsAndPlugins(
-      built.app,
-      built.gateway,
-      outputDir,
-    );
-    outcomes.push(...ptyOutcomes);
+    console.log(`BINARY agstui sha256=${built.app.sha256} signing=${built.appSigning}`);
+    console.log(`BINARY agentstudio-gateway sha256=${built.gateway.sha256} signing=${built.gatewaySigning}`);
 
-    // V12: Run declared scripted-gateway fault-schedule suite (promoted P21/P22/P25/P26/P27-29).
-    const v12 = spawnSync(
-      "bun",
-      ["test", "./apps/agentswitchboard-tui/tests/integration/stage1-promoted-probes.test.ts"],
-      { cwd: repoRoot, encoding: "utf8" },
-    );
-    must(v12.status === 0, `V12 promoted probe suite failed:\n${v12.stdout}\n${v12.stderr}`);
-    outcomes.push("V12: scripted-gateway ACK/body/refresh/nonce/R53 fault schedules passed");
+    const ptyRes = await runCompiledRecordedTurnsAndPlugins(built.app, built.gateway, outputDir);
+    outcomes.push(...ptyRes.outcomes);
+
+    const v12Res = await runCompiledV12ScriptedFaultSchedules(built.app, outputDir);
+    outcomes.push(...v12Res.outcomes);
 
     await verifyDigest(built.app);
     await verifyDigest(built.gateway);
@@ -359,8 +416,12 @@ async function main(): Promise<void> {
         {
           app: built.app,
           appSigning: built.appSigning,
+          appCodesign: built.appCodesign,
           gateway: built.gateway,
           gatewaySigning: built.gatewaySigning,
+          gatewayCodesign: built.gatewayCodesign,
+          mutantErrorSample: ptyRes.mutantErrorSample,
+          v12Steps: v12Res.v12Steps,
           outcomes,
           passed: outcomes.length,
           exit: 0,
@@ -380,7 +441,7 @@ async function main(): Promise<void> {
       );
     }
     if (!values.output) {
-      rmSync(workDir, { recursive: true, force: true });
+      rmSync(outputDir, { recursive: true, force: true });
     }
   }
 }

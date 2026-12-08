@@ -388,15 +388,30 @@ const generatedPluginContract = [
   "",
 ].join("\n");
 
+const clientContractPath = join(import.meta.dirname, "../src/contract/generated-contract.ts");
+const pluginContractPath = join(
+  import.meta.dirname,
+  "../../../apps/agentswitchboard-tui/src/plugins/generated-plugin-contract.ts",
+);
+
 if (process.argv.includes("--write")) {
-  writeFileSync(
-    join(import.meta.dirname, "../src/contract/generated-contract.ts"),
-    `${generated}\n`,
-  );
-  writeFileSync(
-    join(import.meta.dirname, "../../../apps/agentswitchboard-tui/src/plugins/generated-plugin-contract.ts"),
-    generatedPluginContract,
-  );
+  writeFileSync(clientContractPath, `${generated}\n`);
+  writeFileSync(pluginContractPath, generatedPluginContract);
+} else if (process.argv.includes("--check")) {
+  const drifted: string[] = [];
+  const actualClient = readFileSync(clientContractPath, "utf8");
+  if (actualClient !== `${generated}\n`) {
+    drifted.push(clientContractPath);
+  }
+  const actualPlugin = readFileSync(pluginContractPath, "utf8");
+  if (actualPlugin !== generatedPluginContract) {
+    drifted.push(pluginContractPath);
+  }
+  if (drifted.length > 0) {
+    process.stderr.write(`Generated contract drift detected:\n${drifted.map((p) => `  - ${p}`).join("\n")}\n`);
+    process.exit(1);
+  }
+  process.stdout.write("Generated contracts match schemas (client + plugin).\n");
 } else {
   process.stdout.write(`${generated}\n`);
 }

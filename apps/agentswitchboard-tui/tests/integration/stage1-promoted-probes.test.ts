@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "#gateway/effect-runtime";
 import { createGatewayClient, type GatewayPageResult } from "#gateway/transport/gateway-client";
@@ -475,7 +476,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     });
     expect(buildProc.exitCode).toBe(0);
 
-    const tmpDir = mkdtempSync("/private/tmp/ag-stage1-int-");
+    const tmpDir = mkdtempSync(join(tmpdir(), "ag-stage1-int-"));
     const socketPath = join(tmpDir, "gateway.sock");
     const gatewayLogPath = join(tmpDir, "gateway.log");
     const gatewayProc = Bun.spawn(
@@ -543,8 +544,10 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
       expect(expectedSequences).toHaveLength(recorded.turns.length);
       for (let i = 0; i < recorded.turns.length; i++) {
         expect(historyItems[i]!.sequence).toBe(expectedSequences[i]!);
-        // Exact nested numeric payload check (R4) & whole single-frame check (R5).
+        // Exact nested numeric payload check (R4) & whole single-frame raw-byte check (R5).
         expect(historyItems[i]!.item).toEqual(recorded.turns[i]!.item);
+        const expectedCompact = JSON.stringify(recorded.turns[i]!.item);
+        expect(historyItems[i]!.rawData).toContain(expectedCompact);
       }
 
       // V10 real gateway paging through SessionPublicationGate -> real OpenCode shim (ZERO shim history store!).

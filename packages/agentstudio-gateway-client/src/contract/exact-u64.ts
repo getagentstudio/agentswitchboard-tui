@@ -141,7 +141,7 @@ export function parseWireJson(source: string): unknown {
     throw new SyntaxError("Unterminated string in JSON");
   }
 
-  function parseNumber(): number | bigint {
+  function parseNumber(): number | bigint | string {
     const start = offset;
     if (source.charCodeAt(offset) === 0x2d) offset++;
     if (offset >= length) throw new SyntaxError("Invalid number");
@@ -181,6 +181,11 @@ export function parseWireJson(source: string): unknown {
     }
     const num = Number(raw);
     if (!Number.isFinite(num)) throw new SyntaxError(`Non-finite number ${raw}`);
+    const isIntegerToken = !raw.includes(".") && !raw.includes("e") && !raw.includes("E");
+    if (isIntegerToken && !Number.isSafeInteger(num)) {
+      // Preserve exact raw numeric digits for nested integers outside JS safe integer range (R4 / F3).
+      return raw;
+    }
     return num;
   }
 

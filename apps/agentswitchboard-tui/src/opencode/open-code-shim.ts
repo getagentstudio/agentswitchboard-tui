@@ -278,7 +278,9 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
 
       const sessionMatch = /^\/api\/session\/([^/]+)(\/.*)?$/.exec(pathname);
       if (sessionMatch && pathname !== "/api/session/active") {
-        const sessionId = decodeURIComponent(sessionMatch[1]!);
+        const rawSessionId = sessionMatch[1];
+        if (!rawSessionId) return unavailable();
+        const sessionId = decodeURIComponent(rawSessionId);
         const subroute = sessionMatch[2] ?? "";
         const info = sessionsById.get(sessionId);
         if (!info) {
@@ -290,7 +292,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
         if (subroute === "/message") {
           const gate = gatesById.get(sessionId);
           if (!gate) return refuse(404, "NotFound", "Session gate unavailable");
-          return handleTranscriptPage(gate, query, request.signal);
+          return handleTranscriptPage(gate, options.events, options.trace, query, request.signal);
         }
         if (subroute === "/inbox" || subroute === "/form" || subroute === "/permission") {
           // R28: Never list waiting approvals or forms to OpenCode's composer-blocking prompt in M3.
@@ -413,6 +415,13 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
                 generation: Number(decoded.generation),
               })
             : false;
+          options.trace({
+            kind: "witness-ack",
+            groupId: decoded.groupId,
+            accepted: decoded.accepted,
+            recorded,
+            generation: Number(decoded.generation),
+          });
           return Response.json({ output: { recorded } });
         }
         case "witnessAnswer": {
@@ -431,6 +440,17 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
               })
             : false;
           if (accepted) statusController.clearSessionStale(decoded.sessionId);
+          options.trace({
+            kind: "witness-answer",
+            groupId: decoded.groupId ?? "",
+            markerNonce: decoded.markerNonce,
+            matched: decoded.matched,
+            accepted,
+            actualDigest: decoded.actualDigest,
+            confirmedPosition: gate ? gate.getConfirmedPosition().toString() : "0",
+            positionFrozen: gate ? gate.isPositionFrozen() : true,
+            generation: gate ? gate.getGeneration() : 0,
+          });
           return Response.json({ output: { accepted } });
         }
         default:
@@ -464,6 +484,8 @@ function sessionMatches(query: URLSearchParams, session: SessionInfo): boolean {
 
 async function handleTranscriptPage(
   gate: SessionPublicationGate,
+  events: OpenCodeStream,
+  trace: CompositionTrace,
   query: URLSearchParams,
   signal: AbortSignal,
 ): Promise<Response> {
@@ -475,11 +497,24 @@ async function handleTranscriptPage(
   }
   const { limit = 20, order = "desc", cursor, type } = decoded;
   const answer = await gate.handlePageRequest({ limit, order, cursor, type, signal });
+  trace({
+    kind: "page-served",
+    status: answer.status,
+    rows: answer.data?.length ?? 0,
+    hasNextCursor: answer.nextCursor !== undefined,
+    groupId: answer.groupId ?? "",
+    cutSequence: answer.cutSequence?.toString() ?? "",
+    confirmedPosition: gate.getConfirmedPosition().toString(),
+    heldLive: gate.getHeldLiveCount(),
+  });
   if (answer.status === 409) {
     return refuse(409, "Conflict", answer.error ?? "Stale transcript cursor");
   }
   if (answer.status === 503) {
     return refuse(503, "ServiceUnavailable", answer.error ?? "Witness declined page load");
+  }
+  for (const msg of answer.data ?? []) {
+    events.markMessageLoaded(msg.id);
   }
   return Response.json({
     data: [...(answer.data ?? [])],

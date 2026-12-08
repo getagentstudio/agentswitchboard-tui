@@ -21,6 +21,7 @@ export interface MintedCursor {
 }
 
 export interface WholeMessagePage {
+  readonly ok: true;
   readonly epoch: bigint;
   readonly asOfSequence: bigint;
   readonly messagesAsc: readonly SessionMessageInfo[];
@@ -28,6 +29,16 @@ export interface WholeMessagePage {
   readonly oldestSequence?: bigint;
   readonly gatewayCalls: number;
 }
+
+export type WholeMessagePageResult =
+  | WholeMessagePage
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly gatewayCalls: number;
+    };
+
+export const DEFAULT_MAX_GATEWAY_PAGE_CALLS = 128;
 
 /**
  * Tracks opaque per-group/cut/step cursors and retired groups (R22).
@@ -69,7 +80,8 @@ export async function fetchWholeMessagePage(params: {
   readonly beforeSequence: bigint | undefined;
   readonly messageLimit: number;
   readonly signal: AbortSignal | undefined;
-}): Promise<WholeMessagePage> {
+  readonly maxGatewayCalls?: number;
+}): Promise<WholeMessagePageResult> {
   let cursorBefore = params.beforeSequence;
   let collectedRecords: GatewayRecord[] = [];
   let hasMore = false;
@@ -78,15 +90,18 @@ export async function fetchWholeMessagePage(params: {
   let oldestSequence: bigint | undefined;
   let gatewayCalls = 0;
 
-  // Pull item pages from the real gateway until we have at least `messageLimit` whole messages
-  // or history is exhausted, never splitting an assistant group across the older boundary.
-  const maxGatewayCalls = 8;
+  // Pull item pages from the real gateway until we prove the whole-message boundary
+  // (`projected.length > messageLimit` or history exhausted). Never return a partial
+  // assistant message with HTTP 200 (R21 / F1).
+  const maxGatewayCalls = params.maxGatewayCalls ?? DEFAULT_MAX_GATEWAY_PAGE_CALLS;
   for (let attempt = 0; attempt < maxGatewayCalls; attempt++) {
     gatewayCalls += 1;
+    const requestLimit =
+      attempt === 0 ? Math.min(64, Math.max(params.messageLimit * 3, 12)) : 64;
     const page = await params.pageReader.readPage(
       {
         ...(cursorBefore !== undefined ? { beforeSequence: cursorBefore } : {}),
-        limit: Math.min(64, Math.max(params.messageLimit * 3, 12)),
+        limit: requestLimit,
       },
       params.signal,
     );
@@ -100,6 +115,7 @@ export async function fetchWholeMessagePage(params: {
     if (!hasMore || oldestSequence === undefined) {
       // History exhausted: all groups are whole.
       return {
+        ok: true,
         epoch,
         asOfSequence,
         messagesAsc: projected.slice(-params.messageLimit),
@@ -117,6 +133,7 @@ export async function fetchWholeMessagePage(params: {
     if (projected.length > params.messageLimit) {
       const suffix = projected.slice(-params.messageLimit);
       return {
+        ok: true,
         epoch,
         asOfSequence,
         messagesAsc: suffix,
@@ -129,17 +146,10 @@ export async function fetchWholeMessagePage(params: {
     cursorBefore = oldestSequence;
   }
 
-  const projected = projectGatewayRecordsToMessages(collectedRecords);
-  const suffix = projected.slice(-params.messageLimit);
+  // Fail closed when the oldest message boundary still cannot be proven within budget (R21).
   return {
-    epoch,
-    asOfSequence,
-    messagesAsc: suffix,
-    hasMore: hasMore || projected.length > params.messageLimit,
-    oldestSequence:
-      projected.length > params.messageLimit
-        ? findOldestSequenceForSuffix(collectedRecords, suffix) ?? oldestSequence
-        : oldestSequence,
+    ok: false,
+    error: "Whole message boundary could not be proven within gateway page budget",
     gatewayCalls,
   };
 }

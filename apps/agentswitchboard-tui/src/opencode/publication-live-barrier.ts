@@ -1,4 +1,5 @@
-import type { TranscriptEvent } from "#app/session/session-attachment";
+import type { SessionMessageInfo } from "#opencode-client";
+import type { TranscriptEntry, TranscriptEvent } from "#app/session/session-attachment";
 
 export interface TextDeltaDecision {
   readonly kind: "delta" | "full";
@@ -81,4 +82,50 @@ export class LiveEventBarrier {
       this.sentTextByMessage.set(id, { text: prior.text, safeForDelta: false });
     }
   }
+}
+
+export function applyLiveEntryToScreenMessages(
+  messages: SessionMessageInfo[],
+  entry: TranscriptEntry,
+): void {
+  const idx = messages.findIndex((msg) => msg.id === entry.id);
+  if (entry.kind === "assistant") {
+    const existing = idx >= 0 ? messages[idx] : undefined;
+    const updated: SessionMessageInfo =
+      existing && existing.type === "assistant"
+        ? {
+            ...existing,
+            content: [{ type: "text", text: entry.text }],
+            ...(entry.completed
+              ? { time: { ...existing.time, completed: entry.created }, finish: "stop" }
+              : {}),
+          }
+        : {
+            id: entry.id,
+            type: "assistant",
+            agent: "switchboard",
+            model: { id: "switchboard", providerID: "switchboard" },
+            time: {
+              created: entry.created,
+              ...(entry.completed ? { completed: entry.created } : {}),
+            },
+            content: [{ type: "text", text: entry.text }],
+            ...(entry.completed ? { finish: "stop" } : {}),
+          };
+    if (idx >= 0) messages[idx] = updated;
+    else messages.push(updated);
+    return;
+  }
+  const updated: SessionMessageInfo =
+    entry.kind === "user"
+      ? { id: entry.id, type: "user", time: { created: entry.created }, text: entry.text }
+      : {
+          id: entry.id,
+          type: "synthetic",
+          time: { created: entry.created },
+          text: entry.text,
+          description: entry.text,
+        };
+  if (idx >= 0) messages[idx] = updated;
+  else messages.push(updated);
 }

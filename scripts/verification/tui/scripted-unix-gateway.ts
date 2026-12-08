@@ -1,0 +1,252 @@
+import { rmSync } from "node:fs";
+
+export interface ScriptedRecord {
+  readonly sequence: bigint;
+  readonly event: unknown;
+}
+
+export interface ScriptedGatewayOptions {
+  readonly socketPath: string;
+  readonly history: readonly ScriptedRecord[];
+  readonly epoch?: bigint;
+  readonly pageDelayMs?: number;
+  readonly emitProtocolErrorOnObserve?: { readonly code: string; readonly message: string };
+  readonly onPageRequested?: (query: { readonly beforeSequence?: bigint; readonly limit: number }) => void;
+}
+
+export interface ScriptedGatewayHandle {
+  readonly socketPath: string;
+  readonly pageRequests: number;
+  pushLive(record: ScriptedRecord): void;
+  endObserve(reason?: "completed" | "cancelled"): void;
+  stop(): void;
+}
+
+function serializeWithBigInt(value: unknown): string {
+  // Emit bigint fields as raw JSON integers to match Rust serde u64 wire framing.
+  const sentinel = "__BIGINT_SENTINEL__";
+  const json = JSON.stringify(value, (_key, entry) =>
+    typeof entry === "bigint" ? `${sentinel}${entry.toString()}${sentinel}` : entry,
+  );
+  return json.replaceAll(new RegExp(`"${sentinel}(-?\\d+)${sentinel}"`, "g"), "$1");
+}
+
+function jsonRpcToolResult(id: string | number, structured: unknown): Response {
+  const structuredJson = serializeWithBigInt(structured);
+  const body = `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"isError":false,"content":[{"type":"text","text":${JSON.stringify(structuredJson)}}],"structuredContent":${structuredJson}}}`;
+  return new Response(body, { headers: { "content-type": "application/json" } });
+}
+
+function formatSseFrame(eventName: string, payload: unknown): string {
+  return `event: ${eventName}\ndata: ${serializeWithBigInt(payload)}\n\n`;
+}
+
+/**
+ * Real local Unix-socket HTTP server speaking the exact `agentstudio-gateway`
+ * `/mcp` JSON-RPC + SSE observation + `session_read_page` protocol for compiled
+ * `V12` fault schedules (F4).
+ */
+export function startScriptedUnixGateway(options: ScriptedGatewayOptions): ScriptedGatewayHandle {
+  rmSync(options.socketPath, { force: true });
+  const epoch = options.epoch ?? 1n;
+  const encoder = new TextEncoder();
+  const activeControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  const pendingLiveBeforeAttach: ScriptedRecord[] = [];
+  let pageRequests = 0;
+
+  const enqueueToObservers = (text: string): void => {
+    const bytes = encoder.encode(text);
+    for (const controller of [...activeControllers]) {
+      try {
+        controller.enqueue(bytes);
+      } catch {
+        activeControllers.delete(controller);
+      }
+    }
+  };
+
+  const server = Bun.serve({
+    unix: options.socketPath,
+    async fetch(request: Request): Promise<Response> {
+      const url = new URL(request.url);
+      if (request.method !== "POST" || url.pathname !== "/mcp") {
+        return new Response("Not Found", { status: 404 });
+      }
+      const rawBody = await request.text();
+      const body = JSON.parse(rawBody) as {
+        readonly id: string | number;
+        readonly method: string;
+        readonly params?: {
+          readonly name?: string;
+          readonly arguments?: Record<string, unknown>;
+        };
+      };
+
+      const tool = body.params?.name;
+      const args = body.params?.arguments ?? {};
+      const target = args.target ?? {
+        endpoint: { serviceId: "00000000-0000-4000-8000-000000000001", endpointId: "claude-local" },
+        sessionId: "ses_fixture",
+      };
+
+      if (tool === "provider_session_inspect") {
+        return jsonRpcToolResult(body.id, {
+          target,
+          state: "idle",
+          capabilities: {
+            load: false,
+            resume: false,
+            close: false,
+            list: false,
+            steer: false,
+            modes: false,
+            configOptions: false,
+            elicitation: false,
+            usage: false,
+            promptContent: { image: false, audio: false, embeddedContext: false },
+            authStatus: { kind: "notReported" },
+          },
+          history: "available",
+        });
+      }
+
+      if (tool === "session_read_page") {
+        pageRequests += 1;
+        const beforeRaw = args.beforeSequence;
+        const beforeSequence =
+          typeof beforeRaw === "number" || typeof beforeRaw === "string"
+            ? BigInt(beforeRaw)
+            : undefined;
+        const limit = typeof args.limit === "number" ? args.limit : 20;
+        options.onPageRequested?.({ beforeSequence, limit });
+        if (options.pageDelayMs && options.pageDelayMs > 0) {
+          await Bun.sleep(options.pageDelayMs);
+        }
+        const eligible =
+          beforeSequence !== undefined
+            ? options.history.filter((rec) => rec.sequence < beforeSequence)
+            : [...options.history];
+        const slice = eligible.slice(-limit);
+        const hasMore = eligible.length > slice.length;
+        const asOfSequence =
+          options.history.length > 0 ? options.history[options.history.length - 1]!.sequence : 0n;
+        return jsonRpcToolResult(body.id, {
+          target,
+          epoch,
+          asOfSequence,
+          items: slice.map((rec) => ({ sequence: rec.sequence, event: rec.event })),
+          hasMore,
+          ...(slice.length > 0 ? { oldestSequence: slice[0]!.sequence } : {}),
+          ...(slice.length > 0 ? { newestSequence: slice[slice.length - 1]!.sequence } : {}),
+        });
+      }
+
+      if (tool === "events_observe") {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (options.emitProtocolErrorOnObserve) {
+              controller.enqueue(
+                encoder.encode(
+                  formatSseFrame("protocolError", {
+                    code: options.emitProtocolErrorOnObserve.code,
+                    message: options.emitProtocolErrorOnObserve.message,
+                  }),
+                ),
+              );
+              controller.close();
+              return;
+            }
+            for (const rec of options.history) {
+              controller.enqueue(
+                encoder.encode(
+                  formatSseFrame("item", {
+                    cursor: { epoch: epoch.toString(), sequence: rec.sequence.toString() },
+                    phase: "history",
+                    record: { sequence: rec.sequence, event: rec.event },
+                  }),
+                ),
+              );
+            }
+            const cutSeq =
+              options.history.length > 0 ? options.history[options.history.length - 1]!.sequence : 0n;
+            controller.enqueue(
+              encoder.encode(
+                formatSseFrame("snapshotEnd", {
+                  cursor: { epoch: epoch.toString(), sequence: cutSeq.toString() },
+                }),
+              ),
+            );
+            activeControllers.add(controller);
+            for (const queued of pendingLiveBeforeAttach.splice(0, pendingLiveBeforeAttach.length)) {
+              controller.enqueue(
+                encoder.encode(
+                  formatSseFrame("item", {
+                    cursor: { epoch: epoch.toString(), sequence: queued.sequence.toString() },
+                    phase: "live",
+                    record: { sequence: queued.sequence, event: queued.event },
+                  }),
+                ),
+              );
+            }
+          },
+          cancel() {
+            for (const controller of [...activeControllers]) {
+              activeControllers.delete(controller);
+            }
+          },
+        });
+        return new Response(stream, {
+          headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
+        });
+      }
+
+      return Response.json(
+        { jsonrpc: "2.0", id: body.id, error: { code: -32601, message: `Unknown tool: ${String(tool)}` } },
+        { status: 400 },
+      );
+    },
+  });
+
+  return {
+    socketPath: options.socketPath,
+    get pageRequests(): number {
+      return pageRequests;
+    },
+    pushLive(record: ScriptedRecord): void {
+      if (activeControllers.size === 0) {
+        pendingLiveBeforeAttach.push(record);
+        return;
+      }
+      enqueueToObservers(
+        formatSseFrame("item", {
+          cursor: { epoch: epoch.toString(), sequence: record.sequence.toString() },
+          phase: "live",
+          record: { sequence: record.sequence, event: record.event },
+        }),
+      );
+    },
+    endObserve(reason: "completed" | "cancelled" = "completed"): void {
+      enqueueToObservers(formatSseFrame("ended", { reason }));
+      for (const controller of [...activeControllers]) {
+        try {
+          controller.close();
+        } catch {
+          // Already closed.
+        }
+        activeControllers.delete(controller);
+      }
+    },
+    stop(): void {
+      for (const controller of [...activeControllers]) {
+        try {
+          controller.close();
+        } catch {
+          // Already closed.
+        }
+        activeControllers.delete(controller);
+      }
+      server.stop(true);
+      rmSync(options.socketPath, { force: true });
+    },
+  };
+}

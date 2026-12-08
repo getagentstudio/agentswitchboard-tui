@@ -155,6 +155,7 @@ function projectRecord(
         kind,
         created: previous?.created ?? created,
         ...(previous?.completed ? { completed: true } : {}),
+        ...(event.kind === "itemUpdated" ? { isUpdate: true } : {}),
       } satisfies TranscriptEntry;
       entries.set(entry.id, entry);
       return { kind: "entry", entry };
@@ -196,12 +197,17 @@ function projectRecord(
       if (body.kind === "session" && body.body.kind === "usage") {
         return { kind: "progress" };
       }
+      const previous = entries.get(id);
       const entry = {
         id,
         text,
         kind,
         created: item.firstSeenAtMs,
         completed: true,
+        ...(previous !== undefined ? { isUpdate: true } : {}),
+        ...(body.kind === "assistant"
+          ? { isLastTextPart: body.body.kind === "message" }
+          : {}),
       } satisfies TranscriptEntry;
       entries.set(entry.id, entry);
       return { kind: "entry", entry };

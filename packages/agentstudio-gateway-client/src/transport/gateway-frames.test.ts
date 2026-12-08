@@ -287,3 +287,30 @@ test("accepts a required null cursor only for an oversized gap before the first 
     { kind: "gap", cursor: { epoch: 1n, sequence: 99n }, reason: "eventTooLarge" },
   ]);
 });
+
+test("F3 (R4): preserves raw nested integer literals beyond MAX_SAFE_INTEGER losslessly while keeping wire u64 paths bigint", async (): Promise<void> => {
+  const payload = `{"cursor":{"epoch":"1","sequence":"9007199254740993"},"phase":"history","record":{"sequence":9007199254740993,"event":{"kind":"sessionItem","item":{"id":"item_unsafe_num","turn":"t1","order":"1","firstSeenAtMs":1700000000000,"body":{"kind":"assistant","group":{"id":"grp_unsafe","order":"1"},"body":{"kind":"toolCall","call":{"kind":"other","sourceName":{"cut":false,"text":"raw_id_tool"},"action":{"kind":"other","input":{"kind":"value","value":{"sequence":9007199254740993,"negativeUnsafe":-9007199254740993,"safeMax":9007199254740991}}},"locations":[],"state":{"kind":"completed"}}}}}}}}`;
+  const decoded = await Array.fromAsync(
+    frames(
+      frame("item", payload),
+      frame("snapshotEnd", '{"cursor":{"epoch":"1","sequence":"9007199254740993"}}'),
+      frame("ended", '{"reason":"completed"}'),
+    ),
+  );
+  const first = decoded[0];
+  expect(first?.kind).toBe("history");
+  if (first?.kind === "history" && first.record.event.kind === "sessionItem") {
+    // Wire u64 sequence is exact bigint.
+    expect(first.cursor.sequence).toBe(9007199254740993n);
+    expect(first.record.sequence).toBe(9007199254740993n);
+    // Nested tool input beyond MAX_SAFE_INTEGER preserves exact digits (never rounded to 9007199254740992!).
+    const body = first.record.event.item.body;
+    expect(body.kind).toBe("assistant");
+    if (body.kind === "assistant" && body.body.kind === "toolCall" && body.body.call.action.kind === "other" && body.body.call.action.input.kind === "value") {
+      const value = body.body.call.action.input.value as Record<string, unknown>;
+      expect(value.sequence).toBe("9007199254740993");
+      expect(value.negativeUnsafe).toBe("-9007199254740993");
+      expect(value.safeMax).toBe(9007199254740991);
+    }
+  }
+});
