@@ -22,10 +22,16 @@ use agentstudio_link_wire::{
     RouterFrame, ScreenFocus, SessionRef, StreamHeader, StreamKind, WireVersion, encode_link_frame,
 };
 
+use agentstudio_link_core::page::{
+    ABANDONED_STREAM_RECORD_BYTES, ENDED_REQUEST_RECORD_BYTES, OPEN_REQUEST_RECORD_BYTES,
+    REMEMBERED_ENDED_REQUESTS,
+};
 use agentstudio_link_wire::limits::{
     GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_OUTPUT_RESERVE_BYTES, GATEWAY_PAGE_ASKS_IN_FLIGHT,
-    GATEWAY_TRACKED_MEMORY_BYTES, MAX_LINK_BODY_BYTES, PAGE_READING_SLOTS, PAGE_ROOM_BYTES,
+    GATEWAY_TRACKED_MEMORY_BYTES, MAX_LINK_BODY_BYTES, PAGE_ABANDONING_SLOTS, PAGE_READING_SLOTS,
+    PAGE_ROOM_BYTES,
 };
+use agentstudio_link_wire::messages::{MAX_SEARCH_TEXT_BYTES, MAX_SESSION_ID_BYTES};
 
 use crate::clock::LinkClock;
 use crate::controls::NegativeControls;
@@ -114,7 +120,13 @@ pub struct GatewayStats {
     pub owed_outputs_waiting: usize,
     /// Outputs refused at the ceiling and not held: anything not owed.
     pub outputs_dropped_at_ceiling: u64,
+    /// Publications per request, for the most recent
+    /// `REMEMBERED_ENDED_REQUESTS` requests published.
     pub publications: BTreeMap<RequestId, u32>,
+    /// Request bodies kept to ask again after a loss: open requests only.
+    pub page_request_bodies: usize,
+    /// Requests the page machine holds: open ones and remembered endings.
+    pub remembered_page_requests: usize,
     pub local_wake_reads: u64,
     pub packet_reads: u64,
     /// The first read that took page bytes with no packet behind it (A11).
@@ -197,13 +209,44 @@ pub const OWED_OUTPUTS_MAX: usize = GATEWAY_PAGE_ASKS_IN_FLIGHT + 1;
 const _: () = assert!(
     OWED_OUTPUTS_MAX * std::mem::size_of::<GatewayOutput>() <= GATEWAY_OUTPUT_RESERVE_BYTES
 );
+/// Tracked memory per kept request body at its largest: its map entry,
+/// twice over for the map's nodes, plus its session names and search text.
+const REQUEST_BODY_RECORD_MAX_BYTES: usize = 2
+    * (std::mem::size_of::<RequestId>() + std::mem::size_of::<PageRequest>())
+    + 2 * MAX_SESSION_ID_BYTES
+    + MAX_SEARCH_TEXT_BYTES;
+/// Tracked memory per publication counter kept in the stats: its map entry,
+/// twice over, and its place in the order the counters are forgotten in.
+const PUBLICATION_RECORD_BYTES: usize = 2
+    * (std::mem::size_of::<RequestId>() + std::mem::size_of::<u32>())
+    + std::mem::size_of::<RequestId>();
+
+// A6's 3 MiB holds everything the gateway keeps at its largest: three page
+// rooms, one live frame being read, a full queue to the screen, every owed
+// output held, the open asks with their bodies, the remembered endings with
+// their publication counters, and the stopped streams still counted.
 const _: () = assert!(
     PAGE_READING_SLOTS * PAGE_ROOM_BYTES
         + MAX_LINK_BODY_BYTES
         + GATEWAY_OUTPUT_QUEUE_BYTES
         + OWED_OUTPUTS_MAX * std::mem::size_of::<GatewayOutput>()
+        + GATEWAY_PAGE_ASKS_IN_FLIGHT * (OPEN_REQUEST_RECORD_BYTES + REQUEST_BODY_RECORD_MAX_BYTES)
+        + REMEMBERED_ENDED_REQUESTS * (ENDED_REQUEST_RECORD_BYTES + PUBLICATION_RECORD_BYTES)
+        + PAGE_ABANDONING_SLOTS * ABANDONED_STREAM_RECORD_BYTES
         <= GATEWAY_TRACKED_MEMORY_BYTES
 );
+
+/// A kept request body's tracked memory: its entry and its strings.
+fn request_body_bytes(request: &PageRequest) -> usize {
+    let search = match &request.query {
+        PageQuery::Search { text } => text.len(),
+        PageQuery::History { .. } | PageQuery::Inspect { .. } => 0,
+    };
+    2 * (std::mem::size_of::<RequestId>() + std::mem::size_of::<PageRequest>())
+        + request.session.session_id.len()
+        + request.focus.session.session_id.len()
+        + search
+}
 
 /// Outputs the link owes the screen and never drops: a request's ending
 /// (R17, R18) and a lost connection.
@@ -238,6 +281,9 @@ pub struct GatewayLink {
     /// Owed outputs the queue to the screen refused, in order, until it has
     /// room; at most `OWED_OUTPUTS_MAX`.
     owed_outputs: VecDeque<GatewayOutput>,
+    /// The requests in `stats.publications`, oldest first, so the oldest
+    /// counter is forgotten past `REMEMBERED_ENDED_REQUESTS`.
+    publication_order: VecDeque<RequestId>,
 }
 
 impl GatewayLink {
@@ -263,6 +309,7 @@ impl GatewayLink {
             reading_on_local_wake: false,
             awaiting_hand_over: VecDeque::new(),
             owed_outputs: VecDeque::new(),
+            publication_order: VecDeque::new(),
         };
         (link, receiver)
     }
@@ -340,6 +387,36 @@ impl GatewayLink {
         }
     }
 
+    /// Hands the screen what the link still owes it (held endings and a
+    /// lost connection), as far as the queue has room, with or without a
+    /// connection. The shim calls it after it takes outputs; every turn and
+    /// read does it first (R17, R18).
+    pub fn deliver_owed_outputs(&mut self) {
+        self.flush_owed_outputs();
+        self.update_tracked();
+    }
+
+    /// Counts one publication, forgetting the oldest counter past
+    /// `REMEMBERED_ENDED_REQUESTS`.
+    fn count_publication(&mut self, request: RequestId) {
+        let count = self.stats.publications.entry(request).or_insert(0);
+        *count += 1;
+        if *count == 1 {
+            self.publication_order.push_back(request);
+            if self.publication_order.len() > REMEMBERED_ENDED_REQUESTS
+                && let Some(oldest) = self.publication_order.pop_front()
+            {
+                self.stats.publications.remove(&oldest);
+            }
+        }
+    }
+
+    /// The request ended: its body and pause are no longer needed.
+    fn forget_request(&mut self, request: RequestId) {
+        self.requests.remove(&request);
+        self.paused_pages.remove(&request);
+    }
+
     /// Room in the queue below its reserve, with nothing owed still held:
     /// what the gateway asks before it takes in more from the daemon.
     fn queue_has_room_for(&self, carried: usize) -> bool {
@@ -374,6 +451,7 @@ impl GatewayLink {
 
     /// Dial the next connection: only after the old one is closed (M5).
     pub fn dial(&mut self) -> Option<ConnectionNumber> {
+        self.flush_owed_outputs();
         self.connection
             .apply(ConnectionEvent::DestinationKnown)
             .ok()?;
@@ -524,8 +602,19 @@ impl GatewayLink {
         tracked += self.pages.handing_over_bytes();
         tracked += self.outputs.queued_bytes();
         tracked += self.owed_outputs.len() * std::mem::size_of::<GatewayOutput>();
+        // What is kept about requests: the page machine's records, the open
+        // requests' bodies and the publication counters.
+        tracked += self.pages.tracked_bytes();
+        tracked += self
+            .requests
+            .values()
+            .map(request_body_bytes)
+            .sum::<usize>();
+        tracked += self.publication_order.len() * PUBLICATION_RECORD_BYTES;
         self.stats.outputs_refused_at_ceiling = self.outputs.refused_at_ceiling();
         self.stats.owed_outputs_waiting = self.owed_outputs.len();
+        self.stats.page_request_bodies = self.requests.len();
+        self.stats.remembered_page_requests = self.pages.remembered_requests();
         self.stats.tracked_bytes = tracked;
         self.stats.peak_tracked_bytes = self.stats.peak_tracked_bytes.max(tracked);
     }
@@ -844,7 +933,7 @@ impl GatewayLink {
                     // Only a build without the fence gets here: it publishes
                     // the old connection's completion a second time.
                     if let Ok(page) = checked {
-                        *self.stats.publications.entry(request).or_insert(0) += 1;
+                        self.count_publication(request);
                         self.emit(GatewayOutput::PagePublished {
                             request,
                             connection: number,
@@ -905,7 +994,8 @@ impl GatewayLink {
         for effect in effects {
             match effect {
                 PageEffect::Publish { request, page } => {
-                    *self.stats.publications.entry(request).or_insert(0) += 1;
+                    self.count_publication(request);
+                    self.forget_request(request);
                     self.emit(GatewayOutput::PagePublished {
                         request,
                         connection: number,
@@ -913,6 +1003,7 @@ impl GatewayLink {
                     });
                 }
                 PageEffect::Ended { request, end } => {
+                    self.forget_request(request);
                     self.emit(GatewayOutput::PageEnded { request, end });
                 }
                 PageEffect::ShutdownRead(stream) => {
@@ -941,12 +1032,14 @@ impl GatewayLink {
         transport: &mut dyn LinkTransport,
         local_wake: bool,
     ) {
+        // What the link still owes the screen goes first, before anything
+        // new is read, handed on or ended this turn, and even on a turn for
+        // a connection already lost: a held loss or ending never waits for
+        // the next connection (R17, R18).
+        self.deliver_owed_outputs();
         if self.connection.current() != Some(number) {
             return;
         }
-        // What the link still owes the screen goes first, before anything
-        // new is read, handed on or ended this turn.
-        self.flush_owed_outputs();
         self.run_commands(number);
         if self.connection.current() != Some(number) {
             // A command in this turn retired the connection: nothing more
@@ -955,6 +1048,7 @@ impl GatewayLink {
             if !self.controls.without_reconnect_fence {
                 self.drop_stale(transport);
             }
+            self.update_tracked();
             return;
         }
         if local_wake && !self.controls.without_local_wake {
@@ -1099,7 +1193,9 @@ impl GatewayLink {
     }
 
     fn start_pages(&mut self, number: ConnectionNumber, transport: &mut dyn LinkTransport) {
-        if !self.hello_accepted(number) {
+        // No new page is asked of the daemon while the screen is still owed
+        // an output: the link takes in nothing new until it has caught up.
+        if !self.hello_accepted(number) || !self.owed_outputs.is_empty() {
             return;
         }
         let now = self.now();

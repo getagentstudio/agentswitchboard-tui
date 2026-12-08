@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use agentstudio_link_core::LinkInstant;
+use agentstudio_link_core::page::REMEMBERED_ENDED_REQUESTS;
 use agentstudio_link_quiche::{
     GatewayCommand, GatewayLink, GatewayOutput, GatewayOutputs, LinkClock, NegativeControls,
 };
@@ -97,6 +98,15 @@ impl Connection {
                 _ => None,
             })
             .collect()
+    }
+
+    /// How many page requests the gateway has sent on this connection.
+    fn pages_asked(&mut self) -> usize {
+        self.collect_sent();
+        self.sent
+            .iter()
+            .filter(|(_, message)| matches!(message, LinkMessage::PageRequest(_)))
+            .count()
     }
 
     fn deliver(&mut self, stream_id: u64, bytes: Vec<u8>, fin: bool) {
@@ -369,21 +379,18 @@ fn gateway_queue_repeated_control_outputs_never_take_the_queue_past_its_ceiling(
     );
 }
 
-/// Under control pressure, with the shim not reading, the screen asks until
-/// the gateway stops taking asks, and its refusals fill the queue until it
-/// cannot take one more output. Every ask taken then reaches its deadline at
-/// once: their endings need far more room than is left. The queue stays
-/// within its ceiling and the gateway within 3 MiB; once the shim reads
-/// again, every ask taken gets exactly one `DeadlinePassed` ending and every
-/// ask not taken gets its refusal and no ending.
-#[test]
-fn gateway_queue_every_ask_taken_gets_exactly_one_ending_when_all_expire_into_a_full_queue() {
-    let clock = HandSetClock::starting_at_zero();
-    let (mut gateway, mut outputs) = GatewayLink::new(clock.clone(), NegativeControls::none());
-    let mut first = connect(&mut gateway);
+/// Control pressure, then asks one per turn until the gateway stops taking
+/// asks and its refusals fill the queue so it cannot take one more output;
+/// then the clock reaches the deadline of every ask taken, whose endings are
+/// held. Returns the asks and the largest queue seen.
+fn every_ask_taken_expires_into_a_full_queue(
+    clock: &HandSetClock,
+    gateway: &mut GatewayLink,
+    first: &mut Connection,
+    outputs: &GatewayOutputs,
+) -> (Vec<u64>, usize) {
     let each = std::mem::size_of::<GatewayOutput>();
-    let mut largest = refused_control_reads(&mut gateway, &mut first, &outputs);
-
+    let mut largest = refused_control_reads(gateway, first, outputs);
     let mut asked = Vec::new();
     while GATEWAY_OUTPUT_QUEUE_BYTES - outputs.queued_bytes() >= each && asked.len() < 5_000 {
         let id = asked.len() as u64 + 1;
@@ -397,10 +404,44 @@ fn gateway_queue_every_ask_taken_gets_exactly_one_ending_when_all_expire_into_a_
         "the queue cannot take one more output: {} B queued",
         outputs.queued_bytes()
     );
-
     clock.set(PAGE_DEADLINE.as_millis() as u64);
     gateway.turn(first.number, &mut first.transport, false);
     largest = largest.max(outputs.queued_bytes());
+    (asked, largest)
+}
+
+/// Each request's endings among `shown`, and the requests refused.
+fn endings_and_refusals(shown: &[GatewayOutput]) -> (BTreeMap<u64, Vec<PageEnd>>, BTreeSet<u64>) {
+    let mut endings: BTreeMap<u64, Vec<PageEnd>> = BTreeMap::new();
+    let mut refused = BTreeSet::new();
+    for output in shown {
+        match output {
+            GatewayOutput::PageEnded { request, end } => {
+                endings.entry(request.0).or_default().push(end.clone());
+            }
+            GatewayOutput::PageAskRefused { request } => {
+                refused.insert(request.0);
+            }
+            _ => {}
+        }
+    }
+    (endings, refused)
+}
+
+/// Under control pressure, with the shim not reading, the screen asks until
+/// the gateway stops taking asks, and its refusals fill the queue until it
+/// cannot take one more output. Every ask taken then reaches its deadline at
+/// once: their endings need far more room than is left. The queue stays
+/// within its ceiling and the gateway within 3 MiB; once the shim reads
+/// again, every ask taken gets exactly one `DeadlinePassed` ending and every
+/// ask not taken gets its refusal and no ending.
+#[test]
+fn gateway_queue_every_ask_taken_gets_exactly_one_ending_when_all_expire_into_a_full_queue() {
+    let clock = HandSetClock::starting_at_zero();
+    let (mut gateway, mut outputs) = GatewayLink::new(clock.clone(), NegativeControls::none());
+    let mut first = connect(&mut gateway);
+    let (asked, largest) =
+        every_ask_taken_expires_into_a_full_queue(&clock, &mut gateway, &mut first, &outputs);
     let held = gateway.stats().owed_outputs_waiting;
     println!(
         "{} asks, largest queue {largest} B (ceiling {GATEWAY_OUTPUT_QUEUE_BYTES} B), \
@@ -420,19 +461,7 @@ fn gateway_queue_every_ask_taken_gets_exactly_one_ending_when_all_expire_into_a_
     gateway.turn(first.number, &mut first.transport, false);
     shown.extend(drain(&mut outputs));
 
-    let refused: BTreeSet<u64> = shown
-        .iter()
-        .filter_map(|output| match output {
-            GatewayOutput::PageAskRefused { request } => Some(request.0),
-            _ => None,
-        })
-        .collect();
-    let mut endings: BTreeMap<u64, Vec<PageEnd>> = BTreeMap::new();
-    for output in &shown {
-        if let GatewayOutput::PageEnded { request, end } = output {
-            endings.entry(request.0).or_default().push(end.clone());
-        }
-    }
+    let (endings, refused) = endings_and_refusals(&shown);
     let taken: Vec<u64> = asked
         .iter()
         .copied()
@@ -460,4 +489,129 @@ fn gateway_queue_every_ask_taken_gets_exactly_one_ending_when_all_expire_into_a_
     );
     assert_eq!(gateway.stats().owed_outputs_waiting, 0);
     assert_eq!(gateway.stats().outputs_dropped_at_ceiling, 0);
+}
+
+/// As above, and then the connection is lost while every ending is held, so
+/// its loss is held behind them. No new connection is dialled. The shim
+/// reads again and a turn runs for the lost connection: every held ending,
+/// then the loss, reaches the screen before any redial.
+#[test]
+fn gateway_queue_held_endings_and_the_loss_reach_the_screen_with_no_connection() {
+    let clock = HandSetClock::starting_at_zero();
+    let (mut gateway, mut outputs) = GatewayLink::new(clock.clone(), NegativeControls::none());
+    let mut first = connect(&mut gateway);
+    let (asked, _) =
+        every_ask_taken_expires_into_a_full_queue(&clock, &mut gateway, &mut first, &outputs);
+    gateway.push_command(GatewayCommand::AbandonConnection);
+    gateway.turn(first.number, &mut first.transport, false);
+    assert_eq!(gateway.current_connection(), None, "no connection now");
+    assert_eq!(
+        gateway.stats().owed_outputs_waiting,
+        GATEWAY_PAGE_ASKS_IN_FLIGHT + 1,
+        "every ending and the loss are held"
+    );
+
+    // The shim reads; the old connection's binding runs one last turn.
+    let mut shown = drain(&mut outputs);
+    gateway.turn(first.number, &mut first.transport, false);
+    shown.extend(drain(&mut outputs));
+    assert_eq!(gateway.current_connection(), None, "nothing was redialled");
+    assert_eq!(gateway.stats().owed_outputs_waiting, 0);
+
+    let (endings, refused) = endings_and_refusals(&shown);
+    let deadline_passed = PageEnd::Failed {
+        reason: PageFailureReason::DeadlinePassed,
+    };
+    let taken: Vec<u64> = asked
+        .iter()
+        .copied()
+        .filter(|id| !refused.contains(id))
+        .collect();
+    assert_eq!(taken.len(), GATEWAY_PAGE_ASKS_IN_FLIGHT);
+    for id in &taken {
+        assert_eq!(
+            endings.get(id),
+            Some(&vec![deadline_passed.clone()]),
+            "ask {id} gets exactly one ending with no connection"
+        );
+    }
+    let last_ending = shown
+        .iter()
+        .rposition(|output| matches!(output, GatewayOutput::PageEnded { .. }));
+    let loss = shown.iter().position(|output| {
+        matches!(output, GatewayOutput::ConnectionLost { connection } if *connection == first.number)
+    });
+    assert!(
+        loss.is_some(),
+        "the loss reaches the screen with no connection"
+    );
+    assert!(
+        loss > last_ending,
+        "the loss comes after the endings held before it"
+    );
+}
+
+/// 2,100 page requests asked, answered and shown one after another on one
+/// connection: the gateway keeps no request body once a request ends, its
+/// page machine and publication counters remember at most a fixed number of
+/// requests, and its tracked memory stops growing. A recent request number
+/// asked again is refused and nothing is asked of the daemon.
+#[test]
+fn gateway_queue_two_thousand_requests_in_a_row_keep_what_the_gateway_remembers_bounded() {
+    let clock = HandSetClock::starting_at_zero();
+    let (mut gateway, mut outputs) = GatewayLink::new(clock, NegativeControls::none());
+    let mut first = connect(&mut gateway);
+    let mut tracked_at_the_limit = None;
+    for id in 1..=2_100u64 {
+        gateway.push_command(GatewayCommand::RequestPage(page(id, "a")));
+        gateway.turn(first.number, &mut first.transport, false);
+        first.answer(RequestId(id), &[item(7, 100)]);
+        step(&mut gateway, &mut first);
+        let shown = drain(&mut outputs);
+        assert_eq!(
+            publications_of(&shown, id).len(),
+            1,
+            "request {id} is shown once"
+        );
+        let stats = gateway.stats();
+        assert_eq!(
+            stats.page_request_bodies, 0,
+            "no body kept after request {id}"
+        );
+        assert!(stats.remembered_page_requests <= REMEMBERED_ENDED_REQUESTS);
+        assert!(stats.publications.len() <= REMEMBERED_ENDED_REQUESTS);
+        if id == 1_100 {
+            gateway.turn(first.number, &mut first.transport, false);
+            tracked_at_the_limit = Some(gateway.stats().tracked_bytes);
+        }
+    }
+    gateway.turn(first.number, &mut first.transport, false);
+    let stats = gateway.stats();
+    println!(
+        "after 2,100 requests: {} remembered, {} bodies, {} publication counters, tracked {} B \
+         (at 1,100: {tracked_at_the_limit:?} B), peak {} B",
+        stats.remembered_page_requests,
+        stats.page_request_bodies,
+        stats.publications.len(),
+        stats.tracked_bytes,
+        stats.peak_tracked_bytes
+    );
+    assert_eq!(stats.remembered_page_requests, REMEMBERED_ENDED_REQUESTS);
+    assert_eq!(
+        Some(stats.tracked_bytes),
+        tracked_at_the_limit,
+        "tracked memory stopped growing"
+    );
+    assert!(stats.peak_tracked_bytes <= GATEWAY_TRACKED_MEMORY_BYTES);
+
+    // A recent number again: refused, nothing asked of the daemon.
+    let asked_before = first.pages_asked();
+    gateway.push_command(GatewayCommand::RequestPage(page(2_100, "a")));
+    gateway.turn(first.number, &mut first.transport, false);
+    assert_eq!(first.pages_asked(), asked_before);
+    assert_eq!(
+        gateway.stats().publications.get(&RequestId(2_100)),
+        Some(&1)
+    );
+    assert!(drain(&mut outputs).is_empty(), "nothing new for the screen");
 }

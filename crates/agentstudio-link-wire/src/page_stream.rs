@@ -5,15 +5,21 @@
 //! Nothing of a stream that fails this check is ever handed on.
 //!
 //! The reader holds a page within the room set aside for it: the items it
-//! has assembled plus the frame being read never exceed `PAGE_ROOM_BYTES`,
-//! and a frame that would pass it is refused before memory is set aside for
-//! it (R14). A frame naming another connection is dropped and counted
-//! before it can add to the page (R17).
+//! has assembled, each with its slot in the item list, plus the frame being
+//! read never exceed `PAGE_ROOM_BYTES`, and a frame that would pass it is
+//! refused before memory is set aside for it (R14). A frame naming another
+//! connection is dropped and counted before it can add to the page (R17).
 
 use crate::codec::{FramingError, LinkFrameDecoder, NextFrame};
 use crate::endings::PageEnd;
 use crate::limits::PAGE_ROOM_BYTES;
 use crate::messages::{ConnectionNumber, LinkMessage, RouterFrame};
+
+/// The room one item takes besides its bytes: its slot in the page's item
+/// list, twice over because a growing list holds up to twice its length.
+/// An empty item takes room too, so a page cannot grow its list without
+/// bound.
+pub const PAGE_ITEM_SLOT_BYTES: usize = 2 * std::mem::size_of::<RouterFrame>();
 
 /// A page stream's frames that passed every check, ready to hand on whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +35,8 @@ pub struct PageStreamReader {
     decoder: LinkFrameDecoder,
     items: Vec<RouterFrame>,
     end: Option<PageEnd>,
-    item_bytes: usize,
+    /// The page's room its items take: their bytes plus a slot each.
+    room_taken: usize,
     stale_frames_dropped: u64,
 }
 
@@ -41,7 +48,7 @@ impl PageStreamReader {
             decoder: LinkFrameDecoder::new(),
             items: Vec::new(),
             end: None,
-            item_bytes: 0,
+            room_taken: 0,
             stale_frames_dropped: 0,
         }
     }
@@ -75,7 +82,17 @@ impl PageStreamReader {
             }
             match frame.message {
                 LinkMessage::PageItem(item) => {
-                    self.item_bytes += item.len();
+                    // The frame fitted the room left; the item it carries
+                    // must fit with its slot, or the page fails and nothing
+                    // of the item is kept.
+                    let taken = item.len() + PAGE_ITEM_SLOT_BYTES;
+                    if taken > self.room_left() {
+                        return Err(FramingError::OverPageRoom {
+                            declared: taken,
+                            room: self.room_left(),
+                        });
+                    }
+                    self.room_taken += taken;
                     self.items.push(item);
                 }
                 LinkMessage::PageEnd(end) => self.end = Some(end),
@@ -92,9 +109,10 @@ impl PageStreamReader {
         Ok(())
     }
 
-    /// The page's room not yet taken by the items it holds.
+    /// The page's room not yet taken by the items it holds and their slots:
+    /// what the next frame may set aside while it is read.
     fn room_left(&self) -> usize {
-        PAGE_ROOM_BYTES.saturating_sub(self.item_bytes)
+        PAGE_ROOM_BYTES.saturating_sub(self.room_taken)
     }
 
     /// The stream finished cleanly: the page is checked only with its ending,
@@ -126,9 +144,9 @@ impl PageStreamReader {
     }
 
     /// Link memory this reader holds: the frame in progress plus items held
-    /// until the page is whole.
+    /// until the page is whole, each with its slot.
     pub fn tracked_bytes(&self) -> usize {
-        self.decoder.tracked_bytes() + self.item_bytes
+        self.decoder.tracked_bytes() + self.room_taken
     }
 
     /// Frames naming another connection dropped since the last call.

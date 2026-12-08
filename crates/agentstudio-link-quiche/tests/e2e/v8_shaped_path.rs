@@ -613,19 +613,29 @@ async fn v8_source_release_time_and_transport_renewal_time_are_reported_apart() 
     pair.send(GatewayCommand::CancelPage(RequestId(1)));
     pair.reads_started(&[RequestId(4)]).await;
     // Page 4 is asked and its read started, but the allowance has not come
-    // back: the daemon writes nothing of it.
-    let blocked = pair.daemon.stats().history_bytes_offered;
+    // back: the transport accepts none of page 4's bytes.
+    let page_four_accepted = |pair: &LinkPair| {
+        pair.daemon
+            .stats()
+            .history_bytes_accepted
+            .get(&RequestId(4))
+            .copied()
+            .unwrap_or(0)
+    };
+    let blocked = page_four_accepted(&pair);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
-        pair.daemon.stats().history_bytes_offered,
+        page_four_accepted(&pair),
         blocked,
-        "with the connection allowance spent, no history can leave the daemon"
+        "with the connection allowance spent, the transport accepts none of page 4"
     );
     let cancelled = Instant::now();
     pair.send(GatewayCommand::CancelPage(RequestId(2)));
-    // Transport renewal: the moment history can leave the daemon again.
+    // Transport-accepted renewal: the first of page 4's bytes that
+    // `stream_send` returns as written, once the second cancel has let the
+    // gateway's library renew the connection allowance.
     let renewal = loop {
-        if pair.daemon.stats().history_bytes_offered > blocked {
+        if page_four_accepted(&pair) > blocked {
             break cancelled.elapsed();
         }
         assert!(
@@ -647,8 +657,8 @@ async fn v8_source_release_time_and_transport_renewal_time_are_reported_apart() 
     let release = pair.source.lock().unwrap().cancelled_at[&RequestId(2)] - cancelled;
     println!(
         "from the cancel: source release {release:?} (A9 bound {RELEASE_TIME:?}); \
-         transport renewal (history leaves the daemon again) {renewal:?}; \
-         next 200 KB page shown {shown:?}"
+         transport-accepted renewal (page 4's first bytes accepted, {blocked} B before) \
+         {renewal:?}; next 200 KB page shown {shown:?}"
     );
     assert!(
         release <= RELEASE_TIME,

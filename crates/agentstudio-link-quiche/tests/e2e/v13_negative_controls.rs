@@ -9,7 +9,10 @@ use agentstudio_link_quiche::{
     WindowProfile,
 };
 use agentstudio_link_wire::limits::OFFER_PIECE_BYTES;
-use agentstudio_link_wire::{EventNumber, RequestId};
+use agentstudio_link_wire::{
+    CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, LinkFrame, LinkMessage, PageEnd,
+    RequestId, encode_link_frame,
+};
 
 use crate::relay::PHONE_PATH;
 use crate::support::{LinkPair, ScriptedSessions, focus, item, newest_page, session};
@@ -58,8 +61,7 @@ async fn v13_whole_page_writes_fail_v8s_slowed_path_offer_and_order_oracle() {
     );
 }
 
-/// What one reconnect run shows at the gateway, each count read at its own
-/// boundary.
+/// What one reconnect run shows, each count read at its own boundary.
 #[derive(Debug)]
 struct ReconnectOutcome {
     publications: u32,
@@ -68,21 +70,39 @@ struct ReconnectOutcome {
     dropped_at_retirement: u64,
     /// Counted after the abandonment was observed, to the end of the run.
     dropped_after_retirement: u64,
+    /// The daemon's receipt: its side for the old connection had not
+    /// finished page 1 when the new connection's page was shown, and then
+    /// did (the transport accepted the page's ending and clean finish).
+    old_completion_written_after_the_new_page: bool,
     /// Bytes the relay delivered to the old connection's address after the
-    /// new page was shown and the old path came back: the old connection's
-    /// late completion (only the old connection uses the relay).
+    /// old path came back: the old connection's late completion (only the
+    /// old connection uses the relay).
     old_path_bytes_after_the_new_page: u64,
     /// Pages shown from the old connection after it was lost.
     old_connection_pages_shown: u32,
 }
 
-/// Connection 1 carries a page through a relay that blacks out mid-page.
-/// The page's consumer is paused, so the prefix that crossed sits unread at
-/// the gateway when it abandons connection 1. The page lands on connection
-/// 2 (dialled straight to the daemon); then the old path comes back and the
-/// old connection's completion arrives late.
+fn frame_on(connection: ConnectionNumber, message: LinkMessage) -> Vec<u8> {
+    encode_link_frame(&LinkFrame {
+        version: CURRENT_WIRE_VERSION,
+        connection,
+        message,
+    })
+    .unwrap()
+}
+
+/// Connection 1 carries page 1 through a relay. Its first item crosses and
+/// sits unread at the gateway (the page's consumer is paused); then the old
+/// path blacks out and the gateway abandons connection 1. The page is
+/// answered on connection 2 (dialled straight to the daemon) and shown.
+/// Only then does the daemon's side for connection 1 write the page's
+/// ending and finish it, into the blacked-out path; then the old path comes
+/// back and that late completion travels to the old connection's address.
 async fn late_old_completion(gateway_controls: NegativeControls) -> ReconnectOutcome {
-    let source = ScriptedSessions::default().with_page("a", vec![100_000; 4]);
+    let source = ScriptedSessions {
+        raw_sessions: vec!["raw".to_owned()],
+        ..ScriptedSessions::default()
+    };
     let mut pair = LinkPair::start_on(
         source,
         WindowProfile::Narrow,
@@ -92,36 +112,93 @@ async fn late_old_completion(gateway_controls: NegativeControls) -> ReconnectOut
     )
     .await;
     pair.hello_accepted().await;
+    let old = pair.gateway.current_connection().unwrap();
     pair.send(GatewayCommand::PausePageReading(RequestId(1)));
     pair.send(GatewayCommand::RequestPage(newest_page(
         1,
-        "a",
-        &focus(1, "a"),
+        "raw",
+        &focus(1, "raw"),
     )));
     pair.reads_started(&[RequestId(1)]).await;
-    // A prefix crosses the slowed path, then the old path blacks out.
+    let own = item(1, 1_000);
+    let whole = PageEnd::Whole {
+        as_of: 1,
+        item_count: 1,
+    };
+    pair.daemon.send(DaemonCommand::RawPageBytesOnConnection {
+        connection: old,
+        request: RequestId(1),
+        bytes: frame_on(old, LinkMessage::PageItem(own.clone())),
+        fin: false,
+    });
+    // The item crosses the slowed path, then the old path blacks out.
     tokio::time::sleep(Duration::from_millis(400)).await;
     pair.relay.as_ref().unwrap().black_out();
     let before_abandon = pair.gateway.stats().stale_frames_dropped;
     pair.send(GatewayCommand::AbandonConnection);
-    let old = pair
+    let lost = pair
         .expect(|output| match output {
             GatewayOutput::ConnectionLost { connection } => Some(*connection),
             _ => None,
         })
         .await
         .expect("the old connection is abandoned");
+    assert_eq!(lost, old);
     // Strictly after the abandonment: the retirement turn has run.
     let after_abandon = pair.gateway.stats().stale_frames_dropped;
     pair.send(GatewayCommand::ResumePageReading(RequestId(1)));
     pair.dial_again(pair.daemon_addr).await;
     pair.hello_accepted().await;
-    assert!(
-        pair.published(1).await.is_some(),
-        "the page is read again on the new connection"
-    );
-    // The new page won. The old path comes back; its late completion
-    // arrives at the old connection's address.
+    let new = pair.gateway.current_connection().unwrap();
+    pair.wait_until("the new connection asked for page 1 again", |pair| {
+        let source = pair.source.lock().unwrap();
+        source
+            .reads
+            .iter()
+            .filter(|read| **read == RequestId(1))
+            .count()
+            == 2
+    })
+    .await;
+    let mut new_answer = frame_on(new, LinkMessage::PageItem(own.clone()));
+    new_answer.extend(frame_on(new, LinkMessage::PageEnd(whole.clone())));
+    pair.daemon.send(DaemonCommand::RawPageBytesOnConnection {
+        connection: new,
+        request: RequestId(1),
+        bytes: new_answer,
+        fin: true,
+    });
+    let shown_on = pair
+        .expect(|output| match output {
+            GatewayOutput::PagePublished {
+                request,
+                connection,
+                ..
+            } if *request == RequestId(1) => Some(*connection),
+            _ => None,
+        })
+        .await
+        .expect("the page is read again on the new connection");
+    assert_eq!(shown_on, new);
+    // The new page won. Only now does the old connection's side complete
+    // the page, into the blacked-out path.
+    let old_finish = agentstudio_link_quiche::PageFinish {
+        connection: Some(old),
+        request: RequestId(1),
+    };
+    let old_finished_before = pair.daemon.stats().page_finishes.contains(&old_finish);
+    pair.daemon.send(DaemonCommand::RawPageBytesOnConnection {
+        connection: old,
+        request: RequestId(1),
+        bytes: frame_on(old, LinkMessage::PageEnd(whole)),
+        fin: true,
+    });
+    pair.wait_until("the old connection's side finished page 1", |pair| {
+        pair.daemon.stats().page_finishes.contains(&old_finish)
+    })
+    .await;
+    // The old path comes back; the late completion travels to the old
+    // connection's address.
     let relay = pair.relay.as_ref().unwrap();
     let relay_before = relay.bytes_toward_gateway();
     relay.restore();
@@ -137,6 +214,7 @@ async fn late_old_completion(gateway_controls: NegativeControls) -> ReconnectOut
         publications: stats.publications.get(&RequestId(1)).copied().unwrap_or(0),
         dropped_at_retirement: after_abandon - before_abandon,
         dropped_after_retirement: stats.stale_frames_dropped - after_abandon,
+        old_completion_written_after_the_new_page: !old_finished_before,
         old_path_bytes_after_the_new_page: pair.relay.as_ref().unwrap().bytes_toward_gateway()
             - relay_before,
         old_connection_pages_shown,
@@ -157,8 +235,13 @@ async fn v13_without_the_fence_a_late_old_completion_publishes_the_page_twice() 
         "fenced: old-connection bytes at the gateway were dropped, counted: {fenced:?}"
     );
     assert!(
+        fenced.old_completion_written_after_the_new_page,
+        "the daemon wrote the old connection's completion only after the new page was \
+         shown: {fenced:?}"
+    );
+    assert!(
         fenced.old_path_bytes_after_the_new_page > 0,
-        "the old connection's late traffic reached the gateway after the new page: {fenced:?}"
+        "the old connection's late completion travelled the restored path: {fenced:?}"
     );
     assert_eq!(
         fenced.old_connection_pages_shown, 0,
@@ -178,6 +261,10 @@ async fn v13_without_the_fence_a_late_old_completion_publishes_the_page_twice() 
         ..NegativeControls::none()
     })
     .await;
+    assert!(
+        unfenced.old_completion_written_after_the_new_page,
+        "{unfenced:?}"
+    );
     assert_eq!(
         unfenced.publications, 2,
         "unfenced: the late old completion publishes it a second time (round 22): {unfenced:?}"

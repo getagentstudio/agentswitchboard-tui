@@ -21,7 +21,7 @@ use tokio_quiche::{ConnectionParams, QuicResult, listen};
 
 use crate::clock::LinkClock;
 use crate::controls::NegativeControls;
-use crate::daemon::{DaemonCommand, DaemonLink, DaemonStats, ScriptedSource};
+use crate::daemon::{DaemonCommand, DaemonLink, DaemonStats, PAGE_RECORDS_KEPT, ScriptedSource};
 use crate::gateway::{GatewayCommand, GatewayLink, GatewayStats};
 use crate::outputs::GatewayOutputs;
 use crate::quiche_app::{LinkQuicApp, LinkSide};
@@ -98,6 +98,12 @@ impl GatewayHandle {
 
     pub fn stats(&self) -> GatewayStats {
         lock(&self.link).stats().clone()
+    }
+
+    /// The shim took outputs: hand it what the link still owes, with or
+    /// without a connection driving the link.
+    pub fn deliver_owed_outputs(&self) {
+        lock(&self.link).deliver_owed_outputs();
     }
 
     /// Now, on the clock the gateway was given.
@@ -246,6 +252,22 @@ impl DaemonSide {
         stats.history_bytes_offered = stats
             .history_bytes_offered
             .max(current.history_bytes_offered);
+        // Each connection's side counts its own pages: the handle keeps the
+        // largest count per request and every finish any side made.
+        for (request, accepted) in &current.history_bytes_accepted {
+            let kept = stats.history_bytes_accepted.entry(*request).or_insert(0);
+            *kept = (*kept).max(*accepted);
+        }
+        for finish in &current.page_finishes {
+            if !stats.page_finishes.contains(finish) {
+                stats.page_finishes.push(*finish);
+            }
+        }
+        while stats.history_bytes_accepted.len() > PAGE_RECORDS_KEPT {
+            stats.history_bytes_accepted.pop_first();
+        }
+        let excess = stats.page_finishes.len().saturating_sub(PAGE_RECORDS_KEPT);
+        stats.page_finishes.drain(..excess);
         stats.offered_order = current.offered_order.clone();
         if current.applied_switch.is_some() {
             stats.applied_switch = current.applied_switch;

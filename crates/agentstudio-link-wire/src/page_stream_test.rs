@@ -140,8 +140,8 @@ fn frames_naming_another_connection_are_dropped_before_they_add_to_the_page() {
 
 #[test]
 fn a_stale_frame_larger_than_the_room_left_is_dropped_and_the_page_still_checks() {
-    // The page holds one 300,000 B item of its own; 228,384 B of room are
-    // left. An individually legal 300,000 B item naming an older connection
+    // The page holds one 300,000 B item of its own; about 228 KB of room
+    // are left. An individually legal 300,000 B item naming an older connection
     // arrives: it is dropped by its tag, never set aside, and never fails
     // the page. The page's own ending and clean finish then check it.
     let own = item(1, 300_000);
@@ -180,13 +180,55 @@ fn a_frame_that_would_pass_the_page_room_fails_before_it_is_set_aside() {
         reader.on_bytes(&bytes).unwrap_err(),
         FramingError::OverPageRoom {
             declared,
-            room: PAGE_ROOM_BYTES - 300_000
+            // The first item's bytes and its slot are taken.
+            room: PAGE_ROOM_BYTES - 300_000 - PAGE_ITEM_SLOT_BYTES
         }
     );
     assert!(
         reader.tracked_bytes() <= PAGE_ROOM_BYTES,
         "nothing was set aside for the frame that did not fit: {}",
         reader.tracked_bytes()
+    );
+}
+
+/// Empty items, each a legal frame with no bytes to hold, still take a slot
+/// of the page's room: a page of them is refused once its room is used,
+/// and the item list never holds more than the room pays for.
+#[test]
+fn empty_items_take_room_and_a_page_of_them_is_refused_within_its_room() {
+    let empty = encoded(LinkMessage::PageItem(item(0, 0)));
+    let mut reader = PageStreamReader::new(ConnectionNumber(1));
+    let mut refused = None;
+    // More empty items than the room holds slots for, without a bound in
+    // the reader the loop runs to its end.
+    for sent in 0..PAGE_ROOM_BYTES {
+        match reader.on_bytes(&empty) {
+            Ok(()) => assert!(
+                reader.tracked_bytes() <= PAGE_ROOM_BYTES + LENGTH_PREFIX_BYTES,
+                "{} B tracked after {sent} empty items",
+                reader.tracked_bytes()
+            ),
+            Err(error) => {
+                refused = Some((sent, error));
+                break;
+            }
+        }
+    }
+    let (taken, error) = refused.expect("a page of empty items is refused at its room");
+    assert!(
+        matches!(error, FramingError::OverPageRoom { .. }),
+        "{error:?}"
+    );
+    assert_eq!(reader.items.len(), taken);
+    assert!(taken <= PAGE_ROOM_BYTES / PAGE_ITEM_SLOT_BYTES);
+    assert!(
+        reader.items.capacity() * std::mem::size_of::<RouterFrame>() <= PAGE_ROOM_BYTES,
+        "the item list itself stays within the room: capacity {}",
+        reader.items.capacity()
+    );
+    println!(
+        "refused after {taken} empty items; list capacity {}",
+        reader.items.capacity()
     );
 }
 
@@ -202,15 +244,19 @@ fn a_page_never_holds_more_than_its_room(tc: TestCase) {
         .map(|(index, size)| item(index as u8, *size))
         .collect();
     let end = whole(items.len() as u32);
+    // Each frame must fit what the items held leave, and each item with its
+    // slot must fit too; each item held takes its bytes and a slot.
     let mut fits = true;
     let mut held = 0;
     for item in &items {
         let body = encoded(LinkMessage::PageItem(item.clone())).len() - LENGTH_PREFIX_BYTES;
-        if held + body > PAGE_ROOM_BYTES {
+        if held + body > PAGE_ROOM_BYTES
+            || held + item.len() + PAGE_ITEM_SLOT_BYTES > PAGE_ROOM_BYTES
+        {
             fits = false;
             break;
         }
-        held += item.len();
+        held += item.len() + PAGE_ITEM_SLOT_BYTES;
     }
     let end_body = encoded(LinkMessage::PageEnd(end.clone())).len() - LENGTH_PREFIX_BYTES;
     fits &= held + end_body <= PAGE_ROOM_BYTES;

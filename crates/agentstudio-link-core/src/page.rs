@@ -8,9 +8,11 @@
 //! whole and checked, at most once; a cancel frees the room at once while
 //! the stopped stream is counted until it is gone. A lost connection ends
 //! the attempt, not the request, which is read again within its own
-//! deadline across attempts.
+//! deadline across attempts. An ended request leaves the open table for a
+//! fixed list of the most recent endings, so the table's memory is bounded
+//! however long the link lives (R14).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use agentstudio_link_wire::limits::{
     PAGE_ABANDONING_SLOTS, PAGE_DEADLINE, PAGE_NO_PROGRESS_LIMIT, PAGE_READING_SLOTS, RELEASE_TIME,
@@ -108,11 +110,27 @@ pub enum StartRefusal {
     NoStreamNumber,
 }
 
+/// Ended requests remembered, oldest first: a request number asked again
+/// while it is remembered is refused. The oldest is forgotten past this.
+pub const REMEMBERED_ENDED_REQUESTS: usize = 1024;
+/// Tracked memory per open request: its entry, twice over for the map's
+/// nodes, which may be half empty.
+pub const OPEN_REQUEST_RECORD_BYTES: usize =
+    2 * (std::mem::size_of::<RequestId>() + std::mem::size_of::<RequestEntry>());
+/// Tracked memory per remembered ended request.
+pub const ENDED_REQUEST_RECORD_BYTES: usize = std::mem::size_of::<(RequestId, PageState)>();
+/// Tracked memory per stopped stream counted until it is gone.
+pub const ABANDONED_STREAM_RECORD_BYTES: usize =
+    2 * (std::mem::size_of::<StreamRef>() + std::mem::size_of::<LinkInstant>());
+
 #[derive(Clone, Debug, Default)]
 pub struct PageTable {
+    /// Requests not yet ended.
     requests: BTreeMap<RequestId, RequestEntry>,
+    /// The most recent endings, oldest first, at most
+    /// `REMEMBERED_ENDED_REQUESTS`; each state is `Ended`.
+    ended: VecDeque<(RequestId, PageState)>,
     abandoning: BTreeMap<StreamRef, LinkInstant>,
-    published: BTreeMap<RequestId, u32>,
     refused_events: u64,
 }
 
@@ -121,17 +139,42 @@ impl PageTable {
         Self::default()
     }
 
+    /// An open request's state, or a remembered ended one's.
     pub fn state(&self, request: RequestId) -> Option<&PageState> {
-        self.requests.get(&request).map(|entry| &entry.state)
+        match self.requests.get(&request) {
+            Some(entry) => Some(&entry.state),
+            None => self
+                .ended
+                .iter()
+                .find(|(ended, _)| *ended == request)
+                .map(|(_, state)| state),
+        }
     }
 
     pub fn refused_events(&self) -> u64 {
         self.refused_events
     }
 
-    /// How many times each request was handed on (never more than once).
+    /// How many times a request was handed on: once if it ended shown, as
+    /// a page is handed on only by the step that ends it shown.
     pub fn publications(&self, request: RequestId) -> u32 {
-        self.published.get(&request).copied().unwrap_or(0)
+        u32::from(matches!(
+            self.state(request),
+            Some(PageState::Ended(PageOutcome::Shown))
+        ))
+    }
+
+    /// Requests the table holds: open ones and remembered endings.
+    pub fn remembered_requests(&self) -> usize {
+        self.requests.len() + self.ended.len()
+    }
+
+    /// The table's own tracked memory: open entries, the list of endings
+    /// and the stopped streams still counted.
+    pub fn tracked_bytes(&self) -> usize {
+        self.requests.len() * OPEN_REQUEST_RECORD_BYTES
+            + self.ended.capacity() * ENDED_REQUEST_RECORD_BYTES
+            + self.abandoning.len() * ABANDONED_STREAM_RECORD_BYTES
     }
 
     pub fn reading_count(&self) -> usize {
@@ -186,10 +229,7 @@ impl PageTable {
 
     /// Requests still open (not ended).
     pub fn open_requests(&self) -> impl Iterator<Item = RequestId> + '_ {
-        self.requests
-            .iter()
-            .filter(|(_, entry)| !matches!(entry.state, PageState::Ended(_)))
-            .map(|(request, _)| *request)
+        self.requests.keys().copied()
     }
 
     /// The oldest asked request, if a read could start for it now given
@@ -223,10 +263,24 @@ impl PageTable {
     }
 
     fn end(&mut self, request: RequestId, end: PageEnd) -> PageEffect {
-        if let Some(entry) = self.requests.get_mut(&request) {
-            entry.state = PageState::Ended(PageOutcome::Ended(end.clone()));
-        }
+        self.retire(request, PageOutcome::Ended(end.clone()));
         PageEffect::Ended { request, end }
+    }
+
+    /// Moves an open request to the remembered endings, forgetting the
+    /// oldest ending past the limit.
+    fn retire(&mut self, request: RequestId, outcome: PageOutcome) {
+        if self.requests.remove(&request).is_none() {
+            return;
+        }
+        if self.ended.len() >= REMEMBERED_ENDED_REQUESTS {
+            self.ended.pop_front();
+        }
+        self.ended.push_back((request, PageState::Ended(outcome)));
+    }
+
+    fn is_remembered_ending(&self, request: RequestId) -> bool {
+        self.ended.iter().any(|(ended, _)| *ended == request)
     }
 
     fn abandon(&mut self, stream: StreamRef, now: LinkInstant) -> PageEffect {
@@ -236,7 +290,7 @@ impl PageTable {
 
     /// The screen asks. A newer search cancels every older open search.
     pub fn ask(&mut self, request: RequestId, kind: PageKind, now: LinkInstant) -> Vec<PageEffect> {
-        if self.requests.contains_key(&request) {
+        if self.requests.contains_key(&request) || self.is_remembered_ending(request) {
             return self.refuse();
         }
         let mut effects = Vec::new();
@@ -244,9 +298,7 @@ impl PageTable {
             let older: Vec<RequestId> = self
                 .requests
                 .iter()
-                .filter(|(_, entry)| {
-                    entry.kind == PageKind::Search && !matches!(entry.state, PageState::Ended(_))
-                })
+                .filter(|(_, entry)| entry.kind == PageKind::Search)
                 .map(|(older, _)| *older)
                 .collect();
             for older in older {
@@ -386,17 +438,19 @@ impl PageTable {
             )];
         }
         let page = page.clone();
-        entry.state = PageState::Ended(PageOutcome::Shown);
-        *self.published.entry(request).or_insert(0) += 1;
+        self.retire(request, PageOutcome::Shown);
         vec![PageEffect::Publish { request, page }]
     }
 
     /// The screen cancels. Asked and handing-over requests end with nothing
     /// shown; a reading request's stream is shut for reading and its room is
     /// freed now, while the stream is counted until it is gone. A cancel
-    /// after the page was shown has no effect.
+    /// after a remembered ending has no effect.
     pub fn cancel(&mut self, request: RequestId, now: LinkInstant) -> Vec<PageEffect> {
         let Some(entry) = self.requests.get(&request) else {
+            if self.is_remembered_ending(request) {
+                return vec![PageEffect::Accepted];
+            }
             return self.refuse();
         };
         match entry.state.clone() {
@@ -478,11 +532,7 @@ impl PageTable {
 
     /// The earliest clock-driven step, if any.
     pub fn next_deadline(&self) -> Option<LinkInstant> {
-        let request_deadlines = self
-            .requests
-            .values()
-            .filter(|entry| !matches!(entry.state, PageState::Ended(_)))
-            .map(|entry| entry.deadline);
+        let request_deadlines = self.requests.values().map(|entry| entry.deadline);
         let release = self
             .abandoning
             .values()

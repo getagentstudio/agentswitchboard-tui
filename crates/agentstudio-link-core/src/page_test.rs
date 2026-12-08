@@ -279,6 +279,57 @@ fn a_checked_page_waiting_when_its_connection_is_lost_is_let_go_and_asked_again(
     assert_eq!(table.publications(RequestId(1)), 1);
 }
 
+/// 2,100 requests asked, read, checked and shown one after another: the
+/// table remembers at most `REMEMBERED_ENDED_REQUESTS` endings and its
+/// tracked memory stops growing; a recent request number asked again is
+/// still refused, and every request was shown once.
+#[test]
+fn ended_requests_are_remembered_up_to_a_fixed_number_and_memory_stays_bounded() {
+    let mut table = PageTable::new();
+    let mut tracked_after_the_limit = None;
+    for id in 1..=2_100u64 {
+        let request = RequestId(id);
+        table.ask(request, PageKind::History, at(id));
+        table
+            .start_reading(request, stream(1, id * 4), 10, at(id))
+            .unwrap();
+        table.stream_finished(stream(1, id * 4), Ok(whole_page()), at(id));
+        assert!(matches!(
+            table.hand_over(request, at(id)).as_slice(),
+            [PageEffect::Publish { .. }]
+        ));
+        assert_eq!(table.publications(request), 1, "request {id} shown once");
+        assert!(table.remembered_requests() <= REMEMBERED_ENDED_REQUESTS);
+        if id == REMEMBERED_ENDED_REQUESTS as u64 {
+            tracked_after_the_limit = Some(table.tracked_bytes());
+        }
+    }
+    assert_eq!(table.remembered_requests(), REMEMBERED_ENDED_REQUESTS);
+    assert_eq!(
+        Some(table.tracked_bytes()),
+        tracked_after_the_limit,
+        "memory stopped growing at the limit"
+    );
+    assert!(
+        table.tracked_bytes() <= REMEMBERED_ENDED_REQUESTS * ENDED_REQUEST_RECORD_BYTES,
+        "{} B",
+        table.tracked_bytes()
+    );
+    // A recent number asked again is refused and changes nothing.
+    assert_eq!(
+        table.ask(RequestId(2_100), PageKind::History, at(3_000)),
+        vec![PageEffect::Refused]
+    );
+    assert_eq!(table.publications(RequestId(2_100)), 1);
+    assert_eq!(
+        table.cancel(RequestId(2_100), at(3_000)),
+        vec![PageEffect::Accepted],
+        "a cancel after a remembered ending has no effect"
+    );
+    // The oldest endings are forgotten.
+    assert_eq!(table.state(RequestId(1)), None);
+}
+
 #[test]
 fn a_newer_search_cancels_the_older_one() {
     let mut table = PageTable::new();

@@ -83,6 +83,15 @@ pub enum DaemonCommand {
         bytes: Vec<u8>,
         fin: bool,
     },
+    /// As `RawPageBytes`, acted on only by the side serving `connection`
+    /// (V13: one connection's late completion, written after another
+    /// connection's answer was shown).
+    RawPageBytesOnConnection {
+        connection: ConnectionNumber,
+        request: RequestId,
+        bytes: Vec<u8>,
+        fin: bool,
+    },
     /// Abandon a page stream's write half (a reset, so no clean finish).
     ResetPage { request: RequestId },
     /// The session stream loses one piece before the link: the next live
@@ -124,9 +133,24 @@ pub struct DaemonStats {
     pub offered_order: Vec<HistoryWrite>,
     /// The switch number the offers follow now, once any was applied.
     pub applied_switch: Option<u64>,
-    /// History bytes handed to the transport, in all: it grows only while
-    /// some page stream has send room (stream and connection credit).
+    /// History bytes offered to the transport, in all, counted when the
+    /// offer machine chose the write (before the transport took any of it).
     pub history_bytes_offered: u64,
+    /// Page bytes the transport accepted, per request: counted only after
+    /// `stream_send` returned them as written, so it grows only while that
+    /// page's stream and the connection have credit.
+    pub history_bytes_accepted: BTreeMap<RequestId, u64>,
+    /// Page streams whose last byte and clean finish the transport
+    /// accepted, in order, with the connection each was on.
+    pub page_finishes: Vec<PageFinish>,
+}
+
+/// A page stream the daemon finished: the transport accepted its last byte
+/// and its clean finish on this connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageFinish {
+    pub connection: Option<ConnectionNumber>,
+    pub request: RequestId,
 }
 
 /// One history write as the daemon made it.
@@ -154,6 +178,9 @@ enum DaemonStream {
 pub const LIVE_LANE_BOUND_BYTES: usize = 1024 * 1024;
 
 const READ_CHUNK: usize = 16 * 1024;
+/// Per-request records the daemon keeps for checks (accepted page bytes,
+/// page finishes): the most recent this many.
+pub(crate) const PAGE_RECORDS_KEPT: usize = 1024;
 
 pub struct DaemonLink {
     controls: NegativeControls,
@@ -565,7 +592,13 @@ impl DaemonLink {
                     bytes: write.bytes.len(),
                 });
             }
-            match transport.stream_send(write.stream_id, &write.bytes, false) {
+            let sent = transport.stream_send(write.stream_id, &write.bytes, false);
+            if write.history
+                && let Ok(accepted) = sent
+            {
+                self.history_accepted(write.stream_id, accepted);
+            }
+            match sent {
                 Ok(sent) if sent < write.bytes.len() => {
                     self.offers
                         .requeue_front(write.stream_id, write.bytes[sent..].to_vec());
@@ -595,20 +628,16 @@ impl DaemonLink {
                 request,
                 bytes,
                 fin,
+            } => self.raw_page_bytes(request, bytes, fin),
+            DaemonCommand::RawPageBytesOnConnection {
+                connection,
+                request,
+                bytes,
+                fin,
             } => {
-                let stream_id = self.streams.iter().find_map(|(stream_id, stream)| {
-                    matches!(stream, DaemonStream::ServingPage(serving) if *serving == request)
-                        .then_some(*stream_id)
-                });
-                if let Some(stream_id) = stream_id {
-                    self.finish_after_drain.remove(&stream_id);
-                    self.offers.discard_pending(stream_id);
-                    self.offers.enqueue(stream_id, bytes);
-                    if fin {
-                        self.finish_after_drain.insert(stream_id);
-                    }
+                if self.connection == Some(connection) {
+                    self.raw_page_bytes(request, bytes, fin);
                 }
-                let _ = transport;
             }
             DaemonCommand::ResetPage { request } => {
                 let stream_id = self.serving_stream(request);
@@ -668,6 +697,38 @@ impl DaemonLink {
         }
     }
 
+    /// Writes raw bytes on the stream serving `request`, finishing it after
+    /// them only if `fin`.
+    fn raw_page_bytes(&mut self, request: RequestId, bytes: Vec<u8>, fin: bool) {
+        if let Some(stream_id) = self.serving_stream(request) {
+            self.finish_after_drain.remove(&stream_id);
+            self.offers.discard_pending(stream_id);
+            self.offers.enqueue(stream_id, bytes);
+            if fin {
+                self.finish_after_drain.insert(stream_id);
+            }
+        }
+    }
+
+    /// Counts page bytes the transport took from a write: only what
+    /// `stream_send` returned as written, never a write it refused and the
+    /// offer machine put back.
+    fn history_accepted(&mut self, stream_id: u64, accepted: usize) {
+        if accepted == 0 {
+            return;
+        }
+        if let Some(DaemonStream::ServingPage(request)) = self.streams.get(&stream_id) {
+            *self
+                .stats
+                .history_bytes_accepted
+                .entry(*request)
+                .or_insert(0) += accepted as u64;
+            if self.stats.history_bytes_accepted.len() > PAGE_RECORDS_KEPT {
+                self.stats.history_bytes_accepted.pop_first();
+            }
+        }
+    }
+
     fn serving_stream(&self, request: RequestId) -> Option<u64> {
         self.streams.iter().find_map(|(stream_id, stream)| {
             matches!(stream, DaemonStream::ServingPage(serving) if *serving == request)
@@ -687,6 +748,7 @@ impl DaemonLink {
             {
                 // The wrong build's single history writes, for V8's piece
                 // and order oracle.
+                self.history_accepted(stream_id, written);
                 self.stats.largest_history_write = self.stats.largest_history_write.max(written);
                 self.stats.history_bytes_offered += written as u64;
                 let on_screen = self.offers.applied().is_some_and(|focus| {
@@ -725,6 +787,15 @@ impl DaemonLink {
             if transport.stream_send(stream_id, &[], true).is_ok() {
                 self.finish_after_drain.remove(&stream_id);
                 self.offers.close_lane(stream_id);
+                if let Some(DaemonStream::ServingPage(request)) = self.streams.get(&stream_id) {
+                    self.stats.page_finishes.push(PageFinish {
+                        connection: self.connection,
+                        request: *request,
+                    });
+                    if self.stats.page_finishes.len() > PAGE_RECORDS_KEPT {
+                        self.stats.page_finishes.remove(0);
+                    }
+                }
             }
         }
     }
