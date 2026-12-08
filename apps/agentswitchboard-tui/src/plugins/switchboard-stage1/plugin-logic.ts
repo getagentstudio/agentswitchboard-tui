@@ -75,6 +75,11 @@ export interface PluginHostContext {
       readonly witnessAck: (input: Record<string, unknown>) => Promise<{ readonly recorded: boolean }>;
       readonly witnessAnswer: (input: Record<string, unknown>) => Promise<{ readonly accepted: boolean }>;
     };
+    readonly session?: {
+      readonly list?: (input: { readonly limit?: number }) => Promise<{
+        readonly data: readonly { readonly id: string }[];
+      }>;
+    };
   };
   readonly data: PluginHostData;
   readonly keymap: {
@@ -88,6 +93,11 @@ export interface PluginHostContext {
     readonly router: {
       readonly register: (page: { readonly name: string; readonly render: () => unknown }) => (() => void) | void;
       readonly navigate: (destination: { readonly type: "plugin"; readonly name: string }) => void;
+    };
+    readonly tabs?: {
+      readonly enabled?: () => boolean;
+      readonly list?: () => readonly { readonly sessionID: string; readonly active: boolean }[];
+      readonly open?: (sessionID: string) => boolean;
     };
   };
 }
@@ -203,6 +213,7 @@ export function attachStage1Plugin(
   const canAttachFirstLoad = typeof msg.sync === "function";
 
   const trackedLoads = new Map<string, TrackedLoad>();
+  const trackedKey = (sessionId: string, groupId: string): string => `${sessionId}:${groupId}`;
   const cleanups: (() => void)[] = [];
   const registerCleanup = (maybeDispose: (() => void) | void): void => {
     if (typeof maybeDispose === "function") cleanups.push(maybeDispose);
@@ -212,6 +223,18 @@ export function attachStage1Plugin(
     .status({ sessionId: "" })
     .then((response) => callbacks.onStatus(response))
     .catch((): void => {});
+
+  if (context.client.session?.list && context.ui.tabs?.enabled?.() && context.ui.tabs.open) {
+    const openTab = context.ui.tabs.open;
+    void context.client.session
+      .list({ limit: 50 })
+      .then((response) => {
+        for (const item of response.data) {
+          openTab(item.id);
+        }
+      })
+      .catch((): void => {});
+  }
 
   registerCleanup(
     context.data.on("rpc.switchboard.stage1.statusChanged", (event) => {
@@ -247,7 +270,7 @@ export function attachStage1Plugin(
           kind: begin.kind,
           state: "attaching",
         };
-        trackedLoads.set(begin.groupId, tracked);
+        trackedLoads.set(trackedKey(begin.sessionId, begin.groupId), tracked);
 
         const sendAck = (accepted: boolean, reason?: string): void => {
           void rpc
@@ -331,7 +354,9 @@ export function attachStage1Plugin(
       if (!isPluginWitnessCheckEvent(event.data)) return;
       const check = event.data;
       void (async (): Promise<void> => {
-        const tracked = check.groupId ? trackedLoads.get(check.groupId) : undefined;
+        const tracked = check.groupId
+          ? trackedLoads.get(trackedKey(check.sessionId, check.groupId))
+          : undefined;
         const deadline = performance.now() + 500;
         while (
           check.groupId &&

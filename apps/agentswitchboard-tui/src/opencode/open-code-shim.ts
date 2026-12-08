@@ -293,7 +293,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
         if (subroute === "/message") {
           const gate = gatesById.get(sessionId);
           if (!gate) return refuse(404, "NotFound", "Session gate unavailable");
-          return handleTranscriptPage(gate, options.events, options.trace, query, request.signal);
+          return handleTranscriptPage(sessionId, gate, options.events, options.trace, query, request.signal);
         }
         if (subroute.startsWith("/message/")) {
           const rawMsgId = subroute.slice("/message/".length);
@@ -428,6 +428,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
             : false;
           options.trace({
             kind: "witness-ack",
+            sessionId: decoded.sessionId,
             groupId: decoded.groupId,
             accepted: decoded.accepted,
             recorded,
@@ -456,6 +457,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
           }
           options.trace({
             kind: "witness-answer",
+            sessionId: decoded.sessionId,
             groupId: decoded.groupId ?? "",
             markerNonce: decoded.markerNonce,
             matched: decoded.matched,
@@ -500,6 +502,7 @@ function sessionMatches(query: URLSearchParams, session: SessionInfo): boolean {
 }
 
 async function handleTranscriptPage(
+  sessionId: string,
   gate: SessionPublicationGate,
   events: OpenCodeStream,
   trace: CompositionTrace,
@@ -516,6 +519,7 @@ async function handleTranscriptPage(
   const answer = await gate.handlePageRequest({ limit, order, cursor, type, signal });
   trace({
     kind: "page-served",
+    sessionId,
     status: answer.status,
     rows: answer.data?.length ?? 0,
     hasNextCursor: answer.nextCursor !== undefined,

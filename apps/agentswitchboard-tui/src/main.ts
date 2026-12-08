@@ -11,6 +11,9 @@ import type { PluginApprovalState } from "#app/plugins/generated-plugin-contract
 const absolutePath = Schema.String.check(Schema.makeFilter(isAbsolute));
 const launchArguments = Schema.Struct({
   session: Schema.String.check(Schema.isMinLength(1)),
+  "extra-session": Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+  ),
   "gateway-socket": absolutePath,
   "fixture-ide-port": Schema.optionalKey(
     Schema.NumberFromString.check(
@@ -53,6 +56,7 @@ async function main(): Promise<void> {
   const parsed = parseArgs({
     options: {
       session: { type: "string" },
+      "extra-session": { type: "string", multiple: true },
       "gateway-socket": { type: "string" },
       "fixture-ide-port": { type: "string" },
       trace: { type: "string" },
@@ -90,6 +94,7 @@ async function main(): Promise<void> {
       const { renderAttachment } = await import("#app/opencode/render-attachment");
       await renderAttachment({
         sessionId: args.session,
+        extraSessions: args["extra-session"],
         createPort: (platformFetch) =>
           createGatewayAttachment(
             createGatewayClient({ socketPath: args["gateway-socket"], platformFetch, trace }),

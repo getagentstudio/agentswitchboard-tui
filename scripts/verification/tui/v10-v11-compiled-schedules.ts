@@ -65,25 +65,84 @@ export async function runCompiledV10AndV11Schedules(
   try {
     terminal = new TerminalHarness(app, temporary, evidence);
 
-    // Schedule E (V10): Drop compiled agstui's OWN screen SSE stream (NOT gateway) via SIGUSR2
-    // -> verify same PID stays alive, OpenCode reconnects /api/event, voids gen-1, reloads open
-    // session tab via GET /api/session/:id/message (pageRequests 1 -> 2), and confirms gen-2 digest!
+    // Schedule E (R27 / V10): TWO open session tabs (ses_fixture + ses_second).
+    // Drop compiled agstui's OWN screen SSE stream (NOT gateway) via SIGUSR2
+    // -> verify same PID stays alive, OpenCode reconnects /api/event, voids gen-1 on BOTH tabs,
+    // reloads BOTH open tabs via GET /api/session/:id/message (pageRequests 1 -> 2 on each),
+    // and confirms fresh gen-2 digests at pos=30 on BOTH tabs with 0 tui-errors!
     const sockE = join(temporary, "v10e.sock");
-    const initialE = makeSimpleHistory();
-    gwE = startScriptedUnixGateway({ socketPath: sockE, history: initialE });
-    const paneE = terminal.launch("v10-schedule-e", sockE);
+    const initialTab1 = makeSimpleHistory();
+    const initialTab2: ScriptedRecord[] = [
+      {
+        sequence: 10n,
+        event: {
+          kind: "sessionItem",
+          item: {
+            id: "tab2_u1",
+            turn: "t_tab2",
+            order: "1",
+            firstSeenAtMs: 1_700_000_000_000,
+            body: {
+              kind: "user",
+              body: { kind: "message", sender: "", text: { cut: false, text: "Tab 2 initial prompt" } },
+            },
+          },
+        },
+      },
+      {
+        sequence: 20n,
+        event: {
+          kind: "sessionItem",
+          item: {
+            id: "tab2_a1",
+            turn: "t_tab2",
+            order: "2",
+            firstSeenAtMs: 1_700_000_000_001,
+            body: {
+              kind: "assistant",
+              group: { id: "tab2_grp_1", order: "2" },
+              body: { kind: "message", text: { cut: false, text: "Tab 2 initial assistant row" } },
+            },
+          },
+        },
+      },
+    ];
+    gwE = startScriptedUnixGateway({
+      socketPath: sockE,
+      history: initialTab1,
+      sessionHistories: {
+        ses_fixture: initialTab1,
+        ses_second: initialTab2,
+      },
+    });
+    const paneE = terminal.launch("v10-schedule-e", sockE, ["--extra-session", "ses_second"]);
     await terminal.visible(
       paneE,
       "v10-initial-cut20",
       "V12 witnessed history row",
       "Link: connected",
     );
-    const initialAnswerE = await until(
-      "compiled V10 Schedule E initial gen-1 cut-20 witness-answer",
+    const initialAnswerTab1 = await until(
+      "compiled V10 Schedule E tab-1 initial gen-1 cut-20 witness-answer",
       (): Record<string, unknown> | undefined =>
         appTrace(paneE).find(
           (ev) =>
             ev.kind === "witness-answer" &&
+            ev.sessionId === "ses_fixture" &&
+            ev.matched === true &&
+            ev.accepted === true &&
+            ev.positionFrozen === false &&
+            ev.confirmedPosition === "20" &&
+            Number(ev.generation ?? 0) === 1,
+        ),
+    );
+    const initialAnswerTab2 = await until(
+      "compiled V10 Schedule E tab-2 initial gen-1 cut-20 witness-answer",
+      (): Record<string, unknown> | undefined =>
+        appTrace(paneE).find(
+          (ev) =>
+            ev.kind === "witness-answer" &&
+            ev.sessionId === "ses_second" &&
             ev.matched === true &&
             ev.accepted === true &&
             ev.positionFrozen === false &&
@@ -92,16 +151,22 @@ export async function runCompiledV10AndV11Schedules(
         ),
     );
     const pidBeforeDrop = terminal.verifyRunning(paneE);
-    const pagesBeforeDrop = gwE.pageRequests;
+    const tab1PagesBefore = gwE.pageRequestsFor("ses_fixture");
+    const tab2PagesBefore = gwE.pageRequestsFor("ses_second");
     must(
-      pagesBeforeDrop === 1,
-      `V10 Schedule E expected 1 initial page request, got ${pagesBeforeDrop}`,
+      tab1PagesBefore === 1 && tab2PagesBefore === 1,
+      `V10 Schedule E expected 1 initial page per tab, got tab1=${tab1PagesBefore} tab2=${tab2PagesBefore}`,
     );
 
-    // Update gateway history ONLY (no live push) so the TUI can only render seq 30 by reloading!
-    gwE.setHistory([
-      ...initialE,
-      makeFollowupRow(30n, "v10_a2", "V10 reloaded after screen SSE reconnect"),
+    // Update gateway history ONLY for BOTH tabs (no live push) so both tabs can only reach
+    // pos=30 by reloading via GET /api/session/:id/message after screen SSE reconnect!
+    gwE.setSessionHistory("ses_fixture", [
+      ...initialTab1,
+      makeFollowupRow(30n, "v10_t1_a2", "V10 tab-1 reloaded after screen SSE reconnect"),
+    ]);
+    gwE.setSessionHistory("ses_second", [
+      ...initialTab2,
+      makeFollowupRow(30n, "v10_t2_a2", "V10 tab-2 reloaded after screen SSE reconnect"),
     ]);
     process.kill(pidBeforeDrop, "SIGUSR2");
 
@@ -109,15 +174,30 @@ export async function runCompiledV10AndV11Schedules(
       paneE,
       "v10-reloaded-cut30",
       "V12 witnessed history row",
-      "V10 reloaded after screen SSE reconnect",
+      "V10 tab-1 reloaded after screen SSE reconnect",
       "Link: connected",
     );
-    const reconnectAnswerE = await until(
-      "compiled V10 Schedule E gen-2 witness-answer after screen SSE reconnect",
+    const reconnectAnswerTab1 = await until(
+      "compiled V10 Schedule E tab-1 gen-2 witness-answer after screen SSE reconnect",
       (): Record<string, unknown> | undefined =>
         appTrace(paneE).find(
           (ev) =>
             ev.kind === "witness-answer" &&
+            ev.sessionId === "ses_fixture" &&
+            ev.matched === true &&
+            ev.accepted === true &&
+            ev.positionFrozen === false &&
+            ev.confirmedPosition === "30" &&
+            Number(ev.generation ?? 0) >= 2,
+        ),
+    );
+    const reconnectAnswerTab2 = await until(
+      "compiled V10 Schedule E tab-2 gen-2 witness-answer after screen SSE reconnect",
+      (): Record<string, unknown> | undefined =>
+        appTrace(paneE).find(
+          (ev) =>
+            ev.kind === "witness-answer" &&
+            ev.sessionId === "ses_second" &&
             ev.matched === true &&
             ev.accepted === true &&
             ev.positionFrozen === false &&
@@ -130,10 +210,16 @@ export async function runCompiledV10AndV11Schedules(
       pidAfterDrop === pidBeforeDrop,
       `V10 Schedule E PID changed across SSE reconnect: ${pidBeforeDrop} -> ${pidAfterDrop}`,
     );
-    const pagesAfterDrop = gwE.pageRequests;
+    const tab1PagesAfter = gwE.pageRequestsFor("ses_fixture");
+    const tab2PagesAfter = gwE.pageRequestsFor("ses_second");
     must(
-      pagesAfterDrop === 2,
-      `V10 Schedule E expected pageRequests=2 after tab reload, got ${pagesAfterDrop}`,
+      tab1PagesAfter === 2 && tab2PagesAfter === 2,
+      `V10 Schedule E expected 2 page requests per tab after reconnect, got tab1=${tab1PagesAfter} tab2=${tab2PagesAfter}`,
+    );
+    must(
+      reconnectAnswerTab1.actualDigest !== initialAnswerTab1.actualDigest &&
+        reconnectAnswerTab2.actualDigest !== initialAnswerTab2.actualDigest,
+      "V10 Schedule E expected fresh gen-2 digests on both reloaded tabs",
     );
     await terminal.detach(paneE);
     const traceE = appTrace(paneE);
@@ -141,25 +227,38 @@ export async function runCompiledV10AndV11Schedules(
     const sseReconnectIdx = traceE.findIndex(
       (ev) => ev.kind === "sse-connected" && ev.reconnect === true,
     );
-    const staleReconnect = traceE.find(
+    const staleTab1 = traceE.find(
       (ev) =>
         ev.kind === "witness-stale" &&
+        ev.sessionId === "ses_fixture" &&
         ev.reason === "screen-stream-reconnected" &&
         ev.refreshNow === true,
     );
-    const pagesServedE = traceE.filter((ev) => ev.kind === "page-served" && ev.status === 200);
+    const staleTab2 = traceE.find(
+      (ev) =>
+        ev.kind === "witness-stale" &&
+        ev.sessionId === "ses_second" &&
+        ev.reason === "screen-stream-reconnected" &&
+        ev.refreshNow === true,
+    );
+    const pagesServedTab1 = traceE.filter(
+      (ev) => ev.kind === "page-served" && ev.sessionId === "ses_fixture" && ev.status === 200,
+    );
+    const pagesServedTab2 = traceE.filter(
+      (ev) => ev.kind === "page-served" && ev.sessionId === "ses_second" && ev.status === 200,
+    );
     const errorsE = traceE.filter((ev) => ev.kind === "tui-error");
     must(
       sseClosedIdx >= 0 && sseReconnectIdx > sseClosedIdx,
       `V10 Schedule E missing sse-closed -> sse-connected(reconnect=true): closed=${sseClosedIdx} reconnect=${sseReconnectIdx}`,
     );
     must(
-      staleReconnect !== undefined,
-      `V10 Schedule E missing screen-stream-reconnected stale event: ${JSON.stringify(traceE)}`,
+      staleTab1 !== undefined && staleTab2 !== undefined,
+      `V10 Schedule E missing screen-stream-reconnected stale event for both tabs: ${JSON.stringify(traceE)}`,
     );
     must(
-      pagesServedE.length === 2,
-      `V10 Schedule E expected 2 served transcript pages, got ${pagesServedE.length}`,
+      pagesServedTab1.length === 2 && pagesServedTab2.length === 2,
+      `V10 Schedule E expected 2 served transcript pages per tab, got tab1=${pagesServedTab1.length} tab2=${pagesServedTab2.length}`,
     );
     must(
       errorsE.length === 0,
@@ -168,17 +267,21 @@ export async function runCompiledV10AndV11Schedules(
     gwE.stop();
     gwE = undefined;
     v10v11Steps.push({
-      step: "compiled-v10-schedule-e-screen-sse-reconnect",
+      step: "compiled-v10-schedule-e-two-tab-screen-sse-reconnect",
       pid: pidAfterDrop,
-      pageRequests: 2,
+      tab1Pages: tab1PagesAfter,
+      tab2Pages: tab2PagesAfter,
       sseClosedIdx,
       sseReconnectIdx,
-      initialAnswerE,
-      staleReconnect,
-      reconnectAnswerE,
+      initialAnswerTab1,
+      initialAnswerTab2,
+      staleTab1,
+      staleTab2,
+      reconnectAnswerTab1,
+      reconnectAnswerTab2,
     });
     outcomes.push(
-      `V10 compiled Schedule E (screen SSE reconnect): same PID=${pidAfterDrop} reconnected /api/event (${sseClosedIdx}<${sseReconnectIdx}), reloaded open tab (pages 1->2), voided gen=1, confirmed gen=${String(reconnectAnswerE.generation)} confirmedPosition=30`,
+      `V10 compiled Schedule E (two-tab screen SSE reconnect): same PID=${pidAfterDrop} reconnected /api/event (${sseClosedIdx}<${sseReconnectIdx}), reloaded BOTH open tabs (ses_fixture pages 1->2, ses_second pages 1->2), voided gen=1, confirmed gen=${String(reconnectAnswerTab1.generation)}/${String(reconnectAnswerTab2.generation)} pos=30`,
     );
 
     // Schedule F (V11): Observe compiled TUI footer transitions on a VALID lag frame with a

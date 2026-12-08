@@ -9,6 +9,7 @@ export interface ScriptedRecord {
 export interface ScriptedGatewayOptions {
   readonly socketPath: string;
   readonly history: readonly ScriptedRecord[];
+  readonly sessionHistories?: Readonly<Record<string, readonly ScriptedRecord[]>>;
   readonly epoch?: bigint;
   readonly inspectDelayMs?: number;
   readonly pageDelayMs?: number;
@@ -19,7 +20,9 @@ export interface ScriptedGatewayOptions {
 export interface ScriptedGatewayHandle {
   readonly socketPath: string;
   readonly pageRequests: number;
+  pageRequestsFor(sessionId: string): number;
   setHistory(next: readonly ScriptedRecord[]): void;
+  setSessionHistory(sessionId: string, next: readonly ScriptedRecord[]): void;
   setDelays(delays: { readonly inspectDelayMs?: number; readonly pageDelayMs?: number }): void;
   pushLive(record: ScriptedRecord): void;
   pushGap(reason: "lag" | "epoch"): void;
@@ -58,11 +61,17 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
   const activeControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const pendingLiveBeforeAttach: ScriptedRecord[] = [];
   let history: readonly ScriptedRecord[] = [...options.history];
+  const sessionHistories = new Map<string, readonly ScriptedRecord[]>(
+    Object.entries(options.sessionHistories ?? {}),
+  );
+  const historyFor = (sessionId: string): readonly ScriptedRecord[] =>
+    sessionHistories.get(sessionId) ?? history;
   let lastEmittedSequence =
     history.length > 0 ? history[history.length - 1]!.sequence : 0n;
   let inspectDelayMs = options.inspectDelayMs ?? 0;
   let pageDelayMs = options.pageDelayMs ?? 0;
   let pageRequests = 0;
+  const pageRequestsBySession = new Map<string, number>();
 
   const enqueueToObservers = (text: string): void => {
     const bytes = encoder.encode(text);
@@ -94,10 +103,15 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
 
       const tool = body.params?.name;
       const args = body.params?.arguments ?? {};
-      const target = args.target ?? {
+      const target = (args.target as { readonly sessionId?: string } | undefined) ?? {
         endpoint: { serviceId: "00000000-0000-4000-8000-000000000001", endpointId: "claude-local" },
         sessionId: "ses_fixture",
       };
+      const sessionId =
+        typeof target.sessionId === "string" && target.sessionId.length > 0
+          ? target.sessionId
+          : "ses_fixture";
+      const sessionHistory = historyFor(sessionId);
 
       if (tool === "provider_session_inspect") {
         if (inspectDelayMs > 0) {
@@ -125,6 +139,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
 
       if (tool === "session_read_page") {
         pageRequests += 1;
+        pageRequestsBySession.set(sessionId, (pageRequestsBySession.get(sessionId) ?? 0) + 1);
         const beforeRaw = args.beforeSequence;
         const beforeSequence =
           typeof beforeRaw === "number" || typeof beforeRaw === "string"
@@ -137,12 +152,12 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
         }
         const eligible =
           beforeSequence !== undefined
-            ? history.filter((rec) => rec.sequence < beforeSequence)
-            : [...history];
+            ? sessionHistory.filter((rec) => rec.sequence < beforeSequence)
+            : [...sessionHistory];
         const slice = eligible.slice(-limit);
         const hasMore = eligible.length > slice.length;
         const asOfSequence =
-          history.length > 0 ? history[history.length - 1]!.sequence : 0n;
+          sessionHistory.length > 0 ? sessionHistory[sessionHistory.length - 1]!.sequence : 0n;
         return jsonRpcToolResult(body.id, {
           target,
           epoch,
@@ -169,7 +184,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
               controller.close();
               return;
             }
-            for (const rec of history) {
+            for (const rec of sessionHistory) {
               controller.enqueue(
                 encoder.encode(
                   formatSseFrame("item", {
@@ -181,7 +196,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
               );
             }
             const cutSeq =
-              history.length > 0 ? history[history.length - 1]!.sequence : 0n;
+              sessionHistory.length > 0 ? sessionHistory[sessionHistory.length - 1]!.sequence : 0n;
             lastEmittedSequence = cutSeq;
             controller.enqueue(
               encoder.encode(
@@ -227,8 +242,14 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
     get pageRequests(): number {
       return pageRequests;
     },
+    pageRequestsFor(targetSessionId: string): number {
+      return pageRequestsBySession.get(targetSessionId) ?? 0;
+    },
     setHistory(next: readonly ScriptedRecord[]): void {
       history = [...next];
+    },
+    setSessionHistory(targetSessionId: string, next: readonly ScriptedRecord[]): void {
+      sessionHistories.set(targetSessionId, [...next]);
     },
     setDelays(delays): void {
       if (delays.inspectDelayMs !== undefined) inspectDelayMs = delays.inspectDelayMs;

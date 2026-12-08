@@ -324,18 +324,22 @@ export async function runCompiledV12ScriptedFaultSchedules(
       `V12 compiled Schedule B (F4): declined ACK returned HTTP 503 (pos=0) then auto-refreshed to confirmedPosition=${String(recoveredB.confirmedPosition)}`,
     );
 
-    // Schedule C (F4 negatives):
+    // Schedule C (V12 negatives):
     // 1. Wrong bound nonce rejected WHILE active marker mk_1_1 is outstanding (pos=0), THEN valid
     //    reply consumes mk_1_1 (pos=40), THEN reused replay of mk_1_1 is rejected (pos=40).
-    // 2. Independent R53 store-divergence probe driven purely by the test-only extra plugin
-    //    (ZERO production CLI fault flags!) on live-batch check mk_1_2 -> shim detects mismatch
-    //    (matched=false), freezes pos=40, bumps gen=2, and real Stage 1 plugin heals to pos=50!
+    // 2. Real stock `switchboard.stage1` plugin rejecting an ACTUALLY DIVERGED live Solid store:
+    //    on live-batch check mk_1_2, the test-only extra plugin mutates the tool output in place
+    //    with same-length different content ("multipart-ok" -> "MULTIPART-XX", length 12, identical
+    //    message count, IDs, and text lengths) via `solid-js/store` `unwrap()` WITHOUT answering
+    //    `witnessAnswer` itself. The REAL stock plugin computes a non-zero mismatched SHA-256
+    //    digest, answers `matched: false`, freezes pos=40, and heals via gen-2 repair to pos=50!
     const sockC = join(temporary, "v12c.sock");
     const mpInitial = makeMultiPartHistory();
     gwC = startScriptedUnixGateway({ socketPath: sockC, history: mpInitial });
     const nonceProbePlugin = writeFaultPlugin(
       join(temporary, "v12-nonce-probe"),
-      `export default {
+      `import { unwrap } from "solid-js/store";
+export default {
   id: "v12.fault.nonceProbe",
   setup(ctx) {
     const rpc = ctx.client.rpc({
@@ -368,14 +372,21 @@ export async function runCompiledV12ScriptedFaultSchedules(
         return;
       }
       if (checkCount === 2) {
-        // Independent R53 tampered-digest mismatch on live-batch mk_1_2 -> freezes pos=40, triggers gen-2 repair.
-        void rpc.witnessAnswer({
-          ...base,
-          markerNonce: c.markerNonce,
-          matched: false,
-          actualDigest: "0000000000000000000000000000000000000000000000000000000000000000",
-          detail: "v12-injected-store-divergence",
-        });
+        // Mutate OpenCode's live Solid store in place (same-length different tool output,
+        // identical IDs & text lengths) and let the REAL stock switchboard.stage1 plugin reject it!
+        const rawMessages = unwrap(ctx.data.session.message.list(c.sessionId));
+        for (const msg of rawMessages) {
+          if (msg.type !== "assistant" || !Array.isArray(msg.content)) continue;
+          for (const part of msg.content) {
+            if (part.type === "tool" && part.state && Array.isArray(part.state.content)) {
+              for (const block of part.state.content) {
+                if (block.type === "text" && typeof block.text === "string" && block.text.length > 0) {
+                  block.text = "X".repeat(block.text.length);
+                }
+              }
+            }
+          }
+        }
       }
     });
   },
@@ -482,29 +493,39 @@ export async function runCompiledV12ScriptedFaultSchedules(
       "Multipart second healed",
     );
     const traceC = appTrace(paneC);
-    const wrongStore = traceC.find(
+    const check2 = traceC.find((ev) => ev.kind === "witness-check" && ev.markerNonce === "mk_1_2");
+    const mk2Answers = traceC.filter(
+      (ev) => ev.kind === "witness-answer" && ev.markerNonce === "mk_1_2",
+    );
+    const wrongStore = mk2Answers.find(
       (ev) =>
-        ev.kind === "witness-answer" &&
         ev.matched === false &&
         ev.accepted === true &&
         ev.positionFrozen === true &&
         ev.confirmedPosition === "40",
     );
+    const actualDigest = typeof wrongStore?.actualDigest === "string" ? wrongStore.actualDigest : "";
+    const expectDigest2 = typeof check2?.expectDigest === "string" ? check2.expectDigest : "";
     must(
-      wrongStore !== undefined,
-      `Schedule C missing independent R53 wrong-store detection: ${JSON.stringify(traceC)}`,
+      mk2Answers.length === 1 &&
+        wrongStore !== undefined &&
+        /^[0-9a-f]{64}$/.test(actualDigest) &&
+        actualDigest !== "0".repeat(64) &&
+        actualDigest !== expectDigest2,
+      `Schedule C real stock-plugin divergent-store check failed (mk2Answers=${mk2Answers.length}, actual=${actualDigest}, expect=${expectDigest2}): ${JSON.stringify(traceC)}`,
     );
     await terminal.detach(paneC);
     gwC.stop();
     gwC = undefined;
     v12Steps.push({
-      step: "compiled-v12-schedule-c-nonce-and-r53",
+      step: "compiled-v12-schedule-c-nonce-and-real-store-divergence",
       ordering: { checkIdx, wrongActiveIdx, validConsumeIdx, replayIdx },
+      check2ExpectDigest: expectDigest2,
       wrongStore,
       recoveredC,
     });
     outcomes.push(
-      `V12 compiled Schedule C (F4): active wrong nonce rejected before consume (${checkIdx}<${wrongActiveIdx}<${validConsumeIdx}<${replayIdx}), independent R53 mismatch froze pos=40, gen=${String(recoveredC.generation)} healed to confirmedPosition=${String(recoveredC.confirmedPosition)}`,
+      `V12 compiled Schedule C (F4): active wrong nonce rejected before consume (${checkIdx}<${wrongActiveIdx}<${validConsumeIdx}<${replayIdx}), real stock plugin rejected same-length mutated tool body (non-zero digest mismatch, froze pos=40), gen=${String(recoveredC.generation)} healed to confirmedPosition=${String(recoveredC.confirmedPosition)}`,
     );
 
     // Schedule D (F4): Real >512 KiB item through compiled Rust `agentstudio-gateway --oversized-fixture`!

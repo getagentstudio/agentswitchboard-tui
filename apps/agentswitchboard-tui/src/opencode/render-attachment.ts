@@ -23,11 +23,17 @@ import {
 } from "#app/plugins/generated-plugin-contract";
 import { materializeStage1Plugin } from "#app/plugins/plugin-materializer";
 import { SessionProjection } from "#app/session/session-projection";
-import type { SessionAttachmentPort } from "#app/session/session-attachment";
+import type {
+  AttachedSession,
+  AttachmentObservation,
+  SessionAttachment,
+  SessionAttachmentPort,
+} from "#app/session/session-attachment";
 import type { LaunchProfile } from "#app/launch/launch-profile";
 
 interface RenderOptions {
   readonly sessionId: string;
+  readonly extraSessions?: readonly string[];
   readonly createPort: (platformFetch: typeof fetch) => SessionAttachmentPort;
   readonly profile: LaunchProfile;
   readonly trace: CompositionTrace;
@@ -133,6 +139,12 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       let gateRef: SessionPublicationGate | undefined;
       let pluginWitnessActive = false;
       let awaitingCatchUpConfirm = false;
+      const additionalSessions: AttachedSession[] = [];
+      const additionalGates = new Map<string, SessionPublicationGate>();
+      const extraAttachments: {
+        readonly attachment: SessionAttachment;
+        readonly reader: ReadableStreamDefaultReader<AttachmentObservation>;
+      }[] = [];
 
       const events = new OpenCodeStream(
         options.trace,
@@ -141,9 +153,73 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         {
           onReconnect: (): void => {
             gateRef?.onScreenStreamReconnect();
+            for (const extraGate of additionalGates.values()) {
+              extraGate.onScreenStreamReconnect();
+            }
           },
         },
       );
+
+      const createGateForSession = (
+        sessionInfo: AttachedSession,
+        epoch: bigint,
+        readerForPages: GatewayPageReader,
+      ): SessionPublicationGate => {
+        const sessionGate = new SessionPublicationGate({
+          sessionId: sessionInfo.id,
+          sessionTitle: sessionInfo.title,
+          binding: {
+            machineId: "local-gateway",
+            consumerId: `tui-${process.pid}`,
+            linkId: "local-unix-socket",
+            attachmentId: `${sessionInfo.id}-${epoch.toString()}`,
+            historyId: `epoch-${epoch.toString()}`,
+          },
+          pageReader: readerForPages,
+          channel: {
+            enabled: (): boolean => pluginWitnessActive,
+            emitBegin: (begin): void => {
+              options.trace({
+                kind: "witness-begin",
+                sessionId: begin.sessionId,
+                groupId: begin.groupId,
+                loadKind: begin.kind,
+                generation: begin.generation,
+              });
+              events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessBegin", begin);
+            },
+            emitCheck: (check): void => {
+              options.trace({
+                kind: "witness-check",
+                sessionId: check.sessionId,
+                groupId: check.groupId ?? "",
+                markerNonce: check.markerNonce,
+                rangeStart: check.rangeStart,
+                rangeEnd: check.rangeEnd,
+                expectDigest: check.expectDigest,
+                generation: check.generation,
+              });
+              events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessCheck", check);
+            },
+            emitStale: (sessionId, reason, refreshNow): void => {
+              options.trace({ kind: "witness-stale", sessionId, reason, refreshNow });
+              events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", {
+                sessionId,
+                reason,
+                refreshNow,
+              });
+            },
+            publishLiveEvent: (sessionId, event): void => {
+              events.publish(sessionId, event, {
+                planTextUpdate: (messageId, fullText, isLastTextPart) =>
+                  sessionGate.planTextUpdate(messageId, fullText, isLastTextPart),
+                isMessageLoaded: (messageId) => sessionGate.hasLoadedMessage(messageId),
+              });
+            },
+          },
+        });
+        return sessionGate;
+      };
 
       const pageReader: GatewayPageReader = {
         readPage(query, signal) {
@@ -154,63 +230,41 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         },
       };
 
-      const gate = new SessionPublicationGate({
-        sessionId: snapshot.session.id,
-        sessionTitle: snapshot.session.title,
-        binding: {
-          machineId: "local-gateway",
-          consumerId: `tui-${process.pid}`,
-          linkId: "local-unix-socket",
-          attachmentId: `${snapshot.session.id}-${snapshot.cursor.epoch.toString()}`,
-          historyId: `epoch-${snapshot.cursor.epoch.toString()}`,
-        },
-        pageReader,
-        channel: {
-          enabled: (): boolean => pluginWitnessActive,
-          emitBegin: (begin): void => {
-            options.trace({
-              kind: "witness-begin",
-              groupId: begin.groupId,
-              loadKind: begin.kind,
-              generation: begin.generation,
-            });
-            events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessBegin", begin);
-          },
-          emitCheck: (check): void => {
-            options.trace({
-              kind: "witness-check",
-              groupId: check.groupId ?? "",
-              markerNonce: check.markerNonce,
-              rangeStart: check.rangeStart,
-              rangeEnd: check.rangeEnd,
-              expectDigest: check.expectDigest,
-              generation: check.generation,
-            });
-            events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessCheck", check);
-          },
-          emitStale: (sessionId, reason, refreshNow): void => {
-            options.trace({ kind: "witness-stale", sessionId, reason, refreshNow });
-            events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", {
-              sessionId,
-              reason,
-              refreshNow,
-            });
-          },
-          publishLiveEvent: (sessionId, event): void => {
-            events.publish(sessionId, event, {
-              planTextUpdate: (messageId, fullText, isLastTextPart) =>
-                gate.planTextUpdate(messageId, fullText, isLastTextPart),
-              isMessageLoaded: (messageId) => gate.hasLoadedMessage(messageId),
-            });
-          },
-        },
-      });
+      const gate = createGateForSession(snapshot.session, snapshot.cursor.epoch, pageReader);
       gateRef = gate;
+
+      for (const extraSessionId of options.extraSessions ?? []) {
+        if (extraSessionId === snapshot.session.id || additionalGates.has(extraSessionId)) continue;
+        const extraAdmission = await port.open(extraSessionId);
+        if (extraAdmission.kind === "denied") {
+          throw new Error(`Extra session ${extraSessionId} is unavailable`);
+        }
+        const extraAttachment = extraAdmission.attachment;
+        const extraReader = extraAttachment.observations.getReader();
+        extraAttachments.push({ attachment: extraAttachment, reader: extraReader });
+        const extraInitial = await extraReader.read();
+        if (extraInitial.done || extraInitial.value.kind !== "snapshot") {
+          throw new Error(`Extra session ${extraSessionId} ended before its initial snapshot`);
+        }
+        const extraSnap = extraInitial.value.snapshot;
+        const extraPageReader: GatewayPageReader = extraAttachment.pageReader ?? {
+          readPage(): Promise<never> {
+            return Promise.reject(new Error("Extra gateway page reader is unavailable"));
+          },
+        };
+        additionalSessions.push(extraSnap.session);
+        additionalGates.set(
+          extraSnap.session.id,
+          createGateForSession(extraSnap.session, extraSnap.cursor.epoch, extraPageReader),
+        );
+      }
 
       const shim = createOpenCodeShimWithController({
         attached: snapshot.session,
+        additionalSessions,
         temporaryDirectory: options.profile.temporary,
         publicationGate: gate,
+        additionalGates,
         events,
         trace: options.trace,
         pluginDirectory,
@@ -221,8 +275,12 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
           pluginWitnessActive = true;
           options.trace({ kind: "plugin-rpc", method });
         },
-        onWitnessConfirmed: (): void => {
-          if (awaitingCatchUpConfirm && !renderer.signal.aborted) {
+        onWitnessConfirmed: (confirmedSessionId): void => {
+          if (
+            confirmedSessionId === snapshot.session.id &&
+            awaitingCatchUpConfirm &&
+            !renderer.signal.aborted
+          ) {
             awaitingCatchUpConfirm = false;
             setLink({ kind: "connected" });
           }
@@ -409,6 +467,10 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         process.off("SIGUSR2", onResetScreenStream);
         activeAttachment.close();
         await activeReader.cancel().catch((): void => {});
+        for (const extra of extraAttachments) {
+          extra.attachment.close();
+          await extra.reader.cancel().catch((): void => {});
+        }
         await monitoring;
       }
     } finally {
