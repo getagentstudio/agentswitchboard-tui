@@ -792,6 +792,67 @@ fn gateway_queue_pages_of_empty_items_are_charged_their_slots_and_wait_for_the_s
     );
 }
 
+/// F12: requests 2 to 1,026 are asked, answered and shown in order, so
+/// request 2 is forgotten in full. Request 1, never asked before, is still
+/// asked of the daemon and shown once; a replay of request 2 asks nothing
+/// of the daemon and shows nothing again; the gateway stays within 3 MiB.
+#[test]
+fn gateway_queue_a_lower_number_never_asked_is_taken_while_a_forgotten_one_is_refused() {
+    let clock = HandSetClock::starting_at_zero();
+    let (mut gateway, mut outputs) = GatewayLink::new(clock, NegativeControls::none());
+    let mut first = connect(&mut gateway);
+    let answer = [item(7, 100)];
+    for id in 2..=1_026u64 {
+        gateway.push_command(GatewayCommand::RequestPage(page(id, "a")));
+        gateway.turn(first.number, &mut first.transport, false);
+        first.answer(RequestId(id), &answer);
+        step(&mut gateway, &mut first);
+        assert_eq!(publications_of(&drain(&mut outputs), id).len(), 1);
+    }
+
+    // Request 1, never asked: taken, asked of the daemon, shown once.
+    let asked_before = first.pages_asked();
+    gateway.push_command(GatewayCommand::RequestPage(page(1, "a")));
+    gateway.turn(first.number, &mut first.transport, false);
+    assert_eq!(
+        first.pages_asked(),
+        asked_before + 1,
+        "request 1 is asked of the daemon"
+    );
+    first.answer(RequestId(1), &answer);
+    step(&mut gateway, &mut first);
+    let shown = drain(&mut outputs);
+    assert_eq!(
+        publications_of(&shown, 1),
+        vec![(first.number, answer.to_vec())],
+        "request 1 is shown once"
+    );
+
+    // Request 2, forgotten in full, replayed: refused.
+    let asked_before = first.pages_asked();
+    gateway.push_command(GatewayCommand::RequestPage(page(2, "a")));
+    gateway.turn(first.number, &mut first.transport, false);
+    first.answer_if_asked(RequestId(2), &answer);
+    step(&mut gateway, &mut first);
+    assert_eq!(
+        first.pages_asked(),
+        asked_before,
+        "no daemon ask for a replay of a forgotten request"
+    );
+    let after_replay = drain(&mut outputs);
+    assert!(
+        after_replay.is_empty(),
+        "nothing new for the screen: {after_replay:?}"
+    );
+    let stats = gateway.stats();
+    assert_eq!(stats.page_request_bodies, 0);
+    assert!(stats.peak_tracked_bytes <= GATEWAY_TRACKED_MEMORY_BYTES);
+    println!(
+        "after 1,026 requests: {} remembered, tracked {} B, peak {} B",
+        stats.remembered_page_requests, stats.tracked_bytes, stats.peak_tracked_bytes
+    );
+}
+
 /// 2,100 page requests asked, answered and shown one after another on one
 /// connection: the gateway keeps no request body once a request ends, its
 /// page machine and publication counters remember at most a fixed number of

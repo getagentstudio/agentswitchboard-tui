@@ -312,19 +312,22 @@ fn ended_requests_are_remembered_up_to_a_fixed_number_and_memory_stays_bounded()
         ));
         assert_eq!(table.publications(request), 1, "request {id} shown once");
         assert!(table.remembered_requests() <= REMEMBERED_ENDED_REQUESTS);
-        if id == REMEMBERED_ENDED_REQUESTS as u64 {
+        // Past the limit, endings are forgotten in sequence: one range.
+        if id == 1_100 {
             tracked_after_the_limit = Some(table.tracked_bytes());
         }
     }
     assert_eq!(table.remembered_requests(), REMEMBERED_ENDED_REQUESTS);
+    assert_eq!(table.forgotten_requests().ranges(), 1);
     assert_eq!(
         Some(table.tracked_bytes()),
         tracked_after_the_limit,
-        "memory stopped growing at the limit"
+        "memory stopped growing past the limit"
     );
     assert!(
         table.tracked_bytes()
             <= REMEMBERED_ENDED_REQUESTS * ENDED_REQUEST_RECORD_BYTES
+                + crate::ended_ids::FORGOTTEN_ID_RANGE_RECORD_BYTES
                 + std::mem::size_of::<Option<RequestId>>(),
         "{} B",
         table.tracked_bytes()
@@ -341,8 +344,8 @@ fn ended_requests_are_remembered_up_to_a_fixed_number_and_memory_stays_bounded()
         "a cancel after a remembered ending has no effect"
     );
     // The oldest endings are forgotten in full, yet a replay of one is
-    // still refused: its number is below the forgotten floor (V5, at most
-    // once per request).
+    // still refused: its number is among the forgotten numbers (V5, at
+    // most once per request).
     assert_eq!(table.state(RequestId(1)), None);
     let refused_before = table.refused_events();
     assert_eq!(
@@ -358,6 +361,48 @@ fn ended_requests_are_remembered_up_to_a_fixed_number_and_memory_stays_bounded()
         vec![PageEffect::Accepted],
         "a cancel after a forgotten ending has no effect"
     );
+}
+
+/// Read, check and show one request through the table.
+fn shown(table: &mut PageTable, id: u64, at_ms: u64) {
+    let request = RequestId(id);
+    assert_eq!(
+        table.ask(request, PageKind::History, at(at_ms)),
+        vec![PageEffect::Accepted]
+    );
+    table
+        .start_reading(request, stream(1, id * 4), 10, at(at_ms))
+        .unwrap();
+    table.stream_finished(stream(1, id * 4), Ok(whole_page()), at(at_ms));
+    assert!(matches!(
+        table.hand_over(request, at(at_ms)).as_slice(),
+        [PageEffect::Publish { .. }]
+    ));
+}
+
+/// F12: requests 2 to 1,026 end in order, so request 2 is forgotten in
+/// full. Request 1, never asked before, is still taken and shown once; a
+/// replay of request 2 is refused.
+#[test]
+fn a_lower_number_never_asked_is_taken_while_a_forgotten_one_is_refused() {
+    let mut table = PageTable::new();
+    for id in 2..=1_026u64 {
+        shown(&mut table, id, id);
+    }
+    assert_eq!(table.state(RequestId(2)), None, "request 2 is forgotten");
+    assert_eq!(table.forgotten_requests().ranges(), 1);
+    assert_eq!(table.forgotten_requests().floor(), None);
+
+    shown(&mut table, 1, 2_000);
+    assert_eq!(table.publications(RequestId(1)), 1, "request 1 shown once");
+
+    assert_eq!(
+        table.ask(RequestId(2), PageKind::History, at(2_001)),
+        vec![PageEffect::Refused],
+        "a replay of a forgotten request is refused"
+    );
+    assert_eq!(table.state(RequestId(2)), None, "nothing was opened");
+    assert_eq!(table.next_startable(10), None);
 }
 
 #[test]

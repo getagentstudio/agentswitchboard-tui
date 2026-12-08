@@ -22,6 +22,7 @@ use agentstudio_link_wire::{
     RouterFrame, ScreenFocus, SessionRef, StreamHeader, StreamKind, WireVersion, encode_link_frame,
 };
 
+use agentstudio_link_core::ended_ids::FORGOTTEN_ID_RANGES_MAX_BYTES;
 use agentstudio_link_core::page::{
     ABANDONED_STREAM_RECORD_BYTES, ENDED_REQUEST_RECORD_BYTES, OPEN_REQUEST_RECORD_BYTES,
     REMEMBERED_ENDED_REQUESTS,
@@ -224,8 +225,8 @@ const PUBLICATION_RECORD_BYTES: usize = 2
 // A6's 3 MiB holds everything the gateway keeps at its largest: three page
 // rooms, one live frame being read, a full queue to the screen, every owed
 // output held, the open asks with their bodies, the remembered endings with
-// their publication counters and the forgotten floor, and the stopped
-// streams still counted.
+// their publication counters, the forgotten request numbers at their cap,
+// and the stopped streams still counted.
 const _: () = assert!(
     PAGE_READING_SLOTS * PAGE_ROOM_BYTES
         + MAX_LINK_BODY_BYTES
@@ -233,7 +234,7 @@ const _: () = assert!(
         + OWED_OUTPUTS_MAX * std::mem::size_of::<GatewayOutput>()
         + GATEWAY_PAGE_ASKS_IN_FLIGHT * (OPEN_REQUEST_RECORD_BYTES + REQUEST_BODY_RECORD_MAX_BYTES)
         + REMEMBERED_ENDED_REQUESTS * (ENDED_REQUEST_RECORD_BYTES + PUBLICATION_RECORD_BYTES)
-        + std::mem::size_of::<Option<RequestId>>()
+        + FORGOTTEN_ID_RANGES_MAX_BYTES
         + PAGE_ABANDONING_SLOTS * ABANDONED_STREAM_RECORD_BYTES
         <= GATEWAY_TRACKED_MEMORY_BYTES
 );

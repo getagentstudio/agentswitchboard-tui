@@ -22,6 +22,7 @@ use agentstudio_link_wire::{
 };
 
 use crate::clock::LinkInstant;
+use crate::ended_ids::ForgottenRequestIds;
 
 /// Room set aside per page being read or handed over: one whole link body,
 /// which the page reader never lets a page pass.
@@ -111,10 +112,9 @@ pub enum StartRefusal {
 }
 
 /// Ended requests remembered in full, oldest first. The oldest is forgotten
-/// past this, but its number still raises the forgotten floor: the screen
-/// numbers its requests in increasing order and never reuses a number, so
-/// any number at or below the highest forgotten one is a replay and is
-/// refused (V5: a page is shown at most once per request).
+/// past this, but its number is kept among the forgotten numbers, so a
+/// replay of it is still refused (V5: a page is shown at most once per
+/// request) while a number never asked is still taken.
 pub const REMEMBERED_ENDED_REQUESTS: usize = 1024;
 /// Tracked memory per open request: its entry, twice over for the map's
 /// nodes, which may be half empty.
@@ -133,9 +133,8 @@ pub struct PageTable {
     /// The most recent endings, oldest first, at most
     /// `REMEMBERED_ENDED_REQUESTS`; each state is `Ended`.
     ended: VecDeque<(RequestId, PageState)>,
-    /// The highest request number forgotten from `ended`; any ask at or
-    /// below it is refused.
-    forgotten_floor: Option<RequestId>,
+    /// The numbers of endings forgotten from `ended`, as coalesced ranges.
+    forgotten: ForgottenRequestIds,
     abandoning: BTreeMap<StreamRef, LinkInstant>,
     refused_events: u64,
 }
@@ -181,7 +180,12 @@ impl PageTable {
         self.requests.len() * OPEN_REQUEST_RECORD_BYTES
             + self.ended.capacity() * ENDED_REQUEST_RECORD_BYTES
             + self.abandoning.len() * ABANDONED_STREAM_RECORD_BYTES
-            + std::mem::size_of::<Option<RequestId>>()
+            + self.forgotten.tracked_bytes()
+    }
+
+    /// The forgotten ended request numbers.
+    pub fn forgotten_requests(&self) -> &ForgottenRequestIds {
+        &self.forgotten
     }
 
     pub fn reading_count(&self) -> usize {
@@ -274,7 +278,7 @@ impl PageTable {
     }
 
     /// Moves an open request to the remembered endings, forgetting the
-    /// oldest ending past the limit and raising the forgotten floor to it.
+    /// oldest ending past the limit but keeping its number.
     fn retire(&mut self, request: RequestId, outcome: PageOutcome) {
         if self.requests.remove(&request).is_none() {
             return;
@@ -282,19 +286,15 @@ impl PageTable {
         if self.ended.len() >= REMEMBERED_ENDED_REQUESTS
             && let Some((forgotten, _)) = self.ended.pop_front()
         {
-            self.forgotten_floor = Some(
-                self.forgotten_floor
-                    .map_or(forgotten, |floor| floor.max(forgotten)),
-            );
+            self.forgotten.insert(forgotten);
         }
         self.ended.push_back((request, PageState::Ended(outcome)));
     }
 
-    /// The number belongs to a request that already ended: remembered, or
-    /// at or below the highest number forgotten.
+    /// The number belongs to a request that already ended, remembered in
+    /// full or forgotten.
     fn has_ended(&self, request: RequestId) -> bool {
-        self.forgotten_floor.is_some_and(|floor| request <= floor)
-            || self.ended.iter().any(|(ended, _)| *ended == request)
+        self.forgotten.contains(request) || self.ended.iter().any(|(ended, _)| *ended == request)
     }
 
     fn abandon(&mut self, stream: StreamRef, now: LinkInstant) -> PageEffect {

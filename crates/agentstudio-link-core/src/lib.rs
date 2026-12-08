@@ -8,6 +8,7 @@
 
 pub mod clock;
 pub mod connection;
+pub mod ended_ids;
 pub mod follow;
 pub mod offer;
 pub mod page;
