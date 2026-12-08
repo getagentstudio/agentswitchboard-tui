@@ -13,8 +13,7 @@
 use std::collections::BTreeMap;
 
 use agentstudio_link_wire::limits::{
-    MAX_LINK_BODY_BYTES, PAGE_ABANDONING_SLOTS, PAGE_DEADLINE, PAGE_NO_PROGRESS_LIMIT,
-    PAGE_READING_SLOTS, RELEASE_TIME,
+    PAGE_ABANDONING_SLOTS, PAGE_DEADLINE, PAGE_NO_PROGRESS_LIMIT, PAGE_READING_SLOTS, RELEASE_TIME,
 };
 use agentstudio_link_wire::{
     CheckedPage, ConnectionNumber, FramingError, PageEnd, PageFailureReason, RequestId,
@@ -22,8 +21,9 @@ use agentstudio_link_wire::{
 
 use crate::clock::LinkInstant;
 
-/// Room set aside per page being read or handed over: one whole link body.
-pub const PAGE_ROOM_BYTES: usize = MAX_LINK_BODY_BYTES;
+/// Room set aside per page being read or handed over: one whole link body,
+/// which the page reader never lets a page pass.
+pub const PAGE_ROOM_BYTES: usize = agentstudio_link_wire::limits::PAGE_ROOM_BYTES;
 /// The most room pages may hold at once.
 pub const PAGE_ROOM_LIMIT_BYTES: usize = PAGE_READING_SLOTS * PAGE_ROOM_BYTES;
 
@@ -301,14 +301,29 @@ impl PageTable {
     }
 
     /// A page stream finished cleanly (checked) or failed its framing check.
+    /// An answer that completes at or after the request's deadline is
+    /// expired, never shown, even before the next tick runs (R18).
     pub fn stream_finished(
         &mut self,
         stream: StreamRef,
         checked: Result<CheckedPage, FramingError>,
+        now: LinkInstant,
     ) -> Vec<PageEffect> {
         let Some(request) = self.reading_request(stream) else {
             return self.refuse();
         };
+        let past_deadline = self
+            .requests
+            .get(&request)
+            .is_some_and(|entry| now.has_reached(entry.deadline));
+        if past_deadline {
+            return vec![self.end(
+                request,
+                PageEnd::Failed {
+                    reason: PageFailureReason::DeadlinePassed,
+                },
+            )];
+        }
         match checked {
             Ok(page) if matches!(page.end, PageEnd::Whole { .. }) => {
                 if let Some(entry) = self.requests.get_mut(&request) {

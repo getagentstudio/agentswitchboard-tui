@@ -5,7 +5,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
@@ -31,6 +31,7 @@ const QUEUE_LIMIT_BYTES: usize = 256 * 1024;
 pub struct Relay {
     pub local_addr: SocketAddr,
     blackout: Arc<AtomicBool>,
+    delivered_toward_gateway: Arc<AtomicU64>,
 }
 
 impl Relay {
@@ -41,6 +42,7 @@ impl Relay {
         back.connect(daemon).await.unwrap();
         let local_addr = front.local_addr().unwrap();
         let blackout = Arc::new(AtomicBool::new(false));
+        let delivered_toward_gateway = Arc::new(AtomicU64::new(0));
         let gateway_addr: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
 
         let up = direction(shape, {
@@ -55,12 +57,16 @@ impl Relay {
         let down = direction(shape, {
             let front = front.clone();
             let gateway_addr = gateway_addr.clone();
+            let delivered = delivered_toward_gateway.clone();
             move |datagram: Vec<u8>| {
                 let front = front.clone();
                 let gateway_addr = gateway_addr.clone();
+                let delivered = delivered.clone();
                 async move {
-                    if let Some(addr) = *gateway_addr.lock().await {
-                        let _ = front.send_to(&datagram, addr).await;
+                    if let Some(addr) = *gateway_addr.lock().await
+                        && front.send_to(&datagram, addr).await.is_ok()
+                    {
+                        delivered.fetch_add(datagram.len() as u64, Ordering::SeqCst);
                     }
                 }
             }
@@ -92,6 +98,7 @@ impl Relay {
         Self {
             local_addr,
             blackout,
+            delivered_toward_gateway,
         }
     }
 
@@ -102,6 +109,11 @@ impl Relay {
 
     pub fn restore(&self) {
         self.blackout.store(false, Ordering::SeqCst);
+    }
+
+    /// Bytes this relay has delivered to the gateway's address so far.
+    pub fn bytes_toward_gateway(&self) -> u64 {
+        self.delivered_toward_gateway.load(Ordering::SeqCst)
     }
 }
 

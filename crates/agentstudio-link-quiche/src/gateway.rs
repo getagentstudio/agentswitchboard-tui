@@ -21,10 +21,10 @@ use agentstudio_link_wire::{
     LinkMessage, OfferClass, PageEnd, PageQuery, PageRequest, PageStreamReader, RequestId,
     RouterFrame, ScreenFocus, SessionRef, StreamHeader, StreamKind, WireVersion, encode_link_frame,
 };
-use tokio::sync::mpsc;
 
 use crate::clock::LinkClock;
 use crate::controls::NegativeControls;
+use crate::outputs::{GatewayOutputs, OutputQueue, output_queue};
 use crate::transport::{BIDI_STREAM_STEP, LinkTransport, TransportError, first_local_bidi_stream};
 
 /// What the shim (or a test harness standing in for it) asks of the link.
@@ -90,12 +90,24 @@ pub enum GatewayOutput {
 /// Counters a check can read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GatewayStats {
+    /// The link's own memory now: frames being read, pages being assembled,
+    /// bytes waiting to be written and the queue to the screen.
     pub tracked_bytes: usize,
     pub peak_tracked_bytes: usize,
     pub stale_frames_dropped: u64,
     pub publications: BTreeMap<RequestId, u32>,
     pub local_wake_reads: u64,
     pub packet_reads: u64,
+    /// The first read that took page bytes with no packet behind it (A11).
+    pub first_local_wake_page_read: Option<LocalWakePageRead>,
+}
+
+/// A read of page bytes that the link's own wake made, not a packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalWakePageRead {
+    pub at: LinkInstant,
+    /// How many packet-driven reads had happened before it.
+    pub packet_reads_before: u64,
 }
 
 #[derive(Debug)]
@@ -143,7 +155,9 @@ struct GatewayFollow {
 enum Decoded {
     Control(Result<Vec<LinkFrame>, FramingError>),
     Follow(Result<Vec<LinkFrame>, FramingError>),
-    Page(Result<(), FramingError>),
+    /// The page reader's verdict and the frames it dropped for naming
+    /// another connection.
+    Page(Result<(), FramingError>, u64),
     Nothing,
 }
 
@@ -160,20 +174,20 @@ pub struct GatewayLink {
     follow: Option<GatewayFollow>,
     focus: Option<ScreenFocus>,
     commands: VecDeque<GatewayCommand>,
-    outputs: mpsc::UnboundedSender<GatewayOutput>,
+    outputs: OutputQueue,
     connections: BTreeMap<ConnectionNumber, ConnectionStreams>,
     retired: BTreeSet<ConnectionNumber>,
     stats: GatewayStats,
     read_buffer: Vec<u8>,
+    /// The read in progress was made by the link's own wake, not a packet.
+    reading_on_local_wake: bool,
 }
 
 impl GatewayLink {
-    pub fn new(
-        clock: Arc<dyn LinkClock>,
-        controls: NegativeControls,
-        outputs: mpsc::UnboundedSender<GatewayOutput>,
-    ) -> Self {
-        Self {
+    /// A gateway and the shim's end of its output queue.
+    pub fn new(clock: Arc<dyn LinkClock>, controls: NegativeControls) -> (Self, GatewayOutputs) {
+        let (outputs, receiver) = output_queue();
+        let link = Self {
             clock,
             controls: controls.effective(),
             version: CURRENT_WIRE_VERSION,
@@ -189,7 +203,9 @@ impl GatewayLink {
             retired: BTreeSet::new(),
             stats: GatewayStats::default(),
             read_buffer: vec![0; READ_CHUNK],
-        }
+            reading_on_local_wake: false,
+        };
+        (link, receiver)
     }
 
     /// Speak another wire version (V6: a gateway the daemon does not serve).
@@ -217,8 +233,7 @@ impl GatewayLink {
     }
 
     fn emit(&self, output: GatewayOutput) {
-        // The receiver going away only means nobody is watching any more.
-        let _ = self.outputs.send(output);
+        self.outputs.send(output);
     }
 
     fn now(&self) -> LinkInstant {
@@ -380,6 +395,7 @@ impl GatewayLink {
                 .map(|(bytes, _)| bytes.len())
                 .sum::<usize>();
         }
+        tracked += self.outputs.queued_bytes();
         self.stats.tracked_bytes = tracked;
         self.stats.peak_tracked_bytes = self.stats.peak_tracked_bytes.max(tracked);
     }
@@ -397,6 +413,7 @@ impl GatewayLink {
         } else {
             self.stats.local_wake_reads += 1;
         }
+        self.reading_on_local_wake = !packet_arrived;
         let current = self.connection.current() == Some(number);
         if !current && !self.controls.without_reconnect_fence {
             self.drop_stale(transport);
@@ -467,6 +484,16 @@ impl GatewayLink {
                 }
                 Err(_) => return,
             };
+            if page_request.is_some()
+                && len > 0
+                && self.reading_on_local_wake
+                && self.stats.first_local_wake_page_read.is_none()
+            {
+                self.stats.first_local_wake_page_read = Some(LocalWakePageRead {
+                    at: self.now(),
+                    packet_reads_before: self.stats.packet_reads,
+                });
+            }
             let bytes = self.read_buffer[..len].to_vec();
             self.stream_bytes(number, stream_id, &bytes);
             if fin {
@@ -488,7 +515,10 @@ impl GatewayLink {
         {
             Some(GatewayStream::Control(decoder)) => Decoded::Control(decoder.feed(bytes)),
             Some(GatewayStream::Follow { decoder, .. }) => Decoded::Follow(decoder.feed(bytes)),
-            Some(GatewayStream::Page { reader, .. }) => Decoded::Page(reader.on_bytes(bytes)),
+            Some(GatewayStream::Page { reader, .. }) => {
+                let verdict = reader.on_bytes(bytes);
+                Decoded::Page(verdict, reader.take_stale_frames_dropped())
+            }
             Some(GatewayStream::Abandoned) | None => Decoded::Nothing,
         };
         let stream = StreamRef {
@@ -504,8 +534,12 @@ impl GatewayLink {
             Decoded::Follow(Ok(frames)) => {
                 for frame in frames {
                     let ending = matches!(frame.message, LinkMessage::FollowEnd(_));
-                    self.follow_frame(number, frame);
+                    // Only an ending the current attempt accepted ends the
+                    // stream: a dropped one leaves a later bare finish to
+                    // count as a lost connection (R17).
+                    let accepted = self.follow_frame(number, stream_id, frame);
                     if ending
+                        && accepted
                         && let Some(GatewayStream::Follow { ended, .. }) = self
                             .connections
                             .get_mut(&number)
@@ -515,16 +549,18 @@ impl GatewayLink {
                     }
                 }
             }
-            Decoded::Page(Ok(())) => {
+            Decoded::Page(Ok(()), stale) => {
+                self.stats.stale_frames_dropped += stale;
                 self.pages.part_arrived(stream, bytes.len(), now);
             }
-            Decoded::Page(Err(error)) => {
+            Decoded::Page(Err(error), stale) => {
+                self.stats.stale_frames_dropped += stale;
                 // Nothing of a page that fails its check is shown.
                 if let Some(streams) = self.connections.get_mut(&number) {
                     streams.streams.insert(stream_id, GatewayStream::Abandoned);
                     streams.shutdowns.push(stream_id);
                 }
-                let effects = self.pages.stream_finished(stream, Err(error.clone()));
+                let effects = self.pages.stream_finished(stream, Err(error.clone()), now);
                 self.emit(GatewayOutput::FrameRefused(error));
                 self.page_effects(number, effects);
             }
@@ -561,15 +597,20 @@ impl GatewayLink {
         }
     }
 
-    fn follow_frame(&mut self, number: ConnectionNumber, frame: LinkFrame) {
+    /// Applies one follow frame if it belongs to the follow's current
+    /// attempt: this connection, named by the frame, and the stream the
+    /// attempt opened. Anything else is dropped and counted. Returns whether
+    /// the frame was applied.
+    fn follow_frame(&mut self, number: ConnectionNumber, stream_id: u64, frame: LinkFrame) -> bool {
         let now = self.now();
         let current = self.connection.current() == Some(number);
-        if frame.connection != number || !current {
+        let attempt_stream = self.follow.as_ref().and_then(|follow| follow.stream);
+        if frame.connection != number || !current || attempt_stream != Some((number, stream_id)) {
             self.stats.stale_frames_dropped += 1;
-            return;
+            return false;
         }
         let Some(follow) = self.follow.as_mut() else {
-            return;
+            return false;
         };
         match frame.message {
             LinkMessage::FollowEvent(event) => {
@@ -590,6 +631,7 @@ impl GatewayLink {
             }
             _ => {}
         }
+        true
     }
 
     fn follow_effect(&mut self, effect: FollowEffect) {
@@ -615,7 +657,10 @@ impl GatewayLink {
         };
         match removed {
             Some(GatewayStream::Page { reader, .. }) => {
-                let effects = self.pages.stream_finished(stream, Err(reader.on_reset()));
+                let now = self.now();
+                let effects = self
+                    .pages
+                    .stream_finished(stream, Err(reader.on_reset()), now);
                 self.page_effects(number, effects);
             }
             Some(GatewayStream::Abandoned) => {
@@ -657,7 +702,11 @@ impl GatewayLink {
                     }
                     return;
                 }
-                let effects = self.pages.stream_finished(stream, checked);
+                // The completion decision reads the clock: an answer that
+                // became readable at or after the deadline is never shown,
+                // even before this turn's tick (R18).
+                let now = self.now();
+                let effects = self.pages.stream_finished(stream, checked, now);
                 self.page_effects(number, effects);
                 let effects = self.pages.hand_over(request);
                 self.page_effects(number, effects);
@@ -751,8 +800,12 @@ impl GatewayLink {
                         PageQuery::Inspect { .. } => PageKind::Inspect,
                     };
                     let id = request.request_id;
-                    self.requests.insert(id, request);
                     let effects = self.pages.ask(id, kind, now);
+                    // Only an accepted ask installs its body: a refused
+                    // duplicate never replaces what a retry replays (R9).
+                    if effects.as_slice() != [PageEffect::Refused] {
+                        self.requests.insert(id, request);
+                    }
                     self.page_effects(number, effects);
                 }
                 GatewayCommand::CancelPage(id) => {
@@ -766,6 +819,12 @@ impl GatewayLink {
                 } => {
                     let (machine, effect) =
                         FollowMachine::after_baseline(session.history, after, now);
+                    // The follow it replaces, for this session or another,
+                    // lets go of its stream now: nothing more from it reaches
+                    // the new follow (one live, one closing).
+                    if let Some(old) = self.follow.take() {
+                        self.retire_follow_stream(old.stream);
+                    }
                     self.follow = Some(GatewayFollow {
                         session,
                         focus,
@@ -877,7 +936,7 @@ impl GatewayLink {
                     stream_id,
                     GatewayStream::Page {
                         request: id,
-                        reader: PageStreamReader::new(),
+                        reader: PageStreamReader::new(number),
                     },
                 );
             }
@@ -893,6 +952,17 @@ impl GatewayLink {
                 ],
                 true,
             );
+        }
+    }
+
+    /// A follow stream no attempt owns any more: it leaves the connection's
+    /// streams, so its bytes never reach a follow, and is shut for reading.
+    fn retire_follow_stream(&mut self, stream: Option<(ConnectionNumber, u64)>) {
+        if let Some((number, stream_id)) = stream
+            && let Some(streams) = self.connections.get_mut(&number)
+        {
+            streams.streams.remove(&stream_id);
+            streams.shutdowns.push(stream_id);
         }
     }
 
@@ -921,12 +991,7 @@ impl GatewayLink {
             follow.machine.on_reread_open(now);
         }
         let session = follow.session.clone();
-        if let Some((old_number, old_stream)) = old_stream
-            && let Some(streams) = self.connections.get_mut(&old_number)
-        {
-            streams.streams.remove(&old_stream);
-            streams.shutdowns.push(old_stream);
-        }
+        self.retire_follow_stream(old_stream);
         let Some(stream_id) = self.allocate_stream(number) else {
             return;
         };

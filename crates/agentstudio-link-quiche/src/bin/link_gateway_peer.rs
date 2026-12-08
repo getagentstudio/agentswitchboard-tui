@@ -13,14 +13,14 @@ use std::time::Duration;
 
 use agentstudio_link_quiche::scripted_peer::{argument, parse_profile, scripted_page};
 use agentstudio_link_quiche::{
-    GatewayCommand, GatewayHandle, GatewayOutput, NegativeControls, TokioLinkClock, connect_gateway,
+    GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs, NegativeControls, TokioLinkClock,
+    connect_gateway,
 };
 use agentstudio_link_wire::limits::MAX_ITEM_BYTES;
 use agentstudio_link_wire::{
     CheckedPage, PageQuery, PageRange, PageRequest, RequestId, ScreenFocus, SessionRef,
     SwitchNumber,
 };
-use tokio::sync::mpsc;
 
 const OUTCOME_LIMIT: Duration = Duration::from_secs(20);
 
@@ -42,10 +42,7 @@ fn request(id: u64, session_id: String) -> PageRequest {
     }
 }
 
-async fn published(
-    outputs: &mut mpsc::UnboundedReceiver<GatewayOutput>,
-    id: RequestId,
-) -> Option<CheckedPage> {
+async fn published(outputs: &mut GatewayOutputs, id: RequestId) -> Option<CheckedPage> {
     let deadline = tokio::time::Instant::now() + OUTCOME_LIMIT;
     loop {
         match tokio::time::timeout_at(deadline, outputs.recv())

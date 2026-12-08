@@ -43,6 +43,10 @@ pub enum FramingError {
     MissingFin,
     #[error("bytes after the ending frame")]
     TrailingBytesAfterEnding,
+    #[error("a frame of {declared} bytes does not fit the {room} bytes left of the page's room")]
+    OverPageRoom { declared: usize, room: usize },
+    #[error("a whole page declares {declared} items and {received} arrived")]
+    ItemCountMismatch { declared: u32, received: usize },
 }
 
 /// Why a frame could not be encoded.
@@ -296,6 +300,21 @@ impl LinkFrameDecoder {
     /// Feeds bytes as they arrive and returns every frame they complete.
     pub fn feed(&mut self, mut input: &[u8]) -> Result<Vec<LinkFrame>, FramingError> {
         let mut frames = Vec::new();
+        while let Some(frame) = self.next_frame(&mut input, MAX_LINK_BODY_BYTES)? {
+            frames.push(frame);
+        }
+        Ok(frames)
+    }
+
+    /// Takes bytes from `input` until one frame completes, which it returns,
+    /// or `input` is used up. A declared body larger than `room` (and never
+    /// more than one link body) is refused before any memory is set aside
+    /// for it, so a caller can hold several frames within one budget.
+    pub fn next_frame(
+        &mut self,
+        input: &mut &[u8],
+        room: usize,
+    ) -> Result<Option<LinkFrame>, FramingError> {
         while !input.is_empty() {
             match self.expected_body {
                 None => {
@@ -304,11 +323,14 @@ impl LinkFrameDecoder {
                     self.prefix[self.prefix_filled..self.prefix_filled + taken]
                         .copy_from_slice(&input[..taken]);
                     self.prefix_filled += taken;
-                    input = &input[taken..];
+                    *input = &input[taken..];
                     if self.prefix_filled == LENGTH_PREFIX_BYTES {
                         let declared = u32::from_be_bytes(self.prefix) as usize;
                         if declared > MAX_LINK_BODY_BYTES {
                             return Err(FramingError::OversizedLinkBody { declared });
+                        }
+                        if declared > room {
+                            return Err(FramingError::OverPageRoom { declared, room });
                         }
                         if declared < ENVELOPE_LENGTH_BYTES {
                             return Err(FramingError::MalformedEnvelope(
@@ -324,17 +346,17 @@ impl LinkFrameDecoder {
                     let wanted = expected - self.body.len();
                     let taken = wanted.min(input.len());
                     self.body.extend_from_slice(&input[..taken]);
-                    input = &input[taken..];
+                    *input = &input[taken..];
                     if self.body.len() == expected {
                         let body = std::mem::take(&mut self.body);
                         self.expected_body = None;
                         self.prefix_filled = 0;
-                        frames.push(decode_link_body(&body)?);
+                        return decode_link_body(&body).map(Some);
                     }
                 }
             }
         }
-        Ok(frames)
+        Ok(None)
     }
 
     /// True while a frame is partly read.

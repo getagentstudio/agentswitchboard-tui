@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use agentstudio_link_wire::ConnectionNumber;
 use futures_util::StreamExt;
 use tokio::net::UdpSocket;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_quiche::metrics::DefaultMetrics;
 use tokio_quiche::quic::connect_with_config;
@@ -22,7 +22,8 @@ use tokio_quiche::{ConnectionParams, QuicResult, listen};
 use crate::clock::LinkClock;
 use crate::controls::NegativeControls;
 use crate::daemon::{DaemonCommand, DaemonLink, DaemonStats, ScriptedSource};
-use crate::gateway::{GatewayCommand, GatewayLink, GatewayOutput, GatewayStats};
+use crate::gateway::{GatewayCommand, GatewayLink, GatewayStats};
+use crate::outputs::GatewayOutputs;
 use crate::quiche_app::{LinkQuicApp, LinkSide};
 use crate::settings::{EffectiveQuicheConfigReceipt, WindowProfile, link_quic_settings};
 use crate::transport::LinkTransport;
@@ -72,12 +73,8 @@ pub struct GatewayHandle {
 }
 
 impl GatewayHandle {
-    pub fn new(
-        clock: Arc<dyn LinkClock>,
-        controls: NegativeControls,
-    ) -> (Self, mpsc::UnboundedReceiver<GatewayOutput>) {
-        let (outputs, receiver) = mpsc::unbounded_channel();
-        let link = GatewayLink::new(clock.clone(), controls, outputs);
+    pub fn new(clock: Arc<dyn LinkClock>, controls: NegativeControls) -> (Self, GatewayOutputs) {
+        let (link, receiver) = GatewayLink::new(clock.clone(), controls);
         let (wake, _) = watch::channel(0);
         (
             Self {
@@ -101,6 +98,11 @@ impl GatewayHandle {
 
     pub fn stats(&self) -> GatewayStats {
         lock(&self.link).stats().clone()
+    }
+
+    /// Now, on the clock the gateway was given.
+    pub fn now(&self) -> agentstudio_link_core::LinkInstant {
+        self.clock.now()
     }
 
     pub fn current_connection(&self) -> Option<ConnectionNumber> {
@@ -241,6 +243,9 @@ impl DaemonSide {
         stats.largest_history_write = stats
             .largest_history_write
             .max(current.largest_history_write);
+        stats.history_bytes_offered = stats
+            .history_bytes_offered
+            .max(current.history_bytes_offered);
         stats.offered_order = current.offered_order.clone();
         if current.applied_switch.is_some() {
             stats.applied_switch = current.applied_switch;

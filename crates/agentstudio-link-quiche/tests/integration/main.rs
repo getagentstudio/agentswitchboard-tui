@@ -5,4 +5,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod mux_transport;
+mod turmoil_fences;
 mod turmoil_link;

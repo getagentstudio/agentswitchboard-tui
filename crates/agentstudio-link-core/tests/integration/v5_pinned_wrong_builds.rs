@@ -48,7 +48,7 @@ fn wrong_build_reject_all_fails_a_valid_page_is_handed_on() {
         .start_reading(RequestId(1), stream(1, 0), 4, at(0))
         .unwrap();
     pages.part_arrived(stream(1, 0), 32, at(10));
-    pages.stream_finished(stream(1, 0), Ok(whole()));
+    pages.stream_finished(stream(1, 0), Ok(whole()), at(10));
     assert_eq!(
         pages.hand_over(RequestId(1)),
         vec![PageEffect::Publish {
@@ -83,7 +83,7 @@ fn wrong_build_half_page_publisher_fails_a_cut_page_shows_nothing_then_once() {
         vec![PageEffect::Accepted]
     );
     assert_eq!(
-        pages.stream_finished(stream(2, 0), Ok(whole())),
+        pages.stream_finished(stream(2, 0), Ok(whole()), at(3)),
         vec![PageEffect::Accepted]
     );
     assert_eq!(
@@ -163,17 +163,34 @@ fn wrong_build_live_starving_page_fails_the_page_gets_the_fifth_turn() {
         .open_lane(8, StreamKind::Page, Some(session("screen")))
         .unwrap();
     offers.enqueue(8, vec![1; 100_000]);
-    let mut live_offers_before_page = 0;
-    loop {
-        offers.enqueue(4, vec![2; 5]);
-        let plan = offers.turn(|_| true);
-        if plan.writes.iter().any(|write| write.history) {
-            break;
+    // Live text that never pauses: the page must get a turn after at most
+    // A29's live offers, every time, and keep making progress. An earlier
+    // turn for the page is allowed (R13 bounds the wait, not its length).
+    let pending_at_start = offers.pending_bytes(8).unwrap();
+    for _page_turn in 0..3 {
+        let mut live_offers_before_page = 0;
+        loop {
+            offers.enqueue(4, vec![2; 5]);
+            let plan = offers.turn(|_| true);
+            if plan
+                .writes
+                .iter()
+                .any(|write| write.history && write.stream_id == 8 && !write.bytes.is_empty())
+            {
+                break;
+            }
+            live_offers_before_page += 1;
+            assert!(
+                live_offers_before_page <= LIVE_OFFERS_BEFORE_PAGE_TURN,
+                "the page waited past {LIVE_OFFERS_BEFORE_PAGE_TURN} live offers"
+            );
         }
-        live_offers_before_page += 1;
-        assert!(live_offers_before_page <= LIVE_OFFERS_BEFORE_PAGE_TURN);
     }
-    assert_eq!(live_offers_before_page, LIVE_OFFERS_BEFORE_PAGE_TURN);
+    let pending_after = offers.pending_bytes(8).unwrap();
+    assert!(
+        pending_after < pending_at_start,
+        "the page made progress: {pending_at_start} -> {pending_after} bytes left"
+    );
 }
 
 #[test]

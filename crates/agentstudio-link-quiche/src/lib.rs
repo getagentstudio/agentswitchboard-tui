@@ -9,6 +9,7 @@ pub mod clock;
 pub mod controls;
 pub mod daemon;
 pub mod gateway;
+pub mod outputs;
 pub mod peers;
 pub mod quiche_app;
 pub mod scripted_peer;
@@ -21,7 +22,8 @@ pub use daemon::{
     DaemonCommand, DaemonLink, DaemonStats, HistoryWrite, LIVE_LANE_BOUND_BYTES, ScriptedSource,
     SourceEvent, SourcePage,
 };
-pub use gateway::{GatewayCommand, GatewayLink, GatewayOutput, GatewayStats};
+pub use gateway::{GatewayCommand, GatewayLink, GatewayOutput, GatewayStats, LocalWakePageRead};
+pub use outputs::GatewayOutputs;
 pub use peers::{
     DaemonHandle, DaemonServer, DaemonSide, GatewayHandle, GatewaySide, PeerError,
     TlsIdentityFiles, connect_gateway, start_daemon, write_tls_identity,

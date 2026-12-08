@@ -3,8 +3,10 @@
 
 use std::time::Duration;
 
+use agentstudio_link_core::LinkInstant;
 use agentstudio_link_quiche::{
-    DaemonCommand, GatewayCommand, GatewayOutput, NegativeControls, SourceEvent, WindowProfile,
+    DaemonCommand, GatewayCommand, GatewayOutput, LocalWakePageRead, NegativeControls, SourceEvent,
+    WindowProfile,
 };
 use agentstudio_link_wire::limits::OFFER_PIECE_BYTES;
 use agentstudio_link_wire::{EventNumber, RequestId};
@@ -56,19 +58,29 @@ async fn v13_whole_page_writes_fail_v8s_slowed_path_offer_and_order_oracle() {
     );
 }
 
-/// What one reconnect run shows at the gateway.
+/// What one reconnect run shows at the gateway, each count read at its own
+/// boundary.
 #[derive(Debug)]
 struct ReconnectOutcome {
     publications: u32,
-    /// Old-connection bytes the fence read and dropped, counted.
-    stale_frames_dropped: u64,
+    /// Old-connection bytes already at the gateway when it abandoned the
+    /// connection, dropped and counted by the retirement turn.
+    dropped_at_retirement: u64,
+    /// Counted after the abandonment was observed, to the end of the run.
+    dropped_after_retirement: u64,
+    /// Bytes the relay delivered to the old connection's address after the
+    /// new page was shown and the old path came back: the old connection's
+    /// late completion (only the old connection uses the relay).
+    old_path_bytes_after_the_new_page: u64,
+    /// Pages shown from the old connection after it was lost.
+    old_connection_pages_shown: u32,
 }
 
 /// Connection 1 carries a page through a relay that blacks out mid-page.
 /// The page's consumer is paused, so the prefix that crossed sits unread at
-/// the gateway when it abandons connection 1: old bytes that have arrived.
-/// The page lands on connection 2; then the old path comes back and the old
-/// connection's completion arrives late.
+/// the gateway when it abandons connection 1. The page lands on connection
+/// 2 (dialled straight to the daemon); then the old path comes back and the
+/// old connection's completion arrives late.
 async fn late_old_completion(gateway_controls: NegativeControls) -> ReconnectOutcome {
     let source = ScriptedSessions::default().with_page("a", vec![100_000; 4]);
     let mut pair = LinkPair::start_on(
@@ -90,12 +102,17 @@ async fn late_old_completion(gateway_controls: NegativeControls) -> ReconnectOut
     // A prefix crosses the slowed path, then the old path blacks out.
     tokio::time::sleep(Duration::from_millis(400)).await;
     pair.relay.as_ref().unwrap().black_out();
-    let stale_before = pair.gateway.stats().stale_frames_dropped;
+    let before_abandon = pair.gateway.stats().stale_frames_dropped;
     pair.send(GatewayCommand::AbandonConnection);
-    let lost = pair
-        .expect(|output| matches!(output, GatewayOutput::ConnectionLost { .. }).then_some(()))
-        .await;
-    assert!(lost.is_some());
+    let old = pair
+        .expect(|output| match output {
+            GatewayOutput::ConnectionLost { connection } => Some(*connection),
+            _ => None,
+        })
+        .await
+        .expect("the old connection is abandoned");
+    // Strictly after the abandonment: the retirement turn has run.
+    let after_abandon = pair.gateway.stats().stale_frames_dropped;
     pair.send(GatewayCommand::ResumePageReading(RequestId(1)));
     pair.dial_again(pair.daemon_addr).await;
     pair.hello_accepted().await;
@@ -103,13 +120,26 @@ async fn late_old_completion(gateway_controls: NegativeControls) -> ReconnectOut
         pair.published(1).await.is_some(),
         "the page is read again on the new connection"
     );
-    // The old path comes back; its late completion arrives.
-    pair.relay.as_ref().unwrap().restore();
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    // The new page won. The old path comes back; its late completion
+    // arrives at the old connection's address.
+    let relay = pair.relay.as_ref().unwrap();
+    let relay_before = relay.bytes_toward_gateway();
+    relay.restore();
+    let mut old_connection_pages_shown = 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while let Ok(Some(output)) = tokio::time::timeout_at(deadline, pair.outputs.recv()).await {
+        if matches!(output, GatewayOutput::PagePublished { connection, .. } if connection == old) {
+            old_connection_pages_shown += 1;
+        }
+    }
     let stats = pair.gateway.stats();
     let outcome = ReconnectOutcome {
         publications: stats.publications.get(&RequestId(1)).copied().unwrap_or(0),
-        stale_frames_dropped: stats.stale_frames_dropped - stale_before,
+        dropped_at_retirement: after_abandon - before_abandon,
+        dropped_after_retirement: stats.stale_frames_dropped - after_abandon,
+        old_path_bytes_after_the_new_page: pair.relay.as_ref().unwrap().bytes_toward_gateway()
+            - relay_before,
+        old_connection_pages_shown,
     };
     println!(
         "fence {:?}: {outcome:?}",
@@ -123,8 +153,21 @@ async fn v13_without_the_fence_a_late_old_completion_publishes_the_page_twice() 
     let fenced = late_old_completion(NegativeControls::none()).await;
     assert_eq!(fenced.publications, 1, "fenced: the page is published once");
     assert!(
-        fenced.stale_frames_dropped > 0,
-        "fenced: old-connection bytes reached the gateway and were dropped, counted: {fenced:?}"
+        fenced.dropped_at_retirement > 0,
+        "fenced: old-connection bytes at the gateway were dropped, counted: {fenced:?}"
+    );
+    assert!(
+        fenced.old_path_bytes_after_the_new_page > 0,
+        "the old connection's late traffic reached the gateway after the new page: {fenced:?}"
+    );
+    assert_eq!(
+        fenced.old_connection_pages_shown, 0,
+        "fenced: nothing of the old connection is shown after it was lost: {fenced:?}"
+    );
+    assert_eq!(
+        fenced.dropped_after_retirement, 0,
+        "fenced: the retired connection is closed (M5), so its late completion is discarded \
+         by the closed transport and never read: {fenced:?}"
     );
     if !cfg!(feature = "test-support") {
         println!("negative control needs --features test-support; product half only");
@@ -139,6 +182,10 @@ async fn v13_without_the_fence_a_late_old_completion_publishes_the_page_twice() 
         unfenced.publications, 2,
         "unfenced: the late old completion publishes it a second time (round 22): {unfenced:?}"
     );
+    assert_eq!(
+        unfenced.old_connection_pages_shown, 1,
+        "the second publication is the old connection's late completion: {unfenced:?}"
+    );
 }
 
 /// A11 progress oracle: a stalled page whose room returns locally, with the
@@ -146,9 +193,21 @@ async fn v13_without_the_fence_a_late_old_completion_publishes_the_page_twice() 
 /// within the release time, with no packet from the daemon").
 const PROGRESS_BOUND: Duration = agentstudio_link_wire::limits::RELEASE_TIME;
 
-/// Stalls a page until the daemon is blocked on its window, lets the link go
-/// quiet, then returns room locally. True if the page completed in bound.
-async fn stalled_page_completes(gateway_controls: NegativeControls) -> bool {
+/// What one stalled-page run shows about the read that resumed it.
+#[derive(Debug)]
+struct ResumedRead {
+    /// No packet arrived over a quiet stretch before room returned.
+    peer_silent_before_resume: bool,
+    packet_reads_at_resume: u64,
+    resumed_at: LinkInstant,
+    /// The first read that took the page's bytes with no packet behind it.
+    first_local_read: Option<LocalWakePageRead>,
+    completed: bool,
+}
+
+/// Stalls a page until the daemon is blocked on its window, checks the link
+/// is quiet, then returns room locally and records the first resumed read.
+async fn stalled_page_resumes(gateway_controls: NegativeControls) -> ResumedRead {
     let source = ScriptedSessions::default().with_page("a", vec![200_000, 200_000]);
     let mut pair = LinkPair::start(
         source,
@@ -161,8 +220,13 @@ async fn stalled_page_completes(gateway_controls: NegativeControls) -> bool {
     let screen = focus(1, "a");
     pair.send(GatewayCommand::PausePageReading(RequestId(1)));
     pair.send(GatewayCommand::RequestPage(newest_page(1, "a", &screen)));
-    // The peer fills the stream window and goes silent.
+    pair.reads_started(&[RequestId(1)]).await;
+    // The peer fills the stream window; then a stretch with no packet in.
     tokio::time::sleep(Duration::from_millis(500)).await;
+    let quiet_from = pair.gateway.stats().packet_reads;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let packet_reads_at_resume = pair.gateway.stats().packet_reads;
+    let resumed_at = pair.gateway.now();
     pair.send(GatewayCommand::ResumePageReading(RequestId(1)));
     let completed = tokio::time::timeout(
         PROGRESS_BOUND,
@@ -172,25 +236,54 @@ async fn stalled_page_completes(gateway_controls: NegativeControls) -> bool {
         }),
     )
     .await;
-    matches!(completed, Ok(Some(())))
+    let outcome = ResumedRead {
+        peer_silent_before_resume: quiet_from == packet_reads_at_resume,
+        packet_reads_at_resume,
+        resumed_at,
+        first_local_read: pair.gateway.stats().first_local_wake_page_read,
+        completed: matches!(completed, Ok(Some(()))),
+    };
+    println!(
+        "local wake {:?}: {outcome:?}",
+        !gateway_controls.without_local_wake
+    );
+    outcome
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v13_without_the_local_wake_a_stalled_page_never_completes() {
+    let product = stalled_page_resumes(NegativeControls::none()).await;
+    assert!(product.peer_silent_before_resume, "{product:?}");
+    let first = product
+        .first_local_read
+        .expect("product build: room returning starts a read with no packet (A11)");
+    assert_eq!(
+        first.packet_reads_before, product.packet_reads_at_resume,
+        "no packet arrived between room returning and the first resumed read: {product:?}"
+    );
+    let interval = first.at.as_millis() - product.resumed_at.as_millis();
+    println!("packet-free interval from room returning to the first resumed read: {interval} ms");
+    assert!(interval <= PROGRESS_BOUND.as_millis() as u64, "{product:?}");
     assert!(
-        stalled_page_completes(NegativeControls::none()).await,
+        product.completed,
         "product build: the page completes on local room (A11)"
     );
     if !cfg!(feature = "test-support") {
         println!("negative control needs --features test-support; product half only");
         return;
     }
-    let wrong = NegativeControls {
+    let wrong = stalled_page_resumes(NegativeControls {
         without_local_wake: true,
         ..NegativeControls::none()
-    };
+    })
+    .await;
+    assert!(wrong.peer_silent_before_resume, "{wrong:?}");
+    assert_eq!(
+        wrong.first_local_read, None,
+        "the wrong build never reads on its own wake"
+    );
     assert!(
-        !stalled_page_completes(wrong).await,
+        !wrong.completed,
         "wrong build without the local wake must stall (round 22: 6 of 6 published nothing)"
     );
 }

@@ -15,8 +15,8 @@ use agentstudio_link_core::{
     Coverage, FollowEffect, FollowTerminal, WitnessAnswer, WitnessVerdict,
 };
 use agentstudio_link_quiche::{
-    DaemonCommand, DaemonHandle, GatewayCommand, GatewayHandle, GatewayOutput, LinkSide,
-    NegativeControls, ScriptedSource, SourceEvent, SourcePage, TokioLinkClock,
+    DaemonCommand, DaemonHandle, GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs,
+    LinkSide, NegativeControls, ScriptedSource, SourceEvent, SourcePage, TokioLinkClock,
 };
 use agentstudio_link_wire::limits::PAGE_DEADLINE;
 use agentstudio_link_wire::{
@@ -30,27 +30,27 @@ use turmoil::net::{TcpListener, TcpStream};
 use crate::mux_transport::{MuxFrame, MuxTransport, read_frame, write_frames};
 
 const PORT: u16 = 7400;
-const TURN: Duration = Duration::from_millis(5);
+pub(crate) const TURN: Duration = Duration::from_millis(5);
 
-fn session(name: &str) -> SessionRef {
+pub(crate) fn session(name: &str) -> SessionRef {
     SessionRef {
         session_id: name.to_owned(),
         history: 1,
     }
 }
 
-fn screen() -> ScreenFocus {
+pub(crate) fn screen() -> ScreenFocus {
     ScreenFocus {
         switch_number: SwitchNumber(1),
         session: session("a"),
     }
 }
 
-fn frame(seed: u64) -> RouterFrame {
+pub(crate) fn frame(seed: u64) -> RouterFrame {
     RouterFrame::new(vec![(seed % 251) as u8; 48]).unwrap()
 }
 
-fn page(id: u64, name: &str) -> PageRequest {
+pub(crate) fn page(id: u64, name: &str) -> PageRequest {
     PageRequest {
         request_id: RequestId(id),
         session: session(name),
@@ -61,7 +61,7 @@ fn page(id: u64, name: &str) -> PageRequest {
     }
 }
 
-fn page_frame(request: u64, index: u64, len: Option<usize>) -> RouterFrame {
+pub(crate) fn page_frame(request: u64, index: u64, len: Option<usize>) -> RouterFrame {
     RouterFrame::new(vec![
         ((request * 10 + index) % 251) as u8;
         len.unwrap_or(48)
@@ -71,29 +71,33 @@ fn page_frame(request: u64, index: u64, len: Option<usize>) -> RouterFrame {
 
 /// The scripted Router; its record is the oracle's source of truth.
 #[derive(Default)]
-struct ScriptedRouter {
-    reads: Vec<RequestId>,
-    cancelled: Vec<(RequestId, tokio::time::Instant)>,
-    endings: BTreeMap<String, PageEnd>,
-    page_items: Option<u64>,
-    item_bytes: Option<usize>,
+pub(crate) struct ScriptedRouter {
+    pub(crate) reads: Vec<RequestId>,
+    pub(crate) cancelled: Vec<(RequestId, tokio::time::Instant)>,
+    pub(crate) endings: BTreeMap<String, PageEnd>,
+    pub(crate) page_items: Option<u64>,
+    pub(crate) item_bytes: Option<usize>,
     /// Items per page for one session, ahead of `page_items`.
-    page_items_for: BTreeMap<String, u64>,
+    pub(crate) page_items_for: BTreeMap<String, u64>,
     /// Every live event the session wrote, in order.
-    log: Vec<u64>,
+    pub(crate) log: Vec<u64>,
     /// Sessions whose reads the Router takes and then never answers, with
     /// how many more reads stay silent.
-    silent_reads: BTreeMap<String, u32>,
+    pub(crate) silent_reads: BTreeMap<String, u32>,
     /// A follow opened after this position gets nothing: the Router took
     /// the re-read and has not answered it yet.
-    silent_follow_after: Option<u64>,
+    pub(crate) silent_follow_after: Option<u64>,
     /// The position each follow was opened after, in order.
-    follows_after: Vec<u64>,
+    pub(crate) follows_after: Vec<u64>,
+    /// The session every read named, in order.
+    pub(crate) read_sessions: Vec<(RequestId, String)>,
 }
 
 impl ScriptedSource for ScriptedRouter {
     fn read_page(&mut self, request: &PageRequest) -> SourcePage {
         self.reads.push(request.request_id);
+        self.read_sessions
+            .push((request.request_id, request.session.session_id.clone()));
         if let Some(remaining) = self.silent_reads.get_mut(&request.session.session_id)
             && *remaining > 0
         {
@@ -195,14 +199,14 @@ async fn drive<S: LinkSide>(
     side.on_closed();
 }
 
-fn simulation() -> turmoil::Sim<'static> {
+pub(crate) fn simulation() -> turmoil::Sim<'static> {
     turmoil::Builder::new()
         .simulation_duration(Duration::from_secs(180))
         .tick_duration(Duration::from_millis(1))
         .build()
 }
 
-fn start_daemon(
+pub(crate) fn start_daemon(
     sim: &mut turmoil::Sim<'static>,
     router: Arc<Mutex<ScriptedRouter>>,
 ) -> DaemonHandle {
@@ -222,7 +226,7 @@ fn start_daemon(
     daemon
 }
 
-async fn dial(gateway: &GatewayHandle) -> ConnectionNumber {
+pub(crate) async fn dial(gateway: &GatewayHandle) -> ConnectionNumber {
     let number = gateway.dial().unwrap();
     let socket = TcpStream::connect(("daemon", PORT)).await.unwrap();
     let (side, wake) = gateway.side_for(number);
@@ -230,8 +234,8 @@ async fn dial(gateway: &GatewayHandle) -> ConnectionNumber {
     number
 }
 
-async fn next<T>(
-    outputs: &mut mpsc::UnboundedReceiver<GatewayOutput>,
+pub(crate) async fn next<T>(
+    outputs: &mut GatewayOutputs,
     limit: Duration,
     mut pick: impl FnMut(&GatewayOutput) -> Option<T>,
 ) -> Option<T> {
@@ -248,8 +252,8 @@ async fn next<T>(
 
 /// Live events handed on until `through` arrives (or one is late), in the
 /// order they came.
-async fn collect_live(
-    outputs: &mut mpsc::UnboundedReceiver<GatewayOutput>,
+pub(crate) async fn collect_live(
+    outputs: &mut GatewayOutputs,
     handed: &mut Vec<u64>,
     through: u64,
 ) {
@@ -266,7 +270,7 @@ async fn collect_live(
 
 /// The session writes `events` to its log; with `live`, the daemon also
 /// sends each on the follow as it is written.
-fn write_events(
+pub(crate) fn write_events(
     router: &Arc<Mutex<ScriptedRouter>>,
     daemon: &DaemonHandle,
     events: std::ops::RangeInclusive<u64>,
@@ -286,9 +290,7 @@ fn write_events(
     }
 }
 
-async fn follow_effect(
-    outputs: &mut mpsc::UnboundedReceiver<GatewayOutput>,
-) -> Option<FollowEffect> {
+pub(crate) async fn follow_effect(outputs: &mut GatewayOutputs) -> Option<FollowEffect> {
     next(outputs, Duration::from_secs(5), |output| match output {
         GatewayOutput::Follow(effect) => Some(*effect),
         _ => None,
@@ -296,7 +298,11 @@ async fn follow_effect(
     .await
 }
 
-async fn wait_for_follow_after(router: &Arc<Mutex<ScriptedRouter>>, after: u64, opened: usize) {
+pub(crate) async fn wait_for_follow_after(
+    router: &Arc<Mutex<ScriptedRouter>>,
+    after: u64,
+    opened: usize,
+) {
     while router
         .lock()
         .unwrap()
@@ -310,7 +316,7 @@ async fn wait_for_follow_after(router: &Arc<Mutex<ScriptedRouter>>, after: u64, 
     }
 }
 
-async fn hello(outputs: &mut mpsc::UnboundedReceiver<GatewayOutput>) {
+pub(crate) async fn hello(outputs: &mut GatewayOutputs) {
     let accepted = next(outputs, Duration::from_secs(5), |output| {
         matches!(output, GatewayOutput::HelloAccepted { .. }).then_some(())
     })
@@ -537,11 +543,7 @@ fn turmoil_link_follow_continues_certified_then_rebases_after_a_reconnect_each_e
                 });
             }
         };
-        async fn collect(
-            outputs: &mut mpsc::UnboundedReceiver<GatewayOutput>,
-            handed: &mut Vec<u64>,
-            through: u64,
-        ) {
+        async fn collect(outputs: &mut GatewayOutputs, handed: &mut Vec<u64>, through: u64) {
             while handed.last().copied().unwrap_or(0) < through {
                 let event = next(outputs, Duration::from_secs(5), |output| match output {
                     GatewayOutput::LiveEvent { event, .. } => Some(event.0),
@@ -629,7 +631,7 @@ fn page_with_focus(id: u64, name: &str, focus: ScreenFocus) -> PageRequest {
     }
 }
 
-async fn wait_for_read(router: &Arc<Mutex<ScriptedRouter>>, request: RequestId) {
+pub(crate) async fn wait_for_read(router: &Arc<Mutex<ScriptedRouter>>, request: RequestId) {
     while !router.lock().unwrap().reads.contains(&request) {
         tokio::time::sleep(TURN).await;
     }
@@ -711,14 +713,15 @@ fn turmoil_link_a_cancel_delayed_behind_the_pages_data_shows_nothing_and_release
 
 /// The new session's page request arrives before its switch message: the
 /// daemon applies the switch from the request and offers the new session
-/// first from that moment. The old session's page is 1 MB and in flight;
-/// the new one is 30 KB, inside one stream window, so it is never held by
-/// its own credit and the offer order alone decides what lands first.
+/// first from that moment. The old session's page is 500 KB (inside a
+/// page's room) and in flight; the new one is 30 KB, inside one stream
+/// window, so it is never held by its own credit and the offer order alone
+/// decides what lands first.
 #[test]
 fn turmoil_link_a_switch_delayed_behind_the_new_sessions_request_still_puts_it_first() {
     let mut sim = simulation();
     let router = Arc::new(Mutex::new(ScriptedRouter {
-        page_items: Some(100),
+        page_items: Some(50),
         item_bytes: Some(10_000),
         page_items_for: BTreeMap::from([("b".to_owned(), 3)]),
         ..ScriptedRouter::default()

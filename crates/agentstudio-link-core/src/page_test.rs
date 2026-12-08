@@ -78,7 +78,7 @@ fn a_cancel_and_a_hand_over_in_either_order_show_the_page_whole_or_not_at_all() 
     table
         .start_reading(RequestId(1), stream(1, 0), 10, at(0))
         .unwrap();
-    table.stream_finished(stream(1, 0), Ok(whole_page()));
+    table.stream_finished(stream(1, 0), Ok(whole_page()), at(1));
     table.cancel(RequestId(1), at(1));
     assert_eq!(table.hand_over(RequestId(1)), vec![PageEffect::Refused]);
     assert_eq!(table.publications(RequestId(1)), 0);
@@ -87,7 +87,7 @@ fn a_cancel_and_a_hand_over_in_either_order_show_the_page_whole_or_not_at_all() 
     table
         .start_reading(RequestId(2), stream(1, 4), 10, at(0))
         .unwrap();
-    table.stream_finished(stream(1, 4), Ok(whole_page()));
+    table.stream_finished(stream(1, 4), Ok(whole_page()), at(1));
     assert_eq!(
         table.hand_over(RequestId(2)),
         vec![PageEffect::Publish {
@@ -147,7 +147,7 @@ fn a_refused_or_expired_page_ends_named_with_zero_publication() {
         end: PageEnd::Expired,
     };
     assert_eq!(
-        table.stream_finished(stream(1, 0), Ok(expired)),
+        table.stream_finished(stream(1, 0), Ok(expired), at(1)),
         vec![PageEffect::Ended {
             request: RequestId(1),
             end: PageEnd::Expired
@@ -155,6 +155,45 @@ fn a_refused_or_expired_page_ends_named_with_zero_publication() {
     );
     assert_eq!(table.hand_over(RequestId(1)), vec![PageEffect::Refused]);
     assert_eq!(table.publications(RequestId(1)), 0);
+}
+
+#[test]
+fn a_whole_page_finishing_at_its_deadline_before_the_tick_is_never_shown() {
+    let mut table = PageTable::new();
+    table.ask(RequestId(1), PageKind::History, at(0));
+    table
+        .start_reading(RequestId(1), stream(1, 0), 10, at(0))
+        .unwrap();
+    // The page's last bytes and clean finish are read at the deadline, in a
+    // turn that reads before it ticks.
+    let deadline = PAGE_DEADLINE.as_millis() as u64;
+    assert_eq!(
+        table.stream_finished(stream(1, 0), Ok(whole_page()), at(deadline)),
+        vec![PageEffect::Ended {
+            request: RequestId(1),
+            end: PageEnd::Failed {
+                reason: PageFailureReason::DeadlinePassed
+            }
+        }]
+    );
+    assert_eq!(table.hand_over(RequestId(1)), vec![PageEffect::Refused]);
+    assert!(
+        table.on_tick(at(deadline)).is_empty(),
+        "the tick finds it already ended, once"
+    );
+    assert_eq!(table.publications(RequestId(1)), 0);
+
+    // One millisecond earlier, the same page is shown.
+    table.ask(RequestId(2), PageKind::History, at(0));
+    table
+        .start_reading(RequestId(2), stream(1, 4), 10, at(0))
+        .unwrap();
+    table.stream_finished(stream(1, 4), Ok(whole_page()), at(deadline - 1));
+    assert_eq!(table.publications(RequestId(2)), 0);
+    assert!(matches!(
+        table.hand_over(RequestId(2)).as_slice(),
+        [PageEffect::Publish { .. }]
+    ));
 }
 
 #[test]

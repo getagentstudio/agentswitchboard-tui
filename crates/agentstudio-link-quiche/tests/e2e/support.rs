@@ -7,14 +7,13 @@ use std::time::Duration;
 
 use agentstudio_link_quiche::{
     DaemonHandle, EffectiveQuicheConfigReceipt, GatewayCommand, GatewayHandle, GatewayOutput,
-    NegativeControls, ScriptedSource, SourceEvent, SourcePage, TlsIdentityFiles, TokioLinkClock,
-    WindowProfile, connect_gateway, start_daemon, write_tls_identity,
+    GatewayOutputs, NegativeControls, ScriptedSource, SourceEvent, SourcePage, TlsIdentityFiles,
+    TokioLinkClock, WindowProfile, connect_gateway, start_daemon, write_tls_identity,
 };
 use agentstudio_link_wire::{
     EventNumber, PageEnd, PageQuery, PageRange, PageRequest, RequestId, RouterFrame, ScreenFocus,
     SessionRef, SwitchNumber,
 };
-use tokio::sync::mpsc;
 
 use crate::relay::{Relay, Shape};
 
@@ -132,7 +131,7 @@ pub fn native_rss_bytes(pid: u32) -> Option<u64> {
 /// Both ends of one link on loopback.
 pub struct LinkPair {
     pub gateway: GatewayHandle,
-    pub outputs: mpsc::UnboundedReceiver<GatewayOutput>,
+    pub outputs: GatewayOutputs,
     pub daemon: DaemonHandle,
     pub source: Arc<Mutex<ScriptedSessions>>,
     pub receipt: EffectiveQuicheConfigReceipt,

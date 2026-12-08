@@ -560,7 +560,11 @@ impl GatewayLink {
             ),
         };
         let page = checked.as_ref().ok().cloned();
-        let effects = self.pages.stream_finished(stream_ref(stream), checked);
+        // Every open request is inside its deadline here: the clock rule
+        // ends those past it.
+        let effects = self
+            .pages
+            .stream_finished(stream_ref(stream), checked, self.at());
         match ending {
             None => {
                 assert_eq!(effects, vec![PageEffect::Accepted]);
@@ -682,7 +686,7 @@ impl GatewayLink {
         );
         assert_eq!(
             self.pages
-                .stream_finished(stream_ref(stream), Ok(page.clone())),
+                .stream_finished(stream_ref(stream), Ok(page.clone()), self.at()),
             vec![PageEffect::Accepted]
         );
         self.oracle.move_to(id, Expected::Checked);

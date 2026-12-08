@@ -188,11 +188,11 @@ fn old_bytes_ahead(order: &[HistoryWrite]) -> usize {
         .sum()
 }
 
-/// On the slowed path, a 1 MB page of session a is in flight; the screen
-/// switches to b, whose request names the switch.
+/// On the slowed path, a 500 KB page of session a (inside a page's room) is
+/// in flight; the screen switches to b, whose request names the switch.
 pub async fn switch_on_the_slowed_path(daemon_controls: NegativeControls) -> SwitchOutcome {
     let source = ScriptedSessions::default()
-        .with_page("a", vec![100_000; 10])
+        .with_page("a", vec![100_000; 5])
         .with_page("b", vec![10_000; 3]);
     let mut pair = LinkPair::start_on(
         source,
@@ -581,44 +581,82 @@ async fn v8_only_an_ending_then_a_clean_finish_shows_a_page() {
     assert_eq!(publications.get(&RequestId(3)), None);
 }
 
+/// Source release, transport renewal and the next page's publication, each
+/// timed on its own. On the tight-shared windows (64 KiB per stream,
+/// 192 KiB per connection) three stalled pages hold the whole connection
+/// allowance, so a fourth page's bytes can leave the daemon only once the
+/// gateway's library has accounted cancelled streams and renewed. quiche
+/// renews when less than half its window is left (`flowcontrol.rs:95`):
+/// one cancelled stream (64 KiB) is not enough, the second is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v8_source_release_time_and_transport_renewal_time_are_reported_apart() {
-    let source = ScriptedSessions::default().with_page("a", vec![100_000; 4]);
+    let source = ScriptedSessions::default().with_page("a", vec![100_000, 100_000]);
     let mut pair = LinkPair::start(
         source,
-        WindowProfile::Narrow,
+        WindowProfile::TightShared,
         NegativeControls::none(),
         NegativeControls::none(),
     )
     .await;
+    println!("settings receipt: {}", pair.receipt.summary());
     pair.hello_accepted().await;
     let screen = focus(1, "a");
-    pair.send(GatewayCommand::PausePageReading(RequestId(1)));
-    pair.send(GatewayCommand::RequestPage(newest_page(1, "a", &screen)));
-    pair.reads_started(&[RequestId(1)]).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let cancelled = Instant::now();
+    for id in 1..=3 {
+        pair.send(GatewayCommand::PausePageReading(RequestId(id)));
+        pair.send(GatewayCommand::RequestPage(newest_page(id, "a", &screen)));
+    }
+    pair.reads_started(&[RequestId(1), RequestId(2), RequestId(3)])
+        .await;
+    // The fourth waits for a reading place.
+    pair.send(GatewayCommand::RequestPage(newest_page(4, "a", &screen)));
+    tokio::time::sleep(Duration::from_millis(500)).await;
     pair.send(GatewayCommand::CancelPage(RequestId(1)));
-    // The next page needs the room the abandoned stream held.
-    pair.send(GatewayCommand::RequestPage(newest_page(2, "a", &screen)));
-    pair.published(2).await.expect("the next page completes");
-    let renewal = cancelled.elapsed();
+    pair.reads_started(&[RequestId(4)]).await;
+    // Page 4 is asked and its read started, but the allowance has not come
+    // back: the daemon writes nothing of it.
+    let blocked = pair.daemon.stats().history_bytes_offered;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        pair.daemon.stats().history_bytes_offered,
+        blocked,
+        "with the connection allowance spent, no history can leave the daemon"
+    );
+    let cancelled = Instant::now();
+    pair.send(GatewayCommand::CancelPage(RequestId(2)));
+    // Transport renewal: the moment history can leave the daemon again.
+    let renewal = loop {
+        if pair.daemon.stats().history_bytes_offered > blocked {
+            break cancelled.elapsed();
+        }
+        assert!(
+            cancelled.elapsed() < OUTCOME_LIMIT,
+            "the allowance never came back"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    };
+    pair.published(4).await.expect("the next page completes");
+    let shown = cancelled.elapsed();
     pair.wait_until("the source read is cancelled", |pair| {
         pair.source
             .lock()
             .unwrap()
             .cancelled_at
-            .contains_key(&RequestId(1))
+            .contains_key(&RequestId(2))
     })
     .await;
-    let release = pair.source.lock().unwrap().cancelled_at[&RequestId(1)] - cancelled;
+    let release = pair.source.lock().unwrap().cancelled_at[&RequestId(2)] - cancelled;
     println!(
-        "source-release time {release:?} (A9 bound {RELEASE_TIME:?}); \
-         transport-renewal time to the next 400 KB page {renewal:?}"
+        "from the cancel: source release {release:?} (A9 bound {RELEASE_TIME:?}); \
+         transport renewal (history leaves the daemon again) {renewal:?}; \
+         next 200 KB page shown {shown:?}"
     );
     assert!(
         release <= RELEASE_TIME,
         "the scripted read is cancelled within the release time"
+    );
+    assert!(
+        renewal < shown,
+        "renewal is timed apart from the page's transfer and publication"
     );
     assert_memory(&pair);
 }

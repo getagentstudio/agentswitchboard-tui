@@ -5,12 +5,17 @@ use hegel::generators as gs;
 
 use super::*;
 use crate::codec::encode_link_frame;
-use crate::messages::{ConnectionNumber, LinkFrame, WireVersion};
+use crate::limits::LENGTH_PREFIX_BYTES;
+use crate::messages::{LinkFrame, WireVersion};
 
 fn encoded(message: LinkMessage) -> Vec<u8> {
+    encoded_on(1, message)
+}
+
+fn encoded_on(connection: u64, message: LinkMessage) -> Vec<u8> {
     encode_link_frame(&LinkFrame {
         version: WireVersion(1),
-        connection: ConnectionNumber(1),
+        connection: ConnectionNumber(connection),
         message,
     })
     .unwrap()
@@ -39,7 +44,7 @@ fn page_bytes(items: &[RouterFrame], end: PageEnd) -> Vec<u8> {
 #[test]
 fn an_ending_frame_then_a_clean_finish_is_a_checked_page() {
     let items = vec![item(1, 10), item(2, 20)];
-    let mut reader = PageStreamReader::new();
+    let mut reader = PageStreamReader::new(ConnectionNumber(1));
     reader.on_bytes(&page_bytes(&items, whole(2))).unwrap();
     assert_eq!(
         reader.on_fin().unwrap(),
@@ -52,7 +57,7 @@ fn an_ending_frame_then_a_clean_finish_is_a_checked_page() {
 
 #[test]
 fn bytes_after_the_ending_frame_fail_the_page() {
-    let mut reader = PageStreamReader::new();
+    let mut reader = PageStreamReader::new(ConnectionNumber(1));
     reader
         .on_bytes(&page_bytes(&[item(1, 10)], whole(1)))
         .unwrap();
@@ -64,14 +69,16 @@ fn bytes_after_the_ending_frame_fail_the_page() {
     let mut bytes = page_bytes(&[item(1, 10)], whole(1));
     bytes.extend(encoded(LinkMessage::PageItem(item(3, 3))));
     assert_eq!(
-        PageStreamReader::new().on_bytes(&bytes).unwrap_err(),
+        PageStreamReader::new(ConnectionNumber(1))
+            .on_bytes(&bytes)
+            .unwrap_err(),
         FramingError::TrailingBytesAfterEnding
     );
 }
 
 #[test]
 fn an_ending_with_no_clean_finish_is_missing_fin_and_hands_nothing_on() {
-    let mut reader = PageStreamReader::new();
+    let mut reader = PageStreamReader::new(ConnectionNumber(1));
     reader
         .on_bytes(&page_bytes(&[item(1, 10)], whole(1)))
         .unwrap();
@@ -80,11 +87,127 @@ fn an_ending_with_no_clean_finish_is_missing_fin_and_hands_nothing_on() {
 
 #[test]
 fn a_finish_with_no_ending_frame_is_missing_ending() {
-    let mut reader = PageStreamReader::new();
+    let mut reader = PageStreamReader::new(ConnectionNumber(1));
     reader
         .on_bytes(&encoded(LinkMessage::PageItem(item(1, 10))))
         .unwrap();
     assert_eq!(reader.on_fin().unwrap_err(), FramingError::MissingEnding);
+}
+
+#[test]
+fn a_whole_ending_after_a_missing_item_is_refused_at_the_finish() {
+    // Two items declared; the first complete item frame never arrived, the
+    // second and a valid ending did, then a clean finish.
+    let mut bytes = encoded(LinkMessage::PageItem(item(2, 20)));
+    bytes.extend(encoded(LinkMessage::PageEnd(whole(2))));
+    let mut reader = PageStreamReader::new(ConnectionNumber(1));
+    reader.on_bytes(&bytes).unwrap();
+    assert_eq!(
+        reader.on_fin().unwrap_err(),
+        FramingError::ItemCountMismatch {
+            declared: 2,
+            received: 1
+        }
+    );
+}
+
+#[test]
+fn frames_naming_another_connection_are_dropped_before_they_add_to_the_page() {
+    let mut reader = PageStreamReader::new(ConnectionNumber(2));
+    let mut bytes = encoded_on(1, LinkMessage::PageItem(item(9, 30)));
+    bytes.extend(encoded_on(2, LinkMessage::PageItem(item(1, 10))));
+    bytes.extend(encoded_on(1, LinkMessage::PageEnd(whole(2))));
+    reader.on_bytes(&bytes).unwrap();
+    assert_eq!(reader.take_stale_frames_dropped(), 2);
+    assert_eq!(reader.take_stale_frames_dropped(), 0, "counted once");
+    // The old connection's ending did not end the page.
+    assert_eq!(reader.on_fin().unwrap_err(), FramingError::MissingEnding);
+
+    let mut reader = PageStreamReader::new(ConnectionNumber(2));
+    let mut bytes = encoded_on(1, LinkMessage::PageItem(item(9, 30)));
+    bytes.extend(encoded_on(2, LinkMessage::PageItem(item(1, 10))));
+    bytes.extend(encoded_on(2, LinkMessage::PageEnd(whole(1))));
+    reader.on_bytes(&bytes).unwrap();
+    assert_eq!(
+        reader.on_fin().unwrap(),
+        CheckedPage {
+            items: vec![item(1, 10)],
+            end: whole(1)
+        },
+        "only the current connection's item is in the page"
+    );
+}
+
+#[test]
+fn a_frame_that_would_pass_the_page_room_fails_before_it_is_set_aside() {
+    let first = item(1, 300_000);
+    let second = item(2, 300_000);
+    let mut bytes = encoded(LinkMessage::PageItem(first));
+    let second_frame = encoded(LinkMessage::PageItem(second));
+    let declared = second_frame.len() - LENGTH_PREFIX_BYTES;
+    bytes.extend(second_frame);
+    let mut reader = PageStreamReader::new(ConnectionNumber(1));
+    assert_eq!(
+        reader.on_bytes(&bytes).unwrap_err(),
+        FramingError::OverPageRoom {
+            declared,
+            room: PAGE_ROOM_BYTES - 300_000
+        }
+    );
+    assert!(
+        reader.tracked_bytes() <= PAGE_ROOM_BYTES,
+        "nothing was set aside for the frame that did not fit: {}",
+        reader.tracked_bytes()
+    );
+}
+
+/// Whatever item sizes arrive, in whatever parts, the reader never holds
+/// more than the page's room plus one length prefix; the page checks only
+/// when every frame fitted the room left when it began.
+#[hegel::test(test_cases = 100)]
+fn a_page_never_holds_more_than_its_room(tc: TestCase) {
+    let sizes = tc.draw(gs::vecs(gs::integers::<usize>().max_value(200_000)).max_size(6));
+    let items: Vec<RouterFrame> = sizes
+        .iter()
+        .enumerate()
+        .map(|(index, size)| item(index as u8, *size))
+        .collect();
+    let end = whole(items.len() as u32);
+    let mut fits = true;
+    let mut held = 0;
+    for item in &items {
+        let body = encoded(LinkMessage::PageItem(item.clone())).len() - LENGTH_PREFIX_BYTES;
+        if held + body > PAGE_ROOM_BYTES {
+            fits = false;
+            break;
+        }
+        held += item.len();
+    }
+    let end_body = encoded(LinkMessage::PageEnd(end.clone())).len() - LENGTH_PREFIX_BYTES;
+    fits &= held + end_body <= PAGE_ROOM_BYTES;
+    let bytes = page_bytes(&items, end.clone());
+    let cuts = tc.draw(gs::vecs(gs::integers::<usize>().max_value(bytes.len())).max_size(8));
+    let mut cuts: Vec<usize> = cuts.into_iter().chain([0, bytes.len()]).collect();
+    cuts.sort_unstable();
+    let mut reader = PageStreamReader::new(ConnectionNumber(1));
+    let mut refused = None;
+    for window in cuts.windows(2) {
+        if let Err(error) = reader.on_bytes(&bytes[window[0]..window[1]]) {
+            refused = Some(error);
+            break;
+        }
+        assert!(reader.tracked_bytes() <= PAGE_ROOM_BYTES + LENGTH_PREFIX_BYTES);
+    }
+    match refused {
+        Some(error) => {
+            assert!(!fits, "a page within its room was refused: {error:?}");
+            assert!(matches!(error, FramingError::OverPageRoom { .. }));
+        }
+        None => {
+            assert!(fits, "a page past its room was read whole");
+            assert_eq!(reader.on_fin().unwrap(), CheckedPage { items, end });
+        }
+    }
 }
 
 /// Only a stream that carries its whole frames, then exactly one ending,
@@ -97,7 +220,7 @@ fn a_page_is_checked_only_when_every_byte_arrived_before_a_clean_finish(tc: Test
         .collect();
     let bytes = page_bytes(&items, whole(count as u32));
     let delivered = tc.draw(gs::integers::<usize>().max_value(bytes.len()));
-    let mut reader = PageStreamReader::new();
+    let mut reader = PageStreamReader::new(ConnectionNumber(1));
     reader.on_bytes(&bytes[..delivered]).unwrap();
     let result = reader.on_fin();
     if delivered == bytes.len() {

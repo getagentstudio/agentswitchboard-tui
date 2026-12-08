@@ -199,6 +199,47 @@ async fn v8_a_384_kib_live_item_arrives_whole_while_two_pages_are_being_read() {
     assert_memory_within_limits(&pair);
 }
 
+/// A page published while the shim has not taken it yet waits in the
+/// queue to the screen, which counts in the gateway's tracked memory (A6)
+/// until the shim takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_the_queue_to_the_screen_counts_in_the_gateways_tracked_memory() {
+    let source = ScriptedSessions::default().with_page("a", vec![300_000]);
+    let mut pair = product_pair(source).await;
+    pair.send(GatewayCommand::RequestPage(newest_page(
+        1,
+        "a",
+        &focus(1, "a"),
+    )));
+    pair.wait_until("the page is published", |pair| {
+        pair.gateway
+            .stats()
+            .publications
+            .contains_key(&RequestId(1))
+    })
+    .await;
+    // Not yet taken by the shim: it is in the queue and in the count.
+    let waiting = pair.gateway.stats();
+    assert!(
+        pair.outputs.queued_bytes() >= 300_000,
+        "the page waits in the queue: {} B",
+        pair.outputs.queued_bytes()
+    );
+    assert!(
+        waiting.tracked_bytes >= 300_000,
+        "the queued page counts in the link's memory: {} B",
+        waiting.tracked_bytes
+    );
+    let page = published(&mut pair, 1).await.expect("the shim takes it");
+    assert_eq!(page.items.len(), 1);
+    assert!(pair.outputs.queued_bytes() < 300_000, "taken off the queue");
+    pair.wait_until("the count falls once the shim took the page", |pair| {
+        pair.gateway.stats().tracked_bytes < 300_000
+    })
+    .await;
+    assert_memory_within_limits(&pair);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v8_two_cancelled_pages_release_and_the_third_starts_without_waiting() {
     let source = ScriptedSessions::default().with_page("a", vec![200_000, 200_000]);

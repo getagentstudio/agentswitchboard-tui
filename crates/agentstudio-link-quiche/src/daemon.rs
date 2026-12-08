@@ -98,6 +98,14 @@ pub enum DaemonCommand {
         connection: ConnectionNumber,
         event: SourceEvent,
     },
+    /// Ends the session's follow with an ending frame that names
+    /// `connection`, then finishes the stream. Naming an older connection
+    /// leaves the stream with no ending the gateway can accept (V6).
+    FollowEndNamingConnection {
+        session: SessionRef,
+        connection: ConnectionNumber,
+        end: FollowEnd,
+    },
 }
 
 /// Counters a check can read.
@@ -116,6 +124,9 @@ pub struct DaemonStats {
     pub offered_order: Vec<HistoryWrite>,
     /// The switch number the offers follow now, once any was applied.
     pub applied_switch: Option<u64>,
+    /// History bytes handed to the transport, in all: it grows only while
+    /// some page stream has send room (stream and connection credit).
+    pub history_bytes_offered: u64,
 }
 
 /// One history write as the daemon made it.
@@ -465,13 +476,14 @@ impl DaemonLink {
             FollowStart::Fresh => EventNumber(0),
             FollowStart::After { position } => position,
         };
-        // A newer follow for the session replaces the older one.
-        if let Some((old_stream, _)) = self
-            .follow_lanes
-            .insert(request.session.clone(), (stream_id, 0))
-        {
+        // One follow per connection: a newer one, for this session or any
+        // other, replaces the older, whose lane stops now (one live, one
+        // closing; the gateway shuts its end too).
+        for (_, (old_stream, _)) in std::mem::take(&mut self.follow_lanes) {
             self.offers.stop(old_stream);
         }
+        self.follow_lanes
+            .insert(request.session.clone(), (stream_id, 0));
         self.streams.insert(stream_id, DaemonStream::ServingFollow);
         self.stats.follows_opened += 1;
         for event in source.follow_from(&request.session, after) {
@@ -534,6 +546,9 @@ impl DaemonLink {
             if let Some(DaemonStream::ServingPage(request)) = self.streams.get(&stream_id) {
                 source.cancel_read(*request);
             }
+            // A stopped follow lane takes no more live events.
+            self.follow_lanes
+                .retain(|_, (lane_stream, _)| *lane_stream != stream_id);
             transport.reset_write(stream_id);
             self.finish_after_drain.remove(&stream_id);
             self.direct_writes.remove(&stream_id);
@@ -541,6 +556,7 @@ impl DaemonLink {
         }
         for write in plan.writes {
             if write.history {
+                self.stats.history_bytes_offered += write.bytes.len() as u64;
                 self.stats.largest_history_write =
                     self.stats.largest_history_write.max(write.bytes.len());
                 self.stats.offered_order.push(HistoryWrite {
@@ -631,6 +647,24 @@ impl DaemonLink {
                     self.offers.enqueue(stream_id, bytes);
                 }
             }
+            DaemonCommand::FollowEndNamingConnection {
+                session,
+                connection,
+                end,
+            } => {
+                let Some((stream_id, _)) = self.follow_lanes.remove(&session) else {
+                    return;
+                };
+                let frame = LinkFrame {
+                    version: self.served_version,
+                    connection,
+                    message: LinkMessage::FollowEnd(end),
+                };
+                if let Ok(bytes) = encode_link_frame(&frame) {
+                    self.offers.enqueue(stream_id, bytes);
+                }
+                self.finish_after_drain.insert(stream_id);
+            }
         }
     }
 
@@ -654,6 +688,7 @@ impl DaemonLink {
                 // The wrong build's single history writes, for V8's piece
                 // and order oracle.
                 self.stats.largest_history_write = self.stats.largest_history_write.max(written);
+                self.stats.history_bytes_offered += written as u64;
                 let on_screen = self.offers.applied().is_some_and(|focus| {
                     self.page_sessions.get(&stream_id) == Some(&focus.session)
                 });

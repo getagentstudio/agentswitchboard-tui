@@ -19,6 +19,11 @@ pub const MAX_ENVELOPE_BYTES: usize = 4 * KIB;
 pub const MAX_LINK_BODY_BYTES: usize = MAX_ENVELOPE_BYTES + MAX_ROUTER_FRAME_BYTES;
 /// The length prefix in front of every link body, big-endian.
 pub const LENGTH_PREFIX_BYTES: usize = 4;
+/// Room set aside per page being read or handed over: one whole link body.
+/// The items a page has assembled plus the frame being read never exceed it
+/// (A13: a page is at most 512 KiB of items, or one item at the item limit
+/// alone; R14).
+pub const PAGE_ROOM_BYTES: usize = MAX_LINK_BODY_BYTES;
 
 /// Window per stream, at start and at most; never grows.
 pub const STREAM_WINDOW_BYTES: u64 = 64 * KIB as u64;
