@@ -25,7 +25,12 @@ function makeAssistantItem(id: string, groupId: string, order: string, text: str
   };
 }
 
-function makeLiveEntryEvent(sequence: bigint, id: string, text: string): TranscriptEvent {
+function makeLiveEntryEvent(
+  sequence: bigint,
+  id: string,
+  text: string,
+  isUpdate?: boolean,
+): TranscriptEvent {
   return {
     cursor: { epoch: 1n, sequence },
     kind: "entry",
@@ -35,6 +40,7 @@ function makeLiveEntryEvent(sequence: bigint, id: string, text: string): Transcr
       created: 1_700_000_000_000 + Number(sequence),
       text,
       completed: true,
+      ...(isUpdate ? { isUpdate: true } : {}),
     },
   };
 }
@@ -57,7 +63,7 @@ function replyMatching(gate: SessionPublicationGate, check: PluginWitnessCheckEv
   });
 }
 
-describe("SessionPublicationGate Round 10 edge cases (F1 page-drain, F2 gen-bump, F3 older partial)", () => {
+describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 older partial, F8 reverse-order cutoff)", () => {
   test("F1 (page drain): concurrent refresh settling after live-30 drains queued seq 40 and issues 30->40 follow-up witness", async (): Promise<void> => {
     const published: TranscriptEvent[] = [];
     const checks: PluginWitnessCheckEvent[] = [];
@@ -290,5 +296,197 @@ describe("SessionPublicationGate Round 10 edge cases (F1 page-drain, F2 gen-bump
     expect(retired.status).toBe(503);
     expect(olderReadCalls).toBe(1);
     expect(checks.length).toBe(1);
+  });
+
+  test("F8 (reverse-order page witnesses): refresh F3 settles before older G2 -> seq 35 is dropped and projection retains Final at 38", async (): Promise<void> => {
+    const published: TranscriptEvent[] = [];
+    const checks: PluginWitnessCheckEvent[] = [];
+    let latestCut = 30n;
+    let latestText = "Initial at 30";
+    const gate = new SessionPublicationGate({
+      sessionId: "ses_f8a",
+      sessionTitle: "F8A",
+      binding,
+      witnessTimeoutMs: 500,
+      pageReader: {
+        async readPage(q) {
+          if (q.beforeSequence !== undefined) {
+            return {
+              target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f8a" },
+              epoch: 1n,
+              asOfSequence: 30n,
+              items: [{ sequence: 10n, event: { kind: "sessionItem", item: makeAssistantItem("a0", "grp_0", "1", "Older 10") } }],
+              hasMore: false,
+              oldestSequence: 10n,
+              newestSequence: 10n,
+            };
+          }
+          return {
+            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f8a" },
+            epoch: 1n,
+            asOfSequence: latestCut,
+            items: [
+              { sequence: 20n, event: { kind: "sessionItem", item: makeAssistantItem("a_prev", "grp_prev", "1", "Prev 20") } },
+              { sequence: latestCut, event: { kind: "sessionItem", item: makeAssistantItem("a1", "grp_1", "2", latestText) } },
+            ],
+            hasMore: true,
+            oldestSequence: 20n,
+            newestSequence: latestCut,
+          };
+        },
+      },
+      channel: {
+        enabled: () => true,
+        emitBegin: (b) => {
+          queueMicrotask(() => gate.receiveWitnessAck({ ...b, accepted: true }));
+        },
+        emitCheck: (c) => checks.push(c),
+        emitStale: () => {},
+        publishLiveEvent: (_sid, ev) => published.push(ev),
+      },
+    });
+
+    const f1 = await gate.handlePageRequest({ limit: 1, order: "desc" });
+    await Bun.sleep(10);
+    expect(replyMatching(gate, checks[0]!)).toBe(true);
+    await Promise.resolve();
+    expect(gate.getConfirmedPosition()).toBe(30n);
+
+    // Older load G2 issues 30->30; queued live update at seq 35 mutates assistant row to "Intermediate at 35".
+    const g2 = await gate.handlePageRequest({ limit: 1, order: "desc", cursor: f1.nextCursor });
+    await Bun.sleep(10);
+    const olderCheck = checks.find((c) => c.groupId === g2.groupId)!;
+    expect(olderCheck.rangeStart).toBe("30");
+    expect(olderCheck.rangeEnd).toBe("30");
+
+    gate.onLiveEvent(makeLiveEntryEvent(35n, "msg_grp_1", "Intermediate at 35", true));
+    expect(gate.getHeldLiveCount()).toBe(1);
+
+    // Refresh F3 issues 30->40 with newer value "Final at 38".
+    latestCut = 40n;
+    latestText = "Final at 38";
+    const f3 = await gate.handlePageRequest({ limit: 1, order: "desc" });
+    await Bun.sleep(10);
+    const refreshCheck = checks.find((c) => c.groupId === f3.groupId)!;
+    expect(refreshCheck.rangeStart).toBe("30");
+    expect(refreshCheck.rangeEnd).toBe("40");
+
+    // Reply to F3 FIRST, then G2 SECOND (reverse order).
+    expect(replyMatching(gate, refreshCheck)).toBe(true);
+    await Bun.sleep(10);
+    expect(gate.getConfirmedPosition()).toBe(40n);
+    expect(published).toEqual([]);
+
+    expect(replyMatching(gate, olderCheck)).toBe(true);
+    await Bun.sleep(10);
+    expect(gate.getConfirmedPosition()).toBe(40n);
+    expect(gate.getHeldLiveCount()).toBe(0);
+    expect(published).toEqual([]);
+    expect(checks.length).toBe(3);
+
+    const row = gate.getLoadedMessage("msg_grp_1");
+    expect(row?.type).toBe("assistant");
+    if (row?.type === "assistant") {
+      expect(row.content).toEqual([{ type: "text", text: "Final at 38" }]);
+    }
+  });
+
+  test("F8 (reverse-order + post-cut live event): drops covered seq 35 while delivering and re-witnessing seq 45 (40->45)", async (): Promise<void> => {
+    const published: TranscriptEvent[] = [];
+    const checks: PluginWitnessCheckEvent[] = [];
+    let latestCut = 30n;
+    let latestText = "Initial at 30";
+    const gate = new SessionPublicationGate({
+      sessionId: "ses_f8b",
+      sessionTitle: "F8B",
+      binding,
+      witnessTimeoutMs: 500,
+      pageReader: {
+        async readPage(q) {
+          if (q.beforeSequence !== undefined) {
+            return {
+              target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f8b" },
+              epoch: 1n,
+              asOfSequence: 30n,
+              items: [{ sequence: 10n, event: { kind: "sessionItem", item: makeAssistantItem("a0", "grp_0", "1", "Older 10") } }],
+              hasMore: false,
+              oldestSequence: 10n,
+              newestSequence: 10n,
+            };
+          }
+          return {
+            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f8b" },
+            epoch: 1n,
+            asOfSequence: latestCut,
+            items: [
+              { sequence: 20n, event: { kind: "sessionItem", item: makeAssistantItem("a_prev", "grp_prev", "1", "Prev 20") } },
+              { sequence: latestCut, event: { kind: "sessionItem", item: makeAssistantItem("a1", "grp_1", "2", latestText) } },
+            ],
+            hasMore: true,
+            oldestSequence: 20n,
+            newestSequence: latestCut,
+          };
+        },
+      },
+      channel: {
+        enabled: () => true,
+        emitBegin: (b) => {
+          queueMicrotask(() => gate.receiveWitnessAck({ ...b, accepted: true }));
+        },
+        emitCheck: (c) => checks.push(c),
+        emitStale: () => {},
+        publishLiveEvent: (_sid, ev) => published.push(ev),
+      },
+    });
+
+    const f1 = await gate.handlePageRequest({ limit: 1, order: "desc" });
+    await Bun.sleep(10);
+    expect(replyMatching(gate, checks[0]!)).toBe(true);
+    await Promise.resolve();
+
+    const g2 = await gate.handlePageRequest({ limit: 1, order: "desc", cursor: f1.nextCursor });
+    await Bun.sleep(10);
+    const olderCheck = checks.find((c) => c.groupId === g2.groupId)!;
+
+    gate.onLiveEvent(makeLiveEntryEvent(35n, "msg_grp_1", "Intermediate at 35", true));
+
+    latestCut = 40n;
+    latestText = "Final at 38";
+    const f3 = await gate.handlePageRequest({ limit: 1, order: "desc" });
+    await Bun.sleep(10);
+    const refreshCheck = checks.find((c) => c.groupId === f3.groupId)!;
+
+    // Additional live event at seq 45 arrives after cut 40 while witnesses are open.
+    gate.onLiveEvent(makeLiveEntryEvent(45n, "msg_live_45", "Post-cut live 45"));
+    expect(gate.getHeldLiveCount()).toBe(2);
+
+    // Reply to F3 FIRST, then G2 SECOND (reverse order).
+    expect(replyMatching(gate, refreshCheck)).toBe(true);
+    await Bun.sleep(10);
+    expect(gate.getConfirmedPosition()).toBe(40n);
+
+    expect(replyMatching(gate, olderCheck)).toBe(true);
+    await Bun.sleep(10);
+    expect(gate.getHeldLiveCount()).toBe(0);
+    // Seq 35 MUST be dropped; seq 45 MUST be delivered and re-witnessed (40->45).
+    expect(published.map((e) => e.cursor.sequence)).toEqual([45n]);
+    expect(checks.length).toBe(4);
+    expect(checks[3]?.rangeStart).toBe("40");
+    expect(checks[3]?.rangeEnd).toBe("45");
+
+    expect(replyMatching(gate, checks[3]!)).toBe(true);
+    await Promise.resolve();
+    expect(gate.getConfirmedPosition()).toBe(45n);
+
+    const row = gate.getLoadedMessage("msg_grp_1");
+    expect(row?.type).toBe("assistant");
+    if (row?.type === "assistant") {
+      expect(row.content).toEqual([{ type: "text", text: "Final at 38" }]);
+    }
+    const postRow = gate.getLoadedMessage("msg_live_45");
+    expect(postRow?.type).toBe("assistant");
+    if (postRow?.type === "assistant") {
+      expect(postRow.content).toEqual([{ type: "text", text: "Post-cut live 45" }]);
+    }
   });
 });

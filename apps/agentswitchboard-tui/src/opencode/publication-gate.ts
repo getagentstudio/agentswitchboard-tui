@@ -246,10 +246,12 @@ export class SessionPublicationGate {
   }
 
   private drainAndRewitness(cut: bigint): void {
-    const drainedMax = this.releaseHeldLiveEvents(cut);
-    if (drainedMax !== undefined && drainedMax > this.witness.getConfirmedPosition() && this.options.channel.enabled()) {
+    const confirmed = this.witness.getConfirmedPosition();
+    const effectiveCut = cut > confirmed ? cut : confirmed;
+    const drainedMax = this.releaseHeldLiveEvents(effectiveCut);
+    if (drainedMax !== undefined && drainedMax > effectiveCut && this.options.channel.enabled()) {
       void this.issueBatchMarker({
-        rangeStart: this.witness.getConfirmedPosition(),
+        rangeStart: confirmed,
         rangeEnd: drainedMax,
         expectedSnapshot: this.currentExpectedSnapshot(),
       });
@@ -537,8 +539,10 @@ export class SessionPublicationGate {
   }
 
   private releaseHeldLiveEvents(witnessedCut: bigint): bigint | undefined {
+    const confirmed = this.witness.getConfirmedPosition();
+    const effectiveCut = witnessedCut > confirmed ? witnessedCut : confirmed;
     let maxSeq: bigint | undefined;
-    for (const event of this.liveBarrier.drainEventsAfterCut(witnessedCut)) {
+    for (const event of this.liveBarrier.drainEventsAfterCut(effectiveCut)) {
       if (maxSeq === undefined || event.cursor.sequence > maxSeq) {
         maxSeq = event.cursor.sequence;
       }
