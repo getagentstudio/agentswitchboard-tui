@@ -1,0 +1,226 @@
+import type { SessionMessageInfo } from "#opencode-client";
+import type { GatewayPageResult } from "#gateway/transport/gateway-client";
+import type { GatewayRecord } from "#gateway/transport/gateway-frames";
+import { projectRouterItemsToOpenCodeMessages, stableMessageId } from "#app/session/item-mapping";
+
+export interface GatewayPageReader {
+  readPage(
+    query: { readonly beforeSequence?: bigint; readonly limit: number },
+    signal?: AbortSignal,
+  ): Promise<GatewayPageResult>;
+}
+
+export interface MintedCursor {
+  readonly token: string;
+  readonly role: "published" | "continuation";
+  readonly groupId: string;
+  readonly cutSequence: bigint;
+  readonly step: number;
+  readonly beforeSequence: bigint;
+  consumed: boolean;
+}
+
+export interface WholeMessagePage {
+  readonly epoch: bigint;
+  readonly asOfSequence: bigint;
+  readonly messagesAsc: readonly SessionMessageInfo[];
+  readonly hasMore: boolean;
+  readonly oldestSequence?: bigint;
+  readonly gatewayCalls: number;
+}
+
+/**
+ * Tracks opaque per-group/cut/step cursors and retired groups (R22).
+ */
+export class CursorLedger {
+  private readonly cursors = new Map<string, MintedCursor>();
+  private readonly retiredGroupIds = new Set<string>();
+
+  mint(input: Omit<MintedCursor, "token" | "consumed">): string {
+    const token = `cur_${input.role}_${input.groupId}_c${input.cutSequence}_s${input.step}_b${input.beforeSequence}`;
+    this.cursors.set(token, { ...input, token, consumed: false });
+    return token;
+  }
+
+  lookupActive(token: string): MintedCursor | undefined {
+    const cursor = this.cursors.get(token);
+    if (!cursor || cursor.consumed || this.retiredGroupIds.has(cursor.groupId)) {
+      return undefined;
+    }
+    return cursor;
+  }
+
+  retireGroup(groupId: string): void {
+    this.retiredGroupIds.add(groupId);
+    for (const cursor of this.cursors.values()) {
+      if (cursor.groupId === groupId) cursor.consumed = true;
+    }
+  }
+}
+
+/**
+ * Fetch item pages from the real local gateway until the resulting OpenCode messages
+ * end on a whole assistant group boundary (R20, R21).
+ */
+export async function fetchWholeMessagePage(params: {
+  readonly pageReader: GatewayPageReader;
+  readonly defaultEpoch: bigint;
+  readonly defaultAsOfSequence: bigint;
+  readonly beforeSequence: bigint | undefined;
+  readonly messageLimit: number;
+  readonly signal: AbortSignal | undefined;
+}): Promise<WholeMessagePage> {
+  let cursorBefore = params.beforeSequence;
+  let collectedRecords: GatewayRecord[] = [];
+  let hasMore = false;
+  let epoch = params.defaultEpoch;
+  let asOfSequence = params.defaultAsOfSequence;
+  let oldestSequence: bigint | undefined;
+  let gatewayCalls = 0;
+
+  // Pull item pages from the real gateway until we have at least `messageLimit` whole messages
+  // or history is exhausted, never splitting an assistant group across the older boundary.
+  const maxGatewayCalls = 8;
+  for (let attempt = 0; attempt < maxGatewayCalls; attempt++) {
+    gatewayCalls += 1;
+    const page = await params.pageReader.readPage(
+      {
+        ...(cursorBefore !== undefined ? { beforeSequence: cursorBefore } : {}),
+        limit: Math.min(64, Math.max(params.messageLimit * 3, 12)),
+      },
+      params.signal,
+    );
+    epoch = page.epoch;
+    asOfSequence = page.asOfSequence;
+    collectedRecords = [...page.items, ...collectedRecords];
+    hasMore = page.hasMore;
+    oldestSequence = page.oldestSequence ?? undefined;
+
+    const projected = projectGatewayRecordsToMessages(collectedRecords);
+    if (!hasMore || oldestSequence === undefined) {
+      // History exhausted: all groups are whole.
+      return {
+        epoch,
+        asOfSequence,
+        messagesAsc: projected.slice(-params.messageLimit),
+        hasMore: projected.length > params.messageLimit,
+        oldestSequence:
+          projected.length > params.messageLimit
+            ? findOldestSequenceForSuffix(collectedRecords, projected.slice(-params.messageLimit))
+            : undefined,
+        gatewayCalls,
+      };
+    }
+
+    // Check whether we have > messageLimit whole messages (guaranteeing the oldest kept
+    // message is complete and not cut at `oldestSequence`).
+    if (projected.length > params.messageLimit) {
+      const suffix = projected.slice(-params.messageLimit);
+      return {
+        epoch,
+        asOfSequence,
+        messagesAsc: suffix,
+        hasMore: true,
+        oldestSequence: findOldestSequenceForSuffix(collectedRecords, suffix) ?? oldestSequence,
+        gatewayCalls,
+      };
+    }
+
+    cursorBefore = oldestSequence;
+  }
+
+  const projected = projectGatewayRecordsToMessages(collectedRecords);
+  const suffix = projected.slice(-params.messageLimit);
+  return {
+    epoch,
+    asOfSequence,
+    messagesAsc: suffix,
+    hasMore: hasMore || projected.length > params.messageLimit,
+    oldestSequence:
+      projected.length > params.messageLimit
+        ? findOldestSequenceForSuffix(collectedRecords, suffix) ?? oldestSequence
+        : oldestSequence,
+    gatewayCalls,
+  };
+}
+
+/**
+ * Project Gateway `OrderedRecord`s (either Router v1-r4 `sessionItem` or legacy `itemStarted/Updated`)
+ * into OpenCode `SessionMessageInfo` rows.
+ */
+export function projectGatewayRecordsToMessages(
+  records: readonly GatewayRecord[],
+): SessionMessageInfo[] {
+  const routerItems = records.flatMap((record) =>
+    record.event.kind === "sessionItem" ? [record.event.item] : [],
+  );
+  if (routerItems.length > 0) {
+    return projectRouterItemsToOpenCodeMessages(routerItems);
+  }
+
+  // Fallback for legacy fixture records (used by PR #4 tests / simple notices).
+  const byId = new Map<string, SessionMessageInfo>();
+  for (const record of records) {
+    const event = record.event;
+    if (event.kind === "itemStarted" || event.kind === "itemUpdated") {
+      if (event.item.text === undefined || event.item.text === null) continue;
+      const id = stableMessageId(event.item.itemId);
+      const created = 1_700_000_000_000;
+      if (event.item.kind.kind === "userMessage") {
+        byId.set(id, { id, type: "user", time: { created }, text: event.item.text });
+      } else if (event.item.kind.kind === "agentMessage") {
+        byId.set(id, {
+          id,
+          type: "assistant",
+          agent: "switchboard",
+          model: { id: "switchboard", providerID: "switchboard" },
+          time: { created },
+          content: [{ type: "text", text: event.item.text }],
+        });
+      } else {
+        byId.set(id, {
+          id,
+          type: "synthetic",
+          time: { created },
+          text: event.item.text,
+          description: event.item.text,
+        });
+      }
+    } else if (event.kind === "itemCompleted") {
+      const id = stableMessageId(event.itemId);
+      const existing = byId.get(id);
+      if (existing?.type === "assistant") {
+        byId.set(id, {
+          ...existing,
+          time: { ...existing.time, completed: existing.time.created },
+          finish: "stop",
+        });
+      }
+    }
+  }
+  return [...byId.values()];
+}
+
+function findOldestSequenceForSuffix(
+  records: readonly GatewayRecord[],
+  suffix: readonly SessionMessageInfo[],
+): bigint | undefined {
+  const firstKeptId = suffix[0]?.id;
+  if (!firstKeptId) return undefined;
+  for (const record of records) {
+    if (record.event.kind === "sessionItem") {
+      const item = record.event.item;
+      const msgId =
+        item.body.kind === "assistant"
+          ? stableMessageId(item.body.group.id)
+          : stableMessageId(item.id);
+      if (msgId === firstKeptId) return record.sequence;
+    } else if (
+      (record.event.kind === "itemStarted" || record.event.kind === "itemUpdated") &&
+      stableMessageId(record.event.item.itemId) === firstKeptId
+    ) {
+      return record.sequence;
+    }
+  }
+  return undefined;
+}
