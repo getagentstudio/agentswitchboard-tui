@@ -17,6 +17,7 @@ export interface ScriptedGatewayOptions {
 export interface ScriptedGatewayHandle {
   readonly socketPath: string;
   readonly pageRequests: number;
+  setHistory(next: readonly ScriptedRecord[]): void;
   pushLive(record: ScriptedRecord): void;
   endObserve(reason?: "completed" | "cancelled"): void;
   stop(): void;
@@ -52,6 +53,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
   const encoder = new TextEncoder();
   const activeControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const pendingLiveBeforeAttach: ScriptedRecord[] = [];
+  let history: readonly ScriptedRecord[] = [...options.history];
   let pageRequests = 0;
 
   const enqueueToObservers = (text: string): void => {
@@ -124,12 +126,12 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
         }
         const eligible =
           beforeSequence !== undefined
-            ? options.history.filter((rec) => rec.sequence < beforeSequence)
-            : [...options.history];
+            ? history.filter((rec) => rec.sequence < beforeSequence)
+            : [...history];
         const slice = eligible.slice(-limit);
         const hasMore = eligible.length > slice.length;
         const asOfSequence =
-          options.history.length > 0 ? options.history[options.history.length - 1]!.sequence : 0n;
+          history.length > 0 ? history[history.length - 1]!.sequence : 0n;
         return jsonRpcToolResult(body.id, {
           target,
           epoch,
@@ -156,7 +158,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
               controller.close();
               return;
             }
-            for (const rec of options.history) {
+            for (const rec of history) {
               controller.enqueue(
                 encoder.encode(
                   formatSseFrame("item", {
@@ -168,7 +170,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
               );
             }
             const cutSeq =
-              options.history.length > 0 ? options.history[options.history.length - 1]!.sequence : 0n;
+              history.length > 0 ? history[history.length - 1]!.sequence : 0n;
             controller.enqueue(
               encoder.encode(
                 formatSseFrame("snapshotEnd", {
@@ -211,6 +213,9 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
     socketPath: options.socketPath,
     get pageRequests(): number {
       return pageRequests;
+    },
+    setHistory(next: readonly ScriptedRecord[]): void {
+      history = [...next];
     },
     pushLive(record: ScriptedRecord): void {
       if (activeControllers.size === 0) {

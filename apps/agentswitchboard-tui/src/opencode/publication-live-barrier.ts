@@ -82,6 +82,23 @@ export class LiveEventBarrier {
       this.sentTextByMessage.set(id, { text: prior.text, safeForDelta: false });
     }
   }
+  /**
+   * Seed baseline text from freshly loaded page messages with `safeForDelta: false`
+   * so the first live update after a page sends full text safely (R23), after which
+   * strict prefix appends on the last text part may use `session.text.delta`.
+   */
+  seedLoadedTextBaselines(messages: readonly SessionMessageInfo[]): void {
+    for (const msg of messages) {
+      if (msg.type !== "assistant") continue;
+      let lastText: string | undefined;
+      for (const part of msg.content) {
+        if (part.type === "text") lastText = part.text;
+      }
+      if (lastText !== undefined) {
+        this.sentTextByMessage.set(msg.id, { text: lastText, safeForDelta: false });
+      }
+    }
+  }
 }
 
 export function applyLiveEntryToScreenMessages(
@@ -91,29 +108,59 @@ export function applyLiveEntryToScreenMessages(
   const idx = messages.findIndex((msg) => msg.id === entry.id);
   if (entry.kind === "assistant") {
     const existing = idx >= 0 ? messages[idx] : undefined;
-    const updated: SessionMessageInfo =
-      existing && existing.type === "assistant"
-        ? {
-            ...existing,
-            content: [{ type: "text", text: entry.text }],
-            ...(entry.completed
-              ? { time: { ...existing.time, completed: entry.created }, finish: "stop" }
-              : {}),
+    if (existing && existing.type === "assistant") {
+      const nextContent = [...existing.content];
+      if (entry.isNewPart === true) {
+        nextContent.push({ type: "text", text: entry.text });
+      } else {
+        let targetIndex = -1;
+        if (entry.partOrdinal !== undefined) {
+          let seenTextParts = 0;
+          for (let i = 0; i < nextContent.length; i++) {
+            if (nextContent[i]?.type === "text") {
+              if (seenTextParts === entry.partOrdinal) {
+                targetIndex = i;
+                break;
+              }
+              seenTextParts += 1;
+            }
           }
-        : {
-            id: entry.id,
-            type: "assistant",
-            agent: "switchboard",
-            model: { id: "switchboard", providerID: "switchboard" },
-            time: {
-              created: entry.created,
-              ...(entry.completed ? { completed: entry.created } : {}),
-            },
-            content: [{ type: "text", text: entry.text }],
-            ...(entry.completed ? { finish: "stop" } : {}),
-          };
-    if (idx >= 0) messages[idx] = updated;
-    else messages.push(updated);
+        } else {
+          for (let i = nextContent.length - 1; i >= 0; i--) {
+            if (nextContent[i]?.type === "text") {
+              targetIndex = i;
+              break;
+            }
+          }
+        }
+        if (targetIndex >= 0) {
+          nextContent[targetIndex] = { type: "text", text: entry.text };
+        } else {
+          nextContent.push({ type: "text", text: entry.text });
+        }
+      }
+      const alreadyCompleted = existing.time.completed !== undefined;
+      messages[idx] = {
+        ...existing,
+        content: nextContent,
+        ...(entry.completed && !alreadyCompleted
+          ? { time: { ...existing.time, completed: entry.created }, finish: "stop" }
+          : {}),
+      };
+      return;
+    }
+    messages.push({
+      id: entry.id,
+      type: "assistant",
+      agent: "switchboard",
+      model: { id: "switchboard", providerID: "switchboard" },
+      time: {
+        created: entry.created,
+        ...(entry.completed ? { completed: entry.created } : {}),
+      },
+      content: [{ type: "text", text: entry.text }],
+      ...(entry.completed ? { finish: "stop" } : {}),
+    });
     return;
   }
   const updated: SessionMessageInfo =

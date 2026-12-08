@@ -514,7 +514,7 @@ async function handleTranscriptPage(
     return refuse(503, "ServiceUnavailable", answer.error ?? "Witness declined page load");
   }
   for (const msg of answer.data ?? []) {
-    events.markMessageLoaded(msg.id);
+    events.markMessageLoaded(msg.id, msg.type === "assistant" && msg.time.completed !== undefined);
   }
   return Response.json({
     data: [...(answer.data ?? [])],

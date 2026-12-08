@@ -51,7 +51,7 @@ export function formatApprovalStatusLine(approval: PluginApprovalState): string 
 }
 
 export interface PluginHostData {
-  readonly on: (event: string, listener: (payload: { readonly data: unknown }) => void) => () => void;
+  readonly on: (event: string, listener: (payload: { readonly data: unknown }) => void) => (() => void) | void;
   readonly session: {
     readonly get?: (id: string) => { readonly id: string; readonly title: string; readonly revert?: unknown } | undefined;
     readonly message: {
@@ -78,15 +78,15 @@ export interface PluginHostContext {
   };
   readonly data: PluginHostData;
   readonly keymap: {
-    readonly layer: (factory: () => Record<string, unknown>) => () => void;
+    readonly layer: (factory: () => Record<string, unknown>) => (() => void) | void;
   };
   readonly ui: {
     readonly slot: (claim: {
       readonly append: string;
       readonly render: (input: { readonly sessionID?: string }) => unknown;
-    }) => () => void;
+    }) => (() => void) | void;
     readonly router: {
-      readonly register: (page: { readonly name: string; readonly render: () => unknown }) => () => void;
+      readonly register: (page: { readonly name: string; readonly render: () => unknown }) => (() => void) | void;
       readonly navigate: (destination: { readonly type: "plugin"; readonly name: string }) => void;
     };
   };
@@ -204,20 +204,23 @@ export function attachStage1Plugin(
 
   const trackedLoads = new Map<string, TrackedLoad>();
   const cleanups: (() => void)[] = [];
+  const registerCleanup = (maybeDispose: (() => void) | void): void => {
+    if (typeof maybeDispose === "function") cleanups.push(maybeDispose);
+  };
 
   void rpc
     .status({ sessionId: "" })
     .then((response) => callbacks.onStatus(response))
     .catch((): void => {});
 
-  cleanups.push(
+  registerCleanup(
     context.data.on("rpc.switchboard.stage1.statusChanged", (event) => {
       if (!isPluginStatusResponse(event.data)) return;
       callbacks.onStatus(event.data);
     }),
   );
 
-  cleanups.push(
+  registerCleanup(
     context.data.on("rpc.switchboard.stage1.stale", (event) => {
       if (!isPluginStaleEvent(event.data)) return;
       const payload = event.data;
@@ -229,7 +232,7 @@ export function attachStage1Plugin(
     }),
   );
 
-  cleanups.push(
+  registerCleanup(
     context.data.on("rpc.switchboard.stage1.witnessBegin", (event) => {
       if (!isPluginWitnessBeginEvent(event.data)) return;
       const begin = event.data;
@@ -318,7 +321,7 @@ export function attachStage1Plugin(
     }),
   );
 
-  cleanups.push(
+  registerCleanup(
     context.data.on("rpc.switchboard.stage1.witnessCheck", (event) => {
       if (!isPluginWitnessCheckEvent(event.data)) return;
       const check = event.data;
@@ -440,20 +443,20 @@ export function attachStage1Plugin(
     }),
   );
 
-  cleanups.push(
+  registerCleanup(
     context.ui.slot({
       append: "prompt.footer.status",
       render: callbacks.renderFooter,
     }),
   );
-  cleanups.push(
+  registerCleanup(
     context.ui.slot({
       append: "home.footer.status",
       render: callbacks.renderFooter,
     }),
   );
 
-  cleanups.push(
+  registerCleanup(
     context.ui.router.register({
       name: "search",
       render: callbacks.renderSearchPage,
@@ -461,7 +464,7 @@ export function attachStage1Plugin(
   );
 
   // Global palette command (mode: "global" required so palette can reach it, R25).
-  cleanups.push(
+  registerCleanup(
     context.keymap.layer(() => ({
       mode: "global",
       commands: [
@@ -480,6 +483,8 @@ export function attachStage1Plugin(
   );
 
   return (): void => {
-    for (const dispose of cleanups) dispose();
+    for (const dispose of cleanups) {
+      if (typeof dispose === "function") dispose();
+    }
   };
 }

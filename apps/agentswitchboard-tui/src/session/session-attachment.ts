@@ -11,6 +11,8 @@ export interface TranscriptEntry {
   readonly created: number;
   readonly text: string;
   readonly completed?: boolean;
+  readonly partOrdinal?: number;
+  readonly isNewPart?: boolean;
   readonly isLastTextPart?: boolean;
   readonly isUpdate?: boolean;
 }

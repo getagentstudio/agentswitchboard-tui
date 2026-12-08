@@ -305,6 +305,7 @@ export class SessionPublicationGate {
         this.loadedMessageIds.clear();
         for (const msg of messagesAsc) this.loadedMessageIds.add(msg.id);
         this.liveBarrier.markTextUnsafeForDelta();
+        this.liveBarrier.seedLoadedTextBaselines(messagesAsc);
 
         const data = order === "desc" ? [...messagesAsc].reverse() : [...messagesAsc];
 

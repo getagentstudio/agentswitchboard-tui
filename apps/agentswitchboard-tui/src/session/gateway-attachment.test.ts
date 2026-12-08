@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { Effect } from "#gateway/effect-runtime";
 import type { GatewayClient } from "#gateway/transport/gateway-client";
-import type { GatewayFrame, GatewayTarget } from "#gateway/transport/gateway-frames";
+import type { GatewayFrame, GatewayRecord, GatewayTarget } from "#gateway/transport/gateway-frames";
 import type { InspectSession } from "#gateway/contract/generated-contract";
+import { OpenCodeStream } from "#app/opencode/open-code-stream";
+import { SessionPublicationGate } from "#app/opencode/publication-gate";
 import { createGatewayAttachment } from "#app/session/gateway-attachment";
 import { SessionProjection } from "#app/session/session-projection";
 
@@ -161,4 +163,246 @@ test("does not expose the good prefix of a semantically divergent result suffix"
 
   expect((await reader.read()).value?.kind).toBe("snapshot");
   await expect(reader.read()).rejects.toThrow("changed a transcript item kind");
+});
+
+test("F2 (R23 + R53): multi-part Router group derives real part ordinal and preserves sibling text + tool parts across live updates", async (): Promise<void> => {
+  const userItem: GatewayRecord = {
+    sequence: 10n,
+    event: {
+      kind: "sessionItem",
+      item: {
+        id: "mp_u1",
+        turn: "t_mp",
+        order: "1",
+        firstSeenAtMs: 1_700_000_000_000,
+        body: { kind: "user", body: { kind: "message", sender: "", text: { cut: false, text: "Check build" } } },
+      },
+    },
+  };
+  const text1Initial: GatewayRecord = {
+    sequence: 20n,
+    event: {
+      kind: "sessionItem",
+      item: {
+        id: "mp_text_1",
+        turn: "t_mp",
+        order: "2",
+        firstSeenAtMs: 1_700_000_000_001,
+        body: {
+          kind: "assistant",
+          group: { id: "grp_mp", order: "2" },
+          body: { kind: "message", text: { cut: false, text: "First explanation" } },
+        },
+      },
+    },
+  };
+  const toolItem: GatewayRecord = {
+    sequence: 30n,
+    event: {
+      kind: "sessionItem",
+      item: {
+        id: "mp_tool_1",
+        turn: "t_mp",
+        order: "3",
+        firstSeenAtMs: 1_700_000_000_002,
+        body: {
+          kind: "assistant",
+          group: { id: "grp_mp", order: "2" },
+          body: {
+            kind: "toolCall",
+            call: {
+              kind: "execute",
+              action: { kind: "shell", command: { cut: false, text: "cargo test" } },
+              locations: [],
+              state: { kind: "completed", output: { cut: false, text: "ok" }, exitCode: 0 },
+            },
+          },
+        },
+      },
+    },
+  };
+  const text2Initial: GatewayRecord = {
+    sequence: 40n,
+    event: {
+      kind: "sessionItem",
+      item: {
+        id: "mp_text_2",
+        turn: "t_mp",
+        order: "4",
+        firstSeenAtMs: 1_700_000_000_003,
+        body: {
+          kind: "assistant",
+          group: { id: "grp_mp", order: "2" },
+          body: { kind: "message", text: { cut: false, text: "Second summary" } },
+        },
+      },
+    },
+  };
+  const text2LiveUpdate: GatewayRecord = {
+    sequence: 50n,
+    event: {
+      kind: "sessionItem",
+      item: {
+        id: "mp_text_2",
+        turn: "t_mp",
+        order: "4",
+        firstSeenAtMs: 1_700_000_000_004,
+        body: {
+          kind: "assistant",
+          group: { id: "grp_mp", order: "2" },
+          body: { kind: "message", text: { cut: false, text: "Second summary updated" } },
+        },
+      },
+    },
+  };
+  const text2LiveDelta: GatewayRecord = {
+    sequence: 55n,
+    event: {
+      kind: "sessionItem",
+      item: {
+        id: "mp_text_2",
+        turn: "t_mp",
+        order: "4",
+        firstSeenAtMs: 1_700_000_000_005,
+        body: {
+          kind: "assistant",
+          group: { id: "grp_mp", order: "2" },
+          body: { kind: "message", text: { cut: false, text: "Second summary updated + delta" } },
+        },
+      },
+    },
+  };
+  const text1NonLastUpdate: GatewayRecord = {
+    sequence: 60n,
+    event: {
+      kind: "sessionItem",
+      item: {
+        id: "mp_text_1",
+        turn: "t_mp",
+        order: "2",
+        firstSeenAtMs: 1_700_000_000_006,
+        body: {
+          kind: "assistant",
+          group: { id: "grp_mp", order: "2" },
+          body: { kind: "message", text: { cut: false, text: "First explanation revised" } },
+        },
+      },
+    },
+  };
+
+  const historyRecords = [userItem, text1Initial, toolItem, text2Initial];
+  const client = createControlledClient(
+    { kind: "history", cursor: cursor(10n), record: userItem, rawData: "" },
+    { kind: "history", cursor: cursor(20n), record: text1Initial, rawData: "" },
+    { kind: "history", cursor: cursor(30n), record: toolItem, rawData: "" },
+    { kind: "history", cursor: cursor(40n), record: text2Initial, rawData: "" },
+    { kind: "snapshotEnd", cursor: cursor(40n) },
+    { kind: "live", cursor: cursor(50n), record: text2LiveUpdate, rawData: "" },
+    { kind: "live", cursor: cursor(55n), record: text2LiveDelta, rawData: "" },
+    { kind: "live", cursor: cursor(60n), record: text1NonLastUpdate, rawData: "" },
+    { kind: "ended", reason: "completed" },
+  );
+
+  const admission = await createGatewayAttachment(client).open(target.sessionId);
+  if (admission.kind !== "attached") throw new Error("Expected an attachment");
+  const reader = admission.attachment.observations.getReader();
+  const snap = (await reader.read()).value;
+  if (snap?.kind !== "snapshot") throw new Error("Expected snapshot");
+
+  const events = new OpenCodeStream((): void => {}, { directory: "/switchboard-fixture/workspace" });
+  const gate = new SessionPublicationGate({
+    sessionId: target.sessionId,
+    sessionTitle: "Multi-part session",
+    binding: {
+      machineId: "019a0000-0000-7000-8000-000000000001",
+      consumerId: "c1",
+      linkId: "l1",
+      attachmentId: "a1",
+      historyId: "h1",
+    },
+    pageReader: {
+      readPage: async () => ({
+        target,
+        epoch: 1n,
+        asOfSequence: 40n,
+        items: historyRecords,
+        hasMore: false,
+        oldestSequence: 10n,
+        newestSequence: 40n,
+      }),
+    },
+    fallbackPauseMs: 0,
+    channel: {
+      enabled: () => false,
+      emitBegin: () => {},
+      emitCheck: () => {},
+      emitStale: () => {},
+      publishLiveEvent: (sessionId, ev) => {
+        events.publish(sessionId, ev, {
+          planTextUpdate: (id, text, isLast) => gate.planTextUpdate(id, text, isLast),
+          isMessageLoaded: (id) => gate.hasLoadedMessage(id),
+        });
+      },
+    },
+  });
+
+  const initialPage = await gate.handlePageRequest({ limit: 20, order: "desc" });
+  expect(initialPage.status).toBe(200);
+  for (const msg of initialPage.data ?? []) {
+    events.markMessageLoaded(msg.id, msg.type === "assistant" && msg.time.completed !== undefined);
+  }
+
+  const sseAbort = new AbortController();
+  const sseRes = events.open(sseAbort.signal);
+  const sseReader = sseRes.body!.getReader();
+  const decoder = new TextDecoder();
+  await sseReader.read(); // server.connected
+  const nextSse = async (): Promise<{ readonly type: string; readonly data: Record<string, unknown> }> => {
+    const chunk = await sseReader.read();
+    const raw = decoder.decode(chunk.value).trim().replace(/^data:\s*/, "");
+    return JSON.parse(raw) as { readonly type: string; readonly data: Record<string, unknown> };
+  };
+
+  // Live 1 (seq 50): update to 2nd (last) text part -> ordinal 1, full text after page, preserves sibling text1 + tool1!
+  const live1 = (await reader.read()).value;
+  if (live1?.kind !== "event" || live1.event.kind !== "entry") throw new Error("Expected live1");
+  expect(live1.event.entry.partOrdinal).toBe(1);
+  expect(live1.event.entry.isLastTextPart).toBe(true);
+  gate.onLiveEvent(live1.event);
+  const sse1 = await nextSse();
+  expect(sse1.type).toBe("session.text.ended");
+  expect(sse1.data.ordinal).toBe(1);
+  expect(sse1.data.text).toBe("Second summary updated");
+  const expectedAfter50 = gate.currentExpectedSnapshot().messages[1] as {
+    readonly type: string;
+    readonly content: readonly { readonly type: string; readonly text?: string; readonly name?: string }[];
+  };
+  expect(expectedAfter50.content.map((p) => p.type)).toEqual(["text", "tool", "text"]);
+  expect(expectedAfter50.content[0]?.text).toBe("First explanation");
+  expect(expectedAfter50.content[1]?.name).toBe("shell");
+  expect(expectedAfter50.content[2]?.text).toBe("Second summary updated");
+
+  // Live 2 (seq 55): strict prefix append to 2nd (last) text part -> session.text.delta at ordinal 1!
+  const live2 = (await reader.read()).value;
+  if (live2?.kind !== "event" || live2.event.kind !== "entry") throw new Error("Expected live2");
+  expect(live2.event.entry.partOrdinal).toBe(1);
+  expect(live2.event.entry.isLastTextPart).toBe(true);
+  gate.onLiveEvent(live2.event);
+  const sse2 = await nextSse();
+  expect(sse2.type).toBe("session.text.delta");
+  expect(sse2.data.ordinal).toBe(1);
+  expect(sse2.data.delta).toBe(" + delta");
+
+  // Live 3 (seq 60): update to 1st (NON-last) text part -> ordinal 0, isLastTextPart: false, NEVER delta!
+  const live3 = (await reader.read()).value;
+  if (live3?.kind !== "event" || live3.event.kind !== "entry") throw new Error("Expected live3");
+  expect(live3.event.entry.partOrdinal).toBe(0);
+  expect(live3.event.entry.isLastTextPart).toBe(false);
+  gate.onLiveEvent(live3.event);
+  const sse3 = await nextSse();
+  expect(sse3.type).toBe("session.text.ended");
+  expect(sse3.data.ordinal).toBe(0);
+  expect(sse3.data.text).toBe("First explanation revised");
+
+  sseAbort.abort();
 });

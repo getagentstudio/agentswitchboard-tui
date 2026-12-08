@@ -19,6 +19,7 @@ import {
   verifySocket,
   type Executable,
 } from "./fixture-terminal.ts";
+import { isBlockedEffectMutantError } from "./mutant-error-oracle.ts";
 import {
   allocateRuntimeDir,
   runCompiledV12ScriptedFaultSchedules,
@@ -150,20 +151,6 @@ async function resolveOrBuildBinaries(
   }
 
   return { app, gateway, appSigning, appCodesign, gatewaySigning, gatewayCodesign };
-}
-
-function traceMentionsMutantFailure(event: Record<string, unknown>, mutantDir: string): boolean {
-  if (event.kind !== "tui-error") return false;
-  const serialized = JSON.stringify(event);
-  const identifiesMutant =
-    serialized.includes("mutant-effect-plugin") ||
-    serialized.includes("mutant.effect") ||
-    serialized.includes(mutantDir);
-  const identifiesBlockedEffect =
-    serialized.includes("Cannot find module") ||
-    serialized.includes("effect") ||
-    serialized.includes("ResolveMessage");
-  return identifiesMutant && identifiesBlockedEffect;
 }
 
 async function runCompiledRecordedTurnsAndPlugins(
@@ -299,6 +286,13 @@ async function runCompiledRecordedTurnsAndPlugins(
       "V10+V11: link drop keeps compiled TUI alive with Link: lost status banner",
     );
     await terminal.detach(pane);
+    // F5 Clean Baseline Control (startup through teardown): ZERO tui-error events in clean baseline!
+    const fullBaselineTrace = appTrace(pane);
+    const baselineErrors = fullBaselineTrace.filter((event) => event.kind === "tui-error");
+    must(
+      baselineErrors.length === 0,
+      `F5 baseline control failed: unexpected tui-error(s) in clean baseline lifecycle: ${JSON.stringify(baselineErrors)}`,
+    );
 
     // V11 Negative Control (F5): Effect-importing mutant plugin MUST fail with mutant-specific import error!
     const mutantDir = join(temporary, "mutant-effect-plugin");
@@ -335,9 +329,9 @@ async function runCompiledRecordedTurnsAndPlugins(
       "Approvals: unavailable",
     );
     const matchedMutantError = await until(
-      "specific mutant effect import failure logged in compiled app trace",
+      "specific blocked-effect mutant import failure logged in compiled app trace",
       (): Record<string, unknown> | undefined =>
-        appTrace(mutantPane).find((event) => traceMentionsMutantFailure(event, mutantDir)),
+        appTrace(mutantPane).find((event) => isBlockedEffectMutantError(event, mutantDir)),
     );
     mutantErrorSample = matchedMutantError;
 
@@ -403,7 +397,7 @@ async function main(): Promise<void> {
     const ptyRes = await runCompiledRecordedTurnsAndPlugins(built.app, built.gateway, outputDir);
     outcomes.push(...ptyRes.outcomes);
 
-    const v12Res = await runCompiledV12ScriptedFaultSchedules(built.app, outputDir);
+    const v12Res = await runCompiledV12ScriptedFaultSchedules(built.app, built.gateway, outputDir);
     outcomes.push(...v12Res.outcomes);
 
     await verifyDigest(built.app);

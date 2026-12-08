@@ -29,6 +29,7 @@ export class OpenCodeStream {
   private openCount = 0;
   private warning?: AttachmentWarning;
   private readonly seen: Set<string>;
+  private readonly completedMessages = new Set<string>();
   private readonly encoder = new TextEncoder();
   private readonly keepaliveIntervalMs: number;
   private readonly onReconnect?: () => void;
@@ -52,8 +53,9 @@ export class OpenCodeStream {
     return this.openCount;
   }
 
-  markMessageLoaded(messageId: string): void {
+  markMessageLoaded(messageId: string, completed = false): void {
     this.seen.add(messageId);
+    if (completed) this.completedMessages.add(messageId);
   }
 
   open(signal: AbortSignal): Response {
@@ -209,6 +211,7 @@ export class OpenCodeStream {
     const created = entry.created;
     if (entry.kind === "assistant") {
       const data = { sessionID: sessionId, assistantMessageID: entry.id };
+      const ordinal = entry.partOrdinal ?? 0;
       const isLastTextPart = entry.isLastTextPart !== false;
       if (!alreadySeen) {
         this.send({
@@ -228,7 +231,7 @@ export class OpenCodeStream {
           created,
           durable,
           type: "session.text.started",
-          data: { ...data, ordinal: 0 },
+          data: { ...data, ordinal },
         });
         textBridge?.planTextUpdate(entry.id, entry.text, isLastTextPart);
         this.send({
@@ -236,7 +239,23 @@ export class OpenCodeStream {
           created,
           durable,
           type: "session.text.ended",
-          data: { ...data, ordinal: 0, text: entry.text },
+          data: { ...data, ordinal, text: entry.text },
+        });
+      } else if (entry.isNewPart === true) {
+        this.send({
+          id: `${eventId}_start`,
+          created,
+          durable,
+          type: "session.text.started",
+          data: { ...data, ordinal },
+        });
+        textBridge?.planTextUpdate(entry.id, entry.text, isLastTextPart);
+        this.send({
+          id: `${eventId}_text`,
+          created,
+          durable,
+          type: "session.text.ended",
+          data: { ...data, ordinal, text: entry.text },
         });
       } else {
         const decision = textBridge
@@ -247,12 +266,13 @@ export class OpenCodeStream {
             id: `${eventId}_delta`,
             created,
             type: "session.text.delta",
-            data: { ...data, ordinal: 0, delta: decision.text },
+            data: { ...data, ordinal, delta: decision.text },
           });
           this.trace({
             kind: "sse-text-delta",
             sessionId,
             messageId: entry.id,
+            ordinal,
             deltaLength: decision.text.length,
           });
         } else {
@@ -261,11 +281,12 @@ export class OpenCodeStream {
             created,
             durable,
             type: "session.text.ended",
-            data: { ...data, ordinal: 0, text: decision.text },
+            data: { ...data, ordinal, text: decision.text },
           });
         }
       }
-      if (entry.completed) {
+      if (entry.completed && !this.completedMessages.has(entry.id)) {
+        this.completedMessages.add(entry.id);
         this.send({
           id: `${eventId}_end`,
           created,

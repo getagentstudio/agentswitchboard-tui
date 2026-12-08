@@ -1,4 +1,6 @@
 import { Effect } from "#gateway/effect-runtime";
+import { decodeDecimalCursor } from "#gateway/contract/exact-u64";
+import type { RouterItem } from "#gateway/contract/generated-contract";
 import type { GatewayClient } from "#gateway/transport/gateway-client";
 import type { GatewayRecord, GatewayTarget } from "#gateway/transport/gateway-frames";
 import type { GatewayPageReader } from "#app/opencode/publication-gate";
@@ -33,6 +35,7 @@ export function createGatewayAttachment(client: GatewayClient): SessionAttachmen
         }
         const frames = await Effect.runPromise(client.observe(target, lifetime.signal));
         let entries = new Map<string, TranscriptEntry>();
+        let routerGroups = new Map<string, Map<string, RouterItem>>();
         let created = fixtureSession.created;
         const observations = new ReadableStream<AttachmentObservation>({
           async pull(controller): Promise<void> {
@@ -46,7 +49,7 @@ export function createGatewayAttachment(client: GatewayClient): SessionAttachmen
                 const frame = next.value;
                 switch (frame.kind) {
                   case "history":
-                    projectRecord(frame.record, entries, created++);
+                    projectRecord(frame.record, entries, routerGroups, created++);
                     continue;
                   case "snapshotEnd":
                     openDeadline.removeEventListener("abort", opening);
@@ -63,18 +66,22 @@ export function createGatewayAttachment(client: GatewayClient): SessionAttachmen
                     controller.enqueue({
                       kind: "event",
                       event: {
-                        ...projectRecord(frame.record, entries, created++),
+                        ...projectRecord(frame.record, entries, routerGroups, created++),
                         cursor: frame.cursor,
                       },
                     });
                     return;
                   case "resultSuffix": {
                     const staged = new Map(entries);
+                    const stagedGroups = new Map(
+                      [...routerGroups.entries()].map(([k, v]) => [k, new Map(v)]),
+                    );
                     const events = frame.records.map((record) => ({
-                      ...projectRecord(record, staged, created++),
+                      ...projectRecord(record, staged, stagedGroups, created++),
                       cursor: { epoch: frame.epoch, sequence: record.sequence },
                     }));
                     entries = staged;
+                    routerGroups = stagedGroups;
                     for (const event of events) controller.enqueue({ kind: "event", event });
                     return;
                   }
@@ -130,6 +137,7 @@ export function createGatewayAttachment(client: GatewayClient): SessionAttachmen
 function projectRecord(
   record: GatewayRecord,
   entries: Map<string, TranscriptEntry>,
+  routerGroups: Map<string, Map<string, RouterItem>>,
   created: number,
 ): TranscriptChange {
   const event = record.event;
@@ -198,16 +206,55 @@ function projectRecord(
         return { kind: "progress" };
       }
       const previous = entries.get(id);
+      let partOrdinal: number | undefined;
+      let isNewPart: boolean | undefined;
+      let isLastTextPart: boolean | undefined;
+      let completed = true;
+      if (body.kind === "assistant") {
+        let groupMap = routerGroups.get(id);
+        const hadGroupBefore = groupMap !== undefined;
+        if (!groupMap) {
+          groupMap = new Map();
+          routerGroups.set(id, groupMap);
+        }
+        const hadItemBefore = groupMap.has(item.id);
+        groupMap.set(item.id, item);
+        const ordered = [...groupMap.values()].sort((left, right) => {
+          const leftOrder = decodeDecimalCursor(left.order);
+          const rightOrder = decodeDecimalCursor(right.order);
+          if (leftOrder < rightOrder) return -1;
+          if (leftOrder > rightOrder) return 1;
+          return left.id.localeCompare(right.id);
+        });
+        completed = !ordered.some(
+          (part) =>
+            part.body.kind === "assistant" &&
+            part.body.body.kind === "toolCall" &&
+            (part.body.body.call.state.kind === "pending" ||
+              part.body.body.call.state.kind === "running"),
+        );
+        if (body.body.kind === "message") {
+          const textParts = ordered.filter(
+            (part) => part.body.kind === "assistant" && part.body.body.kind === "message",
+          );
+          const idx = textParts.findIndex((part) => part.id === item.id);
+          partOrdinal = idx >= 0 ? idx : 0;
+          isLastTextPart = idx >= 0 && idx === textParts.length - 1;
+          isNewPart = hadGroupBefore && !hadItemBefore;
+        } else {
+          isLastTextPart = false;
+        }
+      }
       const entry = {
         id,
         text,
         kind,
         created: item.firstSeenAtMs,
-        completed: true,
+        completed,
         ...(previous !== undefined ? { isUpdate: true } : {}),
-        ...(body.kind === "assistant"
-          ? { isLastTextPart: body.body.kind === "message" }
-          : {}),
+        ...(partOrdinal !== undefined ? { partOrdinal } : {}),
+        ...(isNewPart !== undefined ? { isNewPart } : {}),
+        ...(isLastTextPart !== undefined ? { isLastTextPart } : {}),
       } satisfies TranscriptEntry;
       entries.set(entry.id, entry);
       return { kind: "entry", entry };

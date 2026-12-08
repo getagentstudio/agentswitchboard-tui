@@ -123,6 +123,23 @@ impl FixtureSessionSource {
         })
     }
 
+    pub fn oversized_item() -> Result<Self, SessionSourceError> {
+        let huge = "x".repeat(540 * 1024);
+        let raw_json = format!(
+            r#"{{"id":"item_oversized","turn":"t_big","order":"1","firstSeenAtMs":1700000000000,"body":{{"kind":"user","body":{{"kind":"message","sender":"","text":{{"cut":false,"text":"{huge}"}}}}}}}}"#
+        );
+        let raw = RawValue::from_string(raw_json).map_err(|_| SessionSourceError::Unavailable)?;
+        Ok(Self::from_records(
+            1,
+            vec![OrderedRecord {
+                sequence: 10,
+                event: TranscriptEvent::SessionItem {
+                    item: RawRouterItem::from_raw(raw),
+                },
+            }],
+        ))
+    }
+
     pub fn from_records(epoch: u64, retained: Vec<OrderedRecord>) -> Self {
         let last_sequence = retained.last().map_or(0, |record| record.sequence);
         Self {
