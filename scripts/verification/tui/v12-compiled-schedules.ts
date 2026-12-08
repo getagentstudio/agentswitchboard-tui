@@ -327,8 +327,9 @@ export async function runCompiledV12ScriptedFaultSchedules(
     // Schedule C (F4 negatives):
     // 1. Wrong bound nonce rejected WHILE active marker mk_1_1 is outstanding (pos=0), THEN valid
     //    reply consumes mk_1_1 (pos=40), THEN reused replay of mk_1_1 is rejected (pos=40).
-    // 2. Independent R53 digest divergence (`--fault-corrupt-digest-once` on live-batch seq 50) ->
-    //    real Stage 1 plugin detects mismatch (matched=false), freezes pos=40, heals via F2 to pos=50!
+    // 2. Independent R53 store-divergence probe driven purely by the test-only extra plugin
+    //    (ZERO production CLI fault flags!) on live-batch check mk_1_2 -> shim detects mismatch
+    //    (matched=false), freezes pos=40, bumps gen=2, and real Stage 1 plugin heals to pos=50!
     const sockC = join(temporary, "v12c.sock");
     const mpInitial = makeMultiPartHistory();
     gwC = startScriptedUnixGateway({ socketPath: sockC, history: mpInitial });
@@ -341,10 +342,9 @@ export async function runCompiledV12ScriptedFaultSchedules(
       id: "switchboard.stage1",
       methods: { witnessAnswer: { input: {}, output: {} } },
     });
-    let probed = false;
+    let checkCount = 0;
     ctx.data.on("rpc.switchboard.stage1.witnessCheck", (ev) => {
-      if (probed) return;
-      probed = true;
+      checkCount += 1;
       const c = ev.data;
       const base = {
         ...(c.groupId !== undefined && c.groupId !== null ? { groupId: c.groupId } : {}),
@@ -358,12 +358,25 @@ export async function runCompiledV12ScriptedFaultSchedules(
         rangeStart: c.rangeStart,
         rangeEnd: c.rangeEnd,
       };
-      // Send wrong nonce IMMEDIATELY while mk_1_1 is actively outstanding (before async SHA-256 reply)!
-      void rpc.witnessAnswer({ ...base, markerNonce: "mk_wrong_active", matched: true, actualDigest: c.expectDigest, detail: "wrong-active" });
-      // Then replay mk_1_1 AFTER the valid reply consumes it.
-      setTimeout(() => {
-        void rpc.witnessAnswer({ ...base, markerNonce: c.markerNonce, matched: true, actualDigest: c.expectDigest, detail: "reused-nonce" });
-      }, 40);
+      if (checkCount === 1) {
+        // Send wrong nonce IMMEDIATELY while mk_1_1 is actively outstanding (before valid reply)!
+        void rpc.witnessAnswer({ ...base, markerNonce: "mk_wrong_active", matched: true, actualDigest: c.expectDigest, detail: "wrong-active" });
+        // Then replay mk_1_1 AFTER the valid reply consumes it.
+        setTimeout(() => {
+          void rpc.witnessAnswer({ ...base, markerNonce: c.markerNonce, matched: true, actualDigest: c.expectDigest, detail: "reused-nonce" });
+        }, 40);
+        return;
+      }
+      if (checkCount === 2) {
+        // Independent R53 tampered-digest mismatch on live-batch mk_1_2 -> freezes pos=40, triggers gen-2 repair.
+        void rpc.witnessAnswer({
+          ...base,
+          markerNonce: c.markerNonce,
+          matched: false,
+          actualDigest: "0000000000000000000000000000000000000000000000000000000000000000",
+          detail: "v12-injected-store-divergence",
+        });
+      }
     });
   },
 };
@@ -372,7 +385,6 @@ export async function runCompiledV12ScriptedFaultSchedules(
     const paneC = terminal.launch("v12-schedule-c", sockC, [
       "--extra-plugin",
       nonceProbePlugin,
-      "--fault-corrupt-digest-once",
     ]);
     await terminal.visible(
       paneC,
@@ -429,7 +441,7 @@ export async function runCompiledV12ScriptedFaultSchedules(
       `Schedule C active-marker ordering failed: check=${checkIdx} wrong=${wrongActiveIdx} valid=${validConsumeIdx} replay=${replayIdx}`,
     );
 
-    // Independent R53 store-divergence probe (normal last-part live update with `--fault-corrupt-digest-once`):
+    // Independent R53 store-divergence probe (normal last-part live update + extra-plugin tampered digest once):
     const liveSeq50: ScriptedRecord = {
       sequence: 50n,
       event: {

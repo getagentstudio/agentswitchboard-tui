@@ -19,6 +19,7 @@ import {
 import {
   SWITCHBOARD_PLUGIN_RPC_ID,
   type PluginApprovalState,
+  type PluginLinkState,
 } from "#app/plugins/generated-plugin-contract";
 import { materializeStage1Plugin } from "#app/plugins/plugin-materializer";
 import { SessionProjection } from "#app/session/session-projection";
@@ -32,7 +33,6 @@ interface RenderOptions {
   readonly trace: CompositionTrace;
   readonly extraPlugins?: readonly PluginEntryDescriptor[];
   readonly initialApprovalState?: PluginApprovalState;
-  readonly corruptNextLiveBatchDigestOnce?: boolean;
 }
 
 const launchConfig: TuiInput["config"] = {
@@ -46,6 +46,24 @@ const launchConfig: TuiInput["config"] = {
     throw new Error("TUI configuration is managed by the app");
   },
 };
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 export async function renderAttachment(options: RenderOptions): Promise<void> {
   // Keep the guards installed across all renderer scopes and before any vendored imports.
@@ -78,150 +96,244 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
           options.trace({ kind: "tui-error", message, tags: JSON.stringify(tags) });
         }
         if (message === "event stream connected") options.trace({ kind: "tui-sse-connected" });
+        if (message === "event stream disconnected") options.trace({ kind: "tui-sse-disconnected" });
       },
     };
 
-    let shouldReopen = true;
-    while (shouldReopen) {
-      const admission = await port.open(options.sessionId);
-      if (admission.kind === "denied")
-        throw new Error("The selected fixture session is unavailable");
-      const attachment = admission.attachment;
-      const reader = attachment.observations.getReader();
-      const renderer = new AbortController();
-      try {
-        const initial = await reader.read();
-        if (!initial.done && initial.value.kind === "gap") {
-          throw new Error(
-            `Gateway lost continuity before the initial snapshot (${initial.value.reason})`,
-          );
-        }
-        if (initial.done || initial.value.kind !== "snapshot") {
-          throw new Error("The session attachment ended before its snapshot");
-        }
+    const admission = await port.open(options.sessionId);
+    if (admission.kind === "denied")
+      throw new Error("The selected fixture session is unavailable");
+    let activeAttachment = admission.attachment;
+    let activeReader = activeAttachment.observations.getReader();
+    let activePageReader = activeAttachment.pageReader;
+    const renderer = new AbortController();
 
-        const snapshot = initial.value.snapshot;
-        if (snapshot.session.id !== options.sessionId)
-          throw new Error("Attachment returned a different session");
-        options.trace({
-          kind: "snapshot",
-          epoch: snapshot.cursor.epoch.toString(),
-          sequence: snapshot.cursor.sequence.toString(),
-          entries: snapshot.entries.length,
-        });
-
-        const projection = new SessionProjection(snapshot);
-        let gateRef: SessionPublicationGate | undefined;
-        let pluginWitnessActive = false;
-
-        const events = new OpenCodeStream(
-          options.trace,
-          { directory: snapshot.session.workspace.directory },
-          [],
-          {
-            onReconnect: (): void => {
-              gateRef?.onScreenStreamReconnect();
-            },
-          },
+    try {
+      const initial = await activeReader.read();
+      if (!initial.done && initial.value.kind === "gap") {
+        throw new Error(
+          `Gateway lost continuity before the initial snapshot (${initial.value.reason})`,
         );
+      }
+      if (initial.done || initial.value.kind !== "snapshot") {
+        throw new Error("The session attachment ended before its snapshot");
+      }
 
-        const pageReader: GatewayPageReader = attachment.pageReader ?? {
-          async readPage(): Promise<never> {
-            throw new Error("Gateway page reader is unavailable");
-          },
-        };
+      const snapshot = initial.value.snapshot;
+      if (snapshot.session.id !== options.sessionId)
+        throw new Error("Attachment returned a different session");
+      options.trace({
+        kind: "snapshot",
+        epoch: snapshot.cursor.epoch.toString(),
+        sequence: snapshot.cursor.sequence.toString(),
+        entries: snapshot.entries.length,
+      });
 
-        const gate = new SessionPublicationGate({
-          sessionId: snapshot.session.id,
-          sessionTitle: snapshot.session.title,
-          binding: {
-            machineId: "local-gateway",
-            consumerId: `tui-${process.pid}`,
-            linkId: "local-unix-socket",
-            attachmentId: `${snapshot.session.id}-${snapshot.cursor.epoch.toString()}`,
-            historyId: `epoch-${snapshot.cursor.epoch.toString()}`,
-          },
-          pageReader,
-          corruptNextLiveBatchDigestOnce: options.corruptNextLiveBatchDigestOnce,
-          channel: {
-            enabled: (): boolean => pluginWitnessActive,
-            emitBegin: (begin): void => {
-              options.trace({
-                kind: "witness-begin",
-                groupId: begin.groupId,
-                loadKind: begin.kind,
-                generation: begin.generation,
-              });
-              events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessBegin", begin);
-            },
-            emitCheck: (check): void => {
-              options.trace({
-                kind: "witness-check",
-                groupId: check.groupId ?? "",
-                markerNonce: check.markerNonce,
-                rangeStart: check.rangeStart,
-                rangeEnd: check.rangeEnd,
-                expectDigest: check.expectDigest,
-                generation: check.generation,
-              });
-              events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessCheck", check);
-            },
-            emitStale: (sessionId, reason, refreshNow): void => {
-              options.trace({ kind: "witness-stale", sessionId, reason, refreshNow });
-              events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", {
-                sessionId,
-                reason,
-                refreshNow,
-              });
-            },
-            publishLiveEvent: (sessionId, event): void => {
-              events.publish(sessionId, event, {
-                planTextUpdate: (messageId, fullText, isLastTextPart) =>
-                  gate.planTextUpdate(messageId, fullText, isLastTextPart),
-                isMessageLoaded: (messageId) => gate.hasLoadedMessage(messageId),
-              });
-            },
-          },
-        });
-        gateRef = gate;
+      let projection = new SessionProjection(snapshot);
+      let gateRef: SessionPublicationGate | undefined;
+      let pluginWitnessActive = false;
+      let pendingCatchUpResolve: (() => void) | undefined;
 
-        const shim = createOpenCodeShimWithController({
-          attached: snapshot.session,
-          temporaryDirectory: options.profile.temporary,
-          publicationGate: gate,
-          events,
-          trace: options.trace,
-          pluginDirectory,
-          extraPlugins: options.extraPlugins,
-          initialLinkState: { kind: "connected" },
-          initialApprovalState: options.initialApprovalState ?? { kind: "none" },
-          onPluginRpcCall: (method): void => {
-            pluginWitnessActive = true;
-            options.trace({ kind: "plugin-rpc", method });
+      const events = new OpenCodeStream(
+        options.trace,
+        { directory: snapshot.session.workspace.directory },
+        [],
+        {
+          onReconnect: (): void => {
+            gateRef?.onScreenStreamReconnect();
           },
-        });
-        route = shim.fetch;
+        },
+      );
 
-        const monitorEvents = async (): Promise<void> => {
+      const pageReader: GatewayPageReader = {
+        readPage(query, signal) {
+          if (!activePageReader) {
+            return Promise.reject(new Error("Gateway page reader is unavailable"));
+          }
+          return activePageReader.readPage(query, signal);
+        },
+      };
+
+      const gate = new SessionPublicationGate({
+        sessionId: snapshot.session.id,
+        sessionTitle: snapshot.session.title,
+        binding: {
+          machineId: "local-gateway",
+          consumerId: `tui-${process.pid}`,
+          linkId: "local-unix-socket",
+          attachmentId: `${snapshot.session.id}-${snapshot.cursor.epoch.toString()}`,
+          historyId: `epoch-${snapshot.cursor.epoch.toString()}`,
+        },
+        pageReader,
+        channel: {
+          enabled: (): boolean => pluginWitnessActive,
+          emitBegin: (begin): void => {
+            options.trace({
+              kind: "witness-begin",
+              groupId: begin.groupId,
+              loadKind: begin.kind,
+              generation: begin.generation,
+            });
+            events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessBegin", begin);
+          },
+          emitCheck: (check): void => {
+            options.trace({
+              kind: "witness-check",
+              groupId: check.groupId ?? "",
+              markerNonce: check.markerNonce,
+              rangeStart: check.rangeStart,
+              rangeEnd: check.rangeEnd,
+              expectDigest: check.expectDigest,
+              generation: check.generation,
+            });
+            events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessCheck", check);
+          },
+          emitStale: (sessionId, reason, refreshNow): void => {
+            options.trace({ kind: "witness-stale", sessionId, reason, refreshNow });
+            events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", {
+              sessionId,
+              reason,
+              refreshNow,
+            });
+          },
+          publishLiveEvent: (sessionId, event): void => {
+            events.publish(sessionId, event, {
+              planTextUpdate: (messageId, fullText, isLastTextPart) =>
+                gate.planTextUpdate(messageId, fullText, isLastTextPart),
+              isMessageLoaded: (messageId) => gate.hasLoadedMessage(messageId),
+            });
+          },
+        },
+      });
+      gateRef = gate;
+
+      const shim = createOpenCodeShimWithController({
+        attached: snapshot.session,
+        temporaryDirectory: options.profile.temporary,
+        publicationGate: gate,
+        events,
+        trace: options.trace,
+        pluginDirectory,
+        extraPlugins: options.extraPlugins,
+        initialLinkState: { kind: "connected" },
+        initialApprovalState: options.initialApprovalState ?? { kind: "none" },
+        onPluginRpcCall: (method): void => {
+          pluginWitnessActive = true;
+          options.trace({ kind: "plugin-rpc", method });
+        },
+        onWitnessConfirmed: (): void => {
+          if (pendingCatchUpResolve) {
+            const resolve = pendingCatchUpResolve;
+            pendingCatchUpResolve = undefined;
+            resolve();
+          }
+        },
+      });
+      route = shim.fetch;
+
+      const setLink = (link: PluginLinkState): void => {
+        shim.status.setLinkState(link);
+        options.trace({ kind: "link-state", state: link.kind });
+      };
+      options.trace({ kind: "link-state", state: "connected" });
+
+      const onResetScreenStream = (): void => {
+        options.trace({ kind: "sse-stream-reset-requested", signal: "SIGUSR2" });
+        events.forceDisconnectClientStreams();
+      };
+      process.on("SIGUSR2", onResetScreenStream);
+
+      const attemptGatewayReconnect = async (initialReason: string): Promise<boolean> => {
+        activeAttachment.close();
+        await activeReader.cancel().catch((): void => {});
+        const asOfMs = Date.now();
+        setLink({ kind: "reconnecting", asOfMs });
+        let lastReason = initialReason;
+        const delays = [120, 150, 150];
+        for (const delayMs of delays) {
+          if (!(await sleepAbortable(delayMs, renderer.signal))) return false;
           try {
-            while (true) {
-              const next = await reader.read();
-              if (next.done) return;
+            const nextAdmission = await port.open(options.sessionId);
+            if (renderer.signal.aborted) {
+              if (nextAdmission.kind === "attached") nextAdmission.attachment.close();
+              return false;
+            }
+            if (nextAdmission.kind === "denied") {
+              lastReason = "The selected session is unavailable";
+              continue;
+            }
+            setLink({ kind: "catchingUp", asOfMs });
+            const nextReader = nextAdmission.attachment.observations.getReader();
+            const nextInitial = await nextReader.read();
+            if (
+              renderer.signal.aborted ||
+              nextInitial.done ||
+              nextInitial.value.kind !== "snapshot" ||
+              nextInitial.value.snapshot.session.id !== options.sessionId
+            ) {
+              nextAdmission.attachment.close();
+              await nextReader.cancel().catch((): void => {});
+              if (renderer.signal.aborted) return false;
+              lastReason = "Gateway did not return a catch-up snapshot";
+              continue;
+            }
+            activeAttachment = nextAdmission.attachment;
+            activeReader = nextReader;
+            activePageReader = nextAdmission.attachment.pageReader;
+            projection = new SessionProjection(nextInitial.value.snapshot);
+            gate.markTextUnsafeForDelta();
+            const catchUpDone = pluginWitnessActive
+              ? new Promise<void>((resolve) => {
+                  pendingCatchUpResolve = resolve;
+                })
+              : Promise.resolve();
+            shim.status.markSessionStale(snapshot.session.id, "gateway-catching-up", true);
+            await Promise.race([catchUpDone, sleepAbortable(3_000, renderer.signal)]);
+            pendingCatchUpResolve = undefined;
+            if (renderer.signal.aborted) return false;
+            setLink({ kind: "connected" });
+            return true;
+          } catch (error) {
+            if (renderer.signal.aborted) return false;
+            lastReason = error instanceof Error ? error.message : String(error);
+          }
+        }
+        if (!renderer.signal.aborted) {
+          setLink({ kind: "lost", reason: lastReason, asOfMs });
+          events.reportUnavailable(lastReason);
+        }
+        return false;
+      };
+
+      const monitorEvents = async (): Promise<void> => {
+        while (!renderer.signal.aborted) {
+          let reconnectReason: string | undefined;
+          try {
+            while (!renderer.signal.aborted) {
+              const next = await activeReader.read();
+              if (renderer.signal.aborted) return;
+              if (next.done) {
+                reconnectReason = "Gateway observation stream closed";
+                break;
+              }
               if (next.value.kind === "gap") {
                 options.trace({ kind: "attachment-gap", reason: next.value.reason });
                 if (next.value.reason === "eventTooLarge") {
+                  setLink({
+                    kind: "lost",
+                    reason: "Oversized gateway event",
+                    asOfMs: Date.now(),
+                  });
                   events.reportUnavailable("The Gateway stopped after an oversized event");
-                } else {
-                  // Link status updated without dropping screen SSE stream for transient recovery (R26/R27).
-                  shim.status.setLinkState({ kind: "reconnecting", asOfMs: Date.now() });
-                  renderer.abort();
+                  return;
                 }
-                return;
+                reconnectReason = `Gateway gap (${next.value.reason})`;
+                break;
               }
               if (next.value.kind !== "event") {
                 options.trace({ kind: "attachment-ended", reason: next.value.kind });
                 // R26/R27: Link loss keeps the screen's SSE stream alive and updates the link status plugin!
-                shim.status.setLinkState({
+                setLink({
                   kind: "lost",
                   reason: "Gateway observation ended",
                   asOfMs: Date.now(),
@@ -231,7 +343,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
               }
               const applied = projection.apply(next.value.event);
               if (applied.kind === "invalidated") {
-                shim.status.setLinkState({
+                setLink({
                   kind: "lost",
                   reason: "Session cursor lost continuity",
                   asOfMs: Date.now(),
@@ -269,43 +381,42 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
               }
             }
           } catch (error) {
+            if (renderer.signal.aborted) return;
             const message = error instanceof Error ? error.message : String(error);
             options.trace({ kind: "attachment-error", message });
-            // R26/R27: Keep screen's SSE stream alive while reporting link lost!
-            shim.status.setLinkState({
-              kind: "lost",
-              reason: message,
-              asOfMs: Date.now(),
-            });
-            events.reportUnavailable(message);
+            reconnectReason = message;
           }
-        };
-        const monitoring = monitorEvents();
-        try {
-          await Effect.runPromise(
-            run(tuiInput).pipe(
-              Effect.provide(
-                Global.layerWith({
-                  home: options.profile.home,
-                  tmp: options.profile.temporary,
-                }),
-              ),
-              Effect.provide(nodeFileSystem),
-            ),
-            { signal: renderer.signal },
-          );
-        } catch (error) {
-          if (!renderer.signal.aborted) throw error;
-        } finally {
-          shouldReopen = renderer.signal.aborted;
-          attachment.close();
-          await reader.cancel().catch((): void => {});
-          await monitoring;
+          if (reconnectReason === undefined) return;
+          if (!(await attemptGatewayReconnect(reconnectReason))) return;
         }
+      };
+
+      const monitoring = monitorEvents();
+      try {
+        await Effect.runPromise(
+          run(tuiInput).pipe(
+            Effect.provide(
+              Global.layerWith({
+                home: options.profile.home,
+                tmp: options.profile.temporary,
+              }),
+            ),
+            Effect.provide(nodeFileSystem),
+          ),
+          { signal: renderer.signal },
+        );
+      } catch (error) {
+        if (!renderer.signal.aborted) throw error;
       } finally {
-        attachment.close();
-        options.trace({ kind: "attachment-closed" });
+        renderer.abort();
+        process.off("SIGUSR2", onResetScreenStream);
+        activeAttachment.close();
+        await activeReader.cancel().catch((): void => {});
+        await monitoring;
       }
+    } finally {
+      activeAttachment.close();
+      options.trace({ kind: "attachment-closed" });
     }
   } finally {
     transport.close();

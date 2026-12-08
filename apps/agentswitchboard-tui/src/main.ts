@@ -24,7 +24,6 @@ const launchArguments = Schema.Struct({
   "approval-status": Schema.optionalKey(
     Schema.Literals(["none", "unavailable", "waitingApproval", "waitingQuestion"]),
   ),
-  "fault-corrupt-digest-once": Schema.optionalKey(Schema.Boolean),
 });
 
 function parseInitialApprovalState(
@@ -59,7 +58,6 @@ async function main(): Promise<void> {
       trace: { type: "string" },
       "extra-plugin": { type: "string" },
       "approval-status": { type: "string" },
-      "fault-corrupt-digest-once": { type: "boolean" },
       help: { type: "boolean" },
     },
   });
@@ -102,7 +100,6 @@ async function main(): Promise<void> {
           ? [{ id: "switchboard.extra", path: args["extra-plugin"] }]
           : undefined,
         initialApprovalState: parseInitialApprovalState(args["approval-status"]),
-        corruptNextLiveBatchDigestOnce: args["fault-corrupt-digest-once"] === true,
       });
     } finally {
       profile.close();

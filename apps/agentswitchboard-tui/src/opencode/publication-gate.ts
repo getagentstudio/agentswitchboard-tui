@@ -69,7 +69,6 @@ export interface PublicationGateOptions {
   readonly witnessTimeoutMs?: number;
   readonly fallbackPauseMs?: number;
   readonly maxGatewayPageCalls?: number;
-  readonly corruptNextLiveBatchDigestOnce?: boolean;
 }
 
 /**
@@ -91,7 +90,6 @@ export class SessionPublicationGate {
   private readonly messageReplacements = new MessageReplacementTracker();
   private readonly witness: WitnessTracker;
   private readonly loadedMessageIds = new Set<string>();
-  private corruptNextLiveBatchDigest: boolean;
   private currentScreenMessagesAsc: SessionMessageInfo[] = [];
   private currentScreenMore = false;
   private currentScreenStatus: unknown = "idle";
@@ -101,7 +99,6 @@ export class SessionPublicationGate {
   private gatewayPageRequests = 0;
 
   constructor(private readonly options: PublicationGateOptions) {
-    this.corruptNextLiveBatchDigest = options.corruptNextLiveBatchDigestOnce === true;
     this.witness = new WitnessTracker({
       sessionId: options.sessionId,
       binding: options.binding,
@@ -240,14 +237,6 @@ export class SessionPublicationGate {
     readonly rangeEnd: bigint;
     readonly expectedSnapshot: OwnedSessionSnapshot;
   }): Promise<boolean> {
-    if (this.corruptNextLiveBatchDigest) {
-      this.corruptNextLiveBatchDigest = false;
-      return this.witness.awaitMarker({
-        rangeStart: params.rangeStart,
-        rangeEnd: params.rangeEnd,
-        expectDigest: "0000000000000000000000000000000000000000000000000000000000000000",
-      });
-    }
     return this.witness.issueBatchMarker(params);
   }
 

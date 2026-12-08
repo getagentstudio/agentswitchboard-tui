@@ -57,6 +57,7 @@ export interface ShimOptions {
   readonly initialLinkState?: PluginLinkState;
   readonly initialApprovalState?: PluginApprovalState;
   readonly onPluginRpcCall?: (method: string, payload: unknown) => void;
+  readonly onWitnessConfirmed?: (sessionId: string) => void;
 }
 
 const switchboardModel = { id: "switchboard", providerID: "switchboard" };
@@ -449,7 +450,11 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
                 generation: Number(decoded.generation),
               })
             : false;
-          if (accepted) statusController.clearSessionStale(decoded.sessionId);
+          const confirmed = accepted && decoded.matched && !(gate?.isPositionFrozen() ?? true);
+          if (confirmed) {
+            statusController.clearSessionStale(decoded.sessionId);
+            options.onWitnessConfirmed?.(decoded.sessionId);
+          }
           options.trace({
             kind: "witness-answer",
             groupId: decoded.groupId ?? "",

@@ -225,7 +225,12 @@ export function attachStage1Plugin(
       if (!isPluginStaleEvent(event.data)) return;
       const payload = event.data;
       callbacks.onStaleAdded(payload.sessionId);
-      msg.invalidate?.(payload.sessionId);
+      // OpenCode's data layer already invalidated cached reads on SSE disconnect;
+      // avoid re-invalidating an in-flight reconnect reload so sync() joins it
+      // while still starting reloads for any background open tabs.
+      if (payload.reason !== "screen-stream-reconnected") {
+        msg.invalidate?.(payload.sessionId);
+      }
       if (payload.refreshNow) {
         void msg.sync?.(payload.sessionId).catch((): void => {});
       }

@@ -20,6 +20,7 @@ import {
   type Executable,
 } from "./fixture-terminal.ts";
 import { isBlockedEffectMutantError } from "./mutant-error-oracle.ts";
+import { runCompiledV10AndV11Schedules } from "./v10-v11-compiled-schedules.ts";
 import {
   allocateRuntimeDir,
   runCompiledV12ScriptedFaultSchedules,
@@ -400,6 +401,9 @@ async function main(): Promise<void> {
     const v12Res = await runCompiledV12ScriptedFaultSchedules(built.app, built.gateway, outputDir);
     outcomes.push(...v12Res.outcomes);
 
+    const v10v11Res = await runCompiledV10AndV11Schedules(built.app, outputDir);
+    outcomes.push(...v10v11Res.outcomes);
+
     await verifyDigest(built.app);
     await verifyDigest(built.gateway);
     completed = true;
@@ -416,6 +420,7 @@ async function main(): Promise<void> {
           gatewayCodesign: built.gatewayCodesign,
           mutantErrorSample: ptyRes.mutantErrorSample,
           v12Steps: v12Res.v12Steps,
+          v10v11Steps: v10v11Res.v10v11Steps,
           outcomes,
           passed: outcomes.length,
           exit: 0,

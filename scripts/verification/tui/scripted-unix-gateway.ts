@@ -10,6 +10,7 @@ export interface ScriptedGatewayOptions {
   readonly socketPath: string;
   readonly history: readonly ScriptedRecord[];
   readonly epoch?: bigint;
+  readonly inspectDelayMs?: number;
   readonly pageDelayMs?: number;
   readonly emitProtocolErrorOnObserve?: { readonly code: string; readonly message: string };
   readonly onPageRequested?: (query: { readonly beforeSequence?: bigint; readonly limit: number }) => void;
@@ -19,7 +20,9 @@ export interface ScriptedGatewayHandle {
   readonly socketPath: string;
   readonly pageRequests: number;
   setHistory(next: readonly ScriptedRecord[]): void;
+  setDelays(delays: { readonly inspectDelayMs?: number; readonly pageDelayMs?: number }): void;
   pushLive(record: ScriptedRecord): void;
+  pushGap(reason: "lag" | "epoch"): void;
   endObserve(reason?: "completed" | "cancelled"): void;
   stop(): void;
 }
@@ -55,6 +58,8 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
   const activeControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const pendingLiveBeforeAttach: ScriptedRecord[] = [];
   let history: readonly ScriptedRecord[] = [...options.history];
+  let inspectDelayMs = options.inspectDelayMs ?? 0;
+  let pageDelayMs = options.pageDelayMs ?? 0;
   let pageRequests = 0;
 
   const enqueueToObservers = (text: string): void => {
@@ -93,6 +98,9 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
       };
 
       if (tool === "provider_session_inspect") {
+        if (inspectDelayMs > 0) {
+          await Bun.sleep(inspectDelayMs);
+        }
         return jsonRpcToolResult(body.id, {
           target,
           state: "idle",
@@ -122,8 +130,8 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
             : undefined;
         const limit = typeof args.limit === "number" ? args.limit : 20;
         options.onPageRequested?.({ beforeSequence, limit });
-        if (options.pageDelayMs && options.pageDelayMs > 0) {
-          await Bun.sleep(options.pageDelayMs);
+        if (pageDelayMs > 0) {
+          await Bun.sleep(pageDelayMs);
         }
         const eligible =
           beforeSequence !== undefined
@@ -218,6 +226,10 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
     setHistory(next: readonly ScriptedRecord[]): void {
       history = [...next];
     },
+    setDelays(delays): void {
+      if (delays.inspectDelayMs !== undefined) inspectDelayMs = delays.inspectDelayMs;
+      if (delays.pageDelayMs !== undefined) pageDelayMs = delays.pageDelayMs;
+    },
     pushLive(record: ScriptedRecord): void {
       if (activeControllers.size === 0) {
         pendingLiveBeforeAttach.push(record);
@@ -230,6 +242,17 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
           record: { sequence: record.sequence, event: record.event },
         }),
       );
+    },
+    pushGap(reason: "lag" | "epoch"): void {
+      enqueueToObservers(formatSseFrame("gap", { reason }));
+      for (const controller of [...activeControllers]) {
+        try {
+          controller.close();
+        } catch {
+          // Already closed.
+        }
+        activeControllers.delete(controller);
+      }
     },
     endObserve(reason: "completed" | "cancelled" = "completed"): void {
       enqueueToObservers(formatSseFrame("ended", { reason }));
