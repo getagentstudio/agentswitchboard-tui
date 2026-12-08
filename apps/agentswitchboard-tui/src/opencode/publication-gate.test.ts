@@ -290,10 +290,15 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
     ).toBe(true);
     await Bun.sleep(10);
 
-    // Both groups settled and live barrier drained cleanly!
-    expect(gate.hasActiveUnwitnessedBody()).toBe(false);
+    // Both groups settled, live barrier drained, and follow-up 30->40 witness issued and confirmed!
     expect(gate.getHeldLiveCount()).toBe(0);
     expect(published.map((e) => e.cursor.sequence)).toEqual([40n]);
+    const followUp = checks.find((c) => c.rangeEnd === "40");
+    expect(followUp).toBeDefined();
+    expect(answerCheck(gate, followUp!)).toBe(true);
+    await Promise.resolve();
+    expect(gate.hasActiveUnwitnessedBody()).toBe(false);
+    expect(gate.getConfirmedPosition()).toBe(40n);
   });
 
   test("F3: screen-stream reconnect during awaited gateway readPage fences retired load (HTTP 503, untouched projection, no marker)", async (): Promise<void> => {

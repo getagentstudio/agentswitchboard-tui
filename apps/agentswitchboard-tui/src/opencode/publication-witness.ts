@@ -199,6 +199,7 @@ export class WitnessTracker {
     const marker = this.outstandingMarkers.get(answer.markerNonce);
     if (!marker) return false;
     if (
+      marker.generation !== this.generation ||
       answer.sessionId !== this.options.sessionId ||
       answer.machineId !== this.options.binding.machineId ||
       answer.consumerId !== this.options.binding.consumerId ||
@@ -220,6 +221,8 @@ export class WitnessTracker {
       this.positionFrozen = true;
       this.generation += 1;
       marker.resolve(false);
+      // F2: Retire all remaining prior-generation markers immediately so no stale gen-1 reply can advance or unfreeze.
+      this.cancelAllOutstandingMarkers(false);
       this.options.channel.emitStale(this.options.sessionId, "witness-mismatch", true);
       return true;
     }
@@ -276,6 +279,7 @@ export class WitnessTracker {
           this.outstandingMarkers.delete(nonce);
           this.positionFrozen = true;
           this.generation += 1;
+          this.cancelAllOutstandingMarkers(false);
           this.options.channel.emitStale(this.options.sessionId, "witness-timeout", true);
           resolve(false);
         }

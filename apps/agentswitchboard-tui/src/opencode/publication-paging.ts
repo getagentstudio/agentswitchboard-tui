@@ -288,6 +288,7 @@ export async function fetchUniqueOlderStep(params: {
       messageLimit: params.messageLimit,
       signal: params.signal,
       maxGatewayCalls: params.maxGatewayCalls,
+      isStillLive: params.isStillLive,
     });
     gatewayCalls += fetched.gatewayCalls;
     if (!params.isStillLive()) {

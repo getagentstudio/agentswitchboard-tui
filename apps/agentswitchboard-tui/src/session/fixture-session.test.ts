@@ -292,6 +292,27 @@ describe("V3: Router v1-r4 Item -> OpenCode 521ceac schema and part mapping", ()
       seq += 1n;
     }
     expect(projectedExamples).toBe(53);
+    const rawPatchExample = raw.examples.find((e) => e.name === "file-patch-and-move");
+    const patchItem = Schema.decodeUnknownSync(RouterItem)(rawPatchExample?.value);
+    if (patchItem.body.kind === "assistant" && patchItem.body.body.kind === "toolCall") {
+      recordsForShim.push({
+        sequence: seq,
+        event: {
+          kind: "sessionItem",
+          item: {
+            ...patchItem,
+            id: "v3_file-patch-completed",
+            order: seq.toString(),
+            body: {
+              ...patchItem.body,
+              group: { id: "v3_grp_file-patch-completed", order: seq.toString() },
+              body: { ...patchItem.body.body, call: { ...patchItem.body.body.call, state: { kind: "completed" } } },
+            },
+          },
+        },
+      });
+      seq += 1n;
+    }
 
     // Feed all 53 official variants through REAL OpenCode shim -> REAL OpenCode 521ceac `createData` reducer!
     const dir = "/v3-all-variants";
@@ -299,13 +320,7 @@ describe("V3: Router v1-r4 Item -> OpenCode 521ceac schema and part mapping", ()
     const gate = new SessionPublicationGate({
       sessionId: "ses_v3",
       sessionTitle: "V3 All Variants",
-      binding: {
-        machineId: "local",
-        consumerId: "v3-test",
-        linkId: "unix",
-        attachmentId: "att-v3",
-        historyId: "epoch-1",
-      },
+      binding: { machineId: "local", consumerId: "v3-test", linkId: "unix", attachmentId: "att-v3", historyId: "epoch-1" },
       fallbackPauseMs: 0,
       pageReader: {
         async readPage() {
@@ -320,21 +335,10 @@ describe("V3: Router v1-r4 Item -> OpenCode 521ceac schema and part mapping", ()
           };
         },
       },
-      channel: {
-        enabled: () => false,
-        emitBegin: () => {},
-        emitCheck: () => {},
-        emitStale: () => {},
-        publishLiveEvent: () => {},
-      },
+      channel: { enabled: () => false, emitBegin: () => {}, emitCheck: () => {}, emitStale: () => {}, publishLiveEvent: () => {} },
     });
     const shimFetch = createOpenCodeShim({
-      attached: {
-        id: "ses_v3",
-        title: "V3 All Variants",
-        workspace: { directory: dir, projectId: "prj_v3", name: "v3" },
-        created: 1_700_000_000_000,
-      },
+      attached: { id: "ses_v3", title: "V3 All Variants", workspace: { directory: dir, projectId: "prj_v3", name: "v3" }, created: 1_700_000_000_000 },
       temporaryDirectory: "/tmp",
       publicationGate: gate,
       events,
@@ -357,6 +361,7 @@ describe("V3: Router v1-r4 Item -> OpenCode 521ceac schema and part mapping", ()
     const assistants = stored.filter((m) => m.type === "assistant");
     const allParts = assistants.flatMap((m) => m.content);
     const toolParts = allParts.filter((p) => p.type === "tool");
+    const toolNames = new Set(toolParts.map((p) => p.name));
     expect(stored.some((m) => m.type === "user" && m.text.length > 0)).toBe(true);
     expect(stored.some((m) => m.type === "synthetic" && m.text.includes("Item omitted"))).toBe(true);
     expect(stored.some((m) => m.type === "synthetic" && m.description === "Setting changed")).toBe(true);
@@ -364,20 +369,38 @@ describe("V3: Router v1-r4 Item -> OpenCode 521ceac schema and part mapping", ()
     expect(allParts.some((p) => p.type === "reasoning" && p.text.length > 0)).toBe(true);
     expect(toolParts.some((p) => p.state.status === "streaming")).toBe(true);
     expect(toolParts.some((p) => p.state.status === "running")).toBe(true);
-    expect(toolParts.some((p) => p.state.status === "completed")).toBe(true);
     expect(toolParts.some((p) => p.state.status === "error" && p.state.error.type === "tool_failed")).toBe(true);
     expect(toolParts.some((p) => p.state.status === "error" && p.state.error.type === "tool_declined")).toBe(true);
-    expect(toolParts.some((p) => p.name === "shell" && p.state.status === "completed")).toBe(true);
-    expect(toolParts.some((p) => p.name === "patch")).toBe(true);
-    expect(toolParts.some((p) => p.name === "read")).toBe(true);
-    expect(toolParts.some((p) => p.name === "grep")).toBe(true);
-    expect(toolParts.some((p) => p.name === "glob")).toBe(true);
-    expect(toolParts.some((p) => p.name === "websearch")).toBe(true);
-    expect(toolParts.some((p) => p.name === "webfetch")).toBe(true);
-    expect(toolParts.some((p) => p.name === "subagent")).toBe(true);
-    expect(toolParts.some((p) => p.name === "todowrite")).toBe(true);
+    for (const name of ["shell", "patch", "read", "grep", "glob", "websearch", "webfetch", "subagent", "todowrite"]) {
+      expect(toolNames.has(name)).toBe(true);
+    }
     expect(assistants.some((m) => m.cost !== undefined || m.tokens !== undefined)).toBe(true);
-    expect(sessionTodos(stored).length).toBeGreaterThan(0);
+
+    // F7 concrete fixture-specific readback assertions in OpenCode's real Solid store:
+    const shellMsg = assistants.find((m) => m.id === stableMessageId("v3_grp_shell-completed"));
+    const shellPart = shellMsg?.content.find((p) => p.type === "tool" && p.name === "shell");
+    expect(shellPart?.type === "tool" && shellPart.state.status === "completed").toBe(true);
+    if (shellPart?.type === "tool" && shellPart.state.status === "completed") {
+      expect(shellPart.state.input).toEqual({ command: "pwd", workdir: "/work" });
+      expect(shellPart.state.content).toEqual([{ type: "text", text: "/work\nExit code: 0" }]);
+    }
+    const patchDone = assistants.find((m) => m.id === stableMessageId("v3_grp_file-patch-completed"))?.content.find((p) => p.type === "tool" && p.name === "patch");
+    expect(patchDone?.type === "tool" && "metadata" in patchDone.state ? patchDone.state.metadata : undefined).toMatchObject({
+      files: [
+        { type: "update", relativePath: "notes.txt", patch: "-before\n+after", additions: 1, deletions: 1 },
+        { type: "move", relativePath: "old.txt", movePath: "new.txt" },
+      ],
+    });
+    const grepPart = assistants.find((m) => m.id === stableMessageId("v3_grp_search-file-contents"))?.content.find((p) => p.type === "tool" && p.name === "grep");
+    expect(grepPart?.type === "tool" ? grepPart.state.input : undefined).toBe('{"pattern":"router"}');
+    const subagentPart = assistants.find((m) => m.id === stableMessageId("v3_grp_sub-agent-with-child"))?.content.find((p) => p.type === "tool" && p.name === "subagent");
+    expect(subagentPart?.type === "tool" ? subagentPart.state.input : undefined).toBe('{"description":"Read notes","agent":"subagent","prompt":"Read notes"}');
+    const planMsg = assistants.find((m) => m.id === stableMessageId("v3_grp_ordered-plan"));
+    expect(sessionTodos(planMsg ? [planMsg] : [])).toEqual([
+      { content: "read", status: "completed" },
+      { content: "edit", status: "in_progress" },
+      { content: "check", status: "pending" },
+    ]);
 
     // Negative control (V3): a wrong build emitting empty content for a completed tool fails OpenCode 521ceac's schema.
     expect(() =>
@@ -387,15 +410,7 @@ describe("V3: Router v1-r4 Item -> OpenCode 521ceac schema and part mapping", ()
         agent: "switchboard",
         model: { id: "switchboard", providerID: "switchboard" },
         time: { created: 1700000000000 },
-        content: [
-          {
-            type: "tool",
-            id: "tool_empty",
-            name: "shell",
-            state: { status: "completed", input: { command: "true" }, content: [] },
-            time: { created: 1700000000000 },
-          },
-        ],
+        content: [{ type: "tool", id: "tool_empty", name: "shell", state: { status: "completed", input: { command: "true" }, content: [] }, time: { created: 1700000000000 } }],
       }),
     ).toThrow();
   });

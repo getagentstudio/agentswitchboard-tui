@@ -159,11 +159,7 @@ export class SessionPublicationGate {
    * Held whenever any page body is in flight or confirmed position is frozen pending repair.
    */
   onLiveEvent(event: TranscriptEvent): void {
-    if (
-      this.hasActiveUnwitnessedBody() ||
-      this.witness.isPositionFrozen() ||
-      this.liveBarrier.getHeldCount() > 0
-    ) {
+    if (this.hasActiveUnwitnessedBody() || this.witness.isPositionFrozen() || this.liveBarrier.getHeldCount() > 0) {
       this.liveBarrier.enqueue(event);
       return;
     }
@@ -244,20 +240,20 @@ export class SessionPublicationGate {
   }): Promise<boolean> {
     const confirmed = await this.witness.issueBatchMarker(params);
     if (confirmed && !this.hasActiveUnwitnessedBody() && !this.witness.isPositionFrozen()) {
-      const drainedMax = this.releaseHeldLiveEvents(this.witness.getConfirmedPosition());
-      if (
-        drainedMax !== undefined &&
-        drainedMax > this.witness.getConfirmedPosition() &&
-        this.options.channel.enabled()
-      ) {
-        void this.issueBatchMarker({
-          rangeStart: this.witness.getConfirmedPosition(),
-          rangeEnd: drainedMax,
-          expectedSnapshot: this.currentExpectedSnapshot(),
-        });
-      }
+      this.drainAndRewitness(this.witness.getConfirmedPosition());
     }
     return confirmed;
+  }
+
+  private drainAndRewitness(cut: bigint): void {
+    const drainedMax = this.releaseHeldLiveEvents(cut);
+    if (drainedMax !== undefined && drainedMax > this.witness.getConfirmedPosition() && this.options.channel.enabled()) {
+      void this.issueBatchMarker({
+        rangeStart: this.witness.getConfirmedPosition(),
+        rangeEnd: drainedMax,
+        expectedSnapshot: this.currentExpectedSnapshot(),
+      });
+    }
   }
 
   private isGroupLive(group: LoadGroup): boolean {
@@ -531,21 +527,12 @@ export class SessionPublicationGate {
       rangeEnd: cutSequence,
       expectDigest,
     });
-    if (confirmed && this.isGroupLive(group)) {
-      group.state = "witnessed";
-    } else {
-      this.retireGroup(group);
-    }
-    if (group.kind === "first" && this.activeFirstGroup?.id === group.id) {
-      this.activeFirstGroup = undefined;
-    }
-    if (group.kind === "older" && this.activeOlderGroup?.id === group.id) {
-      this.activeOlderGroup = undefined;
-    }
-    // R52: Never drain held live events across an unconfirmed cut; release ONLY after
-    // positive confirmation when no unwitnessed bodies remain and position is unfrozen.
+    if (confirmed && this.isGroupLive(group)) group.state = "witnessed";
+    else this.retireGroup(group);
+    if (group.kind === "first" && this.activeFirstGroup?.id === group.id) this.activeFirstGroup = undefined;
+    if (group.kind === "older" && this.activeOlderGroup?.id === group.id) this.activeOlderGroup = undefined;
     if (confirmed && !this.hasActiveUnwitnessedBody() && !this.witness.isPositionFrozen()) {
-      this.releaseHeldLiveEvents(cutSequence);
+      this.drainAndRewitness(cutSequence);
     }
   }
 
