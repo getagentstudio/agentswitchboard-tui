@@ -1,4 +1,5 @@
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 export interface ScriptedRecord {
   readonly sequence: bigint;
@@ -254,4 +255,128 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
       rmSync(options.socketPath, { force: true });
     },
   };
+}
+
+export function makeSimpleHistory(): ScriptedRecord[] {
+  return [
+    {
+      sequence: 10n,
+      event: {
+        kind: "sessionItem",
+        item: {
+          id: "v12_u1",
+          turn: "t1",
+          order: "1",
+          firstSeenAtMs: 1_700_000_000_000,
+          body: {
+            kind: "user",
+            body: { kind: "message", sender: "", text: { cut: false, text: "V12 initial prompt" } },
+          },
+        },
+      },
+    },
+    {
+      sequence: 20n,
+      event: {
+        kind: "sessionItem",
+        item: {
+          id: "v12_a1",
+          turn: "t1",
+          order: "2",
+          firstSeenAtMs: 1_700_000_000_001,
+          body: {
+            kind: "assistant",
+            group: { id: "v12_grp_1", order: "2" },
+            body: { kind: "message", text: { cut: false, text: "V12 witnessed history row" } },
+          },
+        },
+      },
+    },
+  ];
+}
+
+export function makeMultiPartHistory(): ScriptedRecord[] {
+  return [
+    {
+      sequence: 10n,
+      event: {
+        kind: "sessionItem",
+        item: {
+          id: "mp_u1",
+          turn: "t_mp",
+          order: "1",
+          firstSeenAtMs: 1_700_000_000_000,
+          body: {
+            kind: "user",
+            body: { kind: "message", sender: "", text: { cut: false, text: "Run multipart check" } },
+          },
+        },
+      },
+    },
+    {
+      sequence: 20n,
+      event: {
+        kind: "sessionItem",
+        item: {
+          id: "mp_text_1",
+          turn: "t_mp",
+          order: "2",
+          firstSeenAtMs: 1_700_000_000_001,
+          body: {
+            kind: "assistant",
+            group: { id: "grp_mp", order: "2" },
+            body: { kind: "message", text: { cut: false, text: "Multipart first paragraph" } },
+          },
+        },
+      },
+    },
+    {
+      sequence: 30n,
+      event: {
+        kind: "sessionItem",
+        item: {
+          id: "mp_tool_1",
+          turn: "t_mp",
+          order: "3",
+          firstSeenAtMs: 1_700_000_000_002,
+          body: {
+            kind: "assistant",
+            group: { id: "grp_mp", order: "2" },
+            body: {
+              kind: "toolCall",
+              call: {
+                kind: "execute",
+                action: { kind: "shell", command: { cut: false, text: "echo multipart-ok" } },
+                locations: [],
+                state: { kind: "completed", output: { cut: false, text: "multipart-ok" }, exitCode: 0 },
+              },
+            },
+          },
+        },
+      },
+    },
+    {
+      sequence: 40n,
+      event: {
+        kind: "sessionItem",
+        item: {
+          id: "mp_text_2",
+          turn: "t_mp",
+          order: "4",
+          firstSeenAtMs: 1_700_000_000_003,
+          body: {
+            kind: "assistant",
+            group: { id: "grp_mp", order: "2" },
+            body: { kind: "message", text: { cut: false, text: "Multipart second paragraph" } },
+          },
+        },
+      },
+    },
+  ];
+}
+
+export function writeFaultPlugin(dir: string, code: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, "tui.tsx"), code, { mode: 0o600 });
+  return dir;
 }

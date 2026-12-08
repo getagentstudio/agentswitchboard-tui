@@ -32,6 +32,7 @@ interface RenderOptions {
   readonly trace: CompositionTrace;
   readonly extraPlugins?: readonly PluginEntryDescriptor[];
   readonly initialApprovalState?: PluginApprovalState;
+  readonly corruptNextLiveBatchDigestOnce?: boolean;
 }
 
 const launchConfig: TuiInput["config"] = {
@@ -141,6 +142,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
             historyId: `epoch-${snapshot.cursor.epoch.toString()}`,
           },
           pageReader,
+          corruptNextLiveBatchDigestOnce: options.corruptNextLiveBatchDigestOnce,
           channel: {
             enabled: (): boolean => pluginWitnessActive,
             emitBegin: (begin): void => {
@@ -238,7 +240,20 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
                 return;
               }
               if (applied.kind === "accepted") {
+                const needsWholeMessageReplace =
+                  applied.event.kind === "entry" &&
+                  applied.event.entry.kind === "assistant" &&
+                  applied.event.entry.isLastTextPart === false &&
+                  gate.hasLoadedMessage(applied.event.entry.id);
+                const replaceWait =
+                  needsWholeMessageReplace && applied.event.kind === "entry"
+                    ? gate.waitForMessageReplacement(applied.event.entry.id)
+                    : undefined;
                 gate.onLiveEvent(applied.event);
+                if (replaceWait !== undefined) {
+                  await replaceWait;
+                  await Bun.sleep(20);
+                }
                 if (
                   pluginWitnessActive &&
                   !gate.hasActiveUnwitnessedBody() &&

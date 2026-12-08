@@ -11,6 +11,7 @@ import type { TranscriptEvent } from "#app/session/session-attachment";
 import {
   applyLiveEntryToScreenMessages,
   LiveEventBarrier,
+  MessageReplacementTracker,
   type TextDeltaDecision,
 } from "#app/opencode/publication-live-barrier";
 import {
@@ -68,6 +69,7 @@ export interface PublicationGateOptions {
   readonly witnessTimeoutMs?: number;
   readonly fallbackPauseMs?: number;
   readonly maxGatewayPageCalls?: number;
+  readonly corruptNextLiveBatchDigestOnce?: boolean;
 }
 
 /**
@@ -86,8 +88,10 @@ export class SessionPublicationGate {
   private activeOlderGroup?: LoadGroup;
   private readonly cursors = new CursorLedger();
   private readonly liveBarrier = new LiveEventBarrier();
+  private readonly messageReplacements = new MessageReplacementTracker();
   private readonly witness: WitnessTracker;
   private readonly loadedMessageIds = new Set<string>();
+  private corruptNextLiveBatchDigest: boolean;
   private currentScreenMessagesAsc: SessionMessageInfo[] = [];
   private currentScreenMore = false;
   private currentScreenStatus: unknown = "idle";
@@ -97,6 +101,7 @@ export class SessionPublicationGate {
   private gatewayPageRequests = 0;
 
   constructor(private readonly options: PublicationGateOptions) {
+    this.corruptNextLiveBatchDigest = options.corruptNextLiveBatchDigestOnce === true;
     this.witness = new WitnessTracker({
       sessionId: options.sessionId,
       binding: options.binding,
@@ -124,6 +129,19 @@ export class SessionPublicationGate {
 
   hasLoadedMessage(messageId: string): boolean {
     return this.loadedMessageIds.has(messageId);
+  }
+
+  getLoadedMessage(messageId: string): SessionMessageInfo | undefined {
+    if (!this.loadedMessageIds.has(messageId)) return undefined;
+    return this.currentScreenMessagesAsc.find((msg) => msg.id === messageId);
+  }
+
+  waitForMessageReplacement(messageId: string, timeoutMs?: number): Promise<boolean> {
+    return this.messageReplacements.waitFor(messageId, timeoutMs);
+  }
+
+  notifyMessageReplaced(messageId: string): void {
+    this.messageReplacements.notify(messageId);
   }
 
   hasActiveUnwitnessedBody(): boolean {
@@ -222,6 +240,14 @@ export class SessionPublicationGate {
     readonly rangeEnd: bigint;
     readonly expectedSnapshot: OwnedSessionSnapshot;
   }): Promise<boolean> {
+    if (this.corruptNextLiveBatchDigest) {
+      this.corruptNextLiveBatchDigest = false;
+      return this.witness.awaitMarker({
+        rangeStart: params.rangeStart,
+        rangeEnd: params.rangeEnd,
+        expectDigest: "0000000000000000000000000000000000000000000000000000000000000000",
+      });
+    }
     return this.witness.issueBatchMarker(params);
   }
 
@@ -537,6 +563,9 @@ export class SessionPublicationGate {
         return;
       }
       this.loadedMessageIds.add(event.entry.id);
+      if (event.entry.kind === "assistant" && event.entry.isLastTextPart === false) {
+        this.liveBarrier.markTextUnsafeForDelta(event.entry.id);
+      }
       applyLiveEntryToScreenMessages(this.currentScreenMessagesAsc, event.entry);
     }
     this.options.channel.publishLiveEvent(this.options.sessionId, event);

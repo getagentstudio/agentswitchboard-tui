@@ -257,6 +257,30 @@ export class OpenCodeStream {
           type: "session.text.ended",
           data: { ...data, ordinal, text: entry.text },
         });
+      } else if (!isLastTextPart) {
+        // Pinned OpenCode 521ceac's `session.text.ended` / `session.text.delta` always target the
+        // last text part (`data.ts:562-567`), ignoring `ordinal`. Trigger whole-message replacement
+        // via `session.model.selected` (Probe 3 / `data.ts:819-843`) so OpenCode refetches
+        // `GET /api/session/:id/message/:messageId` and replaces the full multi-part row in place!
+        const replacementEventId = entry.id.startsWith("msg_")
+          ? `evt_${entry.id.slice(4)}`
+          : `evt_${entry.id}`;
+        this.send({
+          id: replacementEventId,
+          created,
+          durable,
+          type: "session.model.selected",
+          data: {
+            sessionID: sessionId,
+            model: { id: "switchboard", providerID: "switchboard" },
+          },
+        });
+        this.trace({
+          kind: "sse-message-replace",
+          sessionId,
+          messageId: entry.id,
+          ordinal,
+        });
       } else {
         const decision = textBridge
           ? textBridge.planTextUpdate(entry.id, entry.text, isLastTextPart)

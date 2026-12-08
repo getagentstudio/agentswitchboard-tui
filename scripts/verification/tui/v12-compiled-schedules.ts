@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "#gateway/effect-runtime";
@@ -13,7 +13,13 @@ import {
   until,
   type Executable,
 } from "./fixture-terminal.ts";
-import { startScriptedUnixGateway, type ScriptedRecord } from "./scripted-unix-gateway.ts";
+import {
+  makeMultiPartHistory,
+  makeSimpleHistory,
+  startScriptedUnixGateway,
+  writeFaultPlugin,
+  type ScriptedRecord,
+} from "./scripted-unix-gateway.ts";
 
 const target = {
   endpoint: { serviceId: "00000000-0000-4000-8000-000000000001", endpointId: "claude-local" },
@@ -36,130 +42,6 @@ export function allocateRuntimeDir(outputDir: string, prefix: string): string {
   return mkdtempSync(join(fallback, "s"));
 }
 
-function makeSimpleHistory(): ScriptedRecord[] {
-  return [
-    {
-      sequence: 10n,
-      event: {
-        kind: "sessionItem",
-        item: {
-          id: "v12_u1",
-          turn: "t1",
-          order: "1",
-          firstSeenAtMs: 1_700_000_000_000,
-          body: {
-            kind: "user",
-            body: { kind: "message", sender: "", text: { cut: false, text: "V12 initial prompt" } },
-          },
-        },
-      },
-    },
-    {
-      sequence: 20n,
-      event: {
-        kind: "sessionItem",
-        item: {
-          id: "v12_a1",
-          turn: "t1",
-          order: "2",
-          firstSeenAtMs: 1_700_000_000_001,
-          body: {
-            kind: "assistant",
-            group: { id: "v12_grp_1", order: "2" },
-            body: { kind: "message", text: { cut: false, text: "V12 witnessed history row" } },
-          },
-        },
-      },
-    },
-  ];
-}
-
-function makeMultiPartHistory(): ScriptedRecord[] {
-  return [
-    {
-      sequence: 10n,
-      event: {
-        kind: "sessionItem",
-        item: {
-          id: "mp_u1",
-          turn: "t_mp",
-          order: "1",
-          firstSeenAtMs: 1_700_000_000_000,
-          body: {
-            kind: "user",
-            body: { kind: "message", sender: "", text: { cut: false, text: "Run multipart check" } },
-          },
-        },
-      },
-    },
-    {
-      sequence: 20n,
-      event: {
-        kind: "sessionItem",
-        item: {
-          id: "mp_text_1",
-          turn: "t_mp",
-          order: "2",
-          firstSeenAtMs: 1_700_000_000_001,
-          body: {
-            kind: "assistant",
-            group: { id: "grp_mp", order: "2" },
-            body: { kind: "message", text: { cut: false, text: "Multipart first paragraph" } },
-          },
-        },
-      },
-    },
-    {
-      sequence: 30n,
-      event: {
-        kind: "sessionItem",
-        item: {
-          id: "mp_tool_1",
-          turn: "t_mp",
-          order: "3",
-          firstSeenAtMs: 1_700_000_000_002,
-          body: {
-            kind: "assistant",
-            group: { id: "grp_mp", order: "2" },
-            body: {
-              kind: "toolCall",
-              call: {
-                kind: "execute",
-                action: { kind: "shell", command: { cut: false, text: "echo multipart-ok" } },
-                locations: [],
-                state: { kind: "completed", output: { cut: false, text: "multipart-ok" }, exitCode: 0 },
-              },
-            },
-          },
-        },
-      },
-    },
-    {
-      sequence: 40n,
-      event: {
-        kind: "sessionItem",
-        item: {
-          id: "mp_text_2",
-          turn: "t_mp",
-          order: "4",
-          firstSeenAtMs: 1_700_000_000_003,
-          body: {
-            kind: "assistant",
-            group: { id: "grp_mp", order: "2" },
-            body: { kind: "message", text: { cut: false, text: "Multipart second paragraph" } },
-          },
-        },
-      },
-    },
-  ];
-}
-
-function writeFaultPlugin(dir: string, code: string): string {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(dir, "tui.tsx"), code, { mode: 0o600 });
-  return dir;
-}
-
 export async function runCompiledV12ScriptedFaultSchedules(
   app: Executable,
   gateway: Executable,
@@ -179,10 +61,11 @@ export async function runCompiledV12ScriptedFaultSchedules(
     terminal = new TerminalHarness(app, temporary, evidence);
 
     // Schedule A (F2 + F4): Multi-part Router group (2 text parts + 1 tool) at cut 40:
-    // - Explicitly asserts witnessAckIndex >= 0 && witnessAckIndex < pageServedIndex.
-    // - Live update to 2nd text part at seq 50 confirms matched=true, positionFrozen=false,
-    //   confirmedPosition=50 with ZERO repair page (pageRequests === 1)!
-    // - Live prefix append at seq 55 emits real sse-text-delta at ordinal=1 and advances to 55.
+    // - Asserts witnessAckIndex >= 0 && witnessAckIndex < pageServedIndex.
+    // - Non-last (first) text part live edit at seq 50 uses whole-message replacement, retains
+    //   both parts + tool, and confirms directly at pos=50 with 0 repair pages!
+    // - Last (second) text part live edit at seq 55 + strict prefix append at seq 60 emit
+    //   sse-text-delta at ordinal=1 and confirm at pos=55, 60 with 0 repair pages!
     const sockA = join(temporary, "v12a.sock");
     gwA = startScriptedUnixGateway({
       socketPath: sockA,
@@ -219,32 +102,32 @@ export async function runCompiledV12ScriptedFaultSchedules(
       `Schedule A ACK-before-body failed: ackIdx=${ackIdx}, pageIdx=${pageIdx}`,
     );
 
-    // Regular live Router update to 2nd text part at seq 50 -> MUST match directly with zero repair!
+    // Non-last (first) text part live Router edit at seq 50 -> whole-message replace, 0 repairs!
     gwA.pushLive({
       sequence: 50n,
       event: {
         kind: "sessionItem",
         item: {
-          id: "mp_text_2",
+          id: "mp_text_1",
           turn: "t_mp",
-          order: "4",
+          order: "2",
           firstSeenAtMs: 1_700_000_000_004,
           body: {
             kind: "assistant",
             group: { id: "grp_mp", order: "2" },
-            body: { kind: "message", text: { cut: false, text: "Multipart second updated" } },
+            body: { kind: "message", text: { cut: false, text: "Multipart first REVISED" } },
           },
         },
       },
     });
     await terminal.visible(
       paneA,
-      "v12-multipart-live-50",
-      "Multipart first paragraph",
-      "Multipart second updated",
+      "v12-multipart-first-part-50",
+      "Multipart first REVISED",
+      "Multipart second paragraph",
     );
     const live50Answer = await until(
-      "compiled V12 Schedule A live-batch seq-50 witness matched without repair",
+      "compiled V12 Schedule A first-part seq-50 witness matched without repair",
       (): Record<string, unknown> | undefined =>
         appTrace(paneA).find(
           (ev) =>
@@ -255,12 +138,16 @@ export async function runCompiledV12ScriptedFaultSchedules(
             ev.confirmedPosition === "50",
         ),
     );
+    const replaceTrace = appTrace(paneA).find(
+      (ev) => ev.kind === "sse-message-replace" && ev.messageId === "msg_grp_mp" && ev.ordinal === 0,
+    );
+    must(replaceTrace !== undefined, "Schedule A missing sse-message-replace for non-last text edit");
     must(
       gwA.pageRequests === 1,
-      `F2 multipart live update triggered unexpected repair page (pageRequests=${gwA.pageRequests})`,
+      `F2 non-last text edit triggered unexpected repair page (pageRequests=${gwA.pageRequests})`,
     );
 
-    // Strict prefix append at seq 55 -> real sse-text-delta at ordinal 1 + confirmedPosition 55!
+    // Last (second) text part live Router edit at seq 55 -> direct match with 0 repairs!
     gwA.pushLive({
       sequence: 55n,
       event: {
@@ -273,24 +160,19 @@ export async function runCompiledV12ScriptedFaultSchedules(
           body: {
             kind: "assistant",
             group: { id: "grp_mp", order: "2" },
-            body: { kind: "message", text: { cut: false, text: "Multipart second updated + delta" } },
+            body: { kind: "message", text: { cut: false, text: "Multipart second updated" } },
           },
         },
       },
     });
-    await terminal.visible(paneA, "v12-multipart-delta-55", "Multipart second updated + delta");
-    const deltaTrace = await until(
-      "compiled V12 Schedule A sse-text-delta at ordinal 1",
-      (): Record<string, unknown> | undefined =>
-        appTrace(paneA).find(
-          (ev) =>
-            ev.kind === "sse-text-delta" &&
-            ev.messageId === "msg_grp_mp" &&
-            ev.ordinal === 1,
-        ),
+    await terminal.visible(
+      paneA,
+      "v12-multipart-live-55",
+      "Multipart first REVISED",
+      "Multipart second updated",
     );
     const live55Answer = await until(
-      "compiled V12 Schedule A live-batch seq-55 witness matched",
+      "compiled V12 Schedule A last-part seq-55 witness matched without repair",
       (): Record<string, unknown> | undefined =>
         appTrace(paneA).find(
           (ev) =>
@@ -301,12 +183,55 @@ export async function runCompiledV12ScriptedFaultSchedules(
             ev.confirmedPosition === "55",
         ),
     );
+    must(gwA.pageRequests === 1, `Expected 1 page request at seq 55, got ${gwA.pageRequests}`);
+
+    // Strict prefix append on last text part at seq 60 -> sse-text-delta at ordinal 1 + pos 60!
+    gwA.pushLive({
+      sequence: 60n,
+      event: {
+        kind: "sessionItem",
+        item: {
+          id: "mp_text_2",
+          turn: "t_mp",
+          order: "4",
+          firstSeenAtMs: 1_700_000_000_006,
+          body: {
+            kind: "assistant",
+            group: { id: "grp_mp", order: "2" },
+            body: { kind: "message", text: { cut: false, text: "Multipart second updated + delta" } },
+          },
+        },
+      },
+    });
+    await terminal.visible(paneA, "v12-multipart-delta-60", "Multipart second updated + delta");
+    const deltaTrace = await until(
+      "compiled V12 Schedule A sse-text-delta at ordinal 1",
+      (): Record<string, unknown> | undefined =>
+        appTrace(paneA).find(
+          (ev) =>
+            ev.kind === "sse-text-delta" &&
+            ev.messageId === "msg_grp_mp" &&
+            ev.ordinal === 1,
+        ),
+    );
+    const live60Answer = await until(
+      "compiled V12 Schedule A live-batch seq-60 witness matched",
+      (): Record<string, unknown> | undefined =>
+        appTrace(paneA).find(
+          (ev) =>
+            ev.kind === "witness-answer" &&
+            ev.matched === true &&
+            ev.accepted === true &&
+            ev.positionFrozen === false &&
+            ev.confirmedPosition === "60",
+        ),
+    );
     must(gwA.pageRequests === 1, `Expected still 1 page request after delta, got ${gwA.pageRequests}`);
     gwA.endObserve("completed");
     await terminal.visible(
       paneA,
       "v12-multipart-link-lost",
-      "Multipart first paragraph",
+      "Multipart first REVISED",
       "Multipart second updated + delta",
       "Link: lost",
     );
@@ -318,12 +243,14 @@ export async function runCompiledV12ScriptedFaultSchedules(
       ackIdx,
       pageIdx,
       cut40Answer,
+      replaceTrace,
       live50Answer,
-      deltaTrace,
       live55Answer,
+      deltaTrace,
+      live60Answer,
     });
     outcomes.push(
-      `V12 compiled Schedule A (F2+F4): ackIdx=${ackIdx}<pageIdx=${pageIdx}, multipart live seq=50 matched directly (digest=${String(live50Answer.actualDigest).slice(0, 12)}..., 0 repairs), seq=55 sse-text-delta ordinal=1 confirmedPosition=55`,
+      `V12 compiled Schedule A (F2+F4): ackIdx=${ackIdx}<pageIdx=${pageIdx}, first-part live seq=50 replaced & matched directly (0 repairs), seq=55 & seq=60 delta ordinal=1 confirmedPosition=60`,
     );
 
     // Schedule B (F4 negative): Declined ACK -> HTTP 503 -> automatic refresh -> verified recovery!
@@ -378,8 +305,17 @@ export async function runCompiledV12ScriptedFaultSchedules(
     const declinedAck = traceB.find(
       (ev) => ev.kind === "witness-ack" && ev.accepted === false && ev.recorded === true,
     );
-    const page503 = traceB.find((ev) => ev.kind === "page-served" && ev.status === 503);
-    must(declinedAck !== undefined && page503 !== undefined, `Schedule B missing 503/decline: ${JSON.stringify(traceB)}`);
+    const page503 = traceB.find(
+      (ev) =>
+        ev.kind === "page-served" &&
+        ev.status === 503 &&
+        ev.rows === 0 &&
+        ev.confirmedPosition === "0",
+    );
+    must(
+      declinedAck !== undefined && page503 !== undefined,
+      `Schedule B missing 503(rows=0,pos=0)/decline: ${JSON.stringify(traceB)}`,
+    );
     await terminal.detach(paneB);
     gwB.stop();
     gwB = undefined;
@@ -389,9 +325,10 @@ export async function runCompiledV12ScriptedFaultSchedules(
     );
 
     // Schedule C (F4 negatives):
-    // 1. Wrong bound nonce & reused consumed nonce rejected by real shim (R24).
-    // 2. Real R53 wrong ordered-store detection by the real Stage 1 plugin on a non-last text edit,
-    //    freezing confirmedPosition=40 and automatically healing via repair page F2 (gen=2, pos=50)!
+    // 1. Wrong bound nonce rejected WHILE active marker mk_1_1 is outstanding (pos=0), THEN valid
+    //    reply consumes mk_1_1 (pos=40), THEN reused replay of mk_1_1 is rejected (pos=40).
+    // 2. Independent R53 digest divergence (`--fault-corrupt-digest-once` on live-batch seq 50) ->
+    //    real Stage 1 plugin detects mismatch (matched=false), freezes pos=40, heals via F2 to pos=50!
     const sockC = join(temporary, "v12c.sock");
     const mpInitial = makeMultiPartHistory();
     gwC = startScriptedUnixGateway({ socketPath: sockC, history: mpInitial });
@@ -421,69 +358,97 @@ export async function runCompiledV12ScriptedFaultSchedules(
         rangeStart: c.rangeStart,
         rangeEnd: c.rangeEnd,
       };
+      // Send wrong nonce IMMEDIATELY while mk_1_1 is actively outstanding (before async SHA-256 reply)!
+      void rpc.witnessAnswer({ ...base, markerNonce: "mk_wrong_active", matched: true, actualDigest: c.expectDigest, detail: "wrong-active" });
+      // Then replay mk_1_1 AFTER the valid reply consumes it.
       setTimeout(() => {
-        void (async () => {
-          await rpc.witnessAnswer({ ...base, markerNonce: "mk_wrong_999", matched: true, actualDigest: c.expectDigest, detail: "wrong-nonce" });
-          await rpc.witnessAnswer({ ...base, markerNonce: c.markerNonce, matched: true, actualDigest: c.expectDigest, detail: "reused-nonce" });
-        })();
-      }, 25);
+        void rpc.witnessAnswer({ ...base, markerNonce: c.markerNonce, matched: true, actualDigest: c.expectDigest, detail: "reused-nonce" });
+      }, 40);
     });
   },
 };
 `,
     );
-    const paneC = terminal.launch("v12-schedule-c", sockC, ["--extra-plugin", nonceProbePlugin]);
+    const paneC = terminal.launch("v12-schedule-c", sockC, [
+      "--extra-plugin",
+      nonceProbePlugin,
+      "--fault-corrupt-digest-once",
+    ]);
     await terminal.visible(
       paneC,
       "v12-schedule-c-initial",
       "Multipart first paragraph",
       "Multipart second paragraph",
     );
-    const wrongNonce = await until(
-      "compiled V12 Schedule C wrong-nonce rejection",
-      (): Record<string, unknown> | undefined =>
-        appTrace(paneC).find(
+    await until(
+      "compiled V12 Schedule C active wrong-nonce, valid consume, and reused-nonce replay",
+      (): true | undefined => {
+        const t = appTrace(paneC);
+        const checkIdx = t.findIndex((ev) => ev.kind === "witness-check" && ev.markerNonce === "mk_1_1");
+        const wrongIdx = t.findIndex(
           (ev) =>
             ev.kind === "witness-answer" &&
-            ev.markerNonce === "mk_wrong_999" &&
+            ev.markerNonce === "mk_wrong_active" &&
             ev.accepted === false &&
-            ev.confirmedPosition === "40",
-        ),
-    );
-    const reusedNonce = await until(
-      "compiled V12 Schedule C reused-nonce rejection",
-      (): Record<string, unknown> | undefined =>
-        appTrace(paneC).find(
+            ev.confirmedPosition === "0",
+        );
+        const validIdx = t.findIndex(
           (ev) =>
+            ev.kind === "witness-answer" &&
+            ev.markerNonce === "mk_1_1" &&
+            ev.matched === true &&
+            ev.accepted === true &&
+            ev.confirmedPosition === "40",
+        );
+        const replayIdx = t.findIndex(
+          (ev, idx) =>
+            idx > validIdx &&
             ev.kind === "witness-answer" &&
             ev.markerNonce === "mk_1_1" &&
             ev.accepted === false &&
             ev.confirmedPosition === "40",
-        ),
+        );
+        return checkIdx >= 0 && wrongIdx > checkIdx && validIdx > wrongIdx && replayIdx > validIdx
+          ? true
+          : undefined;
+      },
+    );
+    const traceC1 = appTrace(paneC);
+    const checkIdx = traceC1.findIndex((ev) => ev.kind === "witness-check" && ev.markerNonce === "mk_1_1");
+    const wrongActiveIdx = traceC1.findIndex(
+      (ev) => ev.kind === "witness-answer" && ev.markerNonce === "mk_wrong_active" && ev.accepted === false,
+    );
+    const validConsumeIdx = traceC1.findIndex(
+      (ev) => ev.kind === "witness-answer" && ev.markerNonce === "mk_1_1" && ev.accepted === true,
+    );
+    const replayIdx = traceC1.findIndex(
+      (ev, idx) => idx > validConsumeIdx && ev.kind === "witness-answer" && ev.markerNonce === "mk_1_1" && ev.accepted === false,
+    );
+    must(
+      checkIdx >= 0 && checkIdx < wrongActiveIdx && wrongActiveIdx < validConsumeIdx && validConsumeIdx < replayIdx,
+      `Schedule C active-marker ordering failed: check=${checkIdx} wrong=${wrongActiveIdx} valid=${validConsumeIdx} replay=${replayIdx}`,
     );
 
-    // Trigger genuine R53 ordered-store divergence by revising the 1st (non-last) text part at seq 50:
-    // OpenCode's live editText mutates the last text part instead, so the real Stage 1 plugin
-    // detects mismatch -> freezes pos=40 -> triggers F2 repair -> heals screen to pos=50!
-    const revisedFirst: ScriptedRecord = {
+    // Independent R53 store-divergence probe (normal last-part live update with `--fault-corrupt-digest-once`):
+    const liveSeq50: ScriptedRecord = {
       sequence: 50n,
       event: {
         kind: "sessionItem",
         item: {
-          id: "mp_text_1",
+          id: "mp_text_2",
           turn: "t_mp",
-          order: "2",
+          order: "4",
           firstSeenAtMs: 1_700_000_000_006,
           body: {
             kind: "assistant",
             group: { id: "grp_mp", order: "2" },
-            body: { kind: "message", text: { cut: false, text: "Multipart first REPAIRED" } },
+            body: { kind: "message", text: { cut: false, text: "Multipart second healed" } },
           },
         },
       },
     };
-    gwC.setHistory([mpInitial[0]!, mpInitial[2]!, mpInitial[3]!, revisedFirst]);
-    gwC.pushLive(revisedFirst);
+    gwC.setHistory([mpInitial[0]!, mpInitial[1]!, mpInitial[2]!, liveSeq50]);
+    gwC.pushLive(liveSeq50);
 
     const recoveredC = await until(
       "compiled V12 Schedule C R53 mismatch followed by gen-2 repair confirmation at pos 50",
@@ -501,8 +466,8 @@ export async function runCompiledV12ScriptedFaultSchedules(
     await terminal.visible(
       paneC,
       "v12-schedule-c-repaired",
-      "Multipart first REPAIRED",
-      "Multipart second paragraph",
+      "Multipart first paragraph",
+      "Multipart second healed",
     );
     const traceC = appTrace(paneC);
     const wrongStore = traceC.find(
@@ -515,20 +480,19 @@ export async function runCompiledV12ScriptedFaultSchedules(
     );
     must(
       wrongStore !== undefined,
-      `Schedule C missing real R53 wrong-store detection: ${JSON.stringify(traceC)}`,
+      `Schedule C missing independent R53 wrong-store detection: ${JSON.stringify(traceC)}`,
     );
     await terminal.detach(paneC);
     gwC.stop();
     gwC = undefined;
     v12Steps.push({
       step: "compiled-v12-schedule-c-nonce-and-r53",
-      wrongNonce,
-      reusedNonce,
+      ordering: { checkIdx, wrongActiveIdx, validConsumeIdx, replayIdx },
       wrongStore,
       recoveredC,
     });
     outcomes.push(
-      `V12 compiled Schedule C (F4): wrong & reused nonces rejected (pos=40), real R53 store mismatch froze pos=40, repair gen=${String(recoveredC.generation)} healed to confirmedPosition=${String(recoveredC.confirmedPosition)}`,
+      `V12 compiled Schedule C (F4): active wrong nonce rejected before consume (${checkIdx}<${wrongActiveIdx}<${validConsumeIdx}<${replayIdx}), independent R53 mismatch froze pos=40, gen=${String(recoveredC.generation)} healed to confirmedPosition=${String(recoveredC.confirmedPosition)}`,
     );
 
     // Schedule D (F4): Real >512 KiB item through compiled Rust `agentstudio-gateway --oversized-fixture`!

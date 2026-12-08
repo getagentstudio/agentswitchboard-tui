@@ -176,3 +176,41 @@ export function applyLiveEntryToScreenMessages(
   if (idx >= 0) messages[idx] = updated;
   else messages.push(updated);
 }
+
+/**
+ * Coordinates awaiting OpenCode's `GET /api/session/:id/message/:messageId`
+ * single-message refetch after emitting a `session.model.selected` whole-message
+ * replacement event (Probe 3 / F2).
+ */
+export class MessageReplacementTracker {
+  private readonly waiters = new Map<string, Set<() => void>>();
+
+  waitFor(messageId: string, timeoutMs = 400): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (replaced: boolean): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const set = this.waiters.get(messageId);
+        set?.delete(onReplace);
+        if (set && set.size === 0) this.waiters.delete(messageId);
+        resolve(replaced);
+      };
+      const onReplace = (): void => done(true);
+      const timer = setTimeout(() => done(false), timeoutMs);
+      let set = this.waiters.get(messageId);
+      if (!set) {
+        set = new Set();
+        this.waiters.set(messageId, set);
+      }
+      set.add(onReplace);
+    });
+  }
+
+  notify(messageId: string): void {
+    const set = this.waiters.get(messageId);
+    if (!set) return;
+    for (const notify of [...set]) notify();
+  }
+}

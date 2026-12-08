@@ -200,11 +200,19 @@ test("F2 (R23 + R21): real gate + real SSE stream emits delta on append and full
   const decoder = new TextDecoder();
   await reader.read(); // server.connected
 
-  const drainOne = async (): Promise<{ readonly type: string; readonly data: Record<string, unknown> }> => {
+  const drainOne = async (): Promise<{
+    readonly id: string;
+    readonly type: string;
+    readonly data: Record<string, unknown>;
+  }> => {
     const chunk = await reader.read();
     const text = decoder.decode(chunk.value).trim();
     const json = text.replace(/^data:\s*/, "");
-    return JSON.parse(json) as { readonly type: string; readonly data: Record<string, unknown> };
+    return JSON.parse(json) as {
+      readonly id: string;
+      readonly type: string;
+      readonly data: Record<string, unknown>;
+    };
   };
 
   // 1. Unloaded row update (R21): MUST emit zero SSE events.
@@ -272,7 +280,7 @@ test("F2 (R23 + R21): real gate + real SSE stream emits delta on append and full
   expect(rewriteEv.type).toBe("session.text.ended");
   expect(rewriteEv.data.text).toBe("Goodbye world");
 
-  // 5. Non-last text part update: MUST emit session.text.ended (NOT delta) even on prefix extension!
+  // 5. Non-last text part update: MUST emit whole-message replacement `session.model.selected` (NEVER delta or text.ended)!
   gate.onLiveEvent({
     kind: "entry",
     cursor: { epoch: 1n, sequence: 15n },
@@ -286,8 +294,8 @@ test("F2 (R23 + R21): real gate + real SSE stream emits delta on append and full
     },
   });
   const nonLastEv = await drainOne();
-  expect(nonLastEv.type).toBe("session.text.ended");
-  expect(nonLastEv.data.text).toBe("Goodbye world plus");
+  expect(nonLastEv.type).toBe("session.model.selected");
+  expect(nonLastEv.id).toBe("evt_live_1");
 
   // 6. After reconnect invalidation: next prefix append MUST emit full session.text.ended (NOT delta).
   gate.markTextUnsafeForDelta();

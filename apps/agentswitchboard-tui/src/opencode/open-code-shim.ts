@@ -225,18 +225,18 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
 
   const pluginInventory = (): readonly Record<string, unknown>[] => {
     const entries: Record<string, unknown>[] = [];
-    if (options.pluginDirectory) {
-      entries.push({
-        id: SWITCHBOARD_PLUGIN_RPC_ID,
-        source: { type: "local", path: options.pluginDirectory },
-        features: { tui: true },
-        state: { status: "active" },
-      });
-    }
     for (const extra of options.extraPlugins ?? []) {
       entries.push({
         id: extra.id,
         source: { type: "local", path: extra.path },
+        features: { tui: true },
+        state: { status: "active" },
+      });
+    }
+    if (options.pluginDirectory) {
+      entries.push({
+        id: SWITCHBOARD_PLUGIN_RPC_ID,
+        source: { type: "local", path: options.pluginDirectory },
         features: { tui: true },
         state: { status: "active" },
       });
@@ -293,6 +293,16 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
           const gate = gatesById.get(sessionId);
           if (!gate) return refuse(404, "NotFound", "Session gate unavailable");
           return handleTranscriptPage(gate, options.events, options.trace, query, request.signal);
+        }
+        if (subroute.startsWith("/message/")) {
+          const rawMsgId = subroute.slice("/message/".length);
+          if (!rawMsgId) return unavailable();
+          const messageId = decodeURIComponent(rawMsgId);
+          const gate = gatesById.get(sessionId);
+          const found = gate?.getLoadedMessage(messageId);
+          if (!found) return refuse(404, "NotFound", "Message is not loaded in this session");
+          gate?.notifyMessageReplaced(messageId);
+          return Response.json({ data: found });
         }
         if (subroute === "/inbox" || subroute === "/form" || subroute === "/permission") {
           // R28: Never list waiting approvals or forms to OpenCode's composer-blocking prompt in M3.

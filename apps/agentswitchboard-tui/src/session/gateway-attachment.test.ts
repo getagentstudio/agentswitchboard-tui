@@ -357,10 +357,18 @@ test("F2 (R23 + R53): multi-part Router group derives real part ordinal and pres
   const sseReader = sseRes.body!.getReader();
   const decoder = new TextDecoder();
   await sseReader.read(); // server.connected
-  const nextSse = async (): Promise<{ readonly type: string; readonly data: Record<string, unknown> }> => {
+  const nextSse = async (): Promise<{
+    readonly id: string;
+    readonly type: string;
+    readonly data: Record<string, unknown>;
+  }> => {
     const chunk = await sseReader.read();
     const raw = decoder.decode(chunk.value).trim().replace(/^data:\s*/, "");
-    return JSON.parse(raw) as { readonly type: string; readonly data: Record<string, unknown> };
+    return JSON.parse(raw) as {
+      readonly id: string;
+      readonly type: string;
+      readonly data: Record<string, unknown>;
+    };
   };
 
   // Live 1 (seq 50): update to 2nd (last) text part -> ordinal 1, full text after page, preserves sibling text1 + tool1!
@@ -393,16 +401,27 @@ test("F2 (R23 + R53): multi-part Router group derives real part ordinal and pres
   expect(sse2.data.ordinal).toBe(1);
   expect(sse2.data.delta).toBe(" + delta");
 
-  // Live 3 (seq 60): update to 1st (NON-last) text part -> ordinal 0, isLastTextPart: false, NEVER delta!
+  // Live 3 (seq 60): update to 1st (NON-last) text part -> ordinal 0, isLastTextPart: false:
+  // MUST emit whole-message replacement `session.model.selected` (`evt_grp_mp`), NEVER `session.text.ended`/`delta`!
   const live3 = (await reader.read()).value;
   if (live3?.kind !== "event" || live3.event.kind !== "entry") throw new Error("Expected live3");
   expect(live3.event.entry.partOrdinal).toBe(0);
   expect(live3.event.entry.isLastTextPart).toBe(false);
   gate.onLiveEvent(live3.event);
   const sse3 = await nextSse();
-  expect(sse3.type).toBe("session.text.ended");
-  expect(sse3.data.ordinal).toBe(0);
-  expect(sse3.data.text).toBe("First explanation revised");
+  expect(sse3.type).toBe("session.model.selected");
+  expect(sse3.id).toBe("evt_grp_mp");
+  const replaced = gate.getLoadedMessage("msg_grp_mp");
+  expect(replaced?.type).toBe("assistant");
+  if (replaced?.type === "assistant") {
+    expect(replaced.content.map((p) => p.type)).toEqual(["text", "tool", "text"]);
+    expect(replaced.content[0]?.type === "text" ? replaced.content[0].text : "").toBe(
+      "First explanation revised",
+    );
+    expect(replaced.content[2]?.type === "text" ? replaced.content[2].text : "").toBe(
+      "Second summary updated + delta",
+    );
+  }
 
   sseAbort.abort();
 });
