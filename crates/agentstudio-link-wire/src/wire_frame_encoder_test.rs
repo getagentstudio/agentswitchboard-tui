@@ -161,14 +161,17 @@ fn drawn_length(tc: &TestCase, max: usize) -> usize {
     }
 }
 
-/// Text whose UTF-8 is at most `max_bytes`: any Unicode text short enough,
-/// or ASCII of a drawn length up to and including the limit.
+/// Text whose UTF-8 is at most `max_bytes`, in thirds: any Unicode text
+/// short enough, ASCII exactly at the limit, or ASCII of any length up to it.
 fn drawn_text(tc: &TestCase, max_bytes: usize) -> String {
-    if tc.draw(gs::booleans()) {
-        tc.draw(gs::text().max_size(max_bytes / 4))
-    } else {
+    let ascii_of = |len: usize| {
         let fill = char::from(tc.draw(gs::integers::<u8>().min_value(b' ').max_value(b'~')));
-        std::iter::repeat_n(fill, drawn_length(tc, max_bytes)).collect()
+        std::iter::repeat_n(fill, len).collect()
+    };
+    match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => tc.draw(gs::text().max_size(max_bytes / 4)),
+        1 => ascii_of(max_bytes),
+        _ => ascii_of(tc.draw(gs::integers::<usize>().max_value(max_bytes))),
     }
 }
 
@@ -224,7 +227,9 @@ fn page_ends(tc: &TestCase) -> PageEnd {
 
 #[hegel::composite]
 fn page_queries(tc: &TestCase) -> PageQuery {
-    match tc.draw(gs::integers::<u8>().max_value(3)) {
+    // Search takes two of the five draws: its text limit is the rarest
+    // boundary the campaign must reach.
+    match tc.draw(gs::integers::<u8>().max_value(4)) {
         0 => PageQuery::History {
             range: PageRange::Newest {
                 max_items: tc.draw(gs::integers::<u16>()),
@@ -237,7 +242,7 @@ fn page_queries(tc: &TestCase) -> PageQuery {
                 max_items: tc.draw(gs::integers::<u16>()),
             },
         },
-        2 => PageQuery::Search {
+        2 | 3 => PageQuery::Search {
             text: drawn_text(tc, MAX_SEARCH_TEXT_BYTES),
         },
         _ => PageQuery::Inspect {
