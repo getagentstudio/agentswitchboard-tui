@@ -12,19 +12,11 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  campaignSeed,
   developerIdTeam,
-  digestDrift,
   isU64,
-  journeyScope,
-  listedTests,
-  reportedStatuses,
-  requiredJourneys,
-  runVerdict,
-  seedsPrinted,
+  qualifyRun,
   signatureProblem,
   suiteBinaries,
-  tallyJourneys,
   targetProblems,
   type TargetState,
 } from "./link-journey-results.ts";
@@ -34,8 +26,10 @@ const usage = [
   "  [--hegel-seed <u64>] [--turmoil-seed <u64>]",
   "Runs gw/DEL-03's V5 (codec and machines, Hegel), V6 (Turmoil link), V8 (stock tokio-quiche sockets)",
   "and V13 (wrong builds) through the workspace signing runner and writes <output>/receipt.json.",
-  "Every launched test binary must be signed by Developer ID 974QD84WVC. The target is fenced: a tree",
-  "with tracked changes, a HEAD that moves or an executable whose SHA-256 changes fails the run.",
+  "Every expected executable (each listed test binary, link-daemon-peer, link-gateway-peer) must exist",
+  "at the run's start and end and be signed by Developer ID 974QD84WVC. The target is fenced: tracked",
+  "changes at either end, a HEAD that moves, a test binary whose SHA-256 changes, or a peer program",
+  "whose code-directory hash changes (the runner re-signs the peers at each launch) fails the run.",
   "There is no unsigned mode: --no-sign is refused, because an unsigned run is not product proof.",
 ].join("\n");
 
@@ -74,7 +68,8 @@ function cdhash(path: string): string {
  * The identity each executable is fenced by: its SHA-256, except the peer
  * programs, which cargo copies up again and the signing runner re-signs at
  * every launch (a new signing time, so new bytes, from the same code): those
- * are fenced by their code-directory hash.
+ * are fenced by their code-directory hash. A missing executable has no entry,
+ * which the census turns into a failure.
  */
 async function fencedIdentities(paths: readonly string[], peers: ReadonlySet<string>): Promise<Map<string, string>> {
   const present = paths.filter((path) => existsSync(path));
@@ -190,54 +185,48 @@ async function main(): Promise<number> {
     }
     const after = await fencedIdentities(launched, peers);
     const end = targetState();
-    const log = readFileSync(logs.run, "utf8");
-
-    const { tallies, problems: tallyProblems } = tallyJourneys(listedTests(listing), reportedStatuses(log));
-    const hegel = campaignSeed(seedsPrinted(log, "hegel seed"), seeds.hegel, "Hegel");
-    const turmoil = campaignSeed(seedsPrinted(log, "turmoil rng_seed"), seeds.turmoil, "Turmoil");
-    const journeyProblems = [
-      ...(nextestExit === 0 ? [] : [`nextest exited ${nextestExit}`]),
-      ...tallyProblems,
-      ...[hegel.problem, turmoil.problem].filter((problem): problem is string => problem !== undefined),
-    ];
+    // Every expected executable present at the end is inspected; the census
+    // fails the run for any that is not.
     const binaries = await Promise.all(
-      [...after.keys()].map(async (path) => ({
-        ...inspectSignature(path, await sha256File(path)),
-        fencedBy: after.get(path),
-      })),
+      launched
+        .filter((path) => existsSync(path))
+        .map(async (path) => ({ ...inspectSignature(path, await sha256File(path)), fencedBy: after.get(path) })),
     );
-    const problems = {
-      signatures: binaries.flatMap((binary) => (binary.problem ? [binary.problem] : [])),
-      target: targetProblems(start, end),
-      digests: digestDrift(before, after),
-      journeys: journeyProblems,
-    };
-    const verdict = runVerdict(problems);
-    const outcomes = requiredJourneys.map(
-      (journey) => `${journey}: ${tallies[journey].passed}/${tallies[journey].tests} tests passed — ${journeyScope[journey]}`,
-    );
-    const supporting = `supporting: ${tallies.supporting.passed}/${tallies.supporting.tests} — ${journeyScope.supporting}`;
-    const allProblems = [...problems.signatures, ...problems.target, ...problems.digests, ...problems.journeys];
+    const decision = qualifyRun({
+      listing,
+      log: readFileSync(logs.run, "utf8"),
+      nextestExit,
+      start,
+      end,
+      expected: launched,
+      before,
+      after,
+      signatureProblems: binaries.flatMap((binary) => (binary.problem ? [binary.problem] : [])),
+      inspected: binaries.length,
+      requestedSeeds: seeds,
+    });
+    const { verdict } = decision;
     writeReceipt(output, {
       qualifiedSigned: verdict.qualifiedSigned,
       ...base,
       head: start.head,
       end,
-      hegelSeed: hegel.seed ?? null,
-      turmoilSeed: turmoil.seed ?? null,
+      hegelSeed: decision.hegelSeed ?? null,
+      turmoilSeed: decision.turmoilSeed ?? null,
       exit: verdict.exit,
       nextestExit,
-      passed: verdict.printPass ? requiredJourneys.reduce((sum, journey) => sum + tallies[journey].passed, 0) : 0,
-      outcomes: verdict.printPass ? outcomes : [],
-      supporting,
-      journeys: tallies,
-      problems: allProblems,
+      passed: decision.passed,
+      outcomes: decision.outcomes,
+      supporting: decision.supporting,
+      journeys: decision.tallies,
+      expectedExecutables: launched.length,
+      problems: decision.problems,
       binaries,
     });
-    console.log(`SEEDS hegel=${hegel.seed ?? "?"} turmoil=${turmoil.seed ?? "?"}`);
+    console.log(`SEEDS hegel=${decision.hegelSeed ?? "?"} turmoil=${decision.turmoilSeed ?? "?"}`);
     for (const binary of binaries) console.log(`BINARY ${binary.path} sha256=${binary.sha256} ${binary.problem ?? "signed 974QD84WVC"}`);
-    for (const problem of allProblems) console.log(`FAIL ${problem}`);
-    if (verdict.printPass) for (const outcome of [...outcomes, supporting]) console.log(`PASS ${outcome}`);
+    for (const problem of decision.problems) console.log(`FAIL ${problem}`);
+    if (verdict.printPass) for (const outcome of [...decision.outcomes, decision.supporting]) console.log(`PASS ${outcome}`);
     console.log(`RECEIPT ${join(output, "receipt.json")} exit=${verdict.exit} qualifiedSigned=${verdict.qualifiedSigned}`);
     return verdict.exit;
   } catch (error) {

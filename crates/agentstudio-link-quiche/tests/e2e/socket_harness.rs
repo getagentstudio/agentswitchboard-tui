@@ -282,7 +282,27 @@ impl LinkPair {
             .await;
         assert!(accepted.is_some(), "the daemon accepted the hello");
     }
+
+    /// True once the transport accepted as much of these pages as the
+    /// windows allow: each page's stream window, or the connection window if
+    /// that binds first, less what the control stream used. The daemon is
+    /// then blocked until the gateway reads.
+    pub fn window_filled(&self, requests: &[RequestId]) -> bool {
+        let accepted = self.daemon.stats().history_bytes_accepted;
+        let total: u64 = requests
+            .iter()
+            .filter_map(|request| accepted.get(request))
+            .sum();
+        let pages = u64::try_from(requests.len()).unwrap();
+        let blocked_at = (pages * self.profile.stream_window_bytes())
+            .min(self.profile.connection_window_bytes());
+        total + CONTROL_BYTES_BESIDE_PAGES >= blocked_at
+    }
 }
+
+/// Connection-window bytes the daemon's control stream may already have
+/// used (its hello answer) beside the pages' history.
+const CONTROL_BYTES_BESIDE_PAGES: u64 = 1024;
 
 /// Both ends stayed within their tracked memory limits (A6); prints the
 /// peaks and this process's native RSS beside them.

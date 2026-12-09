@@ -289,26 +289,6 @@ async fn v13_without_the_fence_a_late_old_completion_publishes_the_page_twice() 
     );
 }
 
-/// Connection-window bytes the daemon's control stream may already have
-/// used (its hello answer) beside the pages' history.
-const CONTROL_BYTES_BESIDE_PAGES: u64 = 1024;
-
-/// True once the transport accepted as much of these pages as the windows
-/// allow: each page's stream window, or the connection window if that binds
-/// first, less what the control stream used. The daemon is then blocked
-/// until the gateway reads.
-fn window_filled(pair: &LinkPair, requests: &[RequestId]) -> bool {
-    let accepted = pair.daemon.stats().history_bytes_accepted;
-    let total: u64 = requests
-        .iter()
-        .filter_map(|request| accepted.get(request))
-        .sum();
-    let pages = u64::try_from(requests.len()).unwrap();
-    let blocked_at =
-        (pages * pair.profile.stream_window_bytes()).min(pair.profile.connection_window_bytes());
-    total + CONTROL_BYTES_BESIDE_PAGES >= blocked_at
-}
-
 /// A11 progress oracle: a stalled page whose room returns locally, with the
 /// peer silent, completes within the release time (V8: "reading resumes
 /// within the release time, with no packet from the daemon").
@@ -350,7 +330,7 @@ async fn stalled_page_resumes(gateway_controls: NegativeControls) -> (LinkPair, 
     // The peer fills the stream window and is blocked on it.
     pair.wait_until(
         "the daemon is blocked on the page's stream window",
-        |pair| window_filled(pair, &[RequestId(1)]),
+        |pair| pair.window_filled(&[RequestId(1)]),
     )
     .await;
     // The daemon sends nothing from here: what it sends is dropped, and
@@ -452,7 +432,7 @@ async fn live_text_moves_behind_stalled_pages(profile: WindowProfile) -> usize {
         .await;
     pair.wait_until(
         "the three pages are stalled on full stream windows",
-        |pair| window_filled(pair, &[RequestId(1), RequestId(2), RequestId(3)]),
+        |pair| pair.window_filled(&[RequestId(1), RequestId(2), RequestId(3)]),
     )
     .await;
     for event in 1..=20 {

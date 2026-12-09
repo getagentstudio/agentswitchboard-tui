@@ -156,6 +156,11 @@ impl PageStreamReader {
         }
     }
 
+    /// True once the page's ending frame has been read.
+    pub fn has_ending(&self) -> bool {
+        self.end.is_some()
+    }
+
     /// Link memory this reader holds: the frame in progress plus items held
     /// until the page is whole, each with its slot.
     pub fn tracked_bytes(&self) -> usize {

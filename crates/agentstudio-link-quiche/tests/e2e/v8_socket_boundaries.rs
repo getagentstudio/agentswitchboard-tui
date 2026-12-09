@@ -2,8 +2,6 @@
 //! release time apart from transport renewal time, and each window profile
 //! completing a stalled page once with its effective settings recorded.
 
-use std::time::Duration;
-
 use agentstudio_link_quiche::{
     DaemonCommand, GatewayCommand, GatewayOutput, NegativeControls, WindowProfile,
 };
@@ -140,9 +138,14 @@ async fn v8_only_an_ending_then_a_clean_finish_shows_a_page() {
         })
     );
 
-    // The ending frame with no clean finish (a reset): nothing shown.
+    // The ending frame with no clean finish (a reset): nothing shown. The
+    // reset goes once the gateway has read the ending frame.
+    let endings_read = pair.gateway.stats().page_endings_read;
     raw_page(&mut pair, 3, whole(), false).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    pair.wait_until("the gateway read page 3's ending frame", |pair| {
+        pair.gateway.stats().page_endings_read > endings_read
+    })
+    .await;
     pair.daemon.send(DaemonCommand::ResetPage {
         request: RequestId(3),
     });
@@ -184,13 +187,24 @@ async fn v8_source_release_time_and_transport_renewal_time_are_reported_apart() 
     }
     pair.reads_started(&[RequestId(1), RequestId(2), RequestId(3)])
         .await;
-    // The fourth waits for a reading place.
+    // The fourth waits for a reading place, while the three stalled pages
+    // hold the whole connection allowance.
     pair.send(GatewayCommand::RequestPage(newest_page(4, "a", &screen)));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    pair.wait_until(
+        "page 4 is taken and waits while pages 1 to 3 hold the allowance",
+        |pair| {
+            let stats = pair.gateway.stats();
+            stats.page_request_bodies == 4
+                && stats.pages_reading == 3
+                && pair.window_filled(&[RequestId(1), RequestId(2), RequestId(3)])
+        },
+    )
+    .await;
     pair.send(GatewayCommand::CancelPage(RequestId(1)));
     pair.reads_started(&[RequestId(4)]).await;
     // Page 4 is asked and its read started, but the allowance has not come
-    // back: the transport accepts none of page 4's bytes.
+    // back: the transport accepts none of page 4's bytes, even once the
+    // daemon has let go of page 1's read.
     let page_four_accepted = |pair: &LinkPair| {
         pair.daemon
             .stats()
@@ -200,7 +214,14 @@ async fn v8_source_release_time_and_transport_renewal_time_are_reported_apart() 
             .unwrap_or(0)
     };
     let blocked = page_four_accepted(&pair);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    pair.wait_until("the daemon let go of page 1's read", |pair| {
+        pair.source
+            .lock()
+            .unwrap()
+            .cancelled
+            .contains(&RequestId(1))
+    })
+    .await;
     assert_eq!(
         page_four_accepted(&pair),
         blocked,
@@ -211,16 +232,11 @@ async fn v8_source_release_time_and_transport_renewal_time_are_reported_apart() 
     // Transport-accepted renewal: the first of page 4's bytes that
     // `stream_send` returns as written, once the second cancel has let the
     // gateway's library renew the connection allowance.
-    let renewal = loop {
-        if page_four_accepted(&pair) > blocked {
-            break cancelled.elapsed();
-        }
-        assert!(
-            cancelled.elapsed() < OUTCOME_LIMIT,
-            "the allowance never came back"
-        );
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    };
+    pair.wait_until("the allowance came back", |pair| {
+        page_four_accepted(pair) > blocked
+    })
+    .await;
+    let renewal = cancelled.elapsed();
     pair.published(4).await.expect("the next page completes");
     let shown = cancelled.elapsed();
     pair.wait_until("the source read is cancelled", |pair| {
@@ -273,14 +289,35 @@ async fn v8_each_window_profile_completes_a_stalled_page_once_and_records_its_se
             &focus(1, "a"),
         )));
         pair.reads_started(&[RequestId(1)]).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Stalled: the daemon is blocked on the window, or, where the window
+        // is wider than the page, has written all of it unread.
+        pair.wait_until("the unread page stalls the daemon", |pair| {
+            pair.window_filled(&[RequestId(1)])
+                || pair
+                    .daemon
+                    .stats()
+                    .page_finishes
+                    .iter()
+                    .any(|finish| finish.request == RequestId(1))
+        })
+        .await;
         pair.send(GatewayCommand::ResumePageReading(RequestId(1)));
         let page = tokio::time::timeout(OUTCOME_LIMIT, pair.published(1)).await;
         assert!(
             matches!(page, Ok(Some(_))),
             "{profile:?}: the stalled page completes"
         );
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // A later page asked and shown on the same connection: anything
+        // more about page 1 would have reached the gateway before it.
+        pair.send(GatewayCommand::RequestPage(newest_page(
+            2,
+            "a",
+            &focus(1, "a"),
+        )));
+        assert!(
+            pair.published(2).await.is_some(),
+            "{profile:?}: a later page is shown"
+        );
         assert_eq!(
             pair.gateway.stats().publications.get(&RequestId(1)),
             Some(&1),

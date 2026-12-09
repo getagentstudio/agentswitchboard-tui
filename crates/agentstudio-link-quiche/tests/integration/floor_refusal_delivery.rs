@@ -229,6 +229,79 @@ fn floor_asks_past_the_held_refusals_wait_while_a_cancel_and_a_switch_go_at_once
     );
 }
 
+/// Under the same pressure, a replay of a page already being read arrives
+/// behind the held floor asks, then a cancel of that page. The replay opens
+/// nothing and stays silent, so it neither waits in the held line nor takes
+/// the cancel there with it: in that same turn, with nothing read by the
+/// shim and the clock unmoved, the page's stream is shut, its body let go
+/// and its ending held (R9).
+#[test]
+fn a_replay_held_behind_floor_asks_never_holds_back_the_cancel_of_its_open_page() {
+    let clock = HandSetClock::starting_at_zero();
+    let (handle, mut outputs) = GatewayHandle::new(clock, NegativeControls::none());
+    let (mut gateway, mut first) = connect_through_the_handle(&handle);
+    fold_the_floor(&mut gateway, &mut first, &mut outputs);
+    fill_the_queue_at_the_ask_cap(&mut gateway, &mut first, &outputs);
+    let open_stream = first.asked()[&RequestId(FRESH_BASE)];
+    assert!(!first.is_stopped(open_stream), "the page is being read");
+    let cancelled_at = handle.now();
+
+    let floor_asks = HELD_FLOOR_REFUSALS_MAX + 5;
+    for _ in 0..floor_asks {
+        gateway.command(GatewayCommand::RequestPage(page(FLOOR_NUMBER, "a")));
+    }
+    gateway.command(GatewayCommand::RequestPage(page(FRESH_BASE, "a")));
+    gateway.command(GatewayCommand::CancelPage(RequestId(FRESH_BASE)));
+    gateway.turn_on(&mut first);
+
+    let held = handle.stats();
+    assert_eq!(handle.now(), cancelled_at, "no time passed");
+    assert_eq!(
+        held.owed_outputs_waiting,
+        HELD_FLOOR_REFUSALS_MAX + 1,
+        "the most floor refusals, and the cancelled page's ending, are held"
+    );
+    assert_eq!(
+        held.page_request_bodies,
+        GATEWAY_PAGE_ASKS_IN_FLIGHT - 1,
+        "the cancelled page's body is let go in the same turn"
+    );
+    assert!(
+        first.is_stopped(open_stream),
+        "the cancelled page's stream is shut in the same turn"
+    );
+    assert_eq!(held.outputs_dropped_at_ceiling, 0, "nothing was dropped");
+
+    let mut shown = drain(&mut outputs);
+    gateway.turn_on(&mut first);
+    shown.extend(drain(&mut outputs));
+    let about_the_page: Vec<&GatewayOutput> = shown
+        .iter()
+        .filter(|output| match output {
+            GatewayOutput::PageEnded { request, .. }
+            | GatewayOutput::PageAskRefused { request, .. }
+            | GatewayOutput::PagePublished { request, .. } => *request == RequestId(FRESH_BASE),
+            _ => false,
+        })
+        .collect();
+    assert_eq!(
+        about_the_page,
+        vec![&GatewayOutput::PageEnded {
+            request: RequestId(FRESH_BASE),
+            end: PageEnd::Cancelled,
+        }],
+        "the page ends cancelled once; its replay stays silent"
+    );
+    assert_eq!(
+        shown
+            .iter()
+            .filter(|output| **output == floor_refusal(FLOOR_NUMBER))
+            .count(),
+        floor_asks,
+        "every floor ask is still told why"
+    );
+}
+
 /// Under the same pressure, abandoning the connection does not wait behind
 /// the floor asks either: the connection is retired in that turn, for the
 /// binding to close, and its loss is held as owed. The asks still held wait

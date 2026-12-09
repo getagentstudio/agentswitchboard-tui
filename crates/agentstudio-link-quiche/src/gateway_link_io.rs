@@ -153,7 +153,11 @@ impl GatewayLink {
             Some(GatewayStream::Control(decoder)) => Decoded::Control(decoder.feed(bytes)),
             Some(GatewayStream::Follow { decoder, .. }) => Decoded::Follow(decoder.feed(bytes)),
             Some(GatewayStream::Page { reader, .. }) => {
+                let had_ending = reader.has_ending();
                 let verdict = reader.on_bytes(bytes);
+                if !had_ending && reader.has_ending() {
+                    self.stats.page_endings_read += 1;
+                }
                 Decoded::Page(verdict, reader.take_stale_frames_dropped())
             }
             Some(GatewayStream::Abandoned) | None => Decoded::Nothing,

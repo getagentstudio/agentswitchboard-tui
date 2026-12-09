@@ -198,20 +198,125 @@ export interface RunVerdict {
   readonly printPass: boolean;
 }
 
-/**
- * The run's verdict from every problem found: unsigned binaries, a target
- * that was dirty or moved, executables that drifted, and failed or missing
- * tests. Any one fails it closed.
- */
-export function runVerdict(problems: {
+/** Every kind of problem a run can find, each failing it closed. */
+export interface RunProblems {
+  /** Expected executables missing at either snapshot, or not all inspected. */
+  readonly census: readonly string[];
   readonly signatures: readonly string[];
   readonly target: readonly string[];
   readonly digests: readonly string[];
   readonly journeys: readonly string[];
-}): RunVerdict {
-  const fenced = problems.signatures.length + problems.target.length + problems.digests.length === 0;
+}
+
+/**
+ * The run's verdict from every problem found: an incomplete census of the
+ * expected executables, unsigned binaries, a target that was dirty or
+ * moved, executables that drifted, and failed or missing tests. Any one
+ * fails it closed.
+ */
+export function runVerdict(problems: RunProblems): RunVerdict {
+  const fenced =
+    problems.census.length +
+      problems.signatures.length +
+      problems.target.length +
+      problems.digests.length ===
+    0;
   const passed = fenced && problems.journeys.length === 0;
   return { exit: passed ? 0 : 1, qualifiedSigned: fenced, printPass: passed };
+}
+
+/**
+ * The census of the executables the run launches: there must be some, each
+ * must exist at the start and at the end, and each must have been
+ * inspected. Equality of two incomplete snapshots proves nothing.
+ */
+export function censusProblems(
+  expected: readonly string[],
+  before: ReadonlyMap<string, string>,
+  after: ReadonlyMap<string, string>,
+  inspected: number,
+): readonly string[] {
+  const problems: string[] = [];
+  if (expected.length === 0) problems.push("the listing named no executable to inspect");
+  for (const path of expected) {
+    if (!before.has(path)) problems.push(`${path}: missing at the start of the run`);
+    if (!after.has(path)) problems.push(`${path}: missing at the end of the run`);
+  }
+  if (inspected !== expected.length) {
+    problems.push(`inspected ${inspected} of ${expected.length} expected executables`);
+  }
+  return problems;
+}
+
+/** Everything one finished run is decided from. */
+export interface RunEvidence {
+  readonly listing: unknown;
+  readonly log: string;
+  readonly nextestExit: number | null;
+  readonly start: TargetState;
+  readonly end: TargetState;
+  /** Every executable the run launches: the suites and the peer programs. */
+  readonly expected: readonly string[];
+  /** Each expected executable's fenced identity at the start and the end; absent when missing. */
+  readonly before: ReadonlyMap<string, string>;
+  readonly after: ReadonlyMap<string, string>;
+  /** The signature problems of the executables inspected, and how many were. */
+  readonly signatureProblems: readonly string[];
+  readonly inspected: number;
+  readonly requestedSeeds: { readonly hegel?: string; readonly turmoil?: string };
+}
+
+/** The decision the driver writes and prints for one finished run. */
+export interface RunDecision {
+  readonly verdict: RunVerdict;
+  readonly problems: readonly string[];
+  readonly tallies: Record<JourneyId, JourneyTally>;
+  readonly hegelSeed?: string;
+  readonly turmoilSeed?: string;
+  /** The journeys' outcome lines, empty unless the run passed. */
+  readonly outcomes: readonly string[];
+  readonly supporting: string;
+  /** Tests passed across the four journeys, zero unless the run passed. */
+  readonly passed: number;
+}
+
+/** Decides one finished run from its evidence: the driver's whole verdict. */
+export function qualifyRun(evidence: RunEvidence): RunDecision {
+  const { tallies, problems: tallyProblems } = tallyJourneys(
+    listedTests(evidence.listing),
+    reportedStatuses(evidence.log),
+  );
+  const hegel = campaignSeed(seedsPrinted(evidence.log, "hegel seed"), evidence.requestedSeeds.hegel, "Hegel");
+  const turmoil = campaignSeed(
+    seedsPrinted(evidence.log, "turmoil rng_seed"),
+    evidence.requestedSeeds.turmoil,
+    "Turmoil",
+  );
+  const problems: RunProblems = {
+    census: censusProblems(evidence.expected, evidence.before, evidence.after, evidence.inspected),
+    signatures: evidence.signatureProblems,
+    target: targetProblems(evidence.start, evidence.end),
+    digests: digestDrift(evidence.before, evidence.after),
+    journeys: [
+      ...(evidence.nextestExit === 0 ? [] : [`nextest exited ${evidence.nextestExit}`]),
+      ...tallyProblems,
+      ...[hegel.problem, turmoil.problem].filter((problem): problem is string => problem !== undefined),
+    ],
+  };
+  const verdict = runVerdict(problems);
+  const outcomes = requiredJourneys.map(
+    (journey) => `${journey}: ${tallies[journey].passed}/${tallies[journey].tests} tests passed — ${journeyScope[journey]}`,
+  );
+  return {
+    verdict,
+    problems: [...problems.census, ...problems.signatures, ...problems.target, ...problems.digests, ...problems.journeys],
+    tallies,
+    hegelSeed: hegel.seed,
+    turmoilSeed: turmoil.seed,
+    outcomes: verdict.printPass ? outcomes : [],
+    supporting: `supporting: ${tallies.supporting.passed}/${tallies.supporting.tests} — ${journeyScope.supporting}`,
+    passed: verdict.printPass ? requiredJourneys.reduce((sum, journey) => sum + tallies[journey].passed, 0) : 0,
+  };
 }
 
 /** The identifier the workspace signing runner gives an executable (`dev.shravansunder.test.<name>`). */

@@ -1,23 +1,20 @@
 //! V8 on the slowed path (256 KiB/s, 150 ms round trip), the 363 additions
-//! a second stress, and a follow stalled through a minute of additions
-//! (counted, not timed). Each step waits on the event it needs (a page
-//! finished, a batch taken), not on a stretch of time, except two
-//! real-transport measurements raised with the Lead: the 363-a-second runs
-//! pace their additions on real time for the live-text latency they report,
-//! and the slowed-path switch lands 500 ms into the old page.
+//! a second stress, and a follow stalled through a minute of additions.
+//! Every run is counted, not timed: additions go one second's worth at a
+//! time, each batch once the last reached its reader, and each step waits on
+//! the event it needs (a piece accepted, a batch arrived, a page finished),
+//! never on a stretch of time. The live-text latencies the runs report are
+//! read on the link's clock and only reported.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agentstudio_link_core::FollowEffect;
+use agentstudio_link_core::{FollowEffect, LinkInstant};
 use agentstudio_link_quiche::{
     DaemonCommand, GatewayCommand, GatewayOutput, HistoryWrite, NegativeControls, SourceEvent,
     WindowProfile,
 };
 use agentstudio_link_wire::wire_limits::{MAX_ITEM_BYTES, OFFER_PIECE_BYTES};
 use agentstudio_link_wire::{EventNumber, FollowEnd, PageEnd, RequestId};
-use tokio::time::Instant;
 
 use crate::shaped_relay::PHONE_PATH;
 use crate::socket_harness::{
@@ -45,100 +42,103 @@ fn report_latencies(label: &str, mut latencies: Vec<Duration>) {
     );
 }
 
-/// Live events being written at a steady rate by a task of their own.
+/// Live text for session a written one second's additions at a time while
+/// the gateway is read: a batch goes out at once, and the next goes only
+/// once every event of this one has reached the gateway. The run is counted,
+/// not paced on time, and the page asked beside it moves all the while.
 struct LiveRun {
-    sent: Arc<Mutex<BTreeMap<u64, Instant>>>,
-    task: tokio::task::JoinHandle<()>,
-    first: u64,
-    last: u64,
+    /// The page whose outcome the run reads to its end.
+    page: RequestId,
+    /// Batches written whatever the page does.
+    batches: u64,
+    /// Whether batches keep going until the page is published or ended.
+    until_the_page_is_done: bool,
+    /// Sent to the gateway before the middle batch goes out.
+    midway: Option<GatewayCommand>,
+    frame_len: usize,
 }
 
-/// Starts writing live events at `per_second` for `duration`, recording each
-/// event's send time, while the caller keeps reading the gateway. `midway`,
-/// when given, is sent to the gateway as the run's middle event goes out.
-fn start_live(
-    pair: &LinkPair,
-    per_second: u64,
-    duration: Duration,
-    first: u64,
-    frame_len: usize,
-    mut midway: Option<GatewayCommand>,
-) -> LiveRun {
-    let total = per_second * u64::try_from(duration.as_millis()).unwrap() / 1000;
-    let sent = Arc::new(Mutex::new(BTreeMap::new()));
-    let daemon = pair.daemon.clone();
-    let gateway = pair.gateway.clone();
-    let record = sent.clone();
-    let task = tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_nanos(1_000_000_000 / per_second));
-        for event in first..first + total {
-            ticker.tick().await;
-            if event == first + total / 2
-                && let Some(command) = midway.take()
-            {
-                gateway.send(command);
-            }
-            record.lock().unwrap().insert(event, Instant::now());
-            daemon.send(DaemonCommand::Live {
-                session: session("a"),
-                event: SourceEvent {
-                    event: EventNumber(event),
-                    frame: item(event, frame_len),
-                },
-            });
-        }
-    });
-    LiveRun {
-        sent,
-        task,
-        first,
-        last: first + total - 1,
-    }
-}
+/// Hang protection for a run that writes until its page is done.
+const MOST_LIVE_BATCHES: u64 = 200;
 
 /// What the gateway handed on while a live run went on.
 #[derive(Debug, Default)]
 struct Collected {
     events: Vec<u64>,
+    /// From a batch's send to each of its events reaching the gateway, on
+    /// the link's clock: reported, not ranked.
     latencies: Vec<Duration>,
     page_published: bool,
     page_ended: Option<PageEnd>,
 }
 
-/// Reads the gateway until every event of `run` arrived and, when `page` is
-/// given, that page was published or ended.
-async fn collect(pair: &mut LinkPair, run: &LiveRun, page: Option<RequestId>) -> Collected {
-    let mut collected = Collected::default();
-    let page_done = |collected: &Collected| {
-        page.is_none() || collected.page_published || collected.page_ended.is_some()
-    };
-    while !(collected.events.last() == Some(&run.last) && page_done(&collected)) {
-        let output = pair
-            .expect(|output| match output {
-                GatewayOutput::LiveEvent { .. } => Some(output.clone()),
-                GatewayOutput::PagePublished { request, .. }
-                | GatewayOutput::PageEnded { request, .. }
-                    if Some(*request) == page =>
-                {
-                    Some(output.clone())
-                }
-                _ => None,
-            })
-            .await
-            .expect("live text and the page keep moving");
-        match output {
-            GatewayOutput::LiveEvent { event, .. } => {
-                if let Some(at) = run.sent.lock().unwrap().get(&event.0) {
-                    collected.latencies.push(at.elapsed());
-                }
-                collected.events.push(event.0);
-            }
-            GatewayOutput::PagePublished { .. } => collected.page_published = true,
-            GatewayOutput::PageEnded { end, .. } => collected.page_ended = Some(end),
-            _ => {}
-        }
+impl Collected {
+    fn page_done(&self) -> bool {
+        self.page_published || self.page_ended.is_some()
     }
-    collected
+}
+
+/// Reads one live event or the outcome of `page` from the gateway.
+async fn read_live_or_page(
+    pair: &mut LinkPair,
+    page: RequestId,
+    batch_sent_at: LinkInstant,
+    collected: &mut Collected,
+) {
+    let output = pair
+        .expect(|output| match output {
+            GatewayOutput::LiveEvent { .. } => Some(output.clone()),
+            GatewayOutput::PagePublished { request, .. }
+            | GatewayOutput::PageEnded { request, .. }
+                if *request == page =>
+            {
+                Some(output.clone())
+            }
+            _ => None,
+        })
+        .await
+        .expect("live text and the page keep moving");
+    match output {
+        GatewayOutput::LiveEvent { event, .. } => {
+            let arrived = pair.gateway.now().as_millis();
+            collected.latencies.push(Duration::from_millis(
+                arrived.saturating_sub(batch_sent_at.as_millis()),
+            ));
+            collected.events.push(event.0);
+        }
+        GatewayOutput::PagePublished { .. } => collected.page_published = true,
+        GatewayOutput::PageEnded { end, .. } => collected.page_ended = Some(end),
+        _ => {}
+    }
+}
+
+/// Writes the run's batches, events numbered from 1, reading the gateway
+/// until each batch arrived, then until the page is published or ended.
+async fn run_live(pair: &mut LinkPair, mut run: LiveRun) -> (Collected, u64) {
+    let mut collected = Collected::default();
+    let mut written = 0;
+    let mut batch = 0;
+    let mut batch_sent_at = pair.gateway.now();
+    while batch < run.batches
+        || (run.until_the_page_is_done && !collected.page_done() && batch < MOST_LIVE_BATCHES)
+    {
+        if batch == run.batches / 2
+            && let Some(command) = run.midway.take()
+        {
+            pair.send(command);
+        }
+        batch_sent_at = pair.gateway.now();
+        send_live(pair, written + 1, ADDITIONS_A_SECOND, run.frame_len);
+        written += ADDITIONS_A_SECOND;
+        while collected.events.last() != Some(&written) {
+            read_live_or_page(pair, run.page, batch_sent_at, &mut collected).await;
+        }
+        batch += 1;
+    }
+    while !collected.page_done() {
+        read_live_or_page(pair, run.page, batch_sent_at, &mut collected).await;
+    }
+    (collected, written)
 }
 
 /// What V8's shaped-path offer and order oracle reads from one switch.
@@ -201,14 +201,19 @@ pub async fn switch_on_the_slowed_path(daemon_controls: NegativeControls) -> Swi
         &focus(1, "a"),
     )));
     pair.reads_started(&[RequestId(1)]).await;
-    // A real-transport measurement, kept on real time and raised with the
-    // Lead (R8-F15): the whole-page wrong build fails its oracle by the switch
-    // waiting behind the old page and by an unpieced write, and which shows
-    // depends on the slowed path's congestion window and stream credit when
-    // the switch lands. No link event marks that phase; 500 ms into page 1
-    // is where both show.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let switched = Instant::now();
+    // Page 1 in flight: its first piece accepted, so it is well inside its
+    // first 64 KiB stream window and still has credit when the new session's
+    // request arrives. A build that does not put the new session first then
+    // writes old-page bytes ahead of it.
+    pair.wait_until("a piece of page 1 was accepted", |pair| {
+        pair.daemon
+            .stats()
+            .history_bytes_accepted
+            .get(&RequestId(1))
+            .is_some_and(|accepted| *accepted >= OFFER_PIECE_BYTES as u64)
+    })
+    .await;
+    let switched = pair.gateway.now();
     // The request names the switch, so the daemon applies it, and starts
     // its record of history writes, in the same step that makes the new
     // session's page ready. The switch message follows and changes nothing.
@@ -231,17 +236,20 @@ pub async fn switch_on_the_slowed_path(daemon_controls: NegativeControls) -> Swi
             .expect("the new session's page is shown");
         first.get_or_insert(published);
         if published == RequestId(2) {
-            new_page_shown_after = Some(switched.elapsed());
+            let shown_at = pair.gateway.now();
+            new_page_shown_after = Some(Duration::from_millis(
+                shown_at.as_millis() - switched.as_millis(),
+            ));
         }
     }
     let new_page_shown_after = new_page_shown_after.unwrap_or_default();
-    // The new session's page is finished before the order is read.
-    pair.wait_until("the new session's page finished", |pair| {
-        pair.daemon
-            .stats()
-            .page_finishes
+    // Both pages are finished before the record is read: every history
+    // write of the run counts toward the largest, and the order is whole.
+    pair.wait_until("both pages finished", |pair| {
+        let finishes = pair.daemon.stats().page_finishes;
+        [RequestId(1), RequestId(2)]
             .iter()
-            .any(|finish| finish.request == RequestId(2))
+            .all(|request| finishes.iter().any(|finish| finish.request == *request))
     })
     .await;
     let stats = pair.daemon.stats();
@@ -293,17 +301,27 @@ async fn v8_on_the_slowed_path_never_pausing_live_text_and_a_waiting_page_both_m
         focus: screen.clone(),
     });
     pair.follow_open().await;
-    let run = start_live(&pair, 363, Duration::from_secs(4), 1, 5, None);
     pair.send(GatewayCommand::RequestPage(newest_page(1, "a", &screen)));
-    let collected = collect(&mut pair, &run, Some(RequestId(1))).await;
-    run.task.await.unwrap();
+    // Four seconds' additions at least, and more until the page is shown:
+    // live text never stops while the page waits.
+    let (collected, written) = run_live(
+        &mut pair,
+        LiveRun {
+            page: RequestId(1),
+            batches: 4,
+            until_the_page_is_done: true,
+            midway: None,
+            frame_len: 5,
+        },
+    )
+    .await;
     assert!(
         collected.page_published,
         "the waiting on-screen page completes"
     );
     assert_eq!(
         collected.events,
-        (run.first..=run.last).collect::<Vec<_>>(),
+        (1..=written).collect::<Vec<_>>(),
         "in order, once"
     );
     report_latencies(
@@ -334,20 +352,21 @@ async fn v8_363_additions_a_second_flow_while_a_frame_limit_page_is_stalled_and_
     pair.send(GatewayCommand::PausePageReading(RequestId(1)));
     pair.send(GatewayCommand::RequestPage(newest_page(1, "b", &screen)));
     pair.reads_started(&[RequestId(1)]).await;
-    // The cancel goes out as the run's middle addition does, mid-run.
-    let run = start_live(
-        &pair,
-        363,
-        Duration::from_secs(3),
-        1,
-        5,
-        Some(GatewayCommand::CancelPage(RequestId(1))),
-    );
-    let collected = collect(&mut pair, &run, Some(RequestId(1))).await;
-    run.task.await.unwrap();
+    // Three seconds' additions; the cancel goes out before the middle one.
+    let (collected, written) = run_live(
+        &mut pair,
+        LiveRun {
+            page: RequestId(1),
+            batches: 3,
+            until_the_page_is_done: false,
+            midway: Some(GatewayCommand::CancelPage(RequestId(1))),
+            frame_len: 5,
+        },
+    )
+    .await;
     assert_eq!(
         collected.events,
-        (run.first..=run.last).collect::<Vec<_>>(),
+        (1..=written).collect::<Vec<_>>(),
         "in order, once"
     );
     report_latencies(

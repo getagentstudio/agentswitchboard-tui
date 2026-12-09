@@ -308,11 +308,14 @@ impl GatewayLink {
         }
     }
 
-    /// True when an ask for `id` is still held back.
+    /// True when an ask for `id` is still held back and has opened nothing:
+    /// a request the page machine holds open is never a held ask, whatever
+    /// the held line names.
     fn ask_is_held(&self, id: RequestId) -> bool {
-        self.held_page_commands
-            .iter()
-            .any(|held| matches!(held, HeldPageCommand::Ask(request) if request.request_id == id))
+        !self.pages.open_requests().any(|open| open == id)
+            && self.held_page_commands.iter().any(
+                |held| matches!(held, HeldPageCommand::Ask(request) if request.request_id == id),
+            )
     }
 
     fn run_commands(&mut self, number: ConnectionNumber) {
@@ -321,8 +324,17 @@ impl GatewayLink {
         while let Some(command) = self.commands.pop_front() {
             match command {
                 // Page asks keep their admission order: behind one held
-                // back, the next waits too.
-                GatewayCommand::RequestPage(request) if !self.held_page_commands.is_empty() => {
+                // back, the next waits too. A replay of a request already
+                // asked does not: it opens nothing and stays silent, so it
+                // has no order to keep, and it never stands in the held line
+                // where a cancel of its open request would follow it.
+                GatewayCommand::RequestPage(request)
+                    if !self.held_page_commands.is_empty()
+                        && !matches!(
+                            self.pages.classify_ask(request.request_id),
+                            AskClass::Replay
+                        ) =>
+                {
                     self.held_page_commands
                         .push_back(HeldPageCommand::Ask(request));
                 }

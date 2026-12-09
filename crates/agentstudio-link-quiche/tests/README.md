@@ -37,10 +37,16 @@ cargo nextest run -p agentstudio-link-quiche --test e2e --features test-support
 Each step waits on the event it needs, not on a stretch of time:
 `v8_a_follow_the_gateway_stops_reading_for_a_minute_is_cut_off_within_memory`
 sends a minute's additions (60 × 363) one second's worth at a time, each
-taken by the daemon before the next. Two real-transport measurements stay on
-real time: the 363-a-second runs pace their additions for the live-text
-latency they report, and the slowed-path switch lands 500 ms into the old
-page, the phase the whole-page wrong build's oracle needs.
+taken by the daemon before the next; the 363-a-second runs send a second's
+additions at once, each batch once the last reached the gateway; the
+slowed-path switch lands once a 16 KiB piece of the old page is accepted;
+a shim that stops reading is checked once the gateway is at rest (queue
+full, a page waiting for it, nothing being read). Time is read only to
+report a measurement (live-text latency, release and renewal times) or to
+bound a wait so a hang fails, except
+`v13_without_the_fence_a_late_old_completion_publishes_the_page_twice`,
+which still watches 5 s for a late publication the fenced build never
+makes.
 `v8_eleven_hundred_pages_in_a_row_leave_each_end_holding_a_fixed_amount`
 checks that each end holds exactly as much after page 1,100 as after page
 1,050.

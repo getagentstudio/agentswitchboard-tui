@@ -1,15 +1,18 @@
 import { expect, test } from "bun:test";
 import {
   campaignSeed,
+  censusProblems,
   digestDrift,
   expectedIdentifier,
   isU64,
   journeyOf,
   listedTests,
+  qualifyRun,
   reportedStatuses,
   runVerdict,
   seedsPrinted,
   signatureProblem,
+  suiteBinaries,
   tallyJourneys,
   targetProblems,
 } from "./link-journey-results.ts";
@@ -129,7 +132,7 @@ test("a clean, unmoved target has no problem; a dirty start, a dirty end or a mo
 });
 
 test("a dirty tree, a moved HEAD or drifted digests fail the run closed even when every test passed", (): void => {
-  const none = { signatures: [], target: [], digests: [], journeys: [] };
+  const none = { census: [], signatures: [], target: [], digests: [], journeys: [] };
   expect(runVerdict(none)).toEqual({ exit: 0, qualifiedSigned: true, printPass: true });
   const dirty = targetProblems({ head: "aaa", trackedClean: false }, { head: "aaa", trackedClean: true });
   expect(runVerdict({ ...none, target: dirty })).toEqual({ exit: 1, qualifiedSigned: false, printPass: false });
@@ -142,6 +145,52 @@ test("a dirty tree, a moved HEAD or drifted digests fail the run closed even whe
     qualifiedSigned: true,
     printPass: false,
   });
+});
+
+test("the census fails for no expected executable, one missing at either end, or one not inspected", (): void => {
+  const both = new Map([["/t/a", "sha256:11"]]);
+  expect(censusProblems(["/t/a"], both, both, 1)).toEqual([]);
+  expect(censusProblems([], new Map(), new Map(), 0)).toEqual([
+    "the listing named no executable to inspect",
+  ]);
+  expect(censusProblems(["/t/a"], new Map(), new Map(), 0)).toEqual([
+    "/t/a: missing at the start of the run",
+    "/t/a: missing at the end of the run",
+    "inspected 0 of 1 expected executables",
+  ]);
+  expect(censusProblems(["/t/a"], both, both, 0)).toEqual(["inspected 0 of 1 expected executables"]);
+  expect(runVerdict({ census: ["x"], signatures: [], target: [], digests: [], journeys: [] })).toEqual({
+    exit: 1,
+    qualifiedSigned: false,
+    printPass: false,
+  });
+});
+
+test("the driver's decision fails closed when every expected executable is absent, and passes when all are present", (): void => {
+  const passingLog = `${allPassLog}\nv5 follow: hegel seed=7\nturmoil rng_seed=9\n`;
+  const expected = [...suiteBinaries(listing), "/t/debug/link-daemon-peer", "/t/debug/link-gateway-peer"];
+  const clean = { head: "aaa", trackedClean: true };
+  const evidence = {
+    listing,
+    log: passingLog,
+    nextestExit: 0,
+    start: clean,
+    end: clean,
+    expected,
+    signatureProblems: [],
+    requestedSeeds: {},
+  };
+  const present = new Map(expected.map((path) => [path, `sha256:${path}`]));
+  const positive = qualifyRun({ ...evidence, before: present, after: present, inspected: expected.length });
+  expect(positive.verdict).toEqual({ exit: 0, qualifiedSigned: true, printPass: true });
+  expect(positive.outcomes).toHaveLength(4);
+
+  const absent = qualifyRun({ ...evidence, before: new Map(), after: new Map(), inspected: 0 });
+  expect(absent.verdict).toEqual({ exit: 1, qualifiedSigned: false, printPass: false });
+  expect(absent.outcomes).toEqual([]);
+  expect(absent.passed).toBe(0);
+  expect(absent.problems).toContain(`${expected[0]}: missing at the start of the run`);
+  expect(absent.problems).toContain(`inspected 0 of ${expected.length} expected executables`);
 });
 
 test("an executable whose digest changed, vanished or appeared during the run is drift", (): void => {

@@ -4,7 +4,6 @@
 use agentstudio_link_quiche::{
     DaemonCommand, GatewayCommand, GatewayOutput, NegativeControls, SourceEvent, WindowProfile,
 };
-use std::time::Duration;
 
 use agentstudio_link_wire::wire_limits::{
     DAEMON_TRACKED_MEMORY_BYTES, GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_TRACKED_MEMORY_BYTES,
@@ -256,23 +255,29 @@ async fn v8_a_shim_that_stops_reading_holds_the_gateway_within_its_limit_until_i
     for id in 1..=11 {
         pair.send(GatewayCommand::RequestPage(newest_page(id, "a", &screen)));
     }
-    let mut largest_queue = 0;
-    let mut largest_tracked = 0;
-    let undrained_until = tokio::time::Instant::now() + Duration::from_secs(3);
-    while tokio::time::Instant::now() < undrained_until {
-        largest_queue = largest_queue.max(pair.outputs.queued_bytes());
-        largest_tracked = largest_tracked.max(pair.gateway.stats().tracked_bytes);
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    // The gateway at rest with the shim not reading: the queue to the screen
+    // has no room for another page, a checked page holds its room waiting
+    // for it, and no page is being read. Nothing more enters the gateway
+    // until the shim reads, however long that is.
+    pair.wait_until("the gateway holds still for the shim", |pair| {
+        let stats = pair.gateway.stats();
+        pair.outputs.queued_bytes() + 300_000 > GATEWAY_OUTPUT_QUEUE_BYTES
+            && stats.pages_waiting_for_the_screen >= 1
+            && stats.pages_reading == 0
+    })
+    .await;
     let held = pair.gateway.stats();
     println!(
-        "shim not reading for 3 s: {} of 11 pages handed on, largest queue {largest_queue} B \
-         (ceiling {GATEWAY_OUTPUT_QUEUE_BYTES}), largest tracked {largest_tracked} B, peak {} B \
+        "shim not reading, gateway at rest: {} of 11 pages handed on, {} waiting for the screen, \
+         queue {} B (ceiling {GATEWAY_OUTPUT_QUEUE_BYTES}), tracked {} B, peak {} B \
          (limit {GATEWAY_TRACKED_MEMORY_BYTES})",
         held.publications.len(),
+        held.pages_waiting_for_the_screen,
+        pair.outputs.queued_bytes(),
+        held.tracked_bytes,
         held.peak_tracked_bytes
     );
-    assert!(largest_queue <= GATEWAY_OUTPUT_QUEUE_BYTES);
+    assert!(pair.outputs.queued_bytes() <= GATEWAY_OUTPUT_QUEUE_BYTES);
     assert!(held.peak_tracked_bytes <= GATEWAY_TRACKED_MEMORY_BYTES);
     assert!(
         held.publications.len() < 11,
@@ -327,18 +332,19 @@ async fn v8_two_cancelled_pages_release_and_the_third_starts_without_waiting() {
     }
     pair.send(GatewayCommand::RequestPage(newest_page(3, "a", &screen)));
     assert!(published(&mut pair, 3).await.is_some(), "the third starts");
-    let deadline = tokio::time::Instant::now() + agentstudio_link_wire::wire_limits::RELEASE_TIME;
-    loop {
-        let cancelled = pair.source.lock().unwrap().cancelled.clone();
-        if cancelled.contains(&RequestId(1)) && cancelled.contains(&RequestId(2)) {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the scripted reads were not cancelled within the release time: {cancelled:?}"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    let released = tokio::time::timeout(
+        agentstudio_link_wire::wire_limits::RELEASE_TIME,
+        pair.wait_until("the scripted reads are cancelled", |pair| {
+            let source = pair.source.lock().unwrap();
+            source.cancelled.contains(&RequestId(1)) && source.cancelled.contains(&RequestId(2))
+        }),
+    )
+    .await;
+    assert!(
+        released.is_ok(),
+        "the scripted reads were not cancelled within the release time: {:?}",
+        pair.source.lock().unwrap().cancelled
+    );
     assert_eq!(pair.gateway.stats().publications.get(&RequestId(1)), None);
     assert_eq!(pair.gateway.stats().publications.get(&RequestId(2)), None);
     assert_memory_within_limits(&pair);

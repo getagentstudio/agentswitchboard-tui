@@ -66,6 +66,13 @@ pub struct GatewayStats {
     pub page_request_bodies: usize,
     /// Requests the page machine holds: open ones and remembered endings.
     pub remembered_page_requests: usize,
+    /// Pages whose streams are being read now.
+    pub pages_reading: usize,
+    /// Checked pages holding their room until the queue to the screen has
+    /// room for them (R14).
+    pub pages_waiting_for_the_screen: usize,
+    /// Page streams whose ending frame has been read, finished or not.
+    pub page_endings_read: u64,
     pub local_wake_reads: u64,
     pub packet_reads: u64,
     /// The first read that took page bytes with no packet behind it (A11).
@@ -514,6 +521,8 @@ impl GatewayLink {
         self.stats.owed_outputs_waiting = self.owed_outputs.len();
         self.stats.page_request_bodies = self.requests.len();
         self.stats.remembered_page_requests = self.pages.remembered_requests();
+        self.stats.pages_reading = self.pages.reading_count();
+        self.stats.pages_waiting_for_the_screen = self.awaiting_hand_over.len();
         self.stats.tracked_bytes = tracked;
         self.stats.peak_tracked_bytes = self.stats.peak_tracked_bytes.max(tracked);
     }
