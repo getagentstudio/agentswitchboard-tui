@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use agentstudio_link_core::{
-    ConnectionEvent, ConnectionMachine, ConnectionState, FollowEffect, FollowMachine, LinkInstant,
-    PageAskRefusal, PageEffect, PageKind, PageTable, StreamRef, WitnessAnswer,
+    AskClass, ConnectionEvent, ConnectionMachine, ConnectionState, FollowEffect, FollowMachine,
+    LinkInstant, PageAskRefusal, PageEffect, PageKind, PageTable, StreamRef, WitnessAnswer,
 };
 use agentstudio_link_wire::{
     ApplicationTag, CURRENT_WIRE_VERSION, CheckedPage, ConnectionNumber, ControlRefusal,
@@ -118,7 +118,8 @@ pub struct GatewayStats {
     /// Outputs the queue to the screen refused because they would have
     /// taken it past its ceiling (R14), whether held or dropped.
     pub outputs_refused_at_ceiling: u64,
-    /// Owed outputs (page endings, a lost connection) the queue refused,
+    /// Owed outputs (page endings, floor refusals, a lost connection) the
+    /// queue refused,
     /// held now until it has room. Never more than `OWED_OUTPUTS_MAX`.
     pub owed_outputs_waiting: usize,
     /// Outputs refused at the ceiling and not held: anything not owed.
@@ -201,10 +202,16 @@ const READ_CHUNK: usize = 16 * 1024;
 /// hello's answer and a refusal, or one refused frame).
 const CONTROL_READ_OUTPUT_BYTES: usize = std::mem::size_of::<GatewayOutput>();
 
+/// The most `BelowReplayFloor` refusals held at once. An ask that would add
+/// one more waits, with every command behind it, in the command queue until
+/// the screen takes what is held (R14, R17).
+pub const HELD_FLOOR_REFUSALS_MAX: usize = GATEWAY_PAGE_ASKS_IN_FLIGHT;
+
 /// The most owed outputs held at once: one ending per ask in flight (an ask
-/// counts as in flight until its ending is in the queue) and one lost
-/// connection, since a newer loss replaces an older one still held.
-pub const OWED_OUTPUTS_MAX: usize = GATEWAY_PAGE_ASKS_IN_FLIGHT + 1;
+/// counts as in flight until its ending is in the queue), the floor
+/// refusals held, and one lost connection, since a newer loss replaces an
+/// older one still held.
+pub const OWED_OUTPUTS_MAX: usize = GATEWAY_PAGE_ASKS_IN_FLIGHT + HELD_FLOOR_REFUSALS_MAX + 1;
 
 // Every owed output held at once fits the queue's reserve once the screen
 // reads again, and in A6's 3 MiB beside the page rooms, one live frame and a
@@ -226,7 +233,8 @@ const PUBLICATION_RECORD_BYTES: usize = 2
 
 // A6's 3 MiB holds everything the gateway keeps at its largest: three page
 // rooms, one live frame being read, a full queue to the screen, every owed
-// output held, the open asks with their bodies, the remembered endings with
+// output held (endings, floor refusals and a loss), the open asks with their
+// bodies, the remembered endings with
 // their publication counters, the forgotten request numbers at their cap,
 // and the stopped streams still counted.
 const _: () = assert!(
@@ -254,11 +262,18 @@ fn request_body_bytes(request: &PageRequest) -> usize {
 }
 
 /// Outputs the link owes the screen and never drops: a request's ending
-/// (R17, R18) and a lost connection.
+/// (R17, R18), an ask refused at the replay floor (R17) and a lost
+/// connection. An `AsksInFlight` refusal is not owed: it is dropped and
+/// counted at the ceiling.
 fn is_owed(output: &GatewayOutput) -> bool {
     matches!(
         output,
-        GatewayOutput::PageEnded { .. } | GatewayOutput::ConnectionLost { .. }
+        GatewayOutput::PageEnded { .. }
+            | GatewayOutput::PageAskRefused {
+                reason: PageAskRefusal::BelowReplayFloor,
+                ..
+            }
+            | GatewayOutput::ConnectionLost { .. }
     )
 }
 
@@ -374,8 +389,8 @@ impl GatewayLink {
             return;
         }
         if self.owed_outputs.len() >= OWED_OUTPUTS_MAX {
-            // Unreachable while asks in flight are capped; the bound holds
-            // regardless.
+            // Unreachable while asks in flight and held floor refusals are
+            // capped; the bound holds regardless.
             self.stats.outputs_dropped_at_ceiling += 1;
             return;
         }
@@ -439,6 +454,28 @@ impl GatewayLink {
             .filter(|held| matches!(held, GatewayOutput::PageEnded { .. }))
             .count();
         self.pages.open_requests().count() + endings_held
+    }
+
+    /// `BelowReplayFloor` refusals held, not yet in the queue to the screen.
+    fn floor_refusals_held(&self) -> usize {
+        self.owed_outputs
+            .iter()
+            .filter(|held| {
+                matches!(
+                    held,
+                    GatewayOutput::PageAskRefused {
+                        reason: PageAskRefusal::BelowReplayFloor,
+                        ..
+                    }
+                )
+            })
+            .count()
+    }
+
+    /// True while commands wait for a turn: an ask held back until the
+    /// screen takes the floor refusals already held, and what came after it.
+    pub fn has_commands_waiting(&self) -> bool {
+        !self.commands.is_empty()
     }
 
     fn now(&self) -> LinkInstant {
@@ -1082,21 +1119,39 @@ impl GatewayLink {
         while let Some(command) = self.commands.pop_front() {
             match command {
                 GatewayCommand::RequestPage(request) => {
-                    if self.page_asks_in_flight() >= GATEWAY_PAGE_ASKS_IN_FLIGHT {
-                        // Not taken, so it is owed no ending: the endings
-                        // the link holds stay bounded (R14).
-                        self.emit(GatewayOutput::PageAskRefused {
-                            request: request.request_id,
-                            reason: PageAskRefusal::AsksInFlight,
-                        });
-                        continue;
+                    let id = request.request_id;
+                    // The number is classified before the asks in flight
+                    // are counted: a replay stays silent and a number at the
+                    // floor is told why, however many asks are in flight.
+                    match self.pages.classify_ask(id) {
+                        AskClass::AtOrBelowFloor
+                            if self.floor_refusals_held() >= HELD_FLOOR_REFUSALS_MAX =>
+                        {
+                            // Its refusal is owed and the most are already
+                            // held: the ask and every command after it wait
+                            // until the screen takes them (R14, R17).
+                            self.commands
+                                .push_front(GatewayCommand::RequestPage(request));
+                            return;
+                        }
+                        AskClass::Fresh
+                            if self.page_asks_in_flight() >= GATEWAY_PAGE_ASKS_IN_FLIGHT =>
+                        {
+                            // Not taken, so it is owed no ending: the endings
+                            // the link holds stay bounded (R14).
+                            self.emit(GatewayOutput::PageAskRefused {
+                                request: id,
+                                reason: PageAskRefusal::AsksInFlight,
+                            });
+                            continue;
+                        }
+                        AskClass::Fresh | AskClass::Replay | AskClass::AtOrBelowFloor => {}
                     }
                     let kind = match request.query {
                         PageQuery::History { .. } => PageKind::History,
                         PageQuery::Search { .. } => PageKind::Search,
                         PageQuery::Inspect { .. } => PageKind::Inspect,
                     };
-                    let id = request.request_id;
                     let effects = self.pages.ask(id, kind, now);
                     // Only an accepted ask installs its body: a refused
                     // duplicate never replaces what a retry replays (R9),

@@ -425,6 +425,14 @@ fn at_the_folded_floor_a_lower_number_is_refused_with_a_reason_and_a_replay_sile
     );
     assert_eq!(forgotten.floor(), Some(RequestId(12)));
 
+    // The gateway classifies before it counts asks in flight: the same
+    // answers, with nothing asked.
+    assert_eq!(table.classify_ask(RequestId(11)), AskClass::AtOrBelowFloor);
+    for replay in [14, 524, 600, 2_572] {
+        assert_eq!(table.classify_ask(RequestId(replay)), AskClass::Replay);
+    }
+    assert_eq!(table.classify_ask(RequestId(13)), AskClass::Fresh);
+
     let refused_before = table.refused_events();
     assert_eq!(
         table.ask(RequestId(11), PageKind::History, at(5_000)),
@@ -452,6 +460,13 @@ fn at_the_folded_floor_a_lower_number_is_refused_with_a_reason_and_a_replay_sile
         table.publications(RequestId(13)),
         1,
         "a new number above the floor is taken and shown once"
+    );
+
+    table.ask(RequestId(15), PageKind::History, at(5_001));
+    assert_eq!(
+        table.classify_ask(RequestId(15)),
+        AskClass::Replay,
+        "an open number is a replay"
     );
 }
 

@@ -76,25 +76,28 @@ impl GatewayHandle {
     pub fn new(clock: Arc<dyn LinkClock>, controls: NegativeControls) -> (Self, GatewayOutputs) {
         let (link, mut receiver) = GatewayLink::new(clock.clone(), controls);
         let link = Arc::new(Mutex::new(link));
+        let wake = Arc::new(watch::channel(0).0);
         // The shim's reading drives what the link still owes it: no
         // transport turn and no extra call is needed after a connection
-        // closes into a full queue. Weak, so the receiver never keeps a
-        // dropped gateway alive.
+        // closes into a full queue. Commands still waiting (an ask held
+        // back behind the floor refusals held) wake the binding for a turn.
+        // Weak, so the receiver never keeps a dropped gateway alive.
         let owed_link: Weak<Mutex<GatewayLink>> = Arc::downgrade(&link);
+        let owed_wake: Weak<watch::Sender<u64>> = Arc::downgrade(&wake);
         receiver.deliver_owed_outputs_on_take(Arc::new(move || {
-            if let Some(link) = owed_link.upgrade() {
-                lock(&link).deliver_owed_outputs();
+            let Some(link) = owed_link.upgrade() else {
+                return;
+            };
+            let commands_waiting = {
+                let mut link = lock(&link);
+                link.deliver_owed_outputs();
+                link.has_commands_waiting()
+            };
+            if commands_waiting && let Some(wake) = owed_wake.upgrade() {
+                wake.send_modify(|count| *count += 1);
             }
         }));
-        let (wake, _) = watch::channel(0);
-        (
-            Self {
-                link,
-                wake: Arc::new(wake),
-                clock,
-            },
-            receiver,
-        )
+        (Self { link, wake, clock }, receiver)
     }
 
     /// Speak another wire version (V6: one the daemon does not serve).

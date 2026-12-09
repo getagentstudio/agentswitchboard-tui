@@ -113,6 +113,19 @@ pub enum PageAskRefusal {
     BelowReplayFloor,
 }
 
+/// How an ask for a number is answered, decided before anything is opened
+/// and before the gateway counts its asks in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskClass {
+    /// Not open, not known to have ended, above the forgotten floor: the ask
+    /// opens a request.
+    Fresh,
+    /// Open now or known to have ended: a replay, refused silently (V5).
+    Replay,
+    /// At or below the forgotten floor: refused with `BelowReplayFloor`.
+    AtOrBelowFloor,
+}
+
 #[derive(Clone, Debug)]
 struct RequestEntry {
     kind: PageKind,
@@ -321,20 +334,34 @@ impl PageTable {
         PageEffect::ShutdownRead(stream)
     }
 
+    /// How an ask for this number would be answered, without asking.
+    pub fn classify_ask(&self, request: RequestId) -> AskClass {
+        if self.requests.contains_key(&request) || self.has_ended(request) {
+            return AskClass::Replay;
+        }
+        // An exact ending, kept in full or in a range, wins over the floor.
+        match self.forgotten.lookup(request) {
+            Some(ForgottenAs::AtOrBelowFloor) => AskClass::AtOrBelowFloor,
+            Some(ForgottenAs::Ended) => AskClass::Replay,
+            None => AskClass::Fresh,
+        }
+    }
+
     /// The screen asks. A newer search cancels every older open search. A
     /// number open or known to have ended is a duplicate and is refused
     /// silently; a number at or below the forgotten floor, which may be new,
     /// is refused with a reason the screen is told.
     pub fn ask(&mut self, request: RequestId, kind: PageKind, now: LinkInstant) -> Vec<PageEffect> {
-        if self.requests.contains_key(&request) || self.has_ended(request) {
-            return self.refuse();
-        }
-        if self.forgotten.lookup(request) == Some(ForgottenAs::AtOrBelowFloor) {
-            self.refused_events += 1;
-            return vec![PageEffect::AskRefused {
-                request,
-                reason: PageAskRefusal::BelowReplayFloor,
-            }];
+        match self.classify_ask(request) {
+            AskClass::Replay => return self.refuse(),
+            AskClass::AtOrBelowFloor => {
+                self.refused_events += 1;
+                return vec![PageEffect::AskRefused {
+                    request,
+                    reason: PageAskRefusal::BelowReplayFloor,
+                }];
+            }
+            AskClass::Fresh => {}
         }
         let mut effects = Vec::new();
         if kind == PageKind::Search {

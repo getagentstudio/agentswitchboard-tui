@@ -22,7 +22,10 @@ pub use daemon::{
     DaemonCommand, DaemonLink, DaemonStats, HistoryWrite, LIVE_LANE_BOUND_BYTES, PageFinish,
     ScriptedSource, SourceEvent, SourcePage,
 };
-pub use gateway::{GatewayCommand, GatewayLink, GatewayOutput, GatewayStats, LocalWakePageRead};
+pub use gateway::{
+    GatewayCommand, GatewayLink, GatewayOutput, GatewayStats, HELD_FLOOR_REFUSALS_MAX,
+    LocalWakePageRead,
+};
 pub use outputs::GatewayOutputs;
 pub use peers::{
     DaemonHandle, DaemonServer, DaemonSide, GatewayHandle, GatewaySide, PeerError,
