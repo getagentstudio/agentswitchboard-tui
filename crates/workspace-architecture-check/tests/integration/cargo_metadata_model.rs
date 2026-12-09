@@ -69,10 +69,10 @@ pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Resolved, locked, offline metadata for the workspace at `root`.
+/// Resolved, locked metadata for the workspace at `root`.
 pub fn read_metadata(root: &Path) -> Result<CargoMetadata, Box<dyn std::error::Error>> {
     let output = Command::new("cargo")
-        .args(["metadata", "--offline", "--locked", "--format-version", "1"])
+        .args(["metadata", "--locked", "--format-version", "1"])
         .current_dir(root)
         .output()?;
     if !output.status.success() {
