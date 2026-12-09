@@ -1,10 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    observation_records::{Cursor, EndReason, GapReason, OrderedRecord},
-    session_contract::SessionRef,
-};
+use crate::observation_records::{Cursor, EndReason, GapReason, OrderedRecord};
 
 pub const VERSION_HEADER: &str = "agentstudio-wire-version";
 pub const WIRE_VERSION: &str = "1";
@@ -158,29 +155,6 @@ pub struct ProtocolErrorFrame {
     pub message: String,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReadPageArguments {
-    pub target: SessionRef,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub before_sequence: Option<u64>,
-    pub limit: usize,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReadPageResult {
-    pub target: SessionRef,
-    pub epoch: u64,
-    pub as_of_sequence: u64,
-    pub items: Vec<OrderedRecord>,
-    pub has_more: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub oldest_sequence: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub newest_sequence: Option<u64>,
-}
-
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
 #[serde(
     tag = "kind",
@@ -266,6 +240,10 @@ pub struct PluginWitnessAckRequest {
     pub accepted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Present only when this first-page load is the one the search plugin started to open a
+    /// hit: it claims that one-shot search-open arm (`R22`, `R37`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_token: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]

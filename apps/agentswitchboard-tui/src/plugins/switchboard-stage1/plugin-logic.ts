@@ -2,11 +2,13 @@ import {
   switchboardPluginRpcContract,
   type PluginApprovalState,
   type PluginLinkState,
+  type PluginSearchOpenEvent,
   type PluginStaleEvent,
   type PluginStatusResponse,
   type PluginWitnessBeginEvent,
   type PluginWitnessCheckEvent,
 } from "../generated-plugin-contract.ts";
+import { isPluginSearchOpenEvent, type SearchRpc } from "../search-plugin.ts";
 import { readStoreOwnedProjection } from "../canonical-projection.ts";
 
 export interface TrackedLoad {
@@ -70,7 +72,7 @@ export interface PluginHostData {
 
 export interface PluginHostContext {
   readonly client: {
-    readonly rpc: (contract: typeof switchboardPluginRpcContract) => {
+    readonly rpc: (contract: typeof switchboardPluginRpcContract) => SearchRpc & {
       readonly status: (input: { readonly sessionId: string }) => Promise<PluginStatusResponse>;
       readonly witnessAck: (input: Record<string, unknown>) => Promise<{ readonly recorded: boolean }>;
       readonly witnessAnswer: (input: Record<string, unknown>) => Promise<{ readonly accepted: boolean }>;
@@ -92,7 +94,11 @@ export interface PluginHostContext {
     }) => (() => void) | void;
     readonly router: {
       readonly register: (page: { readonly name: string; readonly render: () => unknown }) => (() => void) | void;
-      readonly navigate: (destination: { readonly type: "plugin"; readonly name: string }) => void;
+      readonly navigate: (
+        destination:
+          | { readonly type: "plugin"; readonly name: string }
+          | { readonly type: "session"; readonly sessionID: string },
+      ) => void;
     };
     readonly tabs?: {
       readonly enabled?: () => boolean;
@@ -109,7 +115,13 @@ export interface Stage1PluginCallbacks {
   readonly watchLoadingEnd: (checkLoading: () => boolean, onEnded: () => void) => void;
   readonly renderFooter: (input: { readonly sessionID?: string }) => unknown;
   readonly renderSearchPage: () => unknown;
+  /** The session search page (`M13`), registered beside the status page when present. */
+  readonly renderSessionSearchPage?: () => unknown;
+  /** The search-open load token for this first-page begin, when it is the plugin's own load. */
+  readonly loadTokenFor?: (begin: PluginWitnessBeginEvent) => string | undefined;
+  readonly onSearchOpen?: (event: PluginSearchOpenEvent) => void;
 }
+
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -200,10 +212,23 @@ function isPluginWitnessCheckEvent(value: unknown): value is PluginWitnessCheckE
   );
 }
 
+export interface Stage1PluginHandle {
+  readonly dispose: () => void;
+  /** Whether a first-page load of the session has begun and not yet settled. */
+  readonly hasUnsettledFirstLoad: (sessionId: string) => boolean;
+}
+
 export function attachStage1Plugin(
   context: PluginHostContext,
   callbacks: Stage1PluginCallbacks,
 ): () => void {
+  return attachStage1PluginWithHandle(context, callbacks).dispose;
+}
+
+export function attachStage1PluginWithHandle(
+  context: PluginHostContext,
+  callbacks: Stage1PluginCallbacks,
+): Stage1PluginHandle {
   const rpc = context.client.rpc(switchboardPluginRpcContract);
   const msg = context.data.session.message;
 
@@ -264,6 +289,8 @@ export function attachStage1Plugin(
     context.data.on("rpc.switchboard.stage1.witnessBegin", (event) => {
       if (!isPluginWitnessBeginEvent(event.data)) return;
       const begin = event.data;
+      // Decided on receipt, before any await, so ordering against the plugin's own load holds.
+      const loadToken = begin.kind === "first" ? callbacks.loadTokenFor?.(begin) : undefined;
       void (async (): Promise<void> => {
         const tracked: TrackedLoad = {
           groupId: begin.groupId,
@@ -285,6 +312,7 @@ export function attachStage1Plugin(
               generation: begin.generation,
               accepted,
               ...(reason !== undefined ? { reason } : {}),
+              ...(accepted && loadToken !== undefined ? { loadToken } : {}),
             })
             .catch((): void => {});
         };
@@ -493,6 +521,20 @@ export function attachStage1Plugin(
     }),
   );
 
+  registerCleanup(
+    context.data.on("rpc.switchboard.stage1.searchOpen", (event) => {
+      if (!isPluginSearchOpenEvent(event.data)) return;
+      callbacks.onSearchOpen?.(event.data);
+    }),
+  );
+
+  const renderSessionSearchPage = callbacks.renderSessionSearchPage;
+  if (renderSessionSearchPage) {
+    registerCleanup(
+      context.ui.router.register({ name: "session-search", render: renderSessionSearchPage }),
+    );
+  }
+
   // Global palette command (mode: "global" required so palette can reach it, R25).
   registerCleanup(
     context.keymap.layer(() => ({
@@ -508,13 +550,37 @@ export function attachStage1Plugin(
             context.ui.router.navigate({ type: "plugin", name: "search" });
           },
         },
+        ...(renderSessionSearchPage
+          ? [
+              {
+                id: "switchboard.stage1.session-search",
+                title: "Switchboard: Search sessions",
+                group: "Switchboard",
+                palette: true,
+                slash: { name: "search" },
+                run: (): void => {
+                  context.ui.router.navigate({ type: "plugin", name: "session-search" });
+                },
+              },
+            ]
+          : []),
       ],
     })),
   );
 
-  return (): void => {
-    for (const dispose of cleanups) {
-      if (typeof dispose === "function") dispose();
-    }
+  return {
+    dispose: (): void => {
+      for (const dispose of cleanups) {
+        if (typeof dispose === "function") dispose();
+      }
+    },
+    hasUnsettledFirstLoad: (sessionId): boolean =>
+      [...trackedLoads.entries()].some(
+        ([key, load]) =>
+          key.startsWith(`${sessionId}:`) &&
+          load.kind === "first" &&
+          load.state === "attached" &&
+          load.end === undefined,
+      ),
   };
 }

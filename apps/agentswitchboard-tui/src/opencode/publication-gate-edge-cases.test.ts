@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { PluginWitnessCheckEvent } from "#app/plugins/generated-plugin-contract";
 import { SessionPublicationGate } from "#app/opencode/publication-gate";
 import type { TranscriptEvent } from "#app/session/session-attachment";
+import { fakeGatewayPages, okPageReply } from "#app/opencode/fake-gateway-pages";
 
 const binding = {
   machineId: "local-gateway",
@@ -75,20 +76,13 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
       witnessTimeoutMs: 500,
       pageReader: {
         async readPage() {
-          return {
-            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f1p" },
-            epoch: 1n,
-            asOfSequence: pageCut,
+          return okPageReply({
+            asOf: pageCut,
             items: [
-              { sequence: 20n, event: { kind: "sessionItem", item: makeAssistantItem("a1", "grp_1", "1", "Row 20") } },
-              ...(pageCut >= 30n
-                ? [{ sequence: 30n, event: { kind: "sessionItem" as const, item: makeAssistantItem("a2", "grp_2", "2", "Row 30") } }]
-                : []),
+              makeAssistantItem("a1", "grp_1", "1", "Row 20"),
+              ...(pageCut >= 30n ? [makeAssistantItem("a2", "grp_2", "2", "Row 30")] : []),
             ],
-            hasMore: false,
-            oldestSequence: 20n,
-            newestSequence: pageCut,
-          };
+          });
         },
       },
       channel: {
@@ -149,29 +143,14 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
       witnessTimeoutMs: 500,
       pageReader: {
         async readPage(q) {
-          if (q.beforeSequence !== undefined) {
-            return {
-              target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f2m" },
-              epoch: 1n,
-              asOfSequence: 30n,
-              items: [{ sequence: 10n, event: { kind: "sessionItem", item: makeAssistantItem("a0", "grp_0", "1", "Older 10") } }],
-              hasMore: false,
-              oldestSequence: 10n,
-              newestSequence: 10n,
-            };
+          if (q.selector.kind === "olderThan") {
+            return okPageReply({ asOf: 30n, items: [makeAssistantItem("a0", "grp_0", "1", "Older 10")] });
           }
-          return {
-            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f2m" },
-            epoch: 1n,
-            asOfSequence: latestCut,
-            items: [
-              { sequence: 20n, event: { kind: "sessionItem", item: makeAssistantItem("a_prev", "grp_prev", "1", "Prev 20") } },
-              { sequence: latestCut, event: { kind: "sessionItem", item: makeAssistantItem("a1", "grp_1", "2", `Latest ${latestCut}`) } },
-            ],
-            hasMore: true,
-            oldestSequence: 20n,
-            newestSequence: latestCut,
-          };
+          return okPageReply({
+            asOf: latestCut,
+            items: [makeAssistantItem("a1", "grp_1", "2", `Latest ${latestCut}`)],
+            olderFrom: "2",
+          });
         },
       },
       channel: {
@@ -240,34 +219,23 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
       witnessTimeoutMs: 500,
       pageReader: {
         async readPage(q) {
-          if (q.beforeSequence === undefined) {
-            return {
-              target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f3o" },
-              epoch: 1n,
-              asOfSequence: 30n,
-              items: [
-                { sequence: 25n, event: { kind: "sessionItem", item: makeAssistantItem("a25", "grp_25", "2", "Boundary 25") } },
-                { sequence: 30n, event: { kind: "sessionItem", item: makeAssistantItem("a3", "grp_3", "3", "Latest 30") } },
-              ],
-              hasMore: true,
-              oldestSequence: 25n,
-              newestSequence: 30n,
-            };
+          if (q.selector.kind !== "olderThan") {
+            return okPageReply({
+              asOf: 30n,
+              items: [makeAssistantItem("a3", "grp_3", "3", "Latest 30")],
+              olderFrom: "3",
+            });
           }
           olderReadCalls += 1;
           await new Promise<void>((r) => {
             resolveOlderPartial = r;
           });
-          // Partial older page (hasMore=true, 1 item < limit=2) that would normally loop for another readPage!
-          return {
-            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f3o" },
-            epoch: 1n,
-            asOfSequence: 30n,
-            items: [{ sequence: 20n, event: { kind: "sessionItem", item: makeAssistantItem("a2", "grp_2", "2", "Partial older 20") } }],
-            hasMore: true,
-            oldestSequence: 20n,
-            newestSequence: 20n,
-          };
+          // A page with more older messages that a live load would keep reading from.
+          return okPageReply({
+            asOf: 30n,
+            items: [makeAssistantItem("a2", "grp_2", "2", "Partial older 20")],
+            olderFrom: "2",
+          });
         },
       },
       channel: {
@@ -310,29 +278,14 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
       witnessTimeoutMs: 500,
       pageReader: {
         async readPage(q) {
-          if (q.beforeSequence !== undefined) {
-            return {
-              target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f8a" },
-              epoch: 1n,
-              asOfSequence: 30n,
-              items: [{ sequence: 10n, event: { kind: "sessionItem", item: makeAssistantItem("a0", "grp_0", "1", "Older 10") } }],
-              hasMore: false,
-              oldestSequence: 10n,
-              newestSequence: 10n,
-            };
+          if (q.selector.kind === "olderThan") {
+            return okPageReply({ asOf: 30n, items: [makeAssistantItem("a0", "grp_0", "1", "Older 10")] });
           }
-          return {
-            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f8a" },
-            epoch: 1n,
-            asOfSequence: latestCut,
-            items: [
-              { sequence: 20n, event: { kind: "sessionItem", item: makeAssistantItem("a_prev", "grp_prev", "1", "Prev 20") } },
-              { sequence: latestCut, event: { kind: "sessionItem", item: makeAssistantItem("a1", "grp_1", "2", latestText) } },
-            ],
-            hasMore: true,
-            oldestSequence: 20n,
-            newestSequence: latestCut,
-          };
+          return okPageReply({
+            asOf: latestCut,
+            items: [makeAssistantItem("a1", "grp_1", "2", latestText)],
+            olderFrom: "2",
+          });
         },
       },
       channel: {
@@ -403,29 +356,14 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
       witnessTimeoutMs: 500,
       pageReader: {
         async readPage(q) {
-          if (q.beforeSequence !== undefined) {
-            return {
-              target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f8b" },
-              epoch: 1n,
-              asOfSequence: 30n,
-              items: [{ sequence: 10n, event: { kind: "sessionItem", item: makeAssistantItem("a0", "grp_0", "1", "Older 10") } }],
-              hasMore: false,
-              oldestSequence: 10n,
-              newestSequence: 10n,
-            };
+          if (q.selector.kind === "olderThan") {
+            return okPageReply({ asOf: 30n, items: [makeAssistantItem("a0", "grp_0", "1", "Older 10")] });
           }
-          return {
-            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f8b" },
-            epoch: 1n,
-            asOfSequence: latestCut,
-            items: [
-              { sequence: 20n, event: { kind: "sessionItem", item: makeAssistantItem("a_prev", "grp_prev", "1", "Prev 20") } },
-              { sequence: latestCut, event: { kind: "sessionItem", item: makeAssistantItem("a1", "grp_1", "2", latestText) } },
-            ],
-            hasMore: true,
-            oldestSequence: 20n,
-            newestSequence: latestCut,
-          };
+          return okPageReply({
+            asOf: latestCut,
+            items: [makeAssistantItem("a1", "grp_1", "2", latestText)],
+            olderFrom: "2",
+          });
         },
       },
       channel: {
@@ -516,24 +454,11 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
       binding,
       witnessTimeoutMs: 500,
       fallbackPauseMs: 0,
-      pageReader: {
-        async readPage(q) {
-          if (q.beforeSequence !== undefined && rejectOlder !== undefined) throw new Error(rejectOlder);
-          const eligible = allItems.filter((r) => q.beforeSequence === undefined || r.sequence < q.beforeSequence);
-          const items = eligible.slice(-q.limit);
-          const first = items[0];
-          const last = items.at(-1);
-          return {
-            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_opus_f1" },
-            epoch: 1n,
-            asOfSequence: 60n,
-            items,
-            hasMore: eligible.length > items.length,
-            ...(first ? { oldestSequence: first.sequence } : {}),
-            ...(last ? { newestSequence: last.sequence } : {}),
-          };
+      pageReader: fakeGatewayPages(allItems, {
+        beforeReply: (call) => {
+          if (call.selector.kind === "olderThan" && rejectOlder !== undefined) throw new Error(rejectOlder);
         },
-      },
+      }).reader,
       channel: {
         enabled: () => true,
         emitBegin: (b) => {

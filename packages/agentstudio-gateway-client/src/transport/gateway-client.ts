@@ -3,8 +3,11 @@ import { parseWireJson } from "#gateway/contract/exact-u64";
 import {
   BoundedObservation,
   EnvelopeRefusal,
+  GatewayCounters,
   InspectSession,
-  ReadPageResult,
+  PageSelector,
+  ReadPageReply,
+  SearchReply,
   SessionRef,
 } from "#gateway/contract/generated-contract";
 import {
@@ -23,12 +26,26 @@ export class GatewayCallError extends Error {
   }
 }
 
+export type PageSelectorQuery = typeof PageSelector.Type;
+
+/** One screen page request in whole messages (`R35`): at most 200, or 600 for a search open. */
 export interface ReadPageQuery {
-  readonly beforeSequence?: bigint;
+  readonly selector: PageSelectorQuery;
+  readonly messageLimit: number;
+  readonly maxBytes: number;
+}
+
+export type GatewayPageReply = typeof ReadPageReply.Type;
+export type GatewaySearchReply = typeof SearchReply.Type;
+export type GatewayCounterSnapshot = typeof GatewayCounters.Type;
+
+export interface SearchQuery {
+  readonly words: string;
   readonly limit: number;
 }
 
-export type GatewayPageResult = typeof ReadPageResult.Type;
+/** The most item bytes the screen asks a page to hold; the Gateway applies its own lower bound. */
+export const PAGE_MAX_BYTES = 4 * 1024 * 1024;
 
 export interface GatewayClient {
   inspect(
@@ -39,14 +56,27 @@ export interface GatewayClient {
     target: GatewayTarget,
     signal: AbortSignal,
   ): Effect.Effect<AsyncGenerator<GatewayFrame>, GatewayCallError>;
+  /** Aborting `signal` closes the request, which cancels the Gateway's source read. */
   readPage(
     target: GatewayTarget,
     query: ReadPageQuery,
     signal: AbortSignal,
-  ): Effect.Effect<GatewayPageResult, GatewayCallError>;
+  ): Effect.Effect<GatewayPageReply, GatewayCallError>;
+  /** Search every session of the target's endpoint; aborting cancels the source search. */
+  search(
+    target: GatewayTarget,
+    query: SearchQuery,
+    signal: AbortSignal,
+  ): Effect.Effect<GatewaySearchReply, GatewayCallError>;
+  stats(signal: AbortSignal): Effect.Effect<GatewayCounterSnapshot, GatewayCallError>;
 }
 
-export type GatewayTool = "provider_session_inspect" | "events_observe" | "session_read_page";
+export type GatewayTool =
+  | "provider_session_inspect"
+  | "events_observe"
+  | "session_read_page"
+  | "session_search"
+  | "gateway_stats";
 
 export type GatewayTraceEvent =
   | {
@@ -75,33 +105,36 @@ export interface GatewayClientOptions {
 }
 
 export function createGatewayClient(options: GatewayClientOptions): GatewayClient {
+  function toolArguments(tool: GatewayTool, target: GatewayTarget | undefined, extra: unknown): unknown {
+    switch (tool) {
+      case "events_observe":
+        return { target, timeoutSeconds: 86_400, maxEvents: 4096, maxBytes: 1_048_576 };
+      case "provider_session_inspect":
+        return { target };
+      case "session_read_page":
+      case "session_search":
+      case "gateway_stats":
+        return extra;
+    }
+  }
+
   async function send(
     tool: GatewayTool,
-    target: GatewayTarget,
+    target: GatewayTarget | undefined,
     signal: AbortSignal,
-    pageQuery?: ReadPageQuery,
+    extra?: unknown,
   ): Promise<{ readonly response: Response; readonly requestId: string }> {
-    Schema.decodeUnknownSync(SessionRef, { onExcessProperty: "error" })(target);
+    if (target !== undefined) {
+      Schema.decodeUnknownSync(SessionRef, { onExcessProperty: "error" })(target);
+    }
     const requestId = crypto.randomUUID();
     const observe = tool === "events_observe";
-    const body =
-      tool === "session_read_page"
-        ? `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"method":"tools/call","params":{"name":"session_read_page","arguments":{"target":${JSON.stringify(target)}${
-            pageQuery?.beforeSequence !== undefined
-              ? `,"beforeSequence":${pageQuery.beforeSequence.toString()}`
-              : ""
-          },"limit":${Math.trunc(pageQuery?.limit ?? 20)}}}}`
-        : JSON.stringify({
-            jsonrpc: "2.0",
-            id: requestId,
-            method: "tools/call",
-            params: {
-              name: tool,
-              arguments: observe
-                ? { target, timeoutSeconds: 86_400, maxEvents: 4096, maxBytes: 1_048_576 }
-                : { target },
-            },
-          });
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      id: requestId,
+      method: "tools/call",
+      params: { name: tool, arguments: toolArguments(tool, target, extra) },
+    });
     options.trace?.({ kind: "gateway-request", tool, requestId });
     let response: Response;
     try {
@@ -170,19 +203,46 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
         catch: (error): GatewayCallError => new GatewayCallError(error),
       });
     },
-    readPage(target, query, signal): Effect.Effect<GatewayPageResult, GatewayCallError> {
+    readPage(target, query, signal): Effect.Effect<GatewayPageReply, GatewayCallError> {
       return Effect.tryPromise({
-        try: async (): Promise<GatewayPageResult> => {
-          const { response, requestId } = await send("session_read_page", target, signal, query);
-          const result = decodeToolResult(await readJson(response), requestId, ReadPageResult);
+        try: async (): Promise<GatewayPageReply> => {
+          const { response, requestId } = await send("session_read_page", target, signal, {
+            target,
+            selector: query.selector,
+            messageLimit: Math.trunc(query.messageLimit),
+            maxBytes: Math.trunc(query.maxBytes),
+          });
+          const reply = decodeToolResult(await readJson(response), requestId, ReadPageReply);
           if (
-            result.target.sessionId !== target.sessionId ||
-            result.target.endpoint.serviceId !== target.endpoint.serviceId ||
-            result.target.endpoint.endpointId !== target.endpoint.endpointId
+            reply.target.sessionId !== target.sessionId ||
+            reply.target.endpoint.serviceId !== target.endpoint.serviceId ||
+            reply.target.endpoint.endpointId !== target.endpoint.endpointId
           ) {
             throw new Error("Gateway page read returned a different session");
           }
-          return result;
+          return reply;
+        },
+        catch: (error): GatewayCallError => new GatewayCallError(error),
+      });
+    },
+    search(target, query, signal): Effect.Effect<GatewaySearchReply, GatewayCallError> {
+      return Effect.tryPromise({
+        try: async (): Promise<GatewaySearchReply> => {
+          const { response, requestId } = await send("session_search", target, signal, {
+            scope: { kind: "workspace", endpoint: target.endpoint },
+            words: query.words,
+            limit: Math.trunc(query.limit),
+          });
+          return decodeToolResult(await readJson(response), requestId, SearchReply);
+        },
+        catch: (error): GatewayCallError => new GatewayCallError(error),
+      });
+    },
+    stats(signal): Effect.Effect<GatewayCounterSnapshot, GatewayCallError> {
+      return Effect.tryPromise({
+        try: async (): Promise<GatewayCounterSnapshot> => {
+          const { response, requestId } = await send("gateway_stats", undefined, signal, {});
+          return decodeToolResult(await readJson(response), requestId, GatewayCounters);
         },
         catch: (error): GatewayCallError => new GatewayCallError(error),
       });

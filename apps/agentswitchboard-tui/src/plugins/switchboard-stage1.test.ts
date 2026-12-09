@@ -165,6 +165,9 @@ describe("Step 5: Effect-free Stage 1 OpenCode plugin (R24-R28, R53)", () => {
               return { recorded: true };
             },
             witnessAnswer: async () => ({ accepted: true }),
+            search: () => Promise.reject(new Error("search is not part of this check")),
+            hitContext: () => Promise.reject(new Error("search is not part of this check")),
+            openHit: () => Promise.reject(new Error("search is not part of this check")),
           }),
         },
         data: {

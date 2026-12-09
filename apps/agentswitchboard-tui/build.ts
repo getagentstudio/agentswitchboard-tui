@@ -35,6 +35,7 @@ const embeddedStage1PluginFiles: Bun.BunPlugin = {
           "utf8",
         ),
         "canonical-projection.ts": readFileSync(join(pluginsRoot, "canonical-projection.ts"), "utf8"),
+        "search-plugin.ts": readFileSync(join(pluginsRoot, "search-plugin.ts"), "utf8"),
         "switchboard-stage1/plugin-logic.ts": readFileSync(
           join(pluginsRoot, "switchboard-stage1/plugin-logic.ts"),
           "utf8",

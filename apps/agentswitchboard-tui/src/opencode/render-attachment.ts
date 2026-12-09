@@ -173,6 +173,15 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
             historyId: `epoch-${epoch.toString()}`,
           },
           pageReader: readerForPages,
+          onSearchOpenEvent: (event): void => {
+            options.trace({
+              kind: "search-open",
+              sessionId: event.sessionId,
+              outcome: event.kind,
+              loadToken: event.loadToken,
+            });
+            events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "searchOpen", event);
+          },
           channel: {
             enabled: (): boolean => pluginWitnessActive,
             emitBegin: (begin): void => {
@@ -286,6 +295,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         trace: options.trace,
         pluginDirectory,
         extraPlugins: options.extraPlugins,
+        searchReader: () => activeAttachment.searchReader,
         initialLinkState: { kind: "connected" },
         initialApprovalState: options.initialApprovalState ?? { kind: "none" },
         onPluginRpcCall: (method): void => {

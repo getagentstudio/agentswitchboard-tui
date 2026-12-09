@@ -15,6 +15,9 @@ import type {
 import { Schema } from "#gateway/effect-runtime";
 import { parseWireJson } from "#gateway/contract/exact-u64";
 import {
+  PluginHitContextRequest,
+  PluginOpenHitRequest,
+  PluginSearchRequest,
   PluginStatusRequest,
   PluginWitnessAckRequest,
   PluginWitnessAnswerRequest,
@@ -22,6 +25,8 @@ import {
 import type { CompositionTrace, InProcessFetch } from "#app/launch/launch-transport";
 import type { OpenCodeStream } from "#app/opencode/open-code-stream";
 import type { SessionPublicationGate } from "#app/opencode/publication-gate";
+import { ORDINARY_PAGE_MESSAGE_LIMIT } from "#app/opencode/publication-paging";
+import { ShimSearchRoutes, type GatewaySearchReader } from "#app/opencode/shim-search-routes";
 import {
   SWITCHBOARD_PLUGIN_RPC_ID,
   type PluginApprovalState,
@@ -58,6 +63,8 @@ export interface ShimOptions {
   readonly initialApprovalState?: PluginApprovalState;
   readonly onPluginRpcCall?: (method: string, payload: unknown) => void;
   readonly onWitnessConfirmed?: (sessionId: string) => void;
+  /** The attached endpoint's search through the local Gateway, read at call time. */
+  readonly searchReader?: () => GatewaySearchReader | undefined;
 }
 
 const switchboardModel = { id: "switchboard", providerID: "switchboard" };
@@ -110,7 +117,8 @@ const pageQuery = Schema.Struct({
     Schema.NumberFromString.check(
       Schema.isInt(),
       Schema.isGreaterThanOrEqualTo(1),
-      Schema.isLessThanOrEqualTo(500),
+      // R35: an ordinary screen page holds at most 200 whole messages.
+      Schema.isLessThanOrEqualTo(ORDINARY_PAGE_MESSAGE_LIMIT),
     ),
   ),
   order: Schema.optionalKey(Schema.Literals(["asc", "desc"])),
@@ -183,6 +191,11 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
   if (options.additionalGates) {
     for (const [id, gate] of options.additionalGates) gatesById.set(id, gate);
   }
+  const searchRoutes = new ShimSearchRoutes({
+    searchReader: options.searchReader ?? ((): undefined => undefined),
+    gates: gatesById,
+    trace: options.trace,
+  });
 
   let currentLink: PluginLinkState = options.initialLinkState ?? { kind: "connected" };
   let currentApproval: PluginApprovalState = options.initialApprovalState ?? { kind: "none" };
@@ -471,6 +484,36 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
             options.onWitnessConfirmed?.(decoded.sessionId);
           }
           return Response.json({ output: { accepted } });
+        }
+        case "search": {
+          let decoded: typeof PluginSearchRequest.Type;
+          try {
+            decoded = Schema.decodeUnknownSync(PluginSearchRequest, strict)(raw);
+          } catch {
+            return refuse(400, "BadRequest", "Invalid search payload");
+          }
+          options.onPluginRpcCall?.("search", decoded);
+          return Response.json({ output: await searchRoutes.search(decoded) });
+        }
+        case "hitContext": {
+          let decoded: typeof PluginHitContextRequest.Type;
+          try {
+            decoded = Schema.decodeUnknownSync(PluginHitContextRequest, strict)(raw);
+          } catch {
+            return refuse(400, "BadRequest", "Invalid hitContext payload");
+          }
+          options.onPluginRpcCall?.("hitContext", decoded);
+          return Response.json({ output: await searchRoutes.hitContext(decoded, req.signal) });
+        }
+        case "openHit": {
+          let decoded: typeof PluginOpenHitRequest.Type;
+          try {
+            decoded = Schema.decodeUnknownSync(PluginOpenHitRequest, strict)(raw);
+          } catch {
+            return refuse(400, "BadRequest", "Invalid openHit payload");
+          }
+          options.onPluginRpcCall?.("openHit", decoded);
+          return Response.json({ output: searchRoutes.openHit(decoded) });
         }
         default:
           return refuse(404, "NotFound", `Unknown plugin RPC method: ${method}`);

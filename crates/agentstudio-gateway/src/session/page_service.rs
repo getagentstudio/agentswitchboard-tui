@@ -1,0 +1,470 @@
+//! The one page path and the one search path (`M14`, `R30`, `R34`-`R37`): every screen page
+//! goes through the shared read slots, the derived copy and the whole-message assembler, and
+//! every search goes through the same slots.
+
+use std::sync::Arc;
+
+use agentstudio_gateway_contract::{
+    local_gateway_wire::RESPONSE_BYTES,
+    observation_records::RawRouterItem,
+    session_contract::SessionRef,
+    session_read_wire::{
+        AssembledPage, DecimalPosition, GatewayCounters, MessageGroup, PageEdge, PageSelector,
+        ReadPageArguments, ReadPageReply, SearchArguments, SearchReply, SearchScope,
+        SessionPosition, StartAgainReason,
+    },
+};
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    copy_cache::{CompletedRead, CopyLimits, CopyTicket, InFlightCharge, SessionCopyCache},
+    gateway_meter::{GatewayMeter, ReadSlots, SourceReadGuard},
+    message_assembler::{
+        ASSEMBLY_BYTES_CANDIDATE, AssembledMessages, AssemblyGoal, AssemblyLimits, AssemblyOutcome,
+        MessageAssembler,
+    },
+    router_item_view::ViewedItem,
+    session_source::{
+        SessionSource, SessionSourceError, SourcePage, SourcePageOutcome, SourcePageRequest,
+        SourcePageSelector, SourceSearchRequest,
+    },
+};
+
+/// Items asked of the source per read while assembling.
+const SOURCE_ITEMS_PER_READ: u32 = 64;
+/// The tool envelope carries the page twice (text and structured content) and the text copy
+/// escapes quotes, so a page's items may take at most a third of the response budget.
+const REPLY_ITEM_BYTES: u64 = (RESPONSE_BYTES as u64 - 64 * 1024) / 3;
+
+pub struct PageService<Source> {
+    source: Arc<Source>,
+    cache: SessionCopyCache,
+    meter: Arc<GatewayMeter>,
+    slots: ReadSlots,
+    assembly_bytes: u64,
+}
+
+/// Where an assembly starts and what it leaves in the copy.
+struct AssemblyPlan {
+    goal: AssemblyGoal,
+    message_limit: u32,
+    first_read: Option<SourcePageSelector>,
+    copied_newest_first: Vec<ViewedItem>,
+    known_pin: Option<(String, SessionPosition)>,
+}
+
+enum Assembly {
+    Done {
+        pin_id: String,
+        as_of: SessionPosition,
+        newest_place: Option<u64>,
+        messages: AssembledMessages,
+        source_exhausted: bool,
+    },
+    Reply(ReadPageReply),
+}
+
+impl<Source: SessionSource> PageService<Source> {
+    pub fn new(source: Arc<Source>, limits: CopyLimits) -> Self {
+        let meter = Arc::new(GatewayMeter::default());
+        Self {
+            source,
+            cache: SessionCopyCache::new(limits),
+            slots: ReadSlots::new(meter.clone()),
+            meter,
+            assembly_bytes: ASSEMBLY_BYTES_CANDIDATE.min(REPLY_ITEM_BYTES),
+        }
+    }
+
+    pub fn cache(&self) -> &SessionCopyCache {
+        &self.cache
+    }
+
+    pub fn counters(&self) -> GatewayCounters {
+        let copy = self.cache.counters();
+        GatewayCounters {
+            page_requests_total: GatewayMeter::read(&self.meter.page_requests_total),
+            source_reads_total: GatewayMeter::read(&self.meter.source_reads_total),
+            source_cancels_total: GatewayMeter::read(&self.meter.source_cancels_total),
+            search_requests_total: GatewayMeter::read(&self.meter.search_requests_total),
+            active_slots: GatewayMeter::read(&self.meter.active_slots),
+            copy_bytes_current: copy.copy_bytes_current,
+            copy_bytes_peak: copy.copy_bytes_peak,
+            unloaded_changes_current: copy.unloaded_changes_current,
+            dirty_ranges_marked_total: copy.dirty_ranges_marked_total,
+            sessions_cached: copy.sessions_cached,
+        }
+    }
+
+    pub async fn read_page(
+        &self,
+        arguments: ReadPageArguments,
+        cancellation: CancellationToken,
+    ) -> Result<ReadPageReply, SessionSourceError> {
+        GatewayMeter::count(&self.meter.page_requests_total);
+        let _slot = self
+            .slots
+            .acquire(&cancellation)
+            .await
+            .ok_or(SessionSourceError::Cancelled)?;
+        let target = arguments.target.clone();
+        let ticket = self.cache.begin_read(&target);
+        let byte_limit = u64::from(arguments.max_bytes).min(self.assembly_bytes);
+        let plan = match &arguments.selector {
+            PageSelector::Newest => AssemblyPlan {
+                goal: AssemblyGoal::NewestMessages,
+                message_limit: arguments.message_limit,
+                first_read: Some(SourcePageSelector::Newest),
+                copied_newest_first: Vec::new(),
+                known_pin: None,
+            },
+            PageSelector::NewestThroughHit { hit } => AssemblyPlan {
+                goal: AssemblyGoal::ThroughItem {
+                    item_id: hit.item_id.clone(),
+                },
+                message_limit: arguments.message_limit,
+                first_read: Some(SourcePageSelector::Newest),
+                copied_newest_first: Vec::new(),
+                known_pin: None,
+            },
+            PageSelector::OlderThan { pin_id, before } => {
+                let run = match self.cache.older_run(&ticket, pin_id, before.0) {
+                    Ok(run) => run,
+                    Err(reason) => return Ok(ReadPageReply::StartAgain { target, reason }),
+                };
+                AssemblyPlan {
+                    goal: AssemblyGoal::NewestMessages,
+                    message_limit: arguments.message_limit,
+                    first_read: run
+                        .source_before
+                        .map(|place| SourcePageSelector::OlderThan {
+                            pin_id: pin_id.clone(),
+                            before: DecimalPosition(place),
+                        }),
+                    copied_newest_first: run.items_newest_first,
+                    known_pin: run.as_of.map(|as_of| (pin_id.clone(), as_of)),
+                }
+            }
+            PageSelector::Around { hit } => {
+                return self
+                    .read_around(
+                        &target,
+                        hit.clone(),
+                        arguments.message_limit,
+                        byte_limit,
+                        &cancellation,
+                    )
+                    .await;
+            }
+        };
+        let is_older = matches!(arguments.selector, PageSelector::OlderThan { .. });
+        let fresh_pin = !is_older;
+        let (pin_id, as_of, newest_place, messages, source_exhausted) = match self
+            .assemble(&target, &ticket, plan, byte_limit, &cancellation)
+            .await?
+        {
+            Assembly::Done {
+                pin_id,
+                as_of,
+                newest_place,
+                messages,
+                source_exhausted,
+            } => (pin_id, as_of, newest_place, messages, source_exhausted),
+            Assembly::Reply(reply) => return Ok(reply),
+        };
+        let sent_item_ids = messages
+            .messages
+            .iter()
+            .flatten()
+            .filter_map(|item| {
+                ViewedItem::read(item.clone())
+                    .ok()
+                    .map(|viewed| viewed.view.id)
+            })
+            .collect();
+        let older_beyond = !messages.unsent_newest_first.is_empty() || !source_exhausted;
+        let completed = CompletedRead {
+            pin_id: pin_id.clone(),
+            as_of: as_of.clone(),
+            newest_place,
+            loaded_oldest_place: messages.oldest_sent_place,
+            unsent_newest_first: messages.unsent_newest_first,
+            source_exhausted,
+            sent_item_ids,
+            fresh_pin,
+        };
+        if self.cache.complete_read(&ticket, completed).is_err() {
+            // The session copy was closed or replaced while this read ran: discard it.
+            return Ok(ReadPageReply::StartAgain {
+                target,
+                reason: StartAgainReason::PinExpired,
+            });
+        }
+        let edge = |more: bool, place: Option<u64>| match (more, place) {
+            (true, Some(place)) => PageEdge::More {
+                from: DecimalPosition(place),
+            },
+            _ => PageEdge::Exhausted,
+        };
+        let newest_sent = messages
+            .messages
+            .last()
+            .and_then(|message| message.last())
+            .and_then(|item| ViewedItem::read(item.clone()).ok())
+            .map(|viewed| viewed.view.order);
+        Ok(ReadPageReply::Ok {
+            target,
+            page: AssembledPage {
+                pin_id,
+                as_of,
+                older: edge(older_beyond, messages.oldest_sent_place),
+                newer: edge(is_older, newest_sent),
+                messages: into_groups(messages.messages),
+                hit: None,
+                hit_depth: messages.hit_depth,
+            },
+        })
+    }
+
+    async fn assemble(
+        &self,
+        target: &SessionRef,
+        ticket: &CopyTicket,
+        plan: AssemblyPlan,
+        byte_limit: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<Assembly, SessionSourceError> {
+        let limits = AssemblyLimits {
+            message_limit: plan.message_limit,
+            byte_limit,
+        };
+        let mut assembler = MessageAssembler::new(limits, plan.goal);
+        let mut charges: Vec<InFlightCharge> = Vec::new();
+        for item in plan.copied_newest_first {
+            push(&mut assembler, item)?;
+        }
+        let mut pin = plan.known_pin;
+        let mut newest_place = None;
+        let mut next_read = plan.first_read;
+        while !assembler.is_finished() {
+            let Some(selector) = next_read.take() else {
+                assembler.history_exhausted();
+                break;
+            };
+            let request = SourcePageRequest {
+                target: target.clone(),
+                selector,
+                item_limit: SOURCE_ITEMS_PER_READ,
+                max_bytes: u32::try_from(byte_limit).unwrap_or(u32::MAX),
+            };
+            let page = match self.read_source(request, cancellation).await? {
+                SourcePageOutcome::Page(page) => page,
+                ending => return Ok(Assembly::Reply(source_ending(target, ending, byte_limit))),
+            };
+            let SourcePage {
+                pin_id,
+                as_of,
+                items,
+                older,
+                ..
+            } = page;
+            match &pin {
+                Some((held, _)) if *held != pin_id => return Err(SessionSourceError::Unavailable),
+                Some(_) => {}
+                None => pin = Some((pin_id.clone(), as_of.clone())),
+            }
+            if newest_place.is_none() {
+                newest_place = items
+                    .last()
+                    .and_then(|item| ViewedItem::read(item.clone()).ok())
+                    .map(|viewed| viewed.view.order);
+            }
+            let bytes = items.iter().map(|item| item.byte_len() as u64).sum();
+            charges.push(self.cache.charge_in_flight(ticket, bytes));
+            let as_of_event = as_of.event().0;
+            for item in items.into_iter().rev() {
+                let viewed = ViewedItem::read(item).map_err(|_| SessionSourceError::Unavailable)?;
+                let merged = self.cache.merge_retained(ticket, as_of_event, viewed);
+                push(&mut assembler, merged)?;
+            }
+            next_read = match older {
+                PageEdge::More { from } => Some(SourcePageSelector::OlderThan {
+                    pin_id,
+                    before: from,
+                }),
+                PageEdge::Exhausted => None,
+            };
+        }
+        let source_exhausted = next_read.is_none();
+        let (pin_id, as_of) = pin.ok_or(SessionSourceError::Unavailable)?;
+        drop(charges);
+        match assembler.finish() {
+            AssemblyOutcome::Assembled(messages) => Ok(Assembly::Done {
+                pin_id,
+                as_of,
+                newest_place,
+                messages,
+                source_exhausted,
+            }),
+            AssemblyOutcome::MessageTooLarge { needed_bytes } => {
+                Ok(Assembly::Reply(too_large(target, needed_bytes, byte_limit)))
+            }
+            AssemblyOutcome::HitTooDeep => Ok(Assembly::Reply(ReadPageReply::HitTooDeep {
+                target: target.clone(),
+                limit: limits.message_limit,
+            })),
+            AssemblyOutcome::HitMissing => Ok(Assembly::Reply(ReadPageReply::HitExpired {
+                target: target.clone(),
+            })),
+        }
+    }
+
+    async fn read_around(
+        &self,
+        target: &SessionRef,
+        hit: agentstudio_gateway_contract::session_read_wire::SearchHitRef,
+        message_limit: u32,
+        byte_limit: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<ReadPageReply, SessionSourceError> {
+        let request = SourcePageRequest {
+            target: target.clone(),
+            selector: SourcePageSelector::Around { hit },
+            item_limit: SOURCE_ITEMS_PER_READ,
+            max_bytes: u32::try_from(byte_limit).unwrap_or(u32::MAX),
+        };
+        let page = match self.read_source(request, cancellation).await? {
+            SourcePageOutcome::Page(page) => page,
+            ending => return Ok(source_ending(target, ending, byte_limit)),
+        };
+        let limits = AssemblyLimits {
+            message_limit,
+            byte_limit,
+        };
+        let mut assembler = MessageAssembler::new(limits, AssemblyGoal::NewestMessages);
+        for item in page.items.into_iter().rev() {
+            let viewed = ViewedItem::read(item).map_err(|_| SessionSourceError::Unavailable)?;
+            push(&mut assembler, viewed)?;
+        }
+        assembler.history_exhausted();
+        let messages = match assembler.finish() {
+            AssemblyOutcome::Assembled(messages) => messages,
+            AssemblyOutcome::MessageTooLarge { needed_bytes } => {
+                return Ok(too_large(target, needed_bytes, byte_limit));
+            }
+            AssemblyOutcome::HitTooDeep | AssemblyOutcome::HitMissing => {
+                return Ok(ReadPageReply::HitExpired {
+                    target: target.clone(),
+                });
+            }
+        };
+        Ok(ReadPageReply::Ok {
+            target: target.clone(),
+            page: AssembledPage {
+                pin_id: page.pin_id,
+                as_of: page.as_of,
+                messages: into_groups(messages.messages),
+                older: page.older,
+                newer: page.newer,
+                hit: page.hit,
+                hit_depth: None,
+            },
+        })
+    }
+
+    pub async fn search(
+        &self,
+        arguments: SearchArguments,
+        allowed_target: &SessionRef,
+        cancellation: CancellationToken,
+    ) -> Result<SearchReply, SessionSourceError> {
+        GatewayMeter::count(&self.meter.search_requests_total);
+        let _slot = self
+            .slots
+            .acquire(&cancellation)
+            .await
+            .ok_or(SessionSourceError::Cancelled)?;
+        let SearchScope::Workspace { endpoint } = arguments.scope;
+        let guard = SourceReadGuard::start(self.meter.clone(), &cancellation);
+        let token = guard.token();
+        let request = SourceSearchRequest {
+            endpoint,
+            words: arguments.words,
+            limit: arguments.limit,
+        };
+        let result = tokio::select! {
+            () = cancellation.cancelled() => return Err(SessionSourceError::Cancelled),
+            result = self.source.search(request, token) => result,
+        };
+        if !matches!(result, Err(SessionSourceError::Cancelled)) {
+            guard.answered();
+        }
+        let result = result?;
+        // The local Gateway is scoped to one attached session: other sessions' hits stay out.
+        let hits = result
+            .hits
+            .into_iter()
+            .filter(|hit| hit.target == *allowed_target)
+            .collect();
+        Ok(SearchReply::Ok {
+            hits,
+            truncated: result.truncated,
+        })
+    }
+
+    async fn read_source(
+        &self,
+        request: SourcePageRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<SourcePageOutcome, SessionSourceError> {
+        let guard = SourceReadGuard::start(self.meter.clone(), cancellation);
+        let token = guard.token();
+        let outcome = tokio::select! {
+            () = cancellation.cancelled() => return Err(SessionSourceError::Cancelled),
+            outcome = self.source.read_page(request, token) => outcome,
+        };
+        if !matches!(outcome, Err(SessionSourceError::Cancelled)) {
+            guard.answered();
+        }
+        outcome
+    }
+}
+
+fn too_large(target: &SessionRef, needed_bytes: u64, limit_bytes: u64) -> ReadPageReply {
+    ReadPageReply::MessageTooLarge {
+        target: target.clone(),
+        needed_bytes: u32::try_from(needed_bytes).unwrap_or(u32::MAX),
+        limit_bytes: u32::try_from(limit_bytes).unwrap_or(u32::MAX),
+    }
+}
+
+/// The reply for a source read that ended without a page.
+fn source_ending(target: &SessionRef, ending: SourcePageOutcome, byte_limit: u64) -> ReadPageReply {
+    match ending {
+        SourcePageOutcome::ItemTooLarge { needed_bytes } => {
+            too_large(target, needed_bytes, byte_limit)
+        }
+        SourcePageOutcome::HitExpired | SourcePageOutcome::Page(_) => ReadPageReply::HitExpired {
+            target: target.clone(),
+        },
+        SourcePageOutcome::StartAgain(reason) => ReadPageReply::StartAgain {
+            target: target.clone(),
+            reason,
+        },
+    }
+}
+
+/// Push one item; a source that breaks descending place order is unavailable, not trusted.
+fn push(assembler: &mut MessageAssembler, item: ViewedItem) -> Result<(), SessionSourceError> {
+    assembler
+        .push_older(item)
+        .map(|_| ())
+        .map_err(|_| SessionSourceError::Unavailable)
+}
+
+fn into_groups(messages: Vec<Vec<RawRouterItem>>) -> Vec<MessageGroup> {
+    messages
+        .into_iter()
+        .map(|items| MessageGroup { items })
+        .collect()
+}

@@ -3,6 +3,7 @@ import { OpenCode, type OpenCodeEvent } from "#opencode-client";
 import { installLaunchTransport, syntheticOrigin } from "#app/launch/launch-transport";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
 import { SessionPublicationGate } from "#app/opencode/publication-gate";
+import { okPageReply } from "#app/opencode/fake-gateway-pages";
 import { SWITCHBOARD_PLUGIN_RPC_ID } from "#app/plugins/generated-plugin-contract";
 
 const directory = "/switchboard-fixture/workspace";
@@ -167,16 +168,7 @@ test("F2 (R23 + R21): real gate + real SSE stream emits delta on append and full
       historyId: "h1",
     },
     pageReader: {
-      readPage: async () => ({
-        target: {
-          endpoint: { serviceId: "00000000-0000-4000-8000-000000000001", endpointId: "claude-local" },
-          sessionId: "ses_r23",
-        },
-        epoch: 1n,
-        asOfSequence: 10n,
-        items: [],
-        hasMore: false,
-      }),
+      readPage: async () => okPageReply({ asOf: 10n, items: [] }),
     },
     fallbackPauseMs: 0,
     channel: {

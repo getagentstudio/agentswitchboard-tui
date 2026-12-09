@@ -1,4 +1,6 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use crate::fixture::fixture_script::ReadTiming;
 
 use futures_util::StreamExt;
 
@@ -90,63 +92,148 @@ async fn one_cut_buffers_live_independently_for_two_subscriptions() {
     ));
 }
 
-#[tokio::test]
-async fn recorded_turns_source_preserves_sparse_positions_raw_payloads_and_pages() {
-    let source = Arc::new(FixtureSessionSource::recorded_turns().unwrap());
-    let first_page = source
-        .read_page(ReadPageArguments {
-            target: fixture_target(),
-            before_sequence: None,
-            limit: 4,
-        })
+fn page_request(selector: SourcePageSelector, item_limit: u32) -> SourcePageRequest {
+    SourcePageRequest {
+        target: fixture_target(),
+        selector,
+        item_limit,
+        max_bytes: 4 * 1024 * 1024,
+    }
+}
+
+async fn read(source: &Arc<FixtureSessionSource>, request: SourcePageRequest) -> SourcePage {
+    match source
+        .read_page(request, CancellationToken::new())
         .await
-        .unwrap();
+        .unwrap()
+    {
+        SourcePageOutcome::Page(page) => page,
+        other => panic!("expected a page, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn recorded_turns_source_pins_newest_page_keeps_raw_payloads_and_pages_older() {
+    let source = Arc::new(FixtureSessionSource::recorded_turns().unwrap());
+    let first_page = read(&source, page_request(SourcePageSelector::Newest, 4)).await;
     assert_eq!(first_page.items.len(), 4);
-    assert!(first_page.has_more);
-    assert_eq!(
-        first_page.oldest_sequence,
-        Some(first_page.items[0].sequence)
-    );
-    assert_eq!(
-        first_page.newest_sequence,
-        Some(first_page.items.last().unwrap().sequence)
-    );
-    // Verify nested tool input numbers remain untouched byte-for-byte in RawRouterItem.
+    let PageEdge::More { from } = first_page.older.clone() else {
+        panic!("recorded turns hold more than four items");
+    };
+    assert_eq!(first_page.as_of.event().0, 9_007_199_254_741_075);
+    // Nested tool input numbers stay byte-for-byte in the raw Router item.
     let raw_item = first_page
         .items
         .iter()
-        .find_map(|record| match &record.event {
-            TranscriptEvent::SessionItem { item } if item.as_str().contains("custom_probe") => {
-                Some(item.as_str())
-            }
-            _ => None,
-        })
+        .map(RawRouterItem::as_str)
+        .find(|item| item.contains("custom_probe"))
         .unwrap();
-    assert!(
-        raw_item.contains("\"sequence\": 9007199254740991")
-            || raw_item.contains("\"sequence\":9007199254740991")
-    );
+    assert!(raw_item.contains("\"sequence\":9007199254740991"));
 
-    // Walk older pages until end-of-history.
-    let mut cursor = first_page.oldest_sequence;
+    // Walk older pages under the same pin until the history is exhausted.
+    let mut before = Some(from);
     let mut total = first_page.items.len();
-    while let Some(before) = cursor {
-        let page = source
-            .read_page(ReadPageArguments {
-                target: fixture_target(),
-                before_sequence: Some(before),
-                limit: 5,
-            })
-            .await
-            .unwrap();
+    while let Some(place) = before {
+        let page = read(
+            &source,
+            page_request(
+                SourcePageSelector::OlderThan {
+                    pin_id: first_page.pin_id.clone(),
+                    before: place,
+                },
+                5,
+            ),
+        )
+        .await;
+        assert_eq!(page.pin_id, first_page.pin_id);
         assert!(!page.items.is_empty());
-        assert!(page.items.iter().all(|record| record.sequence < before));
         total += page.items.len();
-        cursor = if page.has_more {
-            page.oldest_sequence
-        } else {
-            None
+        before = match page.older {
+            PageEdge::More { from } => Some(from),
+            PageEdge::Exhausted => None,
         };
     }
     assert_eq!(total, 14);
+}
+
+#[tokio::test]
+async fn pinned_page_reads_bodies_as_of_its_pin_not_later_revisions() {
+    let source = Arc::new(FixtureSessionSource::recorded_turns().unwrap());
+    let pinned = read(&source, page_request(SourcePageSelector::Newest, 64)).await;
+    let edited = r#"{"id":"item_claude_user_1","turn":"turn_claude_1","order":"1","firstSeenAtMs":1700000001000,"body":{"kind":"user","body":{"kind":"message","sender":"","text":{"cut":false,"text":"edited after the pin"}}}}"#;
+    source
+        .append_session_item(1, RawValue::from_string(edited.into()).unwrap())
+        .unwrap();
+    let late = read(
+        &source,
+        page_request(
+            SourcePageSelector::OlderThan {
+                pin_id: pinned.pin_id.clone(),
+                before: DecimalPosition(2),
+            },
+            5,
+        ),
+    )
+    .await;
+    assert_eq!(late.items.len(), 1);
+    assert!(!late.items[0].as_str().contains("edited after the pin"));
+    let fresh = read(&source, page_request(SourcePageSelector::Newest, 64)).await;
+    assert_eq!(
+        fresh.items.len(),
+        14,
+        "an update is a revision, not a new item"
+    );
+    assert!(fresh.items[0].as_str().contains("edited after the pin"));
+}
+
+#[tokio::test]
+async fn held_read_ends_cancelled_and_is_counted_when_its_reader_cancels() {
+    let source = Arc::new(FixtureSessionSource::recorded_turns().unwrap().with_timing(
+        ReadTiming {
+            page_read_delay_ms: 10_000,
+            ..ReadTiming::default()
+        },
+    ));
+    let cancellation = CancellationToken::new();
+    let reading = {
+        let source = source.clone();
+        let cancellation = cancellation.clone();
+        tokio::spawn(async move {
+            source
+                .read_page(page_request(SourcePageSelector::Newest, 4), cancellation)
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    cancellation.cancel();
+    let ended = reading.await.unwrap();
+    assert!(matches!(ended, Err(SessionSourceError::Cancelled)));
+    assert_eq!(source.read_counts(), (1, 1));
+}
+
+#[tokio::test]
+async fn search_reports_hit_depth_below_the_newest_message() {
+    let source = Arc::new(FixtureSessionSource::recorded_turns().unwrap());
+    let result = source
+        .search(
+            SourceSearchRequest {
+                endpoint: fixture_target().endpoint,
+                words: "gateway tests".to_owned().try_into().unwrap(),
+                limit: 10,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let user_hit = result
+        .hits
+        .iter()
+        .find(|hit| hit.hit.item_id == "item_claude_user_1")
+        .unwrap();
+    // Newest first: antigravity group, antigravity user, cursor group, cursor user, claude group, claude user.
+    assert_eq!(user_hit.depth_at_cut, 6);
+    assert_eq!(
+        user_hit.matched_field,
+        agentstudio_gateway_contract::session_read_wire::SearchMatchedField::UserMessage
+    );
 }

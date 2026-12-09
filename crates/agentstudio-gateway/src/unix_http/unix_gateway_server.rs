@@ -20,18 +20,26 @@ use tokio_util::sync::CancellationToken;
 
 use agentstudio_gateway_contract::{
     local_gateway_wire::{
-        EnvelopeCode, EnvelopeError, EnvelopeRefusal, REQUEST_BYTES, RESPONSE_BYTES,
-        ReadPageArguments, RequestId, TextContent, ToolRequest, ToolResponse, ToolResult,
-        VERSION_HEADER, WIRE_VERSION,
+        EnvelopeCode, EnvelopeError, EnvelopeRefusal, REQUEST_BYTES, RESPONSE_BYTES, RequestId,
+        TextContent, ToolRequest, ToolResponse, ToolResult, VERSION_HEADER, WIRE_VERSION,
     },
     session_contract::{InspectArguments, ObserveArguments, SessionRef},
+    session_read_wire::{
+        GatewayStatsArguments, ORDINARY_PAGE_MESSAGE_LIMIT, PageSelector, ReadPageArguments,
+        SEARCH_HIT_LIMIT, SEARCH_OPEN_MESSAGE_LIMIT, SearchArguments, SearchScope,
+    },
 };
 
 use super::{
     GatewayResponse,
     observation_response::{ObservationLimits, encode_observation},
+    observation_tap::tap_observation,
 };
-use crate::session::session_source::{SessionSource, SessionSourceError};
+use crate::session::{
+    copy_cache::CopyLimits,
+    page_service::PageService,
+    session_source::{SessionSource, SessionSourceError},
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
@@ -46,6 +54,7 @@ pub struct GatewayServer<Source> {
     socket: OwnedSocket,
     owner_uid: u32,
     source: Arc<Source>,
+    pages: Arc<PageService<Source>>,
     allowed_target: SessionRef,
 }
 
@@ -54,6 +63,17 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
         socket_path: &Path,
         source: Source,
         allowed_target: SessionRef,
+    ) -> Result<Self, GatewayError> {
+        Self::bind_with_copy_limits(socket_path, source, allowed_target, CopyLimits::CANDIDATE)
+            .await
+    }
+
+    /// Bind with explicit derived-copy bounds (`A22`/`A23` measurement runs).
+    pub async fn bind_with_copy_limits(
+        socket_path: &Path,
+        source: Source,
+        allowed_target: SessionRef,
+        copy_limits: CopyLimits,
     ) -> Result<Self, GatewayError> {
         let directory = socket_path
             .parent()
@@ -74,11 +94,13 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
             inode: metadata_socket.ino(),
         };
         tokio::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600)).await?;
+        let source = Arc::new(source);
         Ok(Self {
             listener,
             socket,
             owner_uid: metadata.uid(),
-            source: Arc::new(source),
+            pages: Arc::new(PageService::new(source.clone(), copy_limits)),
+            source,
             allowed_target,
         })
     }
@@ -97,6 +119,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                     };
                     let allowed_peer = socket.peer_cred().is_ok_and(|peer| peer.uid() == self.owner_uid);
                     let source = self.source.clone();
+                    let pages = self.pages.clone();
                     let allowed_target = self.allowed_target.clone();
                     let connection_stop = stop.child_token();
                     connections.spawn(async move {
@@ -105,10 +128,12 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                             TokioIo::new(socket),
                             service_fn(move |request| {
                                 let source = source.clone();
+                                let pages = pages.clone();
                                 let target = allowed_target.clone();
                                 let request_stop = service_stop.child_token();
                                 async move {
-                                    Ok::<_, Infallible>(dispatch(request, &*source, &target, allowed_peer, request_stop).await)
+                                    let routes = Routes { source: &*source, pages: &pages, allowed_target: &target };
+                                    Ok::<_, Infallible>(dispatch(request, routes, allowed_peer, request_stop).await)
                                 }
                             }),
                         );
@@ -145,13 +170,27 @@ impl Drop for OwnedSocket {
     }
 }
 
-async fn dispatch(
+/// What one request may reach: the source for inspect and observe, and the one page/search path.
+struct Routes<'routes, Source> {
+    source: &'routes Source,
+    pages: &'routes Arc<PageService<Source>>,
+    allowed_target: &'routes SessionRef,
+}
+
+async fn dispatch<Source: SessionSource + 'static>(
     request: Request<Incoming>,
-    source: &impl SessionSource,
-    allowed_target: &SessionRef,
+    routes: Routes<'_, Source>,
     allowed_peer: bool,
     cancellation: CancellationToken,
 ) -> GatewayResponse {
+    // A request future dropped mid-read (the client went away) cancels its source reads.
+    // An observation hands its token to the streaming body instead.
+    let cancel_on_drop = cancellation.clone().drop_guard();
+    let Routes {
+        source,
+        pages,
+        allowed_target,
+    } = routes;
     let (parts, body) = request.into_parts();
     if parts
         .headers
@@ -244,7 +283,10 @@ async fn dispatch(
             eprintln!("gateway-dispatch tool=events_observe request={id:?}");
             match source.observe(arguments, cancellation.clone()).await {
                 Ok(observation) => {
-                    encode_observation(observation, cancellation, id, target, limits)
+                    cancel_on_drop.disarm();
+                    let tapped =
+                        tap_observation(observation, pages.cache().clone(), target.clone());
+                    encode_observation(tapped, cancellation, id, target, limits)
                 }
                 Err(error) => encode_source_error(id, error),
             }
@@ -257,17 +299,49 @@ async fn dispatch(
             if !arguments.target.is_valid() || &arguments.target != allowed_target {
                 return refusal(EnvelopeCode::ScopeDenied);
             }
-            if !(1..=64).contains(&arguments.limit) {
+            let message_ceiling = match arguments.selector {
+                PageSelector::NewestThroughHit { .. } => SEARCH_OPEN_MESSAGE_LIMIT,
+                _ => ORDINARY_PAGE_MESSAGE_LIMIT,
+            };
+            if !(1..=message_ceiling).contains(&arguments.message_limit) || arguments.max_bytes == 0
+            {
                 return refusal(EnvelopeCode::InvalidFrame);
             }
             eprintln!(
-                "gateway-dispatch tool=session_read_page request={id:?} before={:?} limit={}",
-                arguments.before_sequence, arguments.limit
+                "gateway-dispatch tool=session_read_page request={id:?} selector={:?} messages={}",
+                arguments.selector, arguments.message_limit
             );
-            match source.read_page(arguments).await {
-                Ok(result) => encode_tool_response(id, result, false),
+            match pages.read_page(arguments, cancellation).await {
+                Ok(reply) => encode_tool_response(id, reply, false),
                 Err(error) => encode_source_error(id, error),
             }
+        }
+        "session_search" => {
+            let Ok(arguments) = serde_json::from_str::<SearchArguments>(params.arguments.get())
+            else {
+                return refusal(EnvelopeCode::InvalidFrame);
+            };
+            let SearchScope::Workspace { endpoint } = &arguments.scope;
+            if *endpoint != allowed_target.endpoint {
+                return refusal(EnvelopeCode::ScopeDenied);
+            }
+            if !(1..=SEARCH_HIT_LIMIT).contains(&arguments.limit) {
+                return refusal(EnvelopeCode::InvalidFrame);
+            }
+            eprintln!(
+                "gateway-dispatch tool=session_search request={id:?} words={:?}",
+                arguments.words.as_str()
+            );
+            match pages.search(arguments, allowed_target, cancellation).await {
+                Ok(reply) => encode_tool_response(id, reply, false),
+                Err(error) => encode_source_error(id, error),
+            }
+        }
+        "gateway_stats" => {
+            if serde_json::from_str::<GatewayStatsArguments>(params.arguments.get()).is_err() {
+                return refusal(EnvelopeCode::InvalidFrame);
+            }
+            encode_tool_response(id, pages.counters(), false)
         }
         _ => refusal(EnvelopeCode::ScopeDenied),
     }
@@ -284,6 +358,7 @@ fn encode_source_error(id: RequestId, error: SessionSourceError) -> GatewayRespo
     let kind = match error {
         SessionSourceError::Denied => "notFound",
         SessionSourceError::Unavailable => "unavailable",
+        SessionSourceError::Cancelled => "cancelled",
     };
     encode_tool_response(
         id,
@@ -366,3 +441,7 @@ mod tests;
 #[cfg(test)]
 #[path = "source_guard_wire_test.rs"]
 mod source_guard_wire_test;
+
+#[cfg(test)]
+#[path = "page_route_test.rs"]
+mod page_route_test;

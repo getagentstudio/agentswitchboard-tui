@@ -8,11 +8,29 @@ export type PluginStatusResponse = { readonly "approval": PluginApprovalState; r
 export type PluginStaleEvent = { readonly "reason": string; readonly "refreshNow": boolean; readonly "sessionId": string };
 export type PluginLoadKind = ("first" | "older");
 export type PluginWitnessBeginEvent = { readonly "attachmentId": string; readonly "consumerId": string; readonly "generation": number; readonly "groupId": string; readonly "historyId": string; readonly "kind": PluginLoadKind; readonly "linkId": string; readonly "machineId": string; readonly "sessionId": string };
-export type PluginWitnessAckRequest = { readonly "accepted": boolean; readonly "attachmentId": string; readonly "consumerId": string; readonly "generation": number; readonly "groupId": string; readonly "historyId": string; readonly "linkId": string; readonly "machineId": string; readonly "reason"?: (string | null); readonly "sessionId": string };
+export type PluginWitnessAckRequest = { readonly "accepted": boolean; readonly "attachmentId": string; readonly "consumerId": string; readonly "generation": number; readonly "groupId": string; readonly "historyId": string; readonly "linkId": string; readonly "loadToken"?: (string | null); readonly "machineId": string; readonly "reason"?: (string | null); readonly "sessionId": string };
 export type PluginWitnessAckResponse = { readonly "recorded": boolean };
 export type PluginWitnessCheckEvent = { readonly "attachmentId": string; readonly "consumerId": string; readonly "expectDigest": string; readonly "generation": number; readonly "groupId"?: (string | null); readonly "historyId": string; readonly "linkId": string; readonly "machineId": string; readonly "markerNonce": string; readonly "rangeEnd": string; readonly "rangeStart": string; readonly "sessionId": string };
 export type PluginWitnessAnswerRequest = { readonly "actualDigest": string; readonly "attachmentId": string; readonly "consumerId": string; readonly "detail"?: (string | null); readonly "generation": number; readonly "groupId"?: (string | null); readonly "historyId": string; readonly "linkId": string; readonly "machineId": string; readonly "markerNonce": string; readonly "matched": boolean; readonly "rangeEnd": string; readonly "rangeStart": string; readonly "sessionId": string };
 export type PluginWitnessAnswerResponse = { readonly "accepted": boolean };
+export type DecimalPosition = string;
+export type SessionPosition = ({ readonly "event": DecimalPosition; readonly "historyId": string; readonly "kind": "savedHistory" } | { readonly "event": DecimalPosition; readonly "kind": "inMemoryRun"; readonly "routerRunId": string });
+export type SearchHitRef = { readonly "historyId": string; readonly "itemId": string; readonly "place": DecimalPosition; readonly "revision": DecimalPosition };
+export type SearchMatchedField = ("userMessage" | "assistantText" | "toolRequest");
+export type HitMatch = ("unchanged" | "changed");
+export type PluginSearchRequest = { readonly "generation": number; readonly "sessionId": string; readonly "words": string };
+export type PluginSearchHit = { readonly "cut": SessionPosition; readonly "depthAtCut": number; readonly "hit": SearchHitRef; readonly "matchedField": SearchMatchedField; readonly "snippet": string };
+export type PluginSearchOutcome = ({ readonly "hits": readonly (PluginSearchHit)[]; readonly "kind": "hits"; readonly "truncated": boolean } | { readonly "kind": "superseded" } | { readonly "kind": "failed"; readonly "reason": string });
+export type PluginSearchResponse = { readonly "generation": number; readonly "outcome": PluginSearchOutcome };
+export type PluginHitContextRequest = { readonly "hit": SearchHitRef; readonly "sessionId": string };
+export type PluginContextRole = ("user" | "assistant" | "notice");
+export type PluginContextRow = { readonly "isHit": boolean; readonly "messageId": string; readonly "role": PluginContextRole; readonly "text": string };
+export type PluginHitContextOutcome = ({ readonly "hit": HitMatch; readonly "kind": "context"; readonly "rows": readonly (PluginContextRow)[] } | { readonly "kind": "expired" } | { readonly "kind": "failed"; readonly "reason": string });
+export type PluginHitContextResponse = { readonly "outcome": PluginHitContextOutcome };
+export type PluginOpenHitRequest = { readonly "depthAtCut": number; readonly "hit": SearchHitRef; readonly "sessionId": string; readonly "witnessedCutN": DecimalPosition };
+export type PluginOpenHitOutcome = ({ readonly "kind": "armed"; readonly "loadToken": string; readonly "messageId": string } | { readonly "depth": number; readonly "kind": "tooDeep"; readonly "limit": number } | { readonly "kind": "refused"; readonly "reason": string });
+export type PluginOpenHitResponse = { readonly "outcome": PluginOpenHitOutcome };
+export type PluginSearchOpenEvent = ({ readonly "hitDepth": number; readonly "kind": "opened"; readonly "loadToken": string; readonly "messageId": string; readonly "sessionId": string } | { readonly "kind": "declinedTooDeep"; readonly "limit": number; readonly "loadToken": string; readonly "sessionId": string } | { readonly "kind": "retired"; readonly "loadToken": string; readonly "reason": string; readonly "sessionId": string });
 
 export const pluginWireSchemas = {
   "PluginLinkState": {
@@ -463,6 +481,13 @@ export const pluginWireSchemas = {
       "linkId": {
         "type": "string"
       },
+      "loadToken": {
+        "description": "Present only when this first-page load is the one the search plugin started to open a\nhit: it claims that one-shot search-open arm (`R22`, `R37`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "machineId": {
         "type": "string"
       },
@@ -642,6 +667,1173 @@ export const pluginWireSchemas = {
     "required": [
       "accepted"
     ]
+  },
+  "DecimalPosition": {
+    "type": "string",
+    "maxLength": 20,
+    "minLength": 1,
+    "pattern": "^(0|[1-9][0-9]*)$"
+  },
+  "SessionPosition": {
+    "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "maxLength": 20,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "historyId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "const": "savedHistory"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "historyId",
+          "event"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "maxLength": 20,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "kind": {
+            "type": "string",
+            "const": "inMemoryRun"
+          },
+          "routerRunId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "routerRunId",
+          "event"
+        ]
+      }
+    ]
+  },
+  "SearchHitRef": {
+    "description": "One item a search returned (adopted `SearchHitRef`): its history, stable id, fixed place,\nand the saved event whose body matched.",
+    "type": "object",
+    "properties": {
+      "historyId": {
+        "type": "string"
+      },
+      "itemId": {
+        "type": "string"
+      },
+      "place": {
+        "type": "string",
+        "maxLength": 20,
+        "minLength": 1,
+        "pattern": "^(0|[1-9][0-9]*)$"
+      },
+      "revision": {
+        "type": "string",
+        "maxLength": 20,
+        "minLength": 1,
+        "pattern": "^(0|[1-9][0-9]*)$"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "historyId",
+      "itemId",
+      "place",
+      "revision"
+    ]
+  },
+  "SearchMatchedField": {
+    "description": "Which searched field of the item matched. A tool's output is never searched.",
+    "type": "string",
+    "enum": [
+      "userMessage",
+      "assistantText",
+      "toolRequest"
+    ]
+  },
+  "HitMatch": {
+    "description": "For a page around a search hit: whether the hit's item changed since the search.",
+    "type": "string",
+    "enum": [
+      "unchanged",
+      "changed"
+    ]
+  },
+  "PluginSearchRequest": {
+    "description": "One search as the user typed it. Each new query carries a larger `generation`; the shim\ncancels the older search and answers it as superseded.",
+    "type": "object",
+    "properties": {
+      "generation": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      },
+      "sessionId": {
+        "type": "string"
+      },
+      "words": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "sessionId",
+      "generation",
+      "words"
+    ]
+  },
+  "PluginSearchHit": {
+    "type": "object",
+    "properties": {
+      "cut": {
+        "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "maxLength": 20,
+                "minLength": 1,
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "historyId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "const": "savedHistory"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "historyId",
+              "event"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "event": {
+                "type": "string",
+                "maxLength": 20,
+                "minLength": 1,
+                "pattern": "^(0|[1-9][0-9]*)$"
+              },
+              "kind": {
+                "type": "string",
+                "const": "inMemoryRun"
+              },
+              "routerRunId": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "routerRunId",
+              "event"
+            ]
+          }
+        ]
+      },
+      "depthAtCut": {
+        "description": "1 is the newest whole message.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "hit": {
+        "description": "One item a search returned (adopted `SearchHitRef`): its history, stable id, fixed place,\nand the saved event whose body matched.",
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string"
+          },
+          "itemId": {
+            "type": "string"
+          },
+          "place": {
+            "type": "string",
+            "maxLength": 20,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "revision": {
+            "type": "string",
+            "maxLength": 20,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]*)$"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "historyId",
+          "itemId",
+          "place",
+          "revision"
+        ]
+      },
+      "matchedField": {
+        "description": "Which searched field of the item matched. A tool's output is never searched.",
+        "type": "string",
+        "enum": [
+          "userMessage",
+          "assistantText",
+          "toolRequest"
+        ]
+      },
+      "snippet": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "hit",
+      "matchedField",
+      "snippet",
+      "depthAtCut",
+      "cut"
+    ]
+  },
+  "PluginSearchOutcome": {
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "hits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "cut": {
+                  "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "event": {
+                          "type": "string",
+                          "maxLength": 20,
+                          "minLength": 1,
+                          "pattern": "^(0|[1-9][0-9]*)$"
+                        },
+                        "historyId": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "const": "savedHistory"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "historyId",
+                        "event"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "event": {
+                          "type": "string",
+                          "maxLength": 20,
+                          "minLength": 1,
+                          "pattern": "^(0|[1-9][0-9]*)$"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "const": "inMemoryRun"
+                        },
+                        "routerRunId": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "routerRunId",
+                        "event"
+                      ]
+                    }
+                  ]
+                },
+                "depthAtCut": {
+                  "description": "1 is the newest whole message.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "hit": {
+                  "description": "One item a search returned (adopted `SearchHitRef`): its history, stable id, fixed place,\nand the saved event whose body matched.",
+                  "type": "object",
+                  "properties": {
+                    "historyId": {
+                      "type": "string"
+                    },
+                    "itemId": {
+                      "type": "string"
+                    },
+                    "place": {
+                      "type": "string",
+                      "maxLength": 20,
+                      "minLength": 1,
+                      "pattern": "^(0|[1-9][0-9]*)$"
+                    },
+                    "revision": {
+                      "type": "string",
+                      "maxLength": 20,
+                      "minLength": 1,
+                      "pattern": "^(0|[1-9][0-9]*)$"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "historyId",
+                    "itemId",
+                    "place",
+                    "revision"
+                  ]
+                },
+                "matchedField": {
+                  "description": "Which searched field of the item matched. A tool's output is never searched.",
+                  "type": "string",
+                  "enum": [
+                    "userMessage",
+                    "assistantText",
+                    "toolRequest"
+                  ]
+                },
+                "snippet": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "hit",
+                "matchedField",
+                "snippet",
+                "depthAtCut",
+                "cut"
+              ]
+            }
+          },
+          "kind": {
+            "type": "string",
+            "const": "hits"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "hits",
+          "truncated"
+        ]
+      },
+      {
+        "description": "A newer search replaced this one; its results are never shown.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "superseded"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "failed"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "reason"
+        ]
+      }
+    ]
+  },
+  "PluginSearchResponse": {
+    "type": "object",
+    "properties": {
+      "generation": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      },
+      "outcome": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "hits": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "cut": {
+                      "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "event": {
+                              "type": "string",
+                              "maxLength": 20,
+                              "minLength": 1,
+                              "pattern": "^(0|[1-9][0-9]*)$"
+                            },
+                            "historyId": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "const": "savedHistory"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "historyId",
+                            "event"
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "event": {
+                              "type": "string",
+                              "maxLength": 20,
+                              "minLength": 1,
+                              "pattern": "^(0|[1-9][0-9]*)$"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "const": "inMemoryRun"
+                            },
+                            "routerRunId": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "routerRunId",
+                            "event"
+                          ]
+                        }
+                      ]
+                    },
+                    "depthAtCut": {
+                      "description": "1 is the newest whole message.",
+                      "type": "integer",
+                      "format": "uint32",
+                      "minimum": 0
+                    },
+                    "hit": {
+                      "description": "One item a search returned (adopted `SearchHitRef`): its history, stable id, fixed place,\nand the saved event whose body matched.",
+                      "type": "object",
+                      "properties": {
+                        "historyId": {
+                          "type": "string"
+                        },
+                        "itemId": {
+                          "type": "string"
+                        },
+                        "place": {
+                          "type": "string",
+                          "maxLength": 20,
+                          "minLength": 1,
+                          "pattern": "^(0|[1-9][0-9]*)$"
+                        },
+                        "revision": {
+                          "type": "string",
+                          "maxLength": 20,
+                          "minLength": 1,
+                          "pattern": "^(0|[1-9][0-9]*)$"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "historyId",
+                        "itemId",
+                        "place",
+                        "revision"
+                      ]
+                    },
+                    "matchedField": {
+                      "description": "Which searched field of the item matched. A tool's output is never searched.",
+                      "type": "string",
+                      "enum": [
+                        "userMessage",
+                        "assistantText",
+                        "toolRequest"
+                      ]
+                    },
+                    "snippet": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "hit",
+                    "matchedField",
+                    "snippet",
+                    "depthAtCut",
+                    "cut"
+                  ]
+                }
+              },
+              "kind": {
+                "type": "string",
+                "const": "hits"
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "hits",
+              "truncated"
+            ]
+          },
+          {
+            "description": "A newer search replaced this one; its results are never shown.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "superseded"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "failed"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "reason"
+            ]
+          }
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "generation",
+      "outcome"
+    ]
+  },
+  "PluginHitContextRequest": {
+    "description": "Read the whole messages around one hit for the plugin's own page.",
+    "type": "object",
+    "properties": {
+      "hit": {
+        "description": "One item a search returned (adopted `SearchHitRef`): its history, stable id, fixed place,\nand the saved event whose body matched.",
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string"
+          },
+          "itemId": {
+            "type": "string"
+          },
+          "place": {
+            "type": "string",
+            "maxLength": 20,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "revision": {
+            "type": "string",
+            "maxLength": 20,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]*)$"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "historyId",
+          "itemId",
+          "place",
+          "revision"
+        ]
+      },
+      "sessionId": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "sessionId",
+      "hit"
+    ]
+  },
+  "PluginContextRole": {
+    "type": "string",
+    "enum": [
+      "user",
+      "assistant",
+      "notice"
+    ]
+  },
+  "PluginContextRow": {
+    "type": "object",
+    "properties": {
+      "isHit": {
+        "type": "boolean"
+      },
+      "messageId": {
+        "type": "string"
+      },
+      "role": {
+        "type": "string",
+        "enum": [
+          "user",
+          "assistant",
+          "notice"
+        ]
+      },
+      "text": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "messageId",
+      "role",
+      "text",
+      "isHit"
+    ]
+  },
+  "PluginHitContextOutcome": {
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "hit": {
+            "description": "For a page around a search hit: whether the hit's item changed since the search.",
+            "type": "string",
+            "enum": [
+              "unchanged",
+              "changed"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "const": "context"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "isHit": {
+                  "type": "boolean"
+                },
+                "messageId": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "user",
+                    "assistant",
+                    "notice"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "messageId",
+                "role",
+                "text",
+                "isHit"
+              ]
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "rows",
+          "hit"
+        ]
+      },
+      {
+        "description": "The hit's item was removed, or its history replaced, since the search.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "expired"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "failed"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "reason"
+        ]
+      }
+    ]
+  },
+  "PluginHitContextResponse": {
+    "type": "object",
+    "properties": {
+      "outcome": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "hit": {
+                "description": "For a page around a search hit: whether the hit's item changed since the search.",
+                "type": "string",
+                "enum": [
+                  "unchanged",
+                  "changed"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "const": "context"
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "isHit": {
+                      "type": "boolean"
+                    },
+                    "messageId": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "user",
+                        "assistant",
+                        "notice"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "messageId",
+                    "role",
+                    "text",
+                    "isHit"
+                  ]
+                }
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "rows",
+              "hit"
+            ]
+          },
+          {
+            "description": "The hit's item was removed, or its history replaced, since the search.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "expired"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "failed"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "reason"
+            ]
+          }
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "outcome"
+    ]
+  },
+  "PluginOpenHitRequest": {
+    "description": "Ask to open a hit in the transcript. Only hits at most 600 messages deep at the search's\ncut may be opened (`A16`); the shim arms one bounded first response for one native load.",
+    "type": "object",
+    "properties": {
+      "depthAtCut": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "hit": {
+        "description": "One item a search returned (adopted `SearchHitRef`): its history, stable id, fixed place,\nand the saved event whose body matched.",
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string"
+          },
+          "itemId": {
+            "type": "string"
+          },
+          "place": {
+            "type": "string",
+            "maxLength": 20,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "revision": {
+            "type": "string",
+            "maxLength": 20,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]*)$"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "historyId",
+          "itemId",
+          "place",
+          "revision"
+        ]
+      },
+      "sessionId": {
+        "type": "string"
+      },
+      "witnessedCutN": {
+        "type": "string",
+        "maxLength": 20,
+        "minLength": 1,
+        "pattern": "^(0|[1-9][0-9]*)$"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "sessionId",
+      "hit",
+      "depthAtCut",
+      "witnessedCutN"
+    ]
+  },
+  "PluginOpenHitOutcome": {
+    "oneOf": [
+      {
+        "description": "One first-page load acknowledged with `load_token` receives the bounded first response.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "armed"
+          },
+          "loadToken": {
+            "type": "string"
+          },
+          "messageId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "loadToken",
+          "messageId"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "depth": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "const": "tooDeep"
+          },
+          "limit": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "depth",
+          "limit"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "refused"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "reason"
+        ]
+      }
+    ]
+  },
+  "PluginOpenHitResponse": {
+    "type": "object",
+    "properties": {
+      "outcome": {
+        "oneOf": [
+          {
+            "description": "One first-page load acknowledged with `load_token` receives the bounded first response.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "armed"
+              },
+              "loadToken": {
+                "type": "string"
+              },
+              "messageId": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "loadToken",
+              "messageId"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "depth": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "const": "tooDeep"
+              },
+              "limit": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "depth",
+              "limit"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "refused"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "reason"
+            ]
+          }
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "outcome"
+    ]
+  },
+  "PluginSearchOpenEvent": {
+    "description": "How a claimed search-open load ended, sent to the plugin as an event.",
+    "oneOf": [
+      {
+        "description": "The bounded first response holds every message down to the hit.",
+        "type": "object",
+        "properties": {
+          "hitDepth": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "const": "opened"
+          },
+          "loadToken": {
+            "type": "string"
+          },
+          "messageId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "sessionId",
+          "loadToken",
+          "messageId",
+          "hitDepth"
+        ]
+      },
+      {
+        "description": "The hit moved deeper than the limit at the fresh cut; an ordinary page was served.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "declinedTooDeep"
+          },
+          "limit": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "loadToken": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "sessionId",
+          "loadToken",
+          "limit"
+        ]
+      },
+      {
+        "description": "The arm retired without opening (aborted load, expired arm or failed read).",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "retired"
+          },
+          "loadToken": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "sessionId",
+          "loadToken",
+          "reason"
+        ]
+      }
+    ]
   }
 } as const;
 
@@ -662,11 +1854,24 @@ export const switchboardPluginRpcContract = {
       input: pluginWireSchemas.PluginWitnessAnswerRequest,
       output: pluginWireSchemas.PluginWitnessAnswerResponse,
     },
+    search: {
+      input: pluginWireSchemas.PluginSearchRequest,
+      output: pluginWireSchemas.PluginSearchResponse,
+    },
+    hitContext: {
+      input: pluginWireSchemas.PluginHitContextRequest,
+      output: pluginWireSchemas.PluginHitContextResponse,
+    },
+    openHit: {
+      input: pluginWireSchemas.PluginOpenHitRequest,
+      output: pluginWireSchemas.PluginOpenHitResponse,
+    },
   },
   events: {
     statusChanged: { schema: pluginWireSchemas.PluginStatusResponse },
     stale: { schema: pluginWireSchemas.PluginStaleEvent },
     witnessBegin: { schema: pluginWireSchemas.PluginWitnessBeginEvent },
     witnessCheck: { schema: pluginWireSchemas.PluginWitnessCheckEvent },
+    searchOpen: { schema: pluginWireSchemas.PluginSearchOpenEvent },
   },
 } as const;

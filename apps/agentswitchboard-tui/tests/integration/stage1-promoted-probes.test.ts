@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "#gateway/effect-runtime";
-import { createGatewayClient, type GatewayPageResult } from "#gateway/transport/gateway-client";
+import { createGatewayClient } from "#gateway/transport/gateway-client";
+import { fakeGatewayPages, type FakePageCall } from "#app/opencode/fake-gateway-pages";
 import type { GatewayRecord } from "#gateway/transport/gateway-frames";
 import { fixtureDirectory, fixtureSession, fixtureSessionId } from "#app/session/fixture-display";
 import {
@@ -57,34 +58,10 @@ function makeSparseRecords(count: number, step = 4n): GatewayRecord[] {
 
 function makeScriptedPageReader(records: readonly GatewayRecord[]): {
   readonly reader: GatewayPageReader;
-  readonly requests: { readonly beforeSequence?: bigint; readonly limit: number }[];
+  readonly requests: FakePageCall[];
 } {
-  const requests: { readonly beforeSequence?: bigint; readonly limit: number }[] = [];
-  const reader: GatewayPageReader = {
-    async readPage(query): Promise<GatewayPageResult> {
-      requests.push(query);
-      const eligible =
-        query.beforeSequence !== undefined
-          ? records.filter((rec) => rec.sequence < query.beforeSequence!)
-          : records;
-      const start = Math.max(0, eligible.length - query.limit);
-      const items = eligible.slice(start);
-      return {
-        target,
-        epoch: 1n,
-        asOfSequence: records.at(-1)?.sequence ?? 0n,
-        items,
-        hasMore: start > 0,
-        ...(items.length > 0
-          ? {
-              oldestSequence: items[0]!.sequence,
-              newestSequence: items.at(-1)!.sequence,
-            }
-          : {}),
-      };
-    },
-  };
-  return { reader, requests };
+  const { reader, calls } = fakeGatewayPages(records);
+  return { reader, requests: calls };
 }
 
 describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim + gate + plugin", () => {
@@ -384,6 +361,9 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
               answers.push(input);
               return { accepted: true };
             },
+            search: () => Promise.reject(new Error("search is not part of this probe")),
+            hitContext: () => Promise.reject(new Error("search is not part of this probe")),
+            openHit: () => Promise.reject(new Error("search is not part of this probe")),
           }),
         },
         data: {

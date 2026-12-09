@@ -6,6 +6,7 @@ import {
   type GatewayPageReader,
 } from "#app/opencode/publication-gate";
 import type { TranscriptEvent } from "#app/session/session-attachment";
+import { okPageReply } from "#app/opencode/fake-gateway-pages";
 
 const binding = {
   machineId: "local-gateway",
@@ -70,17 +71,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
 
     const pageReader: GatewayPageReader = {
       async readPage() {
-        return {
-          target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f1" },
-          epoch: 1n,
-          asOfSequence: 20n,
-          items: [
-            { sequence: 20n, event: { kind: "sessionItem", item: makeAssistantItem("a1", "grp_1", "1", "Initial row") } },
-          ],
-          hasMore: false,
-          oldestSequence: 20n,
-          newestSequence: 20n,
-        };
+        return okPageReply({ asOf: 20n, items: [makeAssistantItem("a1", "grp_1", "1", "Initial row")] });
       },
     };
 
@@ -166,30 +157,14 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
 
     const pageReader: GatewayPageReader = {
       async readPage(query) {
-        if (query.beforeSequence !== undefined) {
-          return {
-            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f2" },
-            epoch: 1n,
-            asOfSequence: 30n,
-            items: [
-              { sequence: 10n, event: { kind: "sessionItem", item: makeAssistantItem("a0", "grp_0", "1", "Older row 10") } },
-            ],
-            hasMore: false,
-            oldestSequence: 10n,
-            newestSequence: 10n,
-          };
+        if (query.selector.kind === "olderThan") {
+          return okPageReply({ asOf: 30n, items: [makeAssistantItem("a0", "grp_0", "1", "Older row 10")] });
         }
-        return {
-          target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f2" },
-          epoch: 1n,
-          asOfSequence: 30n,
-          items: [
-            { sequence: 30n, event: { kind: "sessionItem", item: makeAssistantItem("a1", "grp_1", "2", "Latest row 30") } },
-          ],
-          hasMore: true,
-          oldestSequence: 30n,
-          newestSequence: 30n,
-        };
+        return okPageReply({
+          asOf: 30n,
+          items: [makeAssistantItem("a1", "grp_1", "2", "Latest row 30")],
+          olderFrom: "2",
+        });
       },
     };
 
@@ -310,32 +285,16 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
       async readPage() {
         callNumber += 1;
         if (callNumber === 1) {
-          return {
-            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f3" },
-            epoch: 1n,
-            asOfSequence: 20n,
-            items: [
-              { sequence: 20n, event: { kind: "sessionItem", item: makeAssistantItem("a1", "grp_1", "1", "Baseline cut 20") } },
-            ],
-            hasMore: false,
-            oldestSequence: 20n,
-            newestSequence: 20n,
-          };
+          return okPageReply({ asOf: 20n, items: [makeAssistantItem("a1", "grp_1", "1", "Baseline cut 20")] });
         }
         await new Promise<void>((resolve) => {
           resolveHeldRead = resolve;
         });
-        return {
-          target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_f3" },
-          epoch: 1n,
-          asOfSequence: 99n,
-          items: [
-            { sequence: 99n, event: { kind: "sessionItem", item: makeAssistantItem("a_stale", "grp_stale", "2", "Escaped stale body 99") } },
-          ],
-          hasMore: true,
-          oldestSequence: 99n,
-          newestSequence: 99n,
-        };
+        return okPageReply({
+          asOf: 99n,
+          items: [makeAssistantItem("a_stale", "grp_stale", "2", "Escaped stale body 99")],
+          olderFrom: "2",
+        });
       },
     };
 

@@ -5,6 +5,7 @@ import type { GatewayFrame, GatewayRecord, GatewayTarget } from "#gateway/transp
 import type { InspectSession } from "#gateway/contract/generated-contract";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
 import { SessionPublicationGate } from "#app/opencode/publication-gate";
+import { fakeGatewayPages, okPageReply } from "#app/opencode/fake-gateway-pages";
 import { createGatewayAttachment } from "#app/session/gateway-attachment";
 import { SessionProjection } from "#app/session/session-projection";
 
@@ -39,14 +40,9 @@ function createControlledClient(...observations: readonly GatewayFrame[]): Gatew
   return {
     inspect: () => Effect.succeed(inspection),
     observe: () => Effect.succeed(feed()),
-    readPage: () =>
-      Effect.succeed({
-        target,
-        epoch: 1n,
-        asOfSequence: 1n,
-        items: [],
-        hasMore: false,
-      }),
+    readPage: () => Effect.succeed(okPageReply({ asOf: 1n, items: [] })),
+    search: () => Effect.succeed({ kind: "ok", hits: [], truncated: false }),
+    stats: () => Effect.die("stats are not part of this check"),
   };
 }
 
@@ -320,17 +316,7 @@ test("F2 (R23 + R53): multi-part Router group derives real part ordinal and pres
       attachmentId: "a1",
       historyId: "h1",
     },
-    pageReader: {
-      readPage: async () => ({
-        target,
-        epoch: 1n,
-        asOfSequence: 40n,
-        items: historyRecords,
-        hasMore: false,
-        oldestSequence: 10n,
-        newestSequence: 40n,
-      }),
-    },
+    pageReader: fakeGatewayPages(historyRecords, { asOf: () => 40n }).reader,
     fallbackPauseMs: 0,
     channel: {
       enabled: () => false,

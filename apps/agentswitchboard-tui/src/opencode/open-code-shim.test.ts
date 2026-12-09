@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { OpenCode } from "#opencode-client";
-import type { GatewayPageResult } from "#gateway/transport/gateway-client";
 import type { GatewayRecord } from "#gateway/transport/gateway-frames";
+import { fakeGatewayPages, fakeTarget, type FakePageCall } from "#app/opencode/fake-gateway-pages";
 import { fixtureDirectory, fixtureSession, fixtureSessionId } from "#app/session/fixture-display";
 import {
   installLaunchTransport,
@@ -23,11 +23,6 @@ import {
   type PluginWitnessCheckEvent,
 } from "#app/plugins/generated-plugin-contract";
 
-const target = {
-  endpoint: { serviceId: "00000000-0000-4000-8000-000000000001", endpointId: "claude-local" },
-  sessionId: fixtureSessionId,
-};
-
 function makeRecords(count: number): GatewayRecord[] {
   return Array.from({ length: count }, (_, idx) => ({
     sequence: BigInt((idx + 1) * 3), // sparse positions!
@@ -44,34 +39,9 @@ function makeRecords(count: number): GatewayRecord[] {
 
 function makeGatewayPageReader(records: readonly GatewayRecord[]): {
   readonly reader: GatewayPageReader;
-  readonly calls: { readonly beforeSequence?: bigint; readonly limit: number }[];
+  readonly calls: FakePageCall[];
 } {
-  const calls: { readonly beforeSequence?: bigint; readonly limit: number }[] = [];
-  const reader: GatewayPageReader = {
-    async readPage(query): Promise<GatewayPageResult> {
-      calls.push(query);
-      const matching =
-        query.beforeSequence !== undefined
-          ? records.filter((rec) => rec.sequence < query.beforeSequence!)
-          : records;
-      const start = Math.max(0, matching.length - query.limit);
-      const items = matching.slice(start);
-      return {
-        target,
-        epoch: 1n,
-        asOfSequence: records.at(-1)?.sequence ?? 0n,
-        items,
-        hasMore: start > 0,
-        ...(items.length > 0
-          ? {
-              oldestSequence: items[0]!.sequence,
-              newestSequence: items.at(-1)!.sequence,
-            }
-          : {}),
-      };
-    },
-  };
-  return { reader, calls };
+  return fakeGatewayPages(records);
 }
 
 const defaultBinding = {
@@ -469,14 +439,21 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
       expect(soloMsg?.type === "assistant" ? soloMsg.content.length : 0).toBe(97);
       expect(soloPage.nextCursor).toBeUndefined();
 
-      // 3. Fail-closed control: when safety budget is exhausted before boundary is proven, return 503 (never partial 200!).
+      // 3. Fail-closed control: when the Gateway refuses the newest message as too large to send
+      // whole, the screen gets 503 and nothing of it (never a partial 200).
       const cappedGate = new SessionPublicationGate({
         sessionId: fixtureSessionId,
         sessionTitle: fixtureSession.title,
         binding: defaultBinding,
-        pageReader: makeGatewayPageReader(allRecords).reader,
+        pageReader: fakeGatewayPages(allRecords, {
+          reply: () => ({
+            kind: "messageTooLarge",
+            target: fakeTarget,
+            neededBytes: 5_000_000,
+            limitBytes: 1_376_256,
+          }),
+        }).reader,
         fallbackPauseMs: 0,
-        maxGatewayPageCalls: 1,
         channel: noPluginChannel,
       });
       const cappedRes = await cappedGate.handlePageRequest({ limit: 1, order: "desc" });
@@ -588,5 +565,47 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
     expect(gate.isPositionFrozen()).toBe(false);
     expect(gate.getConfirmedPosition()).toBe(6n);
     expect(publishedLive).toEqual([9n, 12n]);
+  });
+
+  test("R35: an ordinary page asks the Gateway once for at most 200 whole messages; 201 is refused with zero reads", async (): Promise<void> => {
+    const { reader, calls } = makeGatewayPageReader(makeRecords(300));
+    const gate = new SessionPublicationGate({
+      sessionId: fixtureSessionId,
+      sessionTitle: fixtureSession.title,
+      binding: defaultBinding,
+      pageReader: reader,
+      fallbackPauseMs: 0,
+      channel: {
+        enabled: () => false,
+        emitBegin: () => {},
+        emitCheck: () => {},
+        emitStale: () => {},
+        publishLiveEvent: () => {},
+      },
+    });
+    const events = new OpenCodeStream((): void => {}, { directory: fixtureDirectory });
+    const shim = createOpenCodeShimWithController({
+      events,
+      publicationGate: gate,
+      attached: fixtureSession,
+      temporaryDirectory: "/tmp/r35",
+      trace: (): void => {},
+    });
+    const transport = installLaunchTransport(shim.fetch, (): void => {});
+    try {
+      const refused = await fetch(`${syntheticOrigin}/api/session/${fixtureSessionId}/message?limit=201`);
+      expect(refused.status).toBe(400);
+      expect(calls).toHaveLength(0);
+
+      const page = await fetch(`${syntheticOrigin}/api/session/${fixtureSessionId}/message?limit=200`);
+      expect(page.status).toBe(200);
+      const body = (await page.json()) as { readonly data: readonly unknown[]; readonly cursor: { readonly next?: string } };
+      expect(body.data).toHaveLength(200);
+      expect(body.cursor.next).toBeDefined();
+      // One read for the one page: no open-all, no prefetch of the older 100.
+      expect(calls).toEqual([{ selector: { kind: "newest" }, messageLimit: 200 }]);
+    } finally {
+      transport.close();
+    }
   });
 });

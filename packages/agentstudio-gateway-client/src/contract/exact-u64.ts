@@ -51,6 +51,18 @@ const wireU64Paths: readonly (readonly PathSegment[])[] = [
   ["result", "structuredContent", "events", "*", "event", "replayEpoch"],
   ["result", "structuredContent", "items", "*", "sequence"],
   ["result", "structuredContent", "items", "*", "event", "replayEpoch"],
+  ...[
+    "pageRequestsTotal",
+    "sourceReadsTotal",
+    "sourceCancelsTotal",
+    "searchRequestsTotal",
+    "activeSlots",
+    "copyBytesCurrent",
+    "copyBytesPeak",
+    "unloadedChangesCurrent",
+    "dirtyRangesMarkedTotal",
+    "sessionsCached",
+  ].map((counter) => ["result", "structuredContent", counter]),
 ];
 
 function isWireU64Path(path: readonly (string | number)[]): boolean {

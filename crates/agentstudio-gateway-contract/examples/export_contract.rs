@@ -1,11 +1,21 @@
 use std::io;
 
-use agentstudio_gateway_contract::local_gateway_wire::{
-    EndedFrame, EnvelopeRefusal, GapFrame, HeartbeatFrame, ItemFrame, PluginApprovalState,
-    PluginLinkState, PluginStaleEvent, PluginStatusRequest, PluginStatusResponse,
-    PluginWitnessAckRequest, PluginWitnessAckResponse, PluginWitnessAnswerRequest,
-    PluginWitnessAnswerResponse, PluginWitnessBeginEvent, PluginWitnessCheckEvent,
-    ProtocolErrorFrame, ReadPageArguments, ReadPageResult, SnapshotEndFrame,
+use agentstudio_gateway_contract::{
+    local_gateway_wire::{
+        EndedFrame, EnvelopeRefusal, GapFrame, HeartbeatFrame, ItemFrame, PluginApprovalState,
+        PluginLinkState, PluginStaleEvent, PluginStatusRequest, PluginStatusResponse,
+        PluginWitnessAckRequest, PluginWitnessAckResponse, PluginWitnessAnswerRequest,
+        PluginWitnessAnswerResponse, PluginWitnessBeginEvent, PluginWitnessCheckEvent,
+        ProtocolErrorFrame, SnapshotEndFrame,
+    },
+    plugin_search_wire::{
+        PluginHitContextRequest, PluginHitContextResponse, PluginOpenHitRequest,
+        PluginOpenHitResponse, PluginSearchOpenEvent, PluginSearchRequest, PluginSearchResponse,
+    },
+    session_read_wire::{
+        GatewayCounters, GatewayStatsArguments, ReadPageArguments, ReadPageReply, SearchArguments,
+        SearchReply,
+    },
 };
 use schemars::{JsonSchema, schema_for};
 
@@ -20,7 +30,11 @@ struct LocalFrameSchemas {
     ended: EndedFrame,
     protocol_error: ProtocolErrorFrame,
     read_page_arguments: ReadPageArguments,
-    read_page_result: ReadPageResult,
+    read_page_reply: ReadPageReply,
+    search_arguments: SearchArguments,
+    search_reply: SearchReply,
+    gateway_stats_arguments: GatewayStatsArguments,
+    gateway_counters: GatewayCounters,
     plugin_link_state: PluginLinkState,
     plugin_approval_state: PluginApprovalState,
     plugin_status_request: PluginStatusRequest,
@@ -32,6 +46,13 @@ struct LocalFrameSchemas {
     plugin_witness_check_event: PluginWitnessCheckEvent,
     plugin_witness_answer_request: PluginWitnessAnswerRequest,
     plugin_witness_answer_response: PluginWitnessAnswerResponse,
+    plugin_search_request: PluginSearchRequest,
+    plugin_search_response: PluginSearchResponse,
+    plugin_hit_context_request: PluginHitContextRequest,
+    plugin_hit_context_response: PluginHitContextResponse,
+    plugin_open_hit_request: PluginOpenHitRequest,
+    plugin_open_hit_response: PluginOpenHitResponse,
+    plugin_search_open_event: PluginSearchOpenEvent,
 }
 
 fn main() -> Result<(), serde_json::Error> {
