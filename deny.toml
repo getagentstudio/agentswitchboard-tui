@@ -2,13 +2,23 @@
 all-features = true
 
 [advisories]
-ignore = []
+# Unmaintained, with no safe upgrade, and reached only through tokio-quiche's
+# `foundations` dependency (D2, D3: stock tokio-quiche, no fork). Revisit
+# when tokio-quiche drops or replaces `foundations`.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono, via tokio-quiche -> foundations -> slog-term; no safe upgrade" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime, via tokio-quiche -> foundations; no safe upgrade" },
+    { id = "RUSTSEC-2024-0320", reason = "yaml-rust, via tokio-quiche -> foundations -> serde_yaml; no safe upgrade" },
+]
 
 [licenses]
 # Every workspace crate is `publish = false`; only dependencies need a license.
 private = { ignore = true }
 allow = [
     "Apache-2.0",
+    # tokio-quiche, quiche and their sibling crates (octets, qlog,
+    # datagram-socket, task-killswitch): the stock QUIC stack D2/D3 chose.
+    "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
     "MIT",
