@@ -288,22 +288,18 @@ export class SessionPublicationGate {
     return this.runSerializedBody(async () => {
       const group = this.createLoadGroup("first", 0n);
       this.activeFirstGroup = group;
-
       try {
         const acked = await this.witness.beginLoadHandshake(group);
         if (!this.isGroupLive(group)) {
-          this.retireGroup(group);
-          if (this.activeFirstGroup?.id === group.id) this.activeFirstGroup = undefined;
+          this.retireFirstGroup(group);
           return { status: 503, error: "First page load retired during handshake" };
         }
         if (!acked) {
-          this.retireGroup(group);
-          this.activeFirstGroup = undefined;
+          this.retireFirstGroup(group);
           this.witness.freezePosition();
           this.options.channel.emitStale(this.options.sessionId, "first-load-ack-declined", true);
           return { status: 503, error: "Witness declined or timed out before first page body" };
         }
-
         const fetched = await fetchWholeMessagePage({
           pageReader: this.options.pageReader,
           defaultEpoch: this.currentEpoch,
@@ -316,13 +312,11 @@ export class SessionPublicationGate {
         });
         this.gatewayPageRequests += fetched.gatewayCalls;
         if (!this.isGroupLive(group)) {
-          this.retireGroup(group);
-          if (this.activeFirstGroup?.id === group.id) this.activeFirstGroup = undefined;
+          this.retireFirstGroup(group);
           return { status: 503, error: "First page load retired before body release" };
         }
         if (!fetched.ok) {
-          this.retireGroup(group);
-          this.activeFirstGroup = undefined;
+          this.retireFirstGroup(group);
           this.witness.freezePosition();
           return { status: 503, error: fetched.error };
         }
@@ -330,14 +324,12 @@ export class SessionPublicationGate {
         const messagesAsc = typeFilter
           ? fetched.messagesAsc.filter((msg) => msg.type === typeFilter)
           : fetched.messagesAsc;
-
         for (const msg of messagesAsc) {
           group.seenMessageIds.add(msg.id);
           group.emittedMessagesAsc.push(msg);
         }
         group.moreAfterLoad = fetched.hasMore;
         group.endedHistory = !fetched.hasMore;
-
         const nextCursor =
           fetched.hasMore && fetched.oldestSequence !== undefined
             ? this.cursors.mint({
@@ -348,14 +340,12 @@ export class SessionPublicationGate {
                 beforeSequence: fetched.oldestSequence,
               })
             : undefined;
-
         this.currentScreenMessagesAsc = [...messagesAsc];
         this.currentScreenMore = fetched.hasMore;
         this.loadedMessageIds.clear();
         for (const msg of messagesAsc) this.loadedMessageIds.add(msg.id);
         this.liveBarrier.markTextUnsafeForDelta();
         this.liveBarrier.seedLoadedTextBaselines(messagesAsc);
-
         const data = order === "desc" ? [...messagesAsc].reverse() : [...messagesAsc];
         if (this.options.channel.enabled()) {
           this.scheduleGroupWitness(group, fetched.asOfSequence);
@@ -365,11 +355,9 @@ export class SessionPublicationGate {
           this.witness.advanceConfirmedWithoutPlugin(fetched.asOfSequence);
           this.releaseHeldLiveEvents(fetched.asOfSequence);
         }
-
         return { status: 200, data, nextCursor, groupId: group.id, cutSequence: fetched.asOfSequence };
       } catch (error) {
-        this.retireGroup(group);
-        this.activeFirstGroup = undefined;
+        this.retireFirstGroup(group);
         throw error;
       }
     });
@@ -387,27 +375,27 @@ export class SessionPublicationGate {
 
     if (cursor.role === "published") {
       cursor.consumed = true;
-      if (this.activeOlderGroup) {
-        this.retireGroup(this.activeOlderGroup);
-        this.activeOlderGroup = undefined;
-      }
+      if (this.activeOlderGroup) this.retireOlderGroup(this.activeOlderGroup, false);
       return this.runSerializedBody(async () => {
         const group = this.createLoadGroup("older", cursor.cutSequence, this.loadedMessageIds);
         this.activeOlderGroup = group;
-        const acked = await this.witness.beginLoadHandshake(group);
-        if (!this.isGroupLive(group)) {
-          this.retireGroup(group);
-          if (this.activeOlderGroup?.id === group.id) this.activeOlderGroup = undefined;
-          return { status: 503, error: "Older page load retired during handshake" };
+        try {
+          const acked = await this.witness.beginLoadHandshake(group);
+          if (!this.isGroupLive(group)) {
+            this.retireOlderGroup(group, true);
+            return { status: 503, error: "Older page load retired during handshake" };
+          }
+          if (!acked) {
+            this.retireOlderGroup(group, true);
+            this.options.channel.emitStale(this.options.sessionId, "older-load-ack-declined", true);
+            return { status: 503, error: "Witness declined or timed out before older page body" };
+          }
+          group.state = "streaming";
+          return await this.serveOlderGroupStep(group, cursor.beforeSequence, limit, order, typeFilter, signal);
+        } catch (error) {
+          this.retireOlderGroup(group, true);
+          throw error;
         }
-        if (!acked) {
-          this.retireGroup(group);
-          this.activeOlderGroup = undefined;
-          this.options.channel.emitStale(this.options.sessionId, "older-load-ack-declined", true);
-          return { status: 503, error: "Witness declined or timed out before older page body" };
-        }
-        group.state = "streaming";
-        return this.serveOlderGroupStep(group, cursor.beforeSequence, limit, order, typeFilter, signal);
       });
     }
 
@@ -418,7 +406,12 @@ export class SessionPublicationGate {
     }
     cursor.consumed = true;
     group.step += 1;
-    return this.serveOlderGroupStep(group, cursor.beforeSequence, limit, order, typeFilter, signal);
+    try {
+      return await this.serveOlderGroupStep(group, cursor.beforeSequence, limit, order, typeFilter, signal);
+    } catch (error) {
+      this.retireOlderGroup(group, true);
+      throw error;
+    }
   }
 
   private async serveOlderGroupStep(
@@ -443,8 +436,7 @@ export class SessionPublicationGate {
     });
     this.gatewayPageRequests += stepResult.gatewayCalls;
     if (!stepResult.ok || !this.isGroupLive(group)) {
-      this.retireGroup(group);
-      if (this.activeOlderGroup?.id === group.id) this.activeOlderGroup = undefined;
+      this.retireOlderGroup(group, true);
       return {
         status: 503,
         error: stepResult.ok ? "Older page load retired before body release" : stepResult.error,
@@ -564,6 +556,19 @@ export class SessionPublicationGate {
       applyLiveEntryToScreenMessages(this.currentScreenMessagesAsc, event.entry);
     }
     this.options.channel.publishLiveEvent(this.options.sessionId, event);
+  }
+
+  private retireFirstGroup(group: LoadGroup): void {
+    this.retireGroup(group);
+    if (this.activeFirstGroup?.id === group.id) this.activeFirstGroup = undefined;
+  }
+
+  private retireOlderGroup(group: LoadGroup, drainIfUnblocked: boolean): void {
+    this.retireGroup(group);
+    if (this.activeOlderGroup?.id === group.id) this.activeOlderGroup = undefined;
+    if (drainIfUnblocked && !this.hasActiveUnwitnessedBody() && !this.witness.isPositionFrozen() && this.liveBarrier.getHeldCount() > 0) {
+      this.drainAndRewitness(this.witness.getConfirmedPosition());
+    }
   }
 
   private retireGroup(group: LoadGroup | undefined): void {

@@ -172,6 +172,140 @@ async fn real_socket_refuses_oversized_first_item_as_protocol_error_with_zero_pa
 }
 
 #[tokio::test]
+async fn real_socket_delivers_384_kib_item_in_single_sse_frame_without_splitting() {
+    use agentstudio_gateway_contract::observation_records::{
+        OrderedRecord, RawRouterItem, TranscriptEvent,
+    };
+    use serde_json::value::RawValue;
+
+    const ITEM_LIMIT_BYTES: usize = 384 * 1024;
+    let prefix = r#"{"id":"item_limit_384k","turn":"t_limit","order":"1","firstSeenAtMs":1700000000000,"body":{"kind":"user","body":{"kind":"message","sender":"","text":{"cut":false,"text":""#;
+    let suffix = r#""}}}}"#;
+    let filler_len = ITEM_LIMIT_BYTES - prefix.len() - suffix.len();
+    let expected_item_json = format!("{prefix}{}{suffix}", "a".repeat(filler_len));
+    assert_eq!(expected_item_json.len(), ITEM_LIMIT_BYTES);
+
+    let raw = RawValue::from_string(expected_item_json.clone()).unwrap();
+    let source = Arc::new(FixtureSessionSource::from_records(
+        1,
+        vec![OrderedRecord {
+            sequence: 10,
+            event: TranscriptEvent::SessionItem {
+                item: RawRouterItem::from_raw(raw),
+            },
+        }],
+    ));
+
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = directory.path().join("gateway.sock");
+    let stop = CancellationToken::new();
+    let target = fixture_target();
+    let server = GatewayServer::bind(&socket, source, target.clone())
+        .await
+        .unwrap();
+    let serving = tokio::spawn(server.serve(stop.clone()));
+
+    let observe_body = serde_json::json!({
+        "jsonrpc": "2.0", "id": "v4-384k-observe", "method": "tools/call",
+        "params": {
+            "name": "events_observe",
+            "arguments": { "target": target, "timeoutSeconds": 10, "maxEvents": 16, "maxBytes": 1_048_576 }
+        }
+    })
+    .to_string();
+    let observe_request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: gateway\r\nAgentStudio-Wire-Version: 1\r\nAccept: text/event-stream\r\nContent-Length: {}\r\n\r\n{observe_body}",
+        observe_body.len()
+    );
+    let mut peer = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    peer.write_all(observe_request.as_bytes()).await.unwrap();
+    let mut raw_stream = Vec::new();
+    let mut chunk = vec![0_u8; 65_536];
+    time::timeout(Duration::from_secs(3), async {
+        loop {
+            let read = peer.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "SSE stream ended before snapshotEnd");
+            raw_stream.extend_from_slice(&chunk[..read]);
+            if String::from_utf8_lossy(&raw_stream).contains("event: snapshotEnd\n") {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    drop(peer);
+
+    let sse = String::from_utf8(raw_stream).unwrap();
+    assert!(sse.starts_with("HTTP/1.1 200 OK"));
+    assert!(!sse.contains("event: protocolError"));
+    let item_frames: Vec<&str> = sse
+        .split("\n\n")
+        .filter(|block| block.contains("event: item\n"))
+        .collect();
+    assert_eq!(
+        item_frames.len(),
+        1,
+        "384 KiB item must arrive in exactly 1 SSE frame"
+    );
+    let data_line = item_frames[0]
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap();
+    assert!(data_line.contains(&expected_item_json));
+    #[derive(serde::Deserialize)]
+    struct RawEventEnvelope {
+        item: Box<RawValue>,
+    }
+    #[derive(serde::Deserialize)]
+    struct RawRecordEnvelope {
+        event: RawEventEnvelope,
+    }
+    #[derive(serde::Deserialize)]
+    struct RawSseFrameEnvelope {
+        record: RawRecordEnvelope,
+    }
+    let parsed_frame: RawSseFrameEnvelope = serde_json::from_str(data_line).unwrap();
+    assert_eq!(parsed_frame.record.event.item.get().len(), ITEM_LIMIT_BYTES);
+    assert_eq!(parsed_frame.record.event.item.get(), expected_item_json);
+
+    // Also verify session_read_page returns the exact 384 KiB item intact.
+    let page_body = serde_json::json!({
+        "jsonrpc": "2.0", "id": "v4-384k-page", "method": "tools/call",
+        "params": { "name": "session_read_page", "arguments": { "target": target, "limit": 5 } }
+    })
+    .to_string();
+    let page_raw = exchange(&socket, &unary_request(&page_body)).await;
+    assert!(page_raw.starts_with("HTTP/1.1 200 OK"));
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawPageContent {
+        items: Vec<RawRecordEnvelope>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawPageResultEnvelope {
+        structured_content: RawPageContent,
+    }
+    #[derive(serde::Deserialize)]
+    struct RawRpcPageEnvelope {
+        result: RawPageResultEnvelope,
+    }
+    let page_json: RawRpcPageEnvelope =
+        serde_json::from_str(page_raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(page_json.result.structured_content.items.len(), 1);
+    let page_item_raw = page_json.result.structured_content.items[0]
+        .event
+        .item
+        .get();
+    assert_eq!(page_item_raw.len(), ITEM_LIMIT_BYTES);
+    assert_eq!(page_item_raw, expected_item_json);
+
+    stop.cancel();
+    serving.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn real_socket_serves_stage1_fixture_pages_and_cancels_source_on_mid_history_close() {
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();

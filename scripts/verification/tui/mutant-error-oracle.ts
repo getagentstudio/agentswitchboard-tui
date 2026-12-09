@@ -10,6 +10,10 @@ import { join } from "node:path";
  *
  * Unrelated setup/cleanup/runtime errors carrying the same mutant path are rejected.
  */
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export function isBlockedEffectMutantError(
   event: Record<string, unknown>,
   mutantDir: string,
@@ -22,8 +26,8 @@ export function isBlockedEffectMutantError(
   } catch {
     return false;
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
-  const tags = parsed as Record<string, unknown>;
+  if (!isObjectRecord(parsed)) return false;
+  const tags = parsed;
   if (tags.component !== "plugin" || tags.stage !== "read") return false;
 
   const expectedEntrypoint = `file://${join(mutantDir, "tui.tsx")}`;

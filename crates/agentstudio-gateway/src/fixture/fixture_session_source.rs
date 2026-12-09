@@ -97,8 +97,12 @@ impl Default for FixtureSessionSource {
 
 impl FixtureSessionSource {
     pub fn recorded_turns() -> Result<Self, SessionSourceError> {
-        let parsed: RecordedTurnsFile = serde_json::from_str(RECORDED_TURNS_JSON)
-            .map_err(|_| SessionSourceError::Unavailable)?;
+        Self::from_recorded_turns_json(RECORDED_TURNS_JSON)
+    }
+
+    pub fn from_recorded_turns_json(raw_json: &str) -> Result<Self, SessionSourceError> {
+        let parsed: RecordedTurnsFile =
+            serde_json::from_str(raw_json).map_err(|_| SessionSourceError::Unavailable)?;
         let retained: Vec<OrderedRecord> = parsed
             .turns
             .into_iter()

@@ -489,4 +489,109 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
       expect(postRow.content).toEqual([{ type: "text", text: "Post-cut live 45" }]);
     }
   });
+
+  test("Opus F1 (older-page read rejection): retires older group on published & continuation drops so live events drain", async (): Promise<void> => {
+    const published: TranscriptEvent[] = [];
+    const checks: PluginWitnessCheckEvent[] = [];
+    let rejectOlder: string | undefined;
+    const allItems = [1, 2, 3, 4, 5, 6].map((n) => ({
+      sequence: BigInt(n * 10),
+      event: {
+        kind: "sessionItem" as const,
+        item:
+          n === 3
+            ? {
+                id: "u_3",
+                turn: "t1",
+                order: "3",
+                firstSeenAtMs: 1_700_000_000_003,
+                body: { kind: "user" as const, body: { kind: "message" as const, sender: "", text: { cut: false as const, text: "User 3" } } },
+              }
+            : makeAssistantItem(`a_${n}`, `grp_${n}`, String(n), `Row ${n}`),
+      },
+    }));
+    const gate = new SessionPublicationGate({
+      sessionId: "ses_opus_f1",
+      sessionTitle: "OpusF1",
+      binding,
+      witnessTimeoutMs: 500,
+      fallbackPauseMs: 0,
+      pageReader: {
+        async readPage(q) {
+          if (q.beforeSequence !== undefined && rejectOlder !== undefined) throw new Error(rejectOlder);
+          const eligible = allItems.filter((r) => q.beforeSequence === undefined || r.sequence < q.beforeSequence);
+          const items = eligible.slice(-q.limit);
+          const first = items[0];
+          const last = items.at(-1);
+          return {
+            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_opus_f1" },
+            epoch: 1n,
+            asOfSequence: 60n,
+            items,
+            hasMore: eligible.length > items.length,
+            ...(first ? { oldestSequence: first.sequence } : {}),
+            ...(last ? { newestSequence: last.sequence } : {}),
+          };
+        },
+      },
+      channel: {
+        enabled: () => true,
+        emitBegin: (b) => {
+          queueMicrotask(() => gate.receiveWitnessAck({ ...b, accepted: true }));
+        },
+        emitCheck: (c) => checks.push(c),
+        emitStale: () => {},
+        publishLiveEvent: (_sid, ev) => published.push(ev),
+      },
+    });
+    const confirmLatest = async (): Promise<void> => {
+      await Bun.sleep(10);
+      const latest = checks.at(-1);
+      expect(latest).toBeDefined();
+      if (latest) expect(replyMatching(gate, latest)).toBe(true);
+      await Bun.sleep(10);
+    };
+
+    // 1. Initial first page confirmed at seq 60.
+    const f1 = await gate.handlePageRequest({ limit: 2, order: "desc" });
+    expect(f1.status).toBe(200);
+    expect(f1.nextCursor).toBeDefined();
+    await confirmLatest();
+    expect(gate.getConfirmedPosition()).toBe(60n);
+    expect(gate.hasActiveUnwitnessedBody()).toBe(false);
+
+    // 2. Published-cursor older-page read rejects (Opus probe): group retires immediately.
+    rejectOlder = "Unable to attach through the local Gateway socket: simulated link drop";
+    await expect(gate.handlePageRequest({ limit: 2, order: "desc", cursor: f1.nextCursor })).rejects.toThrow("simulated link drop");
+    rejectOlder = undefined;
+    expect(gate.hasActiveUnwitnessedBody()).toBe(false);
+
+    // 3. Push live seq 70 + witnessed refresh -> live seq 70 delivered (held=0, activeBody=false).
+    gate.onLiveEvent(makeLiveEntryEvent(70n, "msg_live_70", "Live 70 after older drop"));
+    const refresh = await gate.handlePageRequest({ limit: 2, order: "desc" });
+    expect(refresh.status).toBe(200);
+    expect(refresh.nextCursor).toBeDefined();
+    await confirmLatest();
+    expect(gate.hasActiveUnwitnessedBody()).toBe(false);
+    expect(gate.getHeldLiveCount()).toBe(0);
+    expect(published.map((e) => e.cursor.sequence)).toContain(70n);
+
+    // 4. Continuation-cursor older-page read (type="assistant" filters out u_3 -> 1 < limit=2 -> stays streaming):
+    // live seq 80 queues while streaming; step 2 rejects -> group retires and drains seq 80!
+    const gStep1 = await gate.handlePageRequest({ limit: 2, order: "desc", cursor: refresh.nextCursor, type: "assistant" });
+    expect(gStep1.status).toBe(200);
+    expect(gStep1.nextCursor).toBeDefined();
+    expect(gate.hasActiveUnwitnessedBody()).toBe(true);
+    gate.onLiveEvent(makeLiveEntryEvent(80n, "msg_live_80", "Live 80 held during continuation"));
+    expect(gate.getHeldLiveCount()).toBe(1);
+
+    rejectOlder = "Unable to attach through the local Gateway socket: simulated continuation abort";
+    await expect(gate.handlePageRequest({ limit: 2, order: "desc", cursor: gStep1.nextCursor, type: "assistant" })).rejects.toThrow("simulated continuation abort");
+    rejectOlder = undefined;
+    await confirmLatest();
+    expect(gate.hasActiveUnwitnessedBody()).toBe(false);
+    expect(gate.getHeldLiveCount()).toBe(0);
+    expect(gate.getConfirmedPosition()).toBe(80n);
+    expect(published.map((e) => e.cursor.sequence)).toContain(80n);
+  });
 });

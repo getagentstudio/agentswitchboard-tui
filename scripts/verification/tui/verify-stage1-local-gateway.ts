@@ -21,6 +21,10 @@ import {
 } from "./fixture-terminal.ts";
 import { assertV4WatchCountAndClose } from "./fixture-receipts.ts";
 import { isBlockedEffectMutantError } from "./mutant-error-oracle.ts";
+import {
+  expandAndVerifyRecordedToolRows,
+  runCompiledV1UnsafeIntAndV4LimitChecks,
+} from "./v1-v4-compiled-checks.ts";
 import { runCompiledV10AndV11Schedules } from "./v10-v11-compiled-schedules.ts";
 import {
   allocateRuntimeDir,
@@ -191,7 +195,14 @@ async function runCompiledRecordedTurnsAndPlugins(
       ),
       "utf8",
     );
-    const recorded = JSON.parse(recordedRaw) as { readonly turns: readonly { readonly item: unknown }[] };
+    const recordedParsed: unknown = JSON.parse(recordedRaw);
+    const recordedTurns: readonly { readonly item: unknown }[] =
+      typeof recordedParsed === "object" &&
+      recordedParsed !== null &&
+      "turns" in recordedParsed &&
+      Array.isArray(recordedParsed.turns)
+        ? recordedParsed.turns
+        : [];
     const gwClient = createGatewayClient({ socketPath: socket, platformFetch: fetch });
     const closesBeforeV4 = completeLines(gatewayLog).filter((line) =>
       line.startsWith("fixture-observe-close "),
@@ -202,9 +213,9 @@ async function runCompiledRecordedTurnsAndPlugins(
     try {
       for await (const frame of v4Frames) {
         if (frame.kind === "history" && frame.record.event.kind === "sessionItem") {
-          const expectedCompact = JSON.stringify(recorded.turns[v4Count]?.item);
+          const expectedCompact = JSON.stringify(recordedTurns[v4Count]?.item);
           must(
-            isDeepStrictEqual(frame.record.event.item, recorded.turns[v4Count]?.item) &&
+            isDeepStrictEqual(frame.record.event.item, recordedTurns[v4Count]?.item) &&
               frame.rawData.includes(expectedCompact),
             `V4 byte/value mismatch at frame ${v4Count}`,
           );
@@ -274,8 +285,10 @@ async function runCompiledRecordedTurnsAndPlugins(
       !screen.includes("Allow once") && !screen.includes("Always allow"),
       "R28/V11 failed: OpenCode interactive permission prompt must not appear in M3",
     );
+    // V1 (Opus F2): Expand tool rows on compiled screen and read shell command, output, exit code, and 2-file patch diffs!
+    await expandAndVerifyRecordedToolRows(terminal, pane);
     outcomes.push(
-      "V1+V10: compiled agstui renders recorded turns via real local gateway session_read_page",
+      "V1+V10: compiled agstui renders recorded turns + expanded shell/patch/custom tool rows via real local gateway session_read_page",
     );
 
     // V11: Open global palette (Ctrl+P), search "Switchboard", open our M3 plugin status/search-shell page!
@@ -415,6 +428,9 @@ async function main(): Promise<void> {
     const ptyRes = await runCompiledRecordedTurnsAndPlugins(built.app, built.gateway, outputDir);
     outcomes.push(...ptyRes.outcomes);
 
+    const v1v4Res = await runCompiledV1UnsafeIntAndV4LimitChecks(built.app, built.gateway, outputDir);
+    outcomes.push(...v1v4Res.outcomes);
+
     const v12Res = await runCompiledV12ScriptedFaultSchedules(built.app, built.gateway, outputDir);
     outcomes.push(...v12Res.outcomes);
 
@@ -439,6 +455,7 @@ async function main(): Promise<void> {
           gatewaySigning: built.gatewaySigning,
           gatewayCodesign: built.gatewayCodesign,
           mutantErrorSample: ptyRes.mutantErrorSample,
+          v1v4Steps: v1v4Res.steps,
           v12Steps: [...v12Res.v12Steps, v12GRes.scheduleGStep],
           v10v11Steps: v10v11Res.v10v11Steps,
           outcomes,

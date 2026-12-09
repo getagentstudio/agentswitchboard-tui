@@ -470,7 +470,7 @@ export default {
         },
       },
     };
-    gwC.setHistory([mpInitial[0]!, mpInitial[1]!, mpInitial[2]!, liveSeq50]);
+    gwC.setHistory([...mpInitial.slice(0, 3), liveSeq50]);
     gwC.pushLive(liveSeq50);
 
     const recoveredC = await until(

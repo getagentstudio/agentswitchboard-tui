@@ -31,6 +31,10 @@ export interface ScriptedGatewayHandle {
   stop(): void;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function serializeWithBigInt(value: unknown): string {
   // Emit bigint fields as raw JSON integers to match Rust serde u64 wire framing.
   const sentinel = "__BIGINT_SENTINEL__";
@@ -72,8 +76,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
   );
   const historyFor = (sessionId: string): readonly ScriptedRecord[] =>
     sessionHistories.get(sessionId) ?? history;
-  let lastEmittedSequence =
-    history.length > 0 ? history[history.length - 1]!.sequence : 0n;
+  let lastEmittedSequence = history.at(-1)?.sequence ?? 0n;
   let inspectDelayMs = options.inspectDelayMs ?? 0;
   let pageDelayMs = options.pageDelayMs ?? 0;
   let pageRequests = 0;
@@ -98,21 +101,21 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
         return new Response("Not Found", { status: 404 });
       }
       const rawBody = await request.text();
-      const body = JSON.parse(rawBody) as {
-        readonly id: string | number;
-        readonly method: string;
-        readonly params?: {
-          readonly name?: string;
-          readonly arguments?: Record<string, unknown>;
-        };
-      };
-
-      const tool = body.params?.name;
-      const args = body.params?.arguments ?? {};
-      const target = (args.target as { readonly sessionId?: string } | undefined) ?? {
-        endpoint: { serviceId: "00000000-0000-4000-8000-000000000001", endpointId: "claude-local" },
-        sessionId: "ses_fixture",
-      };
+      const parsedBody: unknown = JSON.parse(rawBody);
+      if (!isPlainRecord(parsedBody)) {
+        return new Response("Bad Request", { status: 400 });
+      }
+      const rpcId =
+        typeof parsedBody.id === "string" || typeof parsedBody.id === "number" ? parsedBody.id : 0;
+      const params = isPlainRecord(parsedBody.params) ? parsedBody.params : undefined;
+      const tool = typeof params?.name === "string" ? params.name : undefined;
+      const args = isPlainRecord(params?.arguments) ? params.arguments : {};
+      const target = isPlainRecord(args.target)
+        ? args.target
+        : {
+            endpoint: { serviceId: "00000000-0000-4000-8000-000000000001", endpointId: "claude-local" },
+            sessionId: "ses_fixture",
+          };
       const sessionId =
         typeof target.sessionId === "string" && target.sessionId.length > 0
           ? target.sessionId
@@ -123,7 +126,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
         if (inspectDelayMs > 0) {
           await Bun.sleep(inspectDelayMs);
         }
-        return jsonRpcToolResult(body.id, {
+        return jsonRpcToolResult(rpcId, {
           target,
           state: "idle",
           capabilities: {
@@ -162,16 +165,17 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
             : [...sessionHistory];
         const slice = eligible.slice(-limit);
         const hasMore = eligible.length > slice.length;
-        const asOfSequence =
-          sessionHistory.length > 0 ? sessionHistory[sessionHistory.length - 1]!.sequence : 0n;
-        return jsonRpcToolResult(body.id, {
+        const asOfSequence = sessionHistory.at(-1)?.sequence ?? 0n;
+        const firstSlice = slice[0];
+        const lastSlice = slice.at(-1);
+        return jsonRpcToolResult(rpcId, {
           target,
           epoch,
           asOfSequence,
           items: slice.map((rec) => ({ sequence: rec.sequence, event: rec.event })),
           hasMore,
-          ...(slice.length > 0 ? { oldestSequence: slice[0]!.sequence } : {}),
-          ...(slice.length > 0 ? { newestSequence: slice[slice.length - 1]!.sequence } : {}),
+          ...(firstSlice !== undefined ? { oldestSequence: firstSlice.sequence } : {}),
+          ...(lastSlice !== undefined ? { newestSequence: lastSlice.sequence } : {}),
         });
       }
 
@@ -201,8 +205,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
                 ),
               );
             }
-            const cutSeq =
-              sessionHistory.length > 0 ? sessionHistory[sessionHistory.length - 1]!.sequence : 0n;
+            const cutSeq = sessionHistory.at(-1)?.sequence ?? 0n;
             lastEmittedSequence = cutSeq;
             controller.enqueue(
               encoder.encode(
@@ -252,7 +255,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
       }
 
       return Response.json(
-        { jsonrpc: "2.0", id: body.id, error: { code: -32601, message: `Unknown tool: ${String(tool)}` } },
+        { jsonrpc: "2.0", id: rpcId, error: { code: -32601, message: `Unknown tool: ${String(tool)}` } },
         { status: 400 },
       );
     },

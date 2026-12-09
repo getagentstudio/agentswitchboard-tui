@@ -44,17 +44,32 @@ interface RenderOptions {
   readonly initialApprovalState?: PluginApprovalState;
 }
 
-const launchConfig: TuiInput["config"] = {
-  get: async (): Promise<Awaited<ReturnType<TuiInput["config"]["get"]>>> => ({
+type LaunchConfigInfo = Awaited<ReturnType<TuiInput["config"]["get"]>>;
+
+function createLaunchConfig(): TuiInput["config"] {
+  let current: LaunchConfigInfo = {
     plugins: [],
     experimental: { "client-mcp": false },
     attention: { sound: false, notifications: false },
     prompt: { editor: false },
-  }),
-  update: async (): Promise<never> => {
-    throw new Error("TUI configuration is managed by the app");
-  },
-};
+  };
+  return {
+    get: async (): Promise<LaunchConfigInfo> => structuredClone(current),
+    update: async (mutate): Promise<LaunchConfigInfo> => {
+      const next = structuredClone(current);
+      mutate(next);
+      // Keep attach-only invariants locked while permitting in-memory display toggles (verbosity, grouping, diffwrap).
+      current = {
+        ...next,
+        plugins: [],
+        experimental: { "client-mcp": false },
+        attention: { sound: false, notifications: false },
+        prompt: { editor: false },
+      };
+      return structuredClone(current);
+    },
+  };
+}
 
 export async function renderAttachment(options: RenderOptions): Promise<void> {
   // Keep the guards installed across all renderer scopes and before any vendored imports.
@@ -76,7 +91,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       app: { name: "AgentSwitchboard TUI", version: "0.1.0", channel: "composition" },
       server: { endpoint: { url: syntheticOrigin }, local: false },
       args: { sessionID: options.sessionId },
-      config: launchConfig,
+      config: createLaunchConfig(),
       packages: {
         prepare: async (): Promise<never> => {
           throw new Error("External package installs are disabled in attach-only mode");

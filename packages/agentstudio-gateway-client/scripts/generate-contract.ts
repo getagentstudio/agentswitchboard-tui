@@ -92,8 +92,9 @@ function schema(
     isRecord(shape.properties)
   ) {
     const condEntries = Object.entries(shape.if.properties);
-    if (condEntries.length === 1) {
-      const [condField, condSchema] = condEntries[0]!;
+    const firstEntry = condEntries.length === 1 ? condEntries[0] : undefined;
+    if (firstEntry !== undefined) {
+      const [condField, condSchema] = firstEntry;
       if (isRecord(condSchema) && typeof condSchema.const === "boolean") {
         const baseRequired = new Set(stringList(shape.required ?? []));
         const thenRequired = new Set([

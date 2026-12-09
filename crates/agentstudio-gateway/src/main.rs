@@ -11,6 +11,7 @@ enum FixtureMode {
     Default,
     RecordedTurns,
     OversizedItem,
+    FixtureFile(PathBuf),
 }
 
 #[tokio::main]
@@ -26,9 +27,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         [option, path, flag] if option == "--fixture-socket" && flag == "--oversized-fixture" => {
             (PathBuf::from(path), FixtureMode::OversizedItem)
         }
+        [option, path, flag, fixture_path]
+            if option == "--fixture-socket" && flag == "--fixture-file" =>
+        {
+            (
+                PathBuf::from(path),
+                FixtureMode::FixtureFile(PathBuf::from(fixture_path)),
+            )
+        }
         _ => {
             return Err(
-                "Usage: agentstudio-gateway --fixture-socket <absolute socket path> [--recorded-turns | --oversized-fixture]"
+                "Usage: agentstudio-gateway --fixture-socket <absolute socket path> [--recorded-turns | --oversized-fixture | --fixture-file <path>]"
                     .into(),
             );
         }
@@ -41,6 +50,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         FixtureMode::Default => FixtureSessionSource::default(),
         FixtureMode::RecordedTurns => FixtureSessionSource::recorded_turns()?,
         FixtureMode::OversizedItem => FixtureSessionSource::oversized_item()?,
+        FixtureMode::FixtureFile(fixture_path) => {
+            let contents = std::fs::read_to_string(fixture_path)?;
+            FixtureSessionSource::from_recorded_turns_json(&contents)?
+        }
     });
     let stop = CancellationToken::new();
     let server = GatewayServer::bind(&path, source.clone(), fixture_target()).await?;
