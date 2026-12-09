@@ -41,7 +41,8 @@ const FOLLOW_REACH: &[&str] = &[
     "reach: lost report",
     "reach: certified continuation",
     "reach: router cut-off under doubt rebases",
-    "reach: follow ended as start again or stop",
+    "reach: follow ended as start again",
+    "reach: follow ended as stop",
     "reach: an ending outside an attempt is refused",
     "reach: reconnect rebases even when certified",
     "reach: a loss after the end is refused",
@@ -295,10 +296,15 @@ impl FollowLink {
                 self.oracle.phase = Phase::AwaitingBaseline;
                 self.reached(&tc, "reach: router cut-off under doubt rebases");
             }
-            FollowEnd::StartAgain | FollowEnd::Stop => {
+            FollowEnd::StartAgain => {
                 assert_eq!(effect, FollowEffect::Ended(FollowTerminal::Ended(end)));
                 self.oracle.phase = Phase::Ended;
-                self.reached(&tc, "reach: follow ended as start again or stop");
+                self.reached(&tc, "reach: follow ended as start again");
+            }
+            FollowEnd::Stop => {
+                assert_eq!(effect, FollowEffect::Ended(FollowTerminal::Ended(end)));
+                self.oracle.phase = Phase::Ended;
+                self.reached(&tc, "reach: follow ended as stop");
             }
         }
     }

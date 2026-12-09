@@ -247,3 +247,7 @@ impl EnvelopeWriter {
 #[cfg(test)]
 #[path = "wire_frame_encoder_test.rs"]
 mod wire_frame_encoder_test;
+
+#[cfg(test)]
+#[path = "wire_frame_round_trip_test.rs"]
+mod wire_frame_round_trip_test;

@@ -16,7 +16,10 @@ use agentstudio_link_core::{
 use agentstudio_link_wire::wire_limits::{
     PAGE_ABANDONING_SLOTS, PAGE_DEADLINE, PAGE_READING_SLOTS, RELEASE_TIME,
 };
-use agentstudio_link_wire::{CheckedPage, ConnectionNumber, PageEnd, RequestId, RouterFrame};
+use agentstudio_link_wire::{
+    CheckedPage, ConnectionNumber, PageEnd, PageFailureReason, PageRefusalReason, RequestId,
+    RouterFrame,
+};
 use agentstudio_test_support::ReachTracker;
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -45,7 +48,11 @@ pub(crate) const GATEWAY_PAGE_REACH: &[&str] = &[
     "reach: read refused: no stream number",
     "reach: abandoning places all claimed refuse a new read",
     "reach: page refusal without mutation",
-    "reach: refused, expired or bad page ends named with nothing shown",
+    "reach: a finish refused as not admitted ends the page unshown",
+    "reach: a finish refused as an unknown session ends the page unshown",
+    "reach: a finish refused as a bad request ends the page unshown",
+    "reach: an expired finish ends the page unshown",
+    "reach: a bad frame finish fails the page unshown",
     "reach: page handed on whole",
     "reach: a checked page's turn at its deadline ends it unshown",
     "reach: cancel while reading",
@@ -55,6 +62,30 @@ pub(crate) const GATEWAY_PAGE_REACH: &[&str] = &[
     "reach: request failed at its deadline",
     "reach: six stuck abandoned streams",
 ];
+
+/// The reach label of each named ending a finished stream can carry, one per
+/// variant, so a generator that stops drawing any one of them fails the
+/// campaign. Any other ending never comes from a finished stream.
+pub(crate) fn finished_ending_label(end: &PageEnd) -> &'static str {
+    match end {
+        PageEnd::Refused {
+            reason: PageRefusalReason::NotAdmitted,
+        } => "reach: a finish refused as not admitted ends the page unshown",
+        PageEnd::Refused {
+            reason: PageRefusalReason::UnknownSession,
+        } => "reach: a finish refused as an unknown session ends the page unshown",
+        PageEnd::Refused {
+            reason: PageRefusalReason::BadRequest,
+        } => "reach: a finish refused as a bad request ends the page unshown",
+        PageEnd::Expired => "reach: an expired finish ends the page unshown",
+        PageEnd::Failed {
+            reason: PageFailureReason::BadFrame,
+        } => "reach: a bad frame finish fails the page unshown",
+        PageEnd::Whole { .. } | PageEnd::Cancelled | PageEnd::Failed { .. } => {
+            panic!("a finished stream never ends as {end:?}")
+        }
+    }
+}
 
 /// What the rules say a request is, written without reference to PageState.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

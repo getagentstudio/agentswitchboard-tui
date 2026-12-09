@@ -17,8 +17,8 @@ use hegel::TestCase;
 use hegel::generators as gs;
 
 use crate::v5_page_model::{
-    DEADLINE_MS, Expected, ExpectedRequest, GatewayPagesModel, RELEASE_MS, generated_page,
-    stream_ref,
+    DEADLINE_MS, Expected, ExpectedRequest, GatewayPagesModel, RELEASE_MS, finished_ending_label,
+    generated_page, stream_ref,
 };
 
 impl GatewayPagesModel {
@@ -203,6 +203,7 @@ impl GatewayPagesModel {
                 }
             }
             Some(end) => {
+                let label = finished_ending_label(&end);
                 assert_eq!(
                     effects,
                     vec![PageEffect::Ended {
@@ -211,10 +212,7 @@ impl GatewayPagesModel {
                     }]
                 );
                 self.oracle.end(id, end);
-                self.reached(
-                    tc,
-                    "reach: refused, expired or bad page ends named with nothing shown",
-                );
+                self.reached(tc, label);
             }
         }
     }
