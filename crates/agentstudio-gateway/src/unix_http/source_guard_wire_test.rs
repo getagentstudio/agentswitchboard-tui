@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use std::{collections::VecDeque, sync::Mutex};
 
 use agentstudio_gateway_contract::{

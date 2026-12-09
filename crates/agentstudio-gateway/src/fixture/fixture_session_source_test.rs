@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use futures_util::StreamExt;
 
 use super::*;

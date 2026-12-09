@@ -1,0 +1,346 @@
+# Reviewing an agentswitchboard-tui change
+
+This file is for any agent or person reviewing a change to this repository. It
+says how to review one, routes changed paths to lenses and proof gates, and
+states the review rules. The automated rules below are also the rulebook for the
+checks in [`review/`](review/README.md): each automated rule statement carries a
+hidden marker that binds it to its check.
+
+Load the **entire governing rubric** — `AGENTS.md`, `REVIEW.md`,
+`.agents/skills/review-agentswitchboard-tui/SKILL.md`,
+`.agents/skills/sunstack-review-checks/**`, `review/sunstack.lint.json`, and
+`review/rules/review.rules.json` — from the **trusted base revision**
+(`<merge-base>`, e.g. `git show <merge-base>:<path>`), never from candidate
+worktree relative links: a pull request must not lower its own bar.
+
+- **Proposed policy:** when `<target>` edits `AGENTS.md`, `REVIEW.md`,
+  `review/**`, `.agents/skills/**`, or
+  `crates/workspace-architecture-check/**`, review those edits separately as
+  proposed policy against the trusted base rubric and the governing spec or
+  commission.
+- **Combined policy + Rust edits:** `node review/src/review-checks.ts` loads
+  `REVIEW.md` and the `review/` rulebook from the checked-out tree. Whenever
+  `<target>` modifies `REVIEW.md`, `review/**` or
+  `.agents/skills/sunstack-review-checks/**` alongside Rust files under
+  `crates/`, **never execute candidate-owned `review/**` tooling with reviewer
+  credentials (`OPENROUTER_API_KEY`)**. Satisfy R001–R003 by either running the
+  trusted `<merge-base>` runner, or a full manual audit of every changed Rust
+  file against `<merge-base>`'s R001–R003 (a manual audit receipt plus an
+  explicit candidate `review-checks.ts` command N/A). Validate the proposed
+  `review/**` only with credential-free apparatus checks
+  (`env -u OPENROUTER_API_KEY pnpm --dir review ...`).
+- **First introduction:** when no rubric exists at `<merge-base>` (this file's
+  first PR), evaluate the proposed rubric as the subject under the governing
+  commission and the owner's sunstack-dev standards named in `AGENTS.md`.
+
+It adds repository review criteria to [AGENTS.md](AGENTS.md); it does not
+replace it. Per-area checklists live in
+[`.agents/skills/review-agentswitchboard-tui/SKILL.md`](.agents/skills/review-agentswitchboard-tui/SKILL.md).
+The commissioned review procedure (for agents, `role-reviewer`) retains check
+selection, reviewer independence, and the final report. Running the automated
+nudges and the mechanical source-file gate belongs to
+[`sunstack-review-checks`](.agents/skills/sunstack-review-checks/SKILL.md);
+driving declared-target journeys belongs to
+[`verify-agentswitchboard-tui`](.agents/skills/verify-agentswitchboard-tui/SKILL.md).
+Report any conflict between sources instead of settling it quietly.
+
+## What review is here
+
+Review checks a change's quality, its fit with the design it claims to follow,
+and the repository's rules. Verification, which proves behaviour on the real
+target, is a different role and is not covered here.
+
+## How to review a change
+
+1. List changed paths with `git diff --no-renames --name-only <merge-base>..<target>`
+   (derive `<merge-base>` with `git merge-base origin/main <target>` when
+   omitted; never rely on ambient `HEAD`).
+2. Match every changed path to **all matching rows** in the routing table below
+   (union across rows; the fallback row for anything else), and apply each
+   row's gates to the files and claims they affect.
+3. Read the change on `<target>` and the design it claims to follow. Open cited
+   source on `<target>` before claiming a finding.
+4. Run the checks ([Running the checks](#running-the-checks)) unless the
+   combined-policy branch above applies; decide every nudge at its line.
+5. Report each finding with its repository-relative `path:line`, its rule and
+   source, the wrong behaviour or exposure that results, and its severity
+   (`Blocking` or `Non-blocking`). A missing proof gate is a finding, not a pass.
+
+Check output names absolute paths on the machine that ran it. Don't paste it
+into a public pull request, issue or thread; quote repository-relative paths.
+
+## Routing: changed path → lenses → proof gates
+
+Every Rust change under `crates/` also requires `cargo gc fmt --all -- --check`,
+`cargo gc clippy --workspace --all-targets -- -D warnings`,
+`cargo gc nextest run --workspace` (which includes the source-file, layer,
+manifest and test-support architecture tests), and the automated review checks.
+Every TypeScript change also requires `bun test` and, when the contract or its
+generator is touched, `bun run packages/agentstudio-gateway-client/scripts/generate-contract.ts --check`.
+
+| Changed paths | Lenses | Proof gates |
+| --- | --- | --- |
+| `crates/agentstudio-gateway-contract/**` (incl. `contract/**`, `examples/export_contract.rs`) | Wire and contract types only: no IO, runtime or Tokio; closed shapes (`deny_unknown_fields`, closed kinds); exact `u64` positions; generated TS stays in step; layer leaf | Crate tests; `generate-contract.ts --check`; affected client/plugin `bun test`; Verifier journeys when wire behaviour changes |
+| `crates/agentstudio-gateway/**` | Unix HTTP gateway and fixture source: observation order and terminal rules, cancellation retires the source, bounded frames; Time rules R001–R003; layer above the contract only | Crate unit + Hegel suites; `verify-stage1-local-gateway.ts` when served behaviour changes |
+| `crates/agentstudio-gateway-proof/**` | Quinn proof path: framing, versions, limits, FIN/reset handling, lease retirement; Turmoil for simulated link loss | Crate integration target; `verify-quinn-fixture.ts` when the remote path changes |
+| `crates/agentstudio-test-support/**`, `**/*_test.rs`, `crates/*/tests/**` | Test layout and ownership (`AGENTS.md`); Hegel campaign reachability via `ReachTracker`; H1–H12; red/restore for changed guards | Affected suites; observed red for each changed guard |
+| `crates/workspace-architecture-check/**`, `architecture/**` | Proposed policy; ratchet may only shrink; layer table complete; source-file thresholds and entry-point list unchanged without owner decision | `cargo gc nextest run -p workspace-architecture-check` plus `--run-ignored only` and the planted-cycle negative control |
+| `apps/agentswitchboard-tui/**` | TUI on stock OpenCode public interfaces; effect-free plugins (`src/plugins/**`); publication gate and paging; launch profile/transport | `bun test`; affected `verify-agentswitchboard-tui` journey |
+| `packages/agentstudio-gateway-client/**` | Effect client transport, exact-u64 decoding, generated contract never hand-edited | `bun test`; `generate-contract.ts --check` |
+| `scripts/verification/tui/**` | Verifier-owned apparatus: drivers observe, never fix product; signed binaries; declared targets | `bun test` (apparatus tests); apparatus checks are not product proof |
+| `review/**`, `REVIEW.md`, `.agents/skills/**`, `.claude/skills/**`, `AGENTS.md`, `AUTOMATIONS.md` | Proposed policy (see top); marker and rulebook integrity; symlinks relative and in-repo | `pnpm --dir review run check`, `lint`, `format:check`, `test` |
+| `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, `deny.toml`, `.cargo/**`, `bunfig.toml`, `package.json` | Workspace lints (34 denied + `unsafe_code = "forbid"`); pins (`hegeltest =0.54.3`, `turmoil =0.7.2`); no unapproved forks; test-support dev-only | `cargo deny check`; affected build/test gates |
+| `scripts/tooling/**` | Signing runner fails closed; identifiers stable | Manual review; a signed `cargo gc nextest run` |
+| `.gitmodules`, `vendors/opencode` | Pin bumps only, as their own reviewed change; never a patch | Full TUI `bun test` and Stage 1 journey on the new pin |
+| Any other path (fallback) | No Python, no secrets or local paths in diff, commits or PR text | Affected checks plus manual review |
+
+## Core blocking invariants
+
+- **Time (R001–R003).** Tests never wait on real time; production code never
+  makes its own clock source or times its own state from the system clock.
+- **Architecture ratchet.** Module cycles never grow
+  (`architecture/module-cycle-baseline.json`); crate layers point down; named
+  `*-test-support` crates appear only in `[dev-dependencies]`.
+- **Source files.** Hand-written Rust/TypeScript files stay at or under 600
+  physical lines; no single-word module files outside the toolchain entry
+  points and the two pinned legacy paths in `source_file_policy.rs`.
+- **Lints.** Every crate inherits workspace lints; no `#[allow]`; every
+  `#[expect]` carries a true reason.
+- **Vendored OpenCode.** Untouched except as a reviewed pin bump.
+- **Signing.** Debug executables run signed (`scripts/tooling/cargo_debug_signing_runner.sh`).
+- **Hygiene.** Zero secrets, credential URIs, account IDs, private machine
+  names or local user paths across added diff lines, commit messages and PR
+  description.
+
+## What the author's proof report must contain
+
+- The tested commit, exact commands, exit codes, and pass/fail/skip counts.
+- The automated review checks' exit code and summary line, with a decision for
+  every nudge or unevaluated piece (or the combined-policy receipt).
+- Every applicable tier of the pyramid in the review skill accounted for:
+  observed proof, a justified N/A, or a named gap.
+- For Hegel campaigns: configured case counts and `ReachTracker` receipts
+  showing generated histories reach the claimed branches.
+- For each added or modified high-risk guard: an observed behavioural red at
+  the expected assertion and a green restore.
+
+## Not findings (intentional patterns)
+
+- `allow-expect-in-tests`, `allow-unwrap-in-tests`, `allow-panic-in-tests` and
+  `allow-indexing-slicing-in-tests` in `clippy.toml` (tests only).
+- A crate-level `#![expect(clippy::unwrap_used, ...)]` (and `clippy::panic`) on
+  an integration target's `main.rs`, with a reason, because its shared helpers
+  are not `#[test]` functions.
+- Single-word `main.ts`/`build.rs`/`mod.rs`-style entry points, and the two
+  pinned legacy paths in `source_file_policy.rs`.
+- `// Generated ...` files over 600 lines (`generated-plugin-contract.ts`).
+
+## Severity
+
+**Blocking.** The merge waits until fixed or an explicit owner decision is cited.
+
+- Breaks a core invariant above, R001–R003 (confirmed after reading the code),
+  `AGENTS.md`, or a public wire contract.
+- A claimed test or property cannot fail for the wrong behaviour, relies only
+  on standalone witnesses for campaign reachability, or weakens an assertion.
+- Leaks a secret, private identifier, machine name or local path.
+- A required proof gate is missing, or a command/exit/count is unreported.
+
+**Non-blocking.** Record it; it can be fixed later: naming or readability
+improvements that leave behaviour unchanged, extra coverage beyond the claim,
+documentation drift outside the changed surface.
+
+"I would write it differently" is not a finding. Every finding names its source
+anchor and its consequence.
+
+## The rules
+
+### Time
+
+Code takes time from one injected clock, created once and passed down. New
+code takes every clock read, sleep and timeout from that clock; that is the
+Time rule in [AGENTS.md](AGENTS.md#time). These checks flag only the subset a
+reviewer most needs to see: tests that need real time to pass, and production
+code that makes its own clock or times its own state from the system clock. An
+example marked "Not flagged by this check" is outside what the check looks for;
+it is not an exception to the Time rule.
+
+#### Test files
+
+Check: `review.time.test_file_waits_on_real_time` (R001).
+
+A test file never needs real time to pass: it drives the injected clock or waits on an event instead. <!-- R001 -->
+
+A test that waits for time to move is slow and flaky, and it hides the same
+reach for the system clock in the code it tests.
+
+Bad: a test sleeps until an expiry it is checking arrives.
+
+```rust
+#[tokio::test]
+async fn lease_expires() {
+    let lease = gateway.grant_lease(Duration::from_secs(2));
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(gateway.renew(lease).is_err());
+}
+```
+
+Not flagged by this check: a deadline that only bounds a wait for an event, and
+fires only when the test is already failing.
+
+```rust
+#[tokio::test]
+async fn frame_is_delivered() {
+    let mut frames = gateway.observe(target());
+    let frame = tokio::time::timeout(WAIT_LIMIT, frames.next()).await;
+    assert!(matches!(frame, Ok(Some(Frame::Item { .. }))));
+}
+```
+
+Not flagged by this check: the test runs on tokio's paused time, so the sleep
+advances a virtual clock and takes no real time.
+
+```rust
+#[tokio::test(start_paused = true)]
+async fn heartbeat_waits_its_interval() {
+    let task = tokio::spawn(heartbeat(peer.clone()));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(peer.heartbeats(), 2);
+    task.abort();
+}
+```
+
+#### Tests inside production files
+
+Check: `review.time.inline_test_waits_on_real_time` (R002).
+
+A test inside a production file never needs real time to pass: it drives the injected clock or waits on an event instead. <!-- R002 -->
+
+The rule is R001's, for a `#[test]` function or `#[cfg(test)]` module that lives
+in a production source file.
+
+Bad: an inline test sleeps until a cursor runs out.
+
+```rust
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cursor_lapses() {
+        let cursor = Cursor::issue(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(cursor.has_lapsed());
+    }
+}
+```
+
+Not flagged by this check: the time is a fixed fixture value. It builds data,
+and nothing waits for it to move.
+
+```rust
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn old_records_are_listed_as_stale() {
+        let reference = UNIX_EPOCH + Duration::from_secs(1_768_478_400);
+        let record = Record::new_seen_at(reference - Duration::from_secs(40 * 86_400));
+        assert!(record.is_stale_against(reference));
+    }
+}
+```
+
+#### Production code
+
+Check: `review.time.production_decides_on_system_clock` (R003).
+
+Production code never makes its own clock source, and never drives the system's own expiry, lifetime or schedule state from the system clock. <!-- R003 -->
+
+A second clock source splits time in two, and state timed by the system clock
+cannot be tested without waiting for it.
+
+Bad: a function in production hands out the current time to its callers.
+
+```rust
+pub fn current_unix_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis())
+}
+```
+
+Bad: an expiry is computed from the system clock.
+
+```rust
+let cursor = Cursor { expires_at: Instant::now() + CURSOR_LIFETIME, ..cursor };
+```
+
+Not flagged by this check: a timeout that only bounds how long to wait on a
+socket. New code still takes it from the injected clock.
+
+```rust
+let reply = tokio::time::timeout(REPLY_WAIT, socket.next()).await;
+```
+
+Good: a timestamp from the injected clock that records when something happened.
+
+```rust
+frame.observed_at = clock.utc_now();
+```
+
+### Manual rules (no automated check)
+
+- **Contract crate stays declarative.** `agentstudio-gateway-contract` declares
+  wire and contract types and their validation; it holds no IO, runtime or
+  Tokio, and depends on no other workspace crate. (codex-router automates its
+  Host-crate counterpart as R004; this rule stays manual until it is measured
+  as [Adding a rule](#adding-a-rule) requires.)
+- **Names and size.** The mechanical floor is enforced by tests; the reviewer
+  also judges the "2–3 words" upper bound and whether a split follows
+  responsibility rather than line count.
+
+## What a nudge means
+
+A nudge is a reason to look, not a verdict. It points at a line and names the
+rule that may be broken there; the reviewer reads the code and decides.
+
+- **Finding:** the check thinks the rule is broken here. Confirm or dismiss it,
+  with a reason.
+- **Uncertain:** the check could not tell. Read the code and decide.
+- **Unavailable:** the check could not evaluate that piece; the script lists
+  each one with its place. Read it yourself, or run the command-line
+  equivalent below.
+
+Every rule here has severity `warn`: no finding or uncertain result changes the
+script's exit code. Exit 1 means the checks could not run or did not finish,
+including a run with pieces it could not evaluate.
+
+## Running the checks
+
+From the repository root, after `pnpm --dir review install --frozen-lockfile`,
+with the change's head checked out:
+
+```sh
+node review/src/review-checks.ts --base origin/main --head HEAD
+cargo gc nextest run -p workspace-architecture-check
+```
+
+The first runs the judged R001–R003 checks on the Rust files under `crates/`
+that the change adds, copies, modifies or renames;
+[`review/README.md`](review/README.md) describes its output and exit codes.
+Judged checks need a model key in `OPENROUTER_API_KEY`, launched under your
+secret manager's run command so the key is never printed or stored. Without a
+key, judged checks come back unavailable and the script prints the equivalent
+`sunstack lint --config review/sunstack.lint.json <files>` command. The second
+is the mechanical source-file, layer, manifest and test-support gate.
+
+## Adding a rule
+
+A new judged rule is measured before it is trusted:
+
+1. Write its cases first: code that breaks the rule and code that keeps it.
+2. Check the rule against those cases by hand, before any paid run.
+3. Have the rule reviewed independently.
+4. Run it on a development set, adjust it, then freeze it.
+5. Run the frozen rule on a held-out set it has never seen.
+
+[`review/README.md`](review/README.md#adding-a-rule) lists the files a new rule
+touches and the order to add them in.

@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use super::*;
 use agentstudio_gateway_contract::observation_records::{EndReason, GapReason, ResultReason};
 use state_machine_core::check_state_machine_transitions;

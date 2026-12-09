@@ -1,0 +1,12 @@
+[package]
+name = "agentstudio-test-support"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+autotests = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+hegel.workspace = true

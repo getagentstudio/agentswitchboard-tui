@@ -1,0 +1,51 @@
+# AUTOMATIONS.md
+
+The index of automated checks in this repository: what each proves, what it
+leaves to local proof, how a failure shows, and which skill owns diagnosis and
+repair. Procedures live in the skills and [REVIEW.md](REVIEW.md), not here.
+
+CI is `.github/workflows/ci.yml` (`Validate changes`) on every pull request and
+every push to `main`, with two jobs: `rust` and `typescript`. CI runs on Linux:
+it never runs the signed Apple Silicon builds, the compiled TUI journeys or
+anything that needs the Developer ID; those need local proof through
+`verify-agentswitchboard-tui`.
+
+| Workflow and job | Trigger | Evidence and limits | Failure signal | Owning skills |
+| --- | --- | --- | --- | --- |
+| `ci.yml` · `rust` | Every PR and `main` push | `cargo fmt --check`; `cargo clippy -D warnings` with the 34 denied lints; `cargo nextest run --workspace` (unit, Hegel, integration and real-Quinn suites, plus the source-file, layer, manifest and test-support architecture tests); the cargo-modules cycle ratchet; `cargo deny check`. Linux only and unsigned: macOS-specific behaviour is not exercised. | Failing step names the file, lint, test, layer or advisory | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
+| `ci.yml` · `typescript` | Every PR and `main` push | Generated contract matches the Rust schemas and the Router read slice; `bun test` (app, client and verification-apparatus tests, vendored OpenCode excluded by `bunfig.toml`); `review/` apparatus `check`, `lint`, `format:check`, `test` with no model key. | Failing step; a contract diff names the drifted file | `review-agentswitchboard-tui`, `sunstack-review-checks` |
+
+## Local commands
+
+Run from the repository root. Cargo goes through `cargo gc` locally (it prunes
+stale build output); on an Apple Silicon Mac every test or run executable is
+signed first by `scripts/tooling/cargo_debug_signing_runner.sh`.
+
+| Purpose | Command | Proves |
+| --- | --- | --- |
+| Rust format | `cargo gc fmt --all -- --check` | Formatting only |
+| Rust lints | `cargo gc clippy --workspace --all-targets -- -D warnings` | The workspace lint set, tests included |
+| Rust tests | `cargo gc nextest run --workspace` | Tier 1–3 behaviour plus the mechanical architecture policies |
+| Architecture policies only | `cargo gc nextest run -p workspace-architecture-check` | File size ≤ 600, no single-word module files, crate layers, lint inheritance, `autotests = false`, dev-only test support |
+| Module-cycle ratchet | `cargo gc nextest run -p workspace-architecture-check --run-ignored only` | No new or grown module cycle (needs cargo-modules 0.28.0) |
+| Bless a shrunk cycle baseline | `ARCHITECTURE_BLESS=1 cargo gc nextest run -p workspace-architecture-check --run-ignored only` | Rewrites `architecture/module-cycle-baseline.json`; refuses growth |
+| Dependency policy | `cargo deny check` | Advisories, licenses, bans, sources |
+| Generated contract drift | `bun run packages/agentstudio-gateway-client/scripts/generate-contract.ts --check` (`--write` to regenerate) | Client and plugin contracts match the schemas |
+| TypeScript tests | `bun test` | App, client and verification-apparatus tests |
+| Review checks (judged R001–R003) | `node review/src/review-checks.ts --base <rev> --head <rev>` after `pnpm --dir review install --frozen-lockfile` | Nudges only; needs `OPENROUTER_API_KEY` for judged pieces |
+| Review apparatus | `pnpm --dir review run check`, `lint`, `format:check`, `test` | The runner itself, credential-free |
+| Stage 1 journeys | `bun scripts/verification/tui/verify-stage1-local-gateway.ts --output <abs dir>` | Signed compiled TUI against the signed local gateway (Verifier-run) |
+| Quinn journeys | `bun scripts/verification/tui/verify-quinn-fixture.ts --app … --proof … --output <abs dir>` | Signed compiled TUI against the Quinn proof peer (Verifier-run) |
+
+Owning skills: [`review-agentswitchboard-tui`](.agents/skills/review-agentswitchboard-tui/SKILL.md),
+[`sunstack-review-checks`](.agents/skills/sunstack-review-checks/SKILL.md),
+[`verify-agentswitchboard-tui`](.agents/skills/verify-agentswitchboard-tui/SKILL.md)
+and `sunstack-dev:debug-investigation`.
+
+## Checking CI or triaging a failure
+
+- Compare what the jobs prove with the proof the change requires; name any
+  signed Apple Silicon or declared-target proof CI cannot supply.
+- Load the owning skill for the failing job before diagnosing or repairing it.
+- Update this file in the same change whenever a workflow job or local gate is
+  added, renamed, removed or changes what it proves.
