@@ -271,13 +271,17 @@ impl<Source: SessionSource> PageService<Source> {
             byte_limit,
         };
         let mut assembler = MessageAssembler::new(limits, plan.goal);
-        let mut charges: Vec<InFlightCharge> = Vec::new();
+        // The bytes this read holds beyond the copy: re-charged as each source read arrives and
+        // is assembled, so items the assembler counts but does not hold are never charged.
+        let mut charge: Option<InFlightCharge> = None;
         let plan_items = plan.copied_newest_first.len();
+        let copied_bytes: u64 = plan
+            .copied_newest_first
+            .iter()
+            .map(|item| item.view.byte_len as u64)
+            .sum();
         for item in plan.copied_newest_first {
             push(&mut assembler, item)?;
-        }
-        if plan.first_read.is_some() {
-            assembler.source_read_ended();
         }
         let hit_history = plan.hit_history;
         let mut pin = plan.known_pin;
@@ -340,14 +344,19 @@ impl<Source: SessionSource> PageService<Source> {
                     .and_then(|item| ViewedItem::read(item.clone()).ok())
                     .map(|viewed| viewed.view.order);
             }
-            let bytes = items.iter().map(|item| item.byte_len() as u64).sum();
-            charges.push(self.cache.charge_in_flight(ticket, bytes));
+            let page_bytes: u64 = items.iter().map(|item| item.byte_len() as u64).sum();
+            drop(charge.take());
+            let held = assembler.held_bytes().saturating_sub(copied_bytes);
+            let page_charge = self.cache.charge_in_flight(ticket, held + page_bytes);
             let as_of_event = as_of.event().0;
             for item in items.into_iter().rev() {
                 let viewed = ViewedItem::read(item).map_err(|_| SessionSourceError::Unavailable)?;
                 let merged = self.cache.merge_retained(ticket, as_of_event, viewed);
                 push(&mut assembler, merged)?;
             }
+            drop(page_charge);
+            let held = assembler.held_bytes().saturating_sub(copied_bytes);
+            charge = Some(self.cache.charge_in_flight(ticket, held));
             next_read = match older {
                 PageEdge::More { from } => Some(SourcePageSelector::OlderThan {
                     pin_id,
@@ -355,20 +364,18 @@ impl<Source: SessionSource> PageService<Source> {
                 }),
                 PageEdge::Exhausted => None,
             };
-            if next_read.is_some() {
-                assembler.source_read_ended();
-            }
         }
         let source_exhausted = next_read.is_none() && !older_left_unread;
         let (pin_id, as_of) = pin.ok_or(SessionSourceError::Unavailable)?;
-        drop(charges);
+        drop(charge);
         match assembler.finish() {
             AssemblyOutcome::Assembled(messages) => Ok(Assembly::Done {
                 pin_id,
                 as_of,
                 newest_place,
+                // Items read past the held run were let go: the source holds the rest.
+                source_exhausted: source_exhausted && !messages.unsent_cut_short,
                 messages,
-                source_exhausted,
             }),
             AssemblyOutcome::MessageTooLarge { needed_bytes } => {
                 Ok(Assembly::Reply(too_large(target, needed_bytes, byte_limit)))

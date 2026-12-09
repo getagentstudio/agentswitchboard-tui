@@ -57,8 +57,6 @@ fn assemble_pages(
         }
         if pages_read == total {
             assembler.history_exhausted();
-        } else {
-            assembler.source_read_ended();
         }
     }
     (assembler.finish(), pages_read)
@@ -231,7 +229,13 @@ fn a_standalone_usage_reading_that_fits_the_byte_limit_is_sent_before_the_cut() 
         message_limit: 10,
         byte_limit: usage_bytes,
     };
-    for older in [user_item("u1", 1, "question"), usage_item("s1", 1)] {
+    // A user item past the limit is held for the copy; a usage reading past it is counted but
+    // not held, and the copy is told to read it again from the source.
+    let cases = [
+        (user_item("u1", 1, "question"), vec!["u1"], false),
+        (usage_item("s1", 1), vec![], true),
+    ];
+    for (older, held_for_copy, cut_short) in cases {
         let (outcome, _) = assemble_pages(
             limits,
             AssemblyGoal::NewestMessages,
@@ -248,127 +252,141 @@ fn a_standalone_usage_reading_that_fits_the_byte_limit_is_sent_before_the_cut() 
             .iter()
             .map(|item| item.view.id.as_str())
             .collect();
-        assert_eq!(
-            unsent.len(),
-            1,
-            "the older item waits in the copy: {unsent:?}"
-        );
+        assert_eq!(unsent, held_for_copy);
+        assert_eq!(page.unsent_cut_short, cut_short);
     }
 }
 
 /// Items per source read, as the Gateway asks them.
 const READ_ITEMS: usize = 64;
 
-/// Feed a user item at place 1 under `usages` standalone usage readings, newest first in source
-/// reads of 64 items, until the assembler finishes; returns how many items it took and its
-/// outcome.
-fn user_then_usage_run(
-    limits: AssemblyLimits,
-    newest_user: bool,
-    usages: u64,
-) -> (usize, AssemblyOutcome) {
+/// What one assembly over a long usage run answered, and the most item bytes it held at once.
+struct HeldRun {
+    outcome: AssemblyOutcome,
+    peak_held: u64,
+    largest_read: u64,
+}
+
+/// Feed `oldest` at place 1 under `usages` usage readings, newest first in source reads of 64
+/// items as the Gateway does, until the assembler finishes.
+fn usage_run_over(limits: AssemblyLimits, oldest: RawRouterItem, usages: u64) -> HeldRun {
     let mut assembler = MessageAssembler::new(limits, AssemblyGoal::NewestMessages);
-    let mut items = Vec::new();
-    if newest_user {
-        items.push(user_item("u_top", usages + 2, "newest question"));
-    }
-    items.extend(
-        (2..usages + 2)
-            .rev()
-            .map(|place| usage_item(&format!("s{place}"), place)),
-    );
-    items.push(user_item("u1", 1, "the oldest question"));
+    let mut items: Vec<RawRouterItem> = (2..usages + 2)
+        .rev()
+        .map(|place| usage_item(&format!("s{place}"), place))
+        .collect();
+    items.push(oldest);
     let reads: Vec<Vec<ViewedItem>> = viewed(items)
         .chunks(READ_ITEMS)
         .map(<[ViewedItem]>::to_vec)
         .collect();
     let total = reads.len();
-    let mut taken = 0;
+    let (mut peak_held, mut largest_read) = (0, 0);
     for (index, read) in reads.into_iter().enumerate() {
+        largest_read = largest_read.max(read.iter().map(|item| item.view.byte_len as u64).sum());
         for item in read {
-            taken += 1;
             assembler.push_older(item).unwrap();
-        }
-        if index + 1 == total {
-            assembler.history_exhausted();
-        } else {
-            assembler.source_read_ended();
+            peak_held = peak_held.max(assembler.held_bytes());
         }
         if assembler.is_finished() {
             break;
         }
+        if index + 1 == total {
+            assembler.history_exhausted();
+        }
     }
-    (taken, assembler.finish())
+    HeldRun {
+        outcome: assembler.finish(),
+        peak_held,
+        largest_read,
+    }
 }
 
-/// Review F01: a run of standalone usage readings larger than the byte limit is never staged
-/// past that limit; a page it would start is refused whole, without reading on to the item that
-/// decides the run.
+/// Review F06, as reproduced: a user item under 200 standalone usage readings, one message, a
+/// 1,000-byte budget. The newest reading is a whole message that fits, so it is the page (`R35`:
+/// only a first message that does not fit is refused), and the assembly never holds more than
+/// the budget plus the source read in hand.
 #[test]
-fn a_usage_run_past_the_byte_limit_is_refused_without_staging_past_the_limit() {
-    let usage_bytes = usage_item("s2", 2).byte_len() as u64;
+fn a_user_under_a_long_usage_run_pages_the_newest_reading_that_fits() {
     let limits = AssemblyLimits {
-        message_limit: 200,
+        message_limit: 1,
         byte_limit: 1_000,
     };
 
-    let (taken, outcome) = user_then_usage_run(limits, false, 200);
+    let run = usage_run_over(limits, user_item("u1", 1, "question"), 200);
 
-    // The byte limit's worth of readings, plus at most the rest of the read that crossed it.
-    let most = usize::try_from(limits.byte_limit / usage_bytes).unwrap() + READ_ITEMS + 1;
-    assert!(
-        taken <= most,
-        "took {taken} items, the bound allows at most {most}"
-    );
-    let AssemblyOutcome::MessageTooLarge { needed_bytes } = outcome else {
-        panic!("an undecided run past the limit cannot start a page: {outcome:?}");
+    let AssemblyOutcome::Assembled(page) = run.outcome else {
+        panic!("the newest reading fits alone: {:?}", run.outcome);
+    };
+    assert_eq!(ids(&page.messages), vec![vec!["s201"]]);
+    assert!(run.peak_held <= limits.byte_limit + run.largest_read);
+    // The readings held for the copy run unbroken below the page; the rest stay in the source.
+    let unsent: Vec<String> = page
+        .unsent_newest_first
+        .iter()
+        .map(|item| item.view.id.clone())
+        .collect();
+    let expected: Vec<String> = (201 - unsent.len()..201)
+        .rev()
+        .map(|place| format!("s{place}"))
+        .collect();
+    assert_eq!(unsent, expected);
+    assert!(page.unsent_cut_short);
+}
+
+/// The same run under an assistant item: it is one group message far past the budget, refused
+/// whole, and still never held past the budget plus one read.
+#[test]
+fn an_assistant_group_under_a_long_usage_run_is_refused_whole() {
+    let limits = AssemblyLimits {
+        message_limit: 1,
+        byte_limit: 1_000,
+    };
+
+    let run = usage_run_over(limits, assistant_item("a1", 1, "g", 1, "answer"), 200);
+
+    let AssemblyOutcome::MessageTooLarge { needed_bytes } = run.outcome else {
+        panic!("one group past the budget is refused: {:?}", run.outcome);
     };
     assert!(needed_bytes > limits.byte_limit);
+    assert!(run.peak_held <= limits.byte_limit + run.largest_read);
 }
 
-/// The same run below a message that fits: the page is that message alone, cut before the run.
+/// The default bound: a user item under more usage readings than the candidate assembly bound
+/// holds pages the newest reading, holding at most the bound plus one read.
 #[test]
-fn a_usage_run_past_the_byte_limit_ends_the_page_at_the_cut_before_it() {
-    let limits = AssemblyLimits {
-        message_limit: 200,
-        byte_limit: 1_000,
-    };
-
-    let (_, outcome) = user_then_usage_run(limits, true, 200);
-
-    let AssemblyOutcome::Assembled(page) = outcome else {
-        panic!("the newest question fits: {outcome:?}");
-    };
-    assert_eq!(ids(&page.messages), vec![vec!["u_top"]]);
-    assert!(
-        page.unsent_newest_first
-            .iter()
-            .all(|item| item.view.id.starts_with('s')),
-        "only the undecided run is held back for the copy"
-    );
-}
-
-/// The reviewer's default-bound case: more standalone usage readings above one user item than the
-/// candidate assembly bound holds stage at most that bound before the page is refused.
-#[test]
-fn a_usage_run_larger_than_the_candidate_bound_stages_at_most_that_bound() {
+fn a_user_under_usage_readings_past_the_candidate_bound_pages_the_newest_reading() {
     let usage_bytes = usage_item("s2", 2).byte_len() as u64;
     let limits = AssemblyLimits {
-        message_limit: 200,
+        message_limit: 1,
         byte_limit: ASSEMBLY_BYTES_CANDIDATE,
     };
-    let usages = ASSEMBLY_BYTES_CANDIDATE / usage_bytes + 2_000;
+    let usages = 2 * ASSEMBLY_BYTES_CANDIDATE / usage_bytes;
 
-    let (taken, outcome) = user_then_usage_run(limits, false, usages);
+    let run = usage_run_over(limits, user_item("u1", 1, "question"), usages);
 
-    let most = usize::try_from(ASSEMBLY_BYTES_CANDIDATE / usage_bytes).unwrap() + READ_ITEMS + 1;
-    assert!(
-        taken <= most,
-        "took {taken} of {usages} usage readings, at most {most}"
-    );
-    assert!(
-        matches!(outcome, AssemblyOutcome::MessageTooLarge { needed_bytes } if needed_bytes > ASSEMBLY_BYTES_CANDIDATE)
-    );
+    let AssemblyOutcome::Assembled(page) = run.outcome else {
+        panic!("the newest reading fits alone: {:?}", run.outcome);
+    };
+    assert_eq!(ids(&page.messages), vec![vec![format!("s{}", usages + 1)]]);
+    assert!(run.peak_held <= ASSEMBLY_BYTES_CANDIDATE + run.largest_read);
+}
+
+/// Readings are let go by bytes alone, never by the message count: under a one-message limit an
+/// assistant group with its usage readings is still one message, and it fits.
+#[test]
+fn an_assistant_group_with_its_usage_readings_is_one_message_under_a_one_message_limit() {
+    let limits = AssemblyLimits {
+        message_limit: 1,
+        ..ROOMY
+    };
+
+    let run = usage_run_over(limits, assistant_item("a1", 1, "g", 1, "answer"), 3);
+
+    let AssemblyOutcome::Assembled(page) = run.outcome else {
+        panic!("the whole group fits: {:?}", run.outcome);
+    };
+    assert_eq!(ids(&page.messages), vec![vec!["a1", "s2", "s3", "s4"]]);
 }
 
 #[test]

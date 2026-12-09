@@ -44,6 +44,9 @@ pub struct AssembledMessages {
     pub oldest_sent_place: Option<u64>,
     /// Items read but not sent, newest first, for the derived copy.
     pub unsent_newest_first: Vec<ViewedItem>,
+    /// Older items were read but not held (usage readings no page cut could carry): the copy
+    /// must resume from the source below the oldest unsent item, not treat history as ending.
+    pub unsent_cut_short: bool,
     /// For `ThroughItem`: the hit message's depth below the newest (1 is the newest).
     pub hit_depth: Option<u32>,
     pub bytes: u64,
@@ -83,11 +86,15 @@ pub struct MessageAssembler {
     read_newest_first: Vec<ViewedItem>,
     keys: Vec<Option<MessageKey>>,
     pending_usage: Vec<usize>,
-    /// Bytes of the pending usage readings: a run whose membership is still undecided.
-    pending_bytes: u64,
+    /// Where in `read_newest_first` the first usage reading no page cut could carry would have
+    /// gone: it and every older pending reading were counted in `bytes` but not held.
+    unheld_from: Option<usize>,
     seen_keys: HashMap<MessageKey, ()>,
     message_count: u32,
+    /// Bytes of every item read until the assembly finished, held or not.
     bytes: u64,
+    /// Bytes of the items this assembly holds (read and kept, plus those read after it finished).
+    held_bytes: u64,
     oldest_read: Option<u64>,
     oldest_open_start: Option<u64>,
     goal_key: Option<MessageKey>,
@@ -105,10 +112,11 @@ impl MessageAssembler {
             read_newest_first: Vec::new(),
             keys: Vec::new(),
             pending_usage: Vec::new(),
-            pending_bytes: 0,
+            unheld_from: None,
             seen_keys: HashMap::new(),
             message_count: 0,
             bytes: 0,
+            held_bytes: 0,
             oldest_read: None,
             oldest_open_start: None,
             goal_key: None,
@@ -125,6 +133,11 @@ impl MessageAssembler {
     /// The exclusive place the next older read starts from.
     pub fn oldest_read_place(&self) -> Option<u64> {
         self.oldest_read
+    }
+
+    /// Item bytes the assembly holds now: at most the byte limit plus the source read in hand.
+    pub fn held_bytes(&self) -> u64 {
+        self.held_bytes
     }
 
     /// Add one item older than every item added before. Once finished, further items are kept
@@ -146,12 +159,14 @@ impl MessageAssembler {
             self.settle_usage_as_own_messages();
         }
         self.oldest_read = Some(item.view.order);
+        let item_bytes = item.view.byte_len as u64;
         if self.stopped.is_some() {
+            self.held_bytes += item_bytes;
             self.after_stop.push(item);
             return Ok(AssemblyProgress::Finished);
         }
         let index = self.read_newest_first.len();
-        self.bytes += item.view.byte_len as u64;
+        self.bytes += item_bytes;
         let key = match &item.view.membership {
             MessageMembership::Member { key, start } => {
                 if let MessageKey::AssistantGroup(_) = key {
@@ -159,7 +174,6 @@ impl MessageAssembler {
                         self.oldest_open_start
                             .map_or(*start, |open| open.min(*start)),
                     );
-                    self.pending_bytes = 0;
                     for usage in std::mem::take(&mut self.pending_usage) {
                         if let Some(slot) = self.keys.get_mut(usage) {
                             *slot = Some(key.clone());
@@ -170,8 +184,16 @@ impl MessageAssembler {
                 Some(key.clone())
             }
             MessageMembership::JoinsOlderAssistant => {
+                // Every cut that carries this reading carries all read before it, so past the
+                // byte limit no page can send it, whichever message it turns out to belong to:
+                // it is counted but not held, and nor is any older pending reading (`M14`).
+                // The run's membership is still decided by the item below it (`R35`).
+                if self.unheld_from.is_some() || self.bytes > self.limits.byte_limit {
+                    self.unheld_from.get_or_insert(index);
+                    self.evaluate();
+                    return Ok(self.progress());
+                }
                 self.pending_usage.push(index);
-                self.pending_bytes += item.view.byte_len as u64;
                 None
             }
         };
@@ -181,6 +203,7 @@ impl MessageAssembler {
             self.goal_key = key.clone();
         }
         self.keys.push(key);
+        self.held_bytes += item_bytes;
         self.read_newest_first.push(item);
         self.evaluate();
         Ok(self.progress())
@@ -194,21 +217,6 @@ impl MessageAssembler {
         }
         self.bytes = self.bytes.saturating_add(needed_bytes);
         self.stopped = Some(StopReason::BytesExceeded);
-    }
-
-    /// One source read ended and older items remain. A run of usage readings still undecided
-    /// and larger than the byte limit ends the read here: joined to the group below it the run
-    /// could never be sent, and as its own messages every reading that could fit is already
-    /// read. Reading on for the deciding item would stage past the assembly bound (`M14`,
-    /// `R35`), so the page ends at the last whole cut before the run, or is refused when the
-    /// run starts it.
-    pub fn source_read_ended(&mut self) {
-        if self.stopped.is_none()
-            && !self.pending_usage.is_empty()
-            && self.pending_bytes > self.limits.byte_limit
-        {
-            self.stopped = Some(StopReason::BytesExceeded);
-        }
     }
 
     /// The source has nothing older: every message read so far is whole.
@@ -237,15 +245,14 @@ impl MessageAssembler {
                 Some(StopReason::MessagesExceeded) => AssemblyOutcome::HitTooDeep,
                 _ => AssemblyOutcome::HitMissing,
             },
-            (_, None) if self.read_newest_first.is_empty() => {
-                AssemblyOutcome::Assembled(AssembledMessages {
-                    messages: Vec::new(),
-                    oldest_sent_place: None,
-                    unsent_newest_first: Vec::new(),
-                    hit_depth: None,
-                    bytes: 0,
-                })
-            }
+            (_, None) if self.bytes == 0 => AssemblyOutcome::Assembled(AssembledMessages {
+                messages: Vec::new(),
+                oldest_sent_place: None,
+                unsent_newest_first: Vec::new(),
+                unsent_cut_short: false,
+                hit_depth: None,
+                bytes: 0,
+            }),
             (_, None) => AssemblyOutcome::MessageTooLarge {
                 needed_bytes: self.bytes,
             },
@@ -257,7 +264,7 @@ impl MessageAssembler {
     /// Settled newest first, each one closes a whole cut just after it, so a page may end
     /// between them instead of taking or refusing them all at once.
     fn settle_usage_as_own_messages(&mut self) {
-        self.pending_bytes = 0;
+        let unheld_follow = self.unheld_from.is_some();
         for usage in std::mem::take(&mut self.pending_usage) {
             if self.stopped.is_some() {
                 break;
@@ -283,6 +290,10 @@ impl MessageAssembler {
             }
             self.weigh_cut(usage + 1, bytes, Some(order));
         }
+        // The unheld readings below are their own messages too, each past the byte limit.
+        if unheld_follow && self.stopped.is_none() {
+            self.stopped = Some(StopReason::BytesExceeded);
+        }
     }
 
     fn count_message(&mut self, key: &MessageKey) {
@@ -303,8 +314,8 @@ impl MessageAssembler {
     fn evaluate(&mut self) {
         if self.bytes > self.limits.byte_limit {
             // Pending usage readings are decided by the next older item: as their own messages
-            // a newer one may still fit, so the read goes on until that item settles them
-            // (bounded at each source read's end, see `source_read_ended`).
+            // a newer one may still fit, so the read goes on until that item settles them. The
+            // readings past the byte limit on the way are counted, not held (`push_older`).
             if self.pending_usage.is_empty() {
                 self.stopped = Some(StopReason::BytesExceeded);
             }
@@ -345,7 +356,13 @@ impl MessageAssembler {
 
     fn assemble(mut self, cut: WholeCut) -> AssembledMessages {
         let mut unsent_newest_first = self.read_newest_first.split_off(cut.items);
-        unsent_newest_first.append(&mut self.after_stop);
+        // The copy needs one unbroken run below the page: unsent ends where reading stopped
+        // being held, and the copy reads on from the source there.
+        let unsent_cut_short = self.unheld_from.is_some();
+        match self.unheld_from {
+            Some(unheld) => unsent_newest_first.truncate(unheld.saturating_sub(cut.items)),
+            None => unsent_newest_first.append(&mut self.after_stop),
+        }
         let mut messages: Vec<(MessageKey, Vec<ViewedItem>)> = Vec::new();
         let mut index_of: HashMap<MessageKey, usize> = HashMap::new();
         // Newest first in, so each message's first appearance is its newest item.
@@ -378,6 +395,7 @@ impl MessageAssembler {
                 .collect(),
             oldest_sent_place,
             unsent_newest_first,
+            unsent_cut_short,
             hit_depth,
             bytes: cut.bytes,
         }

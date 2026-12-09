@@ -9,7 +9,7 @@ use agentstudio_gateway_contract::{
 
 use super::*;
 use crate::fixture::fixture_session_source::{FixtureSessionSource, fixture_target};
-use crate::session::message_assembler::tests::{raw, user_item};
+use crate::session::message_assembler::tests::{assistant_item, raw, user_item};
 
 fn usage_item(place: u64) -> RawRouterItem {
     raw(format!(
@@ -67,35 +67,103 @@ fn page_ids(reply: &ReadPageReply) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Review F01 at the default bound: a user item under three page budgets of standalone usage
-/// readings. The run is undecided past the budget, so the newest page is refused after reading
-/// at most the budget plus one source read, and the copy never holds more than that.
-#[test]
-fn a_usage_run_three_budgets_long_is_refused_within_one_budget_of_reads() {
-    let budget = ReadLimits::CANDIDATE.page_bytes;
-    let usage_bytes = usage_item(2).byte_len() as u64;
-    let usages = 3 * budget / usage_bytes;
-    let mut items = vec![user_item("u1", 1, "the oldest question")];
+fn read_with(
+    service: &PageService<Arc<FixtureSessionSource>>,
+    selector: PageSelector,
+    message_limit: u32,
+    max_bytes: u32,
+) -> ReadPageReply {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let arguments = ReadPageArguments {
+        target: fixture_target(),
+        selector,
+        message_limit,
+        max_bytes,
+    };
+    runtime
+        .block_on(service.read_page(arguments, CancellationToken::new()))
+        .unwrap()
+}
+
+/// `oldest` at place 1 under `usages` schema-valid usage readings.
+fn under_usage_run(oldest: RawRouterItem, usages: u64) -> PageService<Arc<FixtureSessionSource>> {
+    let mut items = vec![oldest];
     items.extend((2..usages + 2).map(usage_item));
-    let service = service(items);
+    service(items)
+}
 
-    let reply = read(&service, PageSelector::Newest, 200);
+/// Review F06, as reproduced against the signed Gateway: a user item under 200 standalone usage
+/// readings, one message, a 1,000-byte budget. The newest reading is a whole message that fits,
+/// so it is the page (`R35`), the copy never holds more than about the budget, and paging on
+/// visits every reading and then the user item, with nothing skipped where readings were let go.
+#[test]
+fn a_user_under_a_long_usage_run_pages_every_reading_one_at_a_time() {
+    let service = under_usage_run(user_item("u1", 1, "the oldest question"), 200);
 
+    let newest = read_with(&service, PageSelector::Newest, 1, 1_000);
+
+    assert_eq!(page_ids(&newest), vec![vec!["s201"]]);
+    let mut visited = vec!["s201".to_owned()];
+    let ReadPageReply::Ok { mut page, .. } = newest else {
+        panic!("expected a page");
+    };
+    while let PageEdge::More { from } = page.older.clone() {
+        let reply = read_with(
+            &service,
+            PageSelector::OlderThan {
+                pin_id: page.pin_id.clone(),
+                before: from,
+            },
+            1,
+            1_000,
+        );
+        visited.extend(page_ids(&reply).into_iter().flatten());
+        let ReadPageReply::Ok { page: next, .. } = reply else {
+            panic!("expected an older page");
+        };
+        page = next;
+    }
+    let mut want: Vec<String> = (2..=201).rev().map(|place| format!("s{place}")).collect();
+    want.push("u1".to_owned());
+    assert_eq!(visited, want);
     assert!(
-        matches!(reply, ReadPageReply::MessageTooLarge { .. }),
-        "{reply:?}"
-    );
-    let counters = service.counters();
-    let reads_per_budget = budget / (usage_bytes * u64::from(SOURCE_ITEMS_PER_READ));
-    assert!(
-        counters.source_reads_total <= reads_per_budget + 2,
-        "{} source reads for a {budget}-byte budget",
-        counters.source_reads_total
-    );
-    assert!(
-        counters.copy_bytes_peak <= 2 * budget,
+        service.counters().copy_bytes_peak <= 2 * 1_000 + 64 * usage_item(2).byte_len() as u64,
         "the copy held {} bytes",
-        counters.copy_bytes_peak
+        service.counters().copy_bytes_peak
+    );
+}
+
+/// The same run under an assistant item is one group message far past the budget: refused whole,
+/// with the copy still bounded.
+#[test]
+fn an_assistant_group_under_a_long_usage_run_is_refused_whole_within_the_bound() {
+    let service = under_usage_run(assistant_item("a1", 1, "g", 1, "answer"), 200);
+
+    let reply = read_with(&service, PageSelector::Newest, 1, 1_000);
+
+    let ReadPageReply::MessageTooLarge { needed_bytes, .. } = reply else {
+        panic!("one group past the budget is refused: {reply:?}");
+    };
+    assert!(needed_bytes > 1_000);
+    assert!(service.counters().copy_bytes_peak <= 2 * 1_000 + 64 * usage_item(2).byte_len() as u64);
+}
+
+/// The reviewer's default-bound case: a user item under 20,000 standalone usage readings, one
+/// message, the default 4 MiB request. The newest reading is the page, and tracked item bytes stay
+/// strictly below the 4 MiB assembly bound while the whole run is read through.
+#[test]
+fn twenty_thousand_usage_readings_page_the_newest_below_the_assembly_bound() {
+    let service = under_usage_run(user_item("u1", 1, "the oldest question"), 20_000);
+
+    let reply = read_with(&service, PageSelector::Newest, 1, 4_194_304);
+
+    assert_eq!(page_ids(&reply), vec![vec!["s20001"]]);
+    let peak = service.counters().copy_bytes_peak;
+    assert!(
+        peak < ASSEMBLY_BYTES_CANDIDATE,
+        "the copy held {peak} bytes"
     );
 }
 
