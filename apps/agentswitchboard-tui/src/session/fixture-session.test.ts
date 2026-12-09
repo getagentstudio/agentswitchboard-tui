@@ -11,6 +11,7 @@ import { syntheticOrigin } from "#app/launch/launch-transport";
 import { createOpenCodeShim } from "#app/opencode/open-code-shim";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
 import { SessionPublicationGate } from "#app/opencode/publication-gate";
+import { fakeGatewayPages } from "#app/opencode/fake-gateway-pages";
 import { FixtureSession } from "#app/session/fixture-session";
 import { fixtureSessionId } from "#app/session/fixture-display";
 import {
@@ -317,24 +318,12 @@ describe("V3: Router v1-r4 Item -> OpenCode 521ceac schema and part mapping", ()
     // Feed all 53 official variants through REAL OpenCode shim -> REAL OpenCode 521ceac `createData` reducer!
     const dir = "/v3-all-variants";
     const events = new OpenCodeStream((): void => {}, { directory: dir });
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: "ses_v3",
       sessionTitle: "V3 All Variants",
       binding: { machineId: "local", consumerId: "v3-test", linkId: "unix", attachmentId: "att-v3", historyId: "epoch-1" },
       fallbackPauseMs: 0,
-      pageReader: {
-        async readPage() {
-          return {
-            target: { endpoint: { serviceId: "svc", endpointId: "ep" }, sessionId: "ses_v3" },
-            epoch: 1n,
-            asOfSequence: seq - 1n,
-            items: recordsForShim,
-            hasMore: false,
-            oldestSequence: 1n,
-            newestSequence: seq - 1n,
-          };
-        },
-      },
+      pageReader: fakeGatewayPages(recordsForShim).reader,
       channel: { enabled: () => false, emitBegin: () => {}, emitCheck: () => {}, emitStale: () => {}, publishLiveEvent: () => {} },
     });
     const shimFetch = createOpenCodeShim({

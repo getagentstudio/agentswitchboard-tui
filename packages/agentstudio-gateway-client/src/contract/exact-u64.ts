@@ -51,6 +51,19 @@ const wireU64Paths: readonly (readonly PathSegment[])[] = [
   ["result", "structuredContent", "events", "*", "event", "replayEpoch"],
   ["result", "structuredContent", "items", "*", "sequence"],
   ["result", "structuredContent", "items", "*", "event", "replayEpoch"],
+  // Gateway counters, in both the structured result and its duplicated text content.
+  ...[
+    "pageRequestsTotal",
+    "sourceReadsTotal",
+    "sourceCancelsTotal",
+    "searchRequestsTotal",
+    "activeSlots",
+    "copyBytesCurrent",
+    "copyBytesPeak",
+    "unloadedChangesCurrent",
+    "dirtyRangesMarkedTotal",
+    "sessionsCached",
+  ].flatMap((counter) => [[counter], ["result", "structuredContent", counter]]),
 ];
 
 function isWireU64Path(path: readonly (string | number)[]): boolean {

@@ -1,14 +1,24 @@
 import type { SessionMessageInfo } from "#opencode-client";
-import type { GatewayPageResult } from "#gateway/transport/gateway-client";
+import { decodeDecimalCursor } from "#gateway/contract/exact-u64";
+import type { RouterItem } from "#gateway/contract/generated-contract";
+import {
+  PAGE_MAX_BYTES,
+  type GatewayPageReply,
+  type PageSelectorQuery,
+  type ReadPageQuery,
+} from "#gateway/transport/gateway-client";
 import type { GatewayRecord } from "#gateway/transport/gateway-frames";
 import { projectRouterItemsToOpenCodeMessages, stableMessageId } from "#app/session/item-mapping";
 
+/** Reads one page of whole messages from the local Gateway (`M14`). */
 export interface GatewayPageReader {
-  readPage(
-    query: { readonly beforeSequence?: bigint; readonly limit: number },
-    signal?: AbortSignal,
-  ): Promise<GatewayPageResult>;
+  readPage(query: ReadPageQuery, signal?: AbortSignal): Promise<GatewayPageReply>;
 }
+
+/** Most whole messages one ordinary screen page may ask for (`R35`). */
+export const ORDINARY_PAGE_MESSAGE_LIMIT = 200;
+/** Most whole messages the one-shot search-open first response may hold (`A16`). */
+export const SEARCH_OPEN_MESSAGE_LIMIT = 600;
 
 export interface MintedCursor {
   readonly token: string;
@@ -16,29 +26,46 @@ export interface MintedCursor {
   readonly groupId: string;
   readonly cutSequence: bigint;
   readonly step: number;
-  readonly beforeSequence: bigint;
+  readonly pinId: string;
+  /** The exclusive place the next older page continues from. */
+  readonly before: string;
   consumed: boolean;
 }
 
+/** One page of whole messages, mapped to OpenCode rows by the shim. */
 export interface WholeMessagePage {
   readonly ok: true;
-  readonly epoch: bigint;
-  readonly asOfSequence: bigint;
+  readonly pinId: string;
+  readonly cutSequence: bigint;
   readonly messagesAsc: readonly SessionMessageInfo[];
-  readonly hasMore: boolean;
-  readonly oldestSequence?: bigint;
+  /** The exclusive place older messages continue from, when there are any. */
+  readonly olderFrom?: string;
+  readonly hitDepth?: number;
+  /** For a search-open page: the OpenCode message holding the hit's item. */
+  readonly hitMessageId?: string;
   readonly gatewayCalls: number;
 }
+
+/** The OpenCode message an unchanged Router item lands in (assistant items join their group). */
+export function messageIdForItem(item: RouterItem): string {
+  return item.body.kind === "assistant" ? stableMessageId(item.body.group.id) : stableMessageId(item.id);
+}
+
+export type PageRefusal =
+  | "startAgain"
+  | "messageTooLarge"
+  | "hitTooDeep"
+  | "hitExpired"
+  | "retired";
 
 export type WholeMessagePageResult =
   | WholeMessagePage
   | {
       readonly ok: false;
+      readonly refusal: PageRefusal;
       readonly error: string;
       readonly gatewayCalls: number;
     };
-
-export const DEFAULT_MAX_GATEWAY_PAGE_CALLS = 128;
 
 /**
  * Tracks opaque per-group/cut/step cursors and retired groups (R22).
@@ -48,7 +75,7 @@ export class CursorLedger {
   private readonly retiredGroupIds = new Set<string>();
 
   mint(input: Omit<MintedCursor, "token" | "consumed">): string {
-    const token = `cur_${input.role}_${input.groupId}_c${input.cutSequence}_s${input.step}_b${input.beforeSequence}`;
+    const token = `cur_${input.role}_${input.groupId}_c${input.cutSequence}_s${input.step}_b${input.before}`;
     this.cursors.set(token, { ...input, token, consumed: false });
     return token;
   }
@@ -70,109 +97,158 @@ export class CursorLedger {
 }
 
 /**
- * Fetch item pages from the real local gateway until the resulting OpenCode messages
- * end on a whole assistant group boundary (R20, R21).
+ * Ask the Gateway for one page of whole messages and map its unchanged Router items to
+ * OpenCode rows. The Gateway assembled the messages; the shim never sees a cut message.
  */
 export async function fetchWholeMessagePage(params: {
   readonly pageReader: GatewayPageReader;
-  readonly defaultEpoch: bigint;
-  readonly defaultAsOfSequence: bigint;
-  readonly beforeSequence: bigint | undefined;
+  readonly selector: PageSelectorQuery;
   readonly messageLimit: number;
   readonly signal: AbortSignal | undefined;
-  readonly maxGatewayCalls?: number;
   readonly isStillLive?: () => boolean;
 }): Promise<WholeMessagePageResult> {
-  let cursorBefore = params.beforeSequence;
-  let collectedRecords: GatewayRecord[] = [];
-  let hasMore = false;
-  let epoch = params.defaultEpoch;
-  let asOfSequence = params.defaultAsOfSequence;
-  let oldestSequence: bigint | undefined;
+  const reply = await params.pageReader.readPage(
+    { selector: params.selector, messageLimit: params.messageLimit, maxBytes: PAGE_MAX_BYTES },
+    params.signal,
+  );
+  if (params.isStillLive && !params.isStillLive()) {
+    return { ok: false, refusal: "retired", error: "Page load retired before body release", gatewayCalls: 1 };
+  }
+  switch (reply.kind) {
+    case "ok": {
+      const items = reply.page.messages.flatMap((message) => message.items);
+      const selector = params.selector;
+      const hitItem =
+        selector.kind === "newestThroughHit"
+          ? items.find((item) => item.id === selector.hit.itemId)
+          : undefined;
+      return {
+        ...(hitItem ? { hitMessageId: messageIdForItem(hitItem) } : {}),
+        ok: true,
+        pinId: reply.page.pinId,
+        cutSequence: decodeDecimalCursor(reply.page.asOf.event),
+        messagesAsc: projectRouterItemsToOpenCodeMessages(items),
+        ...(reply.page.older.kind === "more" ? { olderFrom: reply.page.older.from } : {}),
+        ...(typeof reply.page.hitDepth === "number" ? { hitDepth: reply.page.hitDepth } : {}),
+        gatewayCalls: 1,
+      };
+    }
+    case "messageTooLarge":
+      return {
+        ok: false,
+        refusal: "messageTooLarge",
+        error: `Message of at least ${reply.neededBytes} bytes exceeds the ${reply.limitBytes}-byte page budget`,
+        gatewayCalls: 1,
+      };
+    case "hitTooDeep":
+      return {
+        ok: false,
+        refusal: "hitTooDeep",
+        error: `Hit lies deeper than ${reply.limit} messages`,
+        gatewayCalls: 1,
+      };
+    case "hitExpired":
+      return { ok: false, refusal: "hitExpired", error: "Search hit expired", gatewayCalls: 1 };
+    case "startAgain":
+      return {
+        ok: false,
+        refusal: "startAgain",
+        error: `Gateway asks for a fresh cut (${reply.reason})`,
+        gatewayCalls: 1,
+      };
+  }
+}
+
+export type OlderStepFetchResult =
+  | {
+      readonly ok: true;
+      readonly messagesAsc: readonly SessionMessageInfo[];
+      readonly olderFrom?: string;
+      readonly gatewayCalls: number;
+    }
+  | {
+      readonly ok: false;
+      readonly retired: boolean;
+      readonly refusal: PageRefusal;
+      readonly error: string;
+      readonly gatewayCalls: number;
+    };
+
+/**
+ * Read older pages under one pin until at least one unseen message (matching the type filter)
+ * arrives or the history ends, re-checking `isStillLive()` after every awaited read so a
+ * retired load never mutates state (F3).
+ */
+export async function fetchUniqueOlderStep(params: {
+  readonly pageReader: GatewayPageReader;
+  readonly pinId: string;
+  readonly before: string;
+  readonly messageLimit: number;
+  readonly typeFilter?: string;
+  readonly existingSeenIds: ReadonlySet<string>;
+  readonly signal?: AbortSignal;
+  readonly isStillLive: () => boolean;
+}): Promise<OlderStepFetchResult> {
+  let before: string | undefined = params.before;
+  let accumulated: SessionMessageInfo[] = [];
+  let olderFrom: string | undefined;
   let gatewayCalls = 0;
+  const localSeen = new Set(params.existingSeenIds);
 
-  // Pull item pages from the real gateway until we prove the whole-message boundary
-  // (`projected.length > messageLimit` or history exhausted). Never return a partial
-  // assistant message with HTTP 200 (R21 / F1).
-  const maxGatewayCalls = params.maxGatewayCalls ?? DEFAULT_MAX_GATEWAY_PAGE_CALLS;
-  for (let attempt = 0; attempt < maxGatewayCalls; attempt++) {
-    gatewayCalls += 1;
-    const requestLimit =
-      attempt === 0 ? Math.min(64, Math.max(params.messageLimit * 3, 12)) : 64;
-    const page = await params.pageReader.readPage(
-      {
-        ...(cursorBefore !== undefined ? { beforeSequence: cursorBefore } : {}),
-        limit: requestLimit,
-      },
-      params.signal,
+  while (before !== undefined) {
+    const fetched = await fetchWholeMessagePage({
+      pageReader: params.pageReader,
+      selector: { kind: "olderThan", pinId: params.pinId, before },
+      messageLimit: params.messageLimit,
+      signal: params.signal,
+      isStillLive: params.isStillLive,
+    });
+    gatewayCalls += fetched.gatewayCalls;
+    if (!params.isStillLive()) {
+      return {
+        ok: false,
+        retired: true,
+        refusal: "retired",
+        error: "Older page load retired before body release",
+        gatewayCalls,
+      };
+    }
+    if (!fetched.ok) {
+      return { ok: false, retired: false, refusal: fetched.refusal, error: fetched.error, gatewayCalls };
+    }
+    const fresh = fetched.messagesAsc.filter(
+      (msg) => (!params.typeFilter || msg.type === params.typeFilter) && !localSeen.has(msg.id),
     );
-    if (params.isStillLive && !params.isStillLive()) {
-      return { ok: false, error: "Page load retired before body release", gatewayCalls };
-    }
-    epoch = page.epoch;
-    asOfSequence = page.asOfSequence;
-    collectedRecords = [...page.items, ...collectedRecords];
-    hasMore = page.hasMore;
-    oldestSequence = page.oldestSequence ?? undefined;
-
-    const projected = projectGatewayRecordsToMessages(collectedRecords);
-    if (!hasMore || oldestSequence === undefined) {
-      // History exhausted: all groups are whole.
-      return {
-        ok: true,
-        epoch,
-        asOfSequence,
-        messagesAsc: projected.slice(-params.messageLimit),
-        hasMore: projected.length > params.messageLimit,
-        oldestSequence:
-          projected.length > params.messageLimit
-            ? findOldestSequenceForSuffix(collectedRecords, projected.slice(-params.messageLimit))
-            : undefined,
-        gatewayCalls,
-      };
-    }
-
-    // Check whether we have > messageLimit whole messages (guaranteeing the oldest kept
-    // message is complete and not cut at `oldestSequence`).
-    if (projected.length > params.messageLimit) {
-      const suffix = projected.slice(-params.messageLimit);
-      return {
-        ok: true,
-        epoch,
-        asOfSequence,
-        messagesAsc: suffix,
-        hasMore: true,
-        oldestSequence: findOldestSequenceForSuffix(collectedRecords, suffix) ?? oldestSequence,
-        gatewayCalls,
-      };
-    }
-
-    cursorBefore = oldestSequence;
+    for (const msg of fresh) localSeen.add(msg.id);
+    accumulated = [...fresh, ...accumulated];
+    olderFrom = fetched.olderFrom;
+    if (accumulated.length > 0) break;
+    before = olderFrom;
   }
 
-  // Fail closed when the oldest message boundary still cannot be proven within budget (R21).
   return {
-    ok: false,
-    error: "Whole message boundary could not be proven within gateway page budget",
+    ok: true,
+    messagesAsc: accumulated,
+    ...(olderFrom !== undefined ? { olderFrom } : {}),
     gatewayCalls,
   };
 }
 
 /**
- * Project Gateway `OrderedRecord`s (either Router v1-r4 `sessionItem` or legacy `itemStarted/Updated`)
- * into OpenCode `SessionMessageInfo` rows.
+ * Project Gateway `OrderedRecord`s (either Router v1-r4 `sessionItem` or legacy
+ * `itemStarted/Updated`) into OpenCode `SessionMessageInfo` rows.
  */
 export function projectGatewayRecordsToMessages(
   records: readonly GatewayRecord[],
 ): SessionMessageInfo[] {
-  const routerItems = records.flatMap((record) =>
+  const routerItems: RouterItem[] = records.flatMap((record) =>
     record.event.kind === "sessionItem" ? [record.event.item] : [],
   );
   if (routerItems.length > 0) {
     return projectRouterItemsToOpenCodeMessages(routerItems);
   }
 
-  // Fallback for legacy fixture records (used by PR #4 tests / simple notices).
+  // Fallback for legacy fixture records (simple notices).
   const byId = new Map<string, SessionMessageInfo>();
   for (const record of records) {
     const event = record.event;
@@ -213,113 +289,4 @@ export function projectGatewayRecordsToMessages(
     }
   }
   return [...byId.values()];
-}
-
-function findOldestSequenceForSuffix(
-  records: readonly GatewayRecord[],
-  suffix: readonly SessionMessageInfo[],
-): bigint | undefined {
-  const firstKeptId = suffix[0]?.id;
-  if (!firstKeptId) return undefined;
-  for (const record of records) {
-    if (record.event.kind === "sessionItem") {
-      const item = record.event.item;
-      const msgId =
-        item.body.kind === "assistant"
-          ? stableMessageId(item.body.group.id)
-          : stableMessageId(item.id);
-      if (msgId === firstKeptId) return record.sequence;
-    } else if (
-      (record.event.kind === "itemStarted" || record.event.kind === "itemUpdated") &&
-      stableMessageId(record.event.item.itemId) === firstKeptId
-    ) {
-      return record.sequence;
-    }
-  }
-  return undefined;
-}
-
-export type OlderStepFetchResult =
-  | {
-      readonly ok: true;
-      readonly messagesAsc: readonly SessionMessageInfo[];
-      readonly hasMore: boolean;
-      readonly oldestSequence?: bigint;
-      readonly epoch: bigint;
-      readonly gatewayCalls: number;
-    }
-  | {
-      readonly ok: false;
-      readonly retired: boolean;
-      readonly error: string;
-      readonly gatewayCalls: number;
-    };
-
-/**
- * Accumulate at least one unseen whole message (or reach history end) for an older-page step,
- * re-checking `isStillLive()` after every awaited gateway read so retired loads never mutate state (F3).
- */
-export async function fetchUniqueOlderStep(params: {
-  readonly pageReader: GatewayPageReader;
-  readonly defaultEpoch: bigint;
-  readonly defaultAsOfSequence: bigint;
-  readonly beforeSequence: bigint;
-  readonly messageLimit: number;
-  readonly typeFilter?: string;
-  readonly existingSeenIds: ReadonlySet<string>;
-  readonly signal?: AbortSignal;
-  readonly maxGatewayCalls?: number;
-  readonly isStillLive: () => boolean;
-}): Promise<OlderStepFetchResult> {
-  let currentBefore: bigint | undefined = params.beforeSequence;
-  let accumulated: SessionMessageInfo[] = [];
-  let hasMore = false;
-  let oldestSeq: bigint | undefined;
-  let epoch = params.defaultEpoch;
-  let gatewayCalls = 0;
-  const localSeen = new Set(params.existingSeenIds);
-
-  while (currentBefore !== undefined) {
-    const fetched = await fetchWholeMessagePage({
-      pageReader: params.pageReader,
-      defaultEpoch: epoch,
-      defaultAsOfSequence: params.defaultAsOfSequence,
-      beforeSequence: currentBefore,
-      messageLimit: params.messageLimit,
-      signal: params.signal,
-      maxGatewayCalls: params.maxGatewayCalls,
-      isStillLive: params.isStillLive,
-    });
-    gatewayCalls += fetched.gatewayCalls;
-    if (!params.isStillLive()) {
-      return { ok: false, retired: true, error: "Older page load retired before body release", gatewayCalls };
-    }
-    if (!fetched.ok) {
-      return { ok: false, retired: false, error: fetched.error, gatewayCalls };
-    }
-    epoch = fetched.epoch;
-    const filtered = params.typeFilter
-      ? fetched.messagesAsc.filter((msg) => msg.type === params.typeFilter)
-      : fetched.messagesAsc;
-    const fresh: SessionMessageInfo[] = [];
-    for (const msg of filtered) {
-      if (localSeen.has(msg.id)) continue;
-      localSeen.add(msg.id);
-      fresh.push(msg);
-    }
-    accumulated = [...fresh, ...accumulated];
-    hasMore = fetched.hasMore;
-    oldestSeq = fetched.oldestSequence;
-    if (accumulated.length > 0 || !hasMore) break;
-    currentBefore = oldestSeq;
-  }
-
-  return {
-    ok: true,
-    messagesAsc: accumulated,
-    hasMore,
-    oldestSequence: oldestSeq,
-    epoch,
-    gatewayCalls,
-  };
 }

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 const sourceFiles = [
   "generated-plugin-contract.ts",
   "canonical-projection.ts",
+  "search-plugin.ts",
   "switchboard-stage1/plugin-logic.ts",
   "switchboard-stage1/tui.tsx",
 ] as const;

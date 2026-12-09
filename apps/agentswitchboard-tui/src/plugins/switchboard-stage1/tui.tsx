@@ -1,12 +1,15 @@
 /** @jsxImportSource @opentui/solid */
-import { createEffect, createRoot, createSignal } from "solid-js";
+import { createEffect, createRoot, createSignal, For, onCleanup, Show } from "solid-js";
 import type { PluginApprovalState, PluginLinkState } from "../generated-plugin-contract.ts";
 import {
-  attachStage1Plugin,
+  attachStage1PluginWithHandle,
   formatApprovalStatusLine,
   formatLinkStatusLine,
   type PluginHostContext,
+  type Stage1PluginHandle,
 } from "./plugin-logic.ts";
+import { SearchController, startFreshFirstLoad, type HitView } from "../search-plugin.ts";
+import { switchboardPluginRpcContract } from "../generated-plugin-contract.ts";
 
 export default {
   id: "switchboard.stage1",
@@ -14,8 +17,58 @@ export default {
     const [linkState, setLinkState] = createSignal<PluginLinkState>({ kind: "connected" });
     const [approvalState, setApprovalState] = createSignal<PluginApprovalState>({ kind: "none" });
     const [staleSessions, setStaleSessions] = createSignal<readonly string[]>([]);
+    const [revision, setRevision] = createSignal(0);
+    const [selected, setSelected] = createSignal(0);
+    const [searchVisible, setSearchVisible] = createSignal(false);
+    const [currentSession, setCurrentSession] = createSignal("");
+    let handle: Stage1PluginHandle | undefined;
 
-    return attachStage1Plugin(context, {
+    const search = new SearchController({
+      rpc: context.client.rpc(switchboardPluginRpcContract),
+      sessionId: () => currentSession(),
+      onChange: () => setRevision((value) => value + 1),
+      showSession: (sessionID) => context.ui.router.navigate({ type: "session", sessionID }),
+      startNativeLoad: (sessionId, beforeLoad) =>
+        startFreshFirstLoad(
+          context.data.session.message,
+          (id) => handle?.firstLoadsSettled(id) ?? Promise.resolve(),
+          sessionId,
+          beforeLoad,
+        ),
+    });
+    const hits = (): readonly HitView[] => {
+      revision();
+      return search.results.kind === "results" ? search.results.hits : [];
+    };
+    const selectedHit = (): HitView | undefined => hits()[selected()];
+
+    context.keymap.layer(() => ({
+      mode: "global",
+      enabled: () => searchVisible(),
+      commands: [
+        // up/down, as in OpenCode's own list dialogs: a legacy terminal sends ctrl+j as a linefeed.
+        { bind: "down", title: "Next hit", run: (): void => void setSelected((i) => Math.min(i + 1, Math.max(hits().length - 1, 0))) },
+        { bind: "up", title: "Previous hit", run: (): void => void setSelected((i) => Math.max(i - 1, 0)) },
+        {
+          bind: "ctrl+e",
+          title: "Show hit context",
+          run: (): void => {
+            const view = selectedHit();
+            if (view) void search.showContext(view.hit);
+          },
+        },
+        {
+          bind: "ctrl+o",
+          title: "Open in the transcript",
+          run: (): void => {
+            const view = selectedHit();
+            if (view) void search.openInTranscript(view.hit);
+          },
+        },
+      ],
+    }));
+
+    handle = attachStage1PluginWithHandle(context, {
       onStatus: (response): void => {
         setLinkState(response.link);
         setApprovalState(response.approval);
@@ -41,7 +94,10 @@ export default {
           });
         });
       },
+      loadTokenFor: (begin) => search.loadTokenFor(begin),
+      onSearchOpen: (event) => search.onSearchOpenEvent(event),
       renderFooter: (input) => {
+        if (input.sessionID) setCurrentSession(input.sessionID);
         const linkText = formatLinkStatusLine(linkState());
         const approvalText = formatApprovalStatusLine(approvalState());
         const stale = input.sessionID ? staleSessions().includes(input.sessionID) : false;
@@ -64,6 +120,91 @@ export default {
           </box>
         );
       },
+      renderSessionSearchPage: () => {
+        setSearchVisible(true);
+        onCleanup(() => setSearchVisible(false));
+        const status = (): string => {
+          revision();
+          const results = search.results;
+          switch (results.kind) {
+            case "idle":
+              return "Type to search this workspace's sessions.";
+            case "searching":
+              return `Searching for "${results.words}"…`;
+            case "failed":
+              return `Search failed: ${results.reason}`;
+            case "results":
+              return `${results.hits.length} hit(s) for "${results.words}"${results.truncated ? " (more matched)" : ""}`;
+          }
+        };
+        const contextLines = (): readonly string[] => {
+          revision();
+          const view = search.context;
+          switch (view.kind) {
+            case "none":
+              return [];
+            case "loading":
+              return ["Loading context…"];
+            case "expired":
+              return ["This hit is gone from the session."];
+            case "failed":
+              return [`Context failed: ${view.reason}`];
+            case "loaded":
+              return [
+                ...(view.changed ? ["(the hit changed since the search)"] : []),
+                ...view.rows.map((row) => `${row.isHit ? "»" : " "} ${row.role}: ${row.text.replace(/\n/g, " ").slice(0, 120)}`),
+              ];
+          }
+        };
+        const openLine = (): string => {
+          revision();
+          const open = search.open;
+          switch (open.kind) {
+            case "none":
+              return "";
+            case "tooDeep":
+            case "declinedTooDeep":
+              return open.message;
+            case "opening":
+              return "Opening in the transcript…";
+            case "opened":
+              return `Opened ${open.hitDepth} messages deep. Use Jump to message to land on it.`;
+            case "notOpened":
+              return `Not opened: ${open.reason}`;
+          }
+        };
+        return (
+          <box flexDirection="column" padding={1} gap={1}>
+            <text>Switchboard Session Search</text>
+            <input
+              focused
+              ref={(input: { focus: () => void; isDestroyed?: boolean }) => {
+                setTimeout(() => {
+                  if (!input.isDestroyed) input.focus();
+                }, 1);
+              }}
+              placeholder="Search sessions"
+              onInput={(value: string) => {
+                setSelected(0);
+                void search.query(value);
+              }}
+            />
+            <text>{status()}</text>
+            <For each={hits()}>
+              {(view, index) => (
+                <text>
+                  {`${index() === selected() ? ">" : " "} ${index() + 1}. [${view.hit.depthAtCut} deep] ${view.hit.snippet.replace(/\n/g, " ").slice(0, 100)} — ${view.open === "offered" ? "ctrl+o open in the transcript" : view.message}`}
+                </text>
+              )}
+            </For>
+            <For each={contextLines()}>{(line) => <text>{line}</text>}</For>
+            <Show when={openLine().length > 0}>
+              <text>{openLine()}</text>
+            </Show>
+          </box>
+        );
+      },
     });
+    return handle.dispose;
   },
 };

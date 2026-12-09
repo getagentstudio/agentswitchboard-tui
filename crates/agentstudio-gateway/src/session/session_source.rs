@@ -1,9 +1,14 @@
 use std::{future::Future, pin::Pin};
 
 use agentstudio_gateway_contract::{
-    local_gateway_wire::{ReadPageArguments, ReadPageResult},
-    observation_records::SessionObservation,
-    session_contract::{InspectArguments, InspectResult, ObserveArguments},
+    observation_records::{RawRouterItem, SessionObservation},
+    session_contract::{
+        EndpointRef, InspectArguments, InspectResult, ObserveArguments, SessionRef,
+    },
+    session_read_wire::{
+        DecimalPosition, HitMatch, PageEdge, SearchHit, SearchHitRef, SearchWords, SessionPosition,
+        StartAgainReason,
+    },
 };
 use futures_util::Stream;
 use tokio_util::sync::CancellationToken;
@@ -16,7 +21,80 @@ pub enum SessionSourceError {
     Unavailable,
 }
 
+/// How a page read or search ended without an answer. Only these reads can be cancelled by
+/// their reader; inspect and observe end through `SessionSourceError` alone.
+#[derive(Debug, thiserror::Error)]
+pub enum SourceReadError {
+    #[error(transparent)]
+    Source(#[from] SessionSourceError),
+    #[error("Session source read was cancelled")]
+    Cancelled,
+}
+
 pub type ObservationStream = Pin<Box<dyn Stream<Item = SessionObservation> + Send>>;
+
+/// Which slice of saved items to read from the source (adopted `PageSelector`).
+/// `Newest` and `Around` take a fresh pin; `OlderThan` continues one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SourcePageSelector {
+    Newest,
+    OlderThan {
+        pin_id: String,
+        before: DecimalPosition,
+    },
+    Around {
+        hit: SearchHitRef,
+    },
+}
+
+/// One source page request in items (adopted `PageRequest`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourcePageRequest {
+    pub target: SessionRef,
+    pub selector: SourcePageSelector,
+    /// The most items the page may hold.
+    pub item_limit: u32,
+    /// The most item bytes the page may hold.
+    pub max_bytes: u32,
+}
+
+/// One page of saved items read as of one pinned event (adopted `PageBody`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourcePage {
+    pub pin_id: String,
+    pub as_of: SessionPosition,
+    /// Items oldest first, each the latest saved body at or before `as_of`.
+    pub items: Vec<RawRouterItem>,
+    pub older: PageEdge,
+    pub newer: PageEdge,
+    pub hit: Option<HitMatch>,
+}
+
+/// How an authorized source page read ended (adopted `PageResponse` with its target errors).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SourcePageOutcome {
+    Page(SourcePage),
+    /// The first item the page must hold does not fit the byte budget.
+    ItemTooLarge {
+        needed_bytes: u64,
+    },
+    HitExpired,
+    StartAgain(StartAgainReason),
+}
+
+/// A search over every session of one endpoint the caller may read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceSearchRequest {
+    pub endpoint: EndpointRef,
+    pub words: SearchWords,
+    pub limit: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceSearchResult {
+    pub hits: Vec<SearchHit>,
+    pub truncated: bool,
+}
 
 pub trait SessionSource: Send + Sync {
     fn inspect(
@@ -28,10 +106,21 @@ pub trait SessionSource: Send + Sync {
         request: ObserveArguments,
         cancellation: CancellationToken,
     ) -> impl Future<Output = Result<ObservationStream, SessionSourceError>> + Send;
+    /// Read one page of saved items. A cancelled read ends with `Cancelled` and never
+    /// returns a page.
     fn read_page(
         &self,
-        _request: ReadPageArguments,
-    ) -> impl Future<Output = Result<ReadPageResult, SessionSourceError>> + Send {
-        async { Err(SessionSourceError::Unavailable) }
+        _request: SourcePageRequest,
+        _cancellation: CancellationToken,
+    ) -> impl Future<Output = Result<SourcePageOutcome, SourceReadError>> + Send {
+        async { Err(SessionSourceError::Unavailable.into()) }
+    }
+    /// Search the sessions of one endpoint. A cancelled search ends with `Cancelled`.
+    fn search(
+        &self,
+        _request: SourceSearchRequest,
+        _cancellation: CancellationToken,
+    ) -> impl Future<Output = Result<SourceSearchResult, SourceReadError>> + Send {
+        async { Err(SessionSourceError::Unavailable.into()) }
     }
 }

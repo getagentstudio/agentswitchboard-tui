@@ -31,6 +31,10 @@ import {
   runCompiledV12ScriptedFaultSchedules,
 } from "./v12-compiled-schedules.ts";
 import { runCompiledV12SilentAndOrderSchedule } from "./v12-silent-and-order-schedule.ts";
+import { runCompiledV14Journey, runCompiledV7Journey } from "./v7-v14-compiled-journeys.ts";
+import { runCompiledV14StaleOpen, runCompiledV7GroupedShortPage } from "./v7-v14-compiled-boundaries.ts";
+import { runCompiledV14RefreshRace, runCompiledV7CancelAndReload } from "./v7-v14-compiled-cancellation.ts";
+import { runCompiledWrongBuilds } from "./v7-v14-compiled-wrong-builds.ts";
 
 const usage = [
   "Usage: bun scripts/verification/tui/verify-stage1-local-gateway.ts",
@@ -38,12 +42,23 @@ const usage = [
   "  [--gateway <absolute agentstudio-gateway> --gateway-sha256 <hex>]",
   "  [--output <absolute receipt directory>]",
   "  [--no-sign]",
-  "Compiles (when omitted), signs with Developer ID 974QD84WVC by default, and runs Stage 1 V1/V4/V10/V11/V12 checks.",
+  "  [--mode stage1|v7|v14|all]",
+  "Compiles (when omitted), signs with Developer ID 974QD84WVC by default, and runs Stage 1 V1/V4/V10/V11/V12",
+  "checks (mode stage1, the default), the Stage 2 V7 paging journey (v7), the V14 search journey (v14), or all.",
   "Without --no-sign the run is signed-binary qualified: it refuses to build without the 974QD84WVC identity",
   "and refuses pre-supplied binaries not validly signed by that team. --no-sign runs are labelled unqualified.",
 ].join("\n");
 
 const developerIdTeam = "974QD84WVC";
+
+const modes = ["stage1", "v7", "v14", "all"] as const;
+type Mode = (typeof modes)[number];
+
+function parseMode(value: string | undefined): Mode {
+  const mode = modes.find((candidate) => candidate === (value ?? "stage1"));
+  if (!mode) throw new Error(`--mode must be one of ${modes.join(", ")}`);
+  return mode;
+}
 
 const repoRoot = join(import.meta.dirname, "../../..");
 
@@ -438,6 +453,7 @@ async function main(): Promise<void> {
       "gateway-sha256": { type: "string" },
       output: { type: "string" },
       "no-sign": { type: "boolean" },
+      mode: { type: "string" },
       help: { type: "boolean" },
     },
   });
@@ -445,6 +461,8 @@ async function main(): Promise<void> {
     console.log(usage);
     return;
   }
+  const mode = parseMode(values.mode);
+  const runs = (part: "stage1" | "v7" | "v14"): boolean => mode === "all" || mode === part;
 
   const outputDir = values.output ?? mkdtempSync(join(tmpdir(), "ag-stage1-verify-"));
   if (!isAbsolute(outputDir)) throw new Error("--output requires an absolute path");
@@ -463,20 +481,51 @@ async function main(): Promise<void> {
     );
     if (!qualifiedSigned) console.log("UNQUALIFIED RUN: binaries are not verified Developer ID builds");
 
-    const ptyRes = await runCompiledRecordedTurnsAndPlugins(built.app, built.gateway, outputDir);
-    outcomes.push(...ptyRes.outcomes);
+    const journeyEvidence: Record<string, unknown> = {};
+    if (runs("stage1")) {
+      const ptyRes = await runCompiledRecordedTurnsAndPlugins(built.app, built.gateway, outputDir);
+      outcomes.push(...ptyRes.outcomes);
+      journeyEvidence.mutantErrorSample = ptyRes.mutantErrorSample;
 
-    const v1v4Res = await runCompiledV1UnsafeIntAndV4LimitChecks(built.app, built.gateway, outputDir);
-    outcomes.push(...v1v4Res.outcomes);
+      const v1v4Res = await runCompiledV1UnsafeIntAndV4LimitChecks(built.app, built.gateway, outputDir);
+      outcomes.push(...v1v4Res.outcomes);
+      journeyEvidence.v1v4Steps = v1v4Res.steps;
 
-    const v12Res = await runCompiledV12ScriptedFaultSchedules(built.app, built.gateway, outputDir);
-    outcomes.push(...v12Res.outcomes);
+      const v12Res = await runCompiledV12ScriptedFaultSchedules(built.app, built.gateway, outputDir);
+      outcomes.push(...v12Res.outcomes);
 
-    const v12GRes = await runCompiledV12SilentAndOrderSchedule(built.app, outputDir);
-    outcomes.push(...v12GRes.outcomes);
+      const v12GRes = await runCompiledV12SilentAndOrderSchedule(built.app, outputDir);
+      outcomes.push(...v12GRes.outcomes);
+      journeyEvidence.v12Steps = [...v12Res.v12Steps, v12GRes.scheduleGStep];
 
-    const v10v11Res = await runCompiledV10AndV11Schedules(built.app, outputDir);
-    outcomes.push(...v10v11Res.outcomes);
+      const v10v11Res = await runCompiledV10AndV11Schedules(built.app, outputDir);
+      outcomes.push(...v10v11Res.outcomes);
+      journeyEvidence.v10v11Steps = v10v11Res.v10v11Steps;
+    }
+    if (runs("v7")) {
+      const v7Res = await runCompiledV7Journey(built.app, built.gateway, outputDir);
+      outcomes.push(...v7Res.outcomes);
+      journeyEvidence.v7Counters = v7Res.counters;
+      const v7Grouped = await runCompiledV7GroupedShortPage(built.app, built.gateway, outputDir);
+      outcomes.push(...v7Grouped.outcomes);
+      const v7Cancel = await runCompiledV7CancelAndReload(built.app, built.gateway, outputDir);
+      outcomes.push(...v7Cancel.outcomes);
+      journeyEvidence.v7CancelCounters = v7Cancel.counters;
+    }
+    if (runs("v14")) {
+      const v14Res = await runCompiledV14Journey(built.app, built.gateway, outputDir);
+      outcomes.push(...v14Res.outcomes);
+      const v14Stale = await runCompiledV14StaleOpen(built.app, built.gateway, outputDir);
+      outcomes.push(...v14Stale.outcomes);
+      const v14Race = await runCompiledV14RefreshRace(built.app, built.gateway, outputDir);
+      outcomes.push(...v14Race.outcomes);
+    }
+    if (runs("v7") || runs("v14")) {
+      // The wrong builds each force one V7 or V14 oracle red; they run once for either mode.
+      const wrongBuilds = await runCompiledWrongBuilds(built.app, built.gateway, outputDir);
+      outcomes.push(...wrongBuilds.outcomes);
+      journeyEvidence.wrongBuildVerdicts = wrongBuilds.verdicts;
+    }
 
     await verifyDigest(built.app);
     await verifyDigest(built.gateway);
@@ -491,10 +540,8 @@ async function main(): Promise<void> {
           appSigning: built.appSigning,
           gateway: built.gateway,
           gatewaySigning: built.gatewaySigning,
-          mutantErrorSample: ptyRes.mutantErrorSample,
-          v1v4Steps: v1v4Res.steps,
-          v12Steps: [...v12Res.v12Steps, v12GRes.scheduleGStep],
-          v10v11Steps: v10v11Res.v10v11Steps,
+          mode,
+          ...journeyEvidence,
           outcomes,
           passed: outcomes.length,
           exit: 0,
