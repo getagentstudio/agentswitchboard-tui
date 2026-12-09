@@ -33,6 +33,8 @@ import {
 import { runCompiledV12SilentAndOrderSchedule } from "./v12-silent-and-order-schedule.ts";
 import { runCompiledV14Journey, runCompiledV7Journey } from "./v7-v14-compiled-journeys.ts";
 import { runCompiledV14StaleOpen, runCompiledV7GroupedShortPage } from "./v7-v14-compiled-boundaries.ts";
+import { runCompiledV14RefreshRace, runCompiledV7CancelAndReload } from "./v7-v14-compiled-cancellation.ts";
+import { runCompiledWrongBuilds } from "./v7-v14-compiled-wrong-builds.ts";
 
 const usage = [
   "Usage: bun scripts/verification/tui/verify-stage1-local-gateway.ts",
@@ -506,12 +508,23 @@ async function main(): Promise<void> {
       journeyEvidence.v7Counters = v7Res.counters;
       const v7Grouped = await runCompiledV7GroupedShortPage(built.app, built.gateway, outputDir);
       outcomes.push(...v7Grouped.outcomes);
+      const v7Cancel = await runCompiledV7CancelAndReload(built.app, built.gateway, outputDir);
+      outcomes.push(...v7Cancel.outcomes);
+      journeyEvidence.v7CancelCounters = v7Cancel.counters;
     }
     if (runs("v14")) {
       const v14Res = await runCompiledV14Journey(built.app, built.gateway, outputDir);
       outcomes.push(...v14Res.outcomes);
       const v14Stale = await runCompiledV14StaleOpen(built.app, built.gateway, outputDir);
       outcomes.push(...v14Stale.outcomes);
+      const v14Race = await runCompiledV14RefreshRace(built.app, built.gateway, outputDir);
+      outcomes.push(...v14Race.outcomes);
+    }
+    if (runs("v7") || runs("v14")) {
+      // The wrong builds each force one V7 or V14 oracle red; they run once for either mode.
+      const wrongBuilds = await runCompiledWrongBuilds(built.app, built.gateway, outputDir);
+      outcomes.push(...wrongBuilds.outcomes);
+      journeyEvidence.wrongBuildVerdicts = wrongBuilds.verdicts;
     }
 
     await verifyDigest(built.app);

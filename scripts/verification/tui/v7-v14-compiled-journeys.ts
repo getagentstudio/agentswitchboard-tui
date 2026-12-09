@@ -3,12 +3,14 @@ import { join } from "node:path";
 import { Effect } from "#gateway/effect-runtime";
 import { createGatewayClient, type GatewayCounterSnapshot } from "#gateway/transport/gateway-client";
 import {
+  appTrace,
   completeLines,
   must,
   startProcess,
   stopProcess,
   TerminalHarness,
   until,
+  type AppTrace,
   type Executable,
 } from "./fixture-terminal.ts";
 import { allocateRuntimeDir } from "./v12-compiled-schedules.ts";
@@ -85,6 +87,37 @@ export async function launchGateway(
 export const pageDispatches = (log: string): string[] =>
   completeLines(log).filter((line) => line.includes("gateway-dispatch tool=session_read_page"));
 
+/** The deepest hit search may open in the transcript (`R37`, `A16`). */
+export const SEARCH_OPEN_DEPTH_LIMIT = 600;
+
+/**
+ * V7 open oracle (`V7.1`, `V7.12`): opening reads one newest page of 20 messages and nothing
+ * more until the reader scrolls. Returns why an open broke that, or nothing when it held.
+ */
+export function openOnDemandVerdict(dispatches: readonly string[]): string | undefined {
+  const [first, ...rest] = dispatches;
+  if (first === undefined) return "no page was read at open";
+  if (!first.includes("selector=Newest messages=20")) return `the open asked for more than one 20-message page: ${first}`;
+  if (rest.length > 0) return `${rest.length} more page read(s) without a scroll, first: ${rest[0]}`;
+  return undefined;
+}
+
+/**
+ * V14 deep-hit oracle (`V14.4`, `V14.6`): no hit deeper than the search-open limit is ever
+ * offered for opening, so the shim never sees an open request for one. Returns the offence.
+ */
+export function deepHitOfferVerdict(trace: readonly AppTrace[]): string | undefined {
+  const offered = trace.find(
+    (event) =>
+      event.kind === "search-open-armed" &&
+      typeof event.depthAtCut === "number" &&
+      event.depthAtCut > SEARCH_OPEN_DEPTH_LIMIT,
+  );
+  return offered
+    ? `a ${String(offered.depthAtCut)}-deep hit was offered for opening (the shim answered ${String(offered.outcome)})`
+    : undefined;
+}
+
 /**
  * V7 on the compiled app: open a 60-message session with one newest-20 page and no prefetch,
  * change an unloaded item live, jump to the first message, and see every row with the live body.
@@ -119,9 +152,10 @@ export async function runCompiledV7Journey(
     must(opened[0]?.includes("selector=Newest messages=20") ?? false, `V7 open asked for more than one 20-message page: ${opened[0]}`);
     await Bun.sleep(1_500);
     const afterOpen = await running.stats();
+    const openVerdict = openOnDemandVerdict(pageDispatches(gwLog));
     must(
-      pageDispatches(gwLog).length === 1 && afterOpen.pageRequestsTotal === 1n && afterOpen.sourceReadsTotal === 1n,
-      `V7 prefetched after open: dispatches=${pageDispatches(gwLog).length} counters=${JSON.stringify(afterOpen, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`,
+      openVerdict === undefined && afterOpen.pageRequestsTotal === 1n && afterOpen.sourceReadsTotal === 1n,
+      `V7 prefetched after open: ${openVerdict ?? "counters"} ${JSON.stringify(afterOpen, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`,
     );
     outcomes.push("V7 compiled: 60-message open = 1 newest-20 page request + 1 source read, zero prefetch after 1.5 s");
 
@@ -247,6 +281,8 @@ export async function runCompiledV14Journey(
       !completeLines(running.log).some((line) => line.includes("selector=NewestThroughHit")),
       "V14 the 601-deep hit reached the Gateway",
     );
+    const offerVerdict = deepHitOfferVerdict(appTrace(pane));
+    must(offerVerdict === undefined, `V14 ${offerVerdict ?? ""}`);
     outcomes.push("V14 compiled: the 601-deep hit is shown too deep, never offered, and asks the Gateway nothing");
 
     terminal.sendKeys(pane, "Up");

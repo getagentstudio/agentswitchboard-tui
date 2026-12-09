@@ -232,7 +232,13 @@ export class SessionPublicationGate extends PublicationGateCore {
     if (cursor.role === "published") {
       cursor.consumed = true;
       if (this.activeOlderGroup) this.retireOlderGroup(this.activeOlderGroup, false);
-      return this.runSerializedBody(async () => {
+      // A load that served no page (the reader cancelled it, or it failed) leaves the reader's
+      // cursor usable, so the retry starts the load again; a pin that must start again freezes
+      // the position and refreshes instead, and its cursor stays spent.
+      const releaseUnserved = (): void => {
+        if (!this.isPositionFrozen()) cursor.consumed = false;
+      };
+      const answer = await this.runSerializedBody(async () => {
         const group = this.createLoadGroup("older", cursor.cutSequence, this.loadedMessageIds);
         group.pinId = cursor.pinId;
         this.activeOlderGroup = group;
@@ -251,9 +257,12 @@ export class SessionPublicationGate extends PublicationGateCore {
           return await this.serveOlderGroupStep(group, cursor.before, limit, order, typeFilter, signal);
         } catch (error) {
           this.retireOlderGroup(group, true);
+          releaseUnserved();
           throw error;
         }
       });
+      if (answer.status !== 200) releaseUnserved();
+      return answer;
     }
 
     // Continuation cursor: MUST match the currently active older group G (never misgrouped by an intervening refresh F!).
