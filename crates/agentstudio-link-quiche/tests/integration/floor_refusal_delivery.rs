@@ -9,7 +9,7 @@ use agentstudio_link_quiche::{
     GatewayCommand, GatewayHandle, GatewayLink, GatewayOutput, GatewayOutputs,
     HELD_FLOOR_REFUSALS_MAX, NegativeControls,
 };
-use agentstudio_link_wire::limits::{
+use agentstudio_link_wire::wire_limits::{
     GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_PAGE_ASKS_IN_FLIGHT, GATEWAY_TRACKED_MEMORY_BYTES,
 };
 use agentstudio_link_wire::{PageEnd, RequestId};

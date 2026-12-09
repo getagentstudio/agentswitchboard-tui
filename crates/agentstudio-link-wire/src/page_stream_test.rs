@@ -4,9 +4,9 @@ use hegel::TestCase;
 use hegel::generators as gs;
 
 use super::*;
-use crate::codec::encode_link_frame;
-use crate::limits::LENGTH_PREFIX_BYTES;
-use crate::messages::{LinkFrame, WireVersion};
+use crate::wire_frame_encoder::encode_link_frame;
+use crate::wire_limits::LENGTH_PREFIX_BYTES;
+use crate::wire_messages::{LinkFrame, WireVersion};
 
 fn encoded(message: LinkMessage) -> Vec<u8> {
     encoded_on(1, message)

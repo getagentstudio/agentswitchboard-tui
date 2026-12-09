@@ -7,7 +7,9 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
-use agentstudio_link_wire::limits::{DAEMON_TRACKED_MEMORY_BYTES, GATEWAY_TRACKED_MEMORY_BYTES};
+use agentstudio_link_wire::wire_limits::{
+    DAEMON_TRACKED_MEMORY_BYTES, GATEWAY_TRACKED_MEMORY_BYTES,
+};
 
 use crate::support::native_rss_bytes;
 

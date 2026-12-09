@@ -7,7 +7,7 @@ use agentstudio_link_core::{
     Coverage, FollowEffect, FollowMachine, FollowState, FollowTerminal, LinkInstant, WitnessAnswer,
     WitnessVerdict,
 };
-use agentstudio_link_wire::limits::{FOLLOW_FIRST_FRAME_LIMIT, FOLLOW_OPEN_LIMIT};
+use agentstudio_link_wire::wire_limits::{FOLLOW_FIRST_FRAME_LIMIT, FOLLOW_OPEN_LIMIT};
 use agentstudio_link_wire::{EventNumber, FollowEnd, FollowStart};
 use hegel::TestCase;
 use hegel::generators as gs;

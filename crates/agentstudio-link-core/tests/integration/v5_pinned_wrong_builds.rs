@@ -6,7 +6,7 @@ use agentstudio_link_core::{
     Coverage, FollowEffect, FollowMachine, LinkInstant, OfferMachine, PageEffect, PageKind,
     PageTable, StreamRef, WitnessAnswer, WitnessVerdict,
 };
-use agentstudio_link_wire::limits::{LIVE_OFFERS_BEFORE_PAGE_TURN, PAGE_DEADLINE};
+use agentstudio_link_wire::wire_limits::{LIVE_OFFERS_BEFORE_PAGE_TURN, PAGE_DEADLINE};
 use agentstudio_link_wire::{
     CheckedPage, ConnectionNumber, EventNumber, FollowEnd, LinkMessage, PageEnd, RequestId,
     RouterFrame, ScreenFocus, SessionRef, StreamKind, SwitchNumber,

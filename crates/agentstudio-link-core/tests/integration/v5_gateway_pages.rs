@@ -15,7 +15,7 @@ use agentstudio_link_core::{
     PAGE_ROOM_LIMIT_BYTES, PageEffect, PageKind, PageOutcome, PageState, PageTable, StartRefusal,
     StreamRef,
 };
-use agentstudio_link_wire::limits::{
+use agentstudio_link_wire::wire_limits::{
     PAGE_ABANDONING_SLOTS, PAGE_DEADLINE, PAGE_READING_SLOTS, RELEASE_TIME,
 };
 use agentstudio_link_wire::{

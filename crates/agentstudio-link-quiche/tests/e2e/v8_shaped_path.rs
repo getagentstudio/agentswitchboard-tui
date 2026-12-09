@@ -11,7 +11,7 @@ use agentstudio_link_quiche::{
     DaemonCommand, GatewayCommand, GatewayOutput, HistoryWrite, NegativeControls, SourceEvent,
     WindowProfile,
 };
-use agentstudio_link_wire::limits::{
+use agentstudio_link_wire::wire_limits::{
     DAEMON_TRACKED_MEMORY_BYTES, GATEWAY_TRACKED_MEMORY_BYTES, MAX_ITEM_BYTES, MAX_LINK_BODY_BYTES,
     OFFER_PIECE_BYTES, RELEASE_TIME,
 };

@@ -13,10 +13,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use agentstudio_link_wire::limits::{GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_OUTPUT_RESERVE_BYTES};
+use agentstudio_link_wire::wire_limits::{
+    GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_OUTPUT_RESERVE_BYTES,
+};
 use tokio::sync::mpsc;
 
-use crate::gateway::GatewayOutput;
+use crate::gateway_link::GatewayOutput;
 
 /// The link's sending end of the queue.
 #[derive(Debug)]
@@ -159,5 +161,5 @@ impl GatewayOutputs {
 }
 
 #[cfg(test)]
-#[path = "outputs_test.rs"]
-mod outputs_test;
+#[path = "output_queue_test.rs"]
+mod output_queue_test;

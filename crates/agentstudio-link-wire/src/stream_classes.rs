@@ -1,7 +1,7 @@
 //! The one class table (D14, R13): control and urgent first, then the
 //! session on the screen, then everything else.
 
-use crate::messages::StreamKind;
+use crate::wire_messages::StreamKind;
 
 /// The rank an offer is made in. Lower is offered first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -38,5 +38,5 @@ impl OfferClass {
 }
 
 #[cfg(test)]
-#[path = "classes_test.rs"]
-mod classes_test;
+#[path = "stream_classes_test.rs"]
+mod stream_classes_test;

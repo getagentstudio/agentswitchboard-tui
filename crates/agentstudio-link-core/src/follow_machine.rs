@@ -14,10 +14,10 @@
 //! The position moves only on a witness ("yes" for a range inside what was
 //! handed on); what was handed on or sent is never a position (R24).
 
-use agentstudio_link_wire::limits::{FOLLOW_FIRST_FRAME_LIMIT, FOLLOW_OPEN_LIMIT};
+use agentstudio_link_wire::wire_limits::{FOLLOW_FIRST_FRAME_LIMIT, FOLLOW_OPEN_LIMIT};
 use agentstudio_link_wire::{EventNumber, FollowEnd, FollowStart};
 
-use crate::clock::LinkInstant;
+use crate::link_instant::LinkInstant;
 
 /// What the scripted (later, real) plugin reports about a witnessed range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -383,5 +383,5 @@ impl FollowMachine {
 }
 
 #[cfg(test)]
-#[path = "follow_test.rs"]
-mod follow_test;
+#[path = "follow_machine_test.rs"]
+mod follow_machine_test;

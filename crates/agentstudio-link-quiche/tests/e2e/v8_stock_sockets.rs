@@ -6,7 +6,7 @@ use agentstudio_link_quiche::{
 };
 use std::time::Duration;
 
-use agentstudio_link_wire::limits::{
+use agentstudio_link_wire::wire_limits::{
     DAEMON_TRACKED_MEMORY_BYTES, GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_TRACKED_MEMORY_BYTES,
     MAX_ITEM_BYTES,
 };
@@ -327,7 +327,7 @@ async fn v8_two_cancelled_pages_release_and_the_third_starts_without_waiting() {
     }
     pair.send(GatewayCommand::RequestPage(newest_page(3, "a", &screen)));
     assert!(published(&mut pair, 3).await.is_some(), "the third starts");
-    let deadline = tokio::time::Instant::now() + agentstudio_link_wire::limits::RELEASE_TIME;
+    let deadline = tokio::time::Instant::now() + agentstudio_link_wire::wire_limits::RELEASE_TIME;
     loop {
         let cancelled = pair.source.lock().unwrap().cancelled.clone();
         if cancelled.contains(&RequestId(1)) && cancelled.contains(&RequestId(2)) {

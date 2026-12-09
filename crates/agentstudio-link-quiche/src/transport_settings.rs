@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use agentstudio_link_wire::limits::{
+use agentstudio_link_wire::wire_limits::{
     CONNECTION_WINDOW_BYTES, CONTROL_RESERVE_FLOOR_BYTES, INITIAL_BIDI_STREAMS, PAGE_READING_SLOTS,
     STREAM_WINDOW_BYTES,
 };
@@ -150,5 +150,5 @@ pub fn link_quic_settings(profile: WindowProfile) -> QuicSettings {
 pub const PRODUCT_RESERVE_FLOOR_BYTES: u64 = CONTROL_RESERVE_FLOOR_BYTES;
 
 #[cfg(test)]
-#[path = "settings_test.rs"]
-mod settings_test;
+#[path = "transport_settings_test.rs"]
+mod transport_settings_test;

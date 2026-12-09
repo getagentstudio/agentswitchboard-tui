@@ -2,8 +2,8 @@
 //! Router's frame bytes, which this crate never opens (R5). No message grants,
 //! spends or repays an allowance (R19, D4).
 
-use crate::endings::{ControlRefusal, FollowEnd, PageEnd, StreamRefusal};
-use crate::limits::MAX_ROUTER_FRAME_BYTES;
+use crate::read_endings::{ControlRefusal, FollowEnd, PageEnd, StreamRefusal};
+use crate::wire_limits::MAX_ROUTER_FRAME_BYTES;
 
 /// The wire version every message names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

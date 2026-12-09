@@ -18,7 +18,7 @@ use agentstudio_link_quiche::{
     DaemonCommand, DaemonHandle, GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs,
     LinkSide, NegativeControls, ScriptedSource, SourceEvent, SourcePage, TokioLinkClock,
 };
-use agentstudio_link_wire::limits::PAGE_DEADLINE;
+use agentstudio_link_wire::wire_limits::PAGE_DEADLINE;
 use agentstudio_link_wire::{
     ConnectionNumber, ControlRefusal, EventNumber, FollowEnd, PageEnd, PageFailureReason,
     PageQuery, PageRange, PageRefusalReason, PageRequest, RequestId, RouterFrame, ScreenFocus,
@@ -690,7 +690,7 @@ fn turmoil_link_a_cancel_delayed_behind_the_pages_data_shows_nothing_and_release
             .checked_duration_since(released)
             .expect("the source saw the cancel only once the hold was released");
         assert!(
-            after_release <= agentstudio_link_wire::limits::RELEASE_TIME,
+            after_release <= agentstudio_link_wire::wire_limits::RELEASE_TIME,
             "the read was released {after_release:?} after the delayed cancel arrived"
         );
         println!("delayed cancel: source released the read {after_release:?} after the hold");

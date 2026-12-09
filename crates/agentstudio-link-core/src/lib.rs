@@ -6,23 +6,24 @@
 //!
 //! There is no credit or allowance ledger anywhere in this crate (D4, R19).
 
-pub mod clock;
-pub mod connection;
+pub mod connection_machine;
 pub mod ended_ids;
-pub mod follow;
-pub mod offer;
-pub mod page;
+pub mod follow_machine;
+pub mod link_instant;
+pub mod offer_machine;
+pub mod page_effects;
+pub mod page_table;
 
-pub use clock::LinkInstant;
-pub use connection::{
+pub use connection_machine::{
     ConnectionEvent, ConnectionMachine, ConnectionState, DataAdmission, RefusedConnectionEvent,
 };
-pub use follow::{
+pub use follow_machine::{
     Coverage, FollowEffect, FollowMachine, FollowState, FollowTerminal, WitnessAnswer,
     WitnessVerdict,
 };
-pub use offer::{LaneKind, OfferMachine, OfferWrite, TurnPlan};
-pub use page::{
-    AskClass, PAGE_ROOM_BYTES, PAGE_ROOM_LIMIT_BYTES, PageAskRefusal, PageEffect, PageKind,
-    PageOutcome, PageState, PageTable, StartRefusal, StreamRef,
+pub use link_instant::LinkInstant;
+pub use offer_machine::{LaneKind, OfferMachine, OfferWrite, TurnPlan};
+pub use page_effects::{AskClass, PageAskRefusal, PageEffect, StartRefusal, StreamRef};
+pub use page_table::{
+    PAGE_ROOM_BYTES, PAGE_ROOM_LIMIT_BYTES, PageKind, PageOutcome, PageState, PageTable,
 };

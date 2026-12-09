@@ -8,8 +8,8 @@ use agentstudio_link_wire::{
     EventNumber, PageEnd, PageRequest, RequestId, RouterFrame, SessionRef,
 };
 
-use crate::daemon::{ScriptedSource, SourceEvent, SourcePage};
-use crate::settings::WindowProfile;
+use crate::daemon_link::{ScriptedSource, SourceEvent, SourcePage};
+use crate::transport_settings::WindowProfile;
 
 /// The deterministic item at `index` of `request`'s page.
 pub fn scripted_item(request: RequestId, index: usize, len: usize) -> Option<RouterFrame> {

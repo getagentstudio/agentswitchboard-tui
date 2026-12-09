@@ -16,7 +16,7 @@ use agentstudio_link_quiche::{
     GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs, NegativeControls, TokioLinkClock,
     connect_gateway,
 };
-use agentstudio_link_wire::limits::MAX_ITEM_BYTES;
+use agentstudio_link_wire::wire_limits::MAX_ITEM_BYTES;
 use agentstudio_link_wire::{
     CheckedPage, PageQuery, PageRange, PageRequest, RequestId, ScreenFocus, SessionRef,
     SwitchNumber,

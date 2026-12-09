@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use agentstudio_link_wire::limits::{LIVE_OFFERS_BEFORE_PAGE_TURN, OFFER_PIECE_BYTES};
+use agentstudio_link_wire::wire_limits::{LIVE_OFFERS_BEFORE_PAGE_TURN, OFFER_PIECE_BYTES};
 use agentstudio_link_wire::{OfferClass, ScreenFocus, SessionRef, StreamKind, StreamRefusal};
 
 /// Which kind of data a lane carries on the daemon side.
@@ -328,5 +328,5 @@ impl OfferMachine {
 }
 
 #[cfg(test)]
-#[path = "offer_test.rs"]
-mod offer_test;
+#[path = "offer_machine_test.rs"]
+mod offer_machine_test;

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use agentstudio_link_core::OfferMachine;
-use agentstudio_link_wire::limits::{LIVE_OFFERS_BEFORE_PAGE_TURN, OFFER_PIECE_BYTES};
+use agentstudio_link_wire::wire_limits::{LIVE_OFFERS_BEFORE_PAGE_TURN, OFFER_PIECE_BYTES};
 use agentstudio_link_wire::{
     OfferClass, ScreenFocus, SessionRef, StreamKind, StreamRefusal, SwitchNumber,
 };

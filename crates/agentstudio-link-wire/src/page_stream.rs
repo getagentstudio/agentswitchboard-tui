@@ -10,10 +10,10 @@
 //! refused before memory is set aside for it (R14). A frame naming another
 //! connection is dropped and counted before it can add to the page (R17).
 
-use crate::codec::{FramingError, LinkFrameDecoder, NextFrame};
-use crate::endings::PageEnd;
-use crate::limits::PAGE_ROOM_BYTES;
-use crate::messages::{ConnectionNumber, LinkMessage, RouterFrame};
+use crate::read_endings::PageEnd;
+use crate::wire_frame_decoder::{FramingError, LinkFrameDecoder, NextFrame};
+use crate::wire_limits::PAGE_ROOM_BYTES;
+use crate::wire_messages::{ConnectionNumber, LinkMessage, RouterFrame};
 
 /// The room one item takes besides its bytes: its slot in the page's item
 /// list, twice over because a growing list holds up to twice its length.

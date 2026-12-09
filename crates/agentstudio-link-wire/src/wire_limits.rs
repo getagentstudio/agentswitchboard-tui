@@ -103,5 +103,5 @@ pub const PAGE_NO_PROGRESS_LIMIT: Duration = PAGE_DEADLINE;
 pub const STALLED_FOLLOW_CUTOFF: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
-#[path = "limits_test.rs"]
-mod limits_test;
+#[path = "wire_limits_test.rs"]
+mod wire_limits_test;

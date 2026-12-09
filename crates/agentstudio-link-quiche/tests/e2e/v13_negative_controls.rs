@@ -8,7 +8,7 @@ use agentstudio_link_quiche::{
     DaemonCommand, GatewayCommand, GatewayOutput, LocalWakePageRead, NegativeControls, SourceEvent,
     WindowProfile,
 };
-use agentstudio_link_wire::limits::OFFER_PIECE_BYTES;
+use agentstudio_link_wire::wire_limits::OFFER_PIECE_BYTES;
 use agentstudio_link_wire::{
     CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, LinkFrame, LinkMessage, PageEnd,
     RequestId, encode_link_frame,
@@ -278,7 +278,7 @@ async fn v13_without_the_fence_a_late_old_completion_publishes_the_page_twice() 
 /// A11 progress oracle: a stalled page whose room returns locally, with the
 /// peer silent, completes within the release time (V8: "reading resumes
 /// within the release time, with no packet from the daemon").
-const PROGRESS_BOUND: Duration = agentstudio_link_wire::limits::RELEASE_TIME;
+const PROGRESS_BOUND: Duration = agentstudio_link_wire::wire_limits::RELEASE_TIME;
 
 /// What one stalled-page run shows about the read that resumed it.
 #[derive(Debug)]

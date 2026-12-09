@@ -6,12 +6,12 @@
 use std::collections::BTreeSet;
 
 use agentstudio_link_core::PageAskRefusal;
-use agentstudio_link_core::page::REMEMBERED_ENDED_REQUESTS;
+use agentstudio_link_core::page_table::REMEMBERED_ENDED_REQUESTS;
 use agentstudio_link_quiche::{
     GatewayCommand, GatewayHandle, GatewayLink, GatewayOutput, GatewayOutputs, LinkSide,
     NegativeControls,
 };
-use agentstudio_link_wire::limits::{
+use agentstudio_link_wire::wire_limits::{
     GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_PAGE_ASKS_IN_FLIGHT, GATEWAY_TRACKED_MEMORY_BYTES,
     PAGE_DEADLINE,
 };

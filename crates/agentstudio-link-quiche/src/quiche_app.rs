@@ -17,7 +17,7 @@ use tokio_quiche::quic::{HandshakeInfo, QuicheConnection};
 use tokio_quiche::quiche;
 use tokio_quiche::{ApplicationOverQuic, QuicResult};
 
-use crate::transport::{LinkTransport, TransportError};
+use crate::link_transport::{LinkTransport, TransportError};
 
 /// `LinkTransport` over one quiche connection.
 pub struct QuicheTransport<'connection> {

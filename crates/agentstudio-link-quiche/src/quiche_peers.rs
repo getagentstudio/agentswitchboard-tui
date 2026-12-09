@@ -19,14 +19,16 @@ use tokio_quiche::settings::{CertificateKind, Hooks, TlsCertificatePaths};
 use tokio_quiche::socket::Socket;
 use tokio_quiche::{ConnectionParams, QuicResult, listen};
 
-use crate::clock::LinkClock;
-use crate::controls::NegativeControls;
-use crate::daemon::{DaemonCommand, DaemonLink, DaemonStats, PAGE_RECORDS_KEPT, ScriptedSource};
-use crate::gateway::{GatewayCommand, GatewayLink, GatewayStats};
-use crate::outputs::GatewayOutputs;
+use crate::daemon_link::{
+    DaemonCommand, DaemonLink, DaemonStats, PAGE_RECORDS_KEPT, ScriptedSource,
+};
+use crate::gateway_link::{GatewayCommand, GatewayLink, GatewayStats};
+use crate::link_clock::LinkClock;
+use crate::link_transport::LinkTransport;
+use crate::negative_controls::NegativeControls;
+use crate::output_queue::GatewayOutputs;
 use crate::quiche_app::{LinkQuicApp, LinkSide};
-use crate::settings::{EffectiveQuicheConfigReceipt, WindowProfile, link_quic_settings};
-use crate::transport::LinkTransport;
+use crate::transport_settings::{EffectiveQuicheConfigReceipt, WindowProfile, link_quic_settings};
 
 fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

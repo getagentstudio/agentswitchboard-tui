@@ -141,5 +141,5 @@ impl ConnectionMachine {
 }
 
 #[cfg(test)]
-#[path = "connection_test.rs"]
-mod connection_test;
+#[path = "connection_machine_test.rs"]
+mod connection_machine_test;
