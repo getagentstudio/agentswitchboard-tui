@@ -39,7 +39,11 @@ const usage = [
   "  [--output <absolute receipt directory>]",
   "  [--no-sign]",
   "Compiles (when omitted), signs with Developer ID 974QD84WVC by default, and runs Stage 1 V1/V4/V10/V11/V12 checks.",
+  "Without --no-sign the run is signed-binary qualified: it refuses to build without the 974QD84WVC identity",
+  "and refuses pre-supplied binaries not validly signed by that team. --no-sign runs are labelled unqualified.",
 ].join("\n");
+
+const developerIdTeam = "974QD84WVC";
 
 const repoRoot = join(import.meta.dirname, "../../..");
 
@@ -63,34 +67,70 @@ function findDeveloperIdHash(): string | undefined {
   return match?.[1];
 }
 
+/** How one executable in this run is signed; `qualifiedSigned` is true only for a verified team signature. */
+interface SigningRecord {
+  readonly qualifiedSigned: boolean;
+  readonly summary: string;
+  readonly identifier?: string;
+  readonly teamIdentifier?: string;
+  readonly codesignDetails: string;
+}
+
+/** Verify the executable's signature and require the Developer ID team (and identifier, when given). */
+function requireQualifiedSignature(path: string, expectedIdentifier?: string): SigningRecord {
+  const verify = spawnSync("codesign", ["--verify", "--strict", path], { encoding: "utf8" });
+  must(verify.status === 0, `codesign verify failed for ${path}: ${verify.stderr}`);
+  const shown = spawnSync("codesign", ["-dv", path], { encoding: "utf8" });
+  const codesignDetails = `${shown.stdout}${shown.stderr}`.trim();
+  const identifier = /^Identifier=(.+)$/m.exec(codesignDetails)?.[1];
+  const teamIdentifier = /^TeamIdentifier=(.+)$/m.exec(codesignDetails)?.[1];
+  must(
+    teamIdentifier === developerIdTeam,
+    `${path} is signed by team ${teamIdentifier ?? "none"}, not Developer ID ${developerIdTeam}`,
+  );
+  must(
+    expectedIdentifier === undefined || identifier === expectedIdentifier,
+    `${path} carries identifier ${identifier ?? "none"}, expected ${expectedIdentifier}`,
+  );
+  return {
+    qualifiedSigned: true,
+    summary: `signed (${teamIdentifier}, ${identifier ?? "no identifier"})`,
+    identifier,
+    teamIdentifier,
+    codesignDetails,
+  };
+}
+
+function unqualifiedRun(what: string): SigningRecord {
+  return {
+    qualifiedSigned: false,
+    summary: `UNSIGNED ${what} (--no-sign: not a signed-binary qualification)`,
+    codesignDetails: "skipped (--no-sign)",
+  };
+}
+
 function signBinary(
   path: string,
   identifier: string,
   identity: string | undefined,
   noSign: boolean,
-): { readonly summary: string; readonly codesignDetails: string } {
-  if (noSign) {
-    return { summary: "unsigned (--no-sign)", codesignDetails: "skipped (--no-sign)" };
-  }
-  if (!identity) {
-    return {
-      summary: "unsigned (974QD84WVC identity unavailable)",
-      codesignDetails: "974QD84WVC identity unavailable",
-    };
-  }
+): SigningRecord {
+  if (noSign) return unqualifiedRun("build");
+  must(
+    identity !== undefined,
+    `Developer ID ${developerIdTeam} identity unavailable; refusing an unsigned run (pass --no-sign to run unqualified)`,
+  );
   const signed = spawnSync(
     "codesign",
     ["--force", "--sign", identity, "--identifier", identifier, path],
     { encoding: "utf8" },
   );
   must(signed.status === 0, `codesign failed for ${path}: ${signed.stderr}`);
-  const verify = spawnSync("codesign", ["--verify", "--strict", path], { encoding: "utf8" });
-  must(verify.status === 0, `codesign verify failed for ${path}: ${verify.stderr}`);
-  const details = spawnSync("codesign", ["-dv", path], { encoding: "utf8" });
-  return {
-    summary: `signed (${identity}, ${identifier})`,
-    codesignDetails: `${details.stdout}${details.stderr}`.trim(),
-  };
+  return requireQualifiedSignature(path, identifier);
+}
+
+function presuppliedSigning(path: string, noSign: boolean): SigningRecord {
+  return noSign ? unqualifiedRun("pre-supplied binary") : requireQualifiedSignature(path);
 }
 
 async function resolveOrBuildBinaries(
@@ -105,19 +145,17 @@ async function resolveOrBuildBinaries(
 ): Promise<{
   readonly app: Executable;
   readonly gateway: Executable;
-  readonly appSigning: string;
-  readonly appCodesign: string;
-  readonly gatewaySigning: string;
-  readonly gatewayCodesign: string;
+  readonly appSigning: SigningRecord;
+  readonly gatewaySigning: SigningRecord;
 }> {
   const noSign = Boolean(values["no-sign"]);
   const identity = noSign ? undefined : findDeveloperIdHash();
   let app: Executable;
-  let appSigning = "pre-supplied";
-  let appCodesign = "pre-supplied";
+  let appSigning: SigningRecord;
   if (values.app && values["app-sha256"]) {
     app = executable(values.app, values["app-sha256"]);
     await verifyDigest(app);
+    appSigning = presuppliedSigning(app.path, noSign);
   } else {
     const appPath = join(workDir, "agstui-stage1");
     const built = spawnSync("bun", ["apps/agentswitchboard-tui/build.ts", appPath], {
@@ -125,18 +163,16 @@ async function resolveOrBuildBinaries(
       encoding: "utf8",
     });
     must(built.status === 0, `Failed to compile agstui: ${built.stderr}`);
-    const signRes = signBinary(appPath, "dev.shravansunder.agstui.debug", identity, noSign);
-    appSigning = signRes.summary;
-    appCodesign = signRes.codesignDetails;
+    appSigning = signBinary(appPath, "dev.shravansunder.agstui.debug", identity, noSign);
     app = executable(appPath, await sha256File(appPath));
   }
 
   let gateway: Executable;
-  let gatewaySigning = "pre-supplied";
-  let gatewayCodesign = "pre-supplied";
+  let gatewaySigning: SigningRecord;
   if (values.gateway && values["gateway-sha256"]) {
     gateway = executable(values.gateway, values["gateway-sha256"]);
     await verifyDigest(gateway);
+    gatewaySigning = presuppliedSigning(gateway.path, noSign);
   } else {
     const built = spawnSync("cargo", ["gc", "build", "-p", "agentstudio-gateway"], {
       cwd: repoRoot,
@@ -146,18 +182,16 @@ async function resolveOrBuildBinaries(
     const builtGwPath = join(repoRoot, "target/debug/agentstudio-gateway");
     const gwPath = join(workDir, "agentstudio-gateway");
     copyFileSync(builtGwPath, gwPath);
-    const signRes = signBinary(
+    gatewaySigning = signBinary(
       gwPath,
       "dev.shravansunder.agentstudio-gateway.debug",
       identity,
       noSign,
     );
-    gatewaySigning = signRes.summary;
-    gatewayCodesign = signRes.codesignDetails;
     gateway = executable(gwPath, await sha256File(gwPath));
   }
 
-  return { app, gateway, appSigning, appCodesign, gatewaySigning, gatewayCodesign };
+  return { app, gateway, appSigning, gatewaySigning };
 }
 
 async function runCompiledRecordedTurnsAndPlugins(
@@ -422,8 +456,12 @@ async function main(): Promise<void> {
   let completed = false;
   try {
     const built = await resolveOrBuildBinaries(values, workDir);
-    console.log(`BINARY agstui sha256=${built.app.sha256} signing=${built.appSigning}`);
-    console.log(`BINARY agentstudio-gateway sha256=${built.gateway.sha256} signing=${built.gatewaySigning}`);
+    const qualifiedSigned = built.appSigning.qualifiedSigned && built.gatewaySigning.qualifiedSigned;
+    console.log(`BINARY agstui sha256=${built.app.sha256} signing=${built.appSigning.summary}`);
+    console.log(
+      `BINARY agentstudio-gateway sha256=${built.gateway.sha256} signing=${built.gatewaySigning.summary}`,
+    );
+    if (!qualifiedSigned) console.log("UNQUALIFIED RUN: binaries are not verified Developer ID builds");
 
     const ptyRes = await runCompiledRecordedTurnsAndPlugins(built.app, built.gateway, outputDir);
     outcomes.push(...ptyRes.outcomes);
@@ -448,12 +486,11 @@ async function main(): Promise<void> {
       join(outputDir, "receipt.json"),
       `${JSON.stringify(
         {
+          qualifiedSigned,
           app: built.app,
           appSigning: built.appSigning,
-          appCodesign: built.appCodesign,
           gateway: built.gateway,
           gatewaySigning: built.gatewaySigning,
-          gatewayCodesign: built.gatewayCodesign,
           mutantErrorSample: ptyRes.mutantErrorSample,
           v1v4Steps: v1v4Res.steps,
           v12Steps: [...v12Res.v12Steps, v12GRes.scheduleGStep],
@@ -467,7 +504,8 @@ async function main(): Promise<void> {
       )}\n`,
       { mode: 0o600 },
     );
-    for (const outcome of outcomes) console.log(`PASS ${outcome}`);
+    const passLabel = qualifiedSigned ? "PASS" : "PASS (unqualified: unsigned)";
+    for (const outcome of outcomes) console.log(`${passLabel} ${outcome}`);
   } finally {
     if (!completed && existsSync(outputDir)) {
       writeFileSync(

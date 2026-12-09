@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/agentstudio-gateway-contract", "crates/agentstudio-gateway", "crates/agentstudio-gateway-proof"]
+members = [
+    "crates/agentstudio-gateway-contract",
+    "crates/agentstudio-gateway",
+    "crates/agentstudio-gateway-proof",
+    "crates/agentstudio-test-support",
+    "crates/workspace-architecture-check",
+]
 default-members = ["crates/agentstudio-gateway-contract", "crates/agentstudio-gateway"]
 resolver = "3"
 
@@ -10,10 +16,42 @@ publish = false
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# Same 34 deny rules as codex-router's workspace; see AGENTS.md "Standards".
 [workspace.lints.clippy]
-unwrap_used = "deny"
+wildcard_imports = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+large_futures = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+match_wildcard_for_single_variants = "deny"
+unwrap_in_result = "deny"
+unused_async = "deny"
+trivially_copy_pass_by_ref = "deny"
+large_stack_arrays = "deny"
+large_types_passed_by_value = "deny"
+large_stack_frames = "deny"
+enum_glob_use = "deny"
+dbg_macro = "deny"
+implicit_clone = "deny"
+inefficient_to_string = "deny"
+await_holding_invalid_type = "deny"
+await_holding_lock = "deny"
 expect_used = "deny"
+indexing_slicing = "deny"
+manual_ok_or = "deny"
+manual_unwrap_or = "deny"
+needless_collect = "deny"
 panic = "deny"
+panic_in_result_fn = "deny"
+redundant_clone = "deny"
+string_slice = "deny"
+todo = "deny"
+uninlined_format_args = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
 
 [workspace.dependencies]
 bytes = "1"
@@ -29,3 +67,11 @@ thiserror = "2"
 state-machine-core = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "68bcff9ec61ef34640e74fff2cbcbb2de82a8780" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "fs", "io-util"] }
 tokio-util = "0.7"
+
+# Test-only pins shared by every crate's Tier 2 (Hegel) and Tier 3 (Turmoil)
+# tests. Crates take them as dev-dependencies: `hegel.workspace = true`
+# (the `hegeltest` package, imported as `hegel::`) and `turmoil.workspace = true`.
+# Cargo cannot rename an inherited dependency, so the rename lives here.
+hegel = { package = "hegeltest", version = "=0.54.3", features = ["static-engine"] }
+turmoil = "=0.7.2"
+agentstudio-test-support = { path = "crates/agentstudio-test-support" }
