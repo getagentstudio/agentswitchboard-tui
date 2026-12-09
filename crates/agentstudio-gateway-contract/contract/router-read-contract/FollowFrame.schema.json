@@ -1,0 +1,1851 @@
+{
+  "$defs": {
+    "AssistantBody": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "message",
+              "type": "string"
+            },
+            "text": {
+              "$ref": "#/$defs/BoundedText"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "thinking",
+              "type": "string"
+            },
+            "text": {
+              "$ref": "#/$defs/BoundedText"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "call": {
+              "$ref": "#/$defs/ToolCall"
+            },
+            "kind": {
+              "const": "toolCall",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "call"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entries": {
+              "items": {
+                "$ref": "#/$defs/PlanEntry"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "plan",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entries"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "other",
+              "type": "string"
+            },
+            "sourceKind": {
+              "type": "string"
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "sourceKind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AttachmentGeneration": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "AuthorizedSessionEnding": {
+      "description": "How an authorized, session-targeted read ended. Each carries the full read address.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SessionReadAddress"
+            },
+            "kind": {
+              "const": "success",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "address"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SessionReadAddress"
+            },
+            "kind": {
+              "const": "startAgain",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/StartAgainReason"
+            }
+          },
+          "required": [
+            "kind",
+            "address",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SessionReadAddress"
+            },
+            "kind": {
+              "const": "unavailable",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/UnavailableReason"
+            }
+          },
+          "required": [
+            "kind",
+            "address",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SessionReadAddress"
+            },
+            "kind": {
+              "const": "cancelledOrTimedOut",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "address"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BoundedText": {
+      "additionalProperties": false,
+      "description": "Text as reported, or its kept part with the full UTF-8 size when the producer cut it.",
+      "else": {
+        "not": {
+          "required": [
+            "fullBytes"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "cut": {
+            "const": true
+          }
+        }
+      },
+      "properties": {
+        "cut": {
+          "type": "boolean"
+        },
+        "fullBytes": {
+          "$ref": "#/$defs/DecimalCount"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "cut"
+      ],
+      "then": {
+        "required": [
+          "fullBytes"
+        ]
+      },
+      "type": "object"
+    },
+    "DecimalCount": {
+      "description": "A nonnegative integer represented on the wire by its exact decimal digits.",
+      "maxLength": 20,
+      "pattern": "^(?:0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$(?![\\s\\S])",
+      "type": "string"
+    },
+    "FileChange": {
+      "additionalProperties": false,
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/FileChangeKind"
+        },
+        "diff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileDiff"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/BoundedText",
+          "description": "The file's path, cut to its cap with its full size."
+        }
+      },
+      "required": [
+        "path",
+        "change"
+      ],
+      "type": "object"
+    },
+    "FileChangeKind": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "added",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "moved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "from"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FileDiff": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "texts",
+              "type": "string"
+            },
+            "new": {
+              "type": "string"
+            },
+            "old": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "new"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unifiedPatch",
+              "type": "string"
+            },
+            "patch": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "patch"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The diff did not fit the item's diff budget; only its full size is kept.",
+          "properties": {
+            "bytes": {
+              "$ref": "#/$defs/DecimalCount"
+            },
+            "kind": {
+              "const": "cut",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "bytes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FileLocation": {
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/BoundedText"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "FirstSeenAtMs": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "FollowEnd": {
+      "description": "How a follow stream ended. `Refused` carries nothing about the session.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ending": {
+              "$ref": "#/$defs/AuthorizedSessionEnding"
+            },
+            "kind": {
+              "const": "ended",
+              "type": "string"
+            },
+            "lastPosition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionPosition"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The last position the Router offered; a reader resumes from what it applied."
+            }
+          },
+          "required": [
+            "kind",
+            "ending"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FrameOrdinal": {
+      "description": "The positive frame number assigned by the Router within one watch call.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "GroupId": {
+      "description": "The name of an assistant group within a session.",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$(?![\\s\\S])",
+      "type": "string",
+      "x-maxUtf8Bytes": 256
+    },
+    "GroupPlace": {
+      "additionalProperties": false,
+      "description": "The assistant group and its fixed place in session history.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/GroupId"
+        },
+        "order": {
+          "$ref": "#/$defs/ItemOrder"
+        }
+      },
+      "required": [
+        "id",
+        "order"
+      ],
+      "type": "object"
+    },
+    "HistoryId": {
+      "description": "One Router-minted saved history of a session; a destructive replacement makes a new one.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "IssuedPosition": {
+      "description": "The issuing Router's exact position within the history of a session.",
+      "maxLength": 20,
+      "pattern": "^(?:0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$(?![\\s\\S])",
+      "type": "string"
+    },
+    "Item": {
+      "additionalProperties": false,
+      "description": "The latest body of an item at its fixed place in session history.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/ItemBody"
+        },
+        "firstSeenAtMs": {
+          "$ref": "#/$defs/FirstSeenAtMs",
+          "description": "Set when the Router first sees this item and carried forward on updates."
+        },
+        "id": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "order": {
+          "$ref": "#/$defs/ItemOrder"
+        },
+        "turn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "order",
+        "firstSeenAtMs",
+        "body"
+      ],
+      "type": "object"
+    },
+    "ItemBody": {
+      "description": "The role an item is drawn under determines the bodies it can carry.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "$ref": "#/$defs/UserBody"
+            },
+            "kind": {
+              "const": "user",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "$ref": "#/$defs/AssistantBody"
+            },
+            "group": {
+              "$ref": "#/$defs/GroupPlace"
+            },
+            "kind": {
+              "const": "assistant",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "group",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "$ref": "#/$defs/SessionBody"
+            },
+            "kind": {
+              "const": "session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ItemId": {
+      "description": "A stable name for an item within a session.",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$(?![\\s\\S])",
+      "type": "string",
+      "x-maxUtf8Bytes": 256
+    },
+    "ItemOrder": {
+      "$ref": "#/$defs/DecimalCount",
+      "description": "An item's or group's fixed place, written as exact decimal text."
+    },
+    "LineRange": {
+      "additionalProperties": false,
+      "description": "A nonempty range starting at a one-based line number.",
+      "properties": {
+        "firstLine": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "lineCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "firstLine",
+        "lineCount"
+      ],
+      "type": "object"
+    },
+    "MachineId": {
+      "description": "The Router install's durable identity, shared with central.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "MoneyAmount": {
+      "description": "A reported nonnegative decimal amount with its original fractional precision.",
+      "maxLength": 40,
+      "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$(?![\\s\\S])",
+      "type": "string"
+    },
+    "MoneyCurrency": {
+      "description": "The currency name supplied with a money amount.",
+      "maxLength": 16,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$(?![\\s\\S])",
+      "type": "string",
+      "x-maxUtf8Bytes": 16
+    },
+    "PartId": {
+      "description": "The name of one open text part of an item whose text is still arriving.",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$(?![\\s\\S])",
+      "type": "string",
+      "x-maxUtf8Bytes": 256
+    },
+    "PlanEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "priority": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanEntryPriority"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/PlanEntryState"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "state"
+      ],
+      "type": "object"
+    },
+    "PlanEntryPriority": {
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "type": "string"
+    },
+    "PlanEntryState": {
+      "enum": [
+        "pending",
+        "inProgress",
+        "completed"
+      ],
+      "type": "string"
+    },
+    "RawInput": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "notReported",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An opaque JSON value, including null. Equality follows serde_json;\nnumbers outside its exact representation are subject to its numeric limits.",
+          "properties": {
+            "kind": {
+              "const": "value",
+              "type": "string"
+            },
+            "value": {}
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bytes": {
+              "$ref": "#/$defs/DecimalCount"
+            },
+            "kind": {
+              "const": "tooLarge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "bytes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RouterRunId": {
+      "description": "One Router process run registered with central.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "SearchOver": {
+      "enum": [
+        "fileNames",
+        "fileContents",
+        "web"
+      ],
+      "type": "string"
+    },
+    "SessionBody": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "notice",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "settingChange",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "usage",
+              "type": "string"
+            },
+            "reading": {
+              "$ref": "#/$defs/UsageReading"
+            }
+          },
+          "required": [
+            "kind",
+            "reading"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An item that would still encode over the item limit after every cut, replaced\nat its id and place by this notice of its original kind and full size.",
+          "properties": {
+            "fullBytes": {
+              "$ref": "#/$defs/DecimalCount"
+            },
+            "kind": {
+              "const": "oversizedNotice",
+              "type": "string"
+            },
+            "originalKind": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "originalKind",
+            "fullBytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "other",
+              "type": "string"
+            },
+            "sourceKind": {
+              "type": "string"
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "sourceKind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SessionEventEncoding": {
+      "enum": [
+        "plainJson"
+      ],
+      "type": "string"
+    },
+    "SessionEventPayload": {
+      "description": "What a saved event says. The session log adds its own event kinds beside these.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "An item's whole body at this event.",
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/Item"
+            },
+            "kind": {
+              "const": "item",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "item"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SessionEventRecord": {
+      "additionalProperties": false,
+      "description": "One saved event of a session's log.",
+      "properties": {
+        "encoding": {
+          "$ref": "#/$defs/SessionEventEncoding",
+          "description": "How the event's body is encoded."
+        },
+        "formatVersion": {
+          "description": "The event format this record was written in.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "payload": {
+          "$ref": "#/$defs/SessionEventPayload"
+        },
+        "requestId": {
+          "description": "The request id of the command that caused this event. Always present; empty\nwhen no reader command caused it, which is every event in M3.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "formatVersion",
+        "encoding",
+        "requestId",
+        "payload"
+      ],
+      "type": "object"
+    },
+    "SessionId": {
+      "description": "One agent conversation, as its provider (Claude Code, Codex) minted it:\nstored as given, 1 to 4096 UTF-8 bytes without NUL.",
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "type": "string",
+      "x-maxUtf8Bytes": 4096
+    },
+    "SessionPosition": {
+      "description": "The last event a reader applied, as the Router issued it.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "An event in a saved history. A Router restart keeps the history, so the position\nstays valid until the history is replaced.",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/IssuedPosition"
+            },
+            "historyId": {
+              "$ref": "#/$defs/HistoryId"
+            },
+            "kind": {
+              "const": "savedHistory",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "historyId",
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An event of one in-memory Router run. It is never honoured after that run ends.",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/IssuedPosition"
+            },
+            "kind": {
+              "const": "inMemoryRun",
+              "type": "string"
+            },
+            "routerRunId": {
+              "$ref": "#/$defs/RouterRunId"
+            }
+          },
+          "required": [
+            "kind",
+            "routerRunId",
+            "event"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SessionReadAddress": {
+      "additionalProperties": false,
+      "description": "The address every session read call names: the Router install holding the session, the\nprovider's session id, and the attachment generation the caller last saw.",
+      "properties": {
+        "attachmentGeneration": {
+          "$ref": "#/$defs/AttachmentGeneration"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "machineId",
+        "sessionId",
+        "attachmentGeneration"
+      ],
+      "type": "object"
+    },
+    "SessionRef": {
+      "additionalProperties": false,
+      "description": "The one session address (owner, 2026-11-18): the Router install that holds\nthe session, by its machine id, and the provider's session id. Used on the\nwire, at central and by agents. It has no endpoint: which harness holds a\nsession is the Router's own business.",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "machineId",
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "StartAgainReason": {
+      "description": "Why an authorized reader must take a fresh cut instead of continuing.",
+      "oneOf": [
+        {
+          "const": "pinExpired",
+          "description": "The page pin passed its fixed expiry.",
+          "type": "string"
+        },
+        {
+          "const": "historyReplaced",
+          "description": "The session history the reader named was replaced.",
+          "type": "string"
+        },
+        {
+          "const": "runRestarted",
+          "description": "The in-memory run the reader's position belongs to has ended.",
+          "type": "string"
+        },
+        {
+          "const": "attachmentChanged",
+          "description": "The session moved to another attachment generation.",
+          "type": "string"
+        },
+        {
+          "const": "positionUnknown",
+          "description": "The Router never issued the position the reader named in this history.",
+          "type": "string"
+        }
+      ]
+    },
+    "ToolAction": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "notReported",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/BoundedText"
+            },
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundedText"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "shell",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "changes": {
+              "description": "The changed files kept, in the agent's order, while they fit the item's budget.",
+              "items": {
+                "$ref": "#/$defs/FileChange"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "fileChange",
+              "type": "string"
+            },
+            "omittedChanges": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DecimalCount"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How many further changed files the agent reported that did not fit."
+            }
+          },
+          "required": [
+            "kind",
+            "changes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "fileRead",
+              "type": "string"
+            },
+            "lines": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LineRange"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "search",
+              "type": "string"
+            },
+            "over": {
+              "$ref": "#/$defs/SearchOver"
+            },
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "query",
+            "over"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "fetch",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "child": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "subAgent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/RawInput"
+            },
+            "kind": {
+              "const": "other",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolCall": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ToolAction"
+        },
+        "kind": {
+          "$ref": "#/$defs/ToolKind"
+        },
+        "locations": {
+          "description": "The touched files kept, in the agent's order, while they fit the item's metadata budget.",
+          "items": {
+            "$ref": "#/$defs/FileLocation"
+          },
+          "type": "array"
+        },
+        "omittedLocations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalCount"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How many further locations the agent reported that did not fit (\"and N more\")."
+        },
+        "sourceName": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent's own name for the tool, cut to its cap with its full size."
+        },
+        "state": {
+          "$ref": "#/$defs/ToolState"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundedText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "action",
+        "state",
+        "locations"
+      ],
+      "type": "object"
+    },
+    "ToolKind": {
+      "enum": [
+        "read",
+        "edit",
+        "delete",
+        "move",
+        "search",
+        "execute",
+        "think",
+        "fetch",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ToolState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "pending",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "running",
+              "type": "string"
+            },
+            "outputSoFar": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundedText"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "exitCode": {
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "completed",
+              "type": "string"
+            },
+            "output": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundedText"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "exitCode": {
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "message": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundedText"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "output": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundedText"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "declined",
+              "type": "string"
+            },
+            "message": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundedText"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TurnId": {
+      "description": "The name of a turn to which an item belongs.",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$(?![\\s\\S])",
+      "type": "string",
+      "x-maxUtf8Bytes": 256
+    },
+    "UnavailableReason": {
+      "description": "Why an authorized read cannot be answered now; the reader may retry later.",
+      "oneOf": [
+        {
+          "const": "recovering",
+          "description": "The Router is repairing its saved session log and serves no reads until it finishes.",
+          "type": "string"
+        },
+        {
+          "const": "storeUnavailable",
+          "description": "The saved session log cannot be read.",
+          "type": "string"
+        },
+        {
+          "const": "authorityUnavailable",
+          "description": "The Router cannot check the caller's standing with the authority right now.",
+          "type": "string"
+        }
+      ]
+    },
+    "UsageAmount": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "capacity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DecimalCount"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "count",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/DecimalCount"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/MoneyAmount"
+            },
+            "currency": {
+              "$ref": "#/$defs/MoneyCurrency"
+            },
+            "kind": {
+              "const": "money",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "amount",
+            "currency"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UsageMetric": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "contextUsed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "inputTokens",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "outputTokens",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "reasoningTokens",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cacheReadTokens",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cacheWriteTokens",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cost",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "other",
+              "type": "string"
+            },
+            "sourceName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "sourceName"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UsageReading": {
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "$ref": "#/$defs/UsageAmount"
+        },
+        "metric": {
+          "$ref": "#/$defs/UsageMetric"
+        },
+        "scope": {
+          "$ref": "#/$defs/UsageScope"
+        }
+      },
+      "required": [
+        "metric",
+        "scope",
+        "amount"
+      ],
+      "type": "object"
+    },
+    "UsageScope": {
+      "enum": [
+        "turn",
+        "session"
+      ],
+      "type": "string"
+    },
+    "UserBody": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "message",
+              "type": "string"
+            },
+            "sender": {
+              "description": "Who sent the message. Always present; empty until senders are recorded (M4).",
+              "type": "string"
+            },
+            "text": {
+              "$ref": "#/$defs/BoundedText"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "sender"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One frame of a follow stream. Frames are numbered from 1 within one follow call.",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "description": "One saved event, at its exact position.",
+      "properties": {
+        "kind": {
+          "const": "event",
+          "type": "string"
+        },
+        "ordinal": {
+          "$ref": "#/$defs/FrameOrdinal"
+        },
+        "position": {
+          "$ref": "#/$defs/SessionPosition"
+        },
+        "record": {
+          "$ref": "#/$defs/SessionEventRecord"
+        }
+      },
+      "required": [
+        "kind",
+        "ordinal",
+        "position",
+        "record"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The latest saved body of every item as of one event, sent once for a baseline start.",
+      "properties": {
+        "asOf": {
+          "$ref": "#/$defs/IssuedPosition"
+        },
+        "historyId": {
+          "$ref": "#/$defs/HistoryId"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "const": "baseline",
+          "type": "string"
+        },
+        "ordinal": {
+          "$ref": "#/$defs/FrameOrdinal"
+        }
+      },
+      "required": [
+        "kind",
+        "ordinal",
+        "historyId",
+        "asOf",
+        "items"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The whole text so far of one open part, sent once when the reader joins.",
+      "properties": {
+        "itemId": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "kind": {
+          "const": "openText",
+          "type": "string"
+        },
+        "ordinal": {
+          "$ref": "#/$defs/FrameOrdinal"
+        },
+        "partId": {
+          "$ref": "#/$defs/PartId"
+        },
+        "partRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "$ref": "#/$defs/BoundedText"
+        }
+      },
+      "required": [
+        "kind",
+        "ordinal",
+        "itemId",
+        "partId",
+        "partRevision",
+        "text"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Text appended to an open part after its whole text was sent. Never saved as an event.",
+      "properties": {
+        "fromByte": {
+          "description": "The UTF-8 byte offset in the part's text where `text` begins.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "itemId": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "kind": {
+          "const": "textAddition",
+          "type": "string"
+        },
+        "ordinal": {
+          "$ref": "#/$defs/FrameOrdinal"
+        },
+        "partId": {
+          "$ref": "#/$defs/PartId"
+        },
+        "partRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "ordinal",
+        "itemId",
+        "partId",
+        "partRevision",
+        "fromByte",
+        "text"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The stream's last frame.",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/FollowEnd"
+        },
+        "kind": {
+          "const": "end",
+          "type": "string"
+        },
+        "ordinal": {
+          "$ref": "#/$defs/FrameOrdinal"
+        }
+      },
+      "required": [
+        "kind",
+        "ordinal",
+        "end"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "FollowFrame"
+}

@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use super::*;
 use agentstudio_gateway_contract::observation_records::{EndReason, GapReason, ResultReason};
 use state_machine_core::check_state_machine_transitions;
@@ -118,10 +116,15 @@ fn replay_and_result_payloads_are_checked_before_the_encoder() {
         reason: ResultReason::DeadlineReached,
         records: vec![record(8)],
     };
-    let skipped = SessionObservation::Result {
+    let sparse_forward = SessionObservation::Result {
         epoch: 2,
         reason: ResultReason::DeadlineReached,
-        records: vec![record(10)],
+        records: vec![record(12)],
+    };
+    let reversed = SessionObservation::Result {
+        epoch: 2,
+        reason: ResultReason::DeadlineReached,
+        records: vec![record(10), record(9)],
     };
     let altered = SessionObservation::Result {
         epoch: 2,
@@ -137,12 +140,35 @@ fn replay_and_result_payloads_are_checked_before_the_encoder() {
         validate(&wrong_epoch),
         Err(TransitionError::Domain(SourceRefusal::WrongEpoch))
     ));
+    let (sparse_next, sparse_effects) = validate(&sparse_forward).unwrap();
+    assert!(sparse_next.is_terminal());
+    assert_eq!(sparse_effects, [SourceEffect::Forward]);
     assert!(matches!(
-        validate(&skipped),
-        Err(TransitionError::Domain(SourceRefusal::InvalidPosition))
+        validate(&reversed),
+        Err(TransitionError::Domain(SourceRefusal::DivergentReplay))
     ));
     assert!(matches!(
         validate(&altered),
         Err(TransitionError::Domain(SourceRefusal::DivergentReplay))
+    ));
+    // Sparse strictly-increasing live item is accepted; backwards unseen sequence is refused.
+    let sparse_live = SessionObservation::Live {
+        cursor: Cursor {
+            epoch: 2,
+            sequence: 15,
+        },
+        record: record(15),
+    };
+    assert_eq!(validate(&sparse_live).unwrap().1, [SourceEffect::Forward]);
+    let backwards_unseen = SessionObservation::Live {
+        cursor: Cursor {
+            epoch: 2,
+            sequence: 6,
+        },
+        record: record(6),
+    };
+    assert!(matches!(
+        validate(&backwards_unseen),
+        Err(TransitionError::Domain(SourceRefusal::InvalidPosition))
     ));
 }

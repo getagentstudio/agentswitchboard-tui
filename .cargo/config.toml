@@ -1,8 +1,8 @@
-# Signs every executable Cargo runs (tests, e2e peers, bins) with the team's
-# Developer ID (TeamIdentifier=974QD84WVC) before it runs, so macOS does not
-# re-verify each unsigned rebuild (see scripts/cargo_debug_signing_runner.sh).
+# Signs every debug executable Cargo or nextest runs (tests, examples, bins)
+# with a stable debug code identity before launch, so macOS does not re-verify
+# each new ad-hoc build (see scripts/tooling/cargo_debug_signing_runner.sh).
 [target.aarch64-apple-darwin]
-runner = "scripts/cargo_debug_signing_runner.sh"
+runner = "scripts/tooling/cargo_debug_signing_runner.sh"
 
 [env]
 # tokio-quiche builds BoringSSL (boring-sys) with CMake. A shell-level

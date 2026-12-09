@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { checkHistoryReceipts } from "./fixture-receipts.ts";
+import { assertV4WatchCountAndClose, checkHistoryReceipts } from "./fixture-receipts.ts";
 
 test("history evidence is scoped to one request and preserves exact cursor strings", (): void => {
   const history = {
@@ -72,4 +72,35 @@ test("history evidence compares ordered decimal cursor pairs without normalizati
   expect(() =>
     checkHistoryReceipts([{ ...first, epoch: "01" }, second], "matching", expected),
   ).toThrow();
+});
+
+test("F6 (V4): rejects premature stream end with fewer than 3 compared items or unmatched source close", (): void => {
+  expect(
+    assertV4WatchCountAndClose({
+      observedItems: 3,
+      expectedItems: 3,
+      closeLinesBefore: [],
+      closeLinesAfter: ["fixture-observe-close id=1"],
+    }),
+  ).toBe("fixture-observe-close id=1");
+
+  for (const premature of [0, 1, 2]) {
+    expect(() =>
+      assertV4WatchCountAndClose({
+        observedItems: premature,
+        expectedItems: 3,
+        closeLinesBefore: [],
+        closeLinesAfter: ["fixture-observe-close id=1"],
+      }),
+    ).toThrow(/ended prematurely/);
+  }
+
+  expect(() =>
+    assertV4WatchCountAndClose({
+      observedItems: 3,
+      expectedItems: 3,
+      closeLinesBefore: ["fixture-observe-close id=1"],
+      closeLinesAfter: ["fixture-observe-close id=1"],
+    }),
+  ).toThrow(/expected exactly 1 new fixture-observe-close/);
 });

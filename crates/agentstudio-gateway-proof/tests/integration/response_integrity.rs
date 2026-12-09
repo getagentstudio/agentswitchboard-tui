@@ -58,7 +58,7 @@ async fn independently_written_response(fault: TerminalFault) {
         };
         let declared_length = match fault {
             TerminalFault::OversizedReply => 4_194_305,
-            _ => wire.len() as u32,
+            _ => u32::try_from(wire.len()).unwrap(),
         };
         send.write_all(&declared_length.to_be_bytes())
             .await
@@ -122,7 +122,7 @@ async fn independently_written_response(fault: TerminalFault) {
                 | TerminalFault::OversizedReply,
                 Err(SessionSourceError::Unavailable),
             ) => {}
-            (_, _) => unreachable!("terminal was admitted/refused unexpectedly"),
+            (_, _) => panic!("terminal was admitted/refused unexpectedly"),
         }
         let _ = completed.send(());
     });
@@ -211,16 +211,16 @@ async fn exercise_closed_reply(
         let request: serde_json::Value = serde_json::from_slice(&request).unwrap();
         let frames = match mode {
             ReplyMode::History => {
-                assert_eq!(request["operation"], "observe");
+                assert_eq!(request.get("operation"), Some(&"observe".into()));
                 vec![first_frame.as_str(), END]
             }
             ReplyMode::Inspect => {
-                assert_eq!(request["operation"], "inspect");
+                assert_eq!(request.get("operation"), Some(&"inspect".into()));
                 vec![first_frame.as_str()]
             }
         };
         for frame in frames {
-            send.write_all(&(frame.len() as u32).to_be_bytes())
+            send.write_all(&u32::try_from(frame.len()).unwrap().to_be_bytes())
                 .await
                 .unwrap();
             send.write_all(frame.as_bytes()).await.unwrap();
@@ -247,7 +247,7 @@ async fn exercise_closed_reply(
                     .await?;
                 let Some(SessionObservation::History { cursor, record }) = frames.next().await
                 else {
-                    unreachable!("expected the independently authored history record");
+                    panic!("expected the independently authored history record");
                 };
                 assert_eq!(
                     cursor,
@@ -257,7 +257,7 @@ async fn exercise_closed_reply(
                     }
                 );
                 let TranscriptEvent::ItemStarted { item } = record.event else {
-                    unreachable!("unexpected admitted history item");
+                    panic!("unexpected admitted history item");
                 };
                 assert_eq!(item.kind, TranscriptItemKind::Notice);
                 assert_eq!(item.text.as_deref(), Some("known witness"));

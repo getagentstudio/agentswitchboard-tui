@@ -203,7 +203,7 @@ pub(super) fn envelope(version: u64, operation: &str, payload: &Value) -> Vec<u8
 
 pub(super) async fn open(connection: &Connection, body: &[u8]) -> (SendStream, RecvStream) {
     let (mut send, receive) = connection.open_bi().await.unwrap();
-    send.write_all(&(body.len() as u32).to_be_bytes())
+    send.write_all(&u32::try_from(body.len()).unwrap().to_be_bytes())
         .await
         .unwrap();
     send.write_all(body).await.unwrap();

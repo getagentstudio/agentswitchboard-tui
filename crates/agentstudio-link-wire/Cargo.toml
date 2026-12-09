@@ -13,4 +13,4 @@ workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-hegeltest.workspace = true
+hegel.workspace = true

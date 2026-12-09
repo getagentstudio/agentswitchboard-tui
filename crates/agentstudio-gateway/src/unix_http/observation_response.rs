@@ -19,8 +19,8 @@ use super::{
 use crate::session::session_source::ObservationStream;
 use agentstudio_gateway_contract::{
     local_gateway_wire::{
-        EndedFrame, GapFrame, HeartbeatFrame, ItemFrame, ItemPhase, RequestId, SSE_DATA_BYTES,
-        SnapshotEndFrame, TextContent, ToolResponse, ToolResult,
+        EndedFrame, GapFrame, HeartbeatFrame, ItemFrame, ItemPhase, MAX_ITEM_FRAME_BYTES,
+        ProtocolErrorFrame, RequestId, SnapshotEndFrame, TextContent, ToolResponse, ToolResult,
     },
     observation_records::{
         Cursor, EndReason, GapReason, OrderedRecord, ResultReason, SessionObservation,
@@ -221,7 +221,13 @@ pub(crate) fn encode_observation(
                             )?,
                             true,
                         ),
-                        None => (gap_frame(emitted.position, GapReason::EventTooLarge)?, true),
+                        None => (
+                            protocol_error_frame(
+                                "frameTooLarge",
+                                "Item frame exceeds the 512 KiB protocol limit",
+                            )?,
+                            true,
+                        ),
                     }
                 }
                 SessionObservation::SnapshotEnd(cursor) => {
@@ -299,9 +305,19 @@ fn gap_frame(cursor: Option<Cursor>, reason: GapReason) -> Option<Bytes> {
     )
 }
 
+fn protocol_error_frame(code: &str, message: &str) -> Option<Bytes> {
+    encode_frame(
+        "protocolError",
+        &ProtocolErrorFrame {
+            code: code.to_owned(),
+            message: message.to_owned(),
+        },
+    )
+}
+
 fn encode_frame<T: Serialize>(event: &str, value: &T) -> Option<Bytes> {
     let string = serde_json::to_string(value).ok()?;
-    if string.len() > SSE_DATA_BYTES {
+    if string.len() > MAX_ITEM_FRAME_BYTES {
         return None;
     }
     Some(Bytes::from(format!("event: {event}\ndata: {string}\n\n")))

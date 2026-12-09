@@ -1,0 +1,32 @@
+[graph]
+all-features = true
+
+[advisories]
+ignore = []
+
+[licenses]
+# Every workspace crate is `publish = false`; only dependencies need a license.
+private = { ignore = true }
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies between private workspace crates carry no version.
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+allow-git = [
+    # state-machine-core is pinned to an exact revision in Cargo.toml.
+    "https://github.com/agent-collaboration/agent-collaboration",
+]
+unknown-registry = "deny"
+unknown-git = "deny"

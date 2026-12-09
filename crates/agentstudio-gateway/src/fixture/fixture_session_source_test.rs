@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use futures_util::StreamExt;
 
 use super::*;
@@ -88,4 +86,65 @@ async fn one_cut_buffers_live_independently_for_two_subscriptions() {
             ..
         })
     ));
+}
+
+#[tokio::test]
+async fn recorded_turns_source_preserves_sparse_positions_raw_payloads_and_pages() {
+    let source = Arc::new(FixtureSessionSource::recorded_turns().unwrap());
+    let first_page = source
+        .read_page(ReadPageArguments {
+            target: fixture_target(),
+            before_sequence: None,
+            limit: 4,
+        })
+        .await
+        .unwrap();
+    assert_eq!(first_page.items.len(), 4);
+    assert!(first_page.has_more);
+    assert_eq!(
+        first_page.oldest_sequence,
+        Some(first_page.items[0].sequence)
+    );
+    assert_eq!(
+        first_page.newest_sequence,
+        Some(first_page.items.last().unwrap().sequence)
+    );
+    // Verify nested tool input numbers remain untouched byte-for-byte in RawRouterItem.
+    let raw_item = first_page
+        .items
+        .iter()
+        .find_map(|record| match &record.event {
+            TranscriptEvent::SessionItem { item } if item.as_str().contains("custom_probe") => {
+                Some(item.as_str())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        raw_item.contains("\"sequence\": 9007199254740991")
+            || raw_item.contains("\"sequence\":9007199254740991")
+    );
+
+    // Walk older pages until end-of-history.
+    let mut cursor = first_page.oldest_sequence;
+    let mut total = first_page.items.len();
+    while let Some(before) = cursor {
+        let page = source
+            .read_page(ReadPageArguments {
+                target: fixture_target(),
+                before_sequence: Some(before),
+                limit: 5,
+            })
+            .await
+            .unwrap();
+        assert!(!page.items.is_empty());
+        assert!(page.items.iter().all(|record| record.sequence < before));
+        total += page.items.len();
+        cursor = if page.has_more {
+            page.oldest_sequence
+        } else {
+            None
+        };
+    }
+    assert_eq!(total, 14);
 }

@@ -1,28 +1,36 @@
 #!/usr/bin/env bash
 # Cargo runner on Apple Silicon: signs every executable it runs with the debug
-# Developer ID before running it, then runs it unchanged.
+# Developer ID before running it, then runs it unchanged. Ported from
+# codex-router's scripts/cargo_debug_signing_runner.sh; only the stable debug
+# identifiers below and this usage text differ.
 #
-# Mirrored from codex-router's scripts/cargo_debug_signing_runner.sh so the
-# agentswitchboard-tui workspace follows the same signing rule: every Rust
-# test, e2e and peer binary runs with TeamIdentifier=974QD84WVC.
+# Keychain approvals and macOS security checks belong to a code identity.
+# Linker-signed builds are identified by their hash, so each rebuild is a new
+# identity. A Developer ID signature with a fixed identifier keeps one identity
+# across rebuilds. The ".debug" identifiers keep debug builds a different
+# identity from any released build.
 #
-# Test binaries, examples and helper executables are signed. macOS verifies
-# each new ad-hoc-signed executable it launches, and nextest launches every
-# test binary (to list it, then once per test), so unsigned test builds
+# Test binaries, examples and helper executables are signed too. macOS
+# verifies each new ad-hoc-signed executable it launches, and nextest launches
+# every test binary (to list it, then once per test), so unsigned test builds
 # trigger repeated XProtect/syspolicyd verification. They get a per-binary
 # "dev.shravansunder.test.<name>" identifier.
 #
 # Usage: as the cargo runner, `<executable> [arguments...]`; or
-# `--sign-only <executable>...` to sign builds another process starts directly.
+# `--sign-only <executable>...` to sign builds another process starts directly,
+# such as the agentstudio-gateway or agentstudio-gateway-proof binaries a
+# verification driver under scripts/verification/ launches.
 #
-# Tests also launch bin targets directly (env!("CARGO_BIN_EXE_<name>")),
-# bypassing the runner. So before running any executable the runner also signs
-# every executable at the top of its profile directory (target/<profile>/),
-# the files CARGO_BIN_EXE_* names.
+# Tests also launch bin targets directly (env!("CARGO_BIN_EXE_<name>"), often
+# from a copy), bypassing the runner. So before running any executable the
+# runner also signs every executable at the top of its profile directory
+# (target/<profile>/), the files CARGO_BIN_EXE_* names. A copy keeps the
+# signature.
 #
 # On a developer Mac the runner fails closed: an executable it cannot sign is
-# never run. In GitHub Actions (no prompts, maybe no certificate) it warns and
-# runs the build linker-signed.
+# never run, because every unsigned launch makes macOS verify it again and
+# raises security prompts. In GitHub Actions (no prompts, maybe no
+# certificate) it warns and runs the build linker-signed.
 set -euo pipefail
 
 if [[ "$(uname -s)" != Darwin ]]; then
@@ -35,14 +43,21 @@ fi
 readonly DEVELOPER_ID_TEAM="974QD84WVC"
 
 debug_identifier_for() {
-  # Cargo test and example artifacts end in "-<16 hex digits>"; keep the
-  # stable name. Bin targets have no hash and may contain "-".
-  local name
-  name="$(basename "$1")"
-  if [[ "${name}" =~ ^(.+)-[0-9a-f]{16}$ ]]; then
-    name="${BASH_REMATCH[1]}"
-  fi
-  echo "dev.shravansunder.test.${name}"
+  case "$(basename "$1")" in
+    agentstudio-gateway | agentstudio-gateway-proof)
+      echo "dev.shravansunder.$(basename "$1").debug"
+      ;;
+    *)
+      # Cargo test and example artifacts end in "-<16 hex digits>"; keep the
+      # stable name. Bin targets have no hash and may contain "-".
+      local name
+      name="$(basename "$1")"
+      if [[ "${name}" =~ ^(.+)-[0-9a-f]{16}$ ]]; then
+        name="${BASH_REMATCH[1]}"
+      fi
+      echo "dev.shravansunder.test.${name}"
+      ;;
+  esac
 }
 
 warn_unsigned() {
@@ -54,11 +69,15 @@ warn_unsigned() {
   exit 1
 }
 
+# The debug identity is the identifier signed by the team's Developer ID. An ad-hoc or other
+# team's signature can carry the same identifier, so the identifier alone proves nothing.
 has_debug_identity() {
   local signature
   signature="$(codesign -dv "$1" 2>&1)" || return 1
   grep -qx "Identifier=$2" <<<"${signature}" &&
-    codesign --verify "$1" 2>/dev/null
+    grep -qx "TeamIdentifier=${DEVELOPER_ID_TEAM}" <<<"${signature}" &&
+    ! grep -qx "Signature=adhoc" <<<"${signature}" &&
+    codesign --verify --strict "$1" 2>/dev/null
 }
 
 sign_with_debug_identity() {
@@ -70,6 +89,8 @@ sign_with_debug_identity() {
     return 0
   fi
 
+  # Drain the listing under pipefail; selecting an identity must not break
+  # later security writes or hide a failure after the first match.
   signing_identity="$(
     security find-identity -v -p codesigning |
       awk -v team="(${DEVELOPER_ID_TEAM})\"" '!selected && index($0, "Developer ID Application") && index($0, team) { print $2; selected = 1 }'
@@ -79,9 +100,14 @@ sign_with_debug_identity() {
     return 0
   fi
 
-  # nextest launches one binary several times at once. Re-signing in place
-  # while another launch executes it gets that process killed, so sign a
-  # private copy and rename it over the original (atomic).
+  # nextest launches one binary several times at once (to list it, then per
+  # test). Re-signing the file in place while another launch is executing it
+  # invalidates that process's code signature and macOS kills it (SIGKILL,
+  # no output). Sign a private copy instead and rename it over the original:
+  # the rename is atomic, a process already running keeps the old file, and
+  # concurrent signers each install a complete signed file.
+  # Any failure (no space for the copy, codesign, the rename) removes the copy
+  # and leaves the original in place, which then runs linker-signed.
   local signed_copy
   if ! signed_copy="$(mktemp "${executable}.signing.XXXXXX" 2>&1)"; then
     warn_unsigned "${executable}" "could not create a private copy: ${signed_copy}"
@@ -115,7 +141,11 @@ profile_directory_for() {
   esac
 }
 
-# A file's identity for the verified list: its inode and inode-change time.
+# A file's identity for the verified list: its inode and inode-change time,
+# to the nanosecond (an in-place overwrite keeps the inode).
+# Cargo can install an older unsigned build with its original modification
+# time (copies keep it), but any new file at the path gets a new inode and a
+# new change time, which userland can't set back.
 file_identity() {
   if stat --version > /dev/null 2>&1; then
     stat -L -c '%i:%z' "$1"
@@ -125,13 +155,18 @@ file_identity() {
 }
 
 # Sign every executable at the top of the profile directory, so a test that
-# launches CARGO_BIN_EXE_<name> directly starts a signed build. A list of
-# files already verified keeps repeated launches to a stat per file.
+# launches CARGO_BIN_EXE_<name> directly, or a copy of it, starts a signed
+# build. A list of files already verified (path, inode, change time) keeps
+# repeated launches (nextest runs each test binary many times) to a stat per
+# file; any file not on the list as it is now is checked and signed.
 sign_profile_bins() {
   local profile_directory="$1"
+  # Optional: the executable about to run, checked against the same list.
   local requested="${2:-}"
   local verified="${profile_directory}/.debug-signing-verified"
   local candidate identity
+  # Globals, so the EXIT trap can still see them after a refusal exits. The
+  # trap is installed before either file exists, so no failure path leaks one.
   sweep_listing=""
   sweep_verified=""
   trap 'rm -f ${sweep_listing:+"$sweep_listing"} ${sweep_verified:+"$sweep_verified"}' EXIT
@@ -145,10 +180,15 @@ sign_profile_bins() {
     warn_unsigned "${profile_directory}" "could not create sweep files"
     return 0
   fi
+  # Enumerate into a file so a failed or partial scan is a refusal, not a
+  # silently shorter list.
   if ! find "${profile_directory}" -maxdepth 1 -type f -perm -u+x ! -name '*.dylib' ! -name '*.signing.*' -print0 > "${sweep_listing}"; then
     warn_unsigned "${profile_directory}" "could not list its executables"
     return 0
   fi
+  # The executable about to run is always checked, whatever its name or kind:
+  # the scan above skips symlinks and some names, and a duplicate check of a
+  # listed file costs only a line in the verified list.
   if [[ -n "${requested}" ]]; then
     printf '%s\0' "${requested}" >> "${sweep_listing}"
   fi
@@ -178,5 +218,7 @@ fi
 
 executable="$1"
 shift
+# The sweep also checks (and signs) the executable itself, so an unchanged
+# build costs a stat, not a full signature verification, on every launch.
 sign_profile_bins "$(profile_directory_for "${executable}")" "$(cd "$(dirname "${executable}")" && pwd)/$(basename "${executable}")"
 exec "${executable}" "$@"
