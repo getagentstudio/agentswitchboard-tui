@@ -4,6 +4,7 @@ import type { RouterItem } from "#gateway/contract/generated-contract";
 import type { GatewayClient } from "#gateway/transport/gateway-client";
 import type { GatewayRecord, GatewayTarget } from "#gateway/transport/gateway-frames";
 import type { GatewayPageReader } from "#app/opencode/publication-gate";
+import type { GatewaySearchReader } from "#app/opencode/shim-search-routes";
 import { stableMessageId } from "#app/session/item-mapping";
 import {
   type AttachmentAdmission,
@@ -108,10 +109,21 @@ export function createGatewayAttachment(client: GatewayClient): SessionAttachmen
             await frames.return(undefined);
           },
         });
+        // Each page read and search ends with the screen's request or the attachment, whichever
+        // comes first; either abort closes the Gateway call and cancels its source read.
         const pageReader: GatewayPageReader = {
           readPage(query, signal) {
-            const effectiveSignal = signal ?? lifetime.signal;
+            const effectiveSignal = signal
+              ? AbortSignal.any([signal, lifetime.signal])
+              : lifetime.signal;
             return Effect.runPromise(client.readPage(target, query, effectiveSignal));
+          },
+        };
+        const searchReader: GatewaySearchReader = {
+          search(query, signal) {
+            return Effect.runPromise(
+              client.search(target, query, AbortSignal.any([signal, lifetime.signal])),
+            );
           },
         };
         return {
@@ -119,6 +131,7 @@ export function createGatewayAttachment(client: GatewayClient): SessionAttachmen
           attachment: {
             observations,
             pageReader,
+            searchReader,
             close(): void {
               openDeadline.removeEventListener("abort", opening);
               lifetime.abort();

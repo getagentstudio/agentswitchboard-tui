@@ -22,8 +22,10 @@ name = "agentstudio-gateway"
 version = "0.1.0"
 dependencies = [
  "agentstudio-gateway-contract",
+ "agentstudio-test-support",
  "bytes",
  "futures-util",
+ "hegeltest",
  "http-body-util",
  "hyper",
  "hyper-util",

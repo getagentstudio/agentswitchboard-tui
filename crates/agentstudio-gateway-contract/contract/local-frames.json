@@ -12,6 +12,12 @@
     "gap": {
       "$ref": "#/$defs/GapFrame"
     },
+    "gateway_counters": {
+      "$ref": "#/$defs/GatewayCounters"
+    },
+    "gateway_stats_arguments": {
+      "$ref": "#/$defs/GatewayStatsArguments"
+    },
     "heartbeat": {
       "$ref": "#/$defs/HeartbeatFrame"
     },
@@ -21,8 +27,29 @@
     "plugin_approval_state": {
       "$ref": "#/$defs/PluginApprovalState"
     },
+    "plugin_hit_context_request": {
+      "$ref": "#/$defs/PluginHitContextRequest"
+    },
+    "plugin_hit_context_response": {
+      "$ref": "#/$defs/PluginHitContextResponse"
+    },
     "plugin_link_state": {
       "$ref": "#/$defs/PluginLinkState"
+    },
+    "plugin_open_hit_request": {
+      "$ref": "#/$defs/PluginOpenHitRequest"
+    },
+    "plugin_open_hit_response": {
+      "$ref": "#/$defs/PluginOpenHitResponse"
+    },
+    "plugin_search_open_event": {
+      "$ref": "#/$defs/PluginSearchOpenEvent"
+    },
+    "plugin_search_request": {
+      "$ref": "#/$defs/PluginSearchRequest"
+    },
+    "plugin_search_response": {
+      "$ref": "#/$defs/PluginSearchResponse"
     },
     "plugin_stale_event": {
       "$ref": "#/$defs/PluginStaleEvent"
@@ -57,8 +84,14 @@
     "read_page_arguments": {
       "$ref": "#/$defs/ReadPageArguments"
     },
-    "read_page_result": {
-      "$ref": "#/$defs/ReadPageResult"
+    "read_page_reply": {
+      "$ref": "#/$defs/ReadPageReply"
+    },
+    "search_arguments": {
+      "$ref": "#/$defs/SearchArguments"
+    },
+    "search_reply": {
+      "$ref": "#/$defs/SearchReply"
     },
     "snapshot_end": {
       "$ref": "#/$defs/SnapshotEndFrame"
@@ -73,7 +106,11 @@
     "ended",
     "protocol_error",
     "read_page_arguments",
-    "read_page_result",
+    "read_page_reply",
+    "search_arguments",
+    "search_reply",
+    "gateway_stats_arguments",
+    "gateway_counters",
     "plugin_link_state",
     "plugin_approval_state",
     "plugin_status_request",
@@ -84,9 +121,76 @@
     "plugin_witness_ack_response",
     "plugin_witness_check_event",
     "plugin_witness_answer_request",
-    "plugin_witness_answer_response"
+    "plugin_witness_answer_response",
+    "plugin_search_request",
+    "plugin_search_response",
+    "plugin_hit_context_request",
+    "plugin_hit_context_response",
+    "plugin_open_hit_request",
+    "plugin_open_hit_response",
+    "plugin_search_open_event"
   ],
   "$defs": {
+    "AssembledPage": {
+      "description": "One page of whole messages, all read as of one pinned event.",
+      "type": "object",
+      "properties": {
+        "asOf": {
+          "description": "The pinned event the page is read as of.",
+          "$ref": "#/$defs/SessionPosition"
+        },
+        "hit": {
+          "description": "Present only for `Around` and `NewestThroughHit` pages.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HitMatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hitDepth": {
+          "description": "For `NewestThroughHit`: how many whole messages from the newest the hit's message is\n(1 is the newest message), measured at `as_of`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "messages": {
+          "description": "Whole messages in display order, oldest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MessageGroup"
+          }
+        },
+        "newer": {
+          "$ref": "#/$defs/PageEdge"
+        },
+        "older": {
+          "$ref": "#/$defs/PageEdge"
+        },
+        "pinId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pinId",
+        "asOf",
+        "messages",
+        "older",
+        "newer"
+      ]
+    },
+    "DecimalPosition": {
+      "type": "string",
+      "maxLength": 20,
+      "minLength": 1,
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
     "EndReason": {
       "type": "string",
       "enum": [
@@ -203,6 +307,80 @@
         "eventTooLarge"
       ]
     },
+    "GatewayCounters": {
+      "description": "Live Gateway counters for paging, search and the derived copy.",
+      "type": "object",
+      "properties": {
+        "activeSlots": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "copyBytesCurrent": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "copyBytesPeak": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "dirtyRangesMarkedTotal": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "pageRequestsTotal": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "searchRequestsTotal": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sessionsCached": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sourceCancelsTotal": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sourceReadsTotal": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "unloadedChangesCurrent": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pageRequestsTotal",
+        "sourceReadsTotal",
+        "sourceCancelsTotal",
+        "searchRequestsTotal",
+        "activeSlots",
+        "copyBytesCurrent",
+        "copyBytesPeak",
+        "unloadedChangesCurrent",
+        "dirtyRangesMarkedTotal",
+        "sessionsCached"
+      ]
+    },
+    "GatewayStatsArguments": {
+      "description": "The arguments of the counter query: none.",
+      "type": "object",
+      "additionalProperties": false
+    },
     "HeartbeatFrame": {
       "type": "object",
       "properties": {
@@ -214,6 +392,14 @@
       },
       "required": [
         "serverTsMs"
+      ]
+    },
+    "HitMatch": {
+      "description": "For a page around a search hit: whether the hit's item changed since the search.",
+      "type": "string",
+      "enum": [
+        "unchanged",
+        "changed"
       ]
     },
     "ItemFrame": {
@@ -264,6 +450,22 @@
         }
       ]
     },
+    "MessageGroup": {
+      "description": "One whole message: the unchanged Router items that make it, oldest first.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RouterPublishedItem"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "items"
+      ]
+    },
     "OrderedRecord": {
       "type": "object",
       "properties": {
@@ -280,6 +482,118 @@
       "required": [
         "sequence",
         "event"
+      ]
+    },
+    "PageEdge": {
+      "description": "What lies past one edge of a page, under the same pin (adopted `PageEdge`).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "exhausted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/DecimalPosition"
+            },
+            "kind": {
+              "type": "string",
+              "const": "more"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "from"
+          ]
+        }
+      ]
+    },
+    "PageSelector": {
+      "description": "Which slice of whole messages to read. `Newest`, `NewestThroughHit` and `Around` take a\nfresh pin; `OlderThan` continues one.",
+      "oneOf": [
+        {
+          "description": "The newest whole messages as of a fresh cut. Not the complete history.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "newest"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Whole messages strictly older than an exclusive place, under an existing pin.",
+          "type": "object",
+          "properties": {
+            "before": {
+              "$ref": "#/$defs/DecimalPosition"
+            },
+            "kind": {
+              "type": "string",
+              "const": "olderThan"
+            },
+            "pinId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "pinId",
+            "before"
+          ]
+        },
+        {
+          "description": "The hit's message with its nearest older and newer whole messages, as of a fresh cut.",
+          "type": "object",
+          "properties": {
+            "hit": {
+              "$ref": "#/$defs/SearchHitRef"
+            },
+            "kind": {
+              "type": "string",
+              "const": "around"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "hit"
+          ]
+        },
+        {
+          "description": "The search-open first response: every whole message from the newest down to and\nincluding the hit's message, as of a fresh cut, refused as too deep past the limit.",
+          "type": "object",
+          "properties": {
+            "hit": {
+              "$ref": "#/$defs/SearchHitRef"
+            },
+            "kind": {
+              "type": "string",
+              "const": "newestThroughHit"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "hit"
+          ]
+        }
       ]
     },
     "PluginApprovalState": {
@@ -360,6 +674,126 @@
             "message"
           ]
         }
+      ]
+    },
+    "PluginContextRole": {
+      "type": "string",
+      "enum": [
+        "user",
+        "assistant",
+        "notice"
+      ]
+    },
+    "PluginContextRow": {
+      "type": "object",
+      "properties": {
+        "isHit": {
+          "type": "boolean"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/PluginContextRole"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "messageId",
+        "role",
+        "text",
+        "isHit"
+      ]
+    },
+    "PluginHitContextOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "hit": {
+              "$ref": "#/$defs/HitMatch"
+            },
+            "kind": {
+              "type": "string",
+              "const": "context"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PluginContextRow"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rows",
+            "hit"
+          ]
+        },
+        {
+          "description": "The hit's item was removed, or its history replaced, since the search.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "expired"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "failed"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "PluginHitContextRequest": {
+      "description": "Read the whole messages around one hit for the plugin's own page.",
+      "type": "object",
+      "properties": {
+        "hit": {
+          "$ref": "#/$defs/SearchHitRef"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "hit"
+      ]
+    },
+    "PluginHitContextResponse": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/PluginHitContextOutcome"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "outcome"
       ]
     },
     "PluginLinkState": {
@@ -447,6 +881,336 @@
         "older"
       ]
     },
+    "PluginOpenHitOutcome": {
+      "oneOf": [
+        {
+          "description": "One first-page load acknowledged with `load_token` receives the bounded first response.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "armed"
+            },
+            "loadToken": {
+              "type": "string"
+            },
+            "messageId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "loadToken",
+            "messageId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "depth": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "tooDeep"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "depth",
+            "limit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "PluginOpenHitRequest": {
+      "description": "Ask to open a hit in the transcript. Only hits at most 600 messages deep at the search's\ncut may be opened (`A16`); the shim arms one bounded first response for one native load.",
+      "type": "object",
+      "properties": {
+        "depthAtCut": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hit": {
+          "$ref": "#/$defs/SearchHitRef"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "witnessedCutN": {
+          "description": "The cut the depth was measured at.",
+          "$ref": "#/$defs/DecimalPosition"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "hit",
+        "depthAtCut",
+        "witnessedCutN"
+      ]
+    },
+    "PluginOpenHitResponse": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/PluginOpenHitOutcome"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "outcome"
+      ]
+    },
+    "PluginSearchHit": {
+      "type": "object",
+      "properties": {
+        "cut": {
+          "$ref": "#/$defs/SessionPosition"
+        },
+        "depthAtCut": {
+          "description": "1 is the newest whole message.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hit": {
+          "$ref": "#/$defs/SearchHitRef"
+        },
+        "matchedField": {
+          "$ref": "#/$defs/SearchMatchedField"
+        },
+        "snippet": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "hit",
+        "matchedField",
+        "snippet",
+        "depthAtCut",
+        "cut"
+      ]
+    },
+    "PluginSearchOpenEvent": {
+      "description": "How a claimed search-open load ended, sent to the plugin as an event.",
+      "oneOf": [
+        {
+          "description": "The bounded first response holds every message down to the hit.",
+          "type": "object",
+          "properties": {
+            "hitDepth": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "opened"
+            },
+            "loadToken": {
+              "type": "string"
+            },
+            "messageId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "sessionId",
+            "loadToken",
+            "messageId",
+            "hitDepth"
+          ]
+        },
+        {
+          "description": "The hit moved deeper than the limit at the fresh cut; an ordinary page was served.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "declinedTooDeep"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "loadToken": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "sessionId",
+            "loadToken",
+            "limit"
+          ]
+        },
+        {
+          "description": "The arm retired without opening (aborted load, expired arm or failed read).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "retired"
+            },
+            "loadToken": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "sessionId",
+            "loadToken",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "PluginSearchOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "hits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PluginSearchHit"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "hits"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "hits",
+            "truncated"
+          ]
+        },
+        {
+          "description": "A newer search replaced this one; its results are never shown.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "superseded"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "failed"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "PluginSearchRequest": {
+      "description": "One search as the user typed it. Each new query carries a larger `generation`; the shim\ncancels the older search and answers it as superseded.",
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "words": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "generation",
+        "words"
+      ]
+    },
+    "PluginSearchResponse": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "outcome": {
+          "$ref": "#/$defs/PluginSearchOutcome"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "generation",
+        "outcome"
+      ]
+    },
     "PluginStaleEvent": {
       "type": "object",
       "properties": {
@@ -527,6 +1291,13 @@
         },
         "linkId": {
           "type": "string"
+        },
+        "loadToken": {
+          "description": "Present only when this first-page load is the one the search plugin started to open a\nhit: it claims that one-shot search-open arm (`R22`, `R37`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "machineId": {
           "type": "string"
@@ -771,20 +1542,23 @@
       ]
     },
     "ReadPageArguments": {
+      "description": "The screen's request for one page of whole messages.",
       "type": "object",
       "properties": {
-        "beforeSequence": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
+        "maxBytes": {
+          "description": "The most item bytes the page may hold; the Gateway applies its own lower bound.",
+          "type": "integer",
+          "format": "uint32",
           "minimum": 0
         },
-        "limit": {
+        "messageLimit": {
+          "description": "The most whole messages the page may hold: 1..=200, or 1..=600 for `NewestThroughHit`.",
           "type": "integer",
-          "format": "uint",
+          "format": "uint32",
           "minimum": 0
+        },
+        "selector": {
+          "$ref": "#/$defs/PageSelector"
         },
         "target": {
           "$ref": "#/$defs/SessionRef"
@@ -793,62 +1567,333 @@
       "additionalProperties": false,
       "required": [
         "target",
-        "limit"
+        "selector",
+        "messageLimit",
+        "maxBytes"
       ]
     },
-    "ReadPageResult": {
-      "type": "object",
-      "properties": {
-        "asOfSequence": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
+    "ReadPageReply": {
+      "description": "How a page request ended.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ok"
+            },
+            "page": {
+              "$ref": "#/$defs/AssembledPage"
+            },
+            "target": {
+              "$ref": "#/$defs/SessionRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "page"
+          ]
         },
-        "epoch": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
+        {
+          "description": "The first whole message does not fit the byte budget; nothing of it is sent.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "messageTooLarge"
+            },
+            "limitBytes": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "neededBytes": {
+              "description": "At least this many bytes (adopted `ItemTooLarge.neededBytes`), saturating.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "target": {
+              "$ref": "#/$defs/SessionRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "neededBytes",
+            "limitBytes"
+          ]
         },
-        "hasMore": {
-          "type": "boolean"
+        {
+          "description": "The hit's message lies deeper than the request's message limit.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hitTooDeep"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "target": {
+              "$ref": "#/$defs/SessionRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "limit"
+          ]
         },
-        "items": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/OrderedRecord"
-          }
+        {
+          "description": "The search hit's item was removed, or its history replaced, since the search.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hitExpired"
+            },
+            "target": {
+              "$ref": "#/$defs/SessionRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target"
+          ]
         },
-        "newestSequence": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "oldestSequence": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "target": {
-          "$ref": "#/$defs/SessionRef"
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "startAgain"
+            },
+            "reason": {
+              "$ref": "#/$defs/StartAgainReason"
+            },
+            "target": {
+              "$ref": "#/$defs/SessionRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "reason"
+          ]
         }
-      },
-      "additionalProperties": false,
-      "required": [
-        "target",
-        "epoch",
-        "asOfSequence",
-        "items",
-        "hasMore"
       ]
     },
     "RouterPublishedItem": {
       "x-router-contract-ref": "Item"
+    },
+    "SearchArguments": {
+      "description": "The reader's search over the sessions it may read.",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "description": "The most hits this page may hold: 1..=50.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "scope": {
+          "$ref": "#/$defs/SearchScope"
+        },
+        "words": {
+          "$ref": "#/$defs/SearchWords"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "words",
+        "limit"
+      ]
+    },
+    "SearchHit": {
+      "description": "One hit, with how deep its message sat below the newest message at the search's cut.",
+      "type": "object",
+      "properties": {
+        "cut": {
+          "$ref": "#/$defs/SessionPosition"
+        },
+        "depthAtCut": {
+          "description": "1 is the newest whole message.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hit": {
+          "$ref": "#/$defs/SearchHitRef"
+        },
+        "matchedField": {
+          "$ref": "#/$defs/SearchMatchedField"
+        },
+        "snippet": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "hit",
+        "matchedField",
+        "snippet",
+        "depthAtCut",
+        "cut"
+      ]
+    },
+    "SearchHitRef": {
+      "description": "One item a search returned (adopted `SearchHitRef`): its history, stable id, fixed place,\nand the saved event whose body matched.",
+      "type": "object",
+      "properties": {
+        "historyId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/$defs/DecimalPosition"
+        },
+        "revision": {
+          "$ref": "#/$defs/DecimalPosition"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "historyId",
+        "itemId",
+        "place",
+        "revision"
+      ]
+    },
+    "SearchMatchedField": {
+      "description": "Which searched field of the item matched. A tool's output is never searched.",
+      "type": "string",
+      "enum": [
+        "userMessage",
+        "assistantText",
+        "toolRequest"
+      ]
+    },
+    "SearchReply": {
+      "description": "How a search ended.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "hits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SearchHit"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "ok"
+            },
+            "truncated": {
+              "description": "More hits matched than this page holds.",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "hits",
+            "truncated"
+          ]
+        }
+      ]
+    },
+    "SearchScope": {
+      "description": "Which sessions a search covers: every session of the attached endpoint the caller may read.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointRef"
+            },
+            "kind": {
+              "type": "string",
+              "const": "workspace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "endpoint"
+          ]
+        }
+      ]
+    },
+    "SearchWords": {
+      "type": "string",
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "x-maxUtf8Bytes": 4096
+    },
+    "SessionPosition": {
+      "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/DecimalPosition"
+            },
+            "historyId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "savedHistory"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "historyId",
+            "event"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/DecimalPosition"
+            },
+            "kind": {
+              "type": "string",
+              "const": "inMemoryRun"
+            },
+            "routerRunId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "routerRunId",
+            "event"
+          ]
+        }
+      ]
     },
     "SessionRef": {
       "type": "object",
@@ -875,6 +1920,26 @@
       },
       "required": [
         "cursor"
+      ]
+    },
+    "StartAgainReason": {
+      "description": "Why an authorized reader must take a fresh cut instead of continuing.",
+      "oneOf": [
+        {
+          "description": "The page pin is no longer held (closed, evicted or replaced by a fresh cut).",
+          "type": "string",
+          "const": "pinExpired"
+        },
+        {
+          "description": "The session history the reader named was replaced.",
+          "type": "string",
+          "const": "historyReplaced"
+        },
+        {
+          "description": "Too many unloaded items changed under this pin; the range must be re-read fresh.",
+          "type": "string",
+          "const": "rangeDirty"
+        }
       ]
     },
     "StopReason": {

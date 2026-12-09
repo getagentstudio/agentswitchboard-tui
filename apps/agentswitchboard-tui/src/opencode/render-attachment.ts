@@ -135,6 +135,8 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         entries: snapshot.entries.length,
       });
 
+      // The one clock every session gate reads (search-open expiry); created here, passed down.
+      const now = (): number => Date.now();
       let projection = new SessionProjection(snapshot);
       let gateRef: SessionPublicationGate | undefined;
       let pluginWitnessActive = false;
@@ -173,6 +175,16 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
             historyId: `epoch-${epoch.toString()}`,
           },
           pageReader: readerForPages,
+          now,
+          onSearchOpenEvent: (event): void => {
+            options.trace({
+              kind: "search-open",
+              sessionId: event.sessionId,
+              outcome: event.kind,
+              loadToken: event.loadToken,
+            });
+            events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "searchOpen", event);
+          },
           channel: {
             enabled: (): boolean => pluginWitnessActive,
             emitBegin: (begin): void => {
@@ -286,6 +298,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         trace: options.trace,
         pluginDirectory,
         extraPlugins: options.extraPlugins,
+        searchReader: () => activeAttachment.searchReader,
         initialLinkState: { kind: "connected" },
         initialApprovalState: options.initialApprovalState ?? { kind: "none" },
         onPluginRpcCall: (method): void => {

@@ -1,5 +1,9 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Schema } from "#gateway/effect-runtime";
+import { ReadPageArguments } from "#gateway/contract/generated-contract";
+import type { GatewayRecord } from "#gateway/transport/gateway-frames";
+import { pageReplyFromRecords } from "#app/opencode/fake-gateway-pages";
 
 export interface ScriptedRecord {
   readonly sequence: bigint;
@@ -14,7 +18,7 @@ export interface ScriptedGatewayOptions {
   readonly inspectDelayMs?: number;
   readonly pageDelayMs?: number;
   readonly emitProtocolErrorOnObserve?: { readonly code: string; readonly message: string };
-  readonly onPageRequested?: (query: { readonly beforeSequence?: bigint; readonly limit: number }) => void;
+  readonly onPageRequested?: (query: { readonly selector: unknown; readonly messageLimit: number }) => void;
 }
 
 export interface ScriptedGatewayHandle {
@@ -149,34 +153,16 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
       if (tool === "session_read_page") {
         pageRequests += 1;
         pageRequestsBySession.set(sessionId, (pageRequestsBySession.get(sessionId) ?? 0) + 1);
-        const beforeRaw = args.beforeSequence;
-        const beforeSequence =
-          typeof beforeRaw === "number" || typeof beforeRaw === "string"
-            ? BigInt(beforeRaw)
-            : undefined;
-        const limit = typeof args.limit === "number" ? args.limit : 20;
-        options.onPageRequested?.({ beforeSequence, limit });
+        const query = Schema.decodeUnknownSync(ReadPageArguments)(args);
+        options.onPageRequested?.({ selector: query.selector, messageLimit: query.messageLimit });
         if (pageDelayMs > 0) {
           await Bun.sleep(pageDelayMs);
         }
-        const eligible =
-          beforeSequence !== undefined
-            ? sessionHistory.filter((rec) => rec.sequence < beforeSequence)
-            : [...sessionHistory];
-        const slice = eligible.slice(-limit);
-        const hasMore = eligible.length > slice.length;
-        const asOfSequence = sessionHistory.at(-1)?.sequence ?? 0n;
-        const firstSlice = slice[0];
-        const lastSlice = slice.at(-1);
-        return jsonRpcToolResult(rpcId, {
-          target,
-          epoch,
-          asOfSequence,
-          items: slice.map((rec) => ({ sequence: rec.sequence, event: rec.event })),
-          hasMore,
-          ...(firstSlice !== undefined ? { oldestSequence: firstSlice.sequence } : {}),
-          ...(lastSlice !== undefined ? { newestSequence: lastSlice.sequence } : {}),
-        });
+        // The same whole-message page contract the real Gateway answers (gw/DEL-07).
+        return jsonRpcToolResult(
+          rpcId,
+          pageReplyFromRecords(sessionHistory as readonly GatewayRecord[], query, { target: query.target }),
+        );
       }
 
       if (tool === "events_observe") {

@@ -1,4 +1,5 @@
 import type { GatewayPageReader } from "#app/opencode/publication-gate";
+import type { GatewaySearchReader } from "#app/opencode/shim-search-routes";
 
 export interface AttachmentCursor {
   readonly epoch: bigint;
@@ -50,6 +51,7 @@ export type AttachmentObservation =
 export interface SessionAttachment {
   readonly observations: ReadableStream<AttachmentObservation>;
   readonly pageReader?: GatewayPageReader;
+  readonly searchReader?: GatewaySearchReader;
   close(): void;
 }
 

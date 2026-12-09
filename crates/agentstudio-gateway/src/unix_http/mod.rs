@@ -6,6 +6,7 @@ use hyper::Response;
 
 mod observation_order;
 mod observation_response;
+mod observation_tap;
 pub mod unix_gateway_server;
 
 type GatewayBody = UnsyncBoxBody<Bytes, Infallible>;

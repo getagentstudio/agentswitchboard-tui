@@ -35,6 +35,8 @@ signed first by `scripts/tooling/cargo_debug_signing_runner.sh`.
 | Review checks (judged R001–R003) | `node review/src/review-checks.ts --base <rev> --head <rev>` after `pnpm --dir review install --frozen-lockfile` | Nudges only; needs `OPENROUTER_API_KEY` for judged pieces |
 | Review apparatus | `pnpm --dir review run check`, `lint`, `format:check`, `test` | The runner itself, credential-free |
 | Stage 1 journeys | `bun scripts/verification/tui/verify-stage1-local-gateway.ts --output <abs dir>` | Signed compiled TUI against the signed local gateway (Verifier-run) |
+| gw/DEL-07 V7 paging and V14 search journeys | the same command with `--mode v7`, `--mode v14` or `--mode all` (Stage 1 + V7 + V14) | Signed compiled TUI paging and searching through the signed local gateway, with its counters (Verifier-run) |
+| Replay one Hegel campaign seed | `CAMPAIGN_SEED=<u64> cargo gc nextest run -p agentstudio-gateway <test>` | The gateway's Hegel campaigns run three recorded seeds and print each seed's reach receipt; this replays one |
 | Quinn journeys | `bun scripts/verification/tui/verify-quinn-fixture.ts --app … --proof … --output <abs dir>` | Signed compiled TUI against the Quinn proof peer (Verifier-run) |
 | `gw/DEL-03` link journeys | `bun scripts/verification/link/verify-gw-del03-link.ts --output <abs dir> [--hegel-seed <u64>] [--turmoil-seed <u64>]` | V5 codec and machines, V6 Turmoil link, V8 stock tokio-quiche sockets, V13 wrong builds: every listed link test passes, every launched binary is signed by `974QD84WVC`; `receipt.json` with head, seeds and per-journey counts (Verifier-run) |
 
