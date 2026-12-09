@@ -1,0 +1,17 @@
+[package]
+name = "agentstudio-link-wire"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Types-only M3 link wire: messages, named endings, classes and fixed limits shared by the gateway and the daemon (M4)."
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+agentstudio-test-support.workspace = true
+hegel.workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "agentstudio-link-core"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "The four pure, clock-injected M3 link state machines: connection, follow, page and offer (M5, M6, M7, M8)."
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+agentstudio-link-wire = { path = "../agentstudio-link-wire" }
+
+[dev-dependencies]
+agentstudio-test-support.workspace = true
+hegel.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

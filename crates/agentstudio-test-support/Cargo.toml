@@ -8,5 +8,6 @@ autotests = false
 [lints]
 workspace = true
 
-[dev-dependencies]
+[dependencies]
 hegel.workspace = true
+thiserror.workspace = true

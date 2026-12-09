@@ -3,6 +3,9 @@ members = [
     "crates/agentstudio-gateway-contract",
     "crates/agentstudio-gateway",
     "crates/agentstudio-gateway-proof",
+    "crates/agentstudio-link-wire",
+    "crates/agentstudio-link-core",
+    "crates/agentstudio-link-quiche",
     "crates/agentstudio-test-support",
     "crates/workspace-architecture-check",
 ]
@@ -67,6 +70,9 @@ thiserror = "2"
 state-machine-core = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "68bcff9ec61ef34640e74fff2cbcbb2de82a8780" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "fs", "io-util"] }
 tokio-util = "0.7"
+# M3 link (gw/DEL-03): stock crates.io tokio-quiche, public interfaces only,
+# no fork (D2, D3, R31).
+tokio-quiche = { version = "=0.23.0", default-features = false }
 
 # Test-only pins shared by every crate's Tier 2 (Hegel) and Tier 3 (Turmoil)
 # tests. Crates take them as dev-dependencies: `hegel.workspace = true`
