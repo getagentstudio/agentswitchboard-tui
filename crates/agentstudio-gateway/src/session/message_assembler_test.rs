@@ -200,6 +200,60 @@ fn usage_reading_travels_with_the_assistant_group_older_than_it() {
     assert_eq!(ids(&page.messages), vec![vec!["a1", "use1"]]);
 }
 
+/// The paging campaign's first shrink: a usage reading with a user message directly older is a
+/// message of its own, and with a one-message limit it is the whole page, not a refusal.
+#[test]
+fn a_standalone_usage_reading_fills_a_one_message_page() {
+    let limits = AssemblyLimits {
+        message_limit: 1,
+        ..ROOMY
+    };
+    let items = vec![user_item("u1", 1, "q"), usage_item("s2", 2)];
+
+    let (outcome, _) = assemble_pages(limits, AssemblyGoal::NewestMessages, vec![items]);
+
+    let AssemblyOutcome::Assembled(page) = outcome else {
+        panic!("the usage reading alone is one whole message: {outcome:?}");
+    };
+    assert_eq!(ids(&page.messages), vec![vec!["s2"]]);
+    assert_eq!(page.oldest_sent_place, Some(2));
+}
+
+/// The byte-cut variants: a standalone usage reading that fits the byte limit is sent even when
+/// the item that decides it (a user message, or another usage reading at the end of history)
+/// would cross the limit.
+#[test]
+fn a_standalone_usage_reading_that_fits_the_byte_limit_is_sent_before_the_cut() {
+    let usage_bytes = usage_item("s2", 2).byte_len() as u64;
+    let limits = AssemblyLimits {
+        message_limit: 10,
+        byte_limit: usage_bytes,
+    };
+    for older in [user_item("u1", 1, "question"), usage_item("s1", 1)] {
+        let (outcome, _) = assemble_pages(
+            limits,
+            AssemblyGoal::NewestMessages,
+            vec![vec![older, usage_item("s2", 2)]],
+        );
+
+        let AssemblyOutcome::Assembled(page) = outcome else {
+            panic!("the newest usage reading fits alone: {outcome:?}");
+        };
+        assert_eq!(ids(&page.messages), vec![vec!["s2"]]);
+        assert_eq!(page.bytes, usage_bytes);
+        let unsent: Vec<&str> = page
+            .unsent_newest_first
+            .iter()
+            .map(|item| item.view.id.as_str())
+            .collect();
+        assert_eq!(
+            unsent.len(),
+            1,
+            "the older item waits in the copy: {unsent:?}"
+        );
+    }
+}
+
 #[test]
 fn through_item_reports_hit_depth_and_refuses_past_the_limit() {
     let items: Vec<_> = (1..=10)

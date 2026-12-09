@@ -32,6 +32,7 @@ import {
 } from "./v12-compiled-schedules.ts";
 import { runCompiledV12SilentAndOrderSchedule } from "./v12-silent-and-order-schedule.ts";
 import { runCompiledV14Journey, runCompiledV7Journey } from "./v7-v14-compiled-journeys.ts";
+import { runCompiledV14StaleOpen, runCompiledV7GroupedShortPage } from "./v7-v14-compiled-boundaries.ts";
 
 const usage = [
   "Usage: bun scripts/verification/tui/verify-stage1-local-gateway.ts",
@@ -503,10 +504,14 @@ async function main(): Promise<void> {
       const v7Res = await runCompiledV7Journey(built.app, built.gateway, outputDir);
       outcomes.push(...v7Res.outcomes);
       journeyEvidence.v7Counters = v7Res.counters;
+      const v7Grouped = await runCompiledV7GroupedShortPage(built.app, built.gateway, outputDir);
+      outcomes.push(...v7Grouped.outcomes);
     }
     if (runs("v14")) {
       const v14Res = await runCompiledV14Journey(built.app, built.gateway, outputDir);
       outcomes.push(...v14Res.outcomes);
+      const v14Stale = await runCompiledV14StaleOpen(built.app, built.gateway, outputDir);
+      outcomes.push(...v14Stale.outcomes);
     }
 
     await verifyDigest(built.app);

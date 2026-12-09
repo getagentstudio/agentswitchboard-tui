@@ -376,6 +376,15 @@ fn a_completion_under_a_replaced_pin_keeps_the_newer_pins_changes() {
         .unwrap();
 
     assert_eq!(cache.counters().unloaded_changes_current, 1);
+    // The change kept is u10's own live body: a page under pin-200 that later carries u10
+    // reads it in place of the as-of-pin body.
+    let ticket = cache.begin_read(&target);
+    let merged = cache.merge_retained(&ticket, 200, viewed(user_item("u10", 10, "saved")));
+    assert_eq!(merged.view.id, "u10");
+    assert_eq!(
+        merged.item.as_str(),
+        user_item("u10", 10, "kept for pin-200").as_str()
+    );
 }
 
 /// From the adversarial review: a fresh cut keeps a change saved after it to an item it did not

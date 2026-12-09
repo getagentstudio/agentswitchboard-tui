@@ -103,7 +103,7 @@ fn an_older_item_too_large_for_the_page_ends_it_after_the_messages_that_fit() {
         })
         .collect();
     let source = Arc::new(FixtureSessionSource::from_records(1, records));
-    let service = PageService::new(Arc::new(source), CopyLimits::CANDIDATE);
+    let service = PageService::new(Arc::new(source), ReadLimits::CANDIDATE);
     let read = |selector: PageSelector| {
         let arguments = ReadPageArguments {
             target: fixture_target(),
@@ -199,7 +199,13 @@ fn paging_under_one_pin_shows_each_item_as_of_the_pin_or_its_unloaded_live_chang
                 .max_value(4 * 1024 * 1024),
         );
         let source = Arc::new(FixtureSessionSource::from_records(1, records));
-        let service = PageService::new(Arc::new(source.clone()), limits);
+        let service = PageService::new(
+            Arc::new(source.clone()),
+            ReadLimits {
+                copy: limits,
+                ..ReadLimits::CANDIDATE
+            },
+        );
         let target = fixture_target();
         let read = |selector: PageSelector, message_limit: u32| {
             let arguments = ReadPageArguments {

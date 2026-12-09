@@ -36,8 +36,7 @@ use super::{
     observation_tap::tap_observation,
 };
 use crate::session::{
-    copy_cache::CopyLimits,
-    page_service::PageService,
+    page_service::{PageService, ReadLimits},
     session_source::{SessionSource, SessionSourceError, SourceReadError},
 };
 
@@ -64,16 +63,16 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
         source: Source,
         allowed_target: SessionRef,
     ) -> Result<Self, GatewayError> {
-        Self::bind_with_copy_limits(socket_path, source, allowed_target, CopyLimits::CANDIDATE)
+        Self::bind_with_read_limits(socket_path, source, allowed_target, ReadLimits::CANDIDATE)
             .await
     }
 
-    /// Bind with explicit derived-copy bounds (`A22`/`A23` measurement runs).
-    pub async fn bind_with_copy_limits(
+    /// Bind with explicit read bounds (`A13`/`A22`/`A23` measurement and verification runs).
+    pub async fn bind_with_read_limits(
         socket_path: &Path,
         source: Source,
         allowed_target: SessionRef,
-        copy_limits: CopyLimits,
+        read_limits: ReadLimits,
     ) -> Result<Self, GatewayError> {
         let directory = socket_path
             .parent()
@@ -99,7 +98,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
             listener,
             socket,
             owner_uid: metadata.uid(),
-            pages: Arc::new(PageService::new(source.clone(), copy_limits)),
+            pages: Arc::new(PageService::new(source.clone(), read_limits)),
             source,
             allowed_target,
         })

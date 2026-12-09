@@ -8,6 +8,7 @@ use crate::fixture::{
     fixture_script::ReadTiming,
     fixture_session_source::{FixtureSessionSource, fixture_target},
 };
+use crate::session::copy_cache::CopyLimits;
 use crate::session::message_assembler::tests::{assistant_item, user_item};
 use agentstudio_gateway_contract::observation_records::{
     OrderedRecord, RawRouterItem, TranscriptEvent,
@@ -34,9 +35,14 @@ async fn serve(source: Arc<FixtureSessionSource>, limits: CopyLimits) -> Running
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = directory.path().join("gateway.sock");
     let stop = CancellationToken::new();
-    let server = GatewayServer::bind_with_copy_limits(&socket, source, fixture_target(), limits)
-        .await
-        .unwrap();
+    let read_limits = ReadLimits {
+        copy: limits,
+        ..ReadLimits::CANDIDATE
+    };
+    let server =
+        GatewayServer::bind_with_read_limits(&socket, source, fixture_target(), read_limits)
+            .await
+            .unwrap();
     let serving = tokio::spawn(server.serve(stop.clone()));
     Running {
         socket,

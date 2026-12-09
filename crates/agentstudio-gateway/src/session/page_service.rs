@@ -36,6 +36,31 @@ const SOURCE_ITEMS_PER_READ: u32 = 64;
 /// escapes quotes, so a page's items may take at most a third of the response budget.
 const REPLY_ITEM_BYTES: u64 = (RESPONSE_BYTES as u64 - 64 * 1024) / 3;
 
+/// The bounds the page path runs under: the derived copy's (`A22`/`A23`) and the most item
+/// bytes one page may assemble (`A13`, never above what one reply can carry).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReadLimits {
+    pub copy: CopyLimits,
+    pub page_bytes: u64,
+}
+
+impl ReadLimits {
+    pub const CANDIDATE: Self = Self {
+        copy: CopyLimits::CANDIDATE,
+        page_bytes: if ASSEMBLY_BYTES_CANDIDATE < REPLY_ITEM_BYTES {
+            ASSEMBLY_BYTES_CANDIDATE
+        } else {
+            REPLY_ITEM_BYTES
+        },
+    };
+}
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        Self::CANDIDATE
+    }
+}
+
 pub struct PageService<Source> {
     source: Arc<Source>,
     cache: SessionCopyCache,
@@ -65,14 +90,14 @@ enum Assembly {
 }
 
 impl<Source: SessionSource> PageService<Source> {
-    pub fn new(source: Arc<Source>, limits: CopyLimits) -> Self {
+    pub fn new(source: Arc<Source>, limits: ReadLimits) -> Self {
         let meter = Arc::new(GatewayMeter::default());
         Self {
             source,
-            cache: SessionCopyCache::new(limits),
+            cache: SessionCopyCache::new(limits.copy),
             slots: ReadSlots::new(meter.clone()),
             meter,
-            assembly_bytes: ASSEMBLY_BYTES_CANDIDATE.min(REPLY_ITEM_BYTES),
+            assembly_bytes: limits.page_bytes.min(REPLY_ITEM_BYTES),
         }
     }
 

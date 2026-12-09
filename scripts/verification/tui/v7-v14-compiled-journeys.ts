@@ -13,10 +13,10 @@ import {
 } from "./fixture-terminal.ts";
 import { allocateRuntimeDir } from "./v12-compiled-schedules.ts";
 
-type FixtureItem = Record<string, unknown>;
+export type FixtureItem = Record<string, unknown>;
 
 /** Wait for an asynchronous check (the Gateway's live counters) to hold. */
-async function untilCounted<Value>(
+export async function untilCounted<Value>(
   label: string,
   inspect: () => Promise<Value | undefined>,
   milliseconds = 10_000,
@@ -30,7 +30,7 @@ async function untilCounted<Value>(
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-function userItem(place: number, text: string): FixtureItem {
+export function userItem(place: number, text: string): FixtureItem {
   return {
     id: `u${place}`,
     turn: `t_u${place}`,
@@ -40,7 +40,11 @@ function userItem(place: number, text: string): FixtureItem {
   };
 }
 
-function writeFixture(path: string, items: readonly FixtureItem[], extra: Record<string, unknown> = {}): void {
+export function writeFixture(
+  path: string,
+  items: readonly FixtureItem[],
+  extra: Record<string, unknown> = {},
+): void {
   writeFileSync(
     path,
     JSON.stringify({ turns: items.map((item, index) => ({ sequence: index + 1, item })), ...extra }),
@@ -48,14 +52,14 @@ function writeFixture(path: string, items: readonly FixtureItem[], extra: Record
   );
 }
 
-interface CompiledGateway {
+export interface CompiledGateway {
   readonly process: Bun.Subprocess;
   readonly socket: string;
   readonly log: string;
   stats(): Promise<GatewayCounterSnapshot>;
 }
 
-async function launchGateway(
+export async function launchGateway(
   gateway: Executable,
   temporary: string,
   evidence: string,
@@ -78,7 +82,7 @@ async function launchGateway(
   };
 }
 
-const pageDispatches = (log: string): string[] =>
+export const pageDispatches = (log: string): string[] =>
   completeLines(log).filter((line) => line.includes("gateway-dispatch tool=session_read_page"));
 
 /**

@@ -2,7 +2,7 @@ use std::{ffi::OsString, path::PathBuf, sync::Arc};
 
 use agentstudio_gateway::{
     fixture::fixture_session_source::{FixtureSessionSource, fixture_target},
-    session::copy_cache::CopyLimits,
+    session::page_service::ReadLimits,
     unix_http::unix_gateway_server::GatewayServer,
 };
 use tokio::signal::unix::{SignalKind, signal};
@@ -10,7 +10,8 @@ use tokio_util::sync::CancellationToken;
 
 const USAGE: &str = "Usage: agentstudio-gateway --fixture-socket <absolute socket path> \
 [--recorded-turns | --oversized-fixture | --fixture-file <path>] \
-[--copy-session-bytes N] [--copy-global-bytes N] [--unloaded-changes N] [--unloaded-change-bytes N]";
+[--copy-session-bytes N] [--copy-global-bytes N] [--unloaded-changes N] [--unloaded-change-bytes N] \
+[--page-bytes N]";
 
 enum FixtureMode {
     Default,
@@ -22,14 +23,14 @@ enum FixtureMode {
 struct LaunchOptions {
     socket: PathBuf,
     mode: FixtureMode,
-    copy_limits: CopyLimits,
+    read_limits: ReadLimits,
 }
 
 fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error::Error>> {
     let mut args = args.into_iter();
     let mut socket = None;
     let mut mode = FixtureMode::Default;
-    let mut copy_limits = CopyLimits::CANDIDATE;
+    let mut read_limits = ReadLimits::CANDIDATE;
     let number = |value: Option<OsString>| -> Result<u64, Box<dyn std::error::Error>> {
         Ok(value
             .and_then(|value| value.into_string().ok())
@@ -44,17 +45,21 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
             "--fixture-file" => {
                 mode = FixtureMode::FixtureFile(PathBuf::from(args.next().ok_or(USAGE)?));
             }
-            "--copy-session-bytes" => copy_limits.session_bytes = number(args.next())?,
-            "--copy-global-bytes" => copy_limits.global_bytes = number(args.next())?,
-            "--unloaded-changes" => copy_limits.unloaded_changes = number(args.next())?,
-            "--unloaded-change-bytes" => copy_limits.unloaded_change_bytes = number(args.next())?,
+            "--copy-session-bytes" => read_limits.copy.session_bytes = number(args.next())?,
+            "--copy-global-bytes" => read_limits.copy.global_bytes = number(args.next())?,
+            "--unloaded-changes" => read_limits.copy.unloaded_changes = number(args.next())?,
+            "--unloaded-change-bytes" => {
+                read_limits.copy.unloaded_change_bytes = number(args.next())?;
+            }
+            // Lowers (never raises) the most item bytes one page assembles.
+            "--page-bytes" => read_limits.page_bytes = number(args.next())?,
             _ => return Err(USAGE.into()),
         }
     }
     Ok(LaunchOptions {
         socket: socket.ok_or(USAGE)?,
         mode,
-        copy_limits,
+        read_limits,
     })
 }
 
@@ -74,16 +79,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             FixtureSessionSource::from_recorded_turns_json(&contents)?
         }
     });
-    let limits = launch.copy_limits;
+    let limits = launch.read_limits;
     eprintln!(
-        "gateway-copy-limits session_bytes={} global_bytes={} unloaded_changes={} unloaded_change_bytes={}",
-        limits.session_bytes,
-        limits.global_bytes,
-        limits.unloaded_changes,
-        limits.unloaded_change_bytes
+        "gateway-copy-limits session_bytes={} global_bytes={} unloaded_changes={} unloaded_change_bytes={} page_bytes={}",
+        limits.copy.session_bytes,
+        limits.copy.global_bytes,
+        limits.copy.unloaded_changes,
+        limits.copy.unloaded_change_bytes,
+        limits.page_bytes
     );
     let stop = CancellationToken::new();
-    let server = GatewayServer::bind_with_copy_limits(
+    let server = GatewayServer::bind_with_read_limits(
         &launch.socket,
         source.clone(),
         fixture_target(),

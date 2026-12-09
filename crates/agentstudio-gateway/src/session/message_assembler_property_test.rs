@@ -217,6 +217,23 @@ fn paging_any_history_sends_the_newest_whole_messages_that_fit_and_loses_nothing
                         .collect();
                     assert_eq!(got, want, "page below {before} with {limits:?}");
                     assert!(page.bytes <= limits.byte_limit);
+                    // Usage reach is credited only from an assembled message that passed the
+                    // exact membership check above, never from history the read did not reach.
+                    for message in &got {
+                        let has_usage = message.iter().any(|place| {
+                            history
+                                .items
+                                .iter()
+                                .any(|item| item.place == *place && item.is_usage)
+                        });
+                        if has_usage {
+                            reach.mark(if message.len() == 1 {
+                                "usage stood alone as its own message"
+                            } else {
+                                "usage joined the assistant group older than it"
+                            });
+                        }
+                    }
                     let first_index = older.len().saturating_sub(1);
                     for places in &want {
                         let reads = |place: &u64| {
@@ -246,17 +263,6 @@ fn paging_any_history_sends_the_newest_whole_messages_that_fit_and_loses_nothing
             }
         } else {
             reach.mark("first message too large refused whole");
-        }
-        for item in history.items.iter().filter(|item| item.is_usage) {
-            let alone = history
-                .messages
-                .get(item.message)
-                .is_some_and(|(places, _)| places.len() == 1);
-            reach.mark(if alone {
-                "usage stood alone as its own message"
-            } else {
-                "usage joined the assistant group older than it"
-            });
         }
         if spanned {
             reach.mark("a message spanned two source reads");
@@ -394,9 +400,15 @@ fn an_item_that_does_not_descend_is_refused_at_the_first_offender() {
             );
             let first_refused = places.iter().enumerate().find_map(|(index, place)| {
                 let item = ViewedItem::read(user_item(&format!("u{index}"), *place, "q")).unwrap();
-                assembler.push_older(item).is_err().then_some(index)
+                match assembler.push_older(item) {
+                    Ok(_) => None,
+                    Err(refusal) => Some((index, refusal)),
+                }
             });
-            assert_eq!(first_refused, offender);
+            assert_eq!(
+                first_refused,
+                offender.map(|index| (index, ItemsOutOfOrder))
+            );
             reach.mark("out-of-order item refused");
         },
     );
