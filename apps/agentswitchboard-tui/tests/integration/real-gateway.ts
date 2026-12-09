@@ -8,6 +8,7 @@ import {
   type GatewayCounterSnapshot,
 } from "#gateway/transport/gateway-client";
 import type { GatewayTarget } from "#gateway/transport/gateway-frames";
+import { cargoBuildCommand } from "./cargo-build-command.ts";
 
 export const repoRoot = join(import.meta.dirname, "../../../..");
 /** The platform fetch, captured before any test installs the TUI's scoped fetch. */
@@ -22,7 +23,7 @@ let built = false;
 /** Build the real Gateway binary once per test process. */
 export function buildGateway(): string {
   if (!built) {
-    const build = Bun.spawnSync(["cargo", "gc", "build", "-p", "agentstudio-gateway"], { cwd: repoRoot });
+    const build = Bun.spawnSync(cargoBuildCommand("agentstudio-gateway"), { cwd: repoRoot });
     if (build.exitCode !== 0) throw new Error(`Gateway build failed: ${build.stderr.toString()}`);
     built = true;
   }
