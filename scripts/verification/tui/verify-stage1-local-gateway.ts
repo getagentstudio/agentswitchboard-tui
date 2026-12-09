@@ -1,0 +1,487 @@
+#!/usr/bin/env bun
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { isDeepStrictEqual, parseArgs } from "node:util";
+import { Effect } from "#gateway/effect-runtime";
+import { createGatewayClient } from "#gateway/transport/gateway-client";
+import {
+  appTrace,
+  completeLines,
+  executable,
+  must,
+  startProcess,
+  stopProcess,
+  TerminalHarness,
+  until,
+  verifyDigest,
+  verifySocket,
+  type Executable,
+} from "./fixture-terminal.ts";
+import { assertV4WatchCountAndClose } from "./fixture-receipts.ts";
+import { isBlockedEffectMutantError } from "./mutant-error-oracle.ts";
+import {
+  expandAndVerifyRecordedToolRows,
+  runCompiledV1UnsafeIntAndV4LimitChecks,
+} from "./v1-v4-compiled-checks.ts";
+import { runCompiledV10AndV11Schedules } from "./v10-v11-compiled-schedules.ts";
+import {
+  allocateRuntimeDir,
+  runCompiledV12ScriptedFaultSchedules,
+} from "./v12-compiled-schedules.ts";
+import { runCompiledV12SilentAndOrderSchedule } from "./v12-silent-and-order-schedule.ts";
+
+const usage = [
+  "Usage: bun scripts/verification/tui/verify-stage1-local-gateway.ts",
+  "  [--app <absolute agstui> --app-sha256 <hex>]",
+  "  [--gateway <absolute agentstudio-gateway> --gateway-sha256 <hex>]",
+  "  [--output <absolute receipt directory>]",
+  "  [--no-sign]",
+  "Compiles (when omitted), signs with Developer ID 974QD84WVC by default, and runs Stage 1 V1/V4/V10/V11/V12 checks.",
+].join("\n");
+
+const repoRoot = join(import.meta.dirname, "../../..");
+
+const target = {
+  endpoint: { serviceId: "00000000-0000-4000-8000-000000000001", endpointId: "claude-local" },
+  sessionId: "ses_fixture",
+};
+
+async function sha256File(path: string): Promise<string> {
+  const hash = new Bun.CryptoHasher("sha256");
+  for await (const chunk of Bun.file(path).stream()) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+function findDeveloperIdHash(): string | undefined {
+  const result = spawnSync("security", ["find-identity", "-v", "-p", "codesigning"], {
+    encoding: "utf8",
+  });
+  if (result.status !== 0) return undefined;
+  const match = /\b([0-9A-F]{40})\s+"Developer ID Application:[^"]*974QD84WVC/.exec(result.stdout);
+  return match?.[1];
+}
+
+function signBinary(
+  path: string,
+  identifier: string,
+  identity: string | undefined,
+  noSign: boolean,
+): { readonly summary: string; readonly codesignDetails: string } {
+  if (noSign) {
+    return { summary: "unsigned (--no-sign)", codesignDetails: "skipped (--no-sign)" };
+  }
+  if (!identity) {
+    return {
+      summary: "unsigned (974QD84WVC identity unavailable)",
+      codesignDetails: "974QD84WVC identity unavailable",
+    };
+  }
+  const signed = spawnSync(
+    "codesign",
+    ["--force", "--sign", identity, "--identifier", identifier, path],
+    { encoding: "utf8" },
+  );
+  must(signed.status === 0, `codesign failed for ${path}: ${signed.stderr}`);
+  const verify = spawnSync("codesign", ["--verify", "--strict", path], { encoding: "utf8" });
+  must(verify.status === 0, `codesign verify failed for ${path}: ${verify.stderr}`);
+  const details = spawnSync("codesign", ["-dv", path], { encoding: "utf8" });
+  return {
+    summary: `signed (${identity}, ${identifier})`,
+    codesignDetails: `${details.stdout}${details.stderr}`.trim(),
+  };
+}
+
+async function resolveOrBuildBinaries(
+  values: {
+    readonly app?: string;
+    readonly "app-sha256"?: string;
+    readonly gateway?: string;
+    readonly "gateway-sha256"?: string;
+    readonly "no-sign"?: boolean;
+  },
+  workDir: string,
+): Promise<{
+  readonly app: Executable;
+  readonly gateway: Executable;
+  readonly appSigning: string;
+  readonly appCodesign: string;
+  readonly gatewaySigning: string;
+  readonly gatewayCodesign: string;
+}> {
+  const noSign = Boolean(values["no-sign"]);
+  const identity = noSign ? undefined : findDeveloperIdHash();
+  let app: Executable;
+  let appSigning = "pre-supplied";
+  let appCodesign = "pre-supplied";
+  if (values.app && values["app-sha256"]) {
+    app = executable(values.app, values["app-sha256"]);
+    await verifyDigest(app);
+  } else {
+    const appPath = join(workDir, "agstui-stage1");
+    const built = spawnSync("bun", ["apps/agentswitchboard-tui/build.ts", appPath], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    must(built.status === 0, `Failed to compile agstui: ${built.stderr}`);
+    const signRes = signBinary(appPath, "dev.shravansunder.agstui.debug", identity, noSign);
+    appSigning = signRes.summary;
+    appCodesign = signRes.codesignDetails;
+    app = executable(appPath, await sha256File(appPath));
+  }
+
+  let gateway: Executable;
+  let gatewaySigning = "pre-supplied";
+  let gatewayCodesign = "pre-supplied";
+  if (values.gateway && values["gateway-sha256"]) {
+    gateway = executable(values.gateway, values["gateway-sha256"]);
+    await verifyDigest(gateway);
+  } else {
+    const built = spawnSync("cargo", ["gc", "build", "-p", "agentstudio-gateway"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    must(built.status === 0, `Failed to build agentstudio-gateway: ${built.stderr}`);
+    const builtGwPath = join(repoRoot, "target/debug/agentstudio-gateway");
+    const gwPath = join(workDir, "agentstudio-gateway");
+    copyFileSync(builtGwPath, gwPath);
+    const signRes = signBinary(
+      gwPath,
+      "dev.shravansunder.agentstudio-gateway.debug",
+      identity,
+      noSign,
+    );
+    gatewaySigning = signRes.summary;
+    gatewayCodesign = signRes.codesignDetails;
+    gateway = executable(gwPath, await sha256File(gwPath));
+  }
+
+  return { app, gateway, appSigning, appCodesign, gatewaySigning, gatewayCodesign };
+}
+
+async function runCompiledRecordedTurnsAndPlugins(
+  app: Executable,
+  gateway: Executable,
+  outputDir: string,
+): Promise<{ readonly outcomes: readonly string[]; readonly mutantErrorSample: Record<string, unknown> }> {
+  const outcomes: string[] = [];
+  const temporary = allocateRuntimeDir(outputDir, "s1p-");
+  const evidence = join(outputDir, "compiled-stage1");
+  let terminal: TerminalHarness | undefined;
+  let gwProcess: Bun.Subprocess | undefined;
+  let mutantErrorSample: Record<string, unknown> = {};
+
+  try {
+    terminal = new TerminalHarness(app, temporary, evidence);
+    const socket = join(temporary, "gw.sock");
+    const gatewayLog = join(evidence, "gateway.log");
+    gwProcess = startProcess(
+      gateway,
+      ["--fixture-socket", socket, "--recorded-turns"],
+      gatewayLog,
+    );
+    await until("Stage 1 local gateway ready", (): true | undefined =>
+      completeLines(gatewayLog).includes(`gateway-ready socket=${socket}`) ? true : undefined,
+    );
+    verifySocket(socket);
+    terminal.verifyImage(gwProcess.pid, gateway);
+
+    // V4: Verify byte-for-byte framing & mid-history cancellation directly on the same real gateway (F6).
+    const recordedRaw = readFileSync(
+      join(
+        repoRoot,
+        "crates/agentstudio-gateway-contract/contract/router-read-contract/recorded-turns.json",
+      ),
+      "utf8",
+    );
+    const recordedParsed: unknown = JSON.parse(recordedRaw);
+    const recordedTurns: readonly { readonly item: unknown }[] =
+      typeof recordedParsed === "object" &&
+      recordedParsed !== null &&
+      "turns" in recordedParsed &&
+      Array.isArray(recordedParsed.turns)
+        ? recordedParsed.turns
+        : [];
+    const gwClient = createGatewayClient({ socketPath: socket, platformFetch: fetch });
+    const closesBeforeV4 = completeLines(gatewayLog).filter((line) =>
+      line.startsWith("fixture-observe-close "),
+    );
+    const v4Abort = new AbortController();
+    const v4Frames = await Effect.runPromise(gwClient.observe(target, v4Abort.signal));
+    let v4Count = 0;
+    try {
+      for await (const frame of v4Frames) {
+        if (frame.kind === "history" && frame.record.event.kind === "sessionItem") {
+          const expectedCompact = JSON.stringify(recordedTurns[v4Count]?.item);
+          must(
+            isDeepStrictEqual(frame.record.event.item, recordedTurns[v4Count]?.item) &&
+              frame.rawData.includes(expectedCompact),
+            `V4 byte/value mismatch at frame ${v4Count}`,
+          );
+          v4Count += 1;
+          if (v4Count === 3) break;
+        }
+      }
+    } finally {
+      v4Abort.abort();
+    }
+    const closesAfterV4 = await until(
+      "V4 mid-history observe close logged for this watch",
+      (): readonly string[] | undefined => {
+        const current = completeLines(gatewayLog).filter((line) =>
+          line.startsWith("fixture-observe-close "),
+        );
+        return current.length > closesBeforeV4.length ? current : undefined;
+      },
+    );
+    const v4CloseLine = assertV4WatchCountAndClose({
+      observedItems: v4Count,
+      expectedItems: 3,
+      closeLinesBefore: closesBeforeV4,
+      closeLinesAfter: closesAfterV4,
+    });
+    outcomes.push(
+      `V4: 1-item-per-frame equality (3/3 items verified) + mid-history cancellation retired gateway source (${v4CloseLine})`,
+    );
+
+    // V1 + V10 + V11: Launch signed compiled agstui with unchanged config & waitingApproval status line.
+    const pane = terminal.launch("stage1", socket, ["--approval-status", "waitingApproval"]);
+    const screen = await terminal.visible(
+      pane,
+      "recorded-turns-and-plugin",
+      "Claude finished running gateway tests.",
+      "Cursor applied both file changes and updated the plan.",
+      "[•] Confirm publication gate",
+      "future_provider_card Fallback row for newer item kind",
+      "Antigravity verified subagent and raw numeric payloads.",
+      "Link: connected",
+      "waiting for an approval;",
+      "answer it in Central",
+    );
+    terminal.verifyRunning(pane);
+
+    const gwLines = completeLines(gatewayLog);
+    must(
+      gwLines.some((line) => line.includes("gateway-dispatch tool=session_read_page")),
+      "V10 failed: page request did not reach real local gateway",
+    );
+    const baselineTrace = appTrace(pane);
+    must(
+      baselineTrace.some((event) => event.kind === "plugin-rpc" && event.method === "status"),
+      "V11 failed: compiled app did not invoke Switchboard plugin status RPC",
+    );
+    // F5 Clean Baseline Control: zero mutant or blocked-module-import errors during normal startup!
+    must(
+      !baselineTrace.some(
+        (event) =>
+          event.kind === "tui-error" &&
+          (JSON.stringify(event).includes("Cannot find module") ||
+            JSON.stringify(event).includes("mutant-effect-plugin")),
+      ),
+      `F5 baseline control failed: unexpected plugin import error in clean run: ${JSON.stringify(baselineTrace)}`,
+    );
+    must(
+      !screen.includes("Allow once") && !screen.includes("Always allow"),
+      "R28/V11 failed: OpenCode interactive permission prompt must not appear in M3",
+    );
+    // V1 (Opus F2): Expand tool rows on compiled screen and read shell command, output, exit code, and 2-file patch diffs!
+    await expandAndVerifyRecordedToolRows(terminal, pane);
+    outcomes.push(
+      "V1+V10: compiled agstui renders recorded turns + expanded shell/patch/custom tool rows via real local gateway session_read_page",
+    );
+
+    // V11: Open global palette (Ctrl+P), search "Switchboard", open our M3 plugin status/search-shell page!
+    terminal.sendKeys(pane, "C-p");
+    await Bun.sleep(250);
+    terminal.sendKeys(pane, "-l", "Switchboard");
+    await terminal.visible(pane, "palette-switchboard", "Switchboard: Status & Search");
+    terminal.sendKeys(pane, "Enter");
+    await terminal.visible(
+      pane,
+      "plugin-page",
+      "Switchboard Stage 1 Status & Search Shell",
+      "Stage 2 Router search lands in gw/DEL-07",
+    );
+    outcomes.push(
+      "V11: global palette opens real M3 plugin status/search-shell page in compiled app",
+    );
+
+    // Return to session & verify link drop keeps screen SSE alive and updates status line to lost.
+    terminal.sendKeys(pane, "Escape");
+    await Bun.sleep(150);
+    await stopProcess(gwProcess);
+    gwProcess = undefined;
+    await terminal.visible(pane, "link-lost-banner", "Link: lost");
+    outcomes.push(
+      "V10+V11: link drop keeps compiled TUI alive with Link: lost status banner",
+    );
+    await terminal.detach(pane);
+    // F5 Clean Baseline Control (startup through teardown): ZERO tui-error events in clean baseline!
+    const fullBaselineTrace = appTrace(pane);
+    const baselineErrors = fullBaselineTrace.filter((event) => event.kind === "tui-error");
+    must(
+      baselineErrors.length === 0,
+      `F5 baseline control failed: unexpected tui-error(s) in clean baseline lifecycle: ${JSON.stringify(baselineErrors)}`,
+    );
+
+    // V11 Negative Control (F5): Effect-importing mutant plugin MUST fail with mutant-specific import error!
+    const mutantDir = join(temporary, "mutant-effect-plugin");
+    mkdirSync(mutantDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(mutantDir, "tui.tsx"),
+      'import { Effect } from "effect";\nexport default { id: "mutant.effect", setup() { void Effect; } };\n',
+      { mode: 0o600 },
+    );
+
+    const socket2 = join(temporary, "gw2.sock");
+    const gatewayLog2 = join(evidence, "gateway-mutant.log");
+    gwProcess = startProcess(
+      gateway,
+      ["--fixture-socket", socket2, "--recorded-turns"],
+      gatewayLog2,
+    );
+    await until("Stage 1 gateway 2 ready", (): true | undefined =>
+      completeLines(gatewayLog2).includes(`gateway-ready socket=${socket2}`) ? true : undefined,
+    );
+
+    const mutantPane = terminal.launch("mutant", socket2, [
+      "--extra-plugin",
+      mutantDir,
+      "--approval-status",
+      "unavailable",
+    ]);
+    await terminal.visible(
+      mutantPane,
+      "mutant-check",
+      "Claude finished running gateway tests.",
+      "Antigravity verified subagent and raw numeric payloads.",
+      "Link: connected",
+      "Approvals: unavailable",
+    );
+    const matchedMutantError = await until(
+      "specific blocked-effect mutant import failure logged in compiled app trace",
+      (): Record<string, unknown> | undefined =>
+        appTrace(mutantPane).find((event) => isBlockedEffectMutantError(event, mutantDir)),
+    );
+    mutantErrorSample = matchedMutantError;
+
+    // Stop gateway 2 while on session screen and verify rendered rows stay visible beside Link: lost (R26/V11).
+    await stopProcess(gwProcess);
+    gwProcess = undefined;
+    await terminal.visible(
+      mutantPane,
+      "session-rows-retained-on-link-loss",
+      "Claude finished running gateway tests.",
+      "Antigravity verified subagent and raw numeric payloads.",
+      "Link: lost",
+    );
+    outcomes.push(
+      "V11 negative (F5) + R26 retained rows: mutant effect import failed specifically while baseline clean, unavailable approvals distinct from none, and session rows stay visible with Link: lost",
+    );
+    await terminal.detach(mutantPane);
+  } finally {
+    try {
+      terminal?.stop();
+    } finally {
+      try {
+        if (gwProcess) await stopProcess(gwProcess);
+      } finally {
+        rmSync(temporary, { recursive: true, force: true });
+      }
+    }
+  }
+
+  return { outcomes, mutantErrorSample };
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      app: { type: "string" },
+      "app-sha256": { type: "string" },
+      gateway: { type: "string" },
+      "gateway-sha256": { type: "string" },
+      output: { type: "string" },
+      "no-sign": { type: "boolean" },
+      help: { type: "boolean" },
+    },
+  });
+  if (values.help) {
+    console.log(usage);
+    return;
+  }
+
+  const outputDir = values.output ?? mkdtempSync(join(tmpdir(), "ag-stage1-verify-"));
+  if (!isAbsolute(outputDir)) throw new Error("--output requires an absolute path");
+  mkdirSync(outputDir, { recursive: true, mode: 0o700 });
+  const workDir = join(outputDir, "bin");
+  mkdirSync(workDir, { recursive: true, mode: 0o700 });
+
+  const outcomes: string[] = [];
+  let completed = false;
+  try {
+    const built = await resolveOrBuildBinaries(values, workDir);
+    console.log(`BINARY agstui sha256=${built.app.sha256} signing=${built.appSigning}`);
+    console.log(`BINARY agentstudio-gateway sha256=${built.gateway.sha256} signing=${built.gatewaySigning}`);
+
+    const ptyRes = await runCompiledRecordedTurnsAndPlugins(built.app, built.gateway, outputDir);
+    outcomes.push(...ptyRes.outcomes);
+
+    const v1v4Res = await runCompiledV1UnsafeIntAndV4LimitChecks(built.app, built.gateway, outputDir);
+    outcomes.push(...v1v4Res.outcomes);
+
+    const v12Res = await runCompiledV12ScriptedFaultSchedules(built.app, built.gateway, outputDir);
+    outcomes.push(...v12Res.outcomes);
+
+    const v12GRes = await runCompiledV12SilentAndOrderSchedule(built.app, outputDir);
+    outcomes.push(...v12GRes.outcomes);
+
+    const v10v11Res = await runCompiledV10AndV11Schedules(built.app, outputDir);
+    outcomes.push(...v10v11Res.outcomes);
+
+    await verifyDigest(built.app);
+    await verifyDigest(built.gateway);
+    completed = true;
+
+    writeFileSync(
+      join(outputDir, "receipt.json"),
+      `${JSON.stringify(
+        {
+          app: built.app,
+          appSigning: built.appSigning,
+          appCodesign: built.appCodesign,
+          gateway: built.gateway,
+          gatewaySigning: built.gatewaySigning,
+          gatewayCodesign: built.gatewayCodesign,
+          mutantErrorSample: ptyRes.mutantErrorSample,
+          v1v4Steps: v1v4Res.steps,
+          v12Steps: [...v12Res.v12Steps, v12GRes.scheduleGStep],
+          v10v11Steps: v10v11Res.v10v11Steps,
+          outcomes,
+          passed: outcomes.length,
+          exit: 0,
+        },
+        null,
+        2,
+      )}\n`,
+      { mode: 0o600 },
+    );
+    for (const outcome of outcomes) console.log(`PASS ${outcome}`);
+  } finally {
+    if (!completed && existsSync(outputDir)) {
+      writeFileSync(
+        join(outputDir, "receipt.json"),
+        `${JSON.stringify({ outcomes, passed: outcomes.length, exit: 1 }, null, 2)}\n`,
+        { mode: 0o600 },
+      );
+    }
+    if (!values.output) {
+      rmSync(outputDir, { recursive: true, force: true });
+    }
+  }
+}
+
+if (import.meta.main) {
+  await main();
+}

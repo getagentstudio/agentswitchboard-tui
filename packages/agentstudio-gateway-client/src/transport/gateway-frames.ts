@@ -7,6 +7,7 @@ import {
   HeartbeatFrame,
   ItemFrame,
   OrderedRecord,
+  ProtocolErrorFrame,
   SnapshotEndFrame,
 } from "#gateway/contract/generated-contract";
 import { decodeDecimalCursor, parseWireJson } from "#gateway/contract/exact-u64";
@@ -24,6 +25,7 @@ export type GatewayFrame =
       readonly kind: "history" | "live";
       readonly cursor: GatewayCursor;
       readonly record: GatewayRecord;
+      readonly rawData: string;
     }
   | {
       readonly kind: "resultSuffix";
@@ -110,15 +112,15 @@ export async function* receiveGatewayFrames(
         }
         if (
           position &&
-          (position.epoch !== cursor.epoch || position.sequence + 1n !== cursor.sequence)
+          (position.epoch !== cursor.epoch || cursor.sequence <= position.sequence)
         ) {
-          throw new Error("Gateway item broke cursor continuity");
+          throw new Error("Gateway item broke cursor ordering");
         }
         if (item.record.event.kind === "resyncRequired")
           throw new Error("Expected an explicit Gateway gap");
         position = cursor;
         accepted.set(cursor.sequence, item.record);
-        yield { kind: phase, cursor, record: item.record };
+        yield { kind: phase, cursor, record: item.record, rawData: frame.data };
         break;
       }
       case "snapshotEnd": {
@@ -165,6 +167,10 @@ export async function* receiveGatewayFrames(
         terminal = { kind: "ended", reason: ended.reason };
         break;
       }
+      case "protocolError": {
+        const protocolError = Schema.decodeUnknownSync(ProtocolErrorFrame, strict)(value);
+        throw new Error(`ProtocolError (${protocolError.code}): ${protocolError.message}`);
+      }
       case "result": {
         const result = decodeToolResult(value, requestId, BoundedObservation);
         if (
@@ -200,8 +206,8 @@ export async function* receiveGatewayFrames(
               throw new Error("Divergent terminal replay from Gateway");
             continue;
           }
-          if (suffixPosition === undefined || record.sequence !== suffixPosition + 1n) {
-            throw new Error("Gateway terminal suffix is missing a record");
+          if (suffixPosition === undefined || record.sequence <= suffixPosition) {
+            throw new Error("Gateway terminal suffix broke cursor ordering");
           }
           suffixPosition = record.sequence;
           resultSuffix.push(record);
@@ -223,7 +229,7 @@ export async function* receiveGatewayFrames(
   yield terminal;
 }
 
-const maximumDataBytes = 1024 * 1024;
+const maximumDataBytes = 512 * 1024;
 const dataPrefixBytes = "data: ".length;
 
 interface RawFrame {

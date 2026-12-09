@@ -1,0 +1,558 @@
+{
+  "$defs": {
+    "ApprovalRequestId": {
+      "description": "One approval request raised by a Router.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "AttachmentGeneration": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "AuthorityWaitingList": {
+      "description": "The approval authority's own list of what is waiting now, kept apart from the log.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The authority has not supplied a list. Never read as an empty list.",
+          "properties": {
+            "kind": {
+              "const": "unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AuthorizedSessionEnding": {
+      "description": "How an authorized, session-targeted read ended. Each carries the full read address.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SessionReadAddress"
+            },
+            "kind": {
+              "const": "success",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "address"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SessionReadAddress"
+            },
+            "kind": {
+              "const": "startAgain",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/StartAgainReason"
+            }
+          },
+          "required": [
+            "kind",
+            "address",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SessionReadAddress"
+            },
+            "kind": {
+              "const": "unavailable",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/UnavailableReason"
+            }
+          },
+          "required": [
+            "kind",
+            "address",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SessionReadAddress"
+            },
+            "kind": {
+              "const": "cancelledOrTimedOut",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "address"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HistoryId": {
+      "description": "One Router-minted saved history of a session; a destructive replacement makes a new one.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "IssuedPosition": {
+      "description": "The issuing Router's exact position within the history of a session.",
+      "maxLength": 20,
+      "pattern": "^(?:0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$(?![\\s\\S])",
+      "type": "string"
+    },
+    "MachineId": {
+      "description": "The Router install's durable identity, shared with central.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "MachineReadEnding": {
+      "description": "How a machine-wide or not-yet-targeted read ended. It never names a session.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "success",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "unavailable",
+              "type": "string"
+            },
+            "machineId": {
+              "$ref": "#/$defs/MachineId"
+            },
+            "reason": {
+              "$ref": "#/$defs/UnavailableReason"
+            }
+          },
+          "required": [
+            "kind",
+            "machineId",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cancelledOrTimedOut",
+              "type": "string"
+            },
+            "machineId": {
+              "$ref": "#/$defs/MachineId"
+            }
+          },
+          "required": [
+            "kind",
+            "machineId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ObservedWait": {
+      "additionalProperties": false,
+      "description": "One approval wait the session's log had open at the pinned event.",
+      "properties": {
+        "openedAt": {
+          "$ref": "#/$defs/IssuedPosition",
+          "description": "The saved event that recorded the wait opening."
+        },
+        "request": {
+          "$ref": "#/$defs/ObservedWaitRequest"
+        },
+        "turn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "openedAt",
+        "request"
+      ],
+      "type": "object"
+    },
+    "ObservedWaitRequest": {
+      "description": "Which approval a wait was for, as far as this caller may see.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The caller is not a destination of this approval; only that a wait was open is shown.",
+          "properties": {
+            "kind": {
+              "const": "redacted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The caller is a destination of this approval.",
+          "properties": {
+            "approvalRequestId": {
+              "$ref": "#/$defs/ApprovalRequestId"
+            },
+            "kind": {
+              "const": "visible",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "approvalRequestId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PinId": {
+      "description": "One Router-issued page pin: a short-lived lease on a session history cut at one event.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "SessionId": {
+      "description": "One agent conversation, as its provider (Claude Code, Codex) minted it:\nstored as given, 1 to 4096 UTF-8 bytes without NUL.",
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "type": "string",
+      "x-maxUtf8Bytes": 4096
+    },
+    "SessionReadAddress": {
+      "additionalProperties": false,
+      "description": "The address every session read call names: the Router install holding the session, the\nprovider's session id, and the attachment generation the caller last saw.",
+      "properties": {
+        "attachmentGeneration": {
+          "$ref": "#/$defs/AttachmentGeneration"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "machineId",
+        "sessionId",
+        "attachmentGeneration"
+      ],
+      "type": "object"
+    },
+    "SessionReadEnding": {
+      "description": "How a session-targeted read ended. `Refused` says nothing about the session.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ending": {
+              "$ref": "#/$defs/AuthorizedSessionEnding"
+            },
+            "kind": {
+              "const": "authorized",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "ending"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SessionTargetError": {
+      "description": "An authorized request that named something inside the session the Router cannot answer.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The first item the page must hold does not fit the caller's byte budget.",
+          "properties": {
+            "kind": {
+              "const": "itemTooLarge",
+              "type": "string"
+            },
+            "neededBytes": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "neededBytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The search hit's item was removed, or its history replaced, since the search.",
+          "properties": {
+            "kind": {
+              "const": "hitExpired",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StartAgainReason": {
+      "description": "Why an authorized reader must take a fresh cut instead of continuing.",
+      "oneOf": [
+        {
+          "const": "pinExpired",
+          "description": "The page pin passed its fixed expiry.",
+          "type": "string"
+        },
+        {
+          "const": "historyReplaced",
+          "description": "The session history the reader named was replaced.",
+          "type": "string"
+        },
+        {
+          "const": "runRestarted",
+          "description": "The in-memory run the reader's position belongs to has ended.",
+          "type": "string"
+        },
+        {
+          "const": "attachmentChanged",
+          "description": "The session moved to another attachment generation.",
+          "type": "string"
+        },
+        {
+          "const": "positionUnknown",
+          "description": "The Router never issued the position the reader named in this history.",
+          "type": "string"
+        }
+      ]
+    },
+    "TurnId": {
+      "description": "The name of a turn to which an item belongs.",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$(?![\\s\\S])",
+      "type": "string",
+      "x-maxUtf8Bytes": 256
+    },
+    "UnavailableReason": {
+      "description": "Why an authorized read cannot be answered now; the reader may retry later.",
+      "oneOf": [
+        {
+          "const": "recovering",
+          "description": "The Router is repairing its saved session log and serves no reads until it finishes.",
+          "type": "string"
+        },
+        {
+          "const": "storeUnavailable",
+          "description": "The saved session log cannot be read.",
+          "type": "string"
+        },
+        {
+          "const": "authorityUnavailable",
+          "description": "The Router cannot check the caller's standing with the authority right now.",
+          "type": "string"
+        }
+      ]
+    },
+    "WaitingApprovalsBody": {
+      "additionalProperties": false,
+      "description": "What the log saw at the pinned event, beside the authority's current list.",
+      "properties": {
+        "asOf": {
+          "$ref": "#/$defs/IssuedPosition"
+        },
+        "authority": {
+          "$ref": "#/$defs/AuthorityWaitingList"
+        },
+        "historyId": {
+          "$ref": "#/$defs/HistoryId"
+        },
+        "observed": {
+          "items": {
+            "$ref": "#/$defs/ObservedWait"
+          },
+          "type": "array"
+        },
+        "pinId": {
+          "$ref": "#/$defs/PinId"
+        }
+      },
+      "required": [
+        "pinId",
+        "historyId",
+        "asOf",
+        "observed",
+        "authority"
+      ],
+      "type": "object"
+    },
+    "WaitingPromptSummary": {
+      "not": {}
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The reply to a session-targeted read call carrying the body type `Body`.",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "description": "The call was answered for this address.",
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/SessionReadAddress"
+        },
+        "body": {
+          "$ref": "#/$defs/WaitingApprovalsBody"
+        },
+        "kind": {
+          "const": "ok",
+          "type": "string"
+        },
+        "waitingPrompts": {
+          "items": {
+            "$ref": "#/$defs/WaitingPromptSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "address",
+        "waitingPrompts",
+        "body"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The call was authorized but named something inside the session the Router cannot answer.",
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/SessionReadAddress"
+        },
+        "error": {
+          "$ref": "#/$defs/SessionTargetError"
+        },
+        "kind": {
+          "const": "targetError",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "address",
+        "error"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The session-targeted call ended without a body.",
+      "properties": {
+        "ending": {
+          "$ref": "#/$defs/SessionReadEnding"
+        },
+        "kind": {
+          "const": "ending",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "ending"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The call ended before the Router looked the session up.",
+      "properties": {
+        "ending": {
+          "$ref": "#/$defs/MachineReadEnding"
+        },
+        "kind": {
+          "const": "preTargetEnding",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "ending"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "SessionCallResponse"
+}

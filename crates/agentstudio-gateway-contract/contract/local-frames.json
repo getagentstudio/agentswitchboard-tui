@@ -18,6 +18,48 @@
     "item": {
       "$ref": "#/$defs/ItemFrame"
     },
+    "plugin_approval_state": {
+      "$ref": "#/$defs/PluginApprovalState"
+    },
+    "plugin_link_state": {
+      "$ref": "#/$defs/PluginLinkState"
+    },
+    "plugin_stale_event": {
+      "$ref": "#/$defs/PluginStaleEvent"
+    },
+    "plugin_status_request": {
+      "$ref": "#/$defs/PluginStatusRequest"
+    },
+    "plugin_status_response": {
+      "$ref": "#/$defs/PluginStatusResponse"
+    },
+    "plugin_witness_ack_request": {
+      "$ref": "#/$defs/PluginWitnessAckRequest"
+    },
+    "plugin_witness_ack_response": {
+      "$ref": "#/$defs/PluginWitnessAckResponse"
+    },
+    "plugin_witness_answer_request": {
+      "$ref": "#/$defs/PluginWitnessAnswerRequest"
+    },
+    "plugin_witness_answer_response": {
+      "$ref": "#/$defs/PluginWitnessAnswerResponse"
+    },
+    "plugin_witness_begin_event": {
+      "$ref": "#/$defs/PluginWitnessBeginEvent"
+    },
+    "plugin_witness_check_event": {
+      "$ref": "#/$defs/PluginWitnessCheckEvent"
+    },
+    "protocol_error": {
+      "$ref": "#/$defs/ProtocolErrorFrame"
+    },
+    "read_page_arguments": {
+      "$ref": "#/$defs/ReadPageArguments"
+    },
+    "read_page_result": {
+      "$ref": "#/$defs/ReadPageResult"
+    },
     "snapshot_end": {
       "$ref": "#/$defs/SnapshotEndFrame"
     }
@@ -28,7 +70,21 @@
     "snapshot_end",
     "heartbeat",
     "gap",
-    "ended"
+    "ended",
+    "protocol_error",
+    "read_page_arguments",
+    "read_page_result",
+    "plugin_link_state",
+    "plugin_approval_state",
+    "plugin_status_request",
+    "plugin_status_response",
+    "plugin_stale_event",
+    "plugin_witness_begin_event",
+    "plugin_witness_ack_request",
+    "plugin_witness_ack_response",
+    "plugin_witness_check_event",
+    "plugin_witness_answer_request",
+    "plugin_witness_answer_response"
   ],
   "$defs": {
     "EndReason": {
@@ -50,6 +106,22 @@
         "reason"
       ]
     },
+    "EndpointRef": {
+      "type": "object",
+      "properties": {
+        "endpointId": {
+          "type": "string"
+        },
+        "serviceId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "serviceId",
+        "endpointId"
+      ]
+    },
     "EnvelopeCode": {
       "type": "string",
       "enum": [
@@ -57,6 +129,7 @@
         "invalidFrame",
         "scopeDenied",
         "frameTooLarge",
+        "protocolError",
         "unavailable"
       ]
     },
@@ -209,6 +282,590 @@
         "event"
       ]
     },
+    "PluginApprovalState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unavailable"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "waitingApproval"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "message"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "waitingQuestion"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "message"
+          ]
+        }
+      ]
+    },
+    "PluginLinkState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "connected"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "asOfMs": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "reconnecting"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "asOfMs"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "asOfMs": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "catchingUp"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "asOfMs"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "asOfMs": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "lost"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason",
+            "asOfMs"
+          ]
+        }
+      ]
+    },
+    "PluginLoadKind": {
+      "type": "string",
+      "enum": [
+        "first",
+        "older"
+      ]
+    },
+    "PluginStaleEvent": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "refreshNow": {
+          "type": "boolean"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "reason",
+        "refreshNow"
+      ]
+    },
+    "PluginStatusRequest": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId"
+      ]
+    },
+    "PluginStatusResponse": {
+      "type": "object",
+      "properties": {
+        "approval": {
+          "$ref": "#/$defs/PluginApprovalState"
+        },
+        "link": {
+          "$ref": "#/$defs/PluginLinkState"
+        },
+        "staleSessionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "link",
+        "approval",
+        "staleSessionIds"
+      ]
+    },
+    "PluginWitnessAckRequest": {
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "attachmentId": {
+          "type": "string"
+        },
+        "consumerId": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "groupId": {
+          "type": "string"
+        },
+        "historyId": {
+          "type": "string"
+        },
+        "linkId": {
+          "type": "string"
+        },
+        "machineId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "groupId",
+        "sessionId",
+        "machineId",
+        "consumerId",
+        "linkId",
+        "attachmentId",
+        "historyId",
+        "generation",
+        "accepted"
+      ]
+    },
+    "PluginWitnessAckResponse": {
+      "type": "object",
+      "properties": {
+        "recorded": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "recorded"
+      ]
+    },
+    "PluginWitnessAnswerRequest": {
+      "type": "object",
+      "properties": {
+        "actualDigest": {
+          "type": "string"
+        },
+        "attachmentId": {
+          "type": "string"
+        },
+        "consumerId": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "groupId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "historyId": {
+          "type": "string"
+        },
+        "linkId": {
+          "type": "string"
+        },
+        "machineId": {
+          "type": "string"
+        },
+        "markerNonce": {
+          "type": "string"
+        },
+        "matched": {
+          "type": "boolean"
+        },
+        "rangeEnd": {
+          "type": "string"
+        },
+        "rangeStart": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "markerNonce",
+        "sessionId",
+        "machineId",
+        "consumerId",
+        "linkId",
+        "attachmentId",
+        "historyId",
+        "generation",
+        "rangeStart",
+        "rangeEnd",
+        "matched",
+        "actualDigest"
+      ]
+    },
+    "PluginWitnessAnswerResponse": {
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "accepted"
+      ]
+    },
+    "PluginWitnessBeginEvent": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "type": "string"
+        },
+        "consumerId": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "groupId": {
+          "type": "string"
+        },
+        "historyId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PluginLoadKind"
+        },
+        "linkId": {
+          "type": "string"
+        },
+        "machineId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "groupId",
+        "kind",
+        "sessionId",
+        "machineId",
+        "consumerId",
+        "linkId",
+        "attachmentId",
+        "historyId",
+        "generation"
+      ]
+    },
+    "PluginWitnessCheckEvent": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "type": "string"
+        },
+        "consumerId": {
+          "type": "string"
+        },
+        "expectDigest": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "groupId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "historyId": {
+          "type": "string"
+        },
+        "linkId": {
+          "type": "string"
+        },
+        "machineId": {
+          "type": "string"
+        },
+        "markerNonce": {
+          "type": "string"
+        },
+        "rangeEnd": {
+          "type": "string"
+        },
+        "rangeStart": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "markerNonce",
+        "sessionId",
+        "machineId",
+        "consumerId",
+        "linkId",
+        "attachmentId",
+        "historyId",
+        "generation",
+        "rangeStart",
+        "rangeEnd",
+        "expectDigest"
+      ]
+    },
+    "ProtocolErrorFrame": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "ReadPageArguments": {
+      "type": "object",
+      "properties": {
+        "beforeSequence": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "limit"
+      ]
+    },
+    "ReadPageResult": {
+      "type": "object",
+      "properties": {
+        "asOfSequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "epoch": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrderedRecord"
+          }
+        },
+        "newestSequence": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "oldestSequence": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "epoch",
+        "asOfSequence",
+        "items",
+        "hasMore"
+      ]
+    },
+    "RouterPublishedItem": {
+      "x-router-contract-ref": "Item"
+    },
+    "SessionRef": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "$ref": "#/$defs/EndpointRef"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "endpoint",
+        "sessionId"
+      ]
+    },
     "SnapshotEndFrame": {
       "type": "object",
       "properties": {
@@ -358,6 +1015,23 @@
           "required": [
             "kind",
             "replayEpoch"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/RouterPublishedItem"
+            },
+            "kind": {
+              "type": "string",
+              "const": "sessionItem"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "item"
           ]
         }
       ]

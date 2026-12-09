@@ -7,14 +7,38 @@ use agentstudio_gateway::{
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
+enum FixtureMode {
+    Default,
+    RecordedTurns,
+    OversizedItem,
+    FixtureFile(PathBuf),
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args_os().skip(1);
-    let path = match (args.next(), args.next(), args.next()) {
-        (Some(option), Some(path), None) if option == "--fixture-socket" => PathBuf::from(path),
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (path, mode) = match args.as_slice() {
+        [option, path] if option == "--fixture-socket" => {
+            (PathBuf::from(path), FixtureMode::Default)
+        }
+        [option, path, flag] if option == "--fixture-socket" && flag == "--recorded-turns" => {
+            (PathBuf::from(path), FixtureMode::RecordedTurns)
+        }
+        [option, path, flag] if option == "--fixture-socket" && flag == "--oversized-fixture" => {
+            (PathBuf::from(path), FixtureMode::OversizedItem)
+        }
+        [option, path, flag, fixture_path]
+            if option == "--fixture-socket" && flag == "--fixture-file" =>
+        {
+            (
+                PathBuf::from(path),
+                FixtureMode::FixtureFile(PathBuf::from(fixture_path)),
+            )
+        }
         _ => {
             return Err(
-                "Usage: agentstudio-gateway --fixture-socket <absolute socket path>".into(),
+                "Usage: agentstudio-gateway --fixture-socket <absolute socket path> [--recorded-turns | --oversized-fixture | --fixture-file <path>]"
+                    .into(),
             );
         }
     };
@@ -22,7 +46,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut reset = signal(SignalKind::user_defined2())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let source = Arc::new(FixtureSessionSource::default());
+    let source = Arc::new(match mode {
+        FixtureMode::Default => FixtureSessionSource::default(),
+        FixtureMode::RecordedTurns => FixtureSessionSource::recorded_turns()?,
+        FixtureMode::OversizedItem => FixtureSessionSource::oversized_item()?,
+        FixtureMode::FixtureFile(fixture_path) => {
+            let contents = std::fs::read_to_string(fixture_path)?;
+            FixtureSessionSource::from_recorded_turns_json(&contents)?
+        }
+    });
     let stop = CancellationToken::new();
     let server = GatewayServer::bind(&path, source.clone(), fixture_target()).await?;
     let serving = server.serve(stop.clone());

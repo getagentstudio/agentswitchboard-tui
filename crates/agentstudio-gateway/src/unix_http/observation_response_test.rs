@@ -13,7 +13,7 @@ fn large_record(sequence: u64, fill: &str) -> OrderedRecord {
             item: TranscriptItem {
                 item_id: format!("msg_{sequence}"),
                 kind: TranscriptItemKind::AgentMessage,
-                text: Some(fill.repeat(614_400)),
+                text: Some(fill.repeat(300_000)),
             },
         },
     }
@@ -34,7 +34,7 @@ fn oversized_full_result_falls_back_only_when_its_items_were_emitted() {
     assert!(encode_frame("item", &item).is_some());
     let emitted = EmittedRecords {
         items: vec![emitted_record.clone()],
-        size: 614_400,
+        size: 300_000,
         position: Some(cursor),
     };
     let id = RequestId::Text("test".into());
