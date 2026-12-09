@@ -7,7 +7,7 @@ description: "Use when verifying a declared agentswitchboard-tui target: the com
 
 Drive the compiled `agstui` binary (built from `apps/agentswitchboard-tui` on the vendored OpenCode TUI) in isolated tmux terminals against a real gateway process, and decide each journey from the screen, the app trace, the gateway log and the receipt. The lasting drivers live in `scripts/verification/tui/`; this skill keeps no copy of them. Run from the repository root of the declared worktree.
 
-**Status: draft.** The drivers below arrived with `gw/DEL-01` (merged at `ba4baf6`); this recipe has not yet been driven cold from this file on a declared target. The first Verifier run that drives a journey from here and records its receipt turns that journey's row from draft to observed.
+**Stage 1: operable with signed, pre-supplied binaries. Quinn: draft.** At target `43fb499a2630edb875e841e3ac88ee7603434ff4`, all 14 Stage 1 outcomes passed with `qualifiedSigned: true`. The exact observed command and target are in `tmp/m3-verification/hygiene/stage1-signed-presupplied.json`; binary digests, signatures and outcomes are in `tmp/m3-verification/hygiene/stage1-signed-presupplied/receipt.json`. The default automatic signed-build attempt failed with “A timestamp was expected but was not found”; that build route remains blocked in the observed environment. This journey result does not close the foundation's suite or acceptance gaps.
 
 ## Declared target
 
@@ -22,6 +22,18 @@ The Implementer declares the target; the Verifier observes exactly it.
 Never launch a freshly built binary unsigned on a developer Mac: macOS re-verifies each new ad-hoc executable, and these journeys launch many. Signing uses the Developer ID of team `974QD84WVC`.
 
 - `verify-stage1-local-gateway.ts` builds and signs both binaries itself (`dev.shravansunder.agstui.debug`, `dev.shravansunder.agentstudio-gateway.debug`) and records `codesign -dv` in its receipt. Do not pass `--no-sign` on a developer Mac.
+- If automatic Stage 1 signing fails on timestamping, prepare binary copies using the existing offline debug signing runner, then pass their post-signing digests:
+
+  ```sh
+  bun apps/agentswitchboard-tui/build.ts <abs-evidence>/bin/agstui
+  cargo gc build -p agentstudio-gateway
+  cp target/debug/agentstudio-gateway <abs-evidence>/bin/agentstudio-gateway
+  scripts/tooling/cargo_debug_signing_runner.sh --sign-only <abs-evidence>/bin/agstui <abs-evidence>/bin/agentstudio-gateway
+  shasum -a 256 <abs-evidence>/bin/agstui <abs-evidence>/bin/agentstudio-gateway
+  bun scripts/verification/tui/verify-stage1-local-gateway.ts --app <abs-evidence>/bin/agstui --app-sha256 <app hex> --gateway <abs-evidence>/bin/agentstudio-gateway --gateway-sha256 <gateway hex> --output <new abs-evidence>
+  ```
+
+  The driver verifies both supplied signatures and requires team `974QD84WVC` before any journey. An explicitly commissioned sandbox `--no-sign` run is apparatus evidence only: preserve `qualifiedSigned: false` and `UNQUALIFIED RUN`; it cannot satisfy signed product proof.
 - For `verify-quinn-fixture.ts`, build and sign first:
 
   ```sh
@@ -46,7 +58,7 @@ Never launch a freshly built binary unsigned on a developer Mac: macOS re-verifi
 
 | Journey | Driver and command | Deciding evidence |
 | --- | --- | --- |
-| Stage 1 local gateway: recorded turns and plugins, V1 tool rows and unsafe integers, V4 framing and 384 KiB limit, V10 SSE reconnect, V11 banner transitions, V12 scripted fault and silent/order schedules (draft) | `bun scripts/verification/tui/verify-stage1-local-gateway.ts --output <abs-evidence> [--app <abs> --app-sha256 <hex>] [--gateway <abs> --gateway-sha256 <hex>]`; composes `v1-v4-compiled-checks.ts`, `v10-v11-compiled-schedules.ts`, `v12-compiled-schedules.ts`, `v12-silent-and-order-schedule.ts` | `PASS <outcome>` lines and `<abs-evidence>/receipt.json` (`exit: 0`, `passed`, per-schedule steps, binary hashes and codesign details); screen captures and `gateway.log` under the evidence tree. Always pass `--output`: without it the driver deletes its temporary evidence. |
+| Stage 1 local gateway: recorded turns and plugins, V1 tool rows and unsafe integers, V4 framing and 384 KiB limit, V10 SSE reconnect, V11 banner transitions, V12 scripted fault and silent/order schedules (observed with signed, pre-supplied binaries) | `bun scripts/verification/tui/verify-stage1-local-gateway.ts --output <abs-evidence> [--app <abs> --app-sha256 <hex>] [--gateway <abs> --gateway-sha256 <hex>]`; composes `v1-v4-compiled-checks.ts`, `v10-v11-compiled-schedules.ts`, `v12-compiled-schedules.ts`, `v12-silent-and-order-schedule.ts` | `PASS <outcome>` lines and `<abs-evidence>/receipt.json` (`qualifiedSigned: true`, `exit: 0`, `passed`, per-schedule steps, binary hashes and codesign details); screen captures and `gateway.log` under the evidence tree. Always pass `--output`: without it the driver deletes its temporary evidence. |
 | Quinn fixture: two terminals with peer-only history and live, held cut and marker-only release, admitted early loss, same-renderer late loss, untrusted peer (draft) | `bun scripts/verification/tui/verify-quinn-fixture.ts --app <abs> --app-sha256 <hex> --proof <abs> --proof-sha256 <hex> --output <new abs dir>` | Five `PASS` lines and `<output>/receipt.json` (`exit: 0`); gateway and peer logs correlated per observation (`fixture-receipts.ts`). Real loopback Quinn; no remote machine. |
 | Apparatus self-tests | `bun test scripts/verification/tui` (`fixture-receipts.test.ts`, `mutant-error-oracle.test.ts`) | Harness hygiene only; never product proof. |
 
