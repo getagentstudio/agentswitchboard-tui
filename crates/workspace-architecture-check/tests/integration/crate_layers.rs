@@ -1,0 +1,269 @@
+//! Normal and build dependencies between workspace crates point down the layer
+//! table; dev dependencies are reported and allowed. Every workspace member must
+//! declare its layer here, so a new crate cannot arrive unplaced.
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::cargo_metadata_model::{
+    CargoDependency, CargoDependencyKind, CargoMetadata, CargoNode, CargoPackage, CargoResolve,
+    DependencyKind, read_metadata, workspace_root,
+};
+
+/// Each workspace crate and the workspace crates its normal/build edges may reach.
+/// Lowest layer first: contract -> gateway -> gateway proof.
+const LAYER_POLICY: &[(&str, &[&str])] = &[
+    ("agentstudio-gateway-contract", &[]),
+    ("agentstudio-gateway", &["agentstudio-gateway-contract"]),
+    (
+        "agentstudio-gateway-proof",
+        &["agentstudio-gateway-contract", "agentstudio-gateway"],
+    ),
+    ("agentstudio-test-support", &[]),
+    ("workspace-architecture-check", &[]),
+];
+
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+enum LayerViolation {
+    #[error("workspace crate {0} has no row in LAYER_POLICY; declare its layer")]
+    UnplacedCrate(String),
+    #[error("forbidden {kind:?} dependency: {source_name} -> {destination_name}")]
+    UpwardEdge {
+        source_name: String,
+        destination_name: String,
+        kind: DependencyKind,
+    },
+}
+
+/// Workspace-internal edges by kind, keyed by package name.
+struct WorkspaceEdges {
+    member_names: BTreeSet<String>,
+    non_dev_edges: BTreeMap<String, BTreeSet<(String, DependencyKind)>>,
+    dev_edges: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl WorkspaceEdges {
+    fn from_metadata(metadata: &CargoMetadata) -> Self {
+        let names: BTreeMap<&str, &str> = metadata
+            .packages
+            .iter()
+            .map(|package| (package.id.as_str(), package.name.as_str()))
+            .collect();
+        let member_names: BTreeSet<String> = metadata
+            .members()
+            .map(|package| package.name.clone())
+            .collect();
+        let mut edges = Self {
+            member_names,
+            non_dev_edges: BTreeMap::new(),
+            dev_edges: BTreeMap::new(),
+        };
+        for node in &metadata.resolve.nodes {
+            let Some(&source) = names.get(node.id.as_str()) else {
+                continue;
+            };
+            for dependency in &node.deps {
+                let Some(&destination) = names.get(dependency.pkg.as_str()) else {
+                    continue;
+                };
+                if !edges.member_names.contains(source) || !edges.member_names.contains(destination)
+                {
+                    continue;
+                }
+                for kind in &dependency.dep_kinds {
+                    match kind.kind.unwrap_or(DependencyKind::Normal) {
+                        DependencyKind::Dev => {
+                            edges
+                                .dev_edges
+                                .entry(source.to_owned())
+                                .or_default()
+                                .insert(destination.to_owned());
+                        }
+                        kind @ (DependencyKind::Normal | DependencyKind::Build) => {
+                            edges
+                                .non_dev_edges
+                                .entry(source.to_owned())
+                                .or_default()
+                                .insert((destination.to_owned(), kind));
+                        }
+                    }
+                }
+            }
+        }
+        edges
+    }
+
+    fn check_layers(&self, policy: &[(&str, &[&str])]) -> Result<(), LayerViolation> {
+        let table: BTreeMap<&str, &[&str]> = policy.iter().copied().collect();
+        for member in &self.member_names {
+            if !table.contains_key(member.as_str()) {
+                return Err(LayerViolation::UnplacedCrate(member.clone()));
+            }
+        }
+        for (source_name, destinations) in &self.non_dev_edges {
+            let allowed = table.get(source_name.as_str()).copied().unwrap_or_default();
+            for (destination_name, kind) in destinations {
+                if !allowed.contains(&destination_name.as_str()) {
+                    return Err(LayerViolation::UpwardEdge {
+                        source_name: source_name.clone(),
+                        destination_name: destination_name.clone(),
+                        kind: *kind,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn workspace_crate_layers_point_downward() -> Result<(), Box<dyn std::error::Error>> {
+    let metadata = read_metadata(&workspace_root())?;
+    let edges = WorkspaceEdges::from_metadata(&metadata);
+    for (source, destinations) in &edges.dev_edges {
+        for destination in destinations {
+            eprintln!("allowed dev dependency: {source} -> {destination}");
+        }
+    }
+    edges
+        .check_layers(LAYER_POLICY)
+        .inspect_err(|violation| eprintln!("{violation}"))?;
+    Ok(())
+}
+
+fn fixture_metadata(
+    member_names: &[&str],
+    source: &str,
+    destination: &str,
+    kinds: &[Option<DependencyKind>],
+) -> CargoMetadata {
+    let packages: Vec<CargoPackage> = member_names
+        .iter()
+        .map(|name| CargoPackage {
+            id: format!("{name}-id"),
+            name: (*name).to_owned(),
+            manifest_path: format!("/workspace/{name}/Cargo.toml").into(),
+            dependencies: Vec::new(),
+        })
+        .collect();
+    CargoMetadata {
+        workspace_members: packages.iter().map(|package| package.id.clone()).collect(),
+        packages,
+        resolve: CargoResolve {
+            nodes: vec![CargoNode {
+                id: format!("{source}-id"),
+                deps: vec![CargoDependency {
+                    pkg: format!("{destination}-id"),
+                    dep_kinds: kinds
+                        .iter()
+                        .map(|&kind| CargoDependencyKind { kind })
+                        .collect(),
+                }],
+            }],
+        },
+    }
+}
+
+const STACK: &[&str] = &[
+    "agentstudio-gateway-contract",
+    "agentstudio-gateway",
+    "agentstudio-gateway-proof",
+];
+
+#[test]
+fn upward_normal_and_build_edges_are_rejected() {
+    for kind in [
+        None,
+        Some(DependencyKind::Normal),
+        Some(DependencyKind::Build),
+    ] {
+        let metadata = fixture_metadata(
+            STACK,
+            "agentstudio-gateway-contract",
+            "agentstudio-gateway",
+            &[kind],
+        );
+        assert_eq!(
+            WorkspaceEdges::from_metadata(&metadata).check_layers(LAYER_POLICY),
+            Err(LayerViolation::UpwardEdge {
+                source_name: "agentstudio-gateway-contract".to_owned(),
+                destination_name: "agentstudio-gateway".to_owned(),
+                kind: kind.unwrap_or(DependencyKind::Normal),
+            })
+        );
+    }
+}
+
+#[test]
+fn gateway_may_not_reach_its_own_proof_crate() {
+    let metadata = fixture_metadata(
+        STACK,
+        "agentstudio-gateway",
+        "agentstudio-gateway-proof",
+        &[None],
+    );
+    assert!(
+        WorkspaceEdges::from_metadata(&metadata)
+            .check_layers(LAYER_POLICY)
+            .is_err()
+    );
+}
+
+#[test]
+fn downward_and_dev_edges_are_allowed() {
+    for (source, destination, kinds) in [
+        (
+            "agentstudio-gateway-proof",
+            "agentstudio-gateway-contract",
+            vec![None],
+        ),
+        (
+            "agentstudio-gateway",
+            "agentstudio-gateway-contract",
+            vec![None],
+        ),
+        (
+            "agentstudio-gateway-contract",
+            "agentstudio-gateway-proof",
+            vec![Some(DependencyKind::Dev)],
+        ),
+    ] {
+        let metadata = fixture_metadata(STACK, source, destination, &kinds);
+        assert_eq!(
+            WorkspaceEdges::from_metadata(&metadata).check_layers(LAYER_POLICY),
+            Ok(()),
+            "{source} -> {destination}"
+        );
+    }
+}
+
+#[test]
+fn a_dev_edge_does_not_hide_a_build_edge_to_the_same_crate() {
+    let metadata = fixture_metadata(
+        STACK,
+        "agentstudio-gateway-contract",
+        "agentstudio-gateway",
+        &[Some(DependencyKind::Dev), Some(DependencyKind::Build)],
+    );
+    assert!(matches!(
+        WorkspaceEdges::from_metadata(&metadata).check_layers(LAYER_POLICY),
+        Err(LayerViolation::UpwardEdge {
+            kind: DependencyKind::Build,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_member_without_a_layer_row_is_rejected() {
+    let metadata = fixture_metadata(
+        &["agentstudio-gateway", "agentstudio-session-cache"],
+        "agentstudio-gateway",
+        "agentstudio-session-cache",
+        &[Some(DependencyKind::Dev)],
+    );
+    assert_eq!(
+        WorkspaceEdges::from_metadata(&metadata).check_layers(LAYER_POLICY),
+        Err(LayerViolation::UnplacedCrate(
+            "agentstudio-session-cache".to_owned()
+        ))
+    );
+}

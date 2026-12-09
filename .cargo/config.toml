@@ -1,0 +1,5 @@
+# Signs every debug executable Cargo or nextest runs (tests, examples, bins)
+# with a stable debug code identity before launch, so macOS does not re-verify
+# each new ad-hoc build (see scripts/tooling/cargo_debug_signing_runner.sh).
+[target.aarch64-apple-darwin]
+runner = "scripts/tooling/cargo_debug_signing_runner.sh"

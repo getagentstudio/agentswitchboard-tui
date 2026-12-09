@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use super::*;
 use crate::fixture::fixture_session_source::{FixtureSessionSource, fixture_target};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -311,7 +309,7 @@ impl SessionSource for MidHistoryCancelSource {
         }
         let read_count = self.read_count.clone();
         let guard = SourceRetireGuard {
-            cancellation: cancellation.clone(),
+            cancellation,
             retired: self.cancelled.clone(),
         };
         let stream = futures_util::stream::unfold((1_u64, guard), move |(seq, guard)| {

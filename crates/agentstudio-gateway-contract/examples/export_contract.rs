@@ -20,7 +20,10 @@ use agentstudio_gateway_contract::{
 use schemars::{JsonSchema, schema_for};
 
 #[derive(JsonSchema)]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "fields exist only to name each frame in the exported schema; nothing reads them"
+)]
 struct LocalFrameSchemas {
     envelope_refusal: EnvelopeRefusal,
     item: ItemFrame,

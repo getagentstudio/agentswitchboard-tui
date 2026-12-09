@@ -219,7 +219,7 @@ impl<'stream> SourceArrival<'stream> {
             .emitted
             .binary_search_by_key(&sequence, |record| record.sequence)
             .ok()?;
-        Some((index, &self.emitted[index]))
+        self.emitted.get(index).map(|record| (index, record))
     }
 }
 

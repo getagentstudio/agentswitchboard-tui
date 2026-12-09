@@ -1,0 +1,67 @@
+---
+name: review-agentswitchboard-tui
+description: "Repository review criteria for agentswitchboard-tui diffs and PRs: route changed paths to gateway/contract, TUI/client, architecture ratchet, verification pyramid and public-hygiene checks. Use with the commissioned review procedure; not for running automated nudges (sunstack-review-checks) or declared-target journeys (verify-agentswitchboard-tui)."
+---
+
+# Review an agentswitchboard-tui change
+
+This skill supplies the repository-specific criteria for reviewing an `agentswitchboard-tui` change. It does not own the review.
+
+- **Who owns what.** The commissioned review procedure (for agents, `role-reviewer`) retains check selection, reviewer independence and the final report. This skill, `AGENTS.md`, [REVIEW.md](../../../REVIEW.md), `.agents/skills/sunstack-review-checks/**`, [references/verification-and-hygiene.md](references/verification-and-hygiene.md), `review/sunstack.lint.json` and `review/rules/review.rules.json`, all read from the trusted base revision (`<merge-base>`), are extra source criteria for that procedure.
+- **Automated checks.** Running `node review/src/review-checks.ts` (R001–R003) and the mechanical `workspace-architecture-check` gate belongs to [sunstack-review-checks](../sunstack-review-checks/SKILL.md).
+- **Live verification.** Driving declared-target journeys belongs to [verify-agentswitchboard-tui](../verify-agentswitchboard-tui/SKILL.md). This skill judges whether the reported proof covers the claim.
+- **Conflicts.** When this skill, `REVIEW.md`, `AGENTS.md` and the commissioned procedure disagree, report the conflict and the sources on each side.
+
+## Inputs
+
+- The commissioned `<target>` and `<merge-base>` revision IDs (derive `<merge-base>` with `git merge-base origin/main <target>` when not supplied; never rely on ambient `HEAD`).
+- The governing rubric read from `<merge-base>` with `git show <merge-base>:<path>`. If `<target>` edits `AGENTS.md`, `REVIEW.md`, `review/**`, `.agents/skills/**` or `crates/workspace-architecture-check/**`, review those edits separately as proposed policy; a candidate never lowers its own bar. When no rubric exists at `<merge-base>` (the first introduction), evaluate the proposed rubric under the governing commission and the owner's sunstack-dev standards.
+- The governing spec, plan or commission for the change.
+- The author's proof report and public metadata (commit messages and proposed PR description; record PR-description inspection as open if not yet supplied).
+
+## Workflow
+
+1. **List the surface.** `git diff --no-renames --name-only <merge-base>..<target>`; match every path to all matching rows of the routing table in `REVIEW.md` (fallback row for anything else, so no path goes unchecked).
+2. **Load the reference the surface needs.** Every behavioural or guarded product change, every test or test-support change, and every `review/**`, `.agents/**`, `scripts/**` or fallback path loads [references/verification-and-hygiene.md](references/verification-and-hygiene.md) from `<merge-base>`.
+3. **Rebuild the obligation.** Locate the governing spec, plan or commission. Write down what must be true afterwards; the author's checklist is evidence, not the obligation.
+4. **Open the source on `<target>`** for every check you apply. A path, crate, script or literal named here must still exist; if it moved, follow it; if it is gone, report a stale criterion.
+5. **Run or audit the automated checks** through `sunstack-review-checks` (or, on combined policy + Rust edits, the trusted-base receipt `REVIEW.md` describes). Every nudge or unevaluated piece gets a decision.
+6. **Audit proof against the claim** with the reference: every tier of the pyramid accounted for, Hegel campaign reachability through `ReachTracker`, the 12 `hegel-review` checks (H1–H12), observed red and green restore for each changed high-risk guard, and three-surface redaction.
+7. **Grade every finding** with `REVIEW.md` severity: repository-relative `path:line` on `<target>`, the rule and its source, the wrong behaviour or exposure, `Blocking` or `Non-blocking`.
+8. **Report checked and unchecked surfaces**, including anything you could not run or open.
+
+## Area checklists
+
+- **Contract crate** (`crates/agentstudio-gateway-contract/**`): declarative only (no IO, runtime or Tokio; no workspace dependency); closed wire shapes; exact `u64` positions; `contract/**` JSON and the generated TypeScript (`packages/agentstudio-gateway-client/src/contract/generated-contract.ts`, `apps/agentswitchboard-tui/src/plugins/generated-plugin-contract.ts`) regenerated, never hand-edited, and `generate-contract.ts --check` clean.
+- **Gateway** (`crates/agentstudio-gateway/**`): observation order and terminal rules stay in `unix_http/observation_order.rs`; cancellation retires the source; frames stay bounded; no new system-clock reads (R001–R003).
+- **Proof crate** (`crates/agentstudio-gateway-proof/**`): framing, version, limit and FIN/reset checks happen before source dispatch; simulated link faults use Turmoil, not sleeps.
+- **TUI and client** (`apps/**`, `packages/**`): built on stock OpenCode public interfaces (never a vendor patch); plugins stay effect-free; publication-gate and paging rules keep their tests.
+- **Architecture** (`crates/workspace-architecture-check/**`, `architecture/**`): the cycle baseline only shrinks; every crate has a layer row; thresholds (600 lines, single-word floor, entry-point list, pinned legacy paths) change only with an owner decision.
+- **Manifests and tooling** (`Cargo.toml`, `.cargo/**`, `deny.toml`, `clippy.toml`, `bunfig.toml`, `scripts/tooling/**`): 34 denied Clippy lints and `unsafe_code = "forbid"` intact; `hegeltest =0.54.3` and `turmoil =0.7.2` pins shared from the workspace; `cargo deny check` clean; the signing runner fails closed.
+
+## Evidence rules
+
+- Cite only files, symbols and commands verified on `<target>` or `<merge-base>`. Never cite an unmerged branch path as present.
+- Keep evidence classes distinct: structural checks (`workspace-architecture-check`, `cargo deny`, `generate-contract.ts --check`) prove structure, not runtime behaviour; automated nudges are leads, never verdicts; unit, Hegel and Turmoil suites prove local deterministic behaviour only; apparatus tests (`review/`, `scripts/verification/tui/*.test.ts`) prove harness hygiene, not product behaviour.
+- Keep review scratch and receipts outside Git. Quote no secrets, private identifiers, machine names or local user paths.
+
+## Keep the criteria current
+
+| If the diff changes | Re-check |
+| --- | --- |
+| `review/sunstack.lint.json`, `review/rules/review.rules.json`, or R001–R003 in `REVIEW.md` | Rulebook pointers and `review/` test contracts |
+| `Cargo.toml` workspace members or lints | Layer table in `crate_layers.rs`; routing tables in `REVIEW.md` and this skill |
+| `crates/workspace-architecture-check/src/source_file_policy.rs` | File-size and naming statements in `AGENTS.md`, `REVIEW.md` and this skill |
+| `architecture/module-cycle-baseline.json` | Ratchet statements in `AGENTS.md` and `architecture/README.md` |
+| `scripts/tooling/cargo_debug_signing_runner.sh` | Signing identifiers in `AGENTS.md` |
+| `scripts/verification/tui/**` | Journey rows in `verify-agentswitchboard-tui` (open/draft status preserved) |
+
+## Not this skill's job
+
+- Editing candidate product code to make a check pass; report the finding instead.
+- Running the automated checks directly (use `sunstack-review-checks`) or driving declared targets (use `verify-agentswitchboard-tui`).
+- Choosing a delivery's proof plan, or accepting or merging the delivery.
+
+## Completion
+
+Done when every changed path is matched to all its routing rows and their checks (or listed as unchecked), every automated nudge or unevaluated item has a disposition, every finding has an anchor, source, consequence and severity, and every conflict between sources is reported.

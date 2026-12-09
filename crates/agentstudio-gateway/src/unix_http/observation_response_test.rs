@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use super::*;
 use crate::fixture::fixture_session_source::fixture_target;
 use agentstudio_gateway_contract::observation_records::{
