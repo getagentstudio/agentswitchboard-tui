@@ -26,7 +26,7 @@ use super::{
     router_item_view::ViewedItem,
     session_source::{
         SessionSource, SessionSourceError, SourcePage, SourcePageOutcome, SourcePageRequest,
-        SourcePageSelector, SourceSearchRequest,
+        SourcePageSelector, SourceReadError, SourceSearchRequest,
     },
 };
 
@@ -100,13 +100,13 @@ impl<Source: SessionSource> PageService<Source> {
         &self,
         arguments: ReadPageArguments,
         cancellation: CancellationToken,
-    ) -> Result<ReadPageReply, SessionSourceError> {
+    ) -> Result<ReadPageReply, SourceReadError> {
         GatewayMeter::count(&self.meter.page_requests_total);
         let _slot = self
             .slots
             .acquire(&cancellation)
             .await
-            .ok_or(SessionSourceError::Cancelled)?;
+            .ok_or(SourceReadError::Cancelled)?;
         let target = arguments.target.clone();
         let ticket = self.cache.begin_read(&target);
         let byte_limit = u64::from(arguments.max_bytes).min(self.assembly_bytes);
@@ -233,7 +233,7 @@ impl<Source: SessionSource> PageService<Source> {
         plan: AssemblyPlan,
         byte_limit: u64,
         cancellation: &CancellationToken,
-    ) -> Result<Assembly, SessionSourceError> {
+    ) -> Result<Assembly, SourceReadError> {
         let limits = AssemblyLimits {
             message_limit: plan.message_limit,
             byte_limit,
@@ -269,7 +269,9 @@ impl<Source: SessionSource> PageService<Source> {
                 ..
             } = page;
             match &pin {
-                Some((held, _)) if *held != pin_id => return Err(SessionSourceError::Unavailable),
+                Some((held, _)) if *held != pin_id => {
+                    return Err(SessionSourceError::Unavailable.into());
+                }
                 Some(_) => {}
                 None => pin = Some((pin_id.clone(), as_of.clone())),
             }
@@ -326,7 +328,7 @@ impl<Source: SessionSource> PageService<Source> {
         message_limit: u32,
         byte_limit: u64,
         cancellation: &CancellationToken,
-    ) -> Result<ReadPageReply, SessionSourceError> {
+    ) -> Result<ReadPageReply, SourceReadError> {
         let request = SourcePageRequest {
             target: target.clone(),
             selector: SourcePageSelector::Around { hit },
@@ -377,13 +379,13 @@ impl<Source: SessionSource> PageService<Source> {
         arguments: SearchArguments,
         allowed_target: &SessionRef,
         cancellation: CancellationToken,
-    ) -> Result<SearchReply, SessionSourceError> {
+    ) -> Result<SearchReply, SourceReadError> {
         GatewayMeter::count(&self.meter.search_requests_total);
         let _slot = self
             .slots
             .acquire(&cancellation)
             .await
-            .ok_or(SessionSourceError::Cancelled)?;
+            .ok_or(SourceReadError::Cancelled)?;
         let SearchScope::Workspace { endpoint } = arguments.scope;
         let guard = SourceReadGuard::start(self.meter.clone(), &cancellation);
         let token = guard.token();
@@ -393,10 +395,10 @@ impl<Source: SessionSource> PageService<Source> {
             limit: arguments.limit,
         };
         let result = tokio::select! {
-            () = cancellation.cancelled() => return Err(SessionSourceError::Cancelled),
+            () = cancellation.cancelled() => return Err(SourceReadError::Cancelled),
             result = self.source.search(request, token) => result,
         };
-        if !matches!(result, Err(SessionSourceError::Cancelled)) {
+        if !matches!(result, Err(SourceReadError::Cancelled)) {
             guard.answered();
         }
         let result = result?;
@@ -416,14 +418,14 @@ impl<Source: SessionSource> PageService<Source> {
         &self,
         request: SourcePageRequest,
         cancellation: &CancellationToken,
-    ) -> Result<SourcePageOutcome, SessionSourceError> {
+    ) -> Result<SourcePageOutcome, SourceReadError> {
         let guard = SourceReadGuard::start(self.meter.clone(), cancellation);
         let token = guard.token();
         let outcome = tokio::select! {
-            () = cancellation.cancelled() => return Err(SessionSourceError::Cancelled),
+            () = cancellation.cancelled() => return Err(SourceReadError::Cancelled),
             outcome = self.source.read_page(request, token) => outcome,
         };
-        if !matches!(outcome, Err(SessionSourceError::Cancelled)) {
+        if !matches!(outcome, Err(SourceReadError::Cancelled)) {
             guard.answered();
         }
         outcome
@@ -455,11 +457,11 @@ fn source_ending(target: &SessionRef, ending: SourcePageOutcome, byte_limit: u64
 }
 
 /// Push one item; a source that breaks descending place order is unavailable, not trusted.
-fn push(assembler: &mut MessageAssembler, item: ViewedItem) -> Result<(), SessionSourceError> {
+fn push(assembler: &mut MessageAssembler, item: ViewedItem) -> Result<(), SourceReadError> {
     assembler
         .push_older(item)
         .map(|_| ())
-        .map_err(|_| SessionSourceError::Unavailable)
+        .map_err(|_| SessionSourceError::Unavailable.into())
 }
 
 fn into_groups(messages: Vec<Vec<RawRouterItem>>) -> Vec<MessageGroup> {
@@ -468,3 +470,7 @@ fn into_groups(messages: Vec<Vec<RawRouterItem>>) -> Vec<MessageGroup> {
         .map(|items| MessageGroup { items })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "page_service_test.rs"]
+mod tests;

@@ -396,22 +396,23 @@ impl SessionCopyCache {
             .iter_mut()
             .find(|unsent| unsent.view.id == viewed.view.id)
         {
+            // Folded into the overread; a larger body still answers to the bounds below.
             *unsent = viewed;
-            return;
-        }
-        copy.unloaded.insert(
-            viewed.view.id.clone(),
-            RetainedChange {
-                sequence,
-                item: viewed.item,
-            },
-        );
-        if copy.unloaded.len() as u64 > self.limits.unloaded_changes
-            || copy.unloaded_bytes() > self.limits.unloaded_change_bytes
-        {
-            copy.unloaded.clear();
-            copy.dirty = true;
-            state.dirty_marked += 1;
+        } else {
+            copy.unloaded.insert(
+                viewed.view.id.clone(),
+                RetainedChange {
+                    sequence,
+                    item: viewed.item,
+                },
+            );
+            if copy.unloaded.len() as u64 > self.limits.unloaded_changes
+                || copy.unloaded_bytes() > self.limits.unloaded_change_bytes
+            {
+                copy.unloaded.clear();
+                copy.dirty = true;
+                state.dirty_marked += 1;
+            }
         }
         let target = target.clone();
         self.enforce_bounds(&mut state, &target);
@@ -491,3 +492,7 @@ impl Drop for InFlightCharge {
 #[cfg(test)]
 #[path = "copy_cache_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "copy_cache_model_test.rs"]
+mod model_tests;

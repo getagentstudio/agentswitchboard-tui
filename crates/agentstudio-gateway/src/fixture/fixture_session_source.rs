@@ -18,7 +18,7 @@ use super::{
 };
 use crate::session::session_source::{
     ObservationStream, SessionSource, SessionSourceError, SourcePageOutcome, SourcePageRequest,
-    SourceSearchRequest, SourceSearchResult,
+    SourceReadError, SourceSearchRequest, SourceSearchResult,
 };
 use agentstudio_gateway_contract::{
     observation_records::{
@@ -271,7 +271,7 @@ impl FixtureSessionSource {
         kind: &'static str,
         delay: Duration,
         cancellation: &CancellationToken,
-    ) -> Result<HeldRead, SessionSourceError> {
+    ) -> Result<HeldRead, SourceReadError> {
         let id = self.reads_started.fetch_add(1, Ordering::SeqCst) + 1;
         let held = HeldRead {
             id,
@@ -281,12 +281,12 @@ impl FixtureSessionSource {
         };
         if !delay.is_zero() {
             tokio::select! {
-                () = cancellation.cancelled() => return Err(SessionSourceError::Cancelled),
+                () = cancellation.cancelled() => return Err(SourceReadError::Cancelled),
                 () = tokio::time::sleep(delay) => {}
             }
         }
         if cancellation.is_cancelled() {
-            return Err(SessionSourceError::Cancelled);
+            return Err(SourceReadError::Cancelled);
         }
         Ok(held)
     }
@@ -413,7 +413,7 @@ impl SessionSource for Arc<FixtureSessionSource> {
         &self,
         request: SourcePageRequest,
         cancellation: CancellationToken,
-    ) -> Result<SourcePageOutcome, SessionSourceError> {
+    ) -> Result<SourcePageOutcome, SourceReadError> {
         require_fixture_target(&request.target)?;
         let held = self
             .hold("page", self.timing.page_delay(), &cancellation)
@@ -438,7 +438,7 @@ impl SessionSource for Arc<FixtureSessionSource> {
         &self,
         request: SourceSearchRequest,
         cancellation: CancellationToken,
-    ) -> Result<SourceSearchResult, SessionSourceError> {
+    ) -> Result<SourceSearchResult, SourceReadError> {
         let held = self
             .hold(
                 "search",
@@ -474,7 +474,8 @@ impl SessionSource for Arc<FixtureSessionSource> {
             let depth = messages
                 .iter()
                 .position(|(_, ids)| ids.contains(&saved.view.id))
-                .map_or(u32::MAX, |index| index as u32 + 1);
+                .and_then(|index| u32::try_from(index + 1).ok())
+                .unwrap_or(u32::MAX);
             hits.push(SearchHit {
                 target: target.clone(),
                 hit: SearchHitRef {

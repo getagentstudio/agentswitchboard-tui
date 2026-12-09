@@ -106,6 +106,7 @@ pub fn newest_window(
         .iter()
         .filter(|saved| before.is_none_or(|place| saved.view.order < place))
         .collect();
+    let item_limit = usize::try_from(item_limit).unwrap_or(usize::MAX);
     let mut taken: Vec<SavedItem> = Vec::new();
     let mut bytes = 0_u64;
     for saved in eligible.iter().rev() {
@@ -113,7 +114,7 @@ pub fn newest_window(
         if taken.is_empty() && size > u64::from(max_bytes) {
             return Window::FirstItemTooLarge { needed_bytes: size };
         }
-        if taken.len() as u32 >= item_limit || bytes + size > u64::from(max_bytes) {
+        if taken.len() >= item_limit || bytes + size > u64::from(max_bytes) {
             break;
         }
         bytes += size;
@@ -149,9 +150,12 @@ pub fn messages_newest_first(items: &[SavedItem]) -> Vec<(MessageKey, Vec<String
             messages.push((key.clone(), Vec::new()));
             messages.len() - 1
         });
-        messages[slot].1.push(saved.view.id.clone());
+        let Some((_, ids)) = messages.get_mut(slot) else {
+            continue;
+        };
+        ids.push(saved.view.id.clone());
         if matches!(key, MessageKey::AssistantGroup(_)) {
-            messages[slot].1.append(&mut pending_usage);
+            ids.append(&mut pending_usage);
         }
     }
     messages
@@ -208,5 +212,5 @@ pub fn snippet_around(text: &str, words: &str) -> Option<String> {
         .take_while(|index| *index + 60 <= at)
         .last()
         .unwrap_or(0);
-    Some(text[start..].chars().take(160).collect())
+    Some(text.get(start..)?.chars().take(160).collect())
 }

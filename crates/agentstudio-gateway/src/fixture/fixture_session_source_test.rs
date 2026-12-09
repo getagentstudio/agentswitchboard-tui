@@ -207,7 +207,7 @@ async fn held_read_ends_cancelled_and_is_counted_when_its_reader_cancels() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     cancellation.cancel();
     let ended = reading.await.unwrap();
-    assert!(matches!(ended, Err(SessionSourceError::Cancelled)));
+    assert!(matches!(ended, Err(SourceReadError::Cancelled)));
     assert_eq!(source.read_counts(), (1, 1));
 }
 

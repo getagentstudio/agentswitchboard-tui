@@ -38,7 +38,7 @@ use super::{
 use crate::session::{
     copy_cache::CopyLimits,
     page_service::PageService,
-    session_source::{SessionSource, SessionSourceError},
+    session_source::{SessionSource, SessionSourceError, SourceReadError},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -347,7 +347,7 @@ async fn dispatch<Source: SessionSource + 'static>(
     }
 }
 
-fn encode_source_error(id: RequestId, error: SessionSourceError) -> GatewayResponse {
+fn encode_source_error(id: RequestId, error: impl Into<SourceReadError>) -> GatewayResponse {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct ToolFailure<'message> {
@@ -355,10 +355,11 @@ fn encode_source_error(id: RequestId, error: SessionSourceError) -> GatewayRespo
         kind: &'static str,
         message: &'message str,
     }
+    let error = error.into();
     let kind = match error {
-        SessionSourceError::Denied => "notFound",
-        SessionSourceError::Unavailable => "unavailable",
-        SessionSourceError::Cancelled => "cancelled",
+        SourceReadError::Source(SessionSourceError::Denied) => "notFound",
+        SourceReadError::Source(SessionSourceError::Unavailable) => "unavailable",
+        SourceReadError::Cancelled => "cancelled",
     };
     encode_tool_response(
         id,

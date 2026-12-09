@@ -88,11 +88,11 @@ fn around(cursor: Cursor, records: &[OrderedRecord], hit: &SearchHitRef) -> Sour
         return SourcePageOutcome::HitExpired;
     };
     let newest = at.saturating_sub(AROUND_MESSAGES_EACH_SIDE);
-    let oldest = (at + AROUND_MESSAGES_EACH_SIDE).min(messages.len() - 1);
-    let wanted: Vec<&String> = messages[newest..=oldest]
-        .iter()
-        .flat_map(|(_, ids)| ids)
-        .collect();
+    let oldest = (at + AROUND_MESSAGES_EACH_SIDE).min(messages.len().saturating_sub(1));
+    let Some(nearby) = messages.get(newest..=oldest) else {
+        return SourcePageOutcome::HitExpired;
+    };
+    let wanted: Vec<&String> = nearby.iter().flat_map(|(_, ids)| ids).collect();
     let window: Vec<&SavedItem> = items
         .iter()
         .filter(|saved| wanted.contains(&&saved.view.id))

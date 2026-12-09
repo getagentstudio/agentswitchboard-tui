@@ -256,3 +256,7 @@ pub(super) fn check_initial(observation: &SessionObservation) -> bool {
 #[cfg(test)]
 #[path = "observation_order_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "observation_order_property_test.rs"]
+mod property_tests;

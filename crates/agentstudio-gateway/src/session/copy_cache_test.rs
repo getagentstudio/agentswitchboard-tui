@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::panic)]
-
 use super::*;
 use crate::session::message_assembler::tests::{assistant_item, user_item};
 use agentstudio_gateway_contract::{
@@ -223,6 +221,31 @@ fn per_session_bound_trims_oldest_unsent_items_and_moves_the_source_resume_place
     let oldest_kept = run.items_newest_first.last().unwrap().view.order;
     assert!(oldest_kept > 43, "the oldest unsent items were trimmed");
     assert_eq!(run.source_before, Some(oldest_kept));
+}
+
+/// Found by the model campaign: a live change folded into an overread item with a larger body
+/// once skipped the bounds, growing the copy past them and leaving the peak behind.
+#[test]
+fn a_larger_live_body_folded_into_the_overread_still_answers_to_the_bounds() {
+    let limits = CopyLimits {
+        session_bytes: 1_500,
+        global_bytes: 1_500,
+        ..CopyLimits::CANDIDATE
+    };
+    let cache = SessionCopyCache::new(limits);
+    let target = session("s1");
+    fresh_newest(&cache, &target, &[50, 49], &"a".repeat(400));
+    let small = cache.counters().copy_bytes_current;
+    assert!(small <= limits.session_bytes);
+
+    cache.apply_live(&target, 120, &user_item("u50", 50, &"b".repeat(1_400)));
+
+    let counters = cache.counters();
+    assert!(
+        counters.copy_bytes_current <= limits.session_bytes,
+        "{counters:?}"
+    );
+    assert!(counters.copy_bytes_peak >= counters.copy_bytes_current);
 }
 
 #[test]

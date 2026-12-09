@@ -133,6 +133,15 @@ impl MessageAssembler {
         {
             return Err(ItemsOutOfOrder);
         }
+        // An older item outside an assistant group ends the pending usage readings as messages
+        // of their own, and their whole cuts are weighed before this item counts.
+        let ends_pending_usage = matches!(
+            &item.view.membership,
+            MessageMembership::Member { key, .. } if !matches!(key, MessageKey::AssistantGroup(_))
+        );
+        if self.stopped.is_none() && ends_pending_usage {
+            self.settle_usage_as_own_messages();
+        }
         self.oldest_read = Some(item.view.order);
         if self.stopped.is_some() {
             self.after_stop.push(item);
@@ -148,10 +157,10 @@ impl MessageAssembler {
                             .map_or(*start, |open| open.min(*start)),
                     );
                     for usage in std::mem::take(&mut self.pending_usage) {
-                        self.keys[usage] = Some(key.clone());
+                        if let Some(slot) = self.keys.get_mut(usage) {
+                            *slot = Some(key.clone());
+                        }
                     }
-                } else {
-                    self.settle_usage_as_own_messages();
                 }
                 self.count_message(key);
                 Some(key.clone())
@@ -178,6 +187,9 @@ impl MessageAssembler {
             return;
         }
         self.settle_usage_as_own_messages();
+        if self.stopped.is_some() {
+            return;
+        }
         self.oldest_open_start = None;
         self.evaluate();
         if self.stopped.is_none() {
@@ -211,13 +223,34 @@ impl MessageAssembler {
         }
     }
 
+    /// Pending usage readings with no assistant group directly older are messages of their own.
+    /// Settled newest first, each one closes a whole cut just after it, so a page may end
+    /// between them instead of taking or refusing them all at once.
     fn settle_usage_as_own_messages(&mut self) {
         for usage in std::mem::take(&mut self.pending_usage) {
-            if let Some(item) = self.read_newest_first.get(usage) {
-                let key = MessageKey::Item(item.view.id.clone());
-                self.count_message(&key);
-                self.keys[usage] = Some(key);
+            if self.stopped.is_some() {
+                break;
             }
+            let Some(item) = self.read_newest_first.get(usage) else {
+                continue;
+            };
+            let key = MessageKey::Item(item.view.id.clone());
+            let order = item.view.order;
+            self.count_message(&key);
+            if let Some(slot) = self.keys.get_mut(usage) {
+                *slot = Some(key);
+            }
+            let bytes = self
+                .read_newest_first
+                .iter()
+                .take(usage + 1)
+                .map(|read| read.view.byte_len as u64)
+                .sum();
+            if bytes > self.limits.byte_limit {
+                self.stopped = Some(StopReason::BytesExceeded);
+                break;
+            }
+            self.weigh_cut(usage + 1, bytes, Some(order));
         }
     }
 
@@ -227,9 +260,10 @@ impl MessageAssembler {
         }
     }
 
-    fn is_whole(&self) -> bool {
+    /// Whether a cut whose oldest read place is `oldest` ends between whole messages.
+    fn is_whole(&self, oldest: Option<u64>) -> bool {
         self.pending_usage.is_empty()
-            && match (self.oldest_open_start, self.oldest_read) {
+            && match (self.oldest_open_start, oldest) {
                 (Some(start), Some(oldest)) => oldest <= start,
                 _ => true,
             }
@@ -237,20 +271,27 @@ impl MessageAssembler {
 
     fn evaluate(&mut self) {
         if self.bytes > self.limits.byte_limit {
-            self.stopped = Some(StopReason::BytesExceeded);
+            // Pending usage readings are decided by the next older item: as their own messages
+            // a newer one may still fit, so the read goes on until that item settles them.
+            if self.pending_usage.is_empty() {
+                self.stopped = Some(StopReason::BytesExceeded);
+            }
             return;
         }
+        self.weigh_cut(self.read_newest_first.len(), self.bytes, self.oldest_read);
+    }
+
+    /// Weigh the cut after the newest `items` read items: stop past the message limit, else
+    /// keep it as the best whole cut and stop once the goal or the limit is reached.
+    fn weigh_cut(&mut self, items: usize, bytes: u64, oldest: Option<u64>) {
         if self.message_count > self.limits.message_limit {
             self.stopped = Some(StopReason::MessagesExceeded);
             return;
         }
-        if !self.is_whole() {
+        if !self.is_whole(oldest) {
             return;
         }
-        self.best = Some(WholeCut {
-            items: self.read_newest_first.len(),
-            bytes: self.bytes,
-        });
+        self.best = Some(WholeCut { items, bytes });
         match self.goal {
             AssemblyGoal::ThroughItem { .. } if self.goal_key.is_some() => {
                 self.stopped = Some(StopReason::GoalReached);
@@ -278,8 +319,8 @@ impl MessageAssembler {
         // Newest first in, so each message's first appearance is its newest item.
         for (item, key) in self.read_newest_first.into_iter().zip(self.keys) {
             let Some(key) = key else { continue };
-            match index_of.get(&key) {
-                Some(&slot) => messages[slot].1.push(item),
+            match index_of.get(&key).and_then(|&slot| messages.get_mut(slot)) {
+                Some((_, items)) => items.push(item),
                 None => {
                     index_of.insert(key.clone(), messages.len());
                     messages.push((key, vec![item]));
@@ -314,3 +355,7 @@ impl MessageAssembler {
 #[cfg(test)]
 #[path = "message_assembler_test.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "message_assembler_property_test.rs"]
+mod property_tests;

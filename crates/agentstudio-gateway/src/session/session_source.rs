@@ -19,6 +19,14 @@ pub enum SessionSourceError {
     Denied,
     #[error("Session source is unavailable")]
     Unavailable,
+}
+
+/// How a page read or search ended without an answer. Only these reads can be cancelled by
+/// their reader; inspect and observe end through `SessionSourceError` alone.
+#[derive(Debug, thiserror::Error)]
+pub enum SourceReadError {
+    #[error(transparent)]
+    Source(#[from] SessionSourceError),
     #[error("Session source read was cancelled")]
     Cancelled,
 }
@@ -104,15 +112,15 @@ pub trait SessionSource: Send + Sync {
         &self,
         _request: SourcePageRequest,
         _cancellation: CancellationToken,
-    ) -> impl Future<Output = Result<SourcePageOutcome, SessionSourceError>> + Send {
-        async { Err(SessionSourceError::Unavailable) }
+    ) -> impl Future<Output = Result<SourcePageOutcome, SourceReadError>> + Send {
+        async { Err(SessionSourceError::Unavailable.into()) }
     }
     /// Search the sessions of one endpoint. A cancelled search ends with `Cancelled`.
     fn search(
         &self,
         _request: SourceSearchRequest,
         _cancellation: CancellationToken,
-    ) -> impl Future<Output = Result<SourceSearchResult, SessionSourceError>> + Send {
-        async { Err(SessionSourceError::Unavailable) }
+    ) -> impl Future<Output = Result<SourceSearchResult, SourceReadError>> + Send {
+        async { Err(SessionSourceError::Unavailable.into()) }
     }
 }

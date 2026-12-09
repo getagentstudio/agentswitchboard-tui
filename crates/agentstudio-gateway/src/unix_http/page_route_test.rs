@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::panic)]
-
 //! The one page route and the one search route over the real Unix socket (`M14`, `R16`, `R30`,
 //! `R34`-`R37`).
 
