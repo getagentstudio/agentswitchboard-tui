@@ -159,7 +159,7 @@ impl<'stream> SourceArrival<'stream> {
         if previous.epoch != cursor.epoch {
             return Err(TransitionError::Domain(SourceRefusal::WrongEpoch));
         }
-        if previous.sequence.checked_add(1) == Some(cursor.sequence) {
+        if cursor.sequence > previous.sequence {
             return Ok(SourceEffect::Forward);
         }
         if let Some((index, prior)) = self.find_record(record.sequence) {
@@ -205,9 +205,7 @@ impl<'stream> SourceArrival<'stream> {
                 continue;
             }
             if through.is_some_and(|position| record.sequence <= position)
-                || (after_cut
-                    && through.and_then(|position| position.checked_add(1))
-                        != Some(record.sequence))
+                || (after_cut && through.is_none())
             {
                 return Err(TransitionError::Domain(SourceRefusal::InvalidPosition));
             }

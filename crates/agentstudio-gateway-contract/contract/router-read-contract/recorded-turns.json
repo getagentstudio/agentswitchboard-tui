@@ -1,0 +1,358 @@
+{
+  "revision": "session-read-contract-v1-r4",
+  "pinnedFrom": "codex-router origin/main @ 48de084dd4",
+  "providers": ["claude", "cursor", "antigravity"],
+  "turns": [
+    {
+      "provider": "claude",
+      "sequence": 9007199254740992,
+      "item": {
+        "id": "item_claude_user_1",
+        "turn": "turn_claude_1",
+        "order": "1",
+        "firstSeenAtMs": 1700000001000,
+        "body": {
+          "kind": "user",
+          "body": {
+            "kind": "message",
+            "sender": "",
+            "text": { "cut": false, "text": "Run the gateway tests and inspect README.md" }
+          }
+        }
+      }
+    },
+    {
+      "provider": "claude",
+      "sequence": 9007199254740995,
+      "item": {
+        "id": "item_claude_think_1",
+        "turn": "turn_claude_1",
+        "order": "3",
+        "firstSeenAtMs": 1700000001100,
+        "body": {
+          "kind": "assistant",
+          "group": { "id": "grp_claude_1", "order": "3" },
+          "body": {
+            "kind": "thinking",
+            "text": { "cut": false, "text": "Checking cargo test output first." }
+          }
+        }
+      }
+    },
+    {
+      "provider": "claude",
+      "sequence": 9007199254740999,
+      "item": {
+        "id": "item_claude_shell_1",
+        "turn": "turn_claude_1",
+        "order": "7",
+        "firstSeenAtMs": 1700000001200,
+        "body": {
+          "kind": "assistant",
+          "group": { "id": "grp_claude_1", "order": "3" },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": { "cut": false, "text": "Bash" },
+              "kind": "execute",
+              "title": { "cut": false, "text": "Run gateway unit tests" },
+              "action": {
+                "kind": "shell",
+                "command": { "cut": false, "text": "cargo test -p agentstudio-gateway" },
+                "folder": { "cut": false, "text": "/work/agentswitchboard-tui" }
+              },
+              "state": {
+                "kind": "completed",
+                "exitCode": 0,
+                "output": { "cut": false, "text": "test result: ok. 14 passed; 0 failed" }
+              },
+              "locations": [
+                { "path": { "cut": false, "text": "crates/agentstudio-gateway/src/lib.rs" }, "line": 1 }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": "claude",
+      "sequence": 9007199254741004,
+      "item": {
+        "id": "item_claude_read_empty_1",
+        "turn": "turn_claude_1",
+        "order": "12",
+        "firstSeenAtMs": 1700000001300,
+        "body": {
+          "kind": "assistant",
+          "group": { "id": "grp_claude_1", "order": "3" },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": { "cut": false, "text": "Read" },
+              "kind": "read",
+              "action": {
+                "kind": "fileRead",
+                "path": "README.md",
+                "lines": { "firstLine": 1, "lineCount": 25 }
+              },
+              "state": {
+                "kind": "completed"
+              },
+              "locations": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": "claude",
+      "sequence": 9007199254741009,
+      "item": {
+        "id": "item_claude_msg_1",
+        "turn": "turn_claude_1",
+        "order": "17",
+        "firstSeenAtMs": 1700000001400,
+        "body": {
+          "kind": "assistant",
+          "group": { "id": "grp_claude_1", "order": "3" },
+          "body": {
+            "kind": "message",
+            "text": { "cut": false, "text": "Claude finished running gateway tests." }
+          }
+        }
+      }
+    },
+    {
+      "provider": "cursor",
+      "sequence": 9007199254741020,
+      "item": {
+        "id": "item_cursor_user_1",
+        "turn": "turn_cursor_1",
+        "order": "21",
+        "firstSeenAtMs": 1700000002000,
+        "body": {
+          "kind": "user",
+          "body": {
+            "kind": "message",
+            "sender": "",
+            "text": { "cut": false, "text": "Update the patch files and track the plan" }
+          }
+        }
+      }
+    },
+    {
+      "provider": "cursor",
+      "sequence": 9007199254741026,
+      "item": {
+        "id": "item_cursor_patch_1",
+        "turn": "turn_cursor_1",
+        "order": "27",
+        "firstSeenAtMs": 1700000002100,
+        "body": {
+          "kind": "assistant",
+          "group": { "id": "grp_cursor_1", "order": "27" },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": { "cut": false, "text": "ApplyPatch" },
+              "kind": "edit",
+              "title": { "cut": false, "text": "Update two files" },
+              "action": {
+                "kind": "fileChange",
+                "changes": [
+                  {
+                    "path": { "cut": false, "text": "src/alpha.ts" },
+                    "change": { "kind": "changed" },
+                    "diff": {
+                      "kind": "unifiedPatch",
+                      "patch": "--- a/src/alpha.ts\n+++ b/src/alpha.ts\n@@ -1 +1 @@\n-const v = 1;\n+const v = 2;\n"
+                    }
+                  },
+                  {
+                    "path": { "cut": false, "text": "src/beta.ts" },
+                    "change": { "kind": "added" },
+                    "diff": {
+                      "kind": "texts",
+                      "new": "export const beta = true;\n"
+                    }
+                  }
+                ]
+              },
+              "state": {
+                "kind": "completed",
+                "output": { "cut": false, "text": "Patched src/alpha.ts and src/beta.ts" }
+              },
+              "locations": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": "cursor",
+      "sequence": 9007199254741033,
+      "item": {
+        "id": "item_cursor_plan_1",
+        "turn": "turn_cursor_1",
+        "order": "33",
+        "firstSeenAtMs": 1700000002200,
+        "body": {
+          "kind": "assistant",
+          "group": { "id": "grp_cursor_1", "order": "27" },
+          "body": {
+            "kind": "plan",
+            "entries": [
+              { "text": "Verify patch diff rendering", "state": "completed", "priority": "high" },
+              { "text": "Confirm publication gate", "state": "inProgress", "priority": "medium" },
+              { "text": "Run compiled PTY proof", "state": "pending", "priority": "low" }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "provider": "cursor",
+      "sequence": 9007199254741040,
+      "item": {
+        "id": "item_cursor_msg_1",
+        "turn": "turn_cursor_1",
+        "order": "40",
+        "firstSeenAtMs": 1700000002300,
+        "body": {
+          "kind": "assistant",
+          "group": { "id": "grp_cursor_1", "order": "27" },
+          "body": {
+            "kind": "message",
+            "text": { "cut": false, "text": "Cursor applied both file changes and updated the plan." }
+          }
+        }
+      }
+    },
+    {
+      "provider": "antigravity",
+      "sequence": 9007199254741050,
+      "item": {
+        "id": "item_antigravity_user_1",
+        "turn": "turn_antigravity_1",
+        "order": "9007199254740993",
+        "firstSeenAtMs": 1700000003000,
+        "body": {
+          "kind": "user",
+          "body": {
+            "kind": "message",
+            "sender": "",
+            "text": { "cut": false, "text": "Delegate subagent check and verify raw tool input numbers" }
+          }
+        }
+      }
+    },
+    {
+      "provider": "antigravity",
+      "sequence": 9007199254741055,
+      "item": {
+        "id": "item_antigravity_subagent_1",
+        "turn": "turn_antigravity_1",
+        "order": "9007199254740997",
+        "firstSeenAtMs": 1700000003100,
+        "body": {
+          "kind": "assistant",
+          "group": { "id": "grp_antigravity_1", "order": "9007199254740997" },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": { "cut": false, "text": "Subagent" },
+              "kind": "other",
+              "action": {
+                "kind": "subAgent",
+                "description": "Audit frame boundaries",
+                "child": {
+                  "machineId": "01890f2e-7b4c-7cc0-98c4-000000000001",
+                  "sessionId": "ses_child_antigravity"
+                }
+              },
+              "state": {
+                "kind": "completed",
+                "output": { "cut": false, "text": "Frame boundaries match 512 KiB limit" }
+              },
+              "locations": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": "antigravity",
+      "sequence": 9007199254741061,
+      "item": {
+        "id": "item_antigravity_raw_other_1",
+        "turn": "turn_antigravity_1",
+        "order": "9007199254741005",
+        "firstSeenAtMs": 1700000003200,
+        "body": {
+          "kind": "assistant",
+          "group": { "id": "grp_antigravity_1", "order": "9007199254740997" },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": { "cut": false, "text": "custom_probe" },
+              "kind": "other",
+              "action": {
+                "kind": "other",
+                "input": {
+                  "kind": "value",
+                  "value": {
+                    "epoch": 7,
+                    "sequence": 9007199254740991,
+                    "afterSequence": 42
+                  }
+                }
+              },
+              "state": {
+                "kind": "completed",
+                "output": { "cut": false, "text": "Raw numeric sequence=9007199254740991 epoch=7" }
+              },
+              "locations": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "provider": "antigravity",
+      "sequence": 9007199254741068,
+      "item": {
+        "id": "item_antigravity_future_other_1",
+        "turn": "turn_antigravity_1",
+        "order": "9007199254741010",
+        "firstSeenAtMs": 1700000003300,
+        "body": {
+          "kind": "assistant",
+          "group": { "id": "grp_antigravity_1", "order": "9007199254740997" },
+          "body": {
+            "kind": "other",
+            "sourceKind": "future_provider_card",
+            "text": "Fallback row for newer item kind"
+          }
+        }
+      }
+    },
+    {
+      "provider": "antigravity",
+      "sequence": 9007199254741075,
+      "item": {
+        "id": "item_antigravity_msg_1",
+        "turn": "turn_antigravity_1",
+        "order": "9007199254741015",
+        "firstSeenAtMs": 1700000003400,
+        "body": {
+          "kind": "assistant",
+          "group": { "id": "grp_antigravity_1", "order": "9007199254740997" },
+          "body": {
+            "kind": "message",
+            "text": { "cut": false, "text": "Antigravity verified subagent and raw numeric payloads." }
+          }
+        }
+      }
+    }
+  ]
+}

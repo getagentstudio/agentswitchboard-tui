@@ -1,3 +1,5 @@
+import type { GatewayPageReader } from "#app/opencode/publication-gate";
+
 export interface AttachmentCursor {
   readonly epoch: bigint;
   readonly sequence: bigint;
@@ -9,6 +11,10 @@ export interface TranscriptEntry {
   readonly created: number;
   readonly text: string;
   readonly completed?: boolean;
+  readonly partOrdinal?: number;
+  readonly isNewPart?: boolean;
+  readonly isLastTextPart?: boolean;
+  readonly isUpdate?: boolean;
 }
 
 export interface AttachedSession {
@@ -43,6 +49,7 @@ export type AttachmentObservation =
 
 export interface SessionAttachment {
   readonly observations: ReadableStream<AttachmentObservation>;
+  readonly pageReader?: GatewayPageReader;
   close(): void;
 }
 

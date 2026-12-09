@@ -174,7 +174,7 @@ async fn unix_guard_preserves_valid_replay_and_consecutive_result_suffix() {
 }
 
 #[tokio::test]
-async fn unix_guard_rejects_divergent_reversed_and_skipped_results_as_whole_records() {
+async fn unix_guard_rejects_divergent_reversed_and_rewound_results_as_whole_records() {
     let cursor = Cursor {
         epoch: 4,
         sequence: 7,
@@ -184,7 +184,7 @@ async fn unix_guard_rejects_divergent_reversed_and_skipped_results_as_whole_reco
     for invalid in [
         vec![record(7, "divergent-replay".into())],
         vec![suffix.clone(), prior.clone()],
-        vec![suffix, record(10, "skipped-position".into())],
+        vec![suffix, record(6, "rewound-position".into())],
     ] {
         let response = run_source(vec![
             SessionObservation::History {

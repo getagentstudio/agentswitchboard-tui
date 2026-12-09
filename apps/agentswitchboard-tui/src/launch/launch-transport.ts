@@ -1,5 +1,5 @@
 export type CompositionTrace = (event: Readonly<Record<string, string | number | boolean>>) => void;
-export type InProcessFetch = (request: Request) => Response;
+export type InProcessFetch = (request: Request) => Response | Promise<Response>;
 
 export const syntheticOrigin = "http://agentswitchboard.invalid";
 

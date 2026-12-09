@@ -1,6 +1,7 @@
 use std::{future::Future, pin::Pin};
 
 use agentstudio_gateway_contract::{
+    local_gateway_wire::{ReadPageArguments, ReadPageResult},
     observation_records::SessionObservation,
     session_contract::{InspectArguments, InspectResult, ObserveArguments},
 };
@@ -27,4 +28,10 @@ pub trait SessionSource: Send + Sync {
         request: ObserveArguments,
         cancellation: CancellationToken,
     ) -> impl Future<Output = Result<ObservationStream, SessionSourceError>> + Send;
+    fn read_page(
+        &self,
+        _request: ReadPageArguments,
+    ) -> impl Future<Output = Result<ReadPageResult, SessionSourceError>> + Send {
+        async { Err(SessionSourceError::Unavailable) }
+    }
 }

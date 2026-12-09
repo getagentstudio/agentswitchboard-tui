@@ -136,7 +136,7 @@ export class TerminalHarness {
     this.tmux("new-session", "-d", "-s", "fixture", "-x", "130", "-y", "40", "read keep");
   }
 
-  launch(name: string, socket: string): Terminal {
+  launch(name: string, socket: string, extraArgs: readonly string[] = []): Terminal {
     const pane = `fixture:${name}`;
     const traceFile = join(this.evidence, `${name}.jsonl`);
     const exitFile = join(this.evidence, `${name}.exit`);
@@ -154,6 +154,7 @@ export class TerminalHarness {
       "ses_fixture",
       "--trace",
       traceFile,
+      ...extraArgs,
     ]
       .map(shellWord)
       .join(" ");
@@ -169,13 +170,26 @@ export class TerminalHarness {
     return { name, pane, traceFile, exitFile };
   }
 
+  sendKeys(terminal: Terminal, ...keys: string[]): void {
+    this.tmux("send-keys", "-t", terminal.pane, ...keys);
+  }
+
   async visible(terminal: Terminal, label: string, ...required: string[]): Promise<string> {
-    const screen = await until(label, (): string | undefined => {
-      const visible = this.screen(terminal);
-      return required.every((text) => visible.includes(text)) ? visible : undefined;
-    });
-    this.save(`${terminal.name}-${label}.txt`, screen);
-    return screen;
+    try {
+      const screen = await until(label, (): string | undefined => {
+        const visible = this.screen(terminal);
+        return required.every((text) => visible.includes(text)) ? visible : undefined;
+      });
+      this.save(`${terminal.name}-${label}.txt`, screen);
+      return screen;
+    } catch (error) {
+      try {
+        this.save(`${terminal.name}-${label}-timeout.txt`, this.screen(terminal));
+      } catch {
+        // Ignore capture failure on timeout.
+      }
+      throw error;
+    }
   }
 
   screen(terminal: Terminal): string {

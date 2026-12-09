@@ -1,0 +1,254 @@
+{
+  "inherited": {
+    "policy": "Inherited from workspace-ids. Each root includes the rules for the types it uses.",
+    "types": [
+      {
+        "additionalRefusals": [],
+        "name": "SessionOperationId",
+        "roots": [
+          "LoadRequest",
+          "LoadQuery",
+          "LoadResponse"
+        ],
+        "rustReader": "Requires a lower-case, hyphenated canonical RFC 4122 UUIDv7.",
+        "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
+      },
+      {
+        "additionalRefusals": [],
+        "name": "SessionId",
+        "roots": [
+          "Item",
+          "SessionEventRecord",
+          "LoadRequest",
+          "LoadQuery",
+          "InspectRequest",
+          "InspectResponse",
+          "PageRequest",
+          "PageResponse",
+          "FollowRequest",
+          "FollowFrame",
+          "FollowEnd",
+          "SearchResponse",
+          "WaitingApprovalsRequest",
+          "WaitingApprovalsResponse",
+          "LoadResponse"
+        ],
+        "rustReader": "Requires 1 to 4096 UTF-8 bytes and refuses NUL.",
+        "schema": "String with 1 to 4096 characters, a pattern that excludes NUL, and x-maxUtf8Bytes set to 4096."
+      },
+      {
+        "additionalRefusals": [],
+        "name": "MachineId",
+        "roots": [
+          "Item",
+          "SessionEventRecord",
+          "LoadRequest",
+          "LoadQuery",
+          "InspectRequest",
+          "InspectResponse",
+          "PageRequest",
+          "PageResponse",
+          "FollowRequest",
+          "FollowFrame",
+          "FollowEnd",
+          "SearchRequest",
+          "SearchResponse",
+          "WaitingApprovalsRequest",
+          "WaitingApprovalsResponse",
+          "LoadResponse"
+        ],
+        "rustReader": "Requires the same UUID representation.",
+        "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
+      },
+      {
+        "additionalRefusals": [],
+        "name": "SessionRef",
+        "roots": [
+          "Item",
+          "SessionEventRecord",
+          "PageResponse",
+          "FollowFrame"
+        ],
+        "rustReader": "Requires the named pair and applies the inherited identifier readers.",
+        "schema": "Closed object requiring machineId and sessionId with their inherited schema rules."
+      },
+      {
+        "additionalRefusals": [
+          "read-call-integer-tokens"
+        ],
+        "name": "AttachmentGeneration",
+        "roots": [
+          "LoadRequest",
+          "LoadQuery",
+          "InspectRequest",
+          "InspectResponse",
+          "PageRequest",
+          "PageResponse",
+          "FollowRequest",
+          "FollowFrame",
+          "FollowEnd",
+          "SearchResponse",
+          "WaitingApprovalsRequest",
+          "WaitingApprovalsResponse",
+          "LoadResponse"
+        ],
+        "rustReader": "Requires an integer token from 1 to 2^53-1.",
+        "schema": "Integer from 1 to 9007199254740991."
+      },
+      {
+        "additionalRefusals": [],
+        "name": "SessionReadAddress",
+        "roots": [
+          "LoadRequest",
+          "LoadQuery",
+          "InspectRequest",
+          "InspectResponse",
+          "PageRequest",
+          "PageResponse",
+          "FollowRequest",
+          "FollowFrame",
+          "FollowEnd",
+          "SearchResponse",
+          "WaitingApprovalsRequest",
+          "WaitingApprovalsResponse",
+          "LoadResponse"
+        ],
+        "rustReader": "Requires the named triple and applies the inherited readers; the two-part pair is refused.",
+        "schema": "Closed object requiring machineId, sessionId and attachmentGeneration with their inherited schema rules."
+      },
+      {
+        "additionalRefusals": [],
+        "name": "RouterRunId",
+        "roots": [
+          "InspectResponse",
+          "FollowRequest",
+          "FollowFrame",
+          "FollowEnd"
+        ],
+        "rustReader": "Requires the same UUID representation.",
+        "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
+      },
+      {
+        "additionalRefusals": [],
+        "name": "HistoryId",
+        "roots": [
+          "InspectResponse",
+          "PageRequest",
+          "PageResponse",
+          "FollowRequest",
+          "FollowFrame",
+          "FollowEnd",
+          "SearchResponse",
+          "WaitingApprovalsResponse"
+        ],
+        "rustReader": "Requires the same UUID representation.",
+        "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
+      },
+      {
+        "additionalRefusals": [],
+        "name": "PinId",
+        "roots": [
+          "PageRequest",
+          "PageResponse",
+          "WaitingApprovalsRequest",
+          "WaitingApprovalsResponse"
+        ],
+        "rustReader": "Requires the same UUID representation.",
+        "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
+      },
+      {
+        "additionalRefusals": [],
+        "name": "SearchResultId",
+        "roots": [
+          "SearchRequest",
+          "SearchResponse"
+        ],
+        "rustReader": "Requires the same UUID representation.",
+        "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
+      },
+      {
+        "additionalRefusals": [],
+        "name": "ApprovalRequestId",
+        "roots": [
+          "WaitingApprovalsResponse"
+        ],
+        "rustReader": "Requires the same UUID representation.",
+        "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern."
+      }
+    ]
+  },
+  "jsonParserBoundary": "Duplicate keys and numeric token spellings inside raw values are handled by the JSON parser.",
+  "name": "session-read-contract",
+  "plainValidatorLimitations": [
+    {
+      "detail": "A plain validator ignores x-maxUtf8Bytes. The contract test registers it and the consumer generates a UTF-8 byte-length check.",
+      "rule": "checked-utf8-byte-limits"
+    },
+    {
+      "detail": "JSON Schema accepts an integral JSON number such as 1.0. The Rust timestamp reader requires an integer token.",
+      "rule": "first-seen-integer-token"
+    },
+    {
+      "detail": "JSON Schema accepts an integral JSON number such as 1.0 or 1e0 for SessionEventRecord.formatVersion. The Rust reader and the generated consumer require an integer token from 0 to 4294967295.",
+      "rule": "event-format-version-integer-token"
+    },
+    {
+      "detail": "JSON Schema checks that cut text has fullBytes and whole text has none, but cannot compare the decimal text of fullBytes with the UTF-8 byte length of text. The Rust reader and the generated consumer refuse fullBytes below the kept bytes.",
+      "rule": "bounded-text-full-bytes-ge-utf8-len"
+    },
+    {
+      "detail": "JSON Schema accepts an integral JSON number such as 1.0 or 1e0 for attachmentGeneration, readVersion, limit, maxBytes, neededBytes, ordinal, partRevision, fromByte and fromHit. The Rust reader requires an integer token in the stated range.",
+      "rule": "read-call-integer-tokens"
+    },
+    {
+      "detail": "JSON Schema cannot compare one array item's field with the next. The Rust page reader refuses a page whose item places (order) do not strictly increase, so a reused or out-of-order place is refused.",
+      "rule": "page-item-places-increase"
+    },
+    {
+      "detail": "The published schema does not tie the page's edges to its item count. The Rust page reader refuses an empty page unless both older and newer are exhausted (session-stream R53).",
+      "rule": "empty-page-edges-exhausted"
+    }
+  ],
+  "revision": "session-read-contract-v1-r4",
+  "rootOwners": {
+    "switchboard-session-calls": [
+      "InspectRequest",
+      "InspectResponse",
+      "PageRequest",
+      "PageResponse",
+      "FollowRequest",
+      "FollowFrame",
+      "FollowEnd",
+      "SearchRequest",
+      "SearchResponse",
+      "WaitingApprovalsRequest",
+      "WaitingApprovalsResponse",
+      "LoadResponse"
+    ],
+    "switchboard-session-payloads": [
+      "Item",
+      "SessionEventRecord",
+      "LoadRequest",
+      "LoadQuery"
+    ]
+  },
+  "roots": [
+    "Item",
+    "SessionEventRecord",
+    "LoadRequest",
+    "LoadQuery",
+    "InspectRequest",
+    "InspectResponse",
+    "PageRequest",
+    "PageResponse",
+    "FollowRequest",
+    "FollowFrame",
+    "FollowEnd",
+    "SearchRequest",
+    "SearchResponse",
+    "WaitingApprovalsRequest",
+    "WaitingApprovalsResponse",
+    "LoadResponse"
+  ],
+  "version": 1
+}
