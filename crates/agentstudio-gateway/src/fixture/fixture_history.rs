@@ -133,8 +133,16 @@ pub fn newest_window(
     }
 }
 
-/// The whole messages of a history, newest first, each with its item ids.
+/// The whole messages of a history, newest first, each with its item ids. A usage reading
+/// joins the assistant group directly older than it; otherwise it is a message of its own, as
+/// the page assembler groups it.
 pub fn messages_newest_first(items: &[SavedItem]) -> Vec<(MessageKey, Vec<String>)> {
+    let own_messages = |pending: &mut Vec<String>| {
+        pending
+            .drain(..)
+            .map(|id| (MessageKey::Item(id.clone()), vec![id]))
+            .collect::<Vec<_>>()
+    };
     let mut messages: Vec<(MessageKey, Vec<String>)> = Vec::new();
     let mut index_of: HashMap<MessageKey, usize> = HashMap::new();
     let mut pending_usage: Vec<String> = Vec::new();
@@ -146,6 +154,9 @@ pub fn messages_newest_first(items: &[SavedItem]) -> Vec<(MessageKey, Vec<String
                 continue;
             }
         };
+        if !matches!(key, MessageKey::AssistantGroup(_)) {
+            messages.extend(own_messages(&mut pending_usage));
+        }
         let slot = *index_of.entry(key.clone()).or_insert_with(|| {
             messages.push((key.clone(), Vec::new()));
             messages.len() - 1
@@ -158,6 +169,7 @@ pub fn messages_newest_first(items: &[SavedItem]) -> Vec<(MessageKey, Vec<String
             ids.append(&mut pending_usage);
         }
     }
+    messages.extend(own_messages(&mut pending_usage));
     messages
 }
 
@@ -214,3 +226,7 @@ pub fn snippet_around(text: &str, words: &str) -> Option<String> {
         .unwrap_or(0);
     Some(text.get(start..)?.chars().take(160).collect())
 }
+
+#[cfg(test)]
+#[path = "fixture_history_test.rs"]
+mod tests;

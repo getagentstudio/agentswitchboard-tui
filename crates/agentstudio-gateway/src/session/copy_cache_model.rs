@@ -193,11 +193,15 @@ impl ModelCache {
         if pin.loaded_oldest.is_some_and(|oldest| item.place >= oldest) {
             return LiveFate::OnScreen;
         }
-        if let Some(unsent) = pin.unsent.iter_mut().find(|unsent| unsent.id == item.id) {
-            *unsent = item;
-            self.enforce(session);
-            return LiveFate::FoldedIntoUnsent;
-        }
+        // A change to an item not on screen is always retained: the overread copy that may also
+        // carry it can be trimmed, and the source re-read is as of the pin.
+        let folded = match pin.unsent.iter_mut().find(|unsent| unsent.id == item.id) {
+            Some(unsent) => {
+                *unsent = item.clone();
+                true
+            }
+            None => false,
+        };
         copy.unloaded.insert(item.id.clone(), (sequence, item));
         let over = copy.unloaded.len() as u64 > limits.unloaded_changes
             || copy.unloaded_bytes() > limits.unloaded_change_bytes;
@@ -207,10 +211,10 @@ impl ModelCache {
             self.dirty_marked += 1;
         }
         self.enforce(session);
-        if over {
-            LiveFate::RangeDirty
-        } else {
-            LiveFate::Retained
+        match (over, folded) {
+            (true, _) => LiveFate::RangeDirty,
+            (false, true) => LiveFate::FoldedIntoUnsent,
+            (false, false) => LiveFate::Retained,
         }
     }
 

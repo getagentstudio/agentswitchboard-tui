@@ -142,7 +142,7 @@ impl<Source: SessionSource> PageService<Source> {
                             before: DecimalPosition(place),
                         }),
                     copied_newest_first: run.items_newest_first,
-                    known_pin: run.as_of.map(|as_of| (pin_id.clone(), as_of)),
+                    known_pin: Some((pin_id.clone(), run.as_of)),
                 }
             }
             PageSelector::Around { hit } => {
@@ -208,10 +208,11 @@ impl<Source: SessionSource> PageService<Source> {
         };
         let newest_sent = messages
             .messages
-            .last()
-            .and_then(|message| message.last())
-            .and_then(|item| ViewedItem::read(item.clone()).ok())
-            .map(|viewed| viewed.view.order);
+            .iter()
+            .flatten()
+            .filter_map(|item| ViewedItem::read(item.clone()).ok())
+            .map(|viewed| viewed.view.order)
+            .max();
         Ok(ReadPageReply::Ok {
             target,
             page: AssembledPage {
@@ -240,12 +241,15 @@ impl<Source: SessionSource> PageService<Source> {
         };
         let mut assembler = MessageAssembler::new(limits, plan.goal);
         let mut charges: Vec<InFlightCharge> = Vec::new();
+        let plan_items = plan.copied_newest_first.len();
         for item in plan.copied_newest_first {
             push(&mut assembler, item)?;
         }
         let mut pin = plan.known_pin;
         let mut newest_place = None;
         let mut next_read = plan.first_read;
+        let mut items_read = plan_items;
+        let mut older_left_unread = false;
         while !assembler.is_finished() {
             let Some(selector) = next_read.take() else {
                 assembler.history_exhausted();
@@ -259,8 +263,16 @@ impl<Source: SessionSource> PageService<Source> {
             };
             let page = match self.read_source(request, cancellation).await? {
                 SourcePageOutcome::Page(page) => page,
+                // An older item too large for the page, after items already read, ends the read
+                // like any byte overflow: the whole messages that fit still answer.
+                SourcePageOutcome::ItemTooLarge { needed_bytes } if items_read > 0 => {
+                    assembler.older_item_too_large(needed_bytes);
+                    older_left_unread = true;
+                    break;
+                }
                 ending => return Ok(Assembly::Reply(source_ending(target, ending, byte_limit))),
             };
+            items_read += page.items.len();
             let SourcePage {
                 pin_id,
                 as_of,
@@ -297,7 +309,7 @@ impl<Source: SessionSource> PageService<Source> {
                 PageEdge::Exhausted => None,
             };
         }
-        let source_exhausted = next_read.is_none();
+        let source_exhausted = next_read.is_none() && !older_left_unread;
         let (pin_id, as_of) = pin.ok_or(SessionSourceError::Unavailable)?;
         drop(charges);
         match assembler.finish() {

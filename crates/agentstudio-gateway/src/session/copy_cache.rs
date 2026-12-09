@@ -66,10 +66,10 @@ pub struct CopyTicket {
 }
 
 /// Unsent items the copy can hand the next older page, and where the source continues.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CopiedRun {
-    /// The pin's position when the copy holds the pin.
-    pub as_of: Option<SessionPosition>,
+    /// The pinned position the page continues under.
+    pub as_of: SessionPosition,
     pub items_newest_first: Vec<ViewedItem>,
     /// The exclusive place to continue the source read from; `None` when the source has
     /// nothing older under this pin.
@@ -101,6 +101,7 @@ pub struct LateCompletion;
 #[derive(Clone, Debug)]
 struct RetainedChange {
     sequence: u64,
+    place: u64,
     item: RawRouterItem,
 }
 
@@ -236,7 +237,10 @@ impl SessionCopyCache {
     }
 
     /// The unsent run an `OlderThan` page under `pin_id` before `before` can start from.
-    /// A dirty range retires the pin: the reader must take a fresh cut.
+    /// A dirty range retires the pin: the reader must take a fresh cut. So does a pin the copy
+    /// no longer holds (replaced, evicted, retired) and a `before` that does not continue the
+    /// range the screen loaded: the retained changes that page needs may be gone, or the page
+    /// would skip or repeat messages.
     pub fn older_run(
         &self,
         ticket: &CopyTicket,
@@ -254,7 +258,7 @@ impl SessionCopyCache {
             return Err(StartAgainReason::RangeDirty);
         }
         match &copy.pin {
-            Some(pin) if pin.pin_id == pin_id => {
+            Some(pin) if pin.pin_id == pin_id && pin.loaded_oldest_place == Some(before) => {
                 let items: Vec<ViewedItem> = pin
                     .unsent_newest_first
                     .iter()
@@ -263,19 +267,13 @@ impl SessionCopyCache {
                     .collect();
                 let source_before = items.last().map_or(before, |item| item.view.order);
                 Ok(CopiedRun {
-                    as_of: Some(pin.as_of.clone()),
+                    as_of: pin.as_of.clone(),
                     items_newest_first: items,
                     source_before: (!pin.source_exhausted).then_some(source_before),
                     source_exhausted: pin.source_exhausted,
                 })
             }
-            // The copy does not hold this pin (evicted or never cached): the source decides.
-            _ => Ok(CopiedRun {
-                as_of: None,
-                items_newest_first: Vec::new(),
-                source_before: Some(before),
-                source_exhausted: false,
-            }),
+            _ => Err(StartAgainReason::PinExpired),
         }
     }
 
@@ -335,7 +333,13 @@ impl SessionCopyCache {
         let mut state = self.lock();
         let copy = state.live_copy(ticket)?;
         if completed.fresh_pin {
-            copy.unloaded.clear();
+            // A change saved after the new cut to an item the new page did not load arrived
+            // while the read ran: the cut does not include it, so it stays retained.
+            let as_of = completed.as_of.event().0;
+            let loaded_oldest = completed.loaded_oldest_place;
+            copy.unloaded.retain(|_, change| {
+                change.sequence > as_of && loaded_oldest.is_some_and(|oldest| change.place < oldest)
+            });
             copy.dirty = false;
             copy.pin = Some(PinnedCopy {
                 pin_id: completed.pin_id,
@@ -358,10 +362,13 @@ impl SessionCopyCache {
             }
             pin.unsent_newest_first = completed.unsent_newest_first;
             pin.source_exhausted = completed.source_exhausted;
+            // Sent under the pin the copy holds: those changes are on that screen now.
+            for id in &completed.sent_item_ids {
+                copy.unloaded.remove(id);
+            }
         }
-        for id in &completed.sent_item_ids {
-            copy.unloaded.remove(id);
-        }
+        // A read under a replaced pin went to a screen that pin no longer serves: the changes
+        // kept for the current pin stay.
         let target = ticket.target.clone();
         self.enforce_bounds(&mut state, &target);
         Ok(())
@@ -391,28 +398,29 @@ impl SessionCopyCache {
             // Loaded on screen: the live stream itself carries this change.
             return;
         }
+        // Folded into the overread when the item is there; retained either way, because the
+        // session bound may trim the overread copy and the source re-read is as of the pin.
         if let Some(unsent) = pin
             .unsent_newest_first
             .iter_mut()
             .find(|unsent| unsent.view.id == viewed.view.id)
         {
-            // Folded into the overread; a larger body still answers to the bounds below.
-            *unsent = viewed;
-        } else {
-            copy.unloaded.insert(
-                viewed.view.id.clone(),
-                RetainedChange {
-                    sequence,
-                    item: viewed.item,
-                },
-            );
-            if copy.unloaded.len() as u64 > self.limits.unloaded_changes
-                || copy.unloaded_bytes() > self.limits.unloaded_change_bytes
-            {
-                copy.unloaded.clear();
-                copy.dirty = true;
-                state.dirty_marked += 1;
-            }
+            *unsent = viewed.clone();
+        }
+        copy.unloaded.insert(
+            viewed.view.id.clone(),
+            RetainedChange {
+                sequence,
+                place: viewed.view.order,
+                item: viewed.item,
+            },
+        );
+        if copy.unloaded.len() as u64 > self.limits.unloaded_changes
+            || copy.unloaded_bytes() > self.limits.unloaded_change_bytes
+        {
+            copy.unloaded.clear();
+            copy.dirty = true;
+            state.dirty_marked += 1;
         }
         let target = target.clone();
         self.enforce_bounds(&mut state, &target);

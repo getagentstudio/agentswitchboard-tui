@@ -248,6 +248,170 @@ fn a_larger_live_body_folded_into_the_overread_still_answers_to_the_bounds() {
     assert!(counters.copy_bytes_peak >= counters.copy_bytes_current);
 }
 
+/// Found by the paging campaign: a live change folded into an overread item, then trimmed away
+/// by the session bound, must still reach the page that re-reads that item from the source.
+#[test]
+fn a_live_change_folded_into_a_trimmed_overread_item_still_reaches_its_page() {
+    let limits = CopyLimits {
+        session_bytes: 1_100,
+        ..CopyLimits::CANDIDATE
+    };
+    let cache = SessionCopyCache::new(limits);
+    let target = session("s1");
+    fresh_newest(&cache, &target, &[50, 49], &"a".repeat(300));
+
+    cache.apply_live(&target, 120, &user_item("u49", 49, &"live".repeat(150)));
+
+    let ticket = cache.begin_read(&target);
+    let page_body = viewed(user_item("u49", 49, "saved as of the pin"));
+    let merged = cache.merge_retained(&ticket, 100, page_body);
+    assert!(
+        merged.item.as_str().contains("livelive"),
+        "{}",
+        merged.item.as_str()
+    );
+}
+
+/// From the adversarial review: an older page may only continue the copy's overread from the
+/// place the screen actually loaded down to; any other `before` would skip messages.
+#[test]
+fn an_older_read_that_does_not_continue_the_loaded_range_starts_again() {
+    let cache = SessionCopyCache::new(CopyLimits::CANDIDATE);
+    let target = session("s1");
+    fresh_newest(&cache, &target, &[50, 49, 48], "x");
+    let older = cache.begin_read(&target);
+    cache
+        .complete_read(
+            &older,
+            CompletedRead {
+                pin_id: "pin-100".into(),
+                as_of: position(100),
+                newest_place: None,
+                loaded_oldest_place: Some(49),
+                unsent_newest_first: vec![viewed(user_item("u48", 48, "x"))],
+                source_exhausted: false,
+                sent_item_ids: vec!["u50".into(), "u49".into()],
+                fresh_pin: false,
+            },
+        )
+        .unwrap();
+
+    let retry = cache.begin_read(&target);
+    assert_eq!(
+        cache.older_run(&retry, "pin-100", 51),
+        Err(StartAgainReason::PinExpired)
+    );
+    assert_eq!(
+        cache
+            .older_run(&retry, "pin-100", 49)
+            .map(|run| run.items_newest_first.len()),
+        Ok(1)
+    );
+}
+
+/// From the adversarial review: once a dirty range retired the pin, every later read under it
+/// starts again; none falls back to source bodies without the dropped changes.
+#[test]
+fn a_pin_the_copy_no_longer_holds_always_starts_again() {
+    let limits = CopyLimits {
+        unloaded_changes: 1,
+        ..CopyLimits::CANDIDATE
+    };
+    let cache = SessionCopyCache::new(limits);
+    let target = session("s1");
+    fresh_pin(&cache, &target, 91, &[], "x");
+    cache.apply_live(&target, 101, &user_item("u1", 1, "e"));
+    cache.apply_live(&target, 102, &user_item("u2", 2, "e"));
+    let ticket = cache.begin_read(&target);
+    assert_eq!(
+        cache.older_run(&ticket, "pin-100", 91),
+        Err(StartAgainReason::RangeDirty)
+    );
+    assert_eq!(
+        cache.older_run(&ticket, "pin-100", 91),
+        Err(StartAgainReason::PinExpired)
+    );
+}
+
+/// From the adversarial review: a read completing under a pin the copy already replaced must
+/// not drop changes retained for the newer pin.
+#[test]
+fn a_completion_under_a_replaced_pin_keeps_the_newer_pins_changes() {
+    let cache = SessionCopyCache::new(CopyLimits::CANDIDATE);
+    let target = session("s1");
+    fresh_newest(&cache, &target, &[], "x");
+    let stale = cache.begin_read(&target);
+    let fresh = cache.begin_read(&target);
+    cache
+        .complete_read(
+            &fresh,
+            CompletedRead {
+                pin_id: "pin-200".into(),
+                as_of: position(200),
+                newest_place: Some(100),
+                loaded_oldest_place: Some(51),
+                unsent_newest_first: Vec::new(),
+                source_exhausted: false,
+                sent_item_ids: Vec::new(),
+                fresh_pin: true,
+            },
+        )
+        .unwrap();
+    cache.apply_live(&target, 250, &user_item("u10", 10, "kept for pin-200"));
+
+    cache
+        .complete_read(
+            &stale,
+            CompletedRead {
+                pin_id: "pin-100".into(),
+                as_of: position(100),
+                newest_place: None,
+                loaded_oldest_place: Some(10),
+                unsent_newest_first: Vec::new(),
+                source_exhausted: false,
+                sent_item_ids: vec!["u10".into()],
+                fresh_pin: false,
+            },
+        )
+        .unwrap();
+
+    assert_eq!(cache.counters().unloaded_changes_current, 1);
+}
+
+/// From the adversarial review: a fresh cut keeps a change saved after it to an item it did not
+/// load (it arrived while the read ran) and drops one the cut already includes.
+#[test]
+fn a_fresh_cut_keeps_only_changes_saved_after_it() {
+    let cache = SessionCopyCache::new(CopyLimits::CANDIDATE);
+    let target = session("s1");
+    fresh_newest(&cache, &target, &[], "x");
+    cache.apply_live(&target, 110, &user_item("u10", 10, "inside the new cut"));
+    cache.apply_live(&target, 150, &user_item("u11", 11, "after the new cut"));
+    let fresh = cache.begin_read(&target);
+    cache
+        .complete_read(
+            &fresh,
+            CompletedRead {
+                pin_id: "pin-120".into(),
+                as_of: position(120),
+                newest_place: Some(100),
+                loaded_oldest_place: Some(51),
+                unsent_newest_first: Vec::new(),
+                source_exhausted: false,
+                sent_item_ids: Vec::new(),
+                fresh_pin: true,
+            },
+        )
+        .unwrap();
+
+    let ticket = cache.begin_read(&target);
+    let u11 = cache.merge_retained(&ticket, 120, viewed(user_item("u11", 11, "saved")));
+    let u10 = cache.merge_retained(&ticket, 120, viewed(user_item("u10", 10, "saved")));
+    assert!(u11.item.as_str().contains("after the new cut"));
+    assert!(u10.item.as_str().contains("saved"));
+    assert_eq!(cache.counters().unloaded_changes_current, 1);
+}
+
 #[test]
 fn global_bound_evicts_least_recently_used_sessions() {
     let limits = CopyLimits {

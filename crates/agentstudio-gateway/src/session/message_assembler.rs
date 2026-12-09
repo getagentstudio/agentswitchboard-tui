@@ -181,6 +181,16 @@ impl MessageAssembler {
         Ok(self.progress())
     }
 
+    /// The source's next older item alone exceeds the byte limit: the read ends there as a byte
+    /// overflow, keeping the best whole cut already read. `needed_bytes` is that item's size.
+    pub fn older_item_too_large(&mut self, needed_bytes: u64) {
+        if self.stopped.is_some() {
+            return;
+        }
+        self.bytes = self.bytes.saturating_add(needed_bytes);
+        self.stopped = Some(StopReason::BytesExceeded);
+    }
+
     /// The source has nothing older: every message read so far is whole.
     pub fn history_exhausted(&mut self) {
         if self.stopped.is_some() {

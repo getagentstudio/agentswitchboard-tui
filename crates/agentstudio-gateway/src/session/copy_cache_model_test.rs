@@ -30,7 +30,7 @@ const REACH: [&str; 18] = [
     "range turned dirty by the change bound",
     "dirty range restarted the older run",
     "older run served from the copy",
-    "older run without the pin",
+    "older run off the held pin or loaded edge started again",
     "stale ticket expired the older run",
     "newer retained change won the merge",
     "older retained change lost the merge",
@@ -210,7 +210,9 @@ impl CopyMachine {
         };
         assert_eq!(outcome, Ok(()));
         let continued = if fresh {
-            copy.unloaded.clear();
+            // The new cut includes changes saved at or before it and loads its own range.
+            copy.unloaded
+                .retain(|_, (sequence, item)| *sequence > as_of && item.place < loaded_oldest);
             copy.dirty = false;
             copy.pin = Some(ModelPin {
                 pin_id,
@@ -228,13 +230,14 @@ impl CopyMachine {
             );
             pin.unsent = unsent_model;
             pin.source_exhausted = source_exhausted;
+            // Only a page sent under the held pin puts those changes on its screen.
+            for id in &sent {
+                copy.unloaded.remove(id);
+            }
             true
         } else {
             false
         };
-        for id in &sent {
-            copy.unloaded.remove(id);
-        }
         let events = self.model.enforce(session);
         self.check_counters();
         self.mark_bounds(events);
@@ -352,7 +355,12 @@ impl CopyMachine {
             Some(pin) if tc.draw(gs::weighted_booleans(0.8)) => pin.pin_id.clone(),
             _ => "pin-elsewhere".to_owned(),
         };
-        let before = tc.draw(gs::integers::<u64>().min_value(1).max_value(70));
+        // Mostly continue from the loaded edge, as a screen does; sometimes from anywhere.
+        let edge = held.as_ref().and_then(|pin| pin.loaded_oldest);
+        let before = match edge {
+            Some(edge) if tc.draw(gs::weighted_booleans(0.7)) => edge,
+            _ => tc.draw(gs::integers::<u64>().min_value(1).max_value(70)),
+        };
         let got = self.cache.older_run(real, &pin_id, before);
         let Some(copy) = self.model.live(session, generation) else {
             assert_eq!(got, Err(StartAgainReason::PinExpired));
@@ -368,9 +376,10 @@ impl CopyMachine {
             self.mark("dirty range restarted the older run");
             return;
         }
-        let run = got.unwrap();
-        match copy.pin.as_ref().filter(|pin| pin.pin_id == pin_id) {
+        let continues = |pin: &&ModelPin| pin.pin_id == pin_id && pin.loaded_oldest == Some(before);
+        match copy.pin.as_ref().filter(continues) {
             Some(pin) => {
+                let run = got.unwrap();
                 let items: Vec<&ModelItem> = pin
                     .unsent
                     .iter()
@@ -388,13 +397,12 @@ impl CopyMachine {
                 assert_eq!(got_items, want);
                 let resume = items.last().map_or(before, |item| item.place);
                 assert_eq!(run.source_before, (!pin.source_exhausted).then_some(resume));
-                assert_eq!(run.as_of, Some(position(pin.as_of)));
+                assert_eq!(run.as_of, position(pin.as_of));
                 self.mark("older run served from the copy");
             }
             None => {
-                assert!(run.items_newest_first.is_empty() && run.as_of.is_none());
-                assert_eq!(run.source_before, Some(before));
-                self.mark("older run without the pin");
+                assert_eq!(got, Err(StartAgainReason::PinExpired));
+                self.mark("older run off the held pin or loaded edge started again");
             }
         }
     }
