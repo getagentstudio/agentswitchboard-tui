@@ -36,6 +36,7 @@ signed first by `scripts/tooling/cargo_debug_signing_runner.sh`.
 | Review apparatus | `pnpm --dir review run check`, `lint`, `format:check`, `test` | The runner itself, credential-free |
 | Stage 1 journeys | `bun scripts/verification/tui/verify-stage1-local-gateway.ts --output <abs dir>` | Signed compiled TUI against the signed local gateway (Verifier-run) |
 | Quinn journeys | `bun scripts/verification/tui/verify-quinn-fixture.ts --app … --proof … --output <abs dir>` | Signed compiled TUI against the Quinn proof peer (Verifier-run) |
+| `gw/DEL-03` link journeys | `bun scripts/verification/link/verify-gw-del03-link.ts --output <abs dir> [--hegel-seed <u64>] [--turmoil-seed <u64>]` | V5 codec and machines, V6 Turmoil link, V8 stock tokio-quiche sockets, V13 wrong builds: every listed link test passes, every launched binary is signed by `974QD84WVC`; `receipt.json` with head, seeds and per-journey counts (Verifier-run) |
 
 Owning skills: [`review-agentswitchboard-tui`](.agents/skills/review-agentswitchboard-tui/SKILL.md),
 [`sunstack-review-checks`](.agents/skills/sunstack-review-checks/SKILL.md),
