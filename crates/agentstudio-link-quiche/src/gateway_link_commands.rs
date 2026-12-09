@@ -17,10 +17,11 @@ use agentstudio_link_wire::{
 };
 
 use super::{
-    ConnectionStreams, GatewayCommand, GatewayFollow, GatewayLink, GatewayOutput, GatewayStream,
-    HELD_FLOOR_REFUSALS_MAX, HelloState,
+    ConnectionStreams, GatewayFollow, GatewayLink, GatewayStream, HELD_FLOOR_REFUSALS_MAX,
+    HelloState,
 };
 use crate::link_transport::{BIDI_STREAM_STEP, LinkTransport, first_local_bidi_stream};
+use crate::shim_messages::{GatewayCommand, GatewayOutput};
 
 impl GatewayLink {
     /// Dial the next connection: only after the old one is closed (M5).

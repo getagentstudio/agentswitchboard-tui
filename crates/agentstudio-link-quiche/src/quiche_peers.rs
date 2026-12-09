@@ -22,12 +22,13 @@ use tokio_quiche::{ConnectionParams, QuicResult, listen};
 use crate::daemon_link::{
     DaemonCommand, DaemonLink, DaemonStats, PAGE_RECORDS_KEPT, ScriptedSource,
 };
-use crate::gateway_link::{GatewayCommand, GatewayLink, GatewayStats};
+use crate::gateway_link::{GatewayLink, GatewayStats};
 use crate::link_clock::LinkClock;
 use crate::link_transport::LinkTransport;
 use crate::negative_controls::NegativeControls;
 use crate::output_queue::GatewayOutputs;
 use crate::quiche_app::{LinkQuicApp, LinkSide};
+use crate::shim_messages::GatewayCommand;
 use crate::transport_settings::{EffectiveQuicheConfigReceipt, WindowProfile, link_quic_settings};
 
 fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

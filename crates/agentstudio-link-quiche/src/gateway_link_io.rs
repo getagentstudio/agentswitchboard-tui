@@ -12,10 +12,10 @@ use agentstudio_link_wire::{
 };
 
 use super::{
-    CONTROL_READ_OUTPUT_BYTES, Decoded, GatewayCommand, GatewayLink, GatewayOutput, GatewayStream,
-    HelloState, LocalWakePageRead,
+    CONTROL_READ_OUTPUT_BYTES, Decoded, GatewayLink, GatewayStream, HelloState, LocalWakePageRead,
 };
 use crate::link_transport::{BIDI_STREAM_STEP, LinkTransport, TransportError};
+use crate::shim_messages::{GatewayCommand, GatewayOutput};
 
 impl GatewayLink {
     /// Reads whatever the transport has. `packet_arrived` is false when a
@@ -131,7 +131,7 @@ impl GatewayLink {
                     packet_reads_before: self.stats.packet_reads,
                 });
             }
-            let bytes = self.read_buffer[..len].to_vec();
+            let bytes = self.read_buffer.get(..len).unwrap_or_default().to_vec();
             self.stream_bytes(number, stream_id, &bytes);
             if fin {
                 self.stream_finished(number, stream_id);

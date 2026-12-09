@@ -15,7 +15,7 @@ fn the_product_profile_is_bbr_v2_with_fixed_64_kib_and_1_mib_windows() {
     assert_eq!(receipt.max_connection_window, 1024 * 1024);
     assert_eq!(receipt.initial_max_streams_bidi, 32);
     assert_eq!(receipt.alpn, vec![LINK_ALPN.to_vec()]);
-    assert!(receipt.control_reserve_bytes >= PRODUCT_RESERVE_FLOOR_BYTES as i64);
+    assert!(receipt.control_reserve_bytes >= i64::try_from(PRODUCT_RESERVE_FLOOR_BYTES).unwrap());
 }
 
 #[test]

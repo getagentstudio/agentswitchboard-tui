@@ -69,6 +69,7 @@ name = "agentstudio-link-core"
 version = "0.1.0"
 dependencies = [
  "agentstudio-link-wire",
+ "agentstudio-test-support",
  "hegeltest",
 ]
 
@@ -91,6 +92,7 @@ dependencies = [
 name = "agentstudio-link-wire"
 version = "0.1.0"
 dependencies = [
+ "agentstudio-test-support",
  "hegeltest",
  "thiserror 2.0.21",
 ]
@@ -100,6 +102,7 @@ name = "agentstudio-test-support"
 version = "0.1.0"
 dependencies = [
  "hegeltest",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

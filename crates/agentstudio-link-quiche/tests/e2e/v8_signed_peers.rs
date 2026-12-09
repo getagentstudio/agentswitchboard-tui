@@ -11,7 +11,7 @@ use agentstudio_link_wire::wire_limits::{
     DAEMON_TRACKED_MEMORY_BYTES, GATEWAY_TRACKED_MEMORY_BYTES,
 };
 
-use crate::support::native_rss_bytes;
+use crate::socket_harness::native_rss_bytes;
 
 fn spawn(program: &str, arguments: &[&str]) -> (Child, BufReader<ChildStdout>) {
     let mut child = Command::new(program)

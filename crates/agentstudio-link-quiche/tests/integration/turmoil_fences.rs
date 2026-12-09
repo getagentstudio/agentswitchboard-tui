@@ -19,7 +19,7 @@ use agentstudio_link_wire::{
     encode_link_frame,
 };
 
-use crate::turmoil_link::{
+use crate::turmoil_harness::{
     ScriptedRouter, collect_live, dial, frame, hello, next, page, page_frame, screen, session,
     simulation, start_daemon, wait_for_follow_after, wait_for_read, write_events,
 };

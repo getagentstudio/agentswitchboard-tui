@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use agentstudio_link_wire::{ConnectionNumber, PageEnd, RequestId};
 use futures_util::FutureExt;
 
@@ -25,8 +23,13 @@ fn small_outputs_sent_to_a_shim_that_never_reads_stop_at_the_ceiling() {
     let fit = GATEWAY_OUTPUT_QUEUE_BYTES / each;
     let mut taken = 0;
     for index in 0..(fit as u64 + 1_000) {
-        if queue.send(small(index)).is_ok() {
-            taken += 1;
+        match queue.send(small(index)) {
+            Ok(()) => taken += 1,
+            Err(refused) => assert_eq!(
+                refused,
+                QueueAtCeiling(small(index)),
+                "a refused output is handed back whole"
+            ),
         }
         assert!(
             queue.queued_bytes() <= GATEWAY_OUTPUT_QUEUE_BYTES,

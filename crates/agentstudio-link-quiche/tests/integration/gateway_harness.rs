@@ -156,7 +156,7 @@ impl Connection {
             self.number,
             LinkMessage::PageEnd(PageEnd::Whole {
                 as_of: 1,
-                item_count: items.len() as u32,
+                item_count: u32::try_from(items.len()).unwrap(),
             }),
         ));
         self.deliver(stream, bytes, true);

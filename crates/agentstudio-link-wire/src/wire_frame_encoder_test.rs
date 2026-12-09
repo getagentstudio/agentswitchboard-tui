@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use hegel::TestCase;
 use hegel::generators as gs;
 
@@ -10,6 +8,7 @@ use crate::wire_messages::{
     ConnectionNumber, EventNumber, FollowEvent, FollowRequest, PageRequest, RequestId,
     StreamHeader, SwitchNumber, WireVersion,
 };
+use agentstudio_test_support::{ReachTracker, campaign_settings};
 
 fn frame(message: LinkMessage) -> LinkFrame {
     LinkFrame {
@@ -126,10 +125,57 @@ fn a_version_refusal_and_a_command_stream_refusal_are_their_own_messages() {
     }
 }
 
+/// Every branch the codec round-trip campaign must reach: each message kind,
+/// each page ending kind, and each field at its contract limit.
+const CODEC_REACH: &[&str] = &[
+    "message: stream open",
+    "message: hello",
+    "message: hello accepted",
+    "message: control refused",
+    "message: switch",
+    "message: stream refused",
+    "message: page request",
+    "message: page item",
+    "message: page end",
+    "message: follow request",
+    "message: follow event",
+    "message: follow end",
+    "page end: whole",
+    "page end: refused",
+    "page end: expired",
+    "page end: cancelled",
+    "page end: failed",
+    "router frame at the 512 KiB limit",
+    "session id at its byte limit",
+    "search text at its byte limit",
+    "a stream split inside a frame",
+];
+
+/// A length over the whole contract domain `0..=max`: small, exactly at the
+/// limit, or anywhere up to it, so the limit itself is always reachable.
+fn drawn_length(tc: &TestCase, max: usize) -> usize {
+    match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => tc.draw(gs::integers::<usize>().max_value(64.min(max))),
+        1 => max,
+        _ => tc.draw(gs::integers::<usize>().max_value(max)),
+    }
+}
+
+/// Text whose UTF-8 is at most `max_bytes`: any Unicode text short enough,
+/// or ASCII of a drawn length up to and including the limit.
+fn drawn_text(tc: &TestCase, max_bytes: usize) -> String {
+    if tc.draw(gs::booleans()) {
+        tc.draw(gs::text().max_size(max_bytes / 4))
+    } else {
+        let fill = char::from(tc.draw(gs::integers::<u8>().min_value(b' ').max_value(b'~')));
+        std::iter::repeat_n(fill, drawn_length(tc, max_bytes)).collect()
+    }
+}
+
 #[hegel::composite]
 fn session_refs(tc: &TestCase) -> SessionRef {
     SessionRef {
-        session_id: tc.draw(gs::text().max_size(MAX_SESSION_ID_BYTES / 4)),
+        session_id: drawn_text(tc, MAX_SESSION_ID_BYTES),
         history: tc.draw(gs::integers::<u64>()),
     }
 }
@@ -144,9 +190,60 @@ fn screen_focuses(tc: &TestCase) -> ScreenFocus {
 
 #[hegel::composite]
 fn router_frames(tc: &TestCase) -> RouterFrame {
-    let len = tc.draw(gs::integers::<usize>().max_value(2048));
+    let len = drawn_length(tc, MAX_ROUTER_FRAME_BYTES);
     let fill = tc.draw(gs::integers::<u8>());
     RouterFrame::new(vec![fill; len]).unwrap()
+}
+
+#[hegel::composite]
+fn page_ends(tc: &TestCase) -> PageEnd {
+    match tc.draw(gs::integers::<u8>().max_value(4)) {
+        0 => PageEnd::Whole {
+            as_of: tc.draw(gs::integers::<u64>()),
+            item_count: tc.draw(gs::integers::<u32>()),
+        },
+        1 => PageEnd::Refused {
+            reason: tc.draw(gs::sampled_from(vec![
+                PageRefusalReason::NotAdmitted,
+                PageRefusalReason::UnknownSession,
+                PageRefusalReason::BadRequest,
+            ])),
+        },
+        2 => PageEnd::Expired,
+        3 => PageEnd::Cancelled,
+        _ => PageEnd::Failed {
+            reason: tc.draw(gs::sampled_from(vec![
+                PageFailureReason::RouterUnreachable,
+                PageFailureReason::NoProgress,
+                PageFailureReason::DeadlinePassed,
+                PageFailureReason::BadFrame,
+            ])),
+        },
+    }
+}
+
+#[hegel::composite]
+fn page_queries(tc: &TestCase) -> PageQuery {
+    match tc.draw(gs::integers::<u8>().max_value(3)) {
+        0 => PageQuery::History {
+            range: PageRange::Newest {
+                max_items: tc.draw(gs::integers::<u16>()),
+            },
+        },
+        1 => PageQuery::History {
+            range: PageRange::Before {
+                cursor: EventNumber(tc.draw(gs::integers::<u64>())),
+                as_of: EventNumber(tc.draw(gs::integers::<u64>())),
+                max_items: tc.draw(gs::integers::<u16>()),
+            },
+        },
+        2 => PageQuery::Search {
+            text: drawn_text(tc, MAX_SEARCH_TEXT_BYTES),
+        },
+        _ => PageQuery::Inspect {
+            event: EventNumber(tc.draw(gs::integers::<u64>())),
+        },
+    }
 }
 
 #[hegel::composite]
@@ -176,43 +273,11 @@ fn link_messages(tc: &TestCase) -> LinkMessage {
         6 => LinkMessage::PageRequest(PageRequest {
             request_id: RequestId(tc.draw(gs::integers::<u64>())),
             session: tc.draw(session_refs()),
-            query: match tc.draw(gs::integers::<u8>().max_value(3)) {
-                0 => PageQuery::History {
-                    range: PageRange::Newest {
-                        max_items: tc.draw(gs::integers::<u16>()),
-                    },
-                },
-                1 => PageQuery::History {
-                    range: PageRange::Before {
-                        cursor: EventNumber(tc.draw(gs::integers::<u64>())),
-                        as_of: EventNumber(tc.draw(gs::integers::<u64>())),
-                        max_items: tc.draw(gs::integers::<u16>()),
-                    },
-                },
-                2 => PageQuery::Search {
-                    text: tc.draw(gs::text().max_size(MAX_SEARCH_TEXT_BYTES / 4)),
-                },
-                _ => PageQuery::Inspect {
-                    event: EventNumber(tc.draw(gs::integers::<u64>())),
-                },
-            },
+            query: tc.draw(page_queries()),
             focus: tc.draw(screen_focuses()),
         }),
         7 => LinkMessage::PageItem(tc.draw(router_frames())),
-        8 => LinkMessage::PageEnd(tc.draw(gs::sampled_from(vec![
-            PageEnd::Whole {
-                as_of: 5,
-                item_count: 2,
-            },
-            PageEnd::Refused {
-                reason: PageRefusalReason::BadRequest,
-            },
-            PageEnd::Expired,
-            PageEnd::Cancelled,
-            PageEnd::Failed {
-                reason: PageFailureReason::NoProgress,
-            },
-        ]))),
+        8 => LinkMessage::PageEnd(tc.draw(page_ends())),
         9 => LinkMessage::FollowRequest(FollowRequest {
             session: tc.draw(session_refs()),
             start: if tc.draw(gs::booleans()) {
@@ -246,10 +311,82 @@ fn link_frames(tc: &TestCase) -> LinkFrame {
     }
 }
 
+/// The reach labels one round-tripped frame proves.
+fn frame_labels(frame: &LinkFrame) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    let session_at_limit = |session: &SessionRef| session.session_id.len() == MAX_SESSION_ID_BYTES;
+    let frame_at_limit = |frame: &RouterFrame| frame.len() == MAX_ROUTER_FRAME_BYTES;
+    match &frame.message {
+        LinkMessage::StreamOpen(_) => labels.push("message: stream open"),
+        LinkMessage::Hello => labels.push("message: hello"),
+        LinkMessage::HelloAccepted => labels.push("message: hello accepted"),
+        LinkMessage::ControlRefused(_) => labels.push("message: control refused"),
+        LinkMessage::Switch(focus) => {
+            labels.push("message: switch");
+            if session_at_limit(&focus.session) {
+                labels.push("session id at its byte limit");
+            }
+        }
+        LinkMessage::StreamRefused(_) => labels.push("message: stream refused"),
+        LinkMessage::PageRequest(request) => {
+            labels.push("message: page request");
+            if session_at_limit(&request.session) || session_at_limit(&request.focus.session) {
+                labels.push("session id at its byte limit");
+            }
+            if matches!(&request.query, PageQuery::Search { text } if text.len() == MAX_SEARCH_TEXT_BYTES)
+            {
+                labels.push("search text at its byte limit");
+            }
+        }
+        LinkMessage::PageItem(item) => {
+            labels.push("message: page item");
+            if frame_at_limit(item) {
+                labels.push("router frame at the 512 KiB limit");
+            }
+        }
+        LinkMessage::PageEnd(end) => {
+            labels.push("message: page end");
+            labels.push(match end {
+                PageEnd::Whole { .. } => "page end: whole",
+                PageEnd::Refused { .. } => "page end: refused",
+                PageEnd::Expired => "page end: expired",
+                PageEnd::Cancelled => "page end: cancelled",
+                PageEnd::Failed { .. } => "page end: failed",
+            });
+        }
+        LinkMessage::FollowRequest(request) => {
+            labels.push("message: follow request");
+            if session_at_limit(&request.session) || session_at_limit(&request.focus.session) {
+                labels.push("session id at its byte limit");
+            }
+        }
+        LinkMessage::FollowEvent(event) => {
+            labels.push("message: follow event");
+            if frame_at_limit(&event.frame) {
+                labels.push("router frame at the 512 KiB limit");
+            }
+        }
+        LinkMessage::FollowEnd(_) => labels.push("message: follow end"),
+    }
+    labels
+}
+
 /// Encoding then decoding gives back every frame unchanged, however the
-/// stream's bytes are split into parts.
-#[hegel::test(test_cases = 300)]
-fn frames_round_trip_across_any_split_of_the_stream(tc: TestCase) {
+/// stream's bytes are split into parts, over the whole contract domain: every
+/// message and ending kind, Router frames up to 512 KiB and text fields up to
+/// their byte limits. The campaign fails unless every kind and limit was
+/// round-tripped.
+#[test]
+fn frames_round_trip_across_any_split_of_the_stream() {
+    let mut reach = ReachTracker::new(CODEC_REACH);
+    hegel::Hegel::new(|tc| frames_round_trip(&tc, &mut reach))
+        .settings(campaign_settings("wire codec round trip", 300))
+        .run();
+    println!("wire codec round-trip reach: {reach:?}");
+    reach.assert_all_reached();
+}
+
+fn frames_round_trip(tc: &TestCase, reach: &mut ReachTracker) {
     let frames = tc.draw(gs::vecs(link_frames()).max_size(6));
     let stream: Vec<u8> = frames
         .iter()
@@ -261,10 +398,20 @@ fn frames_round_trip_across_any_split_of_the_stream(tc: TestCase) {
     let mut decoder = LinkFrameDecoder::new();
     let mut decoded = Vec::new();
     let mut start = 0;
+    let mut split_inside_a_frame = false;
     for cut in cut_points.into_iter().chain([stream.len()]) {
         decoded.extend(decoder.feed(&stream[start..cut]).unwrap());
+        split_inside_a_frame |= decoder.has_partial_frame();
         start = cut;
     }
     decoder.finish().unwrap();
     assert_eq!(decoded, frames);
+    for frame in &frames {
+        for label in frame_labels(frame) {
+            reach.mark(label);
+        }
+    }
+    if split_inside_a_frame {
+        reach.mark("a stream split inside a frame");
+    }
 }

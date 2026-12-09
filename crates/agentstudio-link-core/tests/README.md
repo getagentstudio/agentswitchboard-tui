@@ -5,6 +5,10 @@
   Hegel state-machine tests against an independent oracle written from the
   rules (R9–R19, R30, A29), checked after every step, plus one pinned
   sequence per wrong build the plan names (`v5_pinned_wrong_builds.rs`).
+  The gateway-pages campaign is `v5_gateway_pages.rs` (the state machine
+  and connection rules), `v5_page_model.rs` (the oracle and required reach)
+  and `v5_page_steps.rs` (the page steps); `v5_follow.rs` and `v5_offer.rs`
+  hold the follow and offer campaigns.
 
 V5 needs no socket, screen or configuration; the clock is passed in. What it
 does not prove (V5 `unverified`): anything quiche does and all real timing
@@ -16,5 +20,13 @@ Run (signed by the workspace runner):
 cargo nextest run -p agentstudio-link-core --test integration
 ```
 
-Reach receipts: each rule records `tc.event("reach: …")`; set
-`HEGEL_STATISTICS=1` to print them.
+Reach: each campaign owns an `agentstudio_test_support::ReachTracker` across
+every generated case, marks a label only after the assertion that decides
+it, prints the counts and ends with `assert_all_reached()`, so a branch the
+generators stop reaching fails the run. Standalone pinned cases never count
+toward it.
+
+Seeds: each campaign prints `hegel seed=<n>`; it runs `HEGEL_SEED` when set,
+else `agentstudio_test_support::DEFAULT_CAMPAIGN_SEED`. Replay a failure, or
+take a multi-seed receipt, with
+`HEGEL_SEED=<n> cargo nextest run -p agentstudio-link-core --test integration`.

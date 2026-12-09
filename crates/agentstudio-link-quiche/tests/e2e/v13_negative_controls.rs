@@ -14,8 +14,8 @@ use agentstudio_link_wire::{
     RequestId, encode_link_frame,
 };
 
-use crate::relay::PHONE_PATH;
-use crate::support::{LinkPair, ScriptedSessions, focus, item, newest_page, session};
+use crate::shaped_relay::PHONE_PATH;
+use crate::socket_harness::{LinkPair, ScriptedSessions, focus, item, newest_page, session};
 use crate::v8_shaped_path::switch_on_the_slowed_path;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -350,7 +350,10 @@ async fn v13_without_the_local_wake_a_stalled_page_never_completes() {
     );
     let interval = first.at.as_millis() - product.resumed_at.as_millis();
     println!("packet-free interval from room returning to the first resumed read: {interval} ms");
-    assert!(interval <= PROGRESS_BOUND.as_millis() as u64, "{product:?}");
+    assert!(
+        interval <= u64::try_from(PROGRESS_BOUND.as_millis()).unwrap(),
+        "{product:?}"
+    );
     assert!(
         product.completed,
         "product build: the page completes on local room (A11)"

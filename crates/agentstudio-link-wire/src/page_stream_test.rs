@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use hegel::TestCase;
 use hegel::generators as gs;
 
@@ -238,12 +236,11 @@ fn empty_items_take_room_and_a_page_of_them_is_refused_within_its_room() {
 #[hegel::test(test_cases = 100)]
 fn a_page_never_holds_more_than_its_room(tc: TestCase) {
     let sizes = tc.draw(gs::vecs(gs::integers::<usize>().max_value(200_000)).max_size(6));
-    let items: Vec<RouterFrame> = sizes
-        .iter()
-        .enumerate()
-        .map(|(index, size)| item(index as u8, *size))
+    let items: Vec<RouterFrame> = (0u8..)
+        .zip(&sizes)
+        .map(|(index, size)| item(index, *size))
         .collect();
-    let end = whole(items.len() as u32);
+    let end = whole(u32::try_from(items.len()).unwrap());
     // Each frame must fit what the items held leave, and each item with its
     // slot must fit too; each item held takes its bytes and a slot.
     let mut fits = true;
@@ -289,24 +286,58 @@ fn a_page_never_holds_more_than_its_room(tc: TestCase) {
 /// then a clean finish yields a page; any cut of those bytes yields none.
 #[hegel::test(test_cases = 200)]
 fn a_page_is_checked_only_when_every_byte_arrived_before_a_clean_finish(tc: TestCase) {
-    let count = tc.draw(gs::integers::<usize>().max_value(5));
+    let count = tc.draw(gs::integers::<u8>().max_value(5));
     let items: Vec<RouterFrame> = (0..count)
-        .map(|index| item(index as u8, tc.draw(gs::integers::<usize>().max_value(300))))
+        .map(|index| item(index, tc.draw(gs::integers::<usize>().max_value(300))))
         .collect();
-    let bytes = page_bytes(&items, whole(count as u32));
+    let end = whole(u32::from(count));
+    let frame_lengths: Vec<usize> = items
+        .iter()
+        .map(|item| encoded(LinkMessage::PageItem(item.clone())).len())
+        .chain([encoded(LinkMessage::PageEnd(end.clone())).len()])
+        .collect();
+    let bytes = page_bytes(&items, end.clone());
     let delivered = tc.draw(gs::integers::<usize>().max_value(bytes.len()));
     let mut reader = PageStreamReader::new(ConnectionNumber(1));
     reader.on_bytes(&bytes[..delivered]).unwrap();
     let result = reader.on_fin();
     if delivered == bytes.len() {
-        assert_eq!(
-            result.unwrap(),
-            CheckedPage {
-                items,
-                end: whole(count as u32)
-            }
-        );
+        assert_eq!(result.unwrap(), CheckedPage { items, end });
     } else {
-        assert!(result.is_err(), "a cut page must never check");
+        assert_eq!(
+            result,
+            Err(cut_page_refusal(&frame_lengths, delivered)),
+            "a page cut after {delivered} of {} bytes must never check",
+            bytes.len()
+        );
     }
+}
+
+/// The exact refusal for a page whose stream finished after `delivered`
+/// bytes of frames with these encoded lengths: no ending if it stopped
+/// between frames, otherwise the frame it stopped inside, truncated in its
+/// length prefix or in its body.
+fn cut_page_refusal(frame_lengths: &[usize], delivered: usize) -> FramingError {
+    let mut frame_start = 0;
+    for &frame_len in frame_lengths {
+        if delivered == frame_start {
+            return FramingError::MissingEnding;
+        }
+        if delivered < frame_start + frame_len {
+            let into_frame = delivered - frame_start;
+            return if into_frame < LENGTH_PREFIX_BYTES {
+                FramingError::TruncatedFrame {
+                    received: into_frame,
+                    expected: LENGTH_PREFIX_BYTES,
+                }
+            } else {
+                FramingError::TruncatedFrame {
+                    received: into_frame - LENGTH_PREFIX_BYTES,
+                    expected: frame_len - LENGTH_PREFIX_BYTES,
+                }
+            };
+        }
+        frame_start += frame_len;
+    }
+    FramingError::MissingEnding
 }

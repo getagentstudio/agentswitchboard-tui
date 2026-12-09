@@ -54,7 +54,9 @@ impl WindowProfile {
     /// W/2 - P, where P is three unread page streams and a closing follow.
     pub fn control_reserve_bytes(self) -> i64 {
         let unread = (PAGE_READING_SLOTS as u64 + 1) * self.stream_window_bytes();
-        self.connection_window_bytes() as i64 / 2 - unread as i64
+        // Both are a few MiB at most, far inside i64.
+        let half_window = i64::try_from(self.connection_window_bytes() / 2).unwrap_or(i64::MAX);
+        half_window.saturating_sub(i64::try_from(unread).unwrap_or(i64::MAX))
     }
 }
 

@@ -75,6 +75,13 @@ enum FrameState {
     Skipping { declared: usize, remaining: usize },
 }
 
+/// Takes up to `count` bytes off the front of `input`: all of it if shorter.
+fn take_front<'bytes>(input: &mut &'bytes [u8], count: usize) -> &'bytes [u8] {
+    let (front, rest) = input.split_at(count.min(input.len()));
+    *input = rest;
+    front
+}
+
 /// One step of reading frames.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NextFrame {
@@ -130,21 +137,22 @@ impl LinkFrameDecoder {
         while !input.is_empty() {
             match self.state {
                 FrameState::Prefix => {
-                    let wanted = LENGTH_PREFIX_BYTES - self.prefix_filled;
-                    let taken = wanted.min(input.len());
-                    self.prefix[self.prefix_filled..self.prefix_filled + taken]
-                        .copy_from_slice(&input[..taken]);
-                    self.prefix_filled += taken;
-                    *input = &input[taken..];
+                    let unfilled = self
+                        .prefix
+                        .get_mut(self.prefix_filled..)
+                        .unwrap_or_default();
+                    let taken = take_front(input, unfilled.len());
+                    if let Some(slots) = unfilled.get_mut(..taken.len()) {
+                        slots.copy_from_slice(taken);
+                    }
+                    self.prefix_filled += taken.len();
                     if self.prefix_filled == LENGTH_PREFIX_BYTES {
                         self.begin_body(room, current)?;
                     }
                 }
                 FrameState::Reading { expected } => {
-                    let wanted = expected - self.body.len();
-                    let taken = wanted.min(input.len());
-                    self.body.extend_from_slice(&input[..taken]);
-                    *input = &input[taken..];
+                    let taken = take_front(input, expected - self.body.len());
+                    self.body.extend_from_slice(taken);
                     if self.body.len() == expected {
                         let body = std::mem::take(&mut self.body);
                         self.end_frame();
@@ -152,14 +160,13 @@ impl LinkFrameDecoder {
                     }
                 }
                 FrameState::Head { declared, room } => {
-                    let wanted = FRAME_HEAD_BYTES - self.body.len();
-                    let taken = wanted.min(input.len());
-                    self.body.extend_from_slice(&input[..taken]);
-                    *input = &input[taken..];
-                    if self.body.len() == FRAME_HEAD_BYTES {
-                        let mut named = [0; 8];
-                        named.copy_from_slice(&self.body[ENVELOPE_LENGTH_BYTES + 2..]);
-                        let named = ConnectionNumber(u64::from_be_bytes(named));
+                    let taken = take_front(input, FRAME_HEAD_BYTES - self.body.len());
+                    self.body.extend_from_slice(taken);
+                    if let Some(named) = self.body.last_chunk::<8>()
+                        && self.body.len() == FRAME_HEAD_BYTES
+                    {
+                        // The head ends with the connection number it names.
+                        let named = ConnectionNumber(u64::from_be_bytes(*named));
                         if current.is_none_or(|current| current == named) {
                             return Err(FramingError::OverPageRoom { declared, room });
                         }
@@ -178,9 +185,7 @@ impl LinkFrameDecoder {
                     declared,
                     remaining,
                 } => {
-                    let taken = remaining.min(input.len());
-                    *input = &input[taken..];
-                    let remaining = remaining - taken;
+                    let remaining = remaining - take_front(input, remaining).len();
                     self.state = FrameState::Skipping {
                         declared,
                         remaining,
@@ -296,8 +301,10 @@ pub fn decode_link_body(body: &[u8]) -> Result<LinkFrame, FramingError> {
             len: router_bytes.len(),
         });
     }
+    // The reader above already took the envelope's own length.
+    let (_, envelope_fields) = envelope_bytes.split_at(ENVELOPE_LENGTH_BYTES);
     let mut envelope = EnvelopeReader {
-        bytes: &envelope_bytes[ENVELOPE_LENGTH_BYTES..],
+        bytes: envelope_fields,
     };
     let version = WireVersion(envelope.u16()?);
     let connection = ConnectionNumber(envelope.u64()?);
@@ -456,30 +463,32 @@ struct EnvelopeReader<'bytes> {
 
 impl<'bytes> EnvelopeReader<'bytes> {
     fn take(&mut self, count: usize) -> Result<&'bytes [u8], FramingError> {
-        if self.bytes.len() < count {
-            return Err(FramingError::MalformedEnvelope("envelope ends early"));
-        }
-        let (taken, rest) = self.bytes.split_at(count);
+        let (taken, rest) = self
+            .bytes
+            .split_at_checked(count)
+            .ok_or(FramingError::MalformedEnvelope("envelope ends early"))?;
         self.bytes = rest;
         Ok(taken)
     }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], FramingError> {
+        let (taken, rest) = self
+            .bytes
+            .split_first_chunk::<N>()
+            .ok_or(FramingError::MalformedEnvelope("envelope ends early"))?;
+        self.bytes = rest;
+        Ok(*taken)
+    }
     fn u8(&mut self) -> Result<u8, FramingError> {
-        Ok(self.take(1)?[0])
+        Ok(u8::from_be_bytes(self.array()?))
     }
     fn u16(&mut self) -> Result<u16, FramingError> {
-        let mut value = [0; 2];
-        value.copy_from_slice(self.take(2)?);
-        Ok(u16::from_be_bytes(value))
+        Ok(u16::from_be_bytes(self.array()?))
     }
     fn u32(&mut self) -> Result<u32, FramingError> {
-        let mut value = [0; 4];
-        value.copy_from_slice(self.take(4)?);
-        Ok(u32::from_be_bytes(value))
+        Ok(u32::from_be_bytes(self.array()?))
     }
     fn u64(&mut self) -> Result<u64, FramingError> {
-        let mut value = [0; 8];
-        value.copy_from_slice(self.take(8)?);
-        Ok(u64::from_be_bytes(value))
+        Ok(u64::from_be_bytes(self.array()?))
     }
     fn text(&mut self, max_bytes: usize) -> Result<String, FramingError> {
         let len = usize::from(self.u16()?);

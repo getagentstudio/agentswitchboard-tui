@@ -9,13 +9,20 @@ use crate::cargo_metadata_model::{
 };
 
 /// Each workspace crate and the workspace crates its normal/build edges may reach.
-/// Lowest layer first: contract -> gateway -> gateway proof.
+/// Lowest layer first: contract -> gateway -> gateway proof, and the M3 link
+/// stack wire -> core (the pure machines) -> quiche (the transport adapters).
 const LAYER_POLICY: &[(&str, &[&str])] = &[
     ("agentstudio-gateway-contract", &[]),
     ("agentstudio-gateway", &["agentstudio-gateway-contract"]),
     (
         "agentstudio-gateway-proof",
         &["agentstudio-gateway-contract", "agentstudio-gateway"],
+    ),
+    ("agentstudio-link-wire", &[]),
+    ("agentstudio-link-core", &["agentstudio-link-wire"]),
+    (
+        "agentstudio-link-quiche",
+        &["agentstudio-link-wire", "agentstudio-link-core"],
     ),
     ("agentstudio-test-support", &[]),
     ("workspace-architecture-check", &[]),
@@ -250,6 +257,30 @@ fn a_dev_edge_does_not_hide_a_build_edge_to_the_same_crate() {
             ..
         })
     ));
+}
+
+#[test]
+fn the_link_machines_may_not_reach_their_transport_adapters() {
+    let link_stack = &[
+        "agentstudio-link-wire",
+        "agentstudio-link-core",
+        "agentstudio-link-quiche",
+    ];
+    for (source, destination) in [
+        ("agentstudio-link-core", "agentstudio-link-quiche"),
+        ("agentstudio-link-wire", "agentstudio-link-core"),
+    ] {
+        let metadata = fixture_metadata(link_stack, source, destination, &[None]);
+        assert_eq!(
+            WorkspaceEdges::from_metadata(&metadata).check_layers(LAYER_POLICY),
+            Err(LayerViolation::UpwardEdge {
+                source_name: source.to_owned(),
+                destination_name: destination.to_owned(),
+                kind: DependencyKind::Normal,
+            }),
+            "{source} -> {destination}"
+        );
+    }
 }
 
 #[test]

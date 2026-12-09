@@ -20,7 +20,7 @@ impl DaemonLink {
     pub fn read(&mut self, transport: &mut dyn LinkTransport, source: &mut dyn ScriptedSource) {
         for stream_id in transport.readable() {
             while let Ok((len, fin)) = transport.stream_recv(stream_id, &mut self.read_buffer) {
-                let bytes = self.read_buffer[..len].to_vec();
+                let bytes = self.read_buffer.get(..len).unwrap_or_default().to_vec();
                 self.stream_bytes(stream_id, &bytes, transport, source);
                 if fin || len == 0 {
                     break;
@@ -118,8 +118,10 @@ impl DaemonLink {
             }
             match sent {
                 Ok(sent) if sent < write.bytes.len() => {
-                    self.offers
-                        .requeue_front(write.stream_id, write.bytes[sent..].to_vec());
+                    self.offers.requeue_front(
+                        write.stream_id,
+                        write.bytes.get(sent..).unwrap_or_default().to_vec(),
+                    );
                 }
                 Ok(_) => {}
                 Err(TransportError::Done) => {
@@ -280,7 +282,8 @@ impl DaemonLink {
             }
             match sent {
                 Ok(sent) if sent < bytes.len() => {
-                    self.direct_writes.insert(stream_id, bytes[sent..].to_vec());
+                    self.direct_writes
+                        .insert(stream_id, bytes.get(sent..).unwrap_or_default().to_vec());
                 }
                 Ok(_) => {}
                 Err(TransportError::Done) => {

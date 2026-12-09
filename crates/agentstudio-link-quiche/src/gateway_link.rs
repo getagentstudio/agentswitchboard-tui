@@ -17,14 +17,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use agentstudio_link_core::{
-    ConnectionMachine, FollowEffect, FollowMachine, LinkInstant, PageAskRefusal, PageTable,
-    WitnessAnswer,
+    ConnectionMachine, FollowMachine, LinkInstant, PageAskRefusal, PageTable,
 };
 use agentstudio_link_wire::{
-    CURRENT_WIRE_VERSION, CheckedPage, ConnectionNumber, ControlRefusal, EventNumber, FollowEnd,
-    FramingError, LinkFrame, LinkFrameDecoder, LinkMessage, PageEnd, PageQuery, PageRequest,
-    PageStreamReader, RequestId, RouterFrame, ScreenFocus, SessionRef, WireVersion,
-    encode_link_frame,
+    CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, FramingError, LinkFrame, LinkFrameDecoder,
+    LinkMessage, PageQuery, PageRequest, PageStreamReader, RequestId, ScreenFocus, SessionRef,
+    WireVersion, encode_link_frame,
 };
 
 use agentstudio_link_core::ended_ids::FORGOTTEN_ID_RANGES_MAX_BYTES;
@@ -42,74 +40,7 @@ use agentstudio_link_wire::wire_messages::{MAX_SEARCH_TEXT_BYTES, MAX_SESSION_ID
 use crate::link_clock::LinkClock;
 use crate::negative_controls::NegativeControls;
 use crate::output_queue::{GatewayOutputs, OutputQueue, QueueAtCeiling, output_queue};
-
-/// What the shim (or a test harness standing in for it) asks of the link.
-#[derive(Clone, Debug)]
-pub enum GatewayCommand {
-    RequestPage(PageRequest),
-    CancelPage(RequestId),
-    /// Open the live follow for a session after a witnessed baseline.
-    OpenFollow {
-        session: SessionRef,
-        after: EventNumber,
-        focus: ScreenFocus,
-    },
-    Switch(ScreenFocus),
-    /// The screen's consumer stops reading this page (a stalled reader).
-    PausePageReading(RequestId),
-    /// Room returns locally for this page.
-    ResumePageReading(RequestId),
-    PauseFollowReading,
-    ResumeFollowReading,
-    Witness(WitnessAnswer),
-    ReportLost,
-    BaselineWitnessed {
-        history: u64,
-        cut: EventNumber,
-    },
-    /// The gateway has decided the current connection is lost (silence or
-    /// blackout); nothing more from it is shown.
-    AbandonConnection,
-}
-
-/// What the link hands back to the shim.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GatewayOutput {
-    HelloAccepted {
-        connection: ConnectionNumber,
-    },
-    ControlRefused(ControlRefusal),
-    /// A whole, checked page; at most once per request (with the fence).
-    PagePublished {
-        request: RequestId,
-        connection: ConnectionNumber,
-        page: CheckedPage,
-    },
-    PageEnded {
-        request: RequestId,
-        end: PageEnd,
-    },
-    /// The gateway did not take this ask, for the reason named (R17):
-    /// `GATEWAY_PAGE_ASKS_IN_FLIGHT` asks are already in flight, or the
-    /// number is at or below the replay floor. Nothing was asked of the
-    /// daemon and no ending will follow.
-    PageAskRefused {
-        request: RequestId,
-        reason: PageAskRefusal,
-    },
-    LiveEvent {
-        event: EventNumber,
-        frame: RouterFrame,
-    },
-    /// The follow's named ending as it arrived on the current connection,
-    /// before the follow machine acts on it.
-    FollowEnded(FollowEnd),
-    Follow(FollowEffect),
-    ConnectionLost {
-        connection: ConnectionNumber,
-    },
-    FrameRefused(FramingError),
-}
+use crate::shim_messages::{GatewayCommand, GatewayOutput};
 
 /// Counters a check can read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

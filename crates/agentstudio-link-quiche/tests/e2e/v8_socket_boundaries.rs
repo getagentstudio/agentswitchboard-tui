@@ -1,0 +1,290 @@
+//! V8 at the socket boundaries: exact body sizes and clean endings, source
+//! release time apart from transport renewal time, and each window profile
+//! completing a stalled page once with its effective settings recorded.
+
+use std::time::Duration;
+
+use agentstudio_link_quiche::{
+    DaemonCommand, GatewayCommand, GatewayOutput, NegativeControls, WindowProfile,
+};
+use agentstudio_link_wire::wire_limits::{MAX_LINK_BODY_BYTES, RELEASE_TIME};
+use agentstudio_link_wire::{
+    ConnectionNumber, FramingError, LinkFrame, LinkMessage, PageEnd, PageFailureReason, RequestId,
+    WireVersion, encode_link_frame,
+};
+use tokio::time::Instant;
+
+use crate::socket_harness::{
+    LinkPair, OUTCOME_LIMIT, ScriptedSessions, assert_memory, focus, item, newest_page,
+};
+
+fn page_bytes(messages: Vec<LinkMessage>) -> Vec<u8> {
+    messages
+        .into_iter()
+        .flat_map(|message| {
+            encode_link_frame(&LinkFrame {
+                version: WireVersion(1),
+                connection: ConnectionNumber(1),
+                message,
+            })
+            .unwrap()
+        })
+        .collect()
+}
+
+async fn raw_pair() -> LinkPair {
+    let mut source = ScriptedSessions::default();
+    source.raw_sessions.push("raw".to_owned());
+    let mut pair = LinkPair::start(
+        source,
+        WindowProfile::Narrow,
+        NegativeControls::none(),
+        NegativeControls::none(),
+    )
+    .await;
+    pair.hello_accepted().await;
+    pair
+}
+
+async fn raw_page(pair: &mut LinkPair, id: u64, bytes: Vec<u8>, fin: bool) {
+    pair.send(GatewayCommand::RequestPage(newest_page(
+        id,
+        "raw",
+        &focus(1, "raw"),
+    )));
+    pair.reads_started(&[RequestId(id)]).await;
+    pair.daemon.send(DaemonCommand::RawPageBytes {
+        request: RequestId(id),
+        bytes,
+        fin,
+    });
+}
+
+async fn frame_refusal(pair: &mut LinkPair) -> Option<FramingError> {
+    pair.expect(|output| match output {
+        GatewayOutput::FrameRefused(error) => Some(error.clone()),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_a_516_kib_body_is_read_whole_and_one_byte_more_is_refused_before_memory() {
+    // Exactly 516 KiB after the length: read whole (the layered limits let
+    // it through); its content is not a valid page frame, so the page fails
+    // its check and nothing is shown.
+    let mut pair = raw_pair().await;
+    let mut exact = u32::try_from(MAX_LINK_BODY_BYTES)
+        .unwrap()
+        .to_be_bytes()
+        .to_vec();
+    exact.extend(std::iter::repeat_n(0u8, MAX_LINK_BODY_BYTES));
+    raw_page(&mut pair, 1, exact, true).await;
+    let refusal = frame_refusal(&mut pair).await;
+    assert!(
+        !matches!(refusal, Some(FramingError::OversizedLinkBody { .. })),
+        "516 KiB is within the limit: {refusal:?}"
+    );
+    assert!(
+        pair.gateway.stats().peak_tracked_bytes >= MAX_LINK_BODY_BYTES,
+        "the whole body was set aside and read"
+    );
+    assert!(pair.gateway.stats().publications.is_empty());
+
+    let mut pair = raw_pair().await;
+    let mut over = (u32::try_from(MAX_LINK_BODY_BYTES).unwrap() + 1)
+        .to_be_bytes()
+        .to_vec();
+    over.extend(std::iter::repeat_n(0u8, 32 * 1024));
+    raw_page(&mut pair, 2, over, false).await;
+    assert_eq!(
+        frame_refusal(&mut pair).await,
+        Some(FramingError::OversizedLinkBody {
+            declared: MAX_LINK_BODY_BYTES + 1
+        })
+    );
+    assert!(
+        pair.gateway.stats().peak_tracked_bytes < MAX_LINK_BODY_BYTES,
+        "refused before memory was set aside: peak {}",
+        pair.gateway.stats().peak_tracked_bytes
+    );
+    assert!(pair.gateway.stats().publications.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_only_an_ending_then_a_clean_finish_shows_a_page() {
+    let mut pair = raw_pair().await;
+    let item_frame = item(7, 4_000);
+    let whole = || {
+        page_bytes(vec![
+            LinkMessage::PageItem(item_frame.clone()),
+            LinkMessage::PageEnd(PageEnd::Whole {
+                as_of: 9,
+                item_count: 1,
+            }),
+        ])
+    };
+    // Clean: the ending frame, then a clean finish.
+    raw_page(&mut pair, 1, whole(), true).await;
+    let page = pair.published(1).await.expect("a clean page is shown");
+    assert_eq!(page.items, vec![item_frame.clone()], "byte for byte");
+
+    // Bytes after the ending frame: nothing of it is shown.
+    let mut trailing = whole();
+    trailing.push(0);
+    raw_page(&mut pair, 2, trailing, true).await;
+    assert_eq!(
+        pair.ended(2).await,
+        Some(PageEnd::Failed {
+            reason: PageFailureReason::BadFrame
+        })
+    );
+
+    // The ending frame with no clean finish (a reset): nothing shown.
+    raw_page(&mut pair, 3, whole(), false).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    pair.daemon.send(DaemonCommand::ResetPage {
+        request: RequestId(3),
+    });
+    assert_eq!(
+        pair.ended(3).await,
+        Some(PageEnd::Failed {
+            reason: PageFailureReason::BadFrame
+        })
+    );
+    let publications = pair.gateway.stats().publications;
+    assert_eq!(publications.get(&RequestId(1)), Some(&1));
+    assert_eq!(publications.get(&RequestId(2)), None);
+    assert_eq!(publications.get(&RequestId(3)), None);
+}
+
+/// Source release, transport renewal and the next page's publication, each
+/// timed on its own. On the tight-shared windows (64 KiB per stream,
+/// 192 KiB per connection) three stalled pages hold the whole connection
+/// allowance, so a fourth page's bytes can leave the daemon only once the
+/// gateway's library has accounted cancelled streams and renewed. quiche
+/// renews when less than half its window is left (`flowcontrol.rs:95`):
+/// one cancelled stream (64 KiB) is not enough, the second is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_source_release_time_and_transport_renewal_time_are_reported_apart() {
+    let source = ScriptedSessions::default().with_page("a", vec![100_000, 100_000]);
+    let mut pair = LinkPair::start(
+        source,
+        WindowProfile::TightShared,
+        NegativeControls::none(),
+        NegativeControls::none(),
+    )
+    .await;
+    println!("settings receipt: {}", pair.receipt.summary());
+    pair.hello_accepted().await;
+    let screen = focus(1, "a");
+    for id in 1..=3 {
+        pair.send(GatewayCommand::PausePageReading(RequestId(id)));
+        pair.send(GatewayCommand::RequestPage(newest_page(id, "a", &screen)));
+    }
+    pair.reads_started(&[RequestId(1), RequestId(2), RequestId(3)])
+        .await;
+    // The fourth waits for a reading place.
+    pair.send(GatewayCommand::RequestPage(newest_page(4, "a", &screen)));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    pair.send(GatewayCommand::CancelPage(RequestId(1)));
+    pair.reads_started(&[RequestId(4)]).await;
+    // Page 4 is asked and its read started, but the allowance has not come
+    // back: the transport accepts none of page 4's bytes.
+    let page_four_accepted = |pair: &LinkPair| {
+        pair.daemon
+            .stats()
+            .history_bytes_accepted
+            .get(&RequestId(4))
+            .copied()
+            .unwrap_or(0)
+    };
+    let blocked = page_four_accepted(&pair);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        page_four_accepted(&pair),
+        blocked,
+        "with the connection allowance spent, the transport accepts none of page 4"
+    );
+    let cancelled = Instant::now();
+    pair.send(GatewayCommand::CancelPage(RequestId(2)));
+    // Transport-accepted renewal: the first of page 4's bytes that
+    // `stream_send` returns as written, once the second cancel has let the
+    // gateway's library renew the connection allowance.
+    let renewal = loop {
+        if page_four_accepted(&pair) > blocked {
+            break cancelled.elapsed();
+        }
+        assert!(
+            cancelled.elapsed() < OUTCOME_LIMIT,
+            "the allowance never came back"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    };
+    pair.published(4).await.expect("the next page completes");
+    let shown = cancelled.elapsed();
+    pair.wait_until("the source read is cancelled", |pair| {
+        pair.source
+            .lock()
+            .unwrap()
+            .cancelled_at
+            .contains_key(&RequestId(2))
+    })
+    .await;
+    let release = pair.source.lock().unwrap().cancelled_at[&RequestId(2)] - cancelled;
+    println!(
+        "from the cancel: source release {release:?} (A9 bound {RELEASE_TIME:?}); \
+         transport-accepted renewal (page 4's first bytes accepted, {blocked} B before) \
+         {renewal:?}; next 200 KB page shown {shown:?}"
+    );
+    assert!(
+        release <= RELEASE_TIME,
+        "the scripted read is cancelled within the release time"
+    );
+    assert!(
+        renewal < shown,
+        "renewal is timed apart from the page's transfer and publication"
+    );
+    assert_memory(&pair);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_each_window_profile_completes_a_stalled_page_once_and_records_its_settings() {
+    for profile in [
+        WindowProfile::Narrow,
+        WindowProfile::Wide,
+        WindowProfile::TightShared,
+    ] {
+        let source = ScriptedSessions::default().with_page("a", vec![100_000, 100_000]);
+        let mut pair = LinkPair::start(
+            source,
+            profile,
+            NegativeControls::none(),
+            NegativeControls::none(),
+        )
+        .await;
+        println!("settings receipt: {}", pair.receipt.summary());
+        assert!(pair.receipt.is_bbr_v2_with_fixed_windows());
+        pair.hello_accepted().await;
+        pair.send(GatewayCommand::PausePageReading(RequestId(1)));
+        pair.send(GatewayCommand::RequestPage(newest_page(
+            1,
+            "a",
+            &focus(1, "a"),
+        )));
+        pair.reads_started(&[RequestId(1)]).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        pair.send(GatewayCommand::ResumePageReading(RequestId(1)));
+        let page = tokio::time::timeout(OUTCOME_LIMIT, pair.published(1)).await;
+        assert!(
+            matches!(page, Ok(Some(_))),
+            "{profile:?}: the stalled page completes"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            pair.gateway.stats().publications.get(&RequestId(1)),
+            Some(&1),
+            "{profile:?}: published once"
+        );
+    }
+}

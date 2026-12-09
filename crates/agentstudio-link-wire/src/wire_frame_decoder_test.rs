@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use hegel::TestCase;
 use hegel::generators as gs;
 
@@ -93,7 +91,7 @@ fn an_inner_router_frame_over_512_kib_is_refused_on_its_own() {
 #[test]
 fn a_384_kib_item_in_a_page_frame_is_carried_byte_for_byte_in_64_kib_parts() {
     let item: Vec<u8> = (0..MAX_ITEM_BYTES)
-        .map(|index| (index % 251) as u8)
+        .map(|index| u8::try_from(index % 251).unwrap())
         .collect();
     let sent = frame(LinkMessage::PageItem(
         RouterFrame::new(item.clone()).unwrap(),

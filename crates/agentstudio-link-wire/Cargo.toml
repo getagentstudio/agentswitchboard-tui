@@ -13,4 +13,5 @@ workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+agentstudio-test-support.workspace = true
 hegel.workspace = true

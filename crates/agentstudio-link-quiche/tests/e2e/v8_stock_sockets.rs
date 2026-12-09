@@ -15,7 +15,7 @@ use agentstudio_link_wire::{
     PageQuery, PageRequest, RequestId, encode_link_frame,
 };
 
-use crate::support::{LinkPair, ScriptedSessions, focus, item, newest_page, session};
+use crate::socket_harness::{LinkPair, ScriptedSessions, focus, item, newest_page, session};
 
 async fn product_pair(source: ScriptedSessions) -> LinkPair {
     let mut pair = LinkPair::start(

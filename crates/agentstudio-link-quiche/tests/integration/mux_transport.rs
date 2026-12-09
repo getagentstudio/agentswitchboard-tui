@@ -66,7 +66,8 @@ impl MuxTransport {
                 *self
                     .send_credit
                     .entry(frame.stream_id)
-                    .or_insert(STREAM_CREDIT) += u64::from_be_bytes(amount) as usize;
+                    .or_insert(STREAM_CREDIT) +=
+                    usize::try_from(u64::from_be_bytes(amount)).unwrap();
             }
             _ => {
                 let inbound = self.inbound.entry(frame.stream_id).or_default();
@@ -226,7 +227,7 @@ pub async fn write_frames(
         let mut encoded = Vec::with_capacity(13 + frame.bytes.len());
         encoded.extend_from_slice(&frame.stream_id.to_be_bytes());
         encoded.push(frame.kind);
-        encoded.extend_from_slice(&(frame.bytes.len() as u32).to_be_bytes());
+        encoded.extend_from_slice(&u32::try_from(frame.bytes.len()).unwrap().to_be_bytes());
         encoded.extend_from_slice(&frame.bytes);
         socket.write_all(&encoded).await?;
     }

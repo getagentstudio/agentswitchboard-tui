@@ -46,7 +46,9 @@ The rules those standards set here:
   simulations use Turmoil (`turmoil.workspace = true`, `=0.7.2`).
 - **Architecture.** Crate layers point down
   (`agentstudio-gateway-contract` → `agentstudio-gateway` →
-  `agentstudio-gateway-proof`); every new crate declares its layer in
+  `agentstudio-gateway-proof`, and `agentstudio-link-wire` →
+  `agentstudio-link-core` → `agentstudio-link-quiche`); every new crate
+  declares its layer in
   `crates/workspace-architecture-check/tests/integration/crate_layers.rs`.
   Module cycles never grow: see [Module Cycle Ratchet](#module-cycle-ratchet).
 - **Build hygiene.** Run Cargo through `cargo gc` (`cargo gc clippy`,

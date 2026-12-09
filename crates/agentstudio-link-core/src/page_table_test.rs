@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use agentstudio_link_wire::RouterFrame;
 
 use super::*;
@@ -172,7 +170,7 @@ fn a_whole_page_finishing_at_its_deadline_before_the_tick_is_never_shown() {
         .unwrap();
     // The page's last bytes and clean finish are read at the deadline, in a
     // turn that reads before it ticks.
-    let deadline = PAGE_DEADLINE.as_millis() as u64;
+    let deadline = u64::try_from(PAGE_DEADLINE.as_millis()).unwrap();
     assert_eq!(
         table.stream_finished(stream(1, 0), Ok(whole_page()), at(deadline)),
         vec![PageEffect::Ended {
@@ -212,7 +210,7 @@ fn a_checked_page_whose_turn_comes_at_its_deadline_ends_unshown() {
     table
         .start_reading(RequestId(1), stream(1, 0), 10, at(0))
         .unwrap();
-    let deadline = PAGE_DEADLINE.as_millis() as u64;
+    let deadline = u64::try_from(PAGE_DEADLINE.as_millis()).unwrap();
     // Checked a millisecond before the deadline; the screen has no room yet.
     table.stream_finished(stream(1, 0), Ok(whole_page()), at(deadline - 1));
     assert_eq!(

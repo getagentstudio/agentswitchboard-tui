@@ -13,10 +13,13 @@ use crate::transport_settings::WindowProfile;
 
 /// The deterministic item at `index` of `request`'s page.
 pub fn scripted_item(request: RequestId, index: usize, len: usize) -> Option<RouterFrame> {
-    let seed = request.0 as usize * 31 + index * 7;
+    let seed = request
+        .0
+        .wrapping_mul(31)
+        .wrapping_add((index as u64).wrapping_mul(7));
     RouterFrame::new(
-        (0..len)
-            .map(|offset| ((seed + offset) % 251) as u8)
+        (0..len as u64)
+            .map(|offset| u8::try_from(seed.wrapping_add(offset) % 251).unwrap_or_default())
             .collect(),
     )
     .ok()

@@ -18,7 +18,7 @@ use agentstudio_link_wire::wire_limits::{
 };
 use tokio::sync::mpsc;
 
-use crate::gateway_link::GatewayOutput;
+use crate::shim_messages::GatewayOutput;
 
 /// The link's sending end of the queue.
 #[derive(Debug)]

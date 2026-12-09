@@ -1,16 +1,24 @@
 # agentstudio-link-quiche tests
 
 - Unit tests sit beside their code as `src/*_test.rs` (the settings receipt).
-- `tests/integration/` is V6 (`turmoil_link`): the real `GatewayLink` and
+- `tests/integration/` is V6 (`turmoil_harness`, `turmoil_pages`,
+  `turmoil_follows`, `turmoil_fences`): the real `GatewayLink` and
   `DaemonLink` against each other on a Turmoil simulated network. Only the
   transport (`MuxTransport`, streams with a 64 KiB credit window over
   simulated TCP), the Router (a scripted source) and the plugin's witness
   answers are stand-ins (D17). Not native QUIC, the Router, admission or the
   plugin. The two forced wrong resumes need `--features test-support`.
+  Every simulation prints `turmoil rng_seed=<n>`: it runs
+  `LINK_TURMOIL_SEED` when set, else `DEFAULT_TURMOIL_SEED`, so a failure
+  replays exactly with `LINK_TURMOIL_SEED=<n>`.
+  The gateway's queue to the screen is driven turn by turn without a network
+  through `gateway_harness` (`gateway_queue`, `remembered_requests`,
+  `floor_refusal_delivery`).
 - `tests/e2e/` is V8 and V13 on stock tokio-quiche 0.23.0 with BBR v2:
-  - `v8_stock_sockets`, `v8_shaped_path`: both ends in one process over
-    loopback UDP; the slowed path (256 KiB/s, 150 ms round trip) and the
-    blackout go through `relay.rs`, a test-only UDP relay.
+  - `v8_stock_sockets`, `v8_shaped_path`, `v8_socket_boundaries`: both ends
+    in one process over loopback UDP (`socket_harness`); the slowed path
+    (256 KiB/s, 150 ms round trip) and the blackout go through
+    `shaped_relay.rs`, a test-only UDP relay.
   - `v8_signed_peers`: `link-daemon-peer` and `link-gateway-peer` as two
     independently launched OS processes; native RSS is read with `ps` from
     outside each process, apart from the link's tracked memory.

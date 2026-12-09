@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use agentstudio_link_wire::SwitchNumber;
 
 use super::*;

@@ -13,6 +13,7 @@ workspace = true
 agentstudio-link-wire = { path = "../agentstudio-link-wire" }
 
 [dev-dependencies]
+agentstudio-test-support.workspace = true
 hegel.workspace = true
 
 [[test]]

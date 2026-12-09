@@ -15,7 +15,11 @@ use agentstudio_link_wire::{
     SessionRef, SwitchNumber,
 };
 
-use crate::relay::{Relay, Shape};
+use agentstudio_link_wire::wire_limits::{
+    DAEMON_TRACKED_MEMORY_BYTES, GATEWAY_TRACKED_MEMORY_BYTES,
+};
+
+use crate::shaped_relay::{Relay, Shape};
 
 /// How long any single expected outcome may take on loopback before the
 /// run counts it as not arriving.
@@ -38,7 +42,7 @@ pub fn focus(number: u64, name: &str) -> ScreenFocus {
 /// A deterministic item: its bytes name the session, request and index.
 pub fn item(seed: u64, len: usize) -> RouterFrame {
     let bytes = (0..len)
-        .map(|index| ((seed as usize * 31 + index) % 251) as u8)
+        .map(|index| u8::try_from(seed.wrapping_mul(31).wrapping_add(index as u64) % 251).unwrap())
         .collect();
     RouterFrame::new(bytes).unwrap()
 }
@@ -276,4 +280,22 @@ impl LinkPair {
             .await;
         assert!(accepted.is_some(), "the daemon accepted the hello");
     }
+}
+
+/// Both ends stayed within their tracked memory limits (A6); prints the
+/// peaks and this process's native RSS beside them.
+pub fn assert_memory(pair: &LinkPair) {
+    let gateway = pair.gateway.stats();
+    let daemon = pair.daemon.stats();
+    println!(
+        "tracked link memory: gateway peak {} B (limit {}), daemon peak {} B (limit {}); \
+         native RSS of this process (both ends) {:?} B",
+        gateway.peak_tracked_bytes,
+        GATEWAY_TRACKED_MEMORY_BYTES,
+        daemon.peak_tracked_bytes,
+        DAEMON_TRACKED_MEMORY_BYTES,
+        native_rss_bytes(std::process::id())
+    );
+    assert!(gateway.peak_tracked_bytes <= GATEWAY_TRACKED_MEMORY_BYTES);
+    assert!(daemon.peak_tracked_bytes <= DAEMON_TRACKED_MEMORY_BYTES);
 }

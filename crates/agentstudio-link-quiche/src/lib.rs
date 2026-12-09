@@ -14,16 +14,14 @@ pub mod output_queue;
 pub mod quiche_app;
 pub mod quiche_peers;
 pub mod scripted_peer;
+pub mod shim_messages;
 pub mod transport_settings;
 
 pub use daemon_link::{
     DaemonCommand, DaemonLink, DaemonStats, HistoryWrite, LIVE_LANE_BOUND_BYTES, PageFinish,
     ScriptedSource, SourceEvent, SourcePage,
 };
-pub use gateway_link::{
-    GatewayCommand, GatewayLink, GatewayOutput, GatewayStats, HELD_FLOOR_REFUSALS_MAX,
-    LocalWakePageRead,
-};
+pub use gateway_link::{GatewayLink, GatewayStats, HELD_FLOOR_REFUSALS_MAX, LocalWakePageRead};
 pub use link_clock::{LinkClock, TokioLinkClock};
 pub use link_transport::{LinkTransport, TransportError};
 pub use negative_controls::NegativeControls;
@@ -33,6 +31,7 @@ pub use quiche_peers::{
     DaemonHandle, DaemonServer, DaemonSide, GatewayHandle, GatewaySide, PeerError,
     TlsIdentityFiles, connect_gateway, start_daemon, write_tls_identity,
 };
+pub use shim_messages::{GatewayCommand, GatewayOutput};
 pub use transport_settings::{
     BBR_V2, EffectiveQuicheConfigReceipt, LINK_ALPN, WindowProfile, link_quic_settings,
 };

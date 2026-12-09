@@ -9,7 +9,7 @@ use agentstudio_link_core::{
 use agentstudio_link_wire::wire_limits::{LIVE_OFFERS_BEFORE_PAGE_TURN, PAGE_DEADLINE};
 use agentstudio_link_wire::{
     CheckedPage, ConnectionNumber, EventNumber, FollowEnd, LinkMessage, PageEnd, RequestId,
-    RouterFrame, ScreenFocus, SessionRef, StreamKind, SwitchNumber,
+    RouterFrame, ScreenFocus, SessionRef, StreamKind, StreamRefusal, SwitchNumber,
 };
 
 fn at(millis: u64) -> LinkInstant {
@@ -112,10 +112,10 @@ fn wrong_build_held_retirement_room_fails_three_cancels_then_a_fourth() {
         pages.cancel(RequestId(id), at(1));
     }
     pages.ask(RequestId(4), PageKind::History, at(2));
-    assert!(
-        pages
-            .start_reading(RequestId(4), stream(1, 32), 8, at(2))
-            .is_ok()
+    assert_eq!(
+        pages.start_reading(RequestId(4), stream(1, 32), 8, at(2)),
+        Ok(()),
+        "three cancelled reads hold no room: a fourth read starts"
     );
     assert_eq!(
         pages.room_held_bytes(),
@@ -131,7 +131,7 @@ fn wrong_build_saturation_hang_fails_every_request_ends_by_its_deadline() {
     }
     // No stream numbers are ever free: nothing starts, nothing waits forever.
     assert_eq!(pages.next_startable(0), None);
-    let effects = pages.on_tick(at(PAGE_DEADLINE.as_millis() as u64));
+    let effects = pages.on_tick(at(u64::try_from(PAGE_DEADLINE.as_millis()).unwrap()));
     let ended = effects
         .iter()
         .filter(|effect| matches!(effect, PageEffect::Ended { .. }))
@@ -250,7 +250,10 @@ fn wrong_build_command_mutation_fails_a_command_stream_changes_nothing() {
     offers.open_lane(0, StreamKind::Control, None).unwrap();
     offers.enqueue(0, vec![1, 2, 3]);
     let tracked = offers.tracked_bytes();
-    assert!(offers.open_lane(4, StreamKind::Command, None).is_err());
+    assert_eq!(
+        offers.open_lane(4, StreamKind::Command, None),
+        Err(StreamRefusal::CommandStreamReservedInM3)
+    );
     assert!(!offers.has_lane(4));
     assert_eq!(offers.tracked_bytes(), tracked);
     assert_eq!(offers.refused_commands(), 1);

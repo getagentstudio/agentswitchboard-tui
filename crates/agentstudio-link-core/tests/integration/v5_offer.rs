@@ -3,24 +3,40 @@
 //! A29's live offers), then everything else; one piece of history a turn at
 //! most 16 KiB; every byte offered once and in order; the applied switch
 //! number never goes down; a command changes nothing (R7, R9, R10, R13).
+//!
+//! Each case generates its own lane layout: one to three sessions, each with
+//! a live lane, a page lane or both, beside the control lane. The piece size
+//! and A29's count are contract constants and stay fixed. The campaign owns
+//! a `ReachTracker` across every case and ends with `assert_all_reached`;
+//! its seed is printed and replays with `HEGEL_SEED`.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
 
 use agentstudio_link_core::OfferMachine;
 use agentstudio_link_wire::wire_limits::{LIVE_OFFERS_BEFORE_PAGE_TURN, OFFER_PIECE_BYTES};
 use agentstudio_link_wire::{
     OfferClass, ScreenFocus, SessionRef, StreamKind, StreamRefusal, SwitchNumber,
 };
+use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::TestCase;
 use hegel::generators as gs;
 
 const CONTROL: u64 = 0;
-const LANES: [(u64, LaneRole); 5] = [
-    (CONTROL, LaneRole::Control),
-    (4, LaneRole::Live('a')),
-    (8, LaneRole::Page('a')),
-    (12, LaneRole::Live('b')),
-    (16, LaneRole::Page('b')),
+const SESSION_NAMES: [char; 3] = ['a', 'b', 'c'];
+
+/// Every branch the offer campaign must reach.
+const OFFER_REACH: &[&str] = &[
+    "reach: late lower switch ignored",
+    "reach: a stopped stream takes no more bytes",
+    "reach: command refused without mutation",
+    "reach: stopped stream handled first",
+    "reach: the screen goes before a ready background lane",
+    "reach: page waited four live offers",
+    "reach: waiting page got its turn",
+    "reach: a lane layout without a page lane",
+    "reach: a lane layout of three sessions",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +53,28 @@ fn session(name: char) -> SessionRef {
     }
 }
 
+/// A generated lane layout: control, then for each of one to three
+/// sessions a live lane, a page lane or both.
+fn drawn_lanes(tc: &TestCase) -> Vec<(u64, LaneRole)> {
+    let sessions = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
+    let mut lanes = vec![(CONTROL, LaneRole::Control)];
+    let mut next_stream = 4;
+    for name in SESSION_NAMES.iter().take(sessions) {
+        let (live, page) = match tc.draw(gs::integers::<u8>().max_value(2)) {
+            0 => (true, false),
+            1 => (false, true),
+            _ => (true, true),
+        };
+        for (wanted, role) in [(live, LaneRole::Live(*name)), (page, LaneRole::Page(*name))] {
+            if wanted {
+                lanes.push((next_stream, role));
+                next_stream += 4;
+            }
+        }
+    }
+    lanes
+}
+
 #[derive(Debug, Default)]
 struct Oracle {
     applied: Option<(u64, char)>,
@@ -50,12 +88,21 @@ struct Oracle {
 
 struct DaemonOffers {
     machine: OfferMachine,
+    lanes: Vec<(u64, LaneRole)>,
+    session_names: Vec<char>,
     oracle: Oracle,
+    reach: Rc<RefCell<ReachTracker>>,
 }
 
 impl DaemonOffers {
-    fn role(stream_id: u64) -> LaneRole {
-        LANES
+    /// Marks `label` reached; call only after its deciding assertion.
+    fn reached(&self, tc: &TestCase, label: &'static str) {
+        tc.event(label);
+        self.reach.borrow_mut().mark(label);
+    }
+
+    fn role(&self, stream_id: u64) -> LaneRole {
+        self.lanes
             .iter()
             .find(|(id, _)| *id == stream_id)
             .map(|(_, role)| *role)
@@ -88,14 +135,18 @@ impl DaemonOffers {
 impl DaemonOffers {
     #[rule]
     fn data_ready(&mut self, tc: TestCase) {
-        let (stream_id, role) = tc.draw(gs::sampled_from(LANES.to_vec()));
+        let (stream_id, role) = tc.draw(gs::sampled_from(self.lanes.clone()));
         let len = match role {
             LaneRole::Page(_) => tc.draw(gs::integers::<usize>().min_value(1).max_value(40_000)),
             _ => tc.draw(gs::integers::<usize>().min_value(1).max_value(64)),
         };
         self.oracle.next_fill = self.oracle.next_fill.wrapping_add(1);
         let bytes: Vec<u8> = (0..len)
-            .map(|index| self.oracle.next_fill.wrapping_add(index as u8))
+            .scan(self.oracle.next_fill, |fill, _| {
+                let byte = *fill;
+                *fill = fill.wrapping_add(1);
+                Some(byte)
+            })
             .collect();
         let accepted = self.machine.enqueue(stream_id, bytes.clone());
         let open = !self.oracle.closed.contains(&stream_id)
@@ -107,13 +158,15 @@ impl DaemonOffers {
                 .entry(stream_id)
                 .or_default()
                 .extend(bytes);
+        } else {
+            self.reached(&tc, "reach: a stopped stream takes no more bytes");
         }
     }
 
     #[rule]
     fn switch(&mut self, tc: TestCase) {
         let number = tc.draw(gs::integers::<u64>().max_value(10));
-        let name = tc.draw(gs::sampled_from(vec!['a', 'b']));
+        let name = tc.draw(gs::sampled_from(self.session_names.clone()));
         self.machine.apply_focus(&ScreenFocus {
             switch_number: SwitchNumber(number),
             session: session(name),
@@ -137,13 +190,13 @@ impl DaemonOffers {
             "the highest switch seen stays applied"
         );
         if !newer {
-            tc.event("reach: late lower switch ignored");
+            self.reached(&tc, "reach: late lower switch ignored");
         }
     }
 
     #[rule]
     fn stop(&mut self, tc: TestCase) {
-        let (stream_id, role) = tc.draw(gs::sampled_from(LANES.to_vec()));
+        let (stream_id, role) = tc.draw(gs::sampled_from(self.lanes.clone()));
         tc.assume(role != LaneRole::Control);
         self.machine.stop(stream_id);
         if !self.oracle.closed.contains(&stream_id) {
@@ -170,12 +223,13 @@ impl DaemonOffers {
             "",
         );
         assert_eq!(before, after, "a command changed machine state");
-        tc.event("reach: command refused without mutation");
+        self.reached(&tc, "reach: command refused without mutation");
     }
 
     #[rule]
     fn turn(&mut self, tc: TestCase) {
-        let writable: BTreeMap<u64, bool> = LANES
+        let writable: BTreeMap<u64, bool> = self
+            .lanes
             .iter()
             .map(|(stream_id, _)| (*stream_id, tc.draw(gs::booleans())))
             .collect();
@@ -189,13 +243,18 @@ impl DaemonOffers {
         let Some((_, name)) = self.oracle.applied else {
             return;
         };
-        let live = LANES
+        let live = self
+            .lanes
             .iter()
             .find(|(_, role)| *role == LaneRole::Live(name))
-            .map(|(stream_id, _)| *stream_id)
-            .unwrap();
+            .map(|(stream_id, _)| *stream_id);
+        tc.assume(live.is_some());
+        let Some(live) = live else {
+            return;
+        };
         let turns = tc.draw(gs::integers::<u32>().min_value(1).max_value(8));
-        let writable: BTreeMap<u64, bool> = LANES
+        let writable: BTreeMap<u64, bool> = self
+            .lanes
             .iter()
             .map(|(stream_id, _)| (*stream_id, true))
             .collect();
@@ -226,7 +285,8 @@ impl DaemonOffers {
 
 impl DaemonOffers {
     fn check_turn(&mut self, tc: &TestCase, writable: &BTreeMap<u64, bool>) {
-        let ready_before: BTreeMap<u64, bool> = LANES
+        let ready_before: BTreeMap<u64, bool> = self
+            .lanes
             .iter()
             .map(|(stream_id, _)| (*stream_id, self.ready(*stream_id, writable)))
             .collect();
@@ -240,7 +300,7 @@ impl DaemonOffers {
         for stream_id in &stopped {
             self.oracle.closed.insert(*stream_id);
             self.oracle.unsent.remove(stream_id);
-            tc.event("reach: stopped stream handled first");
+            self.reached(tc, "reach: stopped stream handled first");
         }
 
         // Every byte offered is the next unsent byte of its open lane.
@@ -248,7 +308,7 @@ impl DaemonOffers {
         let mut history_writes = 0;
         for write in &plan.writes {
             assert!(!self.oracle.closed.contains(&write.stream_id));
-            let role = Self::role(write.stream_id);
+            let role = self.role(write.stream_id);
             let unsent = self.oracle.unsent.get_mut(&write.stream_id).unwrap();
             let expected: Vec<u8> = unsent.drain(..write.bytes.len()).collect();
             assert_eq!(write.bytes, expected, "bytes offered out of order");
@@ -276,29 +336,33 @@ impl DaemonOffers {
         }
 
         // The session on the screen comes before everything else.
-        let on_screen_ready: Vec<u64> = LANES
+        let on_screen_ready: Vec<u64> = self
+            .lanes
             .iter()
             .filter(|(stream_id, role)| ready_before[stream_id] && self.on_screen(*role))
             .map(|(stream_id, _)| *stream_id)
             .collect();
+        let background_ready = self.lanes.iter().any(|(stream_id, role)| {
+            *role != LaneRole::Control && !self.on_screen(*role) && ready_before[stream_id]
+        });
         let non_control = plan
             .writes
             .iter()
-            .find(|write| Self::role(write.stream_id) != LaneRole::Control);
-        if !on_screen_ready.is_empty() {
-            let write = non_control.unwrap();
-            assert!(self.on_screen(Self::role(write.stream_id)), "screen first");
-        } else {
-            let background_ready = LANES
-                .iter()
-                .any(|(stream_id, role)| *role != LaneRole::Control && ready_before[stream_id]);
+            .find(|write| self.role(write.stream_id) != LaneRole::Control);
+        if on_screen_ready.is_empty() {
             assert_eq!(non_control.is_some(), background_ready);
+        } else {
+            let write = non_control.unwrap();
+            assert!(self.on_screen(self.role(write.stream_id)), "screen first");
+            if background_ready {
+                self.reached(tc, "reach: the screen goes before a ready background lane");
+            }
         }
 
         // A29: the on-screen page waits at most four live offers.
         let page_waiting = on_screen_ready
             .iter()
-            .any(|stream_id| matches!(Self::role(*stream_id), LaneRole::Page(_)));
+            .any(|stream_id| matches!(self.role(*stream_id), LaneRole::Page(_)));
         let page_offered = non_control.is_some_and(|write| write.history)
             && on_screen_ready.contains(&non_control.map_or(u64::MAX, |write| write.stream_id));
         let waited_before = self.oracle.page_waited_turns;
@@ -312,28 +376,64 @@ impl DaemonOffers {
             "live text starved the on-screen page"
         );
         if self.oracle.page_waited_turns == LIVE_OFFERS_BEFORE_PAGE_TURN {
-            tc.event("reach: page waited four live offers");
+            self.reached(tc, "reach: page waited four live offers");
         }
         if page_offered && waited_before > 0 {
-            tc.event("reach: waiting page got its turn");
+            self.reached(tc, "reach: waiting page got its turn");
         }
     }
 }
 
-#[hegel::test(test_cases = 400)]
-fn v5_offer_machine_orders_offers_and_accepts_no_command(tc: TestCase) {
-    let mut machine = OfferMachine::new();
-    for (stream_id, role) in LANES {
-        let (kind, lane_session) = match role {
-            LaneRole::Control => (StreamKind::Control, None),
-            LaneRole::Live(name) => (StreamKind::LiveFollow, Some(session(name))),
-            LaneRole::Page(name) => (StreamKind::Page, Some(session(name))),
+#[test]
+fn v5_offer_machine_orders_offers_and_accepts_no_command() {
+    let reach = Rc::new(RefCell::new(ReachTracker::new(OFFER_REACH)));
+    hegel::Hegel::new(|tc| {
+        let lanes = drawn_lanes(&tc);
+        let mut machine = OfferMachine::new();
+        for (stream_id, role) in &lanes {
+            let (kind, lane_session) = match role {
+                LaneRole::Control => (StreamKind::Control, None),
+                LaneRole::Live(name) => (StreamKind::LiveFollow, Some(session(*name))),
+                LaneRole::Page(name) => (StreamKind::Page, Some(session(*name))),
+            };
+            machine.open_lane(*stream_id, kind, lane_session).unwrap();
+        }
+        let mut session_names: Vec<char> = lanes
+            .iter()
+            .filter_map(|(_, role)| match role {
+                LaneRole::Live(name) | LaneRole::Page(name) => Some(*name),
+                LaneRole::Control => None,
+            })
+            .collect();
+        session_names.dedup();
+        let offers = DaemonOffers {
+            machine,
+            lanes,
+            session_names,
+            oracle: Oracle::default(),
+            reach: Rc::clone(&reach),
         };
-        machine.open_lane(stream_id, kind, lane_session).unwrap();
-    }
-    let offers = DaemonOffers {
-        machine,
-        oracle: Oracle::default(),
-    };
-    hegel::stateful::machine(offers).run(tc);
+        let without_page_lane = !offers
+            .lanes
+            .iter()
+            .any(|(_, role)| matches!(role, LaneRole::Page(_)));
+        let three_sessions = offers.session_names.len() == SESSION_NAMES.len();
+        hegel::stateful::machine(offers).run(tc);
+        // Marked only once the whole case's assertions have passed.
+        if without_page_lane {
+            reach
+                .borrow_mut()
+                .mark("reach: a lane layout without a page lane");
+        }
+        if three_sessions {
+            reach
+                .borrow_mut()
+                .mark("reach: a lane layout of three sessions");
+        }
+    })
+    .settings(campaign_settings("v5 offer", 400))
+    .run();
+    let reach = reach.borrow();
+    println!("v5 offer reach: {reach:?}");
+    reach.assert_all_reached();
 }
