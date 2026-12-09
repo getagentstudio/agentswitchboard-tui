@@ -151,7 +151,7 @@ test("an executable whose digest changed, vanished or appeared during the run is
   ]);
   expect(digestDrift(before, new Map(before))).toEqual([]);
   expect(digestDrift(before, new Map([["/t/a", "11"], ["/t/b", "33"]]))).toEqual([
-    "/t/b: SHA-256 changed during the run (22 -> 33)",
+    "/t/b: changed during the run (22 -> 33)",
   ]);
   expect(digestDrift(before, new Map([["/t/a", "11"]]))).toEqual(["/t/b: gone by the end of the run"]);
   expect(digestDrift(new Map([["/t/a", "11"]]), before)).toEqual(["/t/b: not present at the start of the run"]);

@@ -64,9 +64,23 @@ async function sha256File(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
-async function digests(paths: readonly string[]): Promise<Map<string, string>> {
+/** The code-directory hash: the code and its identifier, not the signature's time. */
+function cdhash(path: string): string {
+  const shown = spawnSync("codesign", ["-d", "--verbose=4", path], { encoding: "utf8" });
+  return /^CDHash=([0-9a-f]+)$/m.exec(`${shown.stdout}${shown.stderr}`)?.[1] ?? "unsigned";
+}
+
+/**
+ * The identity each executable is fenced by: its SHA-256, except the peer
+ * programs, which cargo copies up again and the signing runner re-signs at
+ * every launch (a new signing time, so new bytes, from the same code): those
+ * are fenced by their code-directory hash.
+ */
+async function fencedIdentities(paths: readonly string[], peers: ReadonlySet<string>): Promise<Map<string, string>> {
   const present = paths.filter((path) => existsSync(path));
-  return new Map(await Promise.all(present.map(async (path) => [path, await sha256File(path)] as const)));
+  const identity = async (path: string): Promise<string> =>
+    peers.has(path) ? `cdhash:${cdhash(path)}` : `sha256:${await sha256File(path)}`;
+  return new Map(await Promise.all(present.map(async (path) => [path, await identity(path)] as const)));
 }
 
 /** The listing's JSON object; `cargo gc` may add a line of its own around it. */
@@ -158,9 +172,10 @@ async function main(): Promise<number> {
     const targetDirectory = (listing as { "rust-build-meta": { "target-directory": string } })[
       "rust-build-meta"
     ]["target-directory"];
-    const launched = [...suiteBinaries(listing), ...peerBinaries.map((name) => join(targetDirectory, "debug", name))];
+    const peers = new Set(peerBinaries.map((name) => join(targetDirectory, "debug", name)));
+    const launched = [...suiteBinaries(listing), ...peers];
     // Listing ran every test binary through the signing runner: these are the builds the run launches.
-    const before = await digests(launched);
+    const before = await fencedIdentities(launched, peers);
 
     const runLog = openSync(logs.run, "w", 0o600);
     try {
@@ -173,7 +188,7 @@ async function main(): Promise<number> {
     } finally {
       closeSync(runLog);
     }
-    const after = await digests(launched);
+    const after = await fencedIdentities(launched, peers);
     const end = targetState();
     const log = readFileSync(logs.run, "utf8");
 
@@ -185,7 +200,12 @@ async function main(): Promise<number> {
       ...tallyProblems,
       ...[hegel.problem, turmoil.problem].filter((problem): problem is string => problem !== undefined),
     ];
-    const binaries = [...after].map(([path, sha256]) => inspectSignature(path, sha256));
+    const binaries = await Promise.all(
+      [...after.keys()].map(async (path) => ({
+        ...inspectSignature(path, await sha256File(path)),
+        fencedBy: after.get(path),
+      })),
+    );
     const problems = {
       signatures: binaries.flatMap((binary) => (binary.problem ? [binary.problem] : [])),
       target: targetProblems(start, end),

@@ -169,8 +169,10 @@ export function targetProblems(start: TargetState, end: TargetState): readonly s
 }
 
 /**
- * Executables whose SHA-256 changed between the run's start and its end, or
- * that appeared or vanished: the run cannot say which build it observed.
+ * Executables whose fenced identity (a SHA-256, or a code-directory hash for
+ * a binary re-signed at each launch) changed between the run's start and
+ * its end, or that appeared or vanished: the run cannot say which build it
+ * observed.
  */
 export function digestDrift(
   before: ReadonlyMap<string, string>,
@@ -180,7 +182,7 @@ export function digestDrift(
   for (const [path, digest] of before) {
     const later = after.get(path);
     if (later === undefined) problems.push(`${path}: gone by the end of the run`);
-    else if (later !== digest) problems.push(`${path}: SHA-256 changed during the run (${digest} -> ${later})`);
+    else if (later !== digest) problems.push(`${path}: changed during the run (${digest} -> ${later})`);
   }
   for (const path of after.keys()) {
     if (!before.has(path)) problems.push(`${path}: not present at the start of the run`);
