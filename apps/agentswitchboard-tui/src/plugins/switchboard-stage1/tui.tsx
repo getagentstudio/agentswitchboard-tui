@@ -31,7 +31,7 @@ export default {
       startNativeLoad: (sessionId, beforeLoad) =>
         startFreshFirstLoad(
           context.data.session.message,
-          (id) => handle?.hasUnsettledFirstLoad(id) ?? false,
+          (id) => handle?.firstLoadsSettled(id) ?? Promise.resolve(),
           sessionId,
           beforeLoad,
         ),

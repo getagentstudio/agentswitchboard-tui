@@ -57,6 +57,8 @@ fn assemble_pages(
         }
         if pages_read == total {
             assembler.history_exhausted();
+        } else {
+            assembler.source_read_ended();
         }
     }
     (assembler.finish(), pages_read)
@@ -252,6 +254,121 @@ fn a_standalone_usage_reading_that_fits_the_byte_limit_is_sent_before_the_cut() 
             "the older item waits in the copy: {unsent:?}"
         );
     }
+}
+
+/// Items per source read, as the Gateway asks them.
+const READ_ITEMS: usize = 64;
+
+/// Feed a user item at place 1 under `usages` standalone usage readings, newest first in source
+/// reads of 64 items, until the assembler finishes; returns how many items it took and its
+/// outcome.
+fn user_then_usage_run(
+    limits: AssemblyLimits,
+    newest_user: bool,
+    usages: u64,
+) -> (usize, AssemblyOutcome) {
+    let mut assembler = MessageAssembler::new(limits, AssemblyGoal::NewestMessages);
+    let mut items = Vec::new();
+    if newest_user {
+        items.push(user_item("u_top", usages + 2, "newest question"));
+    }
+    items.extend(
+        (2..usages + 2)
+            .rev()
+            .map(|place| usage_item(&format!("s{place}"), place)),
+    );
+    items.push(user_item("u1", 1, "the oldest question"));
+    let reads: Vec<Vec<ViewedItem>> = viewed(items)
+        .chunks(READ_ITEMS)
+        .map(<[ViewedItem]>::to_vec)
+        .collect();
+    let total = reads.len();
+    let mut taken = 0;
+    for (index, read) in reads.into_iter().enumerate() {
+        for item in read {
+            taken += 1;
+            assembler.push_older(item).unwrap();
+        }
+        if index + 1 == total {
+            assembler.history_exhausted();
+        } else {
+            assembler.source_read_ended();
+        }
+        if assembler.is_finished() {
+            break;
+        }
+    }
+    (taken, assembler.finish())
+}
+
+/// Review F01: a run of standalone usage readings larger than the byte limit is never staged
+/// past that limit; a page it would start is refused whole, without reading on to the item that
+/// decides the run.
+#[test]
+fn a_usage_run_past_the_byte_limit_is_refused_without_staging_past_the_limit() {
+    let usage_bytes = usage_item("s2", 2).byte_len() as u64;
+    let limits = AssemblyLimits {
+        message_limit: 200,
+        byte_limit: 1_000,
+    };
+
+    let (taken, outcome) = user_then_usage_run(limits, false, 200);
+
+    // The byte limit's worth of readings, plus at most the rest of the read that crossed it.
+    let most = usize::try_from(limits.byte_limit / usage_bytes).unwrap() + READ_ITEMS + 1;
+    assert!(
+        taken <= most,
+        "took {taken} items, the bound allows at most {most}"
+    );
+    let AssemblyOutcome::MessageTooLarge { needed_bytes } = outcome else {
+        panic!("an undecided run past the limit cannot start a page: {outcome:?}");
+    };
+    assert!(needed_bytes > limits.byte_limit);
+}
+
+/// The same run below a message that fits: the page is that message alone, cut before the run.
+#[test]
+fn a_usage_run_past_the_byte_limit_ends_the_page_at_the_cut_before_it() {
+    let limits = AssemblyLimits {
+        message_limit: 200,
+        byte_limit: 1_000,
+    };
+
+    let (_, outcome) = user_then_usage_run(limits, true, 200);
+
+    let AssemblyOutcome::Assembled(page) = outcome else {
+        panic!("the newest question fits: {outcome:?}");
+    };
+    assert_eq!(ids(&page.messages), vec![vec!["u_top"]]);
+    assert!(
+        page.unsent_newest_first
+            .iter()
+            .all(|item| item.view.id.starts_with('s')),
+        "only the undecided run is held back for the copy"
+    );
+}
+
+/// The reviewer's default-bound case: more standalone usage readings above one user item than the
+/// candidate assembly bound holds stage at most that bound before the page is refused.
+#[test]
+fn a_usage_run_larger_than_the_candidate_bound_stages_at_most_that_bound() {
+    let usage_bytes = usage_item("s2", 2).byte_len() as u64;
+    let limits = AssemblyLimits {
+        message_limit: 200,
+        byte_limit: ASSEMBLY_BYTES_CANDIDATE,
+    };
+    let usages = ASSEMBLY_BYTES_CANDIDATE / usage_bytes + 2_000;
+
+    let (taken, outcome) = user_then_usage_run(limits, false, usages);
+
+    let most = usize::try_from(ASSEMBLY_BYTES_CANDIDATE / usage_bytes).unwrap() + READ_ITEMS + 1;
+    assert!(
+        taken <= most,
+        "took {taken} of {usages} usage readings, at most {most}"
+    );
+    assert!(
+        matches!(outcome, AssemblyOutcome::MessageTooLarge { needed_bytes } if needed_bytes > ASSEMBLY_BYTES_CANDIDATE)
+    );
 }
 
 #[test]

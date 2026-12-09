@@ -35,9 +35,13 @@ async function witnessedGate(options: {
   readonly beforeReply?: (call: FakePageCall, signal?: AbortSignal) => Promise<void> | void;
   readonly reply?: (call: FakePageCall) => GatewayPageReply | undefined;
 }): Promise<{ readonly gate: SessionPublicationGate; readonly calls: FakePageCall[]; readonly firstCursor?: string }> {
-  const checks: PluginWitnessCheckEvent[] = [];
+  let firstCheck: (check: PluginWitnessCheckEvent) => void = () => {};
+  const checked = new Promise<PluginWitnessCheckEvent>((resolve) => {
+    firstCheck = resolve;
+  });
   const pages = fakeGatewayPages(records, options);
   const gate = new SessionPublicationGate({
+    now: () => 0,
     sessionId: "ses_retry",
     sessionTitle: "Retry",
     binding,
@@ -48,15 +52,14 @@ async function witnessedGate(options: {
       emitBegin: (b) => {
         queueMicrotask(() => gate.receiveWitnessAck({ ...b, accepted: true }));
       },
-      emitCheck: (c) => checks.push(c),
+      emitCheck: (c) => firstCheck(c),
       emitStale: () => {},
       publishLiveEvent: () => {},
     },
   });
   const first = await gate.handlePageRequest({ limit: 2, order: "desc" });
-  await Bun.sleep(10);
-  const check = checks[0];
-  if (!check) throw new Error("the first page was not witnessed");
+  // The first page's witness check, answered as the plugin would.
+  const check = await checked;
   gate.receiveWitnessAnswer({
     ...(check.groupId !== undefined ? { groupId: check.groupId } : {}),
     markerNonce: check.markerNonce,
@@ -72,7 +75,6 @@ async function witnessedGate(options: {
     matched: true,
     actualDigest: check.expectDigest,
   });
-  await Bun.sleep(10);
   return { gate, calls: pages.calls, ...(first.nextCursor !== undefined ? { firstCursor: first.nextCursor } : {}) };
 }
 
@@ -82,10 +84,15 @@ const olderReads = (calls: readonly FakePageCall[]): number =>
 describe("SessionPublicationGate: an older load that serves nothing (V7.8, V7.10)", () => {
   test("a reader-cancelled older load serves nothing and the same cursor loads the page on retry", async (): Promise<void> => {
     let holdOlder = true;
+    let readHeld: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      readHeld = resolve;
+    });
     const { gate, calls, firstCursor } = await witnessedGate({
       beforeReply: (call, signal) => {
         if (call.selector.kind !== "olderThan" || !holdOlder) return;
         // Held at the source until the reader goes away.
+        readHeld();
         return new Promise<void>((_resolve, reject) => {
           signal?.addEventListener("abort", () => reject(new Error("page read cancelled by the reader")), { once: true });
         });
@@ -95,7 +102,7 @@ describe("SessionPublicationGate: an older load that serves nothing (V7.8, V7.10
     const cancelled = gate
       .handlePageRequest({ limit: 2, order: "desc", cursor: firstCursor, signal: reader.signal })
       .then((answer) => answer.status, (): string => "rejected");
-    await Bun.sleep(10);
+    await held;
     reader.abort();
     expect(await cancelled).not.toBe(200);
     expect(gate.getLoadedMessage("msg_grp_2")).toBeUndefined();

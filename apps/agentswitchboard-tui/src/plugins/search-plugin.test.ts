@@ -6,7 +6,12 @@ import type {
   PluginSearchResponse,
   PluginWitnessBeginEvent,
 } from "./generated-plugin-contract.ts";
-import { SearchController, SEARCH_OPEN_DEPTH_LIMIT, type SearchRpc } from "./search-plugin.ts";
+import {
+  SearchController,
+  SEARCH_OPEN_DEPTH_LIMIT,
+  startFreshFirstLoad,
+  type SearchRpc,
+} from "./search-plugin.ts";
 
 function hit(itemId: string, depth: number): PluginSearchHit {
   return {
@@ -147,5 +152,26 @@ describe("Effect-free search plugin (M13, R37)", () => {
 
     search.onSearchOpenEvent({ kind: "opened", sessionId: "ses_search", loadToken: "token-1", messageId: "msg_u10", hitDepth: 10 });
     expect(search.open).toEqual({ kind: "opened", messageId: "msg_u10", hitDepth: 10 });
+  });
+
+  test("the fresh first load starts only after the first load already in flight settles, however long it takes", async (): Promise<void> => {
+    const steps: string[] = [];
+    let settleInFlight: () => void = () => {};
+    const inFlight = new Promise<void>((resolve) => {
+      settleInFlight = resolve;
+    });
+    const msg = {
+      invalidate: (sessionId: string): void => void steps.push(`invalidate ${sessionId}`),
+      sync: async (sessionId: string): Promise<void> => void steps.push(`sync ${sessionId}`),
+    };
+
+    const starting = startFreshFirstLoad(msg, () => inFlight, "ses_search", () => steps.push("beforeLoad"));
+    for (let tick = 0; tick < 10; tick++) await Promise.resolve();
+    const beforeSettle = [...steps];
+    settleInFlight();
+    await starting;
+
+    expect(beforeSettle).toEqual([]);
+    expect(steps).toEqual(["beforeLoad", "invalidate ses_search", "sync ses_search"]);
   });
 });

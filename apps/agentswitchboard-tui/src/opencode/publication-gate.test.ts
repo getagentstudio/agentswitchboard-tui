@@ -75,7 +75,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
       },
     };
 
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: "ses_f1",
       sessionTitle: "F1",
       binding,
@@ -168,7 +168,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
       },
     };
 
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: "ses_f2",
       sessionTitle: "F2",
       binding,
@@ -298,7 +298,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
       },
     };
 
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: "ses_f3",
       sessionTitle: "F3",
       binding,

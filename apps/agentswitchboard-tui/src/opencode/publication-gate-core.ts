@@ -31,6 +31,8 @@ export interface PublicationGateOptions {
   readonly witnessTimeoutMs?: number;
   readonly fallbackPauseMs?: number;
   readonly onSearchOpenEvent?: (event: PluginSearchOpenEvent) => void;
+  /** The app's one clock (epoch milliseconds), created once and passed down; tests own theirs. */
+  readonly now: () => number;
 }
 
 /**

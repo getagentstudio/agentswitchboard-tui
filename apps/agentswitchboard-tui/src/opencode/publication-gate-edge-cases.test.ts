@@ -69,7 +69,7 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     const published: TranscriptEvent[] = [];
     const checks: PluginWitnessCheckEvent[] = [];
     let pageCut = 20n;
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: "ses_f1p",
       sessionTitle: "F1P",
       binding,
@@ -136,7 +136,7 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     const published: TranscriptEvent[] = [];
     const checks: PluginWitnessCheckEvent[] = [];
     let latestCut = 30n;
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: "ses_f2m",
       sessionTitle: "F2M",
       binding,
@@ -212,7 +212,7 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     const checks: PluginWitnessCheckEvent[] = [];
     let resolveOlderPartial: (() => void) | undefined;
     let olderReadCalls = 0;
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: "ses_f3o",
       sessionTitle: "F3O",
       binding,
@@ -271,7 +271,7 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     const checks: PluginWitnessCheckEvent[] = [];
     let latestCut = 30n;
     let latestText = "Initial at 30";
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: "ses_f8a",
       sessionTitle: "F8A",
       binding,
@@ -349,7 +349,7 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     const checks: PluginWitnessCheckEvent[] = [];
     let latestCut = 30n;
     let latestText = "Initial at 30";
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: "ses_f8b",
       sessionTitle: "F8B",
       binding,
@@ -448,7 +448,7 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
             : makeAssistantItem(`a_${n}`, `grp_${n}`, String(n), `Row ${n}`),
       },
     }));
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: "ses_opus_f1",
       sessionTitle: "OpusF1",
       binding,

@@ -59,8 +59,10 @@ export class SessionPublicationGate extends PublicationGateCore {
 
   constructor(options: PublicationGateOptions) {
     super(options);
-    this.searchOpenArms = new SearchOpenArms(options.sessionId, (event) =>
-      options.onSearchOpenEvent?.(event),
+    this.searchOpenArms = new SearchOpenArms(
+      options.sessionId,
+      (event) => options.onSearchOpenEvent?.(event),
+      options.now,
     );
   }
 

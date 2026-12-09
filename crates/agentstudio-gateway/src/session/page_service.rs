@@ -17,6 +17,7 @@ use agentstudio_gateway_contract::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
+    around_window::{AroundOutcome, assemble_around},
     copy_cache::{CompletedRead, CopyLimits, CopyTicket, InFlightCharge, SessionCopyCache},
     gateway_meter::{GatewayMeter, ReadSlots, SourceReadGuard},
     message_assembler::{
@@ -76,6 +77,8 @@ struct AssemblyPlan {
     first_read: Option<SourcePageSelector>,
     copied_newest_first: Vec<ViewedItem>,
     known_pin: Option<(String, SessionPosition)>,
+    /// For `NewestThroughHit`: the history the hit belongs to; another history's cut expires it.
+    hit_history: Option<String>,
 }
 
 enum Assembly {
@@ -142,6 +145,7 @@ impl<Source: SessionSource> PageService<Source> {
                 first_read: Some(SourcePageSelector::Newest),
                 copied_newest_first: Vec::new(),
                 known_pin: None,
+                hit_history: None,
             },
             PageSelector::NewestThroughHit { hit } => AssemblyPlan {
                 goal: AssemblyGoal::ThroughItem {
@@ -151,6 +155,7 @@ impl<Source: SessionSource> PageService<Source> {
                 first_read: Some(SourcePageSelector::Newest),
                 copied_newest_first: Vec::new(),
                 known_pin: None,
+                hit_history: Some(hit.history_id.clone()),
             },
             PageSelector::OlderThan { pin_id, before } => {
                 let run = match self.cache.older_run(&ticket, pin_id, before.0) {
@@ -168,6 +173,7 @@ impl<Source: SessionSource> PageService<Source> {
                         }),
                     copied_newest_first: run.items_newest_first,
                     known_pin: Some((pin_id.clone(), run.as_of)),
+                    hit_history: None,
                 }
             }
             PageSelector::Around { hit } => {
@@ -270,6 +276,10 @@ impl<Source: SessionSource> PageService<Source> {
         for item in plan.copied_newest_first {
             push(&mut assembler, item)?;
         }
+        if plan.first_read.is_some() {
+            assembler.source_read_ended();
+        }
+        let hit_history = plan.hit_history;
         let mut pin = plan.known_pin;
         let mut newest_place = None;
         let mut next_read = plan.first_read;
@@ -310,7 +320,19 @@ impl<Source: SessionSource> PageService<Source> {
                     return Err(SessionSourceError::Unavailable.into());
                 }
                 Some(_) => {}
-                None => pin = Some((pin_id.clone(), as_of.clone())),
+                None => {
+                    // A hit names its history: through another history's cut it has expired,
+                    // even where an item with its id exists (`R37`; the source checks `Around`).
+                    if hit_history
+                        .as_deref()
+                        .is_some_and(|history| history != history_of(&as_of))
+                    {
+                        return Ok(Assembly::Reply(ReadPageReply::HitExpired {
+                            target: target.clone(),
+                        }));
+                    }
+                    pin = Some((pin_id.clone(), as_of.clone()));
+                }
             }
             if newest_place.is_none() {
                 newest_place = items
@@ -333,6 +355,9 @@ impl<Source: SessionSource> PageService<Source> {
                 }),
                 PageEdge::Exhausted => None,
             };
+            if next_read.is_some() {
+                assembler.source_read_ended();
+            }
         }
         let source_exhausted = next_read.is_none() && !older_left_unread;
         let (pin_id, as_of) = pin.ok_or(SessionSourceError::Unavailable)?;
@@ -366,6 +391,7 @@ impl<Source: SessionSource> PageService<Source> {
         byte_limit: u64,
         cancellation: &CancellationToken,
     ) -> Result<ReadPageReply, SourceReadError> {
+        let hit_item_id = hit.item_id.clone();
         let request = SourcePageRequest {
             target: target.clone(),
             selector: SourcePageSelector::Around { hit },
@@ -376,35 +402,52 @@ impl<Source: SessionSource> PageService<Source> {
             SourcePageOutcome::Page(page) => page,
             ending => return Ok(source_ending(target, ending, byte_limit)),
         };
+        let window = page
+            .items
+            .into_iter()
+            .map(|item| ViewedItem::read(item).map_err(|_| SessionSourceError::Unavailable))
+            .collect::<Result<Vec<_>, _>>()?;
         let limits = AssemblyLimits {
             message_limit,
             byte_limit,
         };
-        let mut assembler = MessageAssembler::new(limits, AssemblyGoal::NewestMessages);
-        for item in page.items.into_iter().rev() {
-            let viewed = ViewedItem::read(item).map_err(|_| SessionSourceError::Unavailable)?;
-            push(&mut assembler, viewed)?;
-        }
-        assembler.history_exhausted();
-        let messages = match assembler.finish() {
-            AssemblyOutcome::Assembled(messages) => messages,
-            AssemblyOutcome::MessageTooLarge { needed_bytes } => {
+        let around = match assemble_around(window, &hit_item_id, limits)
+            .map_err(|_| SessionSourceError::Unavailable)?
+        {
+            AroundOutcome::Assembled(around) => around,
+            AroundOutcome::HitTooLarge { needed_bytes } => {
                 return Ok(too_large(target, needed_bytes, byte_limit));
             }
-            AssemblyOutcome::HitTooDeep | AssemblyOutcome::HitMissing => {
+            AroundOutcome::HitMissing => {
                 return Ok(ReadPageReply::HitExpired {
                     target: target.clone(),
                 });
             }
         };
+        let places: Vec<u64> = around
+            .messages
+            .iter()
+            .flatten()
+            .filter_map(|item| ViewedItem::read(item.clone()).ok())
+            .map(|viewed| viewed.view.order)
+            .collect();
+        // Past an edge lies more when the bounds left window messages out or the source has more.
+        let edge = |more: bool, place: Option<u64>| match (more, place) {
+            (true, Some(place)) => PageEdge::More {
+                from: DecimalPosition(place),
+            },
+            _ => PageEdge::Exhausted,
+        };
+        let older_more = around.older_left_out || matches!(page.older, PageEdge::More { .. });
+        let newer_more = around.newer_left_out || matches!(page.newer, PageEdge::More { .. });
         Ok(ReadPageReply::Ok {
             target: target.clone(),
             page: AssembledPage {
                 pin_id: page.pin_id,
                 as_of: page.as_of,
-                messages: into_groups(messages.messages),
-                older: page.older,
-                newer: page.newer,
+                messages: into_groups(around.messages),
+                older: edge(older_more, places.iter().min().copied()),
+                newer: edge(newer_more, places.iter().max().copied()),
                 hit: page.hit,
                 hit_depth: None,
             },
@@ -469,6 +512,14 @@ impl<Source: SessionSource> PageService<Source> {
     }
 }
 
+/// The history a position lies in: a saved history, or one in-memory Router run.
+fn history_of(position: &SessionPosition) -> &str {
+    match position {
+        SessionPosition::SavedHistory { history_id, .. } => history_id,
+        SessionPosition::InMemoryRun { router_run_id, .. } => router_run_id,
+    }
+}
+
 fn too_large(target: &SessionRef, needed_bytes: u64, limit_bytes: u64) -> ReadPageReply {
     ReadPageReply::MessageTooLarge {
         target: target.clone(),
@@ -511,3 +562,7 @@ fn into_groups(messages: Vec<Vec<RawRouterItem>>) -> Vec<MessageGroup> {
 #[cfg(test)]
 #[path = "page_service_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "page_service_bounds_test.rs"]
+mod bounds_tests;

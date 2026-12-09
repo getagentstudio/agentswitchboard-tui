@@ -1,4 +1,5 @@
 use crate::fixture::fixture_script::ReadTiming;
+use crate::fixture::read_clock::ManualClock;
 use crate::session::session_source::{SourcePage, SourcePageSelector};
 use agentstudio_gateway_contract::session_read_wire::PageEdge;
 
@@ -186,29 +187,62 @@ async fn pinned_page_reads_bodies_as_of_its_pin_not_later_revisions() {
     assert!(fresh.items[0].as_str().contains("edited after the pin"));
 }
 
-#[tokio::test]
-async fn held_read_ends_cancelled_and_is_counted_when_its_reader_cancels() {
-    let source = Arc::new(FixtureSessionSource::recorded_turns().unwrap().with_timing(
+/// A source whose page reads are held 10 s on a clock only the test advances.
+fn held_source(clock: &ManualClock) -> Arc<FixtureSessionSource> {
+    Arc::new(FixtureSessionSource::recorded_turns().unwrap().with_timing(
         ReadTiming {
             page_read_delay_ms: 10_000,
             ..ReadTiming::default()
         },
-    ));
+        ReadClock::Manual(clock.clone()),
+    ))
+}
+
+fn spawn_newest_read(
+    source: &Arc<FixtureSessionSource>,
+    cancellation: CancellationToken,
+) -> tokio::task::JoinHandle<Result<SourcePageOutcome, SourceReadError>> {
+    let source = source.clone();
+    tokio::spawn(async move {
+        source
+            .read_page(page_request(SourcePageSelector::Newest, 4), cancellation)
+            .await
+    })
+}
+
+#[tokio::test]
+async fn held_read_ends_cancelled_and_is_counted_when_its_reader_cancels() {
+    let clock = ManualClock::default();
+    let source = held_source(&clock);
     let cancellation = CancellationToken::new();
-    let reading = {
-        let source = source.clone();
-        let cancellation = cancellation.clone();
-        tokio::spawn(async move {
-            source
-                .read_page(page_request(SourcePageSelector::Newest, 4), cancellation)
-                .await
-        })
-    };
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let reading = spawn_newest_read(&source, cancellation.clone());
+    clock.until_sleeping(1).await;
+
     cancellation.cancel();
+
     let ended = reading.await.unwrap();
     assert!(matches!(ended, Err(SourceReadError::Cancelled)));
     assert_eq!(source.read_counts(), (1, 1));
+}
+
+#[tokio::test]
+async fn held_read_answers_only_once_its_clock_passes_the_delay() {
+    let clock = ManualClock::default();
+    let source = held_source(&clock);
+    let reading = spawn_newest_read(&source, CancellationToken::new());
+    clock.until_sleeping(1).await;
+
+    clock.advance(Duration::from_millis(9_999));
+    // Let the woken read run and look at the clock again (single-threaded: it runs now).
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!reading.is_finished(), "answered before its delay passed");
+    clock.advance(Duration::from_millis(1));
+
+    let answered = reading.await.unwrap();
+    assert!(matches!(answered, Ok(SourcePageOutcome::Page(_))));
+    assert_eq!(source.read_counts(), (1, 0));
 }
 
 #[tokio::test]

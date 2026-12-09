@@ -72,7 +72,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     const checks: PluginWitnessCheckEvent[] = [];
     const staleReasons: string[] = [];
 
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -130,7 +130,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     } => {
       const checks: PluginWitnessCheckEvent[] = [];
       const { reader } = makeScriptedPageReader(makeSparseRecords(2));
-      const gate = new SessionPublicationGate({
+      const gate = new SessionPublicationGate({ now: () => 0,
         sessionId,
         sessionTitle: `Tab ${sessionId}`,
         binding: defaultBinding,
@@ -230,7 +230,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     const checks: PluginWitnessCheckEvent[] = [];
     const liveDelivered: string[] = [];
 
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -320,7 +320,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     const staleReasons: string[] = [];
     const events = new OpenCodeStream(() => {}, { directory: fixtureDirectory });
 
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -533,7 +533,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
 
       // V10 real gateway paging through SessionPublicationGate -> real OpenCode shim (ZERO shim history store!).
       const events = new OpenCodeStream(() => {}, { directory: fixtureDirectory });
-      const gate = new SessionPublicationGate({
+      const gate = new SessionPublicationGate({ now: () => 0,
         sessionId: fixtureSessionId,
         sessionTitle: fixtureSession.title,
         binding: defaultBinding,

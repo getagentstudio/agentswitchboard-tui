@@ -1,3 +1,4 @@
+pub mod around_window;
 pub mod copy_cache;
 #[cfg(test)]
 pub(crate) mod copy_cache_model;

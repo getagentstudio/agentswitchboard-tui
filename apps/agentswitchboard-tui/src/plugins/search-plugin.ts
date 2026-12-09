@@ -268,19 +268,17 @@ export interface NativeMessageLoads {
 }
 
 /**
- * Start one fresh native first-page load for `sessionId`: wait for any first-page load still
- * in flight to settle, then invalidate and sync, calling `beforeLoad` first.
+ * Start one fresh native first-page load for `sessionId`: wait until every first-page load
+ * already in flight has settled (their own completion, not elapsed time), then invalidate and
+ * sync, calling `beforeLoad` first.
  */
 export async function startFreshFirstLoad(
   msg: NativeMessageLoads,
-  hasUnsettledFirstLoad: (sessionId: string) => boolean,
+  firstLoadsSettled: (sessionId: string) => Promise<void>,
   sessionId: string,
   beforeLoad: () => void,
 ): Promise<void> {
-  const deadline = performance.now() + 2_000;
-  while (hasUnsettledFirstLoad(sessionId) && performance.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  await firstLoadsSettled(sessionId);
   beforeLoad();
   msg.invalidate?.(sessionId);
   await msg.sync?.(sessionId);

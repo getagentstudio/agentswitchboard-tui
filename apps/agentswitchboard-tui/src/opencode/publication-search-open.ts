@@ -102,7 +102,8 @@ export class SearchOpenArms {
   constructor(
     private readonly sessionId: string,
     private readonly emit: (event: PluginSearchOpenEvent) => void,
-    private readonly now: () => number = Date.now,
+    /** The app's one clock, passed down; the arm's expiry reads nothing else. */
+    private readonly now: () => number,
   ) {}
 
   /** Arm one open, or refuse a hit deeper than the search-open limit. */

@@ -32,7 +32,8 @@ fn usage_item(id: &str, order: u64) -> RawRouterItem {
 }
 
 /// A usage reading joins the assistant group directly older than it; with a user message (or
-/// nothing) older, it is a message of its own.
+/// nothing) older, it is a message of its own. Entries are a user message, an assistant group,
+/// one usage reading, or a burst of usage readings long enough to press on the byte limit.
 fn draw_history(case: &hegel::TestCase) -> History {
     let entries = case.draw(gs::integers::<usize>().max_value(24));
     let mut items: Vec<LedgerItem> = Vec::new();
@@ -40,11 +41,11 @@ fn draw_history(case: &hegel::TestCase) -> History {
     let mut older_assistant: Option<usize> = None;
     let mut place = 0_u64;
     for _ in 0..entries {
-        let kind = case.draw(gs::integers::<u8>().max_value(2));
-        let parts = if kind == 1 {
-            case.draw(gs::integers::<usize>().min_value(1).max_value(4))
-        } else {
-            1
+        let kind = case.draw(gs::integers::<u8>().max_value(3));
+        let parts = match kind {
+            1 => case.draw(gs::integers::<usize>().min_value(1).max_value(4)),
+            3 => case.draw(gs::integers::<usize>().min_value(1).max_value(40)),
+            _ => 1,
         };
         let group_message = messages.len();
         let mut group_start = 0;
@@ -114,6 +115,8 @@ fn assemble(
         }
         if index + 1 == pages.len() {
             assembler.history_exhausted();
+        } else {
+            assembler.source_read_ended();
         }
     }
     if pages.is_empty() {
@@ -126,26 +129,77 @@ fn place_of(item: &RawRouterItem) -> u64 {
     ViewedItem::read(item.clone()).unwrap().view.order
 }
 
-/// The largest newest run of whole messages below `before` within both limits.
-fn expected_page(history: &History, before: u64, limits: AssemblyLimits) -> Vec<usize> {
+/// Whether the run of usage readings directly below `cut` is still undecided, and larger than
+/// the byte limit, at the end of some source read (review F01: the assembly bound). Reads are
+/// `read_items` items each, newest first from `before`; the item below the run, or the end of
+/// history, decides the run, and a run decided within the read that crossed the limit settles.
+fn undecided_run_past_limit(
+    history: &History,
+    before: u64,
+    cut: u64,
+    read_items: usize,
+    limits: AssemblyLimits,
+) -> bool {
+    let below: Vec<&LedgerItem> = history
+        .items
+        .iter()
+        .rev()
+        .filter(|item| item.place < before)
+        .collect();
+    let start = below
+        .iter()
+        .position(|item| item.place < cut)
+        .unwrap_or(below.len());
+    let mut run_bytes = 0;
+    for (index, item) in below.iter().enumerate().skip(start) {
+        if !item.is_usage {
+            return false;
+        }
+        run_bytes += item.item.byte_len() as u64;
+        let read_ends_here = (index + 1) % read_items == 0 && index + 1 < below.len();
+        if read_ends_here && run_bytes > limits.byte_limit {
+            return true;
+        }
+    }
+    false
+}
+
+/// The largest newest run of whole messages below `before` within both limits, ending before a
+/// usage run still undecided past the byte limit at a read's end. Also says whether such a run
+/// ended it.
+fn expected_page(
+    history: &History,
+    before: u64,
+    read_items: usize,
+    limits: AssemblyLimits,
+) -> (Vec<usize>, bool) {
     let mut taken = Vec::new();
     let mut bytes = 0;
+    let mut cut = before;
+    let mut ended_by_run = false;
     for (index, (places, size)) in history.messages.iter().enumerate().rev() {
         if places.iter().any(|place| *place >= before) {
             continue;
         }
-        let within_count = u32::try_from(taken.len() + 1).unwrap() <= limits.message_limit;
-        if !within_count || bytes + size > limits.byte_limit {
+        if u32::try_from(taken.len() + 1).unwrap() > limits.message_limit {
+            break;
+        }
+        if undecided_run_past_limit(history, before, cut, read_items, limits) {
+            ended_by_run = true;
+            break;
+        }
+        if bytes + size > limits.byte_limit {
             break;
         }
         bytes += size;
         taken.push(index);
+        cut = places.first().copied().unwrap_or(cut);
     }
     taken.reverse();
-    taken
+    (taken, ended_by_run)
 }
 
-const PAGING_REACH: [&str; 7] = [
+const PAGING_REACH: [&str; 8] = [
     "page cut by the message limit",
     "page cut by the byte limit",
     "page reached the oldest message",
@@ -153,6 +207,7 @@ const PAGING_REACH: [&str; 7] = [
     "usage joined the assistant group older than it",
     "usage stood alone as its own message",
     "a message spanned two source reads",
+    "a usage run past the byte limit ended the page before it",
 ];
 
 /// Paging older from each page boundary sends exactly the greedy run of whole messages within
@@ -194,7 +249,7 @@ fn paging_any_history_sends_the_newest_whole_messages_that_fit_and_loses_nothing
                 .rchunks(page_items)
                 .map(|chunk| chunk.iter().map(|item| item.item.clone()).collect())
                 .collect();
-            let expected = expected_page(&history, before, limits);
+            let (expected, ended_by_run) = expected_page(&history, before, page_items, limits);
             match assemble(limits, AssemblyGoal::NewestMessages, &pages) {
                 AssemblyOutcome::MessageTooLarge { needed_bytes } => {
                     assert!(
@@ -202,6 +257,9 @@ fn paging_any_history_sends_the_newest_whole_messages_that_fit_and_loses_nothing
                         "refused a page that fits: {expected:?}"
                     );
                     assert!(needed_bytes > limits.byte_limit);
+                    if ended_by_run {
+                        reach.mark("a usage run past the byte limit ended the page before it");
+                    }
                     break true;
                 }
                 AssemblyOutcome::Assembled(page) => {
@@ -217,6 +275,9 @@ fn paging_any_history_sends_the_newest_whole_messages_that_fit_and_loses_nothing
                         .collect();
                     assert_eq!(got, want, "page below {before} with {limits:?}");
                     assert!(page.bytes <= limits.byte_limit);
+                    if ended_by_run {
+                        reach.mark("a usage run past the byte limit ended the page before it");
+                    }
                     // Usage reach is credited only from an assembled message that passed the
                     // exact membership check above, never from history the read did not reach.
                     for message in &got {

@@ -306,7 +306,7 @@ test("F2 (R23 + R53): multi-part Router group derives real part ordinal and pres
   if (snap?.kind !== "snapshot") throw new Error("Expected snapshot");
 
   const events = new OpenCodeStream((): void => {}, { directory: "/switchboard-fixture/workspace" });
-  const gate = new SessionPublicationGate({
+  const gate = new SessionPublicationGate({ now: () => 0,
     sessionId: target.sessionId,
     sessionTitle: "Multi-part session",
     binding: {

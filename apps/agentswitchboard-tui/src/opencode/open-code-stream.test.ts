@@ -157,7 +157,7 @@ test("R21: never emits session.text.delta or session.text.ended for an unloaded 
 
 test("F2 (R23 + R21): real gate + real SSE stream emits delta on append and full text on rewrite, non-last part, reconnect, and drops unloaded updates", async (): Promise<void> => {
   const events = new OpenCodeStream((): void => {}, { directory });
-  const gate = new SessionPublicationGate({
+  const gate = new SessionPublicationGate({ now: () => 0,
     sessionId: "ses_r23",
     sessionTitle: "R23 Live Delta",
     binding: {

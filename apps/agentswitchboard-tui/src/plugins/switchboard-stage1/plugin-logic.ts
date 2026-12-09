@@ -16,6 +16,8 @@ export interface TrackedLoad {
   readonly kind: "first" | "older";
   state: "attaching" | "attached" | "declined";
   end?: "resolved" | "rejected" | "loading-ended";
+  /** For an attached first-page load: settles when OpenCode's sync for it settles. */
+  settled?: Promise<void>;
   preIds?: ReadonlySet<string>;
   preMore?: boolean;
 }
@@ -214,8 +216,8 @@ function isPluginWitnessCheckEvent(value: unknown): value is PluginWitnessCheckE
 
 export interface Stage1PluginHandle {
   readonly dispose: () => void;
-  /** Whether a first-page load of the session has begun and not yet settled. */
-  readonly hasUnsettledFirstLoad: (sessionId: string) => boolean;
+  /** Settles once every first-page load of the session already in flight has settled. */
+  readonly firstLoadsSettled: (sessionId: string) => Promise<void>;
 }
 
 export function attachStage1Plugin(
@@ -340,7 +342,7 @@ export function attachStage1PluginWithHandle(
             return;
           }
           tracked.state = "attached";
-          void promise.then(
+          tracked.settled = promise.then(
             () => {
               tracked.end = "resolved";
             },
@@ -574,13 +576,18 @@ export function attachStage1PluginWithHandle(
         if (typeof dispose === "function") dispose();
       }
     },
-    hasUnsettledFirstLoad: (sessionId): boolean =>
-      [...trackedLoads.entries()].some(
-        ([key, load]) =>
-          key.startsWith(`${sessionId}:`) &&
-          load.kind === "first" &&
-          load.state === "attached" &&
-          load.end === undefined,
-      ),
+    firstLoadsSettled: async (sessionId): Promise<void> => {
+      await Promise.all(
+        [...trackedLoads.entries()]
+          .filter(
+            ([key, load]) =>
+              key.startsWith(`${sessionId}:`) &&
+              load.kind === "first" &&
+              load.state === "attached" &&
+              load.end === undefined,
+          )
+          .map(([, load]) => load.settled),
+      );
+    },
   };
 }

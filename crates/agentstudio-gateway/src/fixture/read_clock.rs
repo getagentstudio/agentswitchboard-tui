@@ -1,0 +1,83 @@
+//! The one clock a scripted source holds reads against (AGENTS.md "Time"). The gateway binary
+//! creates the process clock once at launch and passes it down; tests create a manual clock,
+//! learn causally when reads are held on it, and advance it themselves.
+
+use std::{sync::Arc, time::Duration};
+
+use tokio::sync::watch;
+
+#[derive(Clone, Debug)]
+pub enum ReadClock {
+    /// The process's own timer, created once by the gateway binary.
+    Process,
+    /// A clock only its owner advances.
+    Manual(ManualClock),
+}
+
+impl ReadClock {
+    /// Wait until `duration` has passed on this clock.
+    pub async fn sleep(&self, duration: Duration) {
+        match self {
+            Self::Process => tokio::time::sleep(duration).await,
+            Self::Manual(clock) => clock.sleep(duration).await,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ManualState {
+    now: Duration,
+    /// Sleeps waiting on this clock: a read held by the source.
+    sleepers: usize,
+}
+
+/// A clock that moves only when advanced; its sleepers are visible, so a test learns that a
+/// read is held from the read itself, not from elapsed time.
+#[derive(Clone, Debug)]
+pub struct ManualClock {
+    state: Arc<watch::Sender<ManualState>>,
+}
+
+impl Default for ManualClock {
+    fn default() -> Self {
+        Self {
+            state: Arc::new(watch::channel(ManualState::default()).0),
+        }
+    }
+}
+
+impl ManualClock {
+    pub fn advance(&self, by: Duration) {
+        self.state.send_modify(|state| state.now += by);
+    }
+
+    /// Wait until exactly `count` sleeps are waiting on this clock.
+    pub async fn until_sleeping(&self, count: usize) {
+        let mut changes = self.state.subscribe();
+        let _reached = changes.wait_for(|state| state.sleepers == count).await;
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        let deadline = self.state.borrow().now + duration;
+        let _sleeping = Sleeping::start(&self.state);
+        let mut changes = self.state.subscribe();
+        let _passed = changes.wait_for(|state| state.now >= deadline).await;
+    }
+}
+
+/// One sleep counted while it waits, uncounted when it ends or is dropped (a cancelled read).
+struct Sleeping<'clock>(&'clock watch::Sender<ManualState>);
+
+impl<'clock> Sleeping<'clock> {
+    fn start(state: &'clock watch::Sender<ManualState>) -> Self {
+        state.send_modify(|state| state.sleepers += 1);
+        Self(state)
+    }
+}
+
+impl Drop for Sleeping<'_> {
+    fn drop(&mut self) {
+        self.0
+            .send_modify(|state| state.sleepers = state.sleepers.saturating_sub(1));
+    }
+}

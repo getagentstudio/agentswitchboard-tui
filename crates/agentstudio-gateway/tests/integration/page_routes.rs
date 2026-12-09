@@ -1,20 +1,56 @@
 //! The one page route and the one search route over the real Unix socket (`M14`, `R16`, `R30`,
-//! `R34`-`R37`).
+//! `R34`-`R37`), through the public `GatewayServer`.
 
-use std::time::Instant;
-
-use super::*;
-use crate::fixture::{
-    fixture_script::ReadTiming,
-    fixture_session_source::{FixtureSessionSource, fixture_target},
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
-use crate::session::copy_cache::CopyLimits;
-use crate::session::message_assembler::tests::{assistant_item, user_item};
+
+use agentstudio_gateway::{
+    fixture::{
+        fixture_script::ReadTiming,
+        fixture_session_source::{FixtureSessionSource, fixture_target},
+        read_clock::{ManualClock, ReadClock},
+    },
+    session::{copy_cache::CopyLimits, page_service::ReadLimits},
+    unix_http::unix_gateway_server::{GatewayError, GatewayServer},
+};
 use agentstudio_gateway_contract::observation_records::{
     OrderedRecord, RawRouterItem, TranscriptEvent,
 };
 use serde_json::{Value, json, value::RawValue};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time,
+};
+use tokio_util::sync::CancellationToken;
+
+/// The most any causal wait may take before the test fails; it never decides a pass.
+const FAILURE_DEADLINE: Duration = Duration::from_secs(10);
+
+fn raw(json: String) -> RawRouterItem {
+    RawRouterItem::from_raw(RawValue::from_string(json).unwrap())
+}
+
+fn user_item(id: &str, order: u64, text: &str) -> RawRouterItem {
+    raw(format!(
+        r#"{{"id":"{id}","turn":"t","order":"{order}","firstSeenAtMs":1700000000000,"body":{{"kind":"user","body":{{"kind":"message","sender":"","text":{{"cut":false,"text":"{text}"}}}}}}}}"#
+    ))
+}
+
+fn assistant_item(
+    id: &str,
+    order: u64,
+    group: &str,
+    group_order: u64,
+    text: &str,
+) -> RawRouterItem {
+    raw(format!(
+        r#"{{"id":"{id}","turn":"t","order":"{order}","firstSeenAtMs":1700000000000,"body":{{"kind":"assistant","group":{{"id":"{group}","order":"{group_order}"}},"body":{{"kind":"message","text":{{"cut":false,"text":"{text}"}}}}}}}}"#
+    ))
+}
 
 struct Running {
     socket: PathBuf,
@@ -69,7 +105,7 @@ async fn call_raw(socket: &Path, tool: &str, arguments: &Value) -> String {
     let mut peer = tokio::net::UnixStream::connect(socket).await.unwrap();
     peer.write_all(&request(tool, arguments)).await.unwrap();
     let mut raw = String::new();
-    time::timeout(Duration::from_secs(10), peer.read_to_string(&mut raw))
+    time::timeout(FAILURE_DEADLINE, peer.read_to_string(&mut raw))
         .await
         .unwrap()
         .unwrap();
@@ -85,6 +121,25 @@ async fn call(socket: &Path, tool: &str, arguments: Value) -> Value {
 
 async fn stats(socket: &Path) -> Value {
     call(socket, "gateway_stats", json!({})).await
+}
+
+/// Ask the Gateway's counters until `counter` reads `value`: each ask is a real socket round
+/// trip that lets the server run, so the wait follows the server, not a clock.
+async fn until_counter(socket: &Path, counter: &str, value: u64) {
+    time::timeout(FAILURE_DEADLINE, async {
+        while stats(socket).await[counter] != value {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{counter} never reached {value}"));
+}
+
+/// A causal wait on the source's clock, failing (never passing) at the deadline.
+async fn until_sleeping(clock: &ManualClock, count: usize) {
+    time::timeout(FAILURE_DEADLINE, clock.until_sleeping(count))
+        .await
+        .unwrap_or_else(|_| panic!("never {count} reads held"));
 }
 
 fn page_args(selector: Value, messages: u32) -> Value {
@@ -117,13 +172,24 @@ fn source_with(items: Vec<RawRouterItem>) -> FixtureSessionSource {
         1,
         items
             .into_iter()
-            .enumerate()
-            .map(|(index, item)| OrderedRecord {
-                sequence: 100 + index as u64,
+            .zip(100_u64..)
+            .map(|(item, sequence)| OrderedRecord {
+                sequence,
                 event: TranscriptEvent::SessionItem { item },
             })
             .collect(),
     )
+}
+
+/// Recorded turns whose page reads are held `delay_ms` on a clock only the test advances.
+fn held_recorded_turns(clock: &ManualClock, delay_ms: u64) -> Arc<FixtureSessionSource> {
+    Arc::new(FixtureSessionSource::recorded_turns().unwrap().with_timing(
+        ReadTiming {
+            page_read_delay_ms: delay_ms,
+            ..ReadTiming::default()
+        },
+        ReadClock::Manual(clock.clone()),
+    ))
 }
 
 #[tokio::test]
@@ -278,12 +344,8 @@ async fn hit_depth_past_the_search_open_limit_is_refused_as_too_deep() {
 
 #[tokio::test]
 async fn client_going_away_cancels_the_held_source_read_and_frees_its_slot() {
-    let source = Arc::new(FixtureSessionSource::recorded_turns().unwrap().with_timing(
-        ReadTiming {
-            page_read_delay_ms: 10_000,
-            ..ReadTiming::default()
-        },
-    ));
+    let clock = ManualClock::default();
+    let source = held_recorded_turns(&clock, 10_000);
     let running = serve(source.clone(), CopyLimits::CANDIDATE).await;
     let mut peer = tokio::net::UnixStream::connect(&running.socket)
         .await
@@ -294,38 +356,25 @@ async fn client_going_away_cancels_the_held_source_read_and_frees_its_slot() {
     ))
     .await
     .unwrap();
-    time::timeout(Duration::from_secs(2), async {
-        while source.read_counts().0 == 0 {
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    until_sleeping(&clock, 1).await;
     assert_eq!(stats(&running.socket).await["activeSlots"], 1);
+
     drop(peer);
-    time::timeout(Duration::from_secs(2), async {
-        while source.read_counts().1 == 0 {
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+
+    until_sleeping(&clock, 0).await;
     let counters = stats(&running.socket).await;
     assert_eq!(counters["sourceCancelsTotal"], 1);
     assert_eq!(counters["activeSlots"], 0);
     assert_eq!(counters["copyBytesCurrent"], 0);
+    assert_eq!(source.read_counts(), (1, 1));
     running.shut().await;
 }
 
 #[tokio::test]
 async fn search_waits_for_a_slot_while_three_page_reads_hold_all_slots() {
-    let source = Arc::new(FixtureSessionSource::recorded_turns().unwrap().with_timing(
-        ReadTiming {
-            page_read_delay_ms: 700,
-            ..ReadTiming::default()
-        },
-    ));
-    let running = serve(source, CopyLimits::CANDIDATE).await;
+    let clock = ManualClock::default();
+    let source = held_recorded_turns(&clock, 700);
+    let running = serve(source.clone(), CopyLimits::CANDIDATE).await;
     let pages: Vec<_> = (0..3)
         .map(|_| {
             let socket = running.socket.clone();
@@ -339,19 +388,31 @@ async fn search_waits_for_a_slot_while_three_page_reads_hold_all_slots() {
             })
         })
         .collect();
-    time::sleep(Duration::from_millis(150)).await;
+    until_sleeping(&clock, 3).await;
     assert_eq!(stats(&running.socket).await["activeSlots"], 3);
-    let started = Instant::now();
-    let search = call(
-        &running.socket,
-        "session_search",
-        json!({"scope": {"kind": "workspace", "endpoint": fixture_target().endpoint}, "words": "gateway", "limit": 5}),
-    )
-    .await;
-    assert!(
-        started.elapsed() >= Duration::from_millis(400),
-        "search ran without waiting for a shared slot"
+    let search = {
+        let socket = running.socket.clone();
+        tokio::spawn(async move {
+            call(
+                &socket,
+                "session_search",
+                json!({"scope": {"kind": "workspace", "endpoint": fixture_target().endpoint}, "words": "gateway", "limit": 5}),
+            )
+            .await
+        })
+    };
+    // Counted on arrival; a free slot would have started its source search in the same step.
+    until_counter(&running.socket, "searchRequestsTotal", 1).await;
+    assert_eq!(
+        source.read_counts().0,
+        3,
+        "the search reached the source past held slots"
     );
+    assert!(!search.is_finished());
+
+    clock.advance(Duration::from_millis(700));
+
+    let search = search.await.unwrap();
     assert!(!search["hits"].as_array().unwrap().is_empty());
     for page in pages {
         page.await.unwrap();
@@ -359,6 +420,7 @@ async fn search_waits_for_a_slot_while_three_page_reads_hold_all_slots() {
     let counters = stats(&running.socket).await;
     assert_eq!(counters["searchRequestsTotal"], 1);
     assert_eq!(counters["activeSlots"], 0);
+    assert_eq!(source.read_counts(), (4, 0));
     running.shut().await;
 }
 
@@ -381,11 +443,11 @@ async fn attach(socket: &Path) -> tokio::net::UnixStream {
     .unwrap();
     let mut seen = Vec::new();
     let mut chunk = vec![0_u8; 65_536];
-    time::timeout(Duration::from_secs(3), async {
+    time::timeout(FAILURE_DEADLINE, async {
         while !String::from_utf8_lossy(&seen).contains("event: snapshotEnd") {
             let read = peer.read(&mut chunk).await.unwrap();
             assert!(read > 0);
-            seen.extend_from_slice(&chunk[..read]);
+            seen.extend_from_slice(chunk.get(..read).unwrap());
         }
     })
     .await
@@ -417,13 +479,7 @@ async fn unloaded_item_change_reaches_the_older_page_that_later_carries_it() {
     source
         .append_session_item(1, edited_user("u1", 1, "edited while unloaded"))
         .unwrap();
-    time::timeout(Duration::from_secs(2), async {
-        while stats(&running.socket).await["unloadedChangesCurrent"] != 1 {
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    until_counter(&running.socket, "unloadedChangesCurrent", 1).await;
     let older = call(
         &running.socket,
         "session_read_page",
@@ -467,13 +523,7 @@ async fn too_many_unloaded_changes_mark_the_range_dirty_and_the_old_pin_must_sta
             .append_session_item(1, edited_user(&format!("u{place}"), place, "edited"))
             .unwrap();
     }
-    time::timeout(Duration::from_secs(2), async {
-        while stats(&running.socket).await["dirtyRangesMarkedTotal"] != 1 {
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    until_counter(&running.socket, "dirtyRangesMarkedTotal", 1).await;
     let reply = call(
         &running.socket,
         "session_read_page",
@@ -506,13 +556,7 @@ async fn closing_the_attachment_drops_the_session_copy_at_once() {
     assert!(held["copyBytesCurrent"].as_u64().unwrap() > 0, "{held}");
     assert_eq!(held["sessionsCached"], 1);
     drop(attachment);
-    time::timeout(Duration::from_secs(2), async {
-        while stats(&running.socket).await["copyBytesCurrent"] != 0 {
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    until_counter(&running.socket, "copyBytesCurrent", 0).await;
     assert_eq!(stats(&running.socket).await["sessionsCached"], 0);
     running.shut().await;
 }

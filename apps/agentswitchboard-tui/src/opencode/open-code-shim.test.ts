@@ -58,7 +58,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
     const records = makeRecords(4);
     const { reader, calls } = makeGatewayPageReader(records);
     const events = new OpenCodeStream(trace, { directory: fixtureDirectory });
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -158,7 +158,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
     const staleEvents: string[] = [];
     const deliveredLive: string[] = [];
 
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -279,7 +279,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
     const records = makeRecords(2);
     const { reader } = makeGatewayPageReader(records);
     const staleReasons: string[] = [];
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -379,7 +379,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
       emitStale: () => {},
       publishLiveEvent: () => {},
     };
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -424,7 +424,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
       expect(secondBody.cursor.next).toBeUndefined();
 
       // 2. Same 97-part group alone (no preceding U0): history exhaustion proves whole message.
-      const soloGate = new SessionPublicationGate({
+      const soloGate = new SessionPublicationGate({ now: () => 0,
         sessionId: fixtureSessionId,
         sessionTitle: fixtureSession.title,
         binding: defaultBinding,
@@ -441,7 +441,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
 
       // 3. Fail-closed control: when the Gateway refuses the newest message as too large to send
       // whole, the screen gets 503 and nothing of it (never a partial 200).
-      const cappedGate = new SessionPublicationGate({
+      const cappedGate = new SessionPublicationGate({ now: () => 0,
         sessionId: fixtureSessionId,
         sessionTitle: fixtureSession.title,
         binding: defaultBinding,
@@ -472,7 +472,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
     const staleReasons: string[] = [];
     let checkEvents: PluginWitnessCheckEvent[] = [];
 
-    const gate = new SessionPublicationGate({
+    const gate = new SessionPublicationGate({ now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,

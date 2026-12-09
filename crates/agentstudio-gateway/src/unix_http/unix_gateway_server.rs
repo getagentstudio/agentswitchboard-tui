@@ -441,7 +441,3 @@ mod tests;
 #[cfg(test)]
 #[path = "source_guard_wire_test.rs"]
 mod source_guard_wire_test;
-
-#[cfg(test)]
-#[path = "page_route_test.rs"]
-mod page_route_test;

@@ -83,6 +83,8 @@ pub struct MessageAssembler {
     read_newest_first: Vec<ViewedItem>,
     keys: Vec<Option<MessageKey>>,
     pending_usage: Vec<usize>,
+    /// Bytes of the pending usage readings: a run whose membership is still undecided.
+    pending_bytes: u64,
     seen_keys: HashMap<MessageKey, ()>,
     message_count: u32,
     bytes: u64,
@@ -103,6 +105,7 @@ impl MessageAssembler {
             read_newest_first: Vec::new(),
             keys: Vec::new(),
             pending_usage: Vec::new(),
+            pending_bytes: 0,
             seen_keys: HashMap::new(),
             message_count: 0,
             bytes: 0,
@@ -156,6 +159,7 @@ impl MessageAssembler {
                         self.oldest_open_start
                             .map_or(*start, |open| open.min(*start)),
                     );
+                    self.pending_bytes = 0;
                     for usage in std::mem::take(&mut self.pending_usage) {
                         if let Some(slot) = self.keys.get_mut(usage) {
                             *slot = Some(key.clone());
@@ -167,6 +171,7 @@ impl MessageAssembler {
             }
             MessageMembership::JoinsOlderAssistant => {
                 self.pending_usage.push(index);
+                self.pending_bytes += item.view.byte_len as u64;
                 None
             }
         };
@@ -189,6 +194,21 @@ impl MessageAssembler {
         }
         self.bytes = self.bytes.saturating_add(needed_bytes);
         self.stopped = Some(StopReason::BytesExceeded);
+    }
+
+    /// One source read ended and older items remain. A run of usage readings still undecided
+    /// and larger than the byte limit ends the read here: joined to the group below it the run
+    /// could never be sent, and as its own messages every reading that could fit is already
+    /// read. Reading on for the deciding item would stage past the assembly bound (`M14`,
+    /// `R35`), so the page ends at the last whole cut before the run, or is refused when the
+    /// run starts it.
+    pub fn source_read_ended(&mut self) {
+        if self.stopped.is_none()
+            && !self.pending_usage.is_empty()
+            && self.pending_bytes > self.limits.byte_limit
+        {
+            self.stopped = Some(StopReason::BytesExceeded);
+        }
     }
 
     /// The source has nothing older: every message read so far is whole.
@@ -237,6 +257,7 @@ impl MessageAssembler {
     /// Settled newest first, each one closes a whole cut just after it, so a page may end
     /// between them instead of taking or refusing them all at once.
     fn settle_usage_as_own_messages(&mut self) {
+        self.pending_bytes = 0;
         for usage in std::mem::take(&mut self.pending_usage) {
             if self.stopped.is_some() {
                 break;
@@ -282,7 +303,8 @@ impl MessageAssembler {
     fn evaluate(&mut self) {
         if self.bytes > self.limits.byte_limit {
             // Pending usage readings are decided by the next older item: as their own messages
-            // a newer one may still fit, so the read goes on until that item settles them.
+            // a newer one may still fit, so the read goes on until that item settles them
+            // (bounded at each source read's end, see `source_read_ended`).
             if self.pending_usage.is_empty() {
                 self.stopped = Some(StopReason::BytesExceeded);
             }

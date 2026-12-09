@@ -15,6 +15,7 @@ use super::{
     fixture_history::{items_as_of, messages_newest_first, searchable_text, snippet_around},
     fixture_pages::{history_id, page_outcome},
     fixture_script::{FixtureFile, ReadTiming},
+    read_clock::ReadClock,
 };
 use crate::session::session_source::{
     ObservationStream, SessionSource, SessionSourceError, SourcePageOutcome, SourcePageRequest,
@@ -44,7 +45,7 @@ pub struct FixtureSessionSource {
     state: Mutex<FixtureState>,
     live: broadcast::Sender<FixtureUpdate>,
     next_subscription: AtomicU64,
-    timing: ReadTiming,
+    holds: Option<ReadHolds>,
     live_script: Mutex<VecDeque<Vec<Box<RawValue>>>>,
     reads_started: AtomicU64,
     reads_cancelled: Arc<AtomicU64>,
@@ -53,6 +54,12 @@ pub struct FixtureSessionSource {
 struct FixtureState {
     cursor: Cursor,
     retained: Vec<OrderedRecord>,
+}
+
+/// How long reads are held, against the one clock the caller passed down.
+struct ReadHolds {
+    timing: ReadTiming,
+    clock: ReadClock,
 }
 
 #[derive(Clone)]
@@ -89,10 +96,19 @@ impl Default for FixtureSessionSource {
 
 impl FixtureSessionSource {
     pub fn recorded_turns() -> Result<Self, SessionSourceError> {
-        Self::from_recorded_turns_json(RECORDED_TURNS_JSON)
+        Ok(Self::parse_fixture_file(RECORDED_TURNS_JSON)?.0)
     }
 
-    pub fn from_recorded_turns_json(raw_json: &str) -> Result<Self, SessionSourceError> {
+    /// A fixture file's turns, live script and read timing; its holds run on `clock`.
+    pub fn from_recorded_turns_json(
+        raw_json: &str,
+        clock: ReadClock,
+    ) -> Result<Self, SessionSourceError> {
+        let (source, timing) = Self::parse_fixture_file(raw_json)?;
+        Ok(source.with_timing(timing, clock))
+    }
+
+    fn parse_fixture_file(raw_json: &str) -> Result<(Self, ReadTiming), SessionSourceError> {
         let parsed: FixtureFile =
             serde_json::from_str(raw_json).map_err(|_| SessionSourceError::Unavailable)?;
         let retained: Vec<OrderedRecord> = parsed
@@ -106,9 +122,8 @@ impl FixtureSessionSource {
             })
             .collect();
         let mut source = Self::from_records(1, retained);
-        source.timing = parsed.timing;
         source.live_script = Mutex::new(parsed.live_script.into());
-        Ok(source)
+        Ok((source, parsed.timing))
     }
 
     pub fn oversized_item() -> Result<Self, SessionSourceError> {
@@ -140,16 +155,16 @@ impl FixtureSessionSource {
             }),
             live: broadcast::channel(256).0,
             next_subscription: AtomicU64::new(1),
-            timing: ReadTiming::default(),
+            holds: None,
             live_script: Mutex::new(VecDeque::new()),
             reads_started: AtomicU64::new(0),
             reads_cancelled: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    /// Hold every read for the given timing; for checks that keep reads open.
-    pub fn with_timing(mut self, timing: ReadTiming) -> Self {
-        self.timing = timing;
+    /// Hold every read for the given timing on `clock`; for checks that keep reads open.
+    pub fn with_timing(mut self, timing: ReadTiming, clock: ReadClock) -> Self {
+        self.holds = Some(ReadHolds { timing, clock });
         self
     }
 
@@ -265,11 +280,12 @@ impl FixtureSessionSource {
         Ok((state.cursor, state.retained.clone()))
     }
 
-    /// Hold a read for `delay`, ending early with `Cancelled` when the reader cancels.
+    /// Hold a read for the delay its timing gives, on the source's clock, ending early with
+    /// `Cancelled` when the reader cancels.
     async fn hold(
         &self,
         kind: &'static str,
-        delay: Duration,
+        delay: impl FnOnce(&ReadTiming) -> Duration,
         cancellation: &CancellationToken,
     ) -> Result<HeldRead, SourceReadError> {
         let id = self.reads_started.fetch_add(1, Ordering::SeqCst) + 1;
@@ -279,10 +295,13 @@ impl FixtureSessionSource {
             answered: false,
             cancelled: self.reads_cancelled.clone(),
         };
-        if !delay.is_zero() {
-            tokio::select! {
-                () = cancellation.cancelled() => return Err(SourceReadError::Cancelled),
-                () = tokio::time::sleep(delay) => {}
+        if let Some(holds) = &self.holds {
+            let delay = delay(&holds.timing);
+            if !delay.is_zero() {
+                tokio::select! {
+                    () = cancellation.cancelled() => return Err(SourceReadError::Cancelled),
+                    () = holds.clock.sleep(delay) => {}
+                }
             }
         }
         if cancellation.is_cancelled() {
@@ -416,7 +435,7 @@ impl SessionSource for Arc<FixtureSessionSource> {
     ) -> Result<SourcePageOutcome, SourceReadError> {
         require_fixture_target(&request.target)?;
         let held = self
-            .hold("page", self.timing.page_delay(), &cancellation)
+            .hold("page", ReadTiming::page_delay, &cancellation)
             .await?;
         let (cursor, records) = self.snapshot()?;
         let outcome = page_outcome(cursor, &records, &request);
@@ -442,7 +461,7 @@ impl SessionSource for Arc<FixtureSessionSource> {
         let held = self
             .hold(
                 "search",
-                self.timing.search_delay(request.words.as_str()),
+                |timing| timing.search_delay(request.words.as_str()),
                 &cancellation,
             )
             .await?;

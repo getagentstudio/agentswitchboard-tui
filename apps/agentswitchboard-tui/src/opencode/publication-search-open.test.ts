@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { GatewayRecord } from "#gateway/transport/gateway-frames";
 import { fakeGatewayPages, type FakePageCall } from "#app/opencode/fake-gateway-pages";
 import { SessionPublicationGate } from "#app/opencode/publication-gate";
+import { SEARCH_OPEN_ARM_TTL_MS } from "#app/opencode/publication-search-open";
 import type {
   PluginSearchOpenEvent,
   PluginWitnessBeginEvent,
@@ -39,12 +40,18 @@ interface Harness {
   readonly begins: PluginWitnessBeginEvent[];
   readonly checks: PluginWitnessCheckEvent[];
   readonly openEvents: PluginSearchOpenEvent[];
+  /** Resolves once `count` witness begins have been emitted. */
+  readonly beginsReached: (count: number) => Promise<void>;
+  /** Move the gate's clock (the test owns it; nothing else moves it). */
+  readonly advance: (milliseconds: number) => void;
 }
 
 function harness(records: readonly GatewayRecord[]): Harness {
   const begins: PluginWitnessBeginEvent[] = [];
   const checks: PluginWitnessCheckEvent[] = [];
   const openEvents: PluginSearchOpenEvent[] = [];
+  const waiters: { readonly count: number; readonly resolve: () => void }[] = [];
+  let clockMs = 1_000_000;
   const { reader, calls } = fakeGatewayPages(records);
   const gate = new SessionPublicationGate({
     sessionId: "ses_open",
@@ -52,16 +59,25 @@ function harness(records: readonly GatewayRecord[]): Harness {
     binding,
     pageReader: reader,
     witnessTimeoutMs: 500,
+    now: () => clockMs,
     onSearchOpenEvent: (event) => openEvents.push(event),
     channel: {
       enabled: () => true,
-      emitBegin: (begin) => begins.push(begin),
+      emitBegin: (begin) => {
+        begins.push(begin);
+        for (const waiter of waiters.filter((entry) => begins.length >= entry.count)) waiter.resolve();
+      },
       emitCheck: (check) => checks.push(check),
       emitStale: () => {},
       publishLiveEvent: () => {},
     },
   });
-  return { gate, calls, begins, checks, openEvents };
+  const beginsReached = (count: number): Promise<void> =>
+    begins.length >= count ? Promise.resolve() : new Promise((resolve) => waiters.push({ count, resolve }));
+  const advance = (milliseconds: number): void => {
+    clockMs += milliseconds;
+  };
+  return { gate, calls, begins, checks, openEvents, beginsReached, advance };
 }
 
 function hitRef(place: number) {
@@ -76,7 +92,7 @@ function arm(gate: SessionPublicationGate, place: number, depth: number) {
 }
 
 async function nextBegin(h: Harness, count: number): Promise<PluginWitnessBeginEvent> {
-  while (h.begins.length < count) await Bun.sleep(1);
+  await h.beginsReached(count);
   return h.begins[count - 1]!;
 }
 
@@ -149,6 +165,37 @@ describe("Search-open first response bound to one native load (R22, R37, A16)", 
     expect(h.openEvents).toEqual([
       { kind: "declinedTooDeep", sessionId: "ses_open", loadToken: armed.loadToken, limit: 600 },
     ]);
+  });
+
+  test("an arm its load did not claim within the expiry on the gate's clock retires and the load gets an ordinary page", async (): Promise<void> => {
+    const h = harness(userRecords(30));
+    const armed = arm(h.gate, 5, 26);
+    if (armed.kind !== "armed") throw new Error("expected an arm");
+    h.advance(SEARCH_OPEN_ARM_TTL_MS + 1);
+
+    const load = h.gate.handlePageRequest({ limit: 20, order: "desc" });
+    const begin = await nextBegin(h, 1);
+    h.gate.receiveWitnessAck({ ...begin, accepted: true, loadToken: armed.loadToken });
+
+    expect((await load).data).toHaveLength(20);
+    expect(h.calls.map((call) => call.selector.kind)).toEqual(["newest"]);
+    expect(h.openEvents).toEqual([
+      { kind: "retired", sessionId: "ses_open", loadToken: armed.loadToken, reason: "arm-expired" },
+    ]);
+  });
+
+  test("an arm claimed on the last tick of its expiry still opens", async (): Promise<void> => {
+    const h = harness(userRecords(30));
+    const armed = arm(h.gate, 5, 26);
+    if (armed.kind !== "armed") throw new Error("expected an arm");
+    h.advance(SEARCH_OPEN_ARM_TTL_MS);
+
+    const load = h.gate.handlePageRequest({ limit: 20, order: "desc" });
+    const begin = await nextBegin(h, 1);
+    h.gate.receiveWitnessAck({ ...begin, accepted: true, loadToken: armed.loadToken });
+
+    expect((await load).data).toHaveLength(26);
+    expect(h.openEvents.map((event) => event.kind)).toEqual(["opened"]);
   });
 
   test("a claimed load retired by a screen reconnect reports the arm retired and opens nothing", async (): Promise<void> => {

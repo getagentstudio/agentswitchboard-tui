@@ -1,7 +1,10 @@
 use std::{ffi::OsString, path::PathBuf, sync::Arc};
 
 use agentstudio_gateway::{
-    fixture::fixture_session_source::{FixtureSessionSource, fixture_target},
+    fixture::{
+        fixture_session_source::{FixtureSessionSource, fixture_target},
+        read_clock::ReadClock,
+    },
     session::page_service::ReadLimits,
     unix_http::unix_gateway_server::GatewayServer,
 };
@@ -76,7 +79,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         FixtureMode::OversizedItem => FixtureSessionSource::oversized_item()?,
         FixtureMode::FixtureFile(fixture_path) => {
             let contents = std::fs::read_to_string(fixture_path)?;
-            FixtureSessionSource::from_recorded_turns_json(&contents)?
+            // The one clock this process holds scripted reads against.
+            FixtureSessionSource::from_recorded_turns_json(&contents, ReadClock::Process)?
         }
     });
     let limits = launch.read_limits;

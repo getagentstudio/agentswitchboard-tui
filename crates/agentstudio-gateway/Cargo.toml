@@ -27,3 +27,7 @@ tokio-util.workspace = true
 agentstudio-test-support.workspace = true
 hegel.workspace = true
 tempfile = "3"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

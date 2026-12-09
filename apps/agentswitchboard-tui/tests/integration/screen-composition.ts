@@ -58,7 +58,7 @@ export async function composeScreen(
   const openEvents: PluginSearchOpenEvent[] = [];
   const traces: Readonly<Record<string, string | number | boolean>>[] = [];
   const events = new OpenCodeStream(() => {}, { directory: fixtureDirectory });
-  const gate: SessionPublicationGate = new SessionPublicationGate({
+  const gate: SessionPublicationGate = new SessionPublicationGate({ now: () => 0,
     sessionId: "ses_fixture",
     sessionTitle: fixtureSession.title,
     binding: { machineId: "local-gateway", consumerId: "del07", linkId: "unix", attachmentId: "att", historyId: "h" },
