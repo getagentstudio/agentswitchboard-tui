@@ -1,14 +1,18 @@
 //! Shared harness for the real-socket runs: a scripted source in place of
 //! the Router, and a link pair on stock tokio-quiche over loopback UDP.
+//! The pair makes the run's one clock and passes it to both ends and to the
+//! source; every timestamp, deadline and wait here is on that clock.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use agentstudio_link_core::LinkInstant;
 use agentstudio_link_quiche::{
     DaemonHandle, EffectiveQuicheConfigReceipt, GatewayCommand, GatewayHandle, GatewayOutput,
-    GatewayOutputs, NegativeControls, ScriptedSource, SourceEvent, SourcePage, TlsIdentityFiles,
-    TokioLinkClock, WindowProfile, connect_gateway, start_daemon, write_tls_identity,
+    GatewayOutputs, LinkClock, NegativeControls, ScriptedSource, SourceEvent, SourcePage,
+    TlsIdentityFiles, TokioLinkClock, WindowProfile, connect_gateway, start_daemon,
+    write_tls_identity,
 };
 use agentstudio_link_wire::{
     EventNumber, PageEnd, PageQuery, PageRange, PageRequest, RequestId, RouterFrame, ScreenFocus,
@@ -24,6 +28,9 @@ use crate::shaped_relay::{Relay, Shape};
 /// How long any single expected outcome may take on loopback before the
 /// run counts it as not arriving.
 pub const OUTCOME_LIMIT: Duration = Duration::from_secs(10);
+
+/// How often `wait_until` checks its condition.
+const CONDITION_POLL: Duration = Duration::from_millis(10);
 
 pub fn session(name: &str) -> SessionRef {
     SessionRef {
@@ -66,12 +73,21 @@ pub struct ScriptedSessions {
     /// Sessions whose page bytes the harness writes raw.
     pub raw_sessions: Vec<String>,
     pub reads: Vec<RequestId>,
-    pub read_at: BTreeMap<RequestId, tokio::time::Instant>,
+    pub read_at: BTreeMap<RequestId, LinkInstant>,
     pub cancelled: Vec<RequestId>,
-    pub cancelled_at: BTreeMap<RequestId, tokio::time::Instant>,
+    pub cancelled_at: BTreeMap<RequestId, LinkInstant>,
+    /// The run's one clock, given by the link pair this source serves.
+    pub clock: Option<Arc<dyn LinkClock>>,
 }
 
 impl ScriptedSessions {
+    fn now(&self) -> LinkInstant {
+        self.clock
+            .as_ref()
+            .expect("the link pair gives its source the run's clock")
+            .now()
+    }
+
     pub fn with_page(mut self, session_name: &str, item_sizes: Vec<usize>) -> Self {
         self.page_items.insert(session_name.to_owned(), item_sizes);
         self
@@ -94,8 +110,8 @@ impl ScriptedSessions {
 impl ScriptedSource for ScriptedSessions {
     fn read_page(&mut self, request: &PageRequest) -> SourcePage {
         self.reads.push(request.request_id);
-        self.read_at
-            .insert(request.request_id, tokio::time::Instant::now());
+        let now = self.now();
+        self.read_at.insert(request.request_id, now);
         if self.raw_sessions.contains(&request.session.session_id) {
             let mut page = SourcePage::ending(PageEnd::Cancelled);
             page.raw_bytes_follow = true;
@@ -110,8 +126,8 @@ impl ScriptedSource for ScriptedSessions {
 
     fn cancel_read(&mut self, request: RequestId) {
         self.cancelled.push(request);
-        self.cancelled_at
-            .insert(request, tokio::time::Instant::now());
+        let now = self.now();
+        self.cancelled_at.insert(request, now);
     }
 
     fn follow_from(&mut self, _session: &SessionRef, _after: EventNumber) -> Vec<SourceEvent> {
@@ -142,6 +158,7 @@ pub struct LinkPair {
     pub daemon_addr: std::net::SocketAddr,
     pub relay: Option<Relay>,
     pub profile: WindowProfile,
+    clock: Arc<dyn LinkClock>,
     _identity_dir: tempfile::TempDir,
 }
 
@@ -166,10 +183,14 @@ impl LinkPair {
     ) -> Self {
         let identity_dir = tempfile::tempdir().unwrap();
         let identity: TlsIdentityFiles = write_tls_identity(identity_dir.path()).unwrap();
-        let source = Arc::new(Mutex::new(source));
+        // The run's one clock, made here and passed to both ends and to the
+        // source.
+        let clock: Arc<dyn LinkClock> = Arc::new(TokioLinkClock::starting_now());
+        let source = Arc::new(Mutex::new(ScriptedSessions {
+            clock: Some(clock.clone()),
+            ..source
+        }));
         let daemon = DaemonHandle::new(source.clone(), daemon_controls);
-        // The run's one clock, made here and passed to both ends.
-        let clock = Arc::new(TokioLinkClock::starting_now());
         let server = start_daemon(
             "127.0.0.1:0".parse().unwrap(),
             profile,
@@ -179,7 +200,7 @@ impl LinkPair {
         )
         .await
         .unwrap();
-        let (gateway, outputs) = GatewayHandle::new(clock, gateway_controls);
+        let (gateway, outputs) = GatewayHandle::new(clock.clone(), gateway_controls);
         let relay = match path {
             Some(shape) => Some(Relay::start(server.local_addr, shape).await),
             None => None,
@@ -201,8 +222,24 @@ impl LinkPair {
             daemon_addr: server.local_addr,
             relay,
             profile,
+            clock,
             _identity_dir: identity_dir,
         }
+    }
+
+    /// The run's one clock, shared by both ends and the source.
+    pub fn clock(&self) -> &dyn LinkClock {
+        &*self.clock
+    }
+
+    /// Time on the run's clock since `start`.
+    pub fn elapsed_since(&self, start: LinkInstant) -> Duration {
+        Duration::from_millis(
+            self.clock
+                .now()
+                .as_millis()
+                .saturating_sub(start.as_millis()),
+        )
     }
 
     /// Dials the gateway's next connection to `address`.
@@ -241,11 +278,14 @@ impl LinkPair {
         &mut self,
         mut pick: impl FnMut(&GatewayOutput) -> Option<T>,
     ) -> Option<T> {
-        let deadline = tokio::time::Instant::now() + OUTCOME_LIMIT;
+        let mut limit = self
+            .clock
+            .sleep_until(self.clock.now().after(OUTCOME_LIMIT));
         loop {
-            let output = tokio::time::timeout_at(deadline, self.outputs.recv())
-                .await
-                .ok()??;
+            let output = tokio::select! {
+                output = self.outputs.recv() => output?,
+                () = &mut limit => return None,
+            };
             if let Some(found) = pick(&output) {
                 return Some(found);
             }
@@ -254,10 +294,22 @@ impl LinkPair {
 
     /// Waits until `condition` holds, checking every 10 ms, within the limit.
     pub async fn wait_until(&self, what: &str, condition: impl Fn(&Self) -> bool) {
-        let deadline = tokio::time::Instant::now() + OUTCOME_LIMIT;
+        self.wait_until_checking_every(what, CONDITION_POLL, condition)
+            .await;
+    }
+
+    /// Waits until `condition` holds, checking every `poll` on the run's
+    /// clock, within the outcome limit.
+    pub async fn wait_until_checking_every(
+        &self,
+        what: &str,
+        poll: Duration,
+        condition: impl Fn(&Self) -> bool,
+    ) {
+        let deadline = self.clock.now().after(OUTCOME_LIMIT);
         while !condition(self) {
-            assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert!(!self.clock.now().has_reached(deadline), "timed out: {what}");
+            self.clock.sleep_until(self.clock.now().after(poll)).await;
         }
     }
 

@@ -10,11 +10,12 @@ use agentstudio_link_wire::{
     ConnectionNumber, FramingError, LinkFrame, LinkMessage, PageEnd, PageFailureReason, RequestId,
     WireVersion, encode_link_frame,
 };
-use tokio::time::Instant;
+use std::time::Duration;
 
-use crate::socket_harness::{
-    LinkPair, OUTCOME_LIMIT, ScriptedSessions, assert_memory, focus, item, newest_page,
-};
+use crate::socket_harness::{LinkPair, ScriptedSessions, assert_memory, focus, item, newest_page};
+
+/// How often the renewal is checked: the run clock's own step.
+const RENEWAL_POLL: Duration = Duration::from_millis(1);
 
 fn page_bytes(messages: Vec<LinkMessage>) -> Vec<u8> {
     messages
@@ -227,18 +228,21 @@ async fn v8_source_release_time_and_transport_renewal_time_are_reported_apart() 
         blocked,
         "with the connection allowance spent, the transport accepts none of page 4"
     );
-    let cancelled = Instant::now();
+    // Every time below is on the run's one clock, which the source also
+    // stamps its cancellations with.
+    let cancelled = pair.clock().now();
     pair.send(GatewayCommand::CancelPage(RequestId(2)));
     // Transport-accepted renewal: the first of page 4's bytes that
     // `stream_send` returns as written, once the second cancel has let the
-    // gateway's library renew the connection allowance.
-    pair.wait_until("the allowance came back", |pair| {
+    // gateway's library renew the connection allowance. Checked every
+    // millisecond, the clock's step, so it is timed apart from publication.
+    pair.wait_until_checking_every("the allowance came back", RENEWAL_POLL, |pair| {
         page_four_accepted(pair) > blocked
     })
     .await;
-    let renewal = cancelled.elapsed();
+    let renewal = pair.elapsed_since(cancelled);
     pair.published(4).await.expect("the next page completes");
-    let shown = cancelled.elapsed();
+    let shown = pair.elapsed_since(cancelled);
     pair.wait_until("the source read is cancelled", |pair| {
         pair.source
             .lock()
@@ -247,7 +251,12 @@ async fn v8_source_release_time_and_transport_renewal_time_are_reported_apart() 
             .contains_key(&RequestId(2))
     })
     .await;
-    let release = pair.source.lock().unwrap().cancelled_at[&RequestId(2)] - cancelled;
+    let released_at = pair.source.lock().unwrap().cancelled_at[&RequestId(2)];
+    let release = Duration::from_millis(
+        released_at
+            .as_millis()
+            .saturating_sub(cancelled.as_millis()),
+    );
     println!(
         "from the cancel: source release {release:?} (A9 bound {RELEASE_TIME:?}); \
          transport-accepted renewal (page 4's first bytes accepted, {blocked} B before) \
@@ -302,9 +311,9 @@ async fn v8_each_window_profile_completes_a_stalled_page_once_and_records_its_se
         })
         .await;
         pair.send(GatewayCommand::ResumePageReading(RequestId(1)));
-        let page = tokio::time::timeout(OUTCOME_LIMIT, pair.published(1)).await;
+        // `published` waits within the outcome limit on the run's clock.
         assert!(
-            matches!(page, Ok(Some(_))),
+            pair.published(1).await.is_some(),
             "{profile:?}: the stalled page completes"
         );
         // A later page asked and shown on the same connection: anything
