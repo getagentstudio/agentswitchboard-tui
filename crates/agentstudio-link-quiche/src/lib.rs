@@ -22,7 +22,7 @@ pub use daemon_link::{
     ScriptedSource, SourceEvent, SourcePage,
 };
 pub use gateway_link::{GatewayLink, GatewayStats, HELD_FLOOR_REFUSALS_MAX, LocalWakePageRead};
-pub use link_clock::{LinkClock, TokioLinkClock};
+pub use link_clock::{LinkClock, LinkSleep, TokioLinkClock};
 pub use link_transport::{LinkTransport, TransportError};
 pub use negative_controls::NegativeControls;
 pub use output_queue::GatewayOutputs;

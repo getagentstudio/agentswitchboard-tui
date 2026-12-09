@@ -125,14 +125,28 @@ async fn late_old_completion(gateway_controls: NegativeControls) -> ReconnectOut
         as_of: 1,
         item_count: 1,
     };
+    let item_frame = frame_on(old, LinkMessage::PageItem(own.clone()));
+    let item_frame_len = item_frame.len() as u64;
+    let relay_before_item = pair.relay.as_ref().unwrap().bytes_toward_gateway();
+    let reads_before_item = pair.gateway.stats().packet_reads;
     pair.daemon.send(DaemonCommand::RawPageBytesOnConnection {
         connection: old,
         request: RequestId(1),
-        bytes: frame_on(old, LinkMessage::PageItem(own.clone())),
+        bytes: item_frame,
         fin: false,
     });
-    // The item crosses the slowed path, then the old path blacks out.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The item crosses the slowed path and the gateway reads the packets
+    // that carried it (the page's consumer is paused, so it stays in the
+    // transport); then the old path blacks out.
+    pair.wait_until(
+        "the item crossed the relay and the gateway read it in",
+        |pair| {
+            pair.relay.as_ref().unwrap().bytes_toward_gateway() - relay_before_item
+                >= item_frame_len
+                && pair.gateway.stats().packet_reads > reads_before_item
+        },
+    )
+    .await;
     pair.relay.as_ref().unwrap().black_out();
     let before_abandon = pair.gateway.stats().stale_frames_dropped;
     pair.send(GatewayCommand::AbandonConnection);
@@ -275,6 +289,26 @@ async fn v13_without_the_fence_a_late_old_completion_publishes_the_page_twice() 
     );
 }
 
+/// Connection-window bytes the daemon's control stream may already have
+/// used (its hello answer) beside the pages' history.
+const CONTROL_BYTES_BESIDE_PAGES: u64 = 1024;
+
+/// True once the transport accepted as much of these pages as the windows
+/// allow: each page's stream window, or the connection window if that binds
+/// first, less what the control stream used. The daemon is then blocked
+/// until the gateway reads.
+fn window_filled(pair: &LinkPair, requests: &[RequestId]) -> bool {
+    let accepted = pair.daemon.stats().history_bytes_accepted;
+    let total: u64 = requests
+        .iter()
+        .filter_map(|request| accepted.get(request))
+        .sum();
+    let pages = u64::try_from(requests.len()).unwrap();
+    let blocked_at =
+        (pages * pair.profile.stream_window_bytes()).min(pair.profile.connection_window_bytes());
+    total + CONTROL_BYTES_BESIDE_PAGES >= blocked_at
+}
+
 /// A11 progress oracle: a stalled page whose room returns locally, with the
 /// peer silent, completes within the release time (V8: "reading resumes
 /// within the release time, with no packet from the daemon").
@@ -283,7 +317,8 @@ const PROGRESS_BOUND: Duration = agentstudio_link_wire::wire_limits::RELEASE_TIM
 /// What one stalled-page run shows about the read that resumed it.
 #[derive(Debug)]
 struct ResumedRead {
-    /// No packet arrived over a quiet stretch before room returned.
+    /// No packet arrived between the daemon being seen blocked on the window
+    /// and room returning.
     peer_silent_before_resume: bool,
     packet_reads_at_resume: u64,
     resumed_at: LinkInstant,
@@ -308,10 +343,14 @@ async fn stalled_page_resumes(gateway_controls: NegativeControls) -> ResumedRead
     pair.send(GatewayCommand::PausePageReading(RequestId(1)));
     pair.send(GatewayCommand::RequestPage(newest_page(1, "a", &screen)));
     pair.reads_started(&[RequestId(1)]).await;
-    // The peer fills the stream window; then a stretch with no packet in.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The peer fills the stream window and is blocked on it: it has nothing
+    // more it may send until room returns.
+    pair.wait_until(
+        "the daemon is blocked on the page's stream window",
+        |pair| window_filled(pair, &[RequestId(1)]),
+    )
+    .await;
     let quiet_from = pair.gateway.stats().packet_reads;
-    tokio::time::sleep(Duration::from_millis(300)).await;
     let packet_reads_at_resume = pair.gateway.stats().packet_reads;
     let resumed_at = pair.gateway.now();
     pair.send(GatewayCommand::ResumePageReading(RequestId(1)));
@@ -403,7 +442,11 @@ async fn live_text_moves_behind_stalled_pages(profile: WindowProfile) -> usize {
     pair.follow_open().await;
     pair.reads_started(&[RequestId(1), RequestId(2), RequestId(3)])
         .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    pair.wait_until(
+        "the three pages are stalled on full stream windows",
+        |pair| window_filled(pair, &[RequestId(1), RequestId(2), RequestId(3)]),
+    )
+    .await;
     for event in 1..=20 {
         pair.daemon.send(DaemonCommand::Live {
             session: session("a"),

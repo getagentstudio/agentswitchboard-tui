@@ -11,7 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const KIND_DATA: u8 = 1;
 pub const KIND_FIN: u8 = 2;
-const KIND_STOP: u8 = 3;
+pub const KIND_STOP: u8 = 3;
 const KIND_RESET: u8 = 4;
 const KIND_CREDIT: u8 = 5;
 

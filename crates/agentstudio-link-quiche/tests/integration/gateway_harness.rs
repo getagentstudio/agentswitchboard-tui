@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use agentstudio_link_core::LinkInstant;
 use agentstudio_link_quiche::{
     GatewayCommand, GatewayHandle, GatewayLink, GatewayOutput, GatewayOutputs, GatewaySide,
-    LinkClock, LinkSide,
+    LinkClock, LinkSide, LinkSleep,
 };
 use agentstudio_link_wire::{
     CURRENT_WIRE_VERSION, ConnectionNumber, LinkFrame, LinkFrameDecoder, LinkMessage, PageEnd,
@@ -21,7 +21,7 @@ use agentstudio_link_wire::{
 use futures_util::FutureExt;
 use tokio::sync::watch;
 
-use crate::mux_transport::{KIND_DATA, KIND_FIN, MuxFrame, MuxTransport};
+use crate::mux_transport::{KIND_DATA, KIND_FIN, KIND_STOP, MuxFrame, MuxTransport};
 
 /// A clock only the test moves.
 pub(crate) struct HandSetClock {
@@ -45,9 +45,10 @@ impl LinkClock for HandSetClock {
         LinkInstant::from_millis(self.millis.load(Ordering::SeqCst))
     }
 
-    fn tokio_instant(&self, _at: LinkInstant) -> tokio::time::Instant {
-        // The sans-I/O gateway never schedules a wake.
-        tokio::time::Instant::now()
+    fn sleep_until(&self, _at: LinkInstant) -> LinkSleep {
+        // The sans-I/O gateway never waits on time: the test moves the clock
+        // and drives each turn itself.
+        Box::pin(std::future::pending())
     }
 }
 
@@ -57,6 +58,8 @@ pub(crate) struct Connection {
     pub(crate) transport: MuxTransport,
     decoders: BTreeMap<u64, LinkFrameDecoder>,
     sent: Vec<(u64, LinkMessage)>,
+    /// Streams the gateway shut for reading (a stop the daemon would see).
+    stopped: BTreeSet<u64>,
 }
 
 impl Connection {
@@ -66,12 +69,16 @@ impl Connection {
             transport: MuxTransport::new(false),
             decoders: BTreeMap::new(),
             sent: Vec::new(),
+            stopped: BTreeSet::new(),
         }
     }
 
     /// Takes what the gateway wrote since the last look.
     fn collect_sent(&mut self) {
         for frame in self.transport.take_outbound() {
+            if frame.kind == KIND_STOP {
+                self.stopped.insert(frame.stream_id);
+            }
             if frame.kind != KIND_DATA {
                 continue;
             }
@@ -101,6 +108,21 @@ impl Connection {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Whether the gateway has shut `stream_id` for reading.
+    pub(crate) fn is_stopped(&mut self, stream_id: u64) -> bool {
+        self.collect_sent();
+        self.stopped.contains(&stream_id)
+    }
+
+    /// How many switches the gateway has sent on this connection.
+    pub(crate) fn switches_sent(&mut self) -> usize {
+        self.collect_sent();
+        self.sent
+            .iter()
+            .filter(|(_, message)| matches!(message, LinkMessage::Switch(_)))
+            .count()
     }
 
     /// How many page requests the gateway has sent on this connection.

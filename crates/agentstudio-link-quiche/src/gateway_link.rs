@@ -138,9 +138,20 @@ const READ_CHUNK: usize = 16 * 1024;
 const CONTROL_READ_OUTPUT_BYTES: usize = std::mem::size_of::<GatewayOutput>();
 
 /// The most `BelowReplayFloor` refusals held at once. An ask that would add
-/// one more waits, with every command behind it, in the command queue until
-/// the screen takes what is held (R14, R17).
+/// one more waits, with the page asks behind it, until the screen takes what
+/// is held (R14, R17); every other command, a cancel of a page already asked
+/// above all, goes on at once (R9, R13).
 pub const HELD_FLOOR_REFUSALS_MAX: usize = GATEWAY_PAGE_ASKS_IN_FLIGHT;
+
+/// A page command held back, in the shim's order, while an ask at the
+/// replay floor waits for room among the floor refusals held.
+#[derive(Debug)]
+enum HeldPageCommand {
+    Ask(PageRequest),
+    /// A cancel of an ask still held: it keeps its place after that ask,
+    /// which has opened nothing yet, so nothing waits to be released.
+    Cancel(RequestId),
+}
 
 /// The most owed outputs held at once: one ending per ask in flight (an ask
 /// counts as in flight until its ending is in the queue), the floor
@@ -171,8 +182,8 @@ const PUBLICATION_RECORD_BYTES: usize = 2
 // output held (endings, floor refusals and a loss), the open asks with their
 // bodies, the remembered endings with their publication counters, the
 // forgotten request numbers at their cap, and the stopped streams still
-// counted. Commands waiting in the command queue are the shim's own input
-// and are not counted here.
+// counted. Commands waiting, in the command queue or held behind an ask at
+// the floor, are the shim's own input and are not counted here.
 const _: () = assert!(
     PAGE_READING_SLOTS * PAGE_ROOM_BYTES
         + MAX_LINK_BODY_BYTES
@@ -224,9 +235,16 @@ pub struct GatewayLink {
     follow: Option<GatewayFollow>,
     focus: Option<ScreenFocus>,
     commands: VecDeque<GatewayCommand>,
+    /// Page asks, and cancels of them, waiting in order behind an ask at the
+    /// floor that has no room among the refusals held.
+    held_page_commands: VecDeque<HeldPageCommand>,
     outputs: OutputQueue,
     connections: BTreeMap<ConnectionNumber, ConnectionStreams>,
-    retired: BTreeSet<ConnectionNumber>,
+    /// The newest connection lost or abandoned. Numbers only grow and only
+    /// the current connection is ever retired, so every number at or below
+    /// this one is retired: one number, however many connections came and
+    /// went (R14).
+    highest_retired: Option<ConnectionNumber>,
     stats: GatewayStats,
     read_buffer: Vec<u8>,
     /// The read in progress was made by the link's own wake, not a packet.
@@ -257,9 +275,10 @@ impl GatewayLink {
             follow: None,
             focus: None,
             commands: VecDeque::new(),
+            held_page_commands: VecDeque::new(),
             outputs,
             connections: BTreeMap::new(),
-            retired: BTreeSet::new(),
+            highest_retired: None,
             stats: GatewayStats::default(),
             read_buffer: vec![0; READ_CHUNK],
             reading_on_local_wake: false,
@@ -279,7 +298,10 @@ impl GatewayLink {
     /// should be closed (M5: the next dial waits for the old one to close).
     pub fn is_retired(&self, number: ConnectionNumber) -> bool {
         // A build without the fence keeps the old connection open.
-        !self.controls.without_reconnect_fence && self.retired.contains(&number)
+        !self.controls.without_reconnect_fence
+            && self
+                .highest_retired
+                .is_some_and(|retired| number <= retired)
     }
 
     pub fn stats(&self) -> &GatewayStats {
@@ -409,9 +431,9 @@ impl GatewayLink {
     }
 
     /// True while commands wait for a turn: an ask held back until the
-    /// screen takes the floor refusals already held, and what came after it.
+    /// screen takes the floor refusals already held, and the page asks after it.
     pub fn has_commands_waiting(&self) -> bool {
-        !self.commands.is_empty()
+        !self.commands.is_empty() || !self.held_page_commands.is_empty()
     }
 
     fn now(&self) -> LinkInstant {

@@ -17,6 +17,7 @@ use crate::wire_messages::{
     ConnectionNumber, EventNumber, FollowEvent, FollowRequest, PageRequest, RequestId,
     StreamHeader, SwitchNumber, WireVersion,
 };
+use crate::wire_test_generators::{drawn_length, is_varied, seeded_bytes, varied_frame};
 use agentstudio_test_support::{ReachTracker, campaign_settings};
 
 /// Every branch the campaign must reach, each marked only after the decoded
@@ -59,20 +60,6 @@ const CODEC_REACH: &[&str] = &[
 /// Printable ASCII, the alphabet of the varied at-limit text draws.
 const PRINTABLE_ASCII: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
 
-/// Payloads up to this many bytes are drawn byte by byte; longer ones are
-/// expanded from a drawn seed, so drawing stays fast up to 512 KiB.
-const DRAWN_PAYLOAD_BYTES: usize = 4096;
-
-/// A length over the whole contract domain `0..=max`: small, exactly at the
-/// limit, or anywhere up to it, so the limit itself is always reachable.
-fn drawn_length(tc: &TestCase, max: usize) -> usize {
-    match tc.draw(gs::integers::<u8>().max_value(2)) {
-        0 => tc.draw(gs::integers::<usize>().max_value(64.min(max))),
-        1 => max,
-        _ => tc.draw(gs::integers::<usize>().max_value(max)),
-    }
-}
-
 /// Text whose UTF-8 is at most `max_bytes`, in thirds: varied printable ASCII
 /// exactly at the limit, any Unicode text cut back to the byte limit on a
 /// character boundary, or varied printable ASCII of any length up to it.
@@ -107,25 +94,8 @@ fn within_bytes(text: String, max_bytes: usize) -> String {
         .collect()
 }
 
-/// `len` bytes that differ by position, expanded from `seed` (splitmix64),
-/// so a reordering or a repeated chunk anywhere in the payload is visible.
-fn seeded_bytes(seed: u64, len: usize) -> Vec<u8> {
-    let mut state = seed;
-    let mut bytes = Vec::with_capacity(len);
-    while bytes.len() < len {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut mixed = state;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        mixed ^= mixed >> 31;
-        let wanted = (len - bytes.len()).min(8);
-        bytes.extend(mixed.to_le_bytes().into_iter().take(wanted));
-    }
-    bytes
-}
-
 /// True when the text uses more than one distinct character.
-fn is_varied(text: &str) -> bool {
+fn is_varied_text(text: &str) -> bool {
     let mut characters = text.chars();
     characters
         .next()
@@ -150,13 +120,7 @@ fn screen_focuses(tc: &TestCase) -> ScreenFocus {
 
 #[hegel::composite]
 fn router_frames(tc: &TestCase) -> RouterFrame {
-    let len = drawn_length(tc, MAX_ROUTER_FRAME_BYTES);
-    let bytes = if len <= DRAWN_PAYLOAD_BYTES {
-        tc.draw(gs::binary().min_size(len).max_size(len))
-    } else {
-        seeded_bytes(tc.draw(gs::integers::<u64>()), len)
-    };
-    RouterFrame::new(bytes).unwrap()
+    varied_frame(tc, drawn_length(tc, MAX_ROUTER_FRAME_BYTES))
 }
 
 /// Every named page ending drawn from one flat choice, so no reason hides
@@ -276,7 +240,7 @@ fn link_frames(tc: &TestCase) -> LinkFrame {
 /// The reach labels a session's or search's text proves.
 fn text_labels(text: &str, max_bytes: usize, at_limit: &'static str) -> Vec<&'static str> {
     let mut labels = Vec::new();
-    if text.len() == max_bytes && is_varied(text) {
+    if text.len() == max_bytes && is_varied_text(text) {
         labels.push(at_limit);
     }
     if !text.is_ascii() {
@@ -294,11 +258,7 @@ fn session_labels(session: &SessionRef) -> Vec<&'static str> {
 }
 
 fn payload_labels(frame: &RouterFrame) -> Vec<&'static str> {
-    let bytes = frame.as_bytes();
-    let varied = bytes
-        .first()
-        .is_some_and(|first| bytes.iter().any(|byte| byte != first));
-    if frame.len() == MAX_ROUTER_FRAME_BYTES && varied {
+    if frame.len() == MAX_ROUTER_FRAME_BYTES && is_varied(frame.as_bytes()) {
         vec!["router frame of varied bytes at the 512 KiB limit"]
     } else {
         Vec::new()

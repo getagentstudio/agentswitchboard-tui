@@ -104,7 +104,7 @@ impl DaemonLink {
                 self.stats.history_bytes_offered += write.bytes.len() as u64;
                 self.stats.largest_history_write =
                     self.stats.largest_history_write.max(write.bytes.len());
-                self.stats.offered_order.push(HistoryWrite {
+                self.record_history_write(HistoryWrite {
                     stream_id: write.stream_id,
                     on_screen: write.class == agentstudio_link_wire::OfferClass::OnScreen,
                     bytes: write.bytes.len(),
@@ -131,7 +131,41 @@ impl DaemonLink {
             }
         }
         self.finish_drained(transport);
+        self.retire_done_streams(transport);
         self.update_tracked();
+    }
+
+    /// Lets go of every page, refused or ended follow stream the daemon is
+    /// done with: nothing of it is left to write (its lane is closed, by a
+    /// clean finish or a stop, and nothing waits to finish or be written
+    /// directly) and the transport says nothing more can arrive on it. Its
+    /// session goes with it. What a connection keeps then stays near what is
+    /// open at once, however many pages it serves (R14).
+    fn retire_done_streams(&mut self, transport: &dyn LinkTransport) {
+        let done: Vec<u64> = self
+            .streams
+            .iter()
+            .filter(|(stream_id, stream)| {
+                matches!(
+                    stream,
+                    DaemonStream::ServingPage(_)
+                        | DaemonStream::ServingFollow
+                        | DaemonStream::Refused
+                ) && !self.offers.has_lane(**stream_id)
+                    && !self.finish_after_drain.contains(stream_id)
+                    && !self.direct_writes.contains_key(stream_id)
+                    && !self
+                        .follow_lanes
+                        .values()
+                        .any(|(lane_stream, _)| lane_stream == *stream_id)
+                    && transport.stream_gone(**stream_id)
+            })
+            .map(|(stream_id, _)| *stream_id)
+            .collect();
+        for stream_id in done {
+            self.streams.remove(&stream_id);
+            self.page_sessions.remove(&stream_id);
+        }
     }
 
     fn command(&mut self, command: DaemonCommand, transport: &mut dyn LinkTransport) {
@@ -274,7 +308,7 @@ impl DaemonLink {
                 let on_screen = self.offers.applied().is_some_and(|focus| {
                     self.page_sessions.get(&stream_id) == Some(&focus.session)
                 });
-                self.stats.offered_order.push(HistoryWrite {
+                self.record_history_write(HistoryWrite {
                     stream_id,
                     on_screen,
                     bytes: written,

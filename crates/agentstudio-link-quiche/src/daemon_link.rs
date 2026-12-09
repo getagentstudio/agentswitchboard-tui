@@ -131,10 +131,23 @@ pub struct DaemonStats {
     pub stale_frames_dropped: u64,
     pub follows_cut_off: u64,
     pub follows_opened: u64,
+    /// Live events the daemon took from its source, whether or not a follow
+    /// still wanted them: a check counts the turns traffic arrived in by it.
+    pub live_events_taken: u64,
     /// Every history write's size, to check pieces stay at 16 KiB or less.
     pub largest_history_write: usize,
-    /// Every history write since the last applied switch, in order.
+    /// History writes since the last applied switch, in order: the first
+    /// `OFFERED_ORDER_KEPT`, which is what a switch's order is read from.
     pub offered_order: Vec<HistoryWrite>,
+    /// History writes since the last applied switch past `OFFERED_ORDER_KEPT`,
+    /// counted, not kept.
+    pub history_writes_unrecorded: u64,
+    /// Streams the daemon holds now: open ones and those still finishing.
+    /// A stream it is done with is let go, so this stays near the streams
+    /// open at once however many pages a connection serves (R14).
+    pub streams_held: usize,
+    /// Page sessions the daemon holds now, one per page stream it holds.
+    pub page_sessions_held: usize,
     /// The switch number the offers follow now, once any was applied.
     pub applied_switch: Option<u64>,
     /// History bytes offered to the transport, in all, counted when the
@@ -185,6 +198,14 @@ const READ_CHUNK: usize = 16 * 1024;
 /// Per-request records the daemon keeps for checks (accepted page bytes,
 /// page finishes): the most recent this many.
 pub(crate) const PAGE_RECORDS_KEPT: usize = 1024;
+/// History writes recorded since the last applied switch: the first this many.
+pub(crate) const OFFERED_ORDER_KEPT: usize = 1024;
+
+/// Tracked memory per entry of a map keyed by `K`: the entry, twice over for
+/// the map's nodes, as the gateway counts its own records.
+const fn map_entry_bytes<K, V>() -> usize {
+    2 * (std::mem::size_of::<K>() + std::mem::size_of::<V>())
+}
 
 pub struct DaemonLink {
     controls: NegativeControls,
@@ -245,9 +266,39 @@ impl DaemonLink {
             })
             .sum();
         let direct: usize = self.direct_writes.values().map(Vec::len).sum();
-        let tracked = self.offers.tracked_bytes() + decoders + direct;
+        self.stats.streams_held = self.streams.len();
+        self.stats.page_sessions_held = self.page_sessions.len();
+        let tracked = self.offers.tracked_bytes() + decoders + direct + self.records_bytes();
         self.stats.tracked_bytes = tracked;
         self.stats.peak_tracked_bytes = self.stats.peak_tracked_bytes.max(tracked);
+    }
+
+    /// What the daemon keeps about its streams and for checks: each stream
+    /// held, its session and lane, the streams finishing, and the bounded
+    /// records of writes, accepted bytes and finishes (R14, A6).
+    fn records_bytes(&self) -> usize {
+        let sessions = |sessions: &mut dyn Iterator<Item = &SessionRef>| -> usize {
+            sessions.map(|session| session.session_id.len()).sum()
+        };
+        self.streams.len() * map_entry_bytes::<u64, DaemonStream>()
+            + self.finish_after_drain.len() * map_entry_bytes::<u64, ()>()
+            + self.page_sessions.len() * map_entry_bytes::<u64, SessionRef>()
+            + sessions(&mut self.page_sessions.values())
+            + self.follow_lanes.len() * map_entry_bytes::<SessionRef, (u64, u64)>()
+            + sessions(&mut self.follow_lanes.keys())
+            + self.stats.offered_order.len() * std::mem::size_of::<HistoryWrite>()
+            + self.stats.history_bytes_accepted.len() * map_entry_bytes::<RequestId, u64>()
+            + self.stats.page_finishes.len() * std::mem::size_of::<PageFinish>()
+    }
+
+    /// Records one history write for the switch's order, past the first
+    /// `OFFERED_ORDER_KEPT` only as a count.
+    fn record_history_write(&mut self, write: HistoryWrite) {
+        if self.stats.offered_order.len() < OFFERED_ORDER_KEPT {
+            self.stats.offered_order.push(write);
+        } else {
+            self.stats.history_writes_unrecorded += 1;
+        }
     }
 
     fn refuse_stream(
@@ -309,6 +360,7 @@ impl DaemonLink {
     fn apply_focus(&mut self, focus: &agentstudio_link_wire::ScreenFocus) {
         if self.offers.apply_focus(focus) {
             self.stats.offered_order.clear();
+            self.stats.history_writes_unrecorded = 0;
         }
         self.stats.applied_switch = self.offers.applied().map(|applied| applied.switch_number.0);
     }
@@ -479,6 +531,7 @@ impl DaemonLink {
     }
 
     fn live(&mut self, session: &SessionRef, event: SourceEvent) {
+        self.stats.live_events_taken += 1;
         let Some((stream_id, frame_count)) = self.follow_lanes.get_mut(session) else {
             return;
         };

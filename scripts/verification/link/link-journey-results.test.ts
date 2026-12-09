@@ -1,14 +1,17 @@
 import { expect, test } from "bun:test";
 import {
   campaignSeed,
+  digestDrift,
   expectedIdentifier,
   isU64,
   journeyOf,
   listedTests,
   reportedStatuses,
+  runVerdict,
   seedsPrinted,
   signatureProblem,
   tallyJourneys,
+  targetProblems,
 } from "./link-journey-results.ts";
 
 const listing = {
@@ -109,6 +112,49 @@ test("campaigns must all print one seed, equal to the requested one when given",
   expect(isU64("18446744073709551615")).toBe(true);
   expect(isU64("18446744073709551616")).toBe(false);
   expect(isU64("-1")).toBe(false);
+});
+
+test("a clean, unmoved target has no problem; a dirty start, a dirty end or a moved HEAD each fail", (): void => {
+  const clean = { head: "aaa", trackedClean: true };
+  expect(targetProblems(clean, clean)).toEqual([]);
+  expect(targetProblems({ head: "aaa", trackedClean: false }, clean)).toEqual([
+    "tracked changes at the start of the run (HEAD aaa)",
+  ]);
+  expect(targetProblems(clean, { head: "aaa", trackedClean: false })).toEqual([
+    "tracked changes at the end of the run (HEAD aaa)",
+  ]);
+  expect(targetProblems(clean, { head: "bbb", trackedClean: true })).toEqual([
+    "HEAD moved during the run: aaa -> bbb",
+  ]);
+});
+
+test("a dirty tree, a moved HEAD or drifted digests fail the run closed even when every test passed", (): void => {
+  const none = { signatures: [], target: [], digests: [], journeys: [] };
+  expect(runVerdict(none)).toEqual({ exit: 0, qualifiedSigned: true, printPass: true });
+  const dirty = targetProblems({ head: "aaa", trackedClean: false }, { head: "aaa", trackedClean: true });
+  expect(runVerdict({ ...none, target: dirty })).toEqual({ exit: 1, qualifiedSigned: false, printPass: false });
+  const moved = targetProblems({ head: "aaa", trackedClean: true }, { head: "bbb", trackedClean: true });
+  expect(runVerdict({ ...none, target: moved })).toEqual({ exit: 1, qualifiedSigned: false, printPass: false });
+  expect(runVerdict({ ...none, digests: ["/t/a: SHA-256 changed"] }).qualifiedSigned).toBe(false);
+  expect(runVerdict({ ...none, signatures: ["/t/a: ad-hoc signature"] }).exit).toBe(1);
+  expect(runVerdict({ ...none, journeys: ["V8 ran no test"] })).toEqual({
+    exit: 1,
+    qualifiedSigned: true,
+    printPass: false,
+  });
+});
+
+test("an executable whose digest changed, vanished or appeared during the run is drift", (): void => {
+  const before = new Map([
+    ["/t/a", "11"],
+    ["/t/b", "22"],
+  ]);
+  expect(digestDrift(before, new Map(before))).toEqual([]);
+  expect(digestDrift(before, new Map([["/t/a", "11"], ["/t/b", "33"]]))).toEqual([
+    "/t/b: SHA-256 changed during the run (22 -> 33)",
+  ]);
+  expect(digestDrift(before, new Map([["/t/a", "11"]]))).toEqual(["/t/b: gone by the end of the run"]);
+  expect(digestDrift(new Map([["/t/a", "11"]]), before)).toEqual(["/t/b: not present at the start of the run"]);
 });
 
 test("only a strict-verified, non-ad-hoc 974QD84WVC signature with the runner's identifier qualifies", (): void => {

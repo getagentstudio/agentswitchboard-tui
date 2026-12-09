@@ -7,16 +7,22 @@
 //! or the earliest machine deadline, and the worker then runs
 //! `process_writes` with no packet; the side reads there too, so a stalled
 //! page resumes without waiting for the peer.
+//!
+//! The binding's own schedule (the idle turn, the keepalive after quiet,
+//! the wait for the next deadline) is read from and waited on through the
+//! link's injected clock; quiche's own transport timers stay quiche's.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use agentstudio_link_core::LinkInstant;
 use tokio::sync::watch;
-use tokio::time::Instant;
 use tokio_quiche::metrics::Metrics;
 use tokio_quiche::quic::{HandshakeInfo, QuicheConnection};
 use tokio_quiche::quiche;
 use tokio_quiche::{ApplicationOverQuic, QuicResult};
 
+use crate::link_clock::LinkClock;
 use crate::link_transport::{LinkTransport, TransportError};
 
 /// `LinkTransport` over one quiche connection.
@@ -110,8 +116,9 @@ pub trait LinkSide: Send + 'static {
     /// A write turn; `local_wake` is true when no packet caused it.
     fn on_turn(&mut self, transport: &mut dyn LinkTransport, local_wake: bool);
     fn on_closed(&mut self);
-    /// When the side next needs a turn with no packet and no command.
-    fn next_wake_at(&self) -> Option<Instant>;
+    /// When, on the link's clock, the side next needs a turn with no packet
+    /// and no command.
+    fn next_wake_at(&self) -> Option<LinkInstant>;
     /// False once the side has retired this connection; it is then closed.
     fn wanted(&self) -> bool {
         true
@@ -122,10 +129,11 @@ pub trait LinkSide: Send + 'static {
 pub struct LinkQuicApp<S> {
     side: S,
     wake: watch::Receiver<u64>,
+    clock: Arc<dyn LinkClock>,
     established: bool,
     woken_locally: bool,
-    last_packet_in: Instant,
-    last_keepalive: Instant,
+    last_packet_in: LinkInstant,
+    last_keepalive: LinkInstant,
 }
 
 /// After this long with no packet in, a side sends a PING, well inside the
@@ -139,15 +147,24 @@ const KEEPALIVE_AFTER_QUIET: Duration = Duration::from_secs(4);
 const IDLE_TURN: Duration = Duration::from_millis(200);
 
 impl<S: LinkSide> LinkQuicApp<S> {
-    pub fn new(side: S, wake: watch::Receiver<u64>) -> Self {
+    pub fn new(side: S, wake: watch::Receiver<u64>, clock: Arc<dyn LinkClock>) -> Self {
+        let now = clock.now();
         Self {
             side,
             wake,
+            clock,
             established: false,
             woken_locally: false,
-            last_packet_in: Instant::now(),
-            last_keepalive: Instant::now(),
+            last_packet_in: now,
+            last_keepalive: now,
         }
+    }
+
+    /// True once the link's clock is `KEEPALIVE_AFTER_QUIET` past `since`.
+    fn quiet_since(&self, since: LinkInstant) -> bool {
+        self.clock
+            .now()
+            .has_reached(since.after(KEEPALIVE_AFTER_QUIET))
     }
 }
 
@@ -168,25 +185,26 @@ impl<S: LinkSide> ApplicationOverQuic for LinkQuicApp<S> {
     }
 
     async fn wait_for_data(&mut self, _connection: &mut QuicheConnection) -> QuicResult<()> {
+        let idle_turn_at = self.clock.now().after(IDLE_TURN);
         let deadline = self
             .side
             .next_wake_at()
-            .unwrap_or_else(|| Instant::now() + IDLE_TURN)
-            .min(Instant::now() + IDLE_TURN);
+            .map_or(idle_turn_at, |at| at.min(idle_turn_at));
+        let sleep = self.clock.sleep_until(deadline);
         tokio::select! {
             changed = self.wake.changed() => {
                 if changed.is_err() {
                     return Err("link side controller dropped".into());
                 }
             }
-            () = tokio::time::sleep_until(deadline) => {}
+            () = sleep => {}
         }
         self.woken_locally = true;
         Ok(())
     }
 
     fn process_reads(&mut self, connection: &mut QuicheConnection) -> QuicResult<()> {
-        self.last_packet_in = Instant::now();
+        self.last_packet_in = self.clock.now();
         self.side.on_packets(&mut QuicheTransport::new(connection));
         Ok(())
     }
@@ -198,10 +216,8 @@ impl<S: LinkSide> ApplicationOverQuic for LinkQuicApp<S> {
         if !self.side.wanted() && !connection.is_closed() {
             // The old connection is closed before the next one is used (M5).
             let _ = connection.close(true, 0, b"retired");
-        } else if self.last_packet_in.elapsed() >= KEEPALIVE_AFTER_QUIET
-            && self.last_keepalive.elapsed() >= KEEPALIVE_AFTER_QUIET
-        {
-            self.last_keepalive = Instant::now();
+        } else if self.quiet_since(self.last_packet_in) && self.quiet_since(self.last_keepalive) {
+            self.last_keepalive = self.clock.now();
             let _ = connection.send_ack_eliciting();
         }
         Ok(())

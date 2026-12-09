@@ -1,5 +1,10 @@
 //! V8 on the slowed path (256 KiB/s, 150 ms round trip), the 363 additions
-//! a second stress, and the minute-long stalled follow.
+//! a second stress, and a follow stalled through a minute of additions
+//! (counted, not timed). Each step waits on the event it needs (a page
+//! finished, a batch taken), not on a stretch of time, except two
+//! real-transport measurements raised with the Lead: the 363-a-second runs
+//! pace their additions on real time for the live-text latency they report,
+//! and the slowed-path switch lands 500 ms into the old page.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -49,22 +54,30 @@ struct LiveRun {
 }
 
 /// Starts writing live events at `per_second` for `duration`, recording each
-/// event's send time, while the caller keeps reading the gateway.
+/// event's send time, while the caller keeps reading the gateway. `midway`,
+/// when given, is sent to the gateway as the run's middle event goes out.
 fn start_live(
     pair: &LinkPair,
     per_second: u64,
     duration: Duration,
     first: u64,
     frame_len: usize,
+    mut midway: Option<GatewayCommand>,
 ) -> LiveRun {
     let total = per_second * u64::try_from(duration.as_millis()).unwrap() / 1000;
     let sent = Arc::new(Mutex::new(BTreeMap::new()));
     let daemon = pair.daemon.clone();
+    let gateway = pair.gateway.clone();
     let record = sent.clone();
     let task = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_nanos(1_000_000_000 / per_second));
         for event in first..first + total {
             ticker.tick().await;
+            if event == first + total / 2
+                && let Some(command) = midway.take()
+            {
+                gateway.send(command);
+            }
             record.lock().unwrap().insert(event, Instant::now());
             daemon.send(DaemonCommand::Live {
                 session: session("a"),
@@ -188,6 +201,12 @@ pub async fn switch_on_the_slowed_path(daemon_controls: NegativeControls) -> Swi
         &focus(1, "a"),
     )));
     pair.reads_started(&[RequestId(1)]).await;
+    // A real-transport measurement, kept on real time and raised with the
+    // Lead (R8-F15): the whole-page wrong build fails its oracle by the switch
+    // waiting behind the old page and by an unpieced write, and which shows
+    // depends on the slowed path's congestion window and stream credit when
+    // the switch lands. No link event marks that phase; 500 ms into page 1
+    // is where both show.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let switched = Instant::now();
     // The request names the switch, so the daemon applies it, and starts
@@ -216,8 +235,15 @@ pub async fn switch_on_the_slowed_path(daemon_controls: NegativeControls) -> Swi
         }
     }
     let new_page_shown_after = new_page_shown_after.unwrap_or_default();
-    // Let the new session's page drain fully before the order is read.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The new session's page is finished before the order is read.
+    pair.wait_until("the new session's page finished", |pair| {
+        pair.daemon
+            .stats()
+            .page_finishes
+            .iter()
+            .any(|finish| finish.request == RequestId(2))
+    })
+    .await;
     let stats = pair.daemon.stats();
     let outcome = SwitchOutcome {
         old_page_bytes_ahead_of_the_new_session: old_bytes_ahead(&stats.offered_order),
@@ -267,7 +293,7 @@ async fn v8_on_the_slowed_path_never_pausing_live_text_and_a_waiting_page_both_m
         focus: screen.clone(),
     });
     pair.follow_open().await;
-    let run = start_live(&pair, 363, Duration::from_secs(4), 1, 5);
+    let run = start_live(&pair, 363, Duration::from_secs(4), 1, 5, None);
     pair.send(GatewayCommand::RequestPage(newest_page(1, "a", &screen)));
     let collected = collect(&mut pair, &run, Some(RequestId(1))).await;
     run.task.await.unwrap();
@@ -308,15 +334,16 @@ async fn v8_363_additions_a_second_flow_while_a_frame_limit_page_is_stalled_and_
     pair.send(GatewayCommand::PausePageReading(RequestId(1)));
     pair.send(GatewayCommand::RequestPage(newest_page(1, "b", &screen)));
     pair.reads_started(&[RequestId(1)]).await;
-    let cancel_at = Instant::now() + Duration::from_millis(1_500);
-    let gateway = pair.gateway.clone();
-    let canceller = tokio::spawn(async move {
-        tokio::time::sleep_until(cancel_at).await;
-        gateway.send(GatewayCommand::CancelPage(RequestId(1)));
-    });
-    let run = start_live(&pair, 363, Duration::from_secs(3), 1, 5);
+    // The cancel goes out as the run's middle addition does, mid-run.
+    let run = start_live(
+        &pair,
+        363,
+        Duration::from_secs(3),
+        1,
+        5,
+        Some(GatewayCommand::CancelPage(RequestId(1))),
+    );
     let collected = collect(&mut pair, &run, Some(RequestId(1))).await;
-    canceller.await.unwrap();
     run.task.await.unwrap();
     assert_eq!(
         collected.events,
@@ -340,6 +367,31 @@ async fn v8_363_additions_a_second_flow_while_a_frame_limit_page_is_stalled_and_
     assert_memory(&pair);
 }
 
+/// Sends `count` live events for session a, from `first`, at once.
+fn send_live(pair: &LinkPair, first: u64, count: u64, frame_len: usize) {
+    for event in first..first + count {
+        pair.daemon.send(DaemonCommand::Live {
+            session: session("a"),
+            event: SourceEvent {
+                event: EventNumber(event),
+                frame: item(event, frame_len),
+            },
+        });
+    }
+}
+
+/// The busy turn's additions in one second (R7's stress rate).
+const ADDITIONS_A_SECOND: u64 = 363;
+/// A minute of them, counted, not timed.
+const SECONDS_STALLED: u64 = 60;
+/// Live events read before the reader stops.
+const WARM_UP_EVENTS: u64 = 10;
+
+/// V8: "the gateway end stops reading its live follow for a minute during a
+/// busy turn: the daemon end cuts the follow off and its memory stays within
+/// its limit". The minute is its additions, 60 times 363 of 200 B, sent one
+/// second's worth at a time; each second waits until the daemon took it, so
+/// the traffic spans many turns, and no step waits on a stretch of time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v8_a_follow_the_gateway_stops_reading_for_a_minute_is_cut_off_within_memory() {
     let mut pair = LinkPair::start(
@@ -357,18 +409,36 @@ async fn v8_a_follow_the_gateway_stops_reading_for_a_minute_is_cut_off_within_me
     });
     pair.follow_open().await;
     // The follow is live first; then the reader stops during a busy turn.
-    let warm_up = start_live(&pair, 100, Duration::from_millis(100), 1, 200);
-    let collected = collect(&mut pair, &warm_up, None).await;
-    warm_up.task.await.unwrap();
-    assert_eq!(collected.events.len() as u64, warm_up.last);
+    send_live(&pair, 1, WARM_UP_EVENTS, 200);
+    for expected in 1..=WARM_UP_EVENTS {
+        let event = pair
+            .expect(|output| match output {
+                GatewayOutput::LiveEvent { event, .. } => Some(event.0),
+                _ => None,
+            })
+            .await;
+        assert_eq!(event, Some(expected), "the warm-up arrives in order");
+    }
     pair.send(GatewayCommand::PauseFollowReading);
-    // A busy turn for a minute: 363 additions a second the reader never reads.
-    let run = start_live(&pair, 363, Duration::from_secs(60), warm_up.last + 1, 200);
-    run.task.await.unwrap();
+    let last = WARM_UP_EVENTS + SECONDS_STALLED * ADDITIONS_A_SECOND;
+    for second in 0..SECONDS_STALLED {
+        let taken_before = pair.daemon.stats().live_events_taken;
+        let first = WARM_UP_EVENTS + 1 + second * ADDITIONS_A_SECOND;
+        send_live(&pair, first, ADDITIONS_A_SECOND, 200);
+        pair.wait_until("the daemon took this second's additions", |pair| {
+            pair.daemon.stats().live_events_taken >= taken_before + ADDITIONS_A_SECOND
+        })
+        .await;
+    }
     let daemon = pair.daemon.stats();
     println!(
-        "minute-long stalled follow: daemon cut off {} follow(s), daemon tracked peak {} B",
-        daemon.follows_cut_off, daemon.peak_tracked_bytes
+        "a minute of additions to a stalled follow ({} taken): daemon cut off {} follow(s), \
+         daemon tracked peak {} B",
+        daemon.live_events_taken, daemon.follows_cut_off, daemon.peak_tracked_bytes
+    );
+    assert!(
+        daemon.live_events_taken >= last,
+        "every addition reached the daemon"
     );
     assert!(
         daemon.follows_cut_off >= 1,
@@ -379,7 +449,7 @@ async fn v8_a_follow_the_gateway_stops_reading_for_a_minute_is_cut_off_within_me
     // cut-off, then the follow's named ending on the wire, then the follow
     // machine's answer to it. Nothing written after the cut-off arrives.
     let mut ending = None;
-    let mut last_event = warm_up.last;
+    let mut last_event = WARM_UP_EVENTS;
     while ending.is_none() {
         let output = pair
             .expect(|output| match output {
@@ -406,9 +476,8 @@ async fn v8_a_follow_the_gateway_stops_reading_for_a_minute_is_cut_off_within_me
         })
         .await;
     println!(
-        "the gateway after resuming: events through {last_event} of {}, wire ending {ending:?}, \
-         then {effect:?}",
-        run.last
+        "the gateway after resuming: events through {last_event} of {last}, wire ending \
+         {ending:?}, then {effect:?}"
     );
     assert_eq!(
         ending,
@@ -420,6 +489,6 @@ async fn v8_a_follow_the_gateway_stops_reading_for_a_minute_is_cut_off_within_me
         Some(FollowEffect::NeedBaseline),
         "nothing was witnessed, so the gateway takes a new witnessed baseline"
     );
-    assert!(last_event < run.last, "the follow was cut off, not drained");
+    assert!(last_event < last, "the follow was cut off, not drained");
     assert_memory(&pair);
 }

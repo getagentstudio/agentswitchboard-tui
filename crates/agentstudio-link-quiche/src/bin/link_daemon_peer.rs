@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agentstudio_link_quiche::scripted_peer::{PeerSource, argument, parse_profile};
-use agentstudio_link_quiche::{DaemonHandle, NegativeControls, start_daemon, write_tls_identity};
+use agentstudio_link_quiche::{
+    DaemonHandle, NegativeControls, TokioLinkClock, start_daemon, write_tls_identity,
+};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -27,7 +29,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(Mutex::new(PeerSource::default())),
         NegativeControls::none(),
     );
-    let server = start_daemon(bind, profile, handle.clone(), &identity).await?;
+    // The process's one clock, made here and passed down.
+    let clock = Arc::new(TokioLinkClock::starting_now());
+    let server = start_daemon(bind, profile, handle.clone(), &identity, clock).await?;
     let mut stdout = std::io::stdout();
     writeln!(stdout, "LISTENING {}", server.local_addr)?;
     writeln!(stdout, "RECEIPT {}", server.receipt.summary())?;

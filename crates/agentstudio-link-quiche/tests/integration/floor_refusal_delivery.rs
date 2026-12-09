@@ -2,12 +2,13 @@
 //! told `BelowReplayFloor` (R17), however many asks are in flight and however
 //! full the queue to the screen is, while an exact replay stays silent (V5),
 //! nothing is asked of the daemon, and the gateway stays within 3 MiB (R14).
-//! Driven through `gateway_harness`.
+//! The asks held back for room never hold a cancel, a switch or an abandon
+//! (R9, R13). Driven through `gateway_harness`.
 
 use agentstudio_link_core::PageAskRefusal;
 use agentstudio_link_quiche::{
     GatewayCommand, GatewayHandle, GatewayLink, GatewayOutput, GatewayOutputs,
-    HELD_FLOOR_REFUSALS_MAX, NegativeControls,
+    HELD_FLOOR_REFUSALS_MAX, LinkSide, NegativeControls,
 };
 use agentstudio_link_wire::wire_limits::{
     GATEWAY_OUTPUT_QUEUE_BYTES, GATEWAY_PAGE_ASKS_IN_FLIGHT, GATEWAY_TRACKED_MEMORY_BYTES,
@@ -18,7 +19,7 @@ use crate::gateway_harness::{
     Connection, DrivenGateway, HandSetClock, connect, connect_through_the_handle, drain, item,
     publications_of, refused_control_reads,
 };
-use crate::turmoil_harness::page;
+use crate::turmoil_harness::{page, screen};
 
 /// Never asked, at or below the floor `fold_the_floor` leaves.
 const FLOOR_NUMBER: u64 = 11;
@@ -132,46 +133,72 @@ fn floor_refusal_at_a_full_queue_and_the_ask_cap_is_held_and_reaches_the_shim() 
 }
 
 /// As above, but the screen keeps asking at the floor without reading:
-/// `HELD_FLOOR_REFUSALS_MAX + 5` asks for 11, then a cancel. The most
-/// refusals are held and the rest wait, with the cancel behind them, as
-/// commands; nothing is dropped and the gateway stays within 3 MiB. The
-/// shim's reading delivers what is held and wakes the binding, whose next
-/// turn answers the asks that waited, in order, before the cancel.
+/// `HELD_FLOOR_REFUSALS_MAX + 5` asks for 11, then a cancel of a page being
+/// read and a switch. The most refusals are held and the asks past them
+/// wait; nothing is dropped and the gateway stays within 3 MiB. The cancel
+/// and the switch do not wait behind those asks: in that same turn, with the
+/// shim reading nothing and the clock unmoved, the cancelled page's stream is
+/// shut, its body let go and its ending held, and the switch is on the wire
+/// (R9, R13). The shim's reading then delivers what is held and wakes the
+/// binding, whose next turn answers the asks that waited.
 #[test]
-fn floor_asks_past_the_held_refusals_wait_for_the_shim_and_none_is_dropped() {
+fn floor_asks_past_the_held_refusals_wait_while_a_cancel_and_a_switch_go_at_once() {
     let clock = HandSetClock::starting_at_zero();
     let (handle, mut outputs) = GatewayHandle::new(clock, NegativeControls::none());
     let (mut gateway, mut first) = connect_through_the_handle(&handle);
     fold_the_floor(&mut gateway, &mut first, &mut outputs);
     fill_the_queue_at_the_ask_cap(&mut gateway, &mut first, &outputs);
     let asked_before = first.pages_asked();
+    let cancelled_stream = first.asked()[&RequestId(FRESH_BASE)];
+    assert!(
+        !first.is_stopped(cancelled_stream),
+        "the page is being read"
+    );
+    let switches_before = first.switches_sent();
+    let cancelled_at = handle.now();
 
     let floor_asks = HELD_FLOOR_REFUSALS_MAX + 5;
     for _ in 0..floor_asks {
         gateway.command(GatewayCommand::RequestPage(page(FLOOR_NUMBER, "a")));
     }
     gateway.command(GatewayCommand::CancelPage(RequestId(FRESH_BASE)));
+    gateway.command(GatewayCommand::Switch(screen()));
     gateway.turn_on(&mut first);
 
     let held = handle.stats();
     println!(
-        "{floor_asks} floor asks: {} owed held, tracked peak {} B",
+        "{floor_asks} floor asks, a cancel and a switch: {} owed held, tracked peak {} B",
         held.owed_outputs_waiting, held.peak_tracked_bytes
     );
-    assert_eq!(held.owed_outputs_waiting, HELD_FLOOR_REFUSALS_MAX);
+    assert_eq!(handle.now(), cancelled_at, "no time passed");
+    assert_eq!(
+        held.owed_outputs_waiting,
+        HELD_FLOOR_REFUSALS_MAX + 1,
+        "the most floor refusals, and the cancelled page's ending, are held"
+    );
     assert_eq!(held.outputs_dropped_at_ceiling, 0, "nothing was dropped");
     assert_eq!(
-        held.page_request_bodies, GATEWAY_PAGE_ASKS_IN_FLIGHT,
-        "the cancel waits behind the asks held back"
+        held.page_request_bodies,
+        GATEWAY_PAGE_ASKS_IN_FLIGHT - 1,
+        "the cancelled page's body is let go in the same turn"
+    );
+    assert!(
+        first.is_stopped(cancelled_stream),
+        "the cancelled page's stream is shut in the same turn: its room and the daemon's read go"
+    );
+    assert_eq!(
+        first.switches_sent(),
+        switches_before + 1,
+        "the switch is on the wire in the same turn"
     );
     assert!(held.peak_tracked_bytes <= GATEWAY_TRACKED_MEMORY_BYTES);
 
-    // The shim reads: the held refusals arrive, and the binding is woken.
+    // The shim reads: what is held arrives, and the binding is woken.
     gateway.wake.borrow_and_update();
     let mut shown = drain(&mut outputs);
     assert!(
         gateway.wake.has_changed().unwrap(),
-        "the shim's reading wakes the binding for the commands still waiting"
+        "the shim's reading wakes the binding for the asks still waiting"
     );
     gateway.turn_on(&mut first);
     shown.extend(drain(&mut outputs));
@@ -181,30 +208,70 @@ fn floor_asks_past_the_held_refusals_wait_for_the_shim_and_none_is_dropped() {
         .filter(|output| **output == floor_refusal(FLOOR_NUMBER))
         .count();
     assert_eq!(refusals, floor_asks, "every floor ask is told why");
-    let last_refusal = shown
-        .iter()
-        .rposition(|output| *output == floor_refusal(FLOOR_NUMBER));
-    let cancelled = shown.iter().position(|output| {
-        *output
-            == GatewayOutput::PageEnded {
-                request: RequestId(FRESH_BASE),
-                end: PageEnd::Cancelled,
-            }
-    });
-    assert!(
-        cancelled.is_some(),
-        "the cancel ran once the asks were answered"
+    let cancelled = GatewayOutput::PageEnded {
+        request: RequestId(FRESH_BASE),
+        end: PageEnd::Cancelled,
+    };
+    assert_eq!(
+        shown.iter().filter(|output| **output == cancelled).count(),
+        1,
+        "the cancelled page is told its ending once"
     );
-    assert!(cancelled > last_refusal, "commands keep their order");
     let after = handle.stats();
     assert_eq!(after.owed_outputs_waiting, 0);
     assert_eq!(after.outputs_dropped_at_ceiling, 0);
-    // The cancel frees a reading place, so one ask taken earlier starts on
-    // the daemon; none of the floor asks does.
+    // The cancel freed a reading place, so one ask taken earlier starts on
+    // the daemon once nothing is owed; none of the floor asks does.
     assert_eq!(first.pages_asked(), asked_before + 1);
     assert!(
         !first.asked().contains_key(&RequestId(FLOOR_NUMBER)),
         "no daemon ask for 11"
+    );
+}
+
+/// Under the same pressure, abandoning the connection does not wait behind
+/// the floor asks either: the connection is retired in that turn, for the
+/// binding to close, and its loss is held as owed. The asks still held wait
+/// for the next connection.
+#[test]
+fn an_abandon_behind_held_floor_asks_retires_the_connection_in_the_same_turn() {
+    let clock = HandSetClock::starting_at_zero();
+    let (handle, mut outputs) = GatewayHandle::new(clock, NegativeControls::none());
+    let (mut gateway, mut first) = connect_through_the_handle(&handle);
+    fold_the_floor(&mut gateway, &mut first, &mut outputs);
+    fill_the_queue_at_the_ask_cap(&mut gateway, &mut first, &outputs);
+    assert!(gateway.side.wanted());
+
+    for _ in 0..HELD_FLOOR_REFUSALS_MAX + 5 {
+        gateway.command(GatewayCommand::RequestPage(page(FLOOR_NUMBER, "a")));
+    }
+    gateway.command(GatewayCommand::AbandonConnection);
+    gateway.turn_on(&mut first);
+
+    let held = handle.stats();
+    assert!(
+        !gateway.side.wanted(),
+        "the abandoned connection is retired in the same turn"
+    );
+    assert_eq!(handle.current_connection(), None);
+    assert_eq!(
+        held.owed_outputs_waiting,
+        HELD_FLOOR_REFUSALS_MAX + 1,
+        "the most floor refusals, and the loss, are held"
+    );
+    assert_eq!(held.outputs_dropped_at_ceiling, 0, "nothing was dropped");
+    assert!(held.peak_tracked_bytes <= GATEWAY_TRACKED_MEMORY_BYTES);
+    let shown = drain(&mut outputs);
+    assert_eq!(
+        shown
+            .iter()
+            .filter(|output| **output
+                == GatewayOutput::ConnectionLost {
+                    connection: first.number
+                })
+            .count(),
+        1,
+        "the loss reaches the shim once it reads"
     );
 }
 

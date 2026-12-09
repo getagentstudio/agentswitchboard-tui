@@ -168,16 +168,18 @@ impl LinkPair {
         let identity: TlsIdentityFiles = write_tls_identity(identity_dir.path()).unwrap();
         let source = Arc::new(Mutex::new(source));
         let daemon = DaemonHandle::new(source.clone(), daemon_controls);
+        // The run's one clock, made here and passed to both ends.
+        let clock = Arc::new(TokioLinkClock::starting_now());
         let server = start_daemon(
             "127.0.0.1:0".parse().unwrap(),
             profile,
             daemon.clone(),
             &identity,
+            clock.clone(),
         )
         .await
         .unwrap();
-        let (gateway, outputs) =
-            GatewayHandle::new(Arc::new(TokioLinkClock::starting_now()), gateway_controls);
+        let (gateway, outputs) = GatewayHandle::new(clock, gateway_controls);
         let relay = match path {
             Some(shape) => Some(Relay::start(server.local_addr, shape).await),
             None => None,

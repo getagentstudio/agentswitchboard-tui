@@ -360,6 +360,78 @@ async fn v8_forty_requests_on_one_connection_are_all_served() {
     assert_memory_within_limits(&pair);
 }
 
+/// What each end keeps between pages once the last page finished.
+#[derive(Debug, PartialEq, Eq)]
+struct Retained {
+    daemon_streams: usize,
+    daemon_page_sessions: usize,
+    daemon_records: (usize, usize, usize),
+    daemon_tracked_bytes: usize,
+    gateway_tracked_bytes: usize,
+}
+
+/// Serves pages `from..=to` one after another, then waits until the daemon
+/// let go of every finished page stream, and reads what each end keeps.
+async fn serve_in_a_row(pair: &mut LinkPair, from: u64, to: u64) -> Retained {
+    let screen = focus(1, "a");
+    for id in from..=to {
+        pair.send(GatewayCommand::RequestPage(newest_page(id, "a", &screen)));
+        assert!(published(pair, id).await.is_some(), "request {id} served");
+    }
+    pair.wait_until("the daemon holds only its control stream", |pair| {
+        pair.daemon.stats().streams_held == 1
+    })
+    .await;
+    let daemon = pair.daemon.stats();
+    Retained {
+        daemon_streams: daemon.streams_held,
+        daemon_page_sessions: daemon.page_sessions_held,
+        daemon_records: (
+            daemon.offered_order.len(),
+            daemon.history_bytes_accepted.len(),
+            daemon.page_finishes.len(),
+        ),
+        daemon_tracked_bytes: daemon.tracked_bytes,
+        gateway_tracked_bytes: pair.gateway.stats().tracked_bytes,
+    }
+}
+
+/// R14 over a long-lived connection: 1,100 pages one after another. Each end
+/// lets go of a finished page's stream and session, and keeps its records
+/// for checks at a fixed count, so what it holds and counts after page 1,100
+/// is exactly what it held after page 1,050, both past the 1,024 records
+/// kept: nothing grows with the number of pages served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v8_eleven_hundred_pages_in_a_row_leave_each_end_holding_a_fixed_amount() {
+    const RECORDS_KEPT: usize = 1024;
+    let source = ScriptedSessions::default().with_page("a", vec![2_000, 2_000]);
+    let mut pair = product_pair(source).await;
+    let at_1050 = serve_in_a_row(&mut pair, 1, 1_050).await;
+    let at_1100 = serve_in_a_row(&mut pair, 1_051, 1_100).await;
+    println!("after 1,050 pages: {at_1050:?}; after 1,100: {at_1100:?}");
+    assert_eq!(at_1100.daemon_streams, 1, "only the control stream is held");
+    assert_eq!(
+        at_1100.daemon_page_sessions, 0,
+        "no finished page's session is held"
+    );
+    assert_eq!(
+        at_1100.daemon_records,
+        (RECORDS_KEPT, RECORDS_KEPT, RECORDS_KEPT),
+        "the records for checks stop at their cap"
+    );
+    assert!(
+        pair.daemon.stats().history_writes_unrecorded > 0,
+        "history writes past the cap are counted, not kept"
+    );
+    assert_eq!(at_1100, at_1050, "nothing grew over the last 50 pages");
+    assert!(at_1100.daemon_tracked_bytes <= DAEMON_TRACKED_MEMORY_BYTES);
+    assert_eq!(
+        pair.gateway.stats().publications.len(),
+        RECORDS_KEPT.min(1_100)
+    );
+    assert_memory_within_limits(&pair);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v8_a_newer_search_stops_the_older_one() {
     let source = ScriptedSessions::default().with_page("a", vec![150_000, 150_000]);

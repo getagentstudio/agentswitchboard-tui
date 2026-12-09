@@ -13,12 +13,12 @@ use agentstudio_link_core::{
 use agentstudio_link_wire::wire_limits::GATEWAY_PAGE_ASKS_IN_FLIGHT;
 use agentstudio_link_wire::{
     ApplicationTag, ConnectionNumber, FollowStart, LinkFrameDecoder, LinkMessage, OfferClass,
-    PageQuery, StreamHeader, StreamKind,
+    PageQuery, PageRequest, RequestId, StreamHeader, StreamKind,
 };
 
 use super::{
     ConnectionStreams, GatewayFollow, GatewayLink, GatewayStream, HELD_FLOOR_REFUSALS_MAX,
-    HelloState,
+    HeldPageCommand, HelloState,
 };
 use crate::link_transport::{BIDI_STREAM_STEP, LinkTransport, first_local_bidi_stream};
 use crate::shim_messages::{GatewayCommand, GatewayOutput};
@@ -109,7 +109,7 @@ impl GatewayLink {
         }
         let _ = self.connection.apply(ConnectionEvent::Lost { number });
         let _ = self.connection.apply(ConnectionEvent::OldClosed { number });
-        self.retired.insert(number);
+        self.highest_retired = Some(number);
         // A checked page this connection delivered and the screen had no
         // room for yet is let go and asked again: it never leaves under the
         // next connection's number (R33).
@@ -243,57 +243,104 @@ impl GatewayLink {
         self.update_tracked();
     }
 
+    /// Takes one page ask, or hands it back when it is at the floor and the
+    /// most floor refusals are already held: its refusal is owed, so it
+    /// waits until the screen takes them (R14, R17).
+    fn take_ask(
+        &mut self,
+        number: ConnectionNumber,
+        request: PageRequest,
+    ) -> Result<(), PageRequest> {
+        let id = request.request_id;
+        // The number is classified before the asks in flight are counted: a
+        // replay stays silent and a number at the floor is told why, however
+        // many asks are in flight.
+        match self.pages.classify_ask(id) {
+            AskClass::AtOrBelowFloor if self.floor_refusals_held() >= HELD_FLOOR_REFUSALS_MAX => {
+                return Err(request);
+            }
+            AskClass::Fresh if self.page_asks_in_flight() >= GATEWAY_PAGE_ASKS_IN_FLIGHT => {
+                // Not taken, so it is owed no ending: the endings the link
+                // holds stay bounded (R14).
+                self.emit(GatewayOutput::PageAskRefused {
+                    request: id,
+                    reason: PageAskRefusal::AsksInFlight,
+                });
+                return Ok(());
+            }
+            AskClass::Fresh | AskClass::Replay | AskClass::AtOrBelowFloor => {}
+        }
+        let kind = match request.query {
+            PageQuery::History { .. } => PageKind::History,
+            PageQuery::Search { .. } => PageKind::Search,
+            PageQuery::Inspect { .. } => PageKind::Inspect,
+        };
+        let effects = self.pages.ask(id, kind, self.now());
+        // Only an accepted ask installs its body: a refused duplicate never
+        // replaces what a retry replays (R9), and an ask refused with a
+        // reason opens nothing.
+        if effects.last() == Some(&PageEffect::Accepted) {
+            self.requests.insert(id, request);
+        }
+        self.page_effects(number, effects);
+        Ok(())
+    }
+
+    fn cancel_page(&mut self, number: ConnectionNumber, id: RequestId) {
+        let effects = self.pages.cancel(id, self.now());
+        self.page_effects(number, effects);
+    }
+
+    /// Runs the page commands held back, in order, until an ask at the floor
+    /// still finds no room among the refusals held.
+    fn run_held_page_commands(&mut self, number: ConnectionNumber) {
+        while let Some(held) = self.held_page_commands.pop_front() {
+            match held {
+                HeldPageCommand::Ask(request) => {
+                    if let Err(request) = self.take_ask(number, request) {
+                        self.held_page_commands
+                            .push_front(HeldPageCommand::Ask(request));
+                        return;
+                    }
+                }
+                HeldPageCommand::Cancel(id) => self.cancel_page(number, id),
+            }
+        }
+    }
+
+    /// True when an ask for `id` is still held back.
+    fn ask_is_held(&self, id: RequestId) -> bool {
+        self.held_page_commands
+            .iter()
+            .any(|held| matches!(held, HeldPageCommand::Ask(request) if request.request_id == id))
+    }
+
     fn run_commands(&mut self, number: ConnectionNumber) {
         let now = self.now();
+        self.run_held_page_commands(number);
         while let Some(command) = self.commands.pop_front() {
             match command {
+                // Page asks keep their admission order: behind one held
+                // back, the next waits too.
+                GatewayCommand::RequestPage(request) if !self.held_page_commands.is_empty() => {
+                    self.held_page_commands
+                        .push_back(HeldPageCommand::Ask(request));
+                }
                 GatewayCommand::RequestPage(request) => {
-                    let id = request.request_id;
-                    // The number is classified before the asks in flight
-                    // are counted: a replay stays silent and a number at the
-                    // floor is told why, however many asks are in flight.
-                    match self.pages.classify_ask(id) {
-                        AskClass::AtOrBelowFloor
-                            if self.floor_refusals_held() >= HELD_FLOOR_REFUSALS_MAX =>
-                        {
-                            // Its refusal is owed and the most are already
-                            // held: the ask and every command after it wait
-                            // until the screen takes them (R14, R17).
-                            self.commands
-                                .push_front(GatewayCommand::RequestPage(request));
-                            return;
-                        }
-                        AskClass::Fresh
-                            if self.page_asks_in_flight() >= GATEWAY_PAGE_ASKS_IN_FLIGHT =>
-                        {
-                            // Not taken, so it is owed no ending: the endings
-                            // the link holds stay bounded (R14).
-                            self.emit(GatewayOutput::PageAskRefused {
-                                request: id,
-                                reason: PageAskRefusal::AsksInFlight,
-                            });
-                            continue;
-                        }
-                        AskClass::Fresh | AskClass::Replay | AskClass::AtOrBelowFloor => {}
+                    if let Err(request) = self.take_ask(number, request) {
+                        self.held_page_commands
+                            .push_back(HeldPageCommand::Ask(request));
                     }
-                    let kind = match request.query {
-                        PageQuery::History { .. } => PageKind::History,
-                        PageQuery::Search { .. } => PageKind::Search,
-                        PageQuery::Inspect { .. } => PageKind::Inspect,
-                    };
-                    let effects = self.pages.ask(id, kind, now);
-                    // Only an accepted ask installs its body: a refused
-                    // duplicate never replaces what a retry replays (R9),
-                    // and an ask refused with a reason opens nothing.
-                    if effects.last() == Some(&PageEffect::Accepted) {
-                        self.requests.insert(id, request);
-                    }
-                    self.page_effects(number, effects);
                 }
-                GatewayCommand::CancelPage(id) => {
-                    let effects = self.pages.cancel(id, now);
-                    self.page_effects(number, effects);
+                // A cancel never waits behind the asks held back: a page
+                // already asked lets go of its stream, room and source read
+                // now (R9). Only a cancel of an ask still held keeps its
+                // place after that ask, which has opened nothing.
+                GatewayCommand::CancelPage(id) if self.ask_is_held(id) => {
+                    self.held_page_commands
+                        .push_back(HeldPageCommand::Cancel(id));
                 }
+                GatewayCommand::CancelPage(id) => self.cancel_page(number, id),
                 GatewayCommand::OpenFollow {
                     session,
                     after,

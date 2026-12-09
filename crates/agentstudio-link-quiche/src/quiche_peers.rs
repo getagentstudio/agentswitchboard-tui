@@ -12,7 +12,6 @@ use agentstudio_link_wire::ConnectionNumber;
 use futures_util::StreamExt;
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
-use tokio::time::Instant;
 use tokio_quiche::metrics::DefaultMetrics;
 use tokio_quiche::quic::connect_with_config;
 use tokio_quiche::settings::{CertificateKind, Hooks, TlsCertificatePaths};
@@ -138,7 +137,6 @@ impl GatewayHandle {
             GatewaySide {
                 link: self.link.clone(),
                 number,
-                clock: self.clock.clone(),
             },
             self.wake.subscribe(),
         )
@@ -157,7 +155,6 @@ impl GatewayHandle {
 pub struct GatewaySide {
     link: Arc<Mutex<GatewayLink>>,
     number: ConnectionNumber,
-    clock: Arc<dyn LinkClock>,
 }
 
 impl LinkSide for GatewaySide {
@@ -177,10 +174,8 @@ impl LinkSide for GatewaySide {
         lock(&self.link).lost(self.number);
     }
 
-    fn next_wake_at(&self) -> Option<Instant> {
-        lock(&self.link)
-            .next_deadline()
-            .map(|at| self.clock.tokio_instant(at))
+    fn next_wake_at(&self) -> Option<agentstudio_link_core::LinkInstant> {
+        lock(&self.link).next_deadline()
     }
 
     fn wanted(&self) -> bool {
@@ -263,6 +258,7 @@ impl DaemonSide {
         stats.stale_frames_dropped = stats.stale_frames_dropped.max(current.stale_frames_dropped);
         stats.follows_cut_off = stats.follows_cut_off.max(current.follows_cut_off);
         stats.follows_opened = stats.follows_opened.max(current.follows_opened);
+        stats.live_events_taken = stats.live_events_taken.max(current.live_events_taken);
         stats.largest_history_write = stats
             .largest_history_write
             .max(current.largest_history_write);
@@ -286,6 +282,10 @@ impl DaemonSide {
         let excess = stats.page_finishes.len().saturating_sub(PAGE_RECORDS_KEPT);
         stats.page_finishes.drain(..excess);
         stats.offered_order = current.offered_order.clone();
+        stats.history_writes_unrecorded = current.history_writes_unrecorded;
+        // What the side publishing now holds, not a high-water mark.
+        stats.streams_held = current.streams_held;
+        stats.page_sessions_held = current.page_sessions_held;
         if current.applied_switch.is_some() {
             stats.applied_switch = current.applied_switch;
         }
@@ -314,7 +314,7 @@ impl LinkSide for DaemonSide {
 
     fn on_closed(&mut self) {}
 
-    fn next_wake_at(&self) -> Option<Instant> {
+    fn next_wake_at(&self) -> Option<agentstudio_link_core::LinkInstant> {
         None
     }
 }
@@ -325,12 +325,14 @@ pub struct DaemonServer {
     pub receipt: EffectiveQuicheConfigReceipt,
 }
 
-/// Binds the daemon on `bind` and serves every connection that arrives.
+/// Binds the daemon on `bind` and serves every connection that arrives, each
+/// binding timing its own schedule on `clock`.
 pub async fn start_daemon(
     bind: SocketAddr,
     profile: WindowProfile,
     handle: DaemonHandle,
     identity: &TlsIdentityFiles,
+    clock: Arc<dyn LinkClock>,
 ) -> Result<DaemonServer, PeerError> {
     let socket = UdpSocket::bind(bind).await?;
     let local_addr = socket.local_addr()?;
@@ -357,7 +359,7 @@ pub async fn start_daemon(
                 continue;
             };
             let (side, wake) = handle.side();
-            let _running = connection.start(LinkQuicApp::new(side, wake));
+            let _running = connection.start(LinkQuicApp::new(side, wake, clock.clone()));
         }
     });
     Ok(DaemonServer {
@@ -390,7 +392,7 @@ pub async fn connect_gateway(
             socket,
             Some("localhost"),
             &params,
-            LinkQuicApp::new(side, wake),
+            LinkQuicApp::new(side, wake, handle.clock.clone()),
         )
         .await
     }

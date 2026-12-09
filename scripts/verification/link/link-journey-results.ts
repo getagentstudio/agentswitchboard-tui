@@ -150,6 +150,68 @@ export function isU64(text: string): boolean {
   return /^\d{1,20}$/.test(text) && BigInt(text) <= 0xffff_ffff_ffff_ffffn;
 }
 
+/** The declared target as Git shows it at one moment of the run. */
+export interface TargetState {
+  readonly head: string;
+  readonly trackedClean: boolean;
+}
+
+/**
+ * Why the run did not observe one declared target: tracked changes at its
+ * start or end, or a HEAD that moved between them.
+ */
+export function targetProblems(start: TargetState, end: TargetState): readonly string[] {
+  const problems: string[] = [];
+  if (!start.trackedClean) problems.push(`tracked changes at the start of the run (HEAD ${start.head})`);
+  if (!end.trackedClean) problems.push(`tracked changes at the end of the run (HEAD ${end.head})`);
+  if (start.head !== end.head) problems.push(`HEAD moved during the run: ${start.head} -> ${end.head}`);
+  return problems;
+}
+
+/**
+ * Executables whose SHA-256 changed between the run's start and its end, or
+ * that appeared or vanished: the run cannot say which build it observed.
+ */
+export function digestDrift(
+  before: ReadonlyMap<string, string>,
+  after: ReadonlyMap<string, string>,
+): readonly string[] {
+  const problems: string[] = [];
+  for (const [path, digest] of before) {
+    const later = after.get(path);
+    if (later === undefined) problems.push(`${path}: gone by the end of the run`);
+    else if (later !== digest) problems.push(`${path}: SHA-256 changed during the run (${digest} -> ${later})`);
+  }
+  for (const path of after.keys()) {
+    if (!before.has(path)) problems.push(`${path}: not present at the start of the run`);
+  }
+  return problems;
+}
+
+/** What a run may claim: only a run with no problem of any kind passes or counts as signed. */
+export interface RunVerdict {
+  readonly exit: 0 | 1;
+  readonly qualifiedSigned: boolean;
+  /** Whether the journeys' `PASS` lines may be printed. */
+  readonly printPass: boolean;
+}
+
+/**
+ * The run's verdict from every problem found: unsigned binaries, a target
+ * that was dirty or moved, executables that drifted, and failed or missing
+ * tests. Any one fails it closed.
+ */
+export function runVerdict(problems: {
+  readonly signatures: readonly string[];
+  readonly target: readonly string[];
+  readonly digests: readonly string[];
+  readonly journeys: readonly string[];
+}): RunVerdict {
+  const fenced = problems.signatures.length + problems.target.length + problems.digests.length === 0;
+  const passed = fenced && problems.journeys.length === 0;
+  return { exit: passed ? 0 : 1, qualifiedSigned: fenced, printPass: passed };
+}
+
 /** The identifier the workspace signing runner gives an executable (`dev.shravansunder.test.<name>`). */
 export function expectedIdentifier(binaryPath: string): string {
   const name = binaryPath.split("/").at(-1) ?? binaryPath;

@@ -171,3 +171,7 @@ impl PageStreamReader {
 #[cfg(test)]
 #[path = "page_stream_test.rs"]
 mod page_stream_test;
+
+#[cfg(test)]
+#[path = "page_stream_campaign_test.rs"]
+mod page_stream_campaign_test;

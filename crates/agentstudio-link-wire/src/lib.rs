@@ -13,6 +13,8 @@ pub mod wire_frame_decoder;
 pub mod wire_frame_encoder;
 pub mod wire_limits;
 pub mod wire_messages;
+#[cfg(test)]
+mod wire_test_generators;
 
 pub use page_stream::{CheckedPage, PageStreamReader};
 pub use read_endings::{
