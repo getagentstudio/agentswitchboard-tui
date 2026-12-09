@@ -32,6 +32,12 @@ pub struct Relay {
     pub local_addr: SocketAddr,
     blackout: Arc<AtomicBool>,
     delivered_toward_gateway: Arc<AtomicU64>,
+    /// Datagrams from the daemon the relay took in toward the gateway.
+    taken_toward_gateway: Arc<AtomicU64>,
+    /// Of those, the ones settled: sent to the gateway, or dropped.
+    settled_toward_gateway: Arc<AtomicU64>,
+    /// Of those sent, the ones that reached the gateway's address.
+    datagrams_to_gateway: Arc<AtomicU64>,
 }
 
 impl Relay {
@@ -43,6 +49,9 @@ impl Relay {
         let local_addr = front.local_addr().unwrap();
         let blackout = Arc::new(AtomicBool::new(false));
         let delivered_toward_gateway = Arc::new(AtomicU64::new(0));
+        let taken_toward_gateway = Arc::new(AtomicU64::new(0));
+        let settled_toward_gateway = Arc::new(AtomicU64::new(0));
+        let datagrams_to_gateway = Arc::new(AtomicU64::new(0));
         let gateway_addr: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
 
         let up = direction(shape, {
@@ -58,16 +67,22 @@ impl Relay {
             let front = front.clone();
             let gateway_addr = gateway_addr.clone();
             let delivered = delivered_toward_gateway.clone();
+            let settled = settled_toward_gateway.clone();
+            let datagrams = datagrams_to_gateway.clone();
             move |datagram: Vec<u8>| {
                 let front = front.clone();
                 let gateway_addr = gateway_addr.clone();
                 let delivered = delivered.clone();
+                let settled = settled.clone();
+                let datagrams = datagrams.clone();
                 async move {
                     if let Some(addr) = *gateway_addr.lock().await
                         && front.send_to(&datagram, addr).await.is_ok()
                     {
                         delivered.fetch_add(datagram.len() as u64, Ordering::SeqCst);
+                        datagrams.fetch_add(1, Ordering::SeqCst);
                     }
+                    settled.fetch_add(1, Ordering::SeqCst);
                 }
             }
         });
@@ -86,11 +101,18 @@ impl Relay {
         }
         {
             let blackout = blackout.clone();
+            let taken = taken_toward_gateway.clone();
+            let settled = settled_toward_gateway.clone();
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 65_536];
                 while let Ok(len) = back.recv(&mut buffer).await {
-                    if !blackout.load(Ordering::SeqCst) {
-                        down.send(buffer[..len].to_vec());
+                    // Counted as taken before the blackout is read, so a
+                    // datagram past this point is either sent and settled
+                    // later or dropped and settled now: `in_flight` never
+                    // misses one.
+                    taken.fetch_add(1, Ordering::SeqCst);
+                    if blackout.load(Ordering::SeqCst) || !down.send(buffer[..len].to_vec()) {
+                        settled.fetch_add(1, Ordering::SeqCst);
                     }
                 }
             });
@@ -99,7 +121,23 @@ impl Relay {
             local_addr,
             blackout,
             delivered_toward_gateway,
+            taken_toward_gateway,
+            settled_toward_gateway,
+            datagrams_to_gateway,
         }
+    }
+
+    /// Datagrams from the daemon the relay took in and has not yet sent to
+    /// the gateway or dropped. Zero during a blackout means nothing more
+    /// from the daemon can reach the gateway until `restore`.
+    pub fn in_flight_toward_gateway(&self) -> u64 {
+        self.taken_toward_gateway.load(Ordering::SeqCst)
+            - self.settled_toward_gateway.load(Ordering::SeqCst)
+    }
+
+    /// Datagrams the relay has sent to the gateway's address so far.
+    pub fn datagrams_to_gateway(&self) -> u64 {
+        self.datagrams_to_gateway.load(Ordering::SeqCst)
     }
 
     /// Drops every datagram in both directions until `restore`.
@@ -125,13 +163,14 @@ struct Direction {
 }
 
 impl Direction {
-    fn send(&self, datagram: Vec<u8>) {
+    /// Queues a datagram; false when it was dropped (queue full or closed).
+    fn send(&self, datagram: Vec<u8>) -> bool {
         let len = datagram.len();
         if self.queued.load(Ordering::SeqCst) + len > QUEUE_LIMIT_BYTES {
-            return;
+            return false;
         }
         self.queued.fetch_add(len, Ordering::SeqCst);
-        let _ = self.queue.send(datagram);
+        self.queue.send(datagram).is_ok()
     }
 }
 

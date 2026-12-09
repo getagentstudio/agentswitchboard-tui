@@ -317,25 +317,29 @@ const PROGRESS_BOUND: Duration = agentstudio_link_wire::wire_limits::RELEASE_TIM
 /// What one stalled-page run shows about the read that resumed it.
 #[derive(Debug)]
 struct ResumedRead {
-    /// No packet arrived between the daemon being seen blocked on the window
-    /// and room returning.
-    peer_silent_before_resume: bool,
-    packet_reads_at_resume: u64,
+    /// Datagrams that reached the gateway from room returning to the end of
+    /// the silent window: zero, as the blacked-out relay makes it.
+    datagrams_in_silent_window: u64,
     resumed_at: LinkInstant,
-    /// The first read that took the page's bytes with no packet behind it.
+    /// The first read that took the page's bytes on the link's own wake,
+    /// with no packet behind it, within the release time.
     first_local_read: Option<LocalWakePageRead>,
-    completed: bool,
 }
 
-/// Stalls a page until the daemon is blocked on its window, checks the link
-/// is quiet, then returns room locally and records the first resumed read.
-async fn stalled_page_resumes(gateway_controls: NegativeControls) -> ResumedRead {
+/// Stalls a page until the daemon is blocked on its window, then silences
+/// the daemon for real: the relay between them blacks out, and the test
+/// waits until no datagram from the daemon is still on its way to the
+/// gateway. Room then returns locally, and the first resumed read is
+/// awaited for the release time while nothing from the daemon can arrive.
+/// The relay stays dark; the caller restores it.
+async fn stalled_page_resumes(gateway_controls: NegativeControls) -> (LinkPair, ResumedRead) {
     let source = ScriptedSessions::default().with_page("a", vec![200_000, 200_000]);
-    let mut pair = LinkPair::start(
+    let mut pair = LinkPair::start_on(
         source,
         WindowProfile::Narrow,
         gateway_controls,
         NegativeControls::none(),
+        Some(None),
     )
     .await;
     pair.hello_accepted().await;
@@ -343,77 +347,81 @@ async fn stalled_page_resumes(gateway_controls: NegativeControls) -> ResumedRead
     pair.send(GatewayCommand::PausePageReading(RequestId(1)));
     pair.send(GatewayCommand::RequestPage(newest_page(1, "a", &screen)));
     pair.reads_started(&[RequestId(1)]).await;
-    // The peer fills the stream window and is blocked on it: it has nothing
-    // more it may send until room returns.
+    // The peer fills the stream window and is blocked on it.
     pair.wait_until(
         "the daemon is blocked on the page's stream window",
         |pair| window_filled(pair, &[RequestId(1)]),
     )
     .await;
-    let quiet_from = pair.gateway.stats().packet_reads;
-    let packet_reads_at_resume = pair.gateway.stats().packet_reads;
+    // The daemon sends nothing from here: what it sends is dropped, and
+    // nothing it sent before is still on its way.
+    pair.relay.as_ref().unwrap().black_out();
+    pair.wait_until(
+        "nothing from the daemon is on its way to the gateway",
+        |pair| pair.relay.as_ref().unwrap().in_flight_toward_gateway() == 0,
+    )
+    .await;
+    let datagrams_at_resume = pair.relay.as_ref().unwrap().datagrams_to_gateway();
     let resumed_at = pair.gateway.now();
     pair.send(GatewayCommand::ResumePageReading(RequestId(1)));
-    let completed = tokio::time::timeout(
+    // A bound on a wait for an event, the release time V8 names; for the
+    // wrong build it runs out, which is its expected outcome.
+    let _ = tokio::time::timeout(
         PROGRESS_BOUND,
-        pair.expect(|output| match output {
-            GatewayOutput::PagePublished { request, .. } if *request == RequestId(1) => Some(()),
-            _ => None,
+        pair.wait_until("the first read on the link's own wake", |pair| {
+            pair.gateway.stats().first_local_wake_page_read.is_some()
         }),
     )
     .await;
     let outcome = ResumedRead {
-        peer_silent_before_resume: quiet_from == packet_reads_at_resume,
-        packet_reads_at_resume,
+        datagrams_in_silent_window: pair.relay.as_ref().unwrap().datagrams_to_gateway()
+            - datagrams_at_resume,
         resumed_at,
         first_local_read: pair.gateway.stats().first_local_wake_page_read,
-        completed: matches!(completed, Ok(Some(()))),
     };
     println!(
         "local wake {:?}: {outcome:?}",
         !gateway_controls.without_local_wake
     );
-    outcome
+    (pair, outcome)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v13_without_the_local_wake_a_stalled_page_never_completes() {
-    let product = stalled_page_resumes(NegativeControls::none()).await;
-    assert!(product.peer_silent_before_resume, "{product:?}");
+    let (mut pair, product) = stalled_page_resumes(NegativeControls::none()).await;
+    assert_eq!(
+        product.datagrams_in_silent_window, 0,
+        "nothing from the daemon reached the gateway: {product:?}"
+    );
     let first = product
         .first_local_read
         .expect("product build: room returning starts a read with no packet (A11)");
-    assert_eq!(
-        first.packet_reads_before, product.packet_reads_at_resume,
-        "no packet arrived between room returning and the first resumed read: {product:?}"
-    );
     let interval = first.at.as_millis() - product.resumed_at.as_millis();
     println!("packet-free interval from room returning to the first resumed read: {interval} ms");
     assert!(
         interval <= u64::try_from(PROGRESS_BOUND.as_millis()).unwrap(),
         "{product:?}"
     );
+    // The daemon may send again: the room the local read returned reaches it,
+    // and the page completes.
+    pair.relay.as_ref().unwrap().restore();
     assert!(
-        product.completed,
+        pair.published(1).await.is_some(),
         "product build: the page completes on local room (A11)"
     );
     if !cfg!(feature = "test-support") {
         println!("negative control needs --features test-support; product half only");
         return;
     }
-    let wrong = stalled_page_resumes(NegativeControls {
+    let (_wrong_pair, wrong) = stalled_page_resumes(NegativeControls {
         without_local_wake: true,
         ..NegativeControls::none()
     })
     .await;
-    assert!(wrong.peer_silent_before_resume, "{wrong:?}");
+    assert_eq!(wrong.datagrams_in_silent_window, 0, "{wrong:?}");
     assert_eq!(
         wrong.first_local_read, None,
-        "the wrong build never reads on its own wake"
-    );
-    assert!(
-        !wrong.completed,
-        "wrong build without the local wake must stall (round 22: 6 of 6 published nothing)"
+        "the wrong build does not resume reading while the daemon sends nothing (V8, A11)"
     );
 }
 
