@@ -57,6 +57,9 @@ jobs:
         run: bun install --cwd vendors/opencode --frozen-lockfile
       - name: Generated contract matches schemas
         run: bun run packages/agentstudio-gateway-client/scripts/generate-contract.ts --check
+      # stage1-promoted-probes.test.ts builds and launches the real agentstudio-gateway with plain
+      # `cargo build` when the cargo-gc plugin is absent (cargo-build-command.ts).
+      - uses: dtolnay/rust-toolchain@1.98.1
       - name: Bun tests
         run: bun test
       - uses: actions/setup-node@v4

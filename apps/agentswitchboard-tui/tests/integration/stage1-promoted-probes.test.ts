@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { cargoBuildCommand } from "./cargo-build-command.ts";
 import { Effect } from "#gateway/effect-runtime";
 import { createGatewayClient, type GatewayPageResult } from "#gateway/transport/gateway-client";
 import type { GatewayRecord } from "#gateway/transport/gateway-frames";
@@ -470,8 +471,8 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
   test("V1/V4/V10 real local gateway binary: recorded 3-provider turns, byte-for-byte framing, and real gateway paging", async (): Promise<void> => {
     const repoRoot = join(import.meta.dirname, "../../../..");
     const gatewayBin = join(repoRoot, "target/debug/agentstudio-gateway");
-    // Build the real agentstudio-gateway binary if needed.
-    const buildProc = Bun.spawnSync(["cargo", "gc", "build", "-p", "agentstudio-gateway"], {
+    // Build the real gateway binary: `cargo gc` where installed, plain `cargo` elsewhere (CI).
+    const buildProc = Bun.spawnSync(cargoBuildCommand("agentstudio-gateway"), {
       cwd: repoRoot,
     });
     expect(buildProc.exitCode).toBe(0);
