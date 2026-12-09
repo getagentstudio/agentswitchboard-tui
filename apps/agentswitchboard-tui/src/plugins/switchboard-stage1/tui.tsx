@@ -46,8 +46,9 @@ export default {
       mode: "global",
       enabled: () => searchVisible(),
       commands: [
-        { bind: "ctrl+j", title: "Next hit", run: (): void => void setSelected((i) => Math.min(i + 1, Math.max(hits().length - 1, 0))) },
-        { bind: "ctrl+k", title: "Previous hit", run: (): void => void setSelected((i) => Math.max(i - 1, 0)) },
+        // up/down, as in OpenCode's own list dialogs: a legacy terminal sends ctrl+j as a linefeed.
+        { bind: "down", title: "Next hit", run: (): void => void setSelected((i) => Math.min(i + 1, Math.max(hits().length - 1, 0))) },
+        { bind: "up", title: "Previous hit", run: (): void => void setSelected((i) => Math.max(i - 1, 0)) },
         {
           bind: "ctrl+e",
           title: "Show hit context",
@@ -177,6 +178,11 @@ export default {
             <text>Switchboard Session Search</text>
             <input
               focused
+              ref={(input: { focus: () => void; isDestroyed?: boolean }) => {
+                setTimeout(() => {
+                  if (!input.isDestroyed) input.focus();
+                }, 1);
+              }}
               placeholder="Search sessions"
               onInput={(value: string) => {
                 setSelected(0);

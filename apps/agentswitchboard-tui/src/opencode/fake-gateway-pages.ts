@@ -23,6 +23,7 @@ export const fakeTarget = {
   endpoint: { serviceId: "00000000-0000-4000-8000-000000000001", endpointId: "claude-local" },
   sessionId: "ses_fixture",
 } as const;
+const defaultTarget = fakeTarget;
 
 interface Message {
   readonly key: string;
@@ -85,8 +86,13 @@ function messagesOf(items: readonly RouterItem[]): Message[] {
 export function pageReplyFromRecords(
   records: readonly GatewayRecord[],
   query: { readonly selector: PageSelectorQuery; readonly messageLimit: number },
-  options: { readonly asOf?: bigint; readonly pinId?: string } = {},
+  options: {
+    readonly asOf?: bigint;
+    readonly pinId?: string;
+    readonly target?: GatewayPageReply["target"];
+  } = {},
 ): GatewayPageReply {
+  const fakeTarget = options.target ?? defaultTarget;
   const asOf = options.asOf ?? records.at(-1)?.sequence ?? 0n;
   const pinId = options.pinId ?? `pin-${asOf}`;
   const all = messagesOf(routerItemsFromRecords(records, asOf));

@@ -2,7 +2,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Effect } from "#gateway/effect-runtime";
-import { createGatewayClient } from "#gateway/transport/gateway-client";
+import { createGatewayClient, PAGE_MAX_BYTES } from "#gateway/transport/gateway-client";
 import {
   appTrace,
   completeLines,
@@ -303,14 +303,16 @@ export async function runCompiledV1UnsafeIntAndV4LimitChecks(
     );
 
     const page384 = await Effect.runPromise(
-      client384.readPage(target, { limit: 5 }, new AbortController().signal),
+      client384.readPage(
+        target,
+        { selector: { kind: "newest" }, messageLimit: 5, maxBytes: PAGE_MAX_BYTES },
+        new AbortController().signal,
+      ),
     );
-    const pageItem = page384.items[0];
+    const pageItems = page384.kind === "ok" ? page384.page.messages.flatMap((message) => message.items) : [];
+    const pageItem = pageItems[0];
     must(
-      page384.items.length === 1 &&
-        pageItem !== undefined &&
-        pageItem.event.kind === "sessionItem" &&
-        isDeepStrictEqual(pageItem.event.item, built384.expectedItem),
+      pageItems.length === 1 && pageItem !== undefined && isDeepStrictEqual(pageItem, built384.expectedItem),
       "V4 384 KiB session_read_page did not return the exact 393216-byte item intact",
     );
     await stopProcess(gwProcess);
@@ -319,7 +321,7 @@ export async function runCompiledV1UnsafeIntAndV4LimitChecks(
       step: "compiled-v4-384kib-single-frame",
       itemBytes: ITEM_LIMIT_BYTES,
       sseFrames: receivedHistory.length,
-      pageItems: page384.items.length,
+      pageItems: pageItems.length,
     });
     outcomes.push(
       `V4 compiled 384 KiB boundary (Opus F3): exact ${ITEM_LIMIT_BYTES}-byte item arrived intact in 1 SSE frame + session_read_page with 0 splitting and 0 protocolError`,

@@ -31,6 +31,7 @@ import {
   runCompiledV12ScriptedFaultSchedules,
 } from "./v12-compiled-schedules.ts";
 import { runCompiledV12SilentAndOrderSchedule } from "./v12-silent-and-order-schedule.ts";
+import { runCompiledV14Journey, runCompiledV7Journey } from "./v7-v14-compiled-journeys.ts";
 
 const usage = [
   "Usage: bun scripts/verification/tui/verify-stage1-local-gateway.ts",
@@ -38,8 +39,19 @@ const usage = [
   "  [--gateway <absolute agentstudio-gateway> --gateway-sha256 <hex>]",
   "  [--output <absolute receipt directory>]",
   "  [--no-sign]",
-  "Compiles (when omitted), signs with Developer ID 974QD84WVC by default, and runs Stage 1 V1/V4/V10/V11/V12 checks.",
+  "  [--mode stage1|v7|v14|all]",
+  "Compiles (when omitted), signs with Developer ID 974QD84WVC by default, and runs Stage 1 V1/V4/V10/V11/V12",
+  "checks (mode stage1, the default), the Stage 2 V7 paging journey (v7), the V14 search journey (v14), or all.",
 ].join("\n");
+
+const modes = ["stage1", "v7", "v14", "all"] as const;
+type Mode = (typeof modes)[number];
+
+function parseMode(value: string | undefined): Mode {
+  const mode = modes.find((candidate) => candidate === (value ?? "stage1"));
+  if (!mode) throw new Error(`--mode must be one of ${modes.join(", ")}`);
+  return mode;
+}
 
 const repoRoot = join(import.meta.dirname, "../../..");
 
@@ -404,6 +416,7 @@ async function main(): Promise<void> {
       "gateway-sha256": { type: "string" },
       output: { type: "string" },
       "no-sign": { type: "boolean" },
+      mode: { type: "string" },
       help: { type: "boolean" },
     },
   });
@@ -411,6 +424,8 @@ async function main(): Promise<void> {
     console.log(usage);
     return;
   }
+  const mode = parseMode(values.mode);
+  const runs = (part: "stage1" | "v7" | "v14"): boolean => mode === "all" || mode === part;
 
   const outputDir = values.output ?? mkdtempSync(join(tmpdir(), "ag-stage1-verify-"));
   if (!isAbsolute(outputDir)) throw new Error("--output requires an absolute path");
@@ -425,20 +440,36 @@ async function main(): Promise<void> {
     console.log(`BINARY agstui sha256=${built.app.sha256} signing=${built.appSigning}`);
     console.log(`BINARY agentstudio-gateway sha256=${built.gateway.sha256} signing=${built.gatewaySigning}`);
 
-    const ptyRes = await runCompiledRecordedTurnsAndPlugins(built.app, built.gateway, outputDir);
-    outcomes.push(...ptyRes.outcomes);
+    const stage1: Record<string, unknown> = {};
+    if (runs("stage1")) {
+      const ptyRes = await runCompiledRecordedTurnsAndPlugins(built.app, built.gateway, outputDir);
+      outcomes.push(...ptyRes.outcomes);
+      stage1.mutantErrorSample = ptyRes.mutantErrorSample;
 
-    const v1v4Res = await runCompiledV1UnsafeIntAndV4LimitChecks(built.app, built.gateway, outputDir);
-    outcomes.push(...v1v4Res.outcomes);
+      const v1v4Res = await runCompiledV1UnsafeIntAndV4LimitChecks(built.app, built.gateway, outputDir);
+      outcomes.push(...v1v4Res.outcomes);
+      stage1.v1v4Steps = v1v4Res.steps;
 
-    const v12Res = await runCompiledV12ScriptedFaultSchedules(built.app, built.gateway, outputDir);
-    outcomes.push(...v12Res.outcomes);
+      const v12Res = await runCompiledV12ScriptedFaultSchedules(built.app, built.gateway, outputDir);
+      outcomes.push(...v12Res.outcomes);
 
-    const v12GRes = await runCompiledV12SilentAndOrderSchedule(built.app, outputDir);
-    outcomes.push(...v12GRes.outcomes);
+      const v12GRes = await runCompiledV12SilentAndOrderSchedule(built.app, outputDir);
+      outcomes.push(...v12GRes.outcomes);
+      stage1.v12Steps = [...v12Res.v12Steps, v12GRes.scheduleGStep];
 
-    const v10v11Res = await runCompiledV10AndV11Schedules(built.app, outputDir);
-    outcomes.push(...v10v11Res.outcomes);
+      const v10v11Res = await runCompiledV10AndV11Schedules(built.app, outputDir);
+      outcomes.push(...v10v11Res.outcomes);
+      stage1.v10v11Steps = v10v11Res.v10v11Steps;
+    }
+    if (runs("v7")) {
+      const v7Res = await runCompiledV7Journey(built.app, built.gateway, outputDir);
+      outcomes.push(...v7Res.outcomes);
+      stage1.v7Counters = v7Res.counters;
+    }
+    if (runs("v14")) {
+      const v14Res = await runCompiledV14Journey(built.app, built.gateway, outputDir);
+      outcomes.push(...v14Res.outcomes);
+    }
 
     await verifyDigest(built.app);
     await verifyDigest(built.gateway);
@@ -454,10 +485,8 @@ async function main(): Promise<void> {
           gateway: built.gateway,
           gatewaySigning: built.gatewaySigning,
           gatewayCodesign: built.gatewayCodesign,
-          mutantErrorSample: ptyRes.mutantErrorSample,
-          v1v4Steps: v1v4Res.steps,
-          v12Steps: [...v12Res.v12Steps, v12GRes.scheduleGStep],
-          v10v11Steps: v10v11Res.v10v11Steps,
+          mode,
+          ...stage1,
           outcomes,
           passed: outcomes.length,
           exit: 0,

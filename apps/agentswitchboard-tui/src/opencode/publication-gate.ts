@@ -318,10 +318,13 @@ export class SessionPublicationGate extends PublicationGateCore {
     this.currentScreenMessagesAsc = [...accumulated, ...this.currentScreenMessagesAsc];
     this.currentScreenMore = hasMore;
 
+    // A page that fills its limit finishes this older load; the next scroll starts a new
+    // witnessed older chain (published cursor). A short page continues the same chain.
+    const finishesLoad = !hasMore || accumulated.length >= limit;
     let nextCursor: string | undefined;
     if (olderFrom !== undefined) {
       nextCursor = this.cursors.mint({
-        role: "continuation",
+        role: finishesLoad ? "published" : "continuation",
         groupId: group.id,
         cutSequence: group.cutSequence,
         step: group.step,
@@ -336,7 +339,7 @@ export class SessionPublicationGate extends PublicationGateCore {
     const data = order === "desc" ? [...accumulated].reverse() : [...accumulated];
 
     // If this page finishes the older load (or reaches the requested limit), finalize group witness.
-    if (!hasMore || accumulated.length >= limit) {
+    if (finishesLoad) {
       if (this.options.channel.enabled()) {
         this.scheduleGroupWitness(group, group.cutSequence);
       } else {

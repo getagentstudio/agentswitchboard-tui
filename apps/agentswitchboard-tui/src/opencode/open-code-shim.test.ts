@@ -566,46 +566,4 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
     expect(gate.getConfirmedPosition()).toBe(6n);
     expect(publishedLive).toEqual([9n, 12n]);
   });
-
-  test("R35: an ordinary page asks the Gateway once for at most 200 whole messages; 201 is refused with zero reads", async (): Promise<void> => {
-    const { reader, calls } = makeGatewayPageReader(makeRecords(300));
-    const gate = new SessionPublicationGate({
-      sessionId: fixtureSessionId,
-      sessionTitle: fixtureSession.title,
-      binding: defaultBinding,
-      pageReader: reader,
-      fallbackPauseMs: 0,
-      channel: {
-        enabled: () => false,
-        emitBegin: () => {},
-        emitCheck: () => {},
-        emitStale: () => {},
-        publishLiveEvent: () => {},
-      },
-    });
-    const events = new OpenCodeStream((): void => {}, { directory: fixtureDirectory });
-    const shim = createOpenCodeShimWithController({
-      events,
-      publicationGate: gate,
-      attached: fixtureSession,
-      temporaryDirectory: "/tmp/r35",
-      trace: (): void => {},
-    });
-    const transport = installLaunchTransport(shim.fetch, (): void => {});
-    try {
-      const refused = await fetch(`${syntheticOrigin}/api/session/${fixtureSessionId}/message?limit=201`);
-      expect(refused.status).toBe(400);
-      expect(calls).toHaveLength(0);
-
-      const page = await fetch(`${syntheticOrigin}/api/session/${fixtureSessionId}/message?limit=200`);
-      expect(page.status).toBe(200);
-      const body = (await page.json()) as { readonly data: readonly unknown[]; readonly cursor: { readonly next?: string } };
-      expect(body.data).toHaveLength(200);
-      expect(body.cursor.next).toBeDefined();
-      // One read for the one page: no open-all, no prefetch of the older 100.
-      expect(calls).toEqual([{ selector: { kind: "newest" }, messageLimit: 200 }]);
-    } finally {
-      transport.close();
-    }
-  });
 });

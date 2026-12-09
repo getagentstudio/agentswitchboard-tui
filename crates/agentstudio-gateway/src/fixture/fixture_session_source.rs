@@ -12,15 +12,13 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    fixture_history::{
-        SavedItem, Window, items_as_of, messages_newest_first, newest_window, searchable_text,
-        snippet_around,
-    },
+    fixture_history::{items_as_of, messages_newest_first, searchable_text, snippet_around},
+    fixture_pages::{history_id, page_outcome},
     fixture_script::{FixtureFile, ReadTiming},
 };
 use crate::session::session_source::{
-    ObservationStream, SessionSource, SessionSourceError, SourcePage, SourcePageOutcome,
-    SourcePageRequest, SourcePageSelector, SourceSearchRequest, SourceSearchResult,
+    ObservationStream, SessionSource, SessionSourceError, SourcePageOutcome, SourcePageRequest,
+    SourceSearchRequest, SourceSearchResult,
 };
 use agentstudio_gateway_contract::{
     observation_records::{
@@ -31,18 +29,13 @@ use agentstudio_gateway_contract::{
         EndpointRef, FixtureCapabilities, HistoryAvailability, InspectArguments, InspectResult,
         ObserveArguments, ProviderState, SessionRef,
     },
-    session_read_wire::{
-        DecimalPosition, HitMatch, PageEdge, SearchHit, SearchHitRef, SessionPosition,
-        StartAgainReason,
-    },
+    session_read_wire::{DecimalPosition, SearchHit, SearchHitRef, SessionPosition},
 };
 use serde_json::value::RawValue;
 
 pub const FIXTURE_SESSION_ID: &str = "ses_fixture";
 pub const FIXTURE_SERVICE_ID: &str = "00000000-0000-4000-8000-000000000001";
 pub const FIXTURE_ENDPOINT_ID: &str = "claude-local";
-/// Whole messages on each side of a hit in an `Around` page.
-const AROUND_MESSAGES_EACH_SIDE: usize = 3;
 const RECORDED_TURNS_JSON: &str = include_str!(
     "../../../agentstudio-gateway-contract/contract/router-read-contract/recorded-turns.json"
 );
@@ -297,95 +290,6 @@ impl FixtureSessionSource {
         }
         Ok(held)
     }
-
-    fn page_outcome(
-        cursor: Cursor,
-        records: &[OrderedRecord],
-        request: &SourcePageRequest,
-    ) -> SourcePageOutcome {
-        let history_id = history_id(cursor.epoch);
-        let (as_of, before) = match &request.selector {
-            SourcePageSelector::Newest => (cursor.sequence, None),
-            SourcePageSelector::OlderThan { pin_id, before } => match parse_pin(pin_id) {
-                Some((epoch, as_of)) if epoch == cursor.epoch && as_of <= cursor.sequence => {
-                    (as_of, Some(before.0))
-                }
-                Some((epoch, _)) if epoch != cursor.epoch => {
-                    return SourcePageOutcome::StartAgain(StartAgainReason::HistoryReplaced);
-                }
-                _ => return SourcePageOutcome::StartAgain(StartAgainReason::PinExpired),
-            },
-            SourcePageSelector::Around { hit } => {
-                return Self::around(cursor, records, hit);
-            }
-        };
-        let items = items_as_of(records, as_of);
-        match newest_window(&items, before, request.item_limit, request.max_bytes) {
-            Window::FirstItemTooLarge { needed_bytes } => {
-                SourcePageOutcome::ItemTooLarge { needed_bytes }
-            }
-            Window::Items { items, older } => SourcePageOutcome::Page(SourcePage {
-                pin_id: pin_id(cursor.epoch, as_of),
-                as_of: SessionPosition::SavedHistory {
-                    history_id,
-                    event: DecimalPosition(as_of),
-                },
-                items: items.into_iter().map(|saved| saved.item).collect(),
-                older,
-                newer: PageEdge::Exhausted,
-                hit: None,
-            }),
-        }
-    }
-
-    fn around(cursor: Cursor, records: &[OrderedRecord], hit: &SearchHitRef) -> SourcePageOutcome {
-        let items = items_as_of(records, cursor.sequence);
-        let found = items.iter().find(|saved| saved.view.id == hit.item_id);
-        let (Some(found), true) = (found, hit.history_id == history_id(cursor.epoch)) else {
-            return SourcePageOutcome::HitExpired;
-        };
-        let messages = messages_newest_first(&items);
-        let Some(at) = messages
-            .iter()
-            .position(|(_, ids)| ids.contains(&found.view.id))
-        else {
-            return SourcePageOutcome::HitExpired;
-        };
-        let newest = at.saturating_sub(AROUND_MESSAGES_EACH_SIDE);
-        let oldest = (at + AROUND_MESSAGES_EACH_SIDE).min(messages.len() - 1);
-        let wanted: Vec<&String> = messages[newest..=oldest]
-            .iter()
-            .flat_map(|(_, ids)| ids)
-            .collect();
-        let window: Vec<&SavedItem> = items
-            .iter()
-            .filter(|saved| wanted.contains(&&saved.view.id))
-            .collect();
-        let edge = |more: bool, place: Option<u64>| match (more, place) {
-            (true, Some(place)) => PageEdge::More {
-                from: DecimalPosition(place),
-            },
-            _ => PageEdge::Exhausted,
-        };
-        SourcePageOutcome::Page(SourcePage {
-            pin_id: pin_id(cursor.epoch, cursor.sequence),
-            as_of: SessionPosition::SavedHistory {
-                history_id: history_id(cursor.epoch),
-                event: DecimalPosition(cursor.sequence),
-            },
-            older: edge(
-                oldest + 1 < messages.len(),
-                window.first().map(|saved| saved.view.order),
-            ),
-            newer: edge(newest > 0, window.last().map(|saved| saved.view.order)),
-            items: window.into_iter().map(|saved| saved.item.clone()).collect(),
-            hit: Some(if found.revision > hit.revision.0 {
-                HitMatch::Changed
-            } else {
-                HitMatch::Unchanged
-            }),
-        })
-    }
 }
 
 /// A source read in progress: counted as cancelled when dropped before it answered.
@@ -515,7 +419,7 @@ impl SessionSource for Arc<FixtureSessionSource> {
             .hold("page", self.timing.page_delay(), &cancellation)
             .await?;
         let (cursor, records) = self.snapshot()?;
-        let outcome = FixtureSessionSource::page_outcome(cursor, &records, &request);
+        let outcome = page_outcome(cursor, &records, &request);
         let summary = match &outcome {
             SourcePageOutcome::Page(page) => format!(
                 "selector={:?} limit={} returned={} older={:?}",
@@ -623,19 +527,6 @@ fn require_fixture_target(target: &SessionRef) -> Result<(), SessionSourceError>
     } else {
         Err(SessionSourceError::Denied)
     }
-}
-
-fn history_id(epoch: u64) -> String {
-    format!("history-{epoch}")
-}
-
-fn pin_id(epoch: u64, as_of: u64) -> String {
-    format!("pin-{epoch}-{as_of}")
-}
-
-fn parse_pin(pin: &str) -> Option<(u64, u64)> {
-    let (epoch, as_of) = pin.strip_prefix("pin-")?.split_once('-')?;
-    Some((epoch.parse().ok()?, as_of.parse().ok()?))
 }
 
 fn record(sequence: u64, item_id: &str, kind: TranscriptItemKind, text: &str) -> OrderedRecord {
