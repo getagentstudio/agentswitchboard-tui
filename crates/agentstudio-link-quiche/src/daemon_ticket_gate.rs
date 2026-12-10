@@ -196,17 +196,20 @@ impl DaemonLink {
         }
     }
 
-    /// Hands one prepared write to the transport only while its read may
-    /// still release. The authority is held across the check and the send:
-    /// a change committed after the turn's sweep is seen here, and one
-    /// arriving during the send waits until the transport has taken the
-    /// bytes. A refused write is dropped and its read cut (`mid_frame` says
-    /// whether the write was the rest of a frame already partly sent).
+    /// Hands one prepared write, or a stream's finish (`fin`, which is what
+    /// lets the gateway publish a page), to the transport only while its read
+    /// may still release. The authority is held across the check and the
+    /// send: a change committed after the turn's sweep is seen here, and one
+    /// arriving during the send waits until the transport has taken it. A
+    /// refused write is dropped and its read cut (`mid_frame` says whether
+    /// the stream is partway through a frame, or must be reset rather than
+    /// ended); a replaced identity also closes the connection at once.
     /// `None` means the read was cut and nothing was sent.
     pub(super) fn send_if_released(
         &mut self,
         stream_id: u64,
         bytes: &[u8],
+        fin: bool,
         mid_frame: bool,
         transport: &mut dyn LinkTransport,
     ) -> Option<Result<usize, TransportError>> {
@@ -215,14 +218,19 @@ impl DaemonLink {
             .as_ref()
             .and_then(|gate| Some((&gate.authority, gate.fences.get(&stream_id)?)));
         let Some((authority, read)) = admitted else {
-            return Some(transport.stream_send(stream_id, bytes, false));
+            return Some(transport.stream_send(stream_id, bytes, fin));
         };
         let released = authority.while_held(|fence, now| {
-            try_release(read, fence, now).map(|()| transport.stream_send(stream_id, bytes, false))
+            try_release(read, fence, now).map(|()| transport.stream_send(stream_id, bytes, fin))
         });
         match released {
             Ok(sent) => Some(sent),
-            Err(_reason) => {
+            Err(reason) => {
+                if reason == ReleaseCutReason::IdentityNotCurrent
+                    && let Some(gate) = self.ticket_gate.as_mut()
+                {
+                    gate.close_code = Some(IDENTITY_NOT_CURRENT_CLOSE_CODE);
+                }
                 self.cut_read(stream_id, mid_frame, transport);
                 None
             }

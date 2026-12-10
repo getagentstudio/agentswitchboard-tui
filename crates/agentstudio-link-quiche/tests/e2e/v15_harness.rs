@@ -258,6 +258,9 @@ pub struct V15Router {
     pub local_sessions: BTreeSet<String>,
     /// Sessions whose page is one item of this many bytes.
     pub large_pages: BTreeMap<String, usize>,
+    /// Sessions whose admitted page the case writes itself, with
+    /// `DaemonCommand::RawPageBytes`.
+    pub raw_pages: BTreeSet<String>,
     pub checks: Option<RouterChecks>,
     /// Reads the daemon asked for, admitted or not.
     pub attempted_reads: u64,
@@ -275,6 +278,7 @@ impl V15Router {
             session_workspaces: BTreeMap::new(),
             local_sessions: BTreeSet::new(),
             large_pages: BTreeMap::new(),
+            raw_pages: BTreeSet::new(),
             checks: None,
             attempted_reads: 0,
             ticket_verifications: 0,
@@ -297,6 +301,11 @@ impl V15Router {
 
     pub fn with_large_page(mut self, name: &str, workspace_id: WorkspaceId, len: usize) -> Self {
         self.large_pages.insert(name.to_owned(), len);
+        self.with_session(name, workspace_id)
+    }
+
+    pub fn with_raw_page(mut self, name: &str, workspace_id: WorkspaceId) -> Self {
+        self.raw_pages.insert(name.to_owned());
         self.with_session(name, workspace_id)
     }
 
@@ -337,6 +346,16 @@ impl ScriptedSource for V15Router {
             });
         }
         self.page_reads.push(request.request_id);
+        if self.raw_pages.contains(&request.session.session_id) {
+            return SourcePage {
+                items: Vec::new(),
+                end: PageEnd::Whole {
+                    as_of: 7,
+                    item_count: 1,
+                },
+                raw_bytes_follow: true,
+            };
+        }
         let len = self
             .large_pages
             .get(&request.session.session_id)

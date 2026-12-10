@@ -16,7 +16,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use agentstudio_link_core::{MachineFeedState, PeerIdentity, PeerIdentityNotCurrent};
+use agentstudio_link_core::{PeerIdentity, PeerIdentityNotCurrent};
 use boring::ssl::{
     SslAlert, SslContextBuilder, SslMethod, SslRef, SslSignatureAlgorithm, SslVerifyError,
     SslVerifyMode,
@@ -164,7 +164,8 @@ pub struct HandshakeProof {
     /// The leaf's raw key, which the gate found equal to the pin.
     pub leaf_key: KeyDigest,
     /// The generation of the pinned record the far end proved, and the
-    /// directory's current generation for the machine when it did.
+    /// directory's current generation for the machine when it did, read in
+    /// the same check that proved the current record is the pin.
     pub pinned_generation: u64,
     pub current_generation: u64,
 }
@@ -200,18 +201,13 @@ pub fn verify_post_handshake_presentation_gate(
     else {
         return Err(PresentationRefusal::LeafKeyDiffersFromPin);
     };
+    // One read of the directory: the record current now is exactly the pin,
+    // so its generation is the pin's. A second read could see a later
+    // replacement and report a generation this check never proved.
     directory
         .check_current(pin, now_unix_ms)
         .map_err(PresentationRefusal::NotCurrent)?;
-    let machine_id = pin.machine_id();
-    let current_generation = match directory.machine(machine_id) {
-        Some(MachineFeedState::Ready(current)) => current.generation(),
-        _ => {
-            return Err(PresentationRefusal::NotCurrent(
-                PeerIdentityNotCurrent::MachineSyncing { machine_id },
-            ));
-        }
-    };
+    let current_generation = pin.generation();
     Ok(HandshakeProof {
         tls_version: ssl.version_str().to_owned(),
         established,

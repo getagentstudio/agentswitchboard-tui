@@ -7,13 +7,15 @@
 //! read at that seam. The gateway never closes the connection itself, so
 //! this is the daemon's own enforcement.
 
-use agentstudio_link_quiche::GatewayCommand;
-use agentstudio_link_quiche::GatewayOutput;
+use agentstudio_link_quiche::{DaemonCommand, GatewayCommand, GatewayOutput};
 use agentstudio_link_wire::wire_limits::STREAM_WINDOW_BYTES;
-use agentstudio_link_wire::{PageEnd, PageFailureReason, PageRefusalReason, RequestId};
+use agentstudio_link_wire::{
+    CURRENT_WIRE_VERSION, ConnectionNumber, LinkFrame, LinkMessage, PageEnd, PageFailureReason,
+    PageRefusalReason, RequestId, encode_link_frame,
+};
 
 use crate::hand_over_interposer::HandOverInterposer;
-use crate::v15_harness::workspace;
+use crate::v15_harness::{live_frame, workspace};
 use crate::v15_scene::{Scene, newest_page, router};
 
 const LARGE_PAGE_BYTES: usize = 300 * 1024;
@@ -167,4 +169,112 @@ async fn v15_a_change_committed_between_the_sweep_and_a_follow_writes_hand_over_
     );
     assert!(!shown, "the partly sent event is never shown");
     assert_eq!(daemon.stats().reads_cut_at_release, 1);
+}
+
+/// The page's frames as the daemon writes them on `connection`: one item
+/// and the whole ending.
+fn whole_page_bytes(connection: ConnectionNumber, request: RequestId) -> Vec<u8> {
+    [
+        LinkMessage::PageItem(live_frame(request.0, 64)),
+        LinkMessage::PageEnd(PageEnd::Whole {
+            as_of: 7,
+            item_count: 1,
+        }),
+    ]
+    .into_iter()
+    .flat_map(|message| {
+        encode_link_frame(&LinkFrame {
+            version: CURRENT_WIRE_VERSION,
+            connection,
+            message,
+        })
+        .unwrap()
+    })
+    .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v15_a_change_committed_just_before_a_pages_finish_publishes_nothing() {
+    let interposer = HandOverInterposer::new();
+    let mut scene =
+        Scene::start_interposed(router().with_raw_page("s-raw", workspace(0)), &interposer).await;
+    let dial = scene.connected().await;
+    let request = RequestId(7);
+    scene
+        .gateway
+        .handle
+        .send(GatewayCommand::RequestPage(newest_page(7, "s-raw")));
+    let router_state = scene.daemon.router.clone();
+    scene
+        .gateway
+        .wait_until("the Router admitted the page", || {
+            router_state.lock().unwrap().page_reads.contains(&request)
+        })
+        .await;
+    // Every byte of the page, its whole ending included, reaches the
+    // transport; only the finish is held back, and the gateway publishes a
+    // page on its finish.
+    let body = whole_page_bytes(dial.connection, request);
+    scene.daemon.handle.send(DaemonCommand::RawPageBytes {
+        request,
+        bytes: body.clone(),
+        fin: false,
+    });
+    let daemon = scene.daemon.handle.clone();
+    let body_len = body.len() as u64;
+    scene
+        .gateway
+        .wait_until("the page's body was taken", || {
+            daemon.stats().history_bytes_accepted.get(&request) == Some(&body_len)
+        })
+        .await;
+
+    // The finish is asked for in the same daemon turn the person floor moves
+    // in: after that turn's sweep, before the finish is handed over.
+    let authority = scene.daemon.authority.clone();
+    let person = scene.central.persons[0];
+    interposer.arm_with_command(
+        DaemonCommand::RawPageBytes {
+            request,
+            bytes: Vec::new(),
+            fin: true,
+        },
+        move || {
+            authority.update_fence(|fence| {
+                fence.person_revisions.insert(person, 2);
+            });
+        },
+    );
+    scene.daemon.authority.notify();
+    let mut published = false;
+    let end = scene
+        .gateway
+        .expect("the page's ending", |output| match output {
+            GatewayOutput::PagePublished { request: id, .. } if *id == request => {
+                published = true;
+                Some(PageEnd::Cancelled)
+            }
+            GatewayOutput::ConnectionLost { .. } => panic!("the gateway kept its connection"),
+            GatewayOutput::PageEnded { request: id, end } if *id == request => Some(end.clone()),
+            _ => None,
+        })
+        .await;
+
+    assert!(
+        interposer.committed_on().is_some(),
+        "the change committed at a hand-over, inside the finishing turn"
+    );
+    assert!(
+        !interposer.finished_after_commit(),
+        "the finish was not handed over after the commit"
+    );
+    assert_eq!(interposer.taken_after_commit().len(), 0);
+    assert!(!published, "the revoked page was never published");
+    assert_eq!(
+        end,
+        PageEnd::Failed {
+            reason: PageFailureReason::BadFrame
+        }
+    );
+    assert_eq!(scene.daemon.handle.stats().reads_cut_at_release, 1);
 }

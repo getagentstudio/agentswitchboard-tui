@@ -4,9 +4,14 @@
 //! Once armed, the first time the daemon asks for room on a data stream and
 //! the transport has some, the case's authority change commits right there:
 //! after that turn's release sweep, before that turn's writes are handed to
-//! the transport. From then on every byte the transport takes on that stream
-//! is kept, so the case reads what left after the commit at the transport
-//! boundary itself, not from the daemon's own counters.
+//! the transport. From then on every byte the transport takes on that stream,
+//! and whether it took the stream's finish, is kept, so the case reads what
+//! left after the commit at the transport boundary itself, not from the
+//! daemon's own counters.
+//!
+//! A case may also hand the seam a daemon command to deliver with the
+//! commit: the seam queues it at the start of the next daemon turn and arms
+//! the commit for that same turn, so no other turn falls between them.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,9 +19,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use agentstudio_link_core::LinkInstant;
 use agentstudio_link_quiche::link_transport::first_local_bidi_stream;
 use agentstudio_link_quiche::{
-    DaemonAuthority, DaemonHandle, DaemonSide, HandshakeProof, LinkClock, LinkQuicApp, LinkSide,
-    LinkTransport, PresentationRefusal, TlsIdentityFiles, TransportError, WindowProfile,
-    link_quic_settings,
+    DaemonAuthority, DaemonCommand, DaemonHandle, DaemonSide, HandshakeProof, LinkClock,
+    LinkQuicApp, LinkSide, LinkTransport, PresentationRefusal, TlsIdentityFiles, TransportError,
+    WindowProfile, link_quic_settings,
 };
 use futures_util::StreamExt;
 use tokio::net::UdpSocket;
@@ -32,8 +37,11 @@ type Commit = Box<dyn FnOnce() + Send>;
 #[derive(Default)]
 struct InterposerState {
     armed: Option<Commit>,
+    /// A command to deliver at the next turn, with the commit armed then.
+    with_next_turn: Option<(DaemonCommand, Commit)>,
     committed_on: Option<u64>,
     taken_after_commit: Vec<u8>,
+    finished_after_commit: bool,
 }
 
 /// The seam's switch and its record, shared with every connection.
@@ -56,6 +64,12 @@ impl HandOverInterposer {
         lock(&self.state).armed = Some(Box::new(commit));
     }
 
+    /// At the start of the next daemon turn, `command` is queued for that
+    /// turn and `commit` armed for its first hand-over with room.
+    pub fn arm_with_command(&self, command: DaemonCommand, commit: impl FnOnce() + Send + 'static) {
+        lock(&self.state).with_next_turn = Some((command, Box::new(commit)));
+    }
+
     /// The data stream whose hand-over ran the commit, once it ran.
     pub fn committed_on(&self) -> Option<u64> {
         lock(&self.state).committed_on
@@ -64,6 +78,19 @@ impl HandOverInterposer {
     /// Every byte the transport took on that stream after the commit.
     pub fn taken_after_commit(&self) -> Vec<u8> {
         lock(&self.state).taken_after_commit.clone()
+    }
+
+    /// Whether the transport took that stream's finish after the commit.
+    pub fn finished_after_commit(&self) -> bool {
+        lock(&self.state).finished_after_commit
+    }
+
+    /// The command handed over for the next turn, arming its commit now.
+    fn next_turn_command(&self) -> Option<DaemonCommand> {
+        let mut state = lock(&self.state);
+        let (command, commit) = state.with_next_turn.take()?;
+        state.armed = Some(commit);
+        Some(command)
     }
 
     fn room_on(&self, stream_id: u64, room: &Result<usize, TransportError>) {
@@ -77,7 +104,7 @@ impl HandOverInterposer {
         }
     }
 
-    fn taken(&self, stream_id: u64, bytes: &[u8], sent: &Result<usize, TransportError>) {
+    fn taken(&self, stream_id: u64, bytes: &[u8], fin: bool, sent: &Result<usize, TransportError>) {
         let mut state = lock(&self.state);
         if let (Some(committed), Ok(taken)) = (state.committed_on, sent)
             && committed == stream_id
@@ -85,6 +112,7 @@ impl HandOverInterposer {
             state
                 .taken_after_commit
                 .extend_from_slice(bytes.get(..*taken).unwrap_or(bytes));
+            state.finished_after_commit |= fin;
         }
     }
 }
@@ -111,7 +139,7 @@ impl LinkTransport for InterposedTransport<'_> {
         fin: bool,
     ) -> Result<usize, TransportError> {
         let sent = self.inner.stream_send(stream_id, bytes, fin);
-        self.interposer.taken(stream_id, bytes, &sent);
+        self.interposer.taken(stream_id, bytes, fin, &sent);
         sent
     }
 
@@ -153,6 +181,7 @@ impl LinkTransport for InterposedTransport<'_> {
 /// The stock daemon side, every transport call going through the seam.
 struct InterposedSide {
     inner: DaemonSide,
+    handle: DaemonHandle,
     interposer: HandOverInterposer,
 }
 
@@ -172,6 +201,11 @@ impl LinkSide for InterposedSide {
     }
 
     fn on_turn(&mut self, transport: &mut dyn LinkTransport, local_wake: bool) {
+        // Queued now, the command is taken by this very turn, whose first
+        // hand-over with room runs the armed commit.
+        if let Some(command) = self.interposer.next_turn_command() {
+            self.handle.send(command);
+        }
         self.inner.on_turn(
             &mut InterposedTransport {
                 inner: transport,
@@ -245,6 +279,7 @@ pub async fn start_interposed_daemon(
             let (inner, wake) = handle.side();
             let side = InterposedSide {
                 inner,
+                handle: handle.clone(),
                 interposer: interposer.clone(),
             };
             let app = LinkQuicApp::new(side, wake, clock.clone())

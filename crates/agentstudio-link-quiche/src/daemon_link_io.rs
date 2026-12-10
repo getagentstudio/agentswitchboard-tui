@@ -111,6 +111,8 @@ impl DaemonLink {
             self.finish_after_drain.remove(&stream_id);
             self.direct_writes.remove(&stream_id);
             self.streams.insert(stream_id, DaemonStream::Refused);
+            // A cancelled read releases nothing more: its fence goes with it.
+            self.forget_read_fence(stream_id);
         }
         let mut cut_at_hand_over = BTreeSet::new();
         for write in plan.writes {
@@ -123,6 +125,7 @@ impl DaemonLink {
             let Some(sent) = self.send_if_released(
                 write.stream_id,
                 &write.bytes,
+                false,
                 mid_frame.contains(&write.stream_id),
                 transport,
             ) else {
@@ -294,7 +297,10 @@ impl DaemonLink {
         if let Some(stream_id) = self.serving_stream(request) {
             self.finish_after_drain.remove(&stream_id);
             self.offers.discard_pending(stream_id);
-            self.offers.enqueue(stream_id, bytes);
+            // No bytes is no write: only the finish, if asked.
+            if !bytes.is_empty() {
+                self.offers.enqueue(stream_id, bytes);
+            }
             if fin {
                 self.finish_after_drain.insert(stream_id);
             }
@@ -334,7 +340,8 @@ impl DaemonLink {
                 continue;
             };
             // Direct writes are page bytes: a cut page is reset either way.
-            let Some(sent) = self.send_if_released(stream_id, &bytes, true, transport) else {
+            let Some(sent) = self.send_if_released(stream_id, &bytes, false, true, transport)
+            else {
                 continue;
             };
             if let Ok(written) = sent
@@ -379,7 +386,13 @@ impl DaemonLink {
             })
             .collect();
         for stream_id in drained {
-            if transport.stream_send(stream_id, &[], true).is_ok() {
+            // The finish is what lets the gateway publish a page, so it
+            // passes the release barrier at its hand-over like any write; a
+            // read cut there is reset, never finished.
+            let Some(sent) = self.send_if_released(stream_id, &[], true, true, transport) else {
+                continue;
+            };
+            if sent.is_ok() {
                 self.finish_after_drain.remove(&stream_id);
                 self.offers.close_lane(stream_id);
                 if let Some(DaemonStream::ServingPage(request)) = self.streams.get(&stream_id) {

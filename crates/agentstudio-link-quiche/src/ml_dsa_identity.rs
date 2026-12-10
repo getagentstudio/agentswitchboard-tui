@@ -46,7 +46,7 @@ impl MlDsa65DaemonIdentity {
         let certificate_path: PathBuf = directory.join(format!("{label}.crt"));
         let private_key_path: PathBuf = directory.join(format!("{label}.key"));
         std::fs::write(&certificate_path, certificate.pem())?;
-        std::fs::write(&private_key_path, key_pair.serialize_pem())?;
+        write_private_key(&private_key_path, key_pair.serialize_pem().as_bytes())?;
         Ok(Self {
             raw_public_key,
             files: TlsIdentityFiles {
@@ -64,6 +64,17 @@ impl MlDsa65DaemonIdentity {
     pub fn tls_files(&self) -> &TlsIdentityFiles {
         &self.files
     }
+}
+
+/// Writes a private key only its owner may read (0600 on Unix), into a new
+/// file: an existing key is never overwritten.
+fn write_private_key(path: &Path, pem: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    std::io::Write::write_all(&mut file, pem)
 }
 
 /// The refusal the daemon sends for each way Central's ticket check fails.
@@ -100,3 +111,7 @@ pub fn verify_ml_dsa_65_ticket(
     };
     pending.finish(outcome).map_err(ticket_refusal)
 }
+
+#[cfg(test)]
+#[path = "ml_dsa_identity_test.rs"]
+mod tests;

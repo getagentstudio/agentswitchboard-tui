@@ -92,10 +92,11 @@ export const introductionRequiredCases: readonly RequiredCase[] = [
     ],
   },
   {
-    id: "V15 authority change committed between the release sweep and a write's hand-over releases nothing",
+    id: "V15 authority change committed between the release sweep and a write's or finish's hand-over releases nothing",
     tests: [
       `${interleaving}::v15_a_change_committed_between_the_sweep_and_a_page_writes_hand_over_releases_nothing`,
       `${interleaving}::v15_a_change_committed_between_the_sweep_and_a_follow_writes_hand_over_releases_nothing`,
+      `${interleaving}::v15_a_change_committed_just_before_a_pages_finish_publishes_nothing`,
     ],
   },
   {
