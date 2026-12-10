@@ -43,6 +43,11 @@ const FOLLOW_REACH: &[&str] = &[
     "reach: router cut-off under doubt rebases",
     "reach: follow ended as start again",
     "reach: follow ended as stop",
+    "reach: follow ended as not admitted",
+    "reach: a piece handed on without moving the position",
+    "reach: a piece gap repaired by re-read",
+    "reach: a piece during a re-read is dropped",
+    "reach: a piece outside an attempt is refused",
     "reach: an ending outside an attempt is refused",
     "reach: reconnect rebases even when certified",
     "reach: a loss after the end is refused",
@@ -141,6 +146,46 @@ impl FollowLink {
             Phase::Waiting | Phase::AwaitingBaseline | Phase::Ended => {
                 assert_eq!(effect, FollowEffect::Refused);
                 self.reached(&tc, "reach: an event outside an attempt is refused");
+            }
+        }
+    }
+
+    /// An unsaved live-text piece: ordered by the frame count alone, handed
+    /// on in an attempt, and never a position (R7, R24).
+    #[rule]
+    fn piece_of_live_text(&mut self, tc: TestCase) {
+        let gap = self.oracle.phase == Phase::Attempt && tc.draw(gs::weighted_booleans(0.2));
+        let frame = self.oracle.next_frame + u64::from(gap);
+        let effect = self.machine.on_piece(frame);
+        match self.oracle.phase {
+            Phase::Attempt if gap => {
+                assert_eq!(
+                    effect,
+                    FollowEffect::RereadStretch {
+                        after: EventNumber(self.oracle.last_handed)
+                    }
+                );
+                self.oracle.phase = Phase::Repairing;
+                self.reached(&tc, "reach: a piece gap repaired by re-read");
+            }
+            Phase::Attempt => {
+                assert_eq!(effect, FollowEffect::HandOnPiece);
+                self.oracle.next_frame += 1;
+                self.oracle.open_started = None;
+                assert_eq!(
+                    self.machine.last_handed(),
+                    EventNumber(self.oracle.last_handed)
+                );
+                assert_eq!(self.machine.witnessed(), EventNumber(self.oracle.witnessed));
+                self.reached(&tc, "reach: a piece handed on without moving the position");
+            }
+            Phase::Repairing => {
+                assert_eq!(effect, FollowEffect::Dropped);
+                self.reached(&tc, "reach: a piece during a re-read is dropped");
+            }
+            Phase::Waiting | Phase::AwaitingBaseline | Phase::Ended => {
+                assert_eq!(effect, FollowEffect::Refused);
+                self.reached(&tc, "reach: a piece outside an attempt is refused");
             }
         }
     }
@@ -276,6 +321,7 @@ impl FollowLink {
             FollowEnd::Continue,
             FollowEnd::StartAgain,
             FollowEnd::Stop,
+            FollowEnd::NotAdmitted,
         ]));
         let effect = self.machine.on_follow_end(end, self.at());
         if !matches!(self.oracle.phase, Phase::Attempt | Phase::Repairing) {
@@ -305,6 +351,11 @@ impl FollowLink {
                 assert_eq!(effect, FollowEffect::Ended(FollowTerminal::Ended(end)));
                 self.oracle.phase = Phase::Ended;
                 self.reached(&tc, "reach: follow ended as stop");
+            }
+            FollowEnd::NotAdmitted => {
+                assert_eq!(effect, FollowEffect::Ended(FollowTerminal::Ended(end)));
+                self.oracle.phase = Phase::Ended;
+                self.reached(&tc, "reach: follow ended as not admitted");
             }
         }
     }

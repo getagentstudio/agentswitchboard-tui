@@ -23,6 +23,9 @@ pub enum GatewayCommand {
         after: EventNumber,
         focus: ScreenFocus,
     },
+    /// The screen stopped watching: the live follow, if any, lets go of its stream now, so
+    /// the daemon stops its upstream follow (R6). Nothing more from it is shown.
+    CloseFollow,
     Switch(ScreenFocus),
     /// The screen's consumer stops reading this page (a stalled reader).
     PausePageReading(RequestId),
@@ -71,6 +74,11 @@ pub enum GatewayOutput {
     },
     LiveEvent {
         event: EventNumber,
+        frame: RouterFrame,
+    },
+    /// An unsaved piece of live text, after the events before it and before
+    /// the ones after it; it is not a position (R7, R24).
+    LivePiece {
         frame: RouterFrame,
     },
     /// The follow's named ending as it arrived on the current connection,

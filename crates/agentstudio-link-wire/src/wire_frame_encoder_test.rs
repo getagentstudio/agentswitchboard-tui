@@ -80,17 +80,24 @@ fn every_page_ending_round_trips_including_refused_with_its_reason() {
 }
 
 #[test]
-fn a_follow_ends_only_as_continue_start_again_or_stop() {
-    // Exhaustive match: a fourth variant (a refusal, a protocol error or a
-    // lost connection) would stop this compiling.
+fn a_follow_ends_only_as_continue_start_again_stop_or_not_admitted() {
+    // Exhaustive match: another variant (a protocol error or a lost
+    // connection) would stop this compiling. Not admitted is the pushed
+    // revocation's own ending (R54, gw/DEL-02 seam decision 4).
     fn named(end: FollowEnd) -> &'static str {
         match end {
             FollowEnd::Continue => "continue",
             FollowEnd::StartAgain => "start again",
             FollowEnd::Stop => "stop",
+            FollowEnd::NotAdmitted => "not admitted",
         }
     }
-    for end in [FollowEnd::Continue, FollowEnd::StartAgain, FollowEnd::Stop] {
+    for end in [
+        FollowEnd::Continue,
+        FollowEnd::StartAgain,
+        FollowEnd::Stop,
+        FollowEnd::NotAdmitted,
+    ] {
         let sent = frame(LinkMessage::FollowEnd(end));
         assert_eq!(
             decode_all(&encode_link_frame(&sent).unwrap()).unwrap(),

@@ -1,0 +1,44 @@
+[package]
+name = "agentstudio-daemon"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "The daemon on the session's Mac: accepts the gateway's link, verifies Central's workspace ticket and bridges each read to the Router's /mcp/session (M2, M10)."
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+agentstudio-link-quiche = { path = "../agentstudio-link-quiche" }
+agentstudio-link-wire = { path = "../agentstudio-link-wire" }
+bytes.workspace = true
+switchboard-session-calls.workspace = true
+workspace-capability-ticket.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+# The e2e suite drives the real gateway end (dev edges are allowed by the
+# crate layer table; the daemon itself never depends on the gateway).
+agentstudio-gateway = { path = "../agentstudio-gateway" }
+agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
+agentstudio-link-core = { path = "../agentstudio-link-core" }
+agentstudio-test-support.workspace = true
+aws-lc-rs.workspace = true
+futures-util.workspace = true
+hegel.workspace = true
+switchboard-session-payloads.workspace = true
+tempfile = "3"
+tokio-util.workspace = true
+uuid.workspace = true
+workspace-ids.workspace = true
+
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"

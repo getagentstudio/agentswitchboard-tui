@@ -6,6 +6,7 @@ import {
   GapFrame,
   HeartbeatFrame,
   ItemFrame,
+  LivePieceFrame,
   OrderedRecord,
   ProtocolErrorFrame,
   SnapshotEndFrame,
@@ -33,6 +34,8 @@ export type GatewayFrame =
       readonly records: readonly GatewayRecord[];
     }
   | { readonly kind: "snapshotEnd"; readonly cursor: GatewayCursor }
+  /** An unsaved piece of live text (the Router's follow frame); not a position (R7). */
+  | { readonly kind: "livePiece"; readonly frame: (typeof LivePieceFrame.Type)["frame"] }
   | {
       readonly kind: "gap";
       readonly cursor: GatewayCursor | null;
@@ -136,6 +139,12 @@ export async function* receiveGatewayFrames(
         phase = "live";
         position = cursor;
         yield { kind: "snapshotEnd", cursor };
+        break;
+      }
+      case "livePiece": {
+        if (phase !== "live") throw new Error("Gateway live piece arrived before the cut");
+        const piece = Schema.decodeUnknownSync(LivePieceFrame, strict)(value);
+        yield { kind: "livePiece", frame: piece.frame };
         break;
       }
       case "heartbeat":

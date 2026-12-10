@@ -26,6 +26,21 @@ enum Intent {
     ResultWithReplayedSuffix,
     ResultAltered,
     AfterTerminal,
+    PieceAfterCut,
+    PieceBeforeCut,
+}
+
+fn piece() -> SessionObservation {
+    let raw = serde_json::value::RawValue::from_string(
+        r#"{"kind":"textAddition","ordinal":"4","itemId":"i","partId":"p","partRevision":1,"fromByte":0,"text":"lo"}"#
+            .to_owned(),
+    )
+    .unwrap();
+    SessionObservation::LivePiece {
+        frame: agentstudio_gateway_contract::observation_records::RawRouterFollowFrame::from_raw(
+            raw,
+        ),
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -62,10 +77,14 @@ fn label(intent: Intent) -> &'static str {
         Intent::ResultWithReplayedSuffix => "result with replayed suffix closed the stream",
         Intent::ResultAltered => "result altering an emitted record refused",
         Intent::AfterTerminal => "frame after the terminal not allowed",
+        Intent::PieceAfterCut => "live piece after the cut forwarded without moving",
+        Intent::PieceBeforeCut => "live piece before the cut not allowed",
     }
 }
 
-const REACH: [&str; 15] = [
+const REACH: [&str; 17] = [
+    "live piece after the cut forwarded without moving",
+    "live piece before the cut not allowed",
     "fresh item forwarded",
     "identical replay in its phase discarded",
     "history replayed after the cut refused",
@@ -168,11 +187,14 @@ impl Driver {
         if !self.unseen_older().is_empty() {
             intents.push(Intent::UnseenOlder);
         }
-        if !live {
+        if live {
+            intents.push(Intent::PieceAfterCut);
+        } else {
             intents.extend([
                 Intent::CutAtPosition,
                 Intent::CutAtPosition,
                 Intent::CutElsewhere,
+                Intent::PieceBeforeCut,
             ]);
         }
         intents
@@ -318,6 +340,8 @@ impl Driver {
                 SessionObservation::Ended(EndReason::Closed),
                 Verdict::NotAllowed,
             ),
+            Intent::PieceAfterCut => (piece(), Verdict::Forward),
+            Intent::PieceBeforeCut => (piece(), Verdict::NotAllowed),
         }
     }
 
@@ -343,7 +367,8 @@ impl Driver {
                             self.emitted.push(record.clone());
                         }
                         SessionObservation::SnapshotEnd(cursor) => self.position = Some(*cursor),
-                        SessionObservation::Gap { .. }
+                        SessionObservation::LivePiece { .. }
+                        | SessionObservation::Gap { .. }
                         | SessionObservation::Ended(_)
                         | SessionObservation::Result { .. } => {}
                     }
@@ -379,10 +404,12 @@ fn every_arrival_gets_the_verdict_its_intent_names_and_forwarded_items_stay_orde
                 verdict, expected,
                 "{intent:?} gave the wrong verdict for {frame:?}"
             );
+            // A piece is not a position: even forwarded, it moves nothing.
             if matches!(
                 verdict,
                 Verdict::Refused(_) | Verdict::NotAllowed | Verdict::Discard
-            ) {
+            ) || intent == Intent::PieceAfterCut
+            {
                 assert_eq!((driver.position, driver.emitted.len()), (position, emitted));
             }
             assert!(

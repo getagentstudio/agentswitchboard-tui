@@ -1,0 +1,263 @@
+use agentstudio_link_core::PeerIdentityNotCurrent;
+use agentstudio_link_wire::{ConnectionNumber, EventNumber, TicketRefusalReason};
+
+use super::*;
+
+const FOLLOW_FIXTURES: &str = include_str!(
+    "../../../agentstudio-gateway-contract/contract/router-read-contract/FollowFrame.fixtures.json"
+);
+
+#[derive(Deserialize)]
+struct Examples {
+    examples: Vec<Example>,
+}
+
+#[derive(Deserialize)]
+struct Example {
+    name: String,
+    value: Box<RawValue>,
+}
+
+/// One Router follow frame fixture, by name, exactly as the Router wrote it.
+fn fixture(name: &str) -> String {
+    let examples: Examples = serde_json::from_str(FOLLOW_FIXTURES).unwrap();
+    let example = examples
+        .examples
+        .into_iter()
+        .find(|example| example.name == name)
+        .unwrap();
+    example.value.get().to_owned()
+}
+
+fn frame(text: &str) -> RouterFrame {
+    RouterFrame::new(text.as_bytes().to_vec()).unwrap()
+}
+
+fn item(text: &str) -> RawRouterItem {
+    RawRouterItem::from_raw(RawValue::from_string(text.to_owned()).unwrap())
+}
+
+/// The item a saved-event fixture holds, as the Router's bytes.
+fn item_in(event: &str) -> String {
+    let value: serde_json::Value = serde_json::from_str(event).unwrap();
+    serde_json::to_string(&value["record"]["payload"]["item"]).unwrap()
+}
+
+fn ending(output: GatewayOutput) -> EndReason {
+    let mut cursor = ObservationCursor::new(2);
+    match follow_step(output, &mut cursor) {
+        FollowStep::End(reason) => reason,
+        other => panic!("an ending, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_newest_page_is_the_history_and_its_cut_follows_the_last_item() {
+    // Arrange
+    let mut cursor = ObservationCursor::new(2);
+    let mut empty = ObservationCursor::new(2);
+
+    // Act
+    let history = history_observations(
+        vec![item(r#"{"id":"a"}"#), item(r#"{"id":"b"}"#)],
+        &mut cursor,
+    );
+    let nothing = history_observations(Vec::new(), &mut empty);
+
+    // Assert
+    let sequences: Vec<(u64, u64)> = history
+        .iter()
+        .map(|observation| match observation {
+            SessionObservation::History { cursor, record } => {
+                assert_eq!(cursor.sequence, record.sequence);
+                (cursor.epoch, cursor.sequence)
+            }
+            SessionObservation::SnapshotEnd(cut) => (cut.epoch, cut.sequence),
+            other => panic!("history or its cut, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(sequences, vec![(2, 1), (2, 2), (2, 2)]);
+    assert!(matches!(
+        nothing.as_slice(),
+        [SessionObservation::SnapshotEnd(Cursor {
+            epoch: 2,
+            sequence: 0
+        })]
+    ));
+}
+
+#[test]
+fn a_saved_live_event_is_its_items_exact_bytes_after_the_history() {
+    // Arrange
+    let event = fixture("saved-event");
+    let mut cursor = ObservationCursor::new(2);
+    let _ = history_observations(vec![item(r#"{"id":"a"}"#)], &mut cursor);
+
+    // Act
+    let step = follow_step(
+        GatewayOutput::LiveEvent {
+            event: EventNumber(42),
+            frame: frame(&event),
+        },
+        &mut cursor,
+    );
+
+    // Assert
+    let FollowStep::Show(SessionObservation::Live { cursor: at, record }) = step else {
+        panic!("a live record, got {step:?}");
+    };
+    assert_eq!((at.epoch, at.sequence, record.sequence), (2, 2, 2));
+    let TranscriptEvent::SessionItem { item } = record.event else {
+        panic!("the saved item");
+    };
+    assert_eq!(item.as_str(), item_in(&event));
+}
+
+#[test]
+fn live_text_pieces_are_the_routers_frames_and_move_no_cursor() {
+    // Arrange
+    let mut cursor = ObservationCursor::new(2);
+    let before = cursor;
+
+    for name in ["open-text", "text-addition"] {
+        let sent = fixture(name);
+
+        // Act
+        let step = follow_step(
+            GatewayOutput::LivePiece {
+                frame: frame(&sent),
+            },
+            &mut cursor,
+        );
+
+        // Assert
+        let FollowStep::Show(SessionObservation::LivePiece { frame }) = step else {
+            panic!("a live piece, got {step:?}");
+        };
+        assert_eq!(frame.as_str(), sent, "{name}");
+        assert_eq!(cursor, before, "{name} moved the cursor");
+    }
+}
+
+#[test]
+fn every_way_a_follow_ends_reaches_the_screen_as_its_own_ending() {
+    let connection = ConnectionNumber(3);
+
+    let endings = [
+        ending(GatewayOutput::FollowEnded(FollowEnd::Continue)),
+        ending(GatewayOutput::FollowEnded(FollowEnd::StartAgain)),
+        ending(GatewayOutput::FollowEnded(FollowEnd::Stop)),
+        ending(GatewayOutput::FollowEnded(FollowEnd::NotAdmitted)),
+        ending(GatewayOutput::ConnectionLost { connection }),
+    ];
+
+    assert_eq!(
+        endings,
+        [
+            EndReason::Continue,
+            EndReason::StartAgain,
+            EndReason::Stop,
+            EndReason::NotAdmitted,
+            EndReason::Lost,
+        ]
+    );
+}
+
+#[test]
+fn a_link_that_fails_is_lost_and_a_refused_ticket_is_not_admitted() {
+    let connection = ConnectionNumber(3);
+
+    assert_eq!(
+        ending(GatewayOutput::Follow(FollowEffect::Ended(
+            FollowTerminal::OpeningFailed
+        ))),
+        EndReason::Lost
+    );
+    assert_eq!(
+        ending(GatewayOutput::PeerIdentityNotCurrent {
+            connection,
+            reason: PeerIdentityNotCurrent::FeedNotReady,
+        }),
+        EndReason::Lost
+    );
+    assert_eq!(
+        ending(GatewayOutput::WorkspaceTicketRefused {
+            connection,
+            reason: TicketRefusalReason::RevokedOrStaleFence,
+        }),
+        EndReason::NotAdmitted
+    );
+    assert_eq!(
+        ending(GatewayOutput::Follow(FollowEffect::Ended(
+            FollowTerminal::Ended(FollowEnd::NotAdmitted)
+        ))),
+        EndReason::NotAdmitted
+    );
+}
+
+#[test]
+fn a_repair_the_link_makes_itself_shows_nothing() {
+    let mut cursor = ObservationCursor::new(2);
+
+    for output in [
+        GatewayOutput::Follow(FollowEffect::RereadStretch {
+            after: EventNumber(4),
+        }),
+        GatewayOutput::Follow(FollowEffect::NeedBaseline),
+        GatewayOutput::Follow(FollowEffect::Dropped),
+    ] {
+        assert!(matches!(
+            follow_step(output, &mut cursor),
+            FollowStep::Nothing
+        ));
+    }
+    assert_eq!(cursor, ObservationCursor::new(2));
+}
+
+#[test]
+fn a_384_kib_item_on_the_live_follow_arrives_whole() {
+    // Arrange: the saved-event fixture with its item's text grown so the item is 384 KiB.
+    let event = fixture("saved-event");
+    let item = item_in(&event);
+    let padding = 384 * 1024 - item.len();
+    let grown = event.replace(
+        "deploy failed",
+        &format!("deploy failed{}", "x".repeat(padding)),
+    );
+    let mut cursor = ObservationCursor::new(2);
+
+    // Act
+    let step = follow_step(
+        GatewayOutput::LiveEvent {
+            event: EventNumber(42),
+            frame: frame(&grown),
+        },
+        &mut cursor,
+    );
+
+    // Assert
+    let FollowStep::Show(SessionObservation::Live { record, .. }) = step else {
+        panic!("a live record, got {step:?}");
+    };
+    let TranscriptEvent::SessionItem { item } = record.event else {
+        panic!("the saved item");
+    };
+    assert_eq!(item.byte_len(), 384 * 1024);
+    assert_eq!(item.as_str(), item_in(&grown));
+}
+
+#[test]
+fn a_saved_event_the_gateway_cannot_read_starts_the_screen_again() {
+    let mut cursor = ObservationCursor::new(2);
+
+    let step = follow_step(
+        GatewayOutput::LiveEvent {
+            event: EventNumber(42),
+            frame: frame(r#"{"kind":"event","record":{"payload":{"kind":"note"}}}"#),
+        },
+        &mut cursor,
+    );
+
+    assert!(matches!(step, FollowStep::End(EndReason::StartAgain)));
+    assert_eq!(cursor, ObservationCursor::new(2));
+}

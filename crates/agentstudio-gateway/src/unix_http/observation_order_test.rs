@@ -1,5 +1,7 @@
 use super::*;
-use agentstudio_gateway_contract::observation_records::{EndReason, GapReason, ResultReason};
+use agentstudio_gateway_contract::observation_records::{
+    EndReason, GapReason, RawRouterFollowFrame, ResultReason,
+};
 use state_machine_core::check_state_machine_transitions;
 
 fn record(sequence: u64) -> OrderedRecord {
@@ -31,6 +33,15 @@ fn phase_table_and_terminal_rejection_cover_each_kind() {
             record: record(1),
         },
         SessionObservation::SnapshotEnd(zero),
+        SessionObservation::LivePiece {
+            frame: RawRouterFollowFrame::from_raw(
+                serde_json::value::RawValue::from_string(
+                    r#"{"kind":"openText","ordinal":"2","itemId":"i","partId":"p","partRevision":1,"text":{"cut":false,"text":"Hel"}}"#
+                        .to_owned(),
+                )
+                .unwrap(),
+            ),
+        },
         SessionObservation::Gap {
             cursor: zero,
             reason: GapReason::Lag,

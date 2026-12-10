@@ -18,15 +18,16 @@ mod wire_test_generators;
 
 pub use page_stream::{CheckedPage, PageStreamReader};
 pub use read_endings::{
-    ControlRefusal, FollowEnd, PageEnd, PageFailureReason, PageRefusalReason, StreamRefusal,
-    TicketRefusalReason,
+    ControlRefusal, FollowEnd, PageEnd, PageFailureReason, PageRefusalReason, RouterReply,
+    StreamRefusal, TicketRefusalReason,
 };
 pub use stream_classes::OfferClass;
 pub use wire_frame_decoder::{FramingError, LinkFrameDecoder, NextFrame, decode_link_body};
 pub use wire_frame_encoder::{EncodeError, encode_link_frame};
 pub use wire_messages::{
-    ApplicationTag, CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, FollowEvent,
+    ApplicationTag, CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, FollowEvent, FollowPiece,
     FollowRequest, FollowStart, InvalidWorkspaceTicket, LinkFrame, LinkMessage,
-    OversizedRouterFrame, PageQuery, PageRange, PageRequest, RequestId, RouterFrame, ScreenFocus,
-    SessionRef, StreamHeader, StreamKind, SwitchNumber, WireVersion, WorkspaceTicketBytes,
+    MAX_ROUTER_CALL_ARGUMENTS_BYTES, OversizedRouterFrame, PageQuery, PageRange, PageRequest,
+    RequestId, RouterCallArguments, RouterFrame, RouterReadTool, ScreenFocus, SessionRef,
+    StreamHeader, StreamKind, SwitchNumber, WireVersion, WorkspaceTicketBytes,
 };

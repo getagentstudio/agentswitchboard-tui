@@ -1,0 +1,380 @@
+//! The daemon's Router bridge (M10): one Router read for each page-kind
+//! request and each follow the link admits, each its own task on the
+//! runtime, never under the link's lock. An answer goes back to the link as a
+//! daemon command; a cancel aborts the task, which drops its Router
+//! connection, so nothing keeps reading for a stream that is gone (R9, R6).
+//!
+//! Every read carries the ticket the link admitted it under, so the Router
+//! verifies it again (R2), and one reader id per connection, so the Router's
+//! page pins outlive one request.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use agentstudio_link_quiche::{
+    DaemonCommand, DaemonHandle, FollowKey, LinkSerial, ReadKey, ScriptedSource, SourceEvent,
+    SourcePage,
+};
+use agentstudio_link_wire::{
+    EventNumber, FollowEnd, PageEnd, PageFailureReason, PageQuery, PageRefusalReason, PageRequest,
+    RequestId, RouterFrame, RouterReadTool, SessionRef, WorkspaceTicketBytes,
+};
+use tokio::runtime::Handle;
+use tokio::task::AbortHandle;
+use workspace_capability_ticket::WorkspaceId;
+
+use crate::router_call_shapes::{http_tool, link_answer, router_request};
+use crate::router_follow_frames::{
+    KnownPlace, SortedFrame, follow_request, follow_start, pre_target_end, sort_frame,
+};
+use crate::router_http_client::{
+    FollowReply, FollowStreamEvent, ReaderSessionId, RouterCallError, RouterCredential,
+    RouterHttpClient,
+};
+use crate::session_workspace_directory::SessionWorkspaceDirectory;
+
+/// What the bridge has done, for checks: every Router read it started, and
+/// every one it cancelled because the link stopped its stream.
+#[derive(Debug, Default)]
+pub struct BridgeCounters {
+    pub page_reads_started: AtomicU64,
+    pub page_reads_cancelled: AtomicU64,
+    pub follows_started: AtomicU64,
+    pub follows_cancelled: AtomicU64,
+}
+
+impl BridgeCounters {
+    pub fn read(counter: &AtomicU64) -> u64 {
+        counter.load(Ordering::SeqCst)
+    }
+}
+
+type Places = Arc<Mutex<HashMap<(LinkSerial, SessionRef), KnownPlace>>>;
+
+/// Where the bridge sends its answers: the daemon it serves, set once the
+/// daemon exists (the daemon holds the bridge as its source).
+pub type DaemonSlot = Arc<OnceLock<DaemonHandle>>;
+
+/// The source behind the daemon link in production.
+pub struct RouterReadBridge {
+    runtime: Handle,
+    client: RouterHttpClient,
+    machine_id: String,
+    directory: Arc<dyn SessionWorkspaceDirectory>,
+    daemon: DaemonSlot,
+    reads: HashMap<ReadKey, AbortHandle>,
+    follows: HashMap<FollowKey, AbortHandle>,
+    places: Places,
+    counters: Arc<BridgeCounters>,
+}
+
+impl RouterReadBridge {
+    pub fn new(
+        runtime: Handle,
+        client: RouterHttpClient,
+        machine_id: String,
+        directory: Arc<dyn SessionWorkspaceDirectory>,
+        daemon: DaemonSlot,
+    ) -> Self {
+        Self {
+            runtime,
+            client,
+            machine_id,
+            directory,
+            daemon,
+            reads: HashMap::new(),
+            follows: HashMap::new(),
+            places: Arc::default(),
+            counters: Arc::default(),
+        }
+    }
+
+    pub fn counters(&self) -> Arc<BridgeCounters> {
+        self.counters.clone()
+    }
+
+    /// The reader id the Router keys this connection's pins by.
+    fn reader(link: LinkSerial) -> Option<ReaderSessionId> {
+        ReaderSessionId::new(format!("agentstudio-daemon-link-{}", link.0))
+    }
+
+    fn send(daemon: &DaemonSlot, command: DaemonCommand) {
+        if let Some(daemon) = daemon.get() {
+            daemon.send(command);
+        }
+    }
+
+    /// Lets go of finished reads' handles so the maps stay near what is open.
+    fn forget_finished(&mut self) {
+        self.reads.retain(|_, task| !task.is_finished());
+        self.follows.retain(|_, task| !task.is_finished());
+    }
+
+    fn start_read(
+        &mut self,
+        read: ReadKey,
+        request: &PageRequest,
+        ticket: Option<&WorkspaceTicketBytes>,
+    ) -> SourcePage {
+        let PageQuery::RouterCall { tool, arguments } = &request.query else {
+            return refused(PageRefusalReason::BadRequest);
+        };
+        let Ok(body) = router_request(*tool, arguments, &self.machine_id, &request.session) else {
+            return refused(PageRefusalReason::BadRequest);
+        };
+        let (Some(credential), Some(reader)) = (
+            ticket.and_then(|ticket| RouterCredential::from_ticket_bytes(ticket.as_bytes())),
+            Self::reader(read.link),
+        ) else {
+            return refused(PageRefusalReason::NotAdmitted);
+        };
+        self.forget_finished();
+        self.counters
+            .page_reads_started
+            .fetch_add(1, Ordering::SeqCst);
+        let client = self.client.clone();
+        let daemon = self.daemon.clone();
+        let places = self.places.clone();
+        // Only a newest page is a new baseline whose history a follow starts
+        // after; an older or around page read while following keeps the
+        // follow's own place.
+        let baseline = *tool == RouterReadTool::Page && asks_newest(arguments.as_bytes());
+        let tool = *tool;
+        let session = request.session.clone();
+        let task = self.runtime.spawn(async move {
+            let answered = client
+                .call(http_tool(tool), &body, &credential, &reader)
+                .await;
+            let page = match answered {
+                Ok(reply) => {
+                    if baseline {
+                        remember_page_history(&places, read.link, &session, reply.as_str());
+                    }
+                    link_answer(reply.as_str())
+                }
+                Err(RouterCallError::Unreachable(_) | RouterCallError::HttpStatus(_)) => {
+                    failed(PageFailureReason::RouterUnreachable)
+                }
+                Err(RouterCallError::MalformedReply(_) | RouterCallError::StreamBroken(_)) => {
+                    failed(PageFailureReason::BadFrame)
+                }
+            };
+            Self::send(&daemon, DaemonCommand::AnswerPage { read, page });
+        });
+        self.reads.insert(read, task.abort_handle());
+        SourcePage::answered_later()
+    }
+
+    fn start_follow(
+        &mut self,
+        follow: &FollowKey,
+        after: EventNumber,
+        ticket: Option<&WorkspaceTicketBytes>,
+    ) {
+        let known = lock(&self.places)
+            .get(&(follow.link, follow.session.clone()))
+            .cloned();
+        let credential =
+            ticket.and_then(|ticket| RouterCredential::from_ticket_bytes(ticket.as_bytes()));
+        let (Some(start), Some(credential), Some(reader)) = (
+            follow_start(known.as_ref(), after),
+            credential,
+            Self::reader(follow.link),
+        ) else {
+            // No place to start from that the Router could honour: start again.
+            Self::send(
+                &self.daemon,
+                DaemonCommand::EndFollowOn {
+                    follow: follow.clone(),
+                    end: FollowEnd::StartAgain,
+                },
+            );
+            return;
+        };
+        self.forget_finished();
+        self.counters.follows_started.fetch_add(1, Ordering::SeqCst);
+        let body = follow_request(&self.machine_id, &follow.session, start);
+        let client = self.client.clone();
+        let daemon = self.daemon.clone();
+        let places = self.places.clone();
+        let key = follow.clone();
+        let task = self.runtime.spawn(async move {
+            let end =
+                relay_follow(&client, &body, &credential, &reader, &key, &daemon, &places).await;
+            Self::send(&daemon, DaemonCommand::EndFollowOn { follow: key, end });
+        });
+        if let Some(previous) = self.follows.insert(follow.clone(), task.abort_handle()) {
+            previous.abort();
+        }
+    }
+}
+
+/// Relays one Router follow to the link until it ends; returns its ending.
+async fn relay_follow(
+    client: &RouterHttpClient,
+    body: &serde_json::Value,
+    credential: &RouterCredential,
+    reader: &ReaderSessionId,
+    follow: &FollowKey,
+    daemon: &DaemonSlot,
+    places: &Places,
+) -> FollowEnd {
+    let mut stream = match client.follow(body, credential, reader).await {
+        Ok(FollowReply::Stream(stream)) => stream,
+        Ok(FollowReply::Ended(reply)) => return pre_target_end(reply.as_str()),
+        // The Router could not be reached or answered with an error: the
+        // follow continues from its witnessed place when the gateway asks.
+        Err(_) => return FollowEnd::Continue,
+    };
+    loop {
+        let raw = match stream.next_event().await {
+            Ok(Some(FollowStreamEvent::Frame(raw))) => raw,
+            Ok(Some(FollowStreamEvent::End(reply))) => {
+                return match sort_frame(reply.as_str()) {
+                    Some(SortedFrame::End(end)) => end,
+                    _ => pre_target_end(reply.as_str()),
+                };
+            }
+            // The Router went away mid-follow (a restart): continue.
+            Ok(None) | Err(_) => return FollowEnd::Continue,
+        };
+        let Ok(frame) = RouterFrame::new(raw.get().as_bytes().to_vec()) else {
+            // A frame over the frame limit is never cut or split (R5).
+            return FollowEnd::Stop;
+        };
+        let command = match sort_frame(raw.get()) {
+            Some(SortedFrame::Saved { event, place }) => {
+                lock(places).insert((follow.link, follow.session.clone()), place);
+                DaemonCommand::LiveOn {
+                    follow: follow.clone(),
+                    event: SourceEvent { event, frame },
+                }
+            }
+            Some(SortedFrame::Piece) => DaemonCommand::PieceOn {
+                follow: follow.clone(),
+                frame,
+            },
+            Some(SortedFrame::End(end)) => return end,
+            None => return FollowEnd::Stop,
+        };
+        RouterReadBridge::send(daemon, command);
+    }
+}
+
+/// True when a page call's arguments ask for the newest page.
+fn asks_newest(arguments: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Selector {
+        kind: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Arguments {
+        selector: Selector,
+    }
+    serde_json::from_slice::<Arguments>(arguments)
+        .is_ok_and(|arguments| arguments.selector.kind == "newest")
+}
+
+/// Remembers the history a newest page was read in, so a follow after that
+/// page names it.
+fn remember_page_history(places: &Places, link: LinkSerial, session: &SessionRef, reply: &str) {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Body {
+        history_id: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        body: Option<Body>,
+    }
+    if let Ok(Reply { body: Some(body) }) = serde_json::from_str::<Reply>(reply) {
+        lock(places).insert(
+            (link, session.clone()),
+            KnownPlace::PageHistory {
+                history_id: body.history_id,
+            },
+        );
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn refused(reason: PageRefusalReason) -> SourcePage {
+    SourcePage::ending(PageEnd::Refused { reason })
+}
+
+fn failed(reason: PageFailureReason) -> SourcePage {
+    SourcePage::ending(PageEnd::Failed { reason })
+}
+
+impl ScriptedSource for RouterReadBridge {
+    fn read_page(&mut self, _request: &PageRequest) -> SourcePage {
+        // Only admitted router calls are read; see `read_page_on`.
+        refused(PageRefusalReason::BadRequest)
+    }
+
+    fn cancel_read(&mut self, _request: RequestId) {}
+
+    fn follow_from(&mut self, _session: &SessionRef, _after: EventNumber) -> Vec<SourceEvent> {
+        Vec::new()
+    }
+
+    fn session_workspace(&self, session: &SessionRef) -> Option<WorkspaceId> {
+        self.directory.workspace_of(session)
+    }
+
+    fn read_page_on(
+        &mut self,
+        read: ReadKey,
+        request: &PageRequest,
+        ticket: Option<&WorkspaceTicketBytes>,
+    ) -> SourcePage {
+        self.start_read(read, request, ticket)
+    }
+
+    fn cancel_read_on(&mut self, read: ReadKey) {
+        if let Some(task) = self.reads.remove(&read) {
+            if !task.is_finished() {
+                self.counters
+                    .page_reads_cancelled
+                    .fetch_add(1, Ordering::SeqCst);
+            }
+            task.abort();
+        }
+    }
+
+    fn follow_from_on(
+        &mut self,
+        follow: &FollowKey,
+        after: EventNumber,
+        ticket: Option<&WorkspaceTicketBytes>,
+    ) -> Vec<SourceEvent> {
+        self.start_follow(follow, after, ticket);
+        Vec::new()
+    }
+
+    fn cancel_follow_on(&mut self, follow: &FollowKey) {
+        if let Some(task) = self.follows.remove(follow) {
+            if !task.is_finished() {
+                self.counters
+                    .follows_cancelled
+                    .fetch_add(1, Ordering::SeqCst);
+            }
+            task.abort();
+        }
+    }
+
+    /// A closed connection's follow places go with it: a new connection
+    /// starts from a new baseline, and the map stays near what is open.
+    fn connection_closed_on(&mut self, link: LinkSerial) {
+        lock(&self.places).retain(|(place_link, _), _| *place_link != link);
+        self.forget_finished();
+    }
+}
+
+#[cfg(test)]
+#[path = "router_read_bridge_test.rs"]
+mod tests;

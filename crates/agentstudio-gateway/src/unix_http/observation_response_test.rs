@@ -80,3 +80,71 @@ fn oversized_full_result_falls_back_only_when_its_items_were_emitted() {
         "The same bytes in a new epoch do not establish coverage"
     );
 }
+
+#[tokio::test]
+async fn a_live_piece_and_an_honest_ending_reach_the_screen_as_their_own_frames() {
+    // Arrange
+    let piece = r#"{"fromByte":3,"itemId":"item-b","kind":"textAddition","ordinal":3,"partId":"part-1","partRevision":3,"text":"lo"}"#;
+    let cut = Cursor {
+        epoch: 2,
+        sequence: 0,
+    };
+    let observation: ObservationStream = Box::pin(stream::iter([
+        SessionObservation::SnapshotEnd(cut),
+        SessionObservation::LivePiece {
+            frame:
+                agentstudio_gateway_contract::observation_records::RawRouterFollowFrame::from_raw(
+                    serde_json::value::RawValue::from_string(piece.to_owned()).unwrap(),
+                ),
+        },
+        SessionObservation::Ended(EndReason::NotAdmitted),
+    ]));
+
+    // Act
+    let response = encode_observation(
+        observation,
+        CancellationToken::new(),
+        RequestId::Text("observe".into()),
+        fixture_target(),
+        ObservationLimits {
+            max_events: 10,
+            max_bytes: 1024 * 1024,
+        },
+    );
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+
+    // Assert
+    assert_eq!(
+        std::str::from_utf8(&body).unwrap(),
+        format!(
+            "event: snapshotEnd\ndata: {{\"cursor\":{{\"epoch\":\"2\",\"sequence\":\"0\"}}}}\n\n\
+             event: livePiece\ndata: {{\"frame\":{piece}}}\n\n\
+             event: ended\ndata: {{\"reason\":\"notAdmitted\"}}\n\n"
+        )
+    );
+}
+
+#[test]
+fn each_follow_ending_has_its_own_name_on_the_wire() {
+    let names: Vec<String> = [
+        EndReason::Continue,
+        EndReason::StartAgain,
+        EndReason::Stop,
+        EndReason::NotAdmitted,
+        EndReason::Lost,
+    ]
+    .into_iter()
+    .map(|reason| serde_json::to_string(&EndedFrame { reason }).unwrap())
+    .collect();
+
+    assert_eq!(
+        names,
+        [
+            r#"{"reason":"continue"}"#,
+            r#"{"reason":"startAgain"}"#,
+            r#"{"reason":"stop"}"#,
+            r#"{"reason":"notAdmitted"}"#,
+            r#"{"reason":"lost"}"#,
+        ]
+    );
+}

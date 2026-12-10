@@ -8,6 +8,7 @@
 pub mod daemon_authority;
 pub mod daemon_link;
 pub mod daemon_link_stats;
+pub mod daemon_source;
 pub mod gateway_link;
 pub mod introduced_dial;
 pub mod link_clock;
@@ -27,7 +28,8 @@ pub mod transport_settings;
 
 pub use daemon_authority::DaemonAuthority;
 pub use daemon_link::{
-    DaemonCommand, DaemonLink, LIVE_LANE_BOUND_BYTES, ScriptedSource, SourceEvent, SourcePage,
+    DaemonCommand, DaemonLink, FollowKey, LIVE_LANE_BOUND_BYTES, LinkSerial, ReadKey,
+    ScriptedSource, SourceEvent, SourcePage,
 };
 pub use daemon_link_stats::{DaemonStats, HistoryWrite, PageFinish};
 pub use gateway_link::{GatewayLink, GatewayStats, HELD_FLOOR_REFUSALS_MAX, LocalWakePageRead};

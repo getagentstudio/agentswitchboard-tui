@@ -29,15 +29,20 @@ pub struct CheckedPage {
 }
 
 impl CheckedPage {
-    /// The memory the page's items take: each item's bytes and its slot in
-    /// the item list, as the reader charged them against the page's room.
-    /// Every holder of a checked page (waiting to be handed on, queued for
-    /// the screen) counts it this way.
+    /// The memory the page's items take, and a router call's reply in its
+    /// ending: each frame's bytes and its slot, as the reader charged them
+    /// against the page's room. Every holder of a checked page (waiting to
+    /// be handed on, queued for the screen) counts it this way.
     pub fn storage_bytes(&self) -> usize {
+        let reply = match &self.end {
+            PageEnd::Answered { reply, .. } => reply.len() + PAGE_ITEM_SLOT_BYTES,
+            _ => 0,
+        };
         self.items
             .iter()
             .map(|item| item.len() + PAGE_ITEM_SLOT_BYTES)
-            .sum()
+            .sum::<usize>()
+            + reply
     }
 }
 
@@ -108,7 +113,21 @@ impl PageStreamReader {
                     self.room_taken += taken;
                     self.items.push(item);
                 }
-                LinkMessage::PageEnd(end) => self.end = Some(end),
+                LinkMessage::PageEnd(end) => {
+                    // A router call's reply rides in its ending and is held
+                    // within the same room as the items.
+                    if let PageEnd::Answered { reply, .. } = &end {
+                        let taken = reply.len() + PAGE_ITEM_SLOT_BYTES;
+                        if taken > self.room_left() {
+                            return Err(FramingError::OverPageRoom {
+                                declared: taken,
+                                room: self.room_left(),
+                            });
+                        }
+                        self.room_taken += taken;
+                    }
+                    self.end = Some(end);
+                }
                 _ => {
                     return Err(FramingError::UnexpectedMessage(
                         "page stream carries items and one ending",
@@ -133,7 +152,13 @@ impl PageStreamReader {
     pub fn on_fin(self) -> Result<CheckedPage, FramingError> {
         self.decoder.finish()?;
         let end = self.end.ok_or(FramingError::MissingEnding)?;
-        if let PageEnd::Whole { item_count, .. } = end
+        let declared = match &end {
+            PageEnd::Whole { item_count, .. } | PageEnd::Answered { item_count, .. } => {
+                Some(*item_count)
+            }
+            _ => None,
+        };
+        if let Some(item_count) = declared
             && usize::try_from(item_count).ok() != Some(self.items.len())
         {
             return Err(FramingError::ItemCountMismatch {

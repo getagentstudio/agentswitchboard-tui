@@ -13,7 +13,7 @@ use agentstudio_link_core::{
 use agentstudio_link_wire::wire_limits::GATEWAY_PAGE_ASKS_IN_FLIGHT;
 use agentstudio_link_wire::{
     ApplicationTag, ConnectionNumber, FollowStart, LinkFrameDecoder, LinkMessage, OfferClass,
-    PageQuery, PageRequest, RequestId, StreamHeader, StreamKind,
+    PageQuery, PageRequest, RequestId, RouterReadTool, StreamHeader, StreamKind,
 };
 
 use super::{
@@ -271,10 +271,24 @@ impl GatewayLink {
             }
             AskClass::Fresh | AskClass::Replay | AskClass::AtOrBelowFloor => {}
         }
+        // A Router call counts as the kind of read it is: a newer search
+        // stops the older one whichever way it was asked (R30).
         let kind = match request.query {
-            PageQuery::History { .. } => PageKind::History,
-            PageQuery::Search { .. } => PageKind::Search,
-            PageQuery::Inspect { .. } => PageKind::Inspect,
+            PageQuery::History { .. }
+            | PageQuery::RouterCall {
+                tool: RouterReadTool::Page,
+                ..
+            } => PageKind::History,
+            PageQuery::Search { .. }
+            | PageQuery::RouterCall {
+                tool: RouterReadTool::Search,
+                ..
+            } => PageKind::Search,
+            PageQuery::Inspect { .. }
+            | PageQuery::RouterCall {
+                tool: RouterReadTool::Inspect | RouterReadTool::WaitingApprovals,
+                ..
+            } => PageKind::Inspect,
         };
         let effects = self.pages.ask(id, kind, self.now());
         // Only an accepted ask installs its body: a refused duplicate never
@@ -376,6 +390,13 @@ impl GatewayLink {
                         pending_open: None,
                     });
                     self.follow_effect(effect);
+                }
+                // Stopping the follow stream for reading tells the daemon, which cancels
+                // the upstream follow behind it (R6).
+                GatewayCommand::CloseFollow => {
+                    if let Some(old) = self.follow.take() {
+                        self.retire_follow_stream(old.stream);
+                    }
                 }
                 GatewayCommand::Switch(focus) => {
                     self.focus = Some(focus.clone());

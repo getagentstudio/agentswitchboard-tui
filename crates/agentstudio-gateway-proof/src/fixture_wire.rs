@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use agentstudio_gateway_contract::{
     observation_records::{
-        Cursor, EndReason, GapReason, OrderedRecord, ResultReason, SessionObservation,
+        Cursor, EndReason, GapReason, OrderedRecord, RawRouterFollowFrame, ResultReason,
+        SessionObservation,
     },
     session_contract::{InspectArguments, InspectResult, ObserveArguments, SessionRef},
 };
@@ -136,6 +137,9 @@ pub enum ObservationItem {
     SnapshotEnd {
         cursor: Cursor,
     },
+    LivePiece {
+        frame: RawRouterFollowFrame,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -167,6 +171,9 @@ impl From<SessionObservation> for Reply {
             SessionObservation::SnapshotEnd(cursor) => Self::ObservationItem {
                 item: ObservationItem::SnapshotEnd { cursor },
             },
+            SessionObservation::LivePiece { frame } => Self::ObservationItem {
+                item: ObservationItem::LivePiece { frame },
+            },
             SessionObservation::Gap { cursor, reason } => Self::ObservationEnd {
                 end: ObservationEnd::Gap { cursor, reason },
             },
@@ -194,6 +201,7 @@ impl From<ObservationItem> for SessionObservation {
             ObservationItem::History { cursor, record } => Self::History { cursor, record },
             ObservationItem::Live { cursor, record } => Self::Live { cursor, record },
             ObservationItem::SnapshotEnd { cursor } => Self::SnapshotEnd(cursor),
+            ObservationItem::LivePiece { frame } => Self::LivePiece { frame },
         }
     }
 }

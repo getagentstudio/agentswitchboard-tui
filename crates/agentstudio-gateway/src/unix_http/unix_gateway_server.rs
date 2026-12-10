@@ -24,6 +24,7 @@ use agentstudio_gateway_contract::{
         TextContent, ToolRequest, ToolResponse, ToolResult, VERSION_HEADER, WIRE_VERSION,
     },
     session_contract::{InspectArguments, ObserveArguments, SessionRef},
+    session_list_wire::SessionListArguments,
     session_read_wire::{
         GatewayStatsArguments, ORDINARY_PAGE_MESSAGE_LIMIT, PageSelector, ReadPageArguments,
         SEARCH_HIT_LIMIT, SEARCH_OPEN_MESSAGE_LIMIT, SearchArguments, SearchScope,
@@ -35,6 +36,7 @@ use super::{
     observation_response::{ObservationLimits, encode_observation},
     observation_tap::tap_observation,
 };
+use crate::remote::central_session_list::{CentralListError, CentralSessionListClient};
 use crate::session::{
     page_service::{PageService, ReadLimits},
     session_source::{SessionSource, SessionSourceError, SourceReadError},
@@ -55,9 +57,19 @@ pub struct GatewayServer<Source> {
     source: Arc<Source>,
     pages: Arc<PageService<Source>>,
     allowed_target: SessionRef,
+    /// Where `session_list` reads Central's list; without it the route is
+    /// outside this gateway's scope.
+    session_list: Option<Arc<CentralSessionListClient>>,
 }
 
 impl<Source: SessionSource + 'static> GatewayServer<Source> {
+    /// Answers `session_list` from Central's list, never over the link (R38).
+    #[must_use]
+    pub fn with_central_session_list(mut self, client: CentralSessionListClient) -> Self {
+        self.session_list = Some(Arc::new(client));
+        self
+    }
+
     pub async fn bind(
         socket_path: &Path,
         source: Source,
@@ -101,6 +113,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
             pages: Arc::new(PageService::new(source.clone(), read_limits)),
             source,
             allowed_target,
+            session_list: None,
         })
     }
 
@@ -120,6 +133,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                     let source = self.source.clone();
                     let pages = self.pages.clone();
                     let allowed_target = self.allowed_target.clone();
+                    let session_list = self.session_list.clone();
                     let connection_stop = stop.child_token();
                     connections.spawn(async move {
                         let service_stop = connection_stop.clone();
@@ -129,9 +143,15 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                                 let source = source.clone();
                                 let pages = pages.clone();
                                 let target = allowed_target.clone();
+                                let session_list = session_list.clone();
                                 let request_stop = service_stop.child_token();
                                 async move {
-                                    let routes = Routes { source: &*source, pages: &pages, allowed_target: &target };
+                                    let routes = Routes {
+                                        source: &*source,
+                                        pages: &pages,
+                                        allowed_target: &target,
+                                        session_list: session_list.as_deref(),
+                                    };
                                     Ok::<_, Infallible>(dispatch(request, routes, allowed_peer, request_stop).await)
                                 }
                             }),
@@ -169,11 +189,13 @@ impl Drop for OwnedSocket {
     }
 }
 
-/// What one request may reach: the source for inspect and observe, and the one page/search path.
+/// What one request may reach: the source for inspect and observe, the one page/search path,
+/// and Central's session list when this gateway reads one.
 struct Routes<'routes, Source> {
     source: &'routes Source,
     pages: &'routes Arc<PageService<Source>>,
     allowed_target: &'routes SessionRef,
+    session_list: Option<&'routes CentralSessionListClient>,
 }
 
 async fn dispatch<Source: SessionSource + 'static>(
@@ -189,6 +211,7 @@ async fn dispatch<Source: SessionSource + 'static>(
         source,
         pages,
         allowed_target,
+        session_list,
     } = routes;
     let (parts, body) = request.into_parts();
     if parts
@@ -336,6 +359,26 @@ async fn dispatch<Source: SessionSource + 'static>(
                 Err(error) => encode_source_error(id, error),
             }
         }
+        "session_list" => {
+            let Ok(arguments) =
+                serde_json::from_str::<SessionListArguments>(params.arguments.get())
+            else {
+                return refusal(EnvelopeCode::InvalidFrame);
+            };
+            let Some(session_list) = session_list else {
+                return refusal(EnvelopeCode::ScopeDenied);
+            };
+            match session_list
+                .list(arguments.title_filter.as_ref(), cancellation)
+                .await
+            {
+                Ok(reply) => encode_tool_response(id, reply, false),
+                Err(CentralListError::Cancelled) => {
+                    encode_source_error(id, SourceReadError::Cancelled)
+                }
+                Err(_) => encode_source_error(id, SessionSourceError::Unavailable),
+            }
+        }
         "gateway_stats" => {
             if serde_json::from_str::<GatewayStatsArguments>(params.arguments.get()).is_err() {
                 return refusal(EnvelopeCode::InvalidFrame);
@@ -441,3 +484,7 @@ mod tests;
 #[cfg(test)]
 #[path = "source_guard_wire_test.rs"]
 mod source_guard_wire_test;
+
+#[cfg(test)]
+#[path = "session_list_route_test.rs"]
+mod session_list_route_test;

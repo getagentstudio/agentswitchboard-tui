@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use agentstudio_link_core::{
-    ConnectionGrant, ReadAdmissionRefusal, ReadReleaseFence, ReleaseCutReason, admit_read,
-    try_release,
+    AuthorityFenceState, ConnectionGrant, ReadAdmissionRefusal, ReadReleaseFence, ReleaseCutReason,
+    SearchReleaseFence, admit_read, admit_search, try_release, try_release_search,
 };
 use agentstudio_link_wire::wire_limits::IDENTITY_NOT_CURRENT_CLOSE_CODE;
 use agentstudio_link_wire::{
@@ -20,6 +20,41 @@ use agentstudio_link_wire::{
 use super::{DaemonLink, DaemonStream, ScriptedSource};
 use crate::daemon_authority::DaemonAuthority;
 use crate::link_transport::{LinkTransport, TransportError};
+
+/// What one admitted stream was admitted under: a read of one session's
+/// workspace, or a search across every workspace the grant reads. Both pass
+/// the same release barrier.
+enum AdmittedFence {
+    Read(ReadReleaseFence),
+    Search(SearchReleaseFence),
+}
+
+impl AdmittedFence {
+    fn try_release(&self, fence: &AuthorityFenceState, now: u64) -> Result<(), ReleaseCutReason> {
+        match self {
+            Self::Read(read) => try_release(read, fence, now),
+            Self::Search(search) => try_release_search(search, fence, now),
+        }
+    }
+
+    fn expires_at_ms(&self) -> u64 {
+        match self {
+            Self::Read(read) => read.expires_at_ms(),
+            Self::Search(search) => search.expires_at_ms(),
+        }
+    }
+}
+
+/// The page refusal an admission refusal answers with: nothing about the
+/// session.
+fn admission_refusal(refusal: ReadAdmissionRefusal) -> PageEnd {
+    let reason = match refusal {
+        ReadAdmissionRefusal::TicketRequired => PageRefusalReason::TicketRequired,
+        ReadAdmissionRefusal::IdentityNotCurrent => PageRefusalReason::IdentityNotCurrent,
+        ReadAdmissionRefusal::NotAdmitted => PageRefusalReason::NotAdmitted,
+    };
+    PageEnd::Refused { reason }
+}
 
 /// One connection's ticket state.
 pub(crate) struct ConnectionTicketGate {
@@ -32,8 +67,8 @@ pub(crate) struct ConnectionTicketGate {
     /// each read it admits so a Router can verify it again (R2).
     ticket: Option<WorkspaceTicketBytes>,
     grants_installed: u64,
-    /// Each admitted read's fence, by its stream.
-    fences: BTreeMap<u64, ReadReleaseFence>,
+    /// Each admitted read's or search's fence, by its stream.
+    fences: BTreeMap<u64, AdmittedFence>,
     /// Set once this daemon's identity is no longer current: the binding
     /// closes the connection with it.
     close_code: Option<u64>,
@@ -130,31 +165,62 @@ impl DaemonLink {
         };
         match admitted {
             Ok(read) => {
-                gate.fences.insert(stream_id, read);
+                gate.fences.insert(stream_id, AdmittedFence::Read(read));
                 self.stats.reads_admitted += 1;
                 Ok(())
             }
             Err(refusal) => {
                 self.stats.reads_refused_at_admission += 1;
-                let reason = match refusal {
-                    ReadAdmissionRefusal::TicketRequired => PageRefusalReason::TicketRequired,
-                    ReadAdmissionRefusal::IdentityNotCurrent => {
-                        PageRefusalReason::IdentityNotCurrent
-                    }
-                    ReadAdmissionRefusal::NotAdmitted => PageRefusalReason::NotAdmitted,
-                };
-                Err(PageEnd::Refused { reason })
+                Err(admission_refusal(refusal))
             }
         }
     }
 
-    /// Ends a follow refused at admission: its stream says the follow is
-    /// over and finishes.
-    pub(super) fn end_refused_follow(&mut self, stream_id: u64) {
-        let end = self.encode(LinkMessage::FollowEnd(FollowEnd::Stop));
+    /// Ends a follow refused at admission: its stream says the reader is not
+    /// admitted (nothing about the session), or over for any other refusal,
+    /// and finishes.
+    pub(super) fn end_refused_follow(&mut self, stream_id: u64, refusal: &PageEnd) {
+        let ending = match refusal {
+            PageEnd::Refused {
+                reason: PageRefusalReason::NotAdmitted,
+            } => FollowEnd::NotAdmitted,
+            _ => FollowEnd::Stop,
+        };
+        let end = self.encode(LinkMessage::FollowEnd(ending));
         self.offers.enqueue(stream_id, end);
         self.finish_after_drain.insert(stream_id);
         self.streams.insert(stream_id, DaemonStream::ServingFollow);
+    }
+
+    /// Admits a search on `stream_id` and keeps its fence: it spans every
+    /// workspace the ticket reads, so the daemon checks the grant and each of
+    /// those workspaces itself, at admission and again at release, and the
+    /// Router, verifying the same ticket, keeps the hits to the workspaces it
+    /// grants (R2, R54; gw/DEL-02 seam decision 5).
+    pub(super) fn admit_search(&mut self, stream_id: u64) -> Result<(), PageEnd> {
+        let trusting = self.controls.trust_gateway_claimed_identity;
+        let Some(gate) = self.ticket_gate.as_mut() else {
+            return Ok(());
+        };
+        if trusting {
+            return Ok(());
+        }
+        let admitted = admit_search(
+            gate.grant.as_ref(),
+            &gate.authority.fence(),
+            gate.authority.now_unix_ms(),
+        );
+        match admitted {
+            Ok(search) => {
+                gate.fences.insert(stream_id, AdmittedFence::Search(search));
+                self.stats.reads_admitted += 1;
+                Ok(())
+            }
+            Err(refusal) => {
+                self.stats.reads_refused_at_admission += 1;
+                Err(admission_refusal(refusal))
+            }
+        }
     }
 
     /// True while the read on `stream_id` may release more: always, for a
@@ -164,7 +230,8 @@ impl DaemonLink {
             return true;
         };
         gate.fences.get(&stream_id).is_none_or(|read| {
-            try_release(read, &gate.authority.fence(), gate.authority.now_unix_ms()).is_ok()
+            read.try_release(&gate.authority.fence(), gate.authority.now_unix_ms())
+                .is_ok()
         })
     }
 
@@ -185,14 +252,14 @@ impl DaemonLink {
             .fences
             .iter()
             .filter_map(|(stream_id, read)| {
-                try_release(read, &fence, now)
+                read.try_release(&fence, now)
                     .err()
                     .map(|reason| (*stream_id, reason))
             })
             .collect();
-        for (stream_id, _reason) in cut {
+        for (stream_id, reason) in cut {
             let mid_frame = self.offers.has_partial_frame(stream_id);
-            self.cut_read(stream_id, mid_frame, transport);
+            self.cut_read(stream_id, mid_frame, reason, transport);
         }
     }
 
@@ -221,7 +288,8 @@ impl DaemonLink {
             return Some(transport.stream_send(stream_id, bytes, fin));
         };
         let released = authority.while_held(|fence, now| {
-            try_release(read, fence, now).map(|()| transport.stream_send(stream_id, bytes, fin))
+            read.try_release(fence, now)
+                .map(|()| transport.stream_send(stream_id, bytes, fin))
         });
         match released {
             Ok(sent) => Some(sent),
@@ -231,16 +299,23 @@ impl DaemonLink {
                 {
                     gate.close_code = Some(IDENTITY_NOT_CURRENT_CLOSE_CODE);
                 }
-                self.cut_read(stream_id, mid_frame, transport);
+                self.cut_read(stream_id, mid_frame, reason, transport);
                 None
             }
         }
     }
 
     /// Cuts one read: nothing more of it is written. A follow on a frame
-    /// boundary ends as over; a follow partway through a frame, and any
-    /// page, is reset, so not even the rest of a frame leaves.
-    fn cut_read(&mut self, stream_id: u64, mid_frame: bool, transport: &mut dyn LinkTransport) {
+    /// boundary ends, as not admitted when the reader's grant was revoked
+    /// (R54) and as over otherwise; a follow partway through a frame, and
+    /// any page, is reset, so not even the rest of a frame leaves.
+    fn cut_read(
+        &mut self,
+        stream_id: u64,
+        mid_frame: bool,
+        reason: ReleaseCutReason,
+        transport: &mut dyn LinkTransport,
+    ) {
         if let Some(gate) = self.ticket_gate.as_mut() {
             gate.fences.remove(&stream_id);
         }
@@ -251,12 +326,22 @@ impl DaemonLink {
             self.streams.get(&stream_id),
             Some(DaemonStream::ServingFollow)
         );
+        // A cut read stops upstream too: nothing keeps reading for it (M10).
         if follow {
+            self.cancel_upstream_follow_on_stream(stream_id);
             self.follow_lanes
                 .retain(|_, (lane_stream, _)| *lane_stream != stream_id);
+        } else {
+            self.cancel_upstream_read(stream_id);
         }
         if follow && !mid_frame && self.offers.has_lane(stream_id) {
-            let end = self.encode(LinkMessage::FollowEnd(FollowEnd::Stop));
+            let ending = match reason {
+                ReleaseCutReason::AuthorityRevoked => FollowEnd::NotAdmitted,
+                ReleaseCutReason::IdentityNotCurrent
+                | ReleaseCutReason::AuthorityUnavailable
+                | ReleaseCutReason::GrantExpired => FollowEnd::Stop,
+            };
+            let end = self.encode(LinkMessage::FollowEnd(ending));
             self.offers.enqueue(stream_id, end);
             self.finish_after_drain.insert(stream_id);
         } else if self.offers.has_lane(stream_id) {
@@ -283,12 +368,9 @@ impl DaemonLink {
     /// The earliest UTC time an admitted read's ticket expires: the binding
     /// wakes then, so the read is cut on time with no packet and no command.
     pub(crate) fn earliest_read_expiry_unix_ms(&self) -> Option<u64> {
-        self.ticket_gate.as_ref().and_then(|gate| {
-            gate.fences
-                .values()
-                .map(ReadReleaseFence::expires_at_ms)
-                .min()
-        })
+        self.ticket_gate
+            .as_ref()
+            .and_then(|gate| gate.fences.values().map(AdmittedFence::expires_at_ms).min())
     }
 
     /// Lets go of the fence of a stream the link is done with.

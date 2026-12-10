@@ -72,6 +72,10 @@ export function createGatewayAttachment(client: GatewayClient): SessionAttachmen
                       },
                     });
                     return;
+                  case "livePiece":
+                    // Unsaved live text is not drawn by this attachment yet; the next saved
+                    // body of its item carries the text (gw/DEL-02 hands drawing to the TUI).
+                    continue;
                   case "resultSuffix": {
                     const staged = new Map(entries);
                     const stagedGroups = new Map(

@@ -18,8 +18,8 @@ pub mod peer_directory;
 
 pub use connection_grant::{
     AuthorityFeedEpoch, AuthorityFenceState, CapturedWorkspaceGrant, ConnectionGrant,
-    ReadAdmissionRefusal, ReadReleaseFence, ReleaseCutReason, admit_read, check_installable,
-    install_or_refresh, try_release,
+    ReadAdmissionRefusal, ReadReleaseFence, ReleaseCutReason, SearchReleaseFence, admit_read,
+    admit_search, check_installable, install_or_refresh, try_release, try_release_search,
 };
 pub use peer_directory::{
     DirectoryFeedEvent, FeedApplyRefusal, MachineFeedState, MalformedPeerIdentity,

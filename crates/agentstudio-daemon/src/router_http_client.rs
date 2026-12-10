@@ -1,0 +1,350 @@
+//! The daemon's HTTP/1.1 client for the Router's session read tools on
+//! `/mcp/session` (`mac-cutover/DEL-15`): one `tools/call` per request, each on
+//! its own connection, so dropping the call closes the connection and the
+//! Router sees its reader go (M10). Every call carries the gateway's
+//! workspace ticket as `Authorization: SwitchboardTicket <token>`, so the
+//! Router verifies it again itself (R2), and the link connection's reader id
+//! as `mcp-session-id`, so the Router's page pins outlive one request.
+//!
+//! Replies are kept as the Router's own bytes: a unary call's structured
+//! content and each follow frame are handed on as received, never re-encoded
+//! (R5).
+
+use std::net::SocketAddr;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use hyper::{Request, header};
+use hyper_util::rt::TokioIo;
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use tokio::net::TcpStream;
+use tokio::task::JoinHandle;
+
+use crate::router_sse_events::{SseDecodeError, SseEventDecoder};
+
+/// The Router's session read endpoint.
+pub const ROUTER_SESSION_PATH: &str = "/mcp/session";
+/// The notification every follow frame but the end arrives as.
+pub const FOLLOW_FRAME_NOTIFICATION: &str = "notifications/switchboard/session_follow_frame";
+/// The longest encoded ticket the Router reads (its 16,384-byte cap).
+pub const MAX_CREDENTIAL_BYTES: usize = 16 * 1024;
+/// The largest unary reply the daemon reads: more than any page, search or
+/// inspect reply it asks for, whose budgets it sets.
+pub const MAX_UNARY_REPLY_BYTES: usize = 1024 * 1024;
+/// The largest single follow event the daemon reads: one frame within the
+/// follow's byte budget, with its JSON-RPC wrapping.
+pub const MAX_FOLLOW_EVENT_BYTES: usize = 1024 * 1024;
+
+/// The session read tools the daemon calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouterReadTool {
+    Inspect,
+    Page,
+    Search,
+    WaitingApprovals,
+    Follow,
+}
+
+impl RouterReadTool {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Inspect => "session_read_inspect",
+            Self::Page => "session_read_page",
+            Self::Search => "session_read_search",
+            Self::WaitingApprovals => "session_read_waiting_approvals",
+            Self::Follow => "session_read_follow",
+        }
+    }
+}
+
+/// True for a header value of visible ASCII, as the Router reads credentials.
+fn visible_ascii(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && bytes.iter().all(|byte| (0x21..=0x7e).contains(byte))
+}
+
+/// Central's workspace ticket as the Router reads it from the
+/// `SwitchboardTicket` scheme.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RouterCredential(String);
+
+impl RouterCredential {
+    /// The ticket's encoded bytes as a credential, or `None` when they are
+    /// empty, over the Router's cap or not visible ASCII.
+    pub fn from_ticket_bytes(bytes: &[u8]) -> Option<Self> {
+        (bytes.len() <= MAX_CREDENTIAL_BYTES && visible_ascii(bytes))
+            .then(|| Self(String::from_utf8_lossy(bytes).into_owned()))
+    }
+
+    fn header_value(&self) -> String {
+        format!("SwitchboardTicket {}", self.0)
+    }
+}
+
+impl std::fmt::Debug for RouterCredential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "RouterCredential({} bytes)", self.0.len())
+    }
+}
+
+/// The reader id the daemon names one link connection's reads with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReaderSessionId(String);
+
+impl ReaderSessionId {
+    pub fn new(value: String) -> Option<Self> {
+        visible_ascii(value.as_bytes()).then_some(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Why a Router call produced no reply.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RouterCallError {
+    #[error("the Router could not be reached: {0}")]
+    Unreachable(String),
+    #[error("the Router answered HTTP {0}")]
+    HttpStatus(u16),
+    #[error("the Router's reply could not be read: {0}")]
+    MalformedReply(&'static str),
+    #[error("the Router's follow stream broke: {0}")]
+    StreamBroken(String),
+}
+
+/// One tool result's structured content, as the Router's bytes.
+#[derive(Debug)]
+pub struct ToolReply(Box<RawValue>);
+
+impl ToolReply {
+    pub fn as_str(&self) -> &str {
+        self.0.get()
+    }
+
+    pub fn into_raw(self) -> Box<RawValue> {
+        self.0
+    }
+}
+
+/// How a follow call answered.
+#[derive(Debug)]
+pub enum FollowReply {
+    /// One JSON reply: the follow ended before it started (the machine-wide
+    /// unavailable ending).
+    Ended(ToolReply),
+    /// An event stream of frames, the end frame last as the call's result.
+    Stream(RouterFollowStream),
+}
+
+/// One event of a follow stream.
+#[derive(Debug)]
+pub enum FollowStreamEvent {
+    /// A frame before the end, as the Router's bytes.
+    Frame(Box<RawValue>),
+    /// The end frame, the call's result.
+    End(ToolReply),
+}
+
+/// A connection's driver, stopped when its call is dropped.
+#[derive(Debug)]
+struct ConnectionDriver(JoinHandle<()>);
+
+impl Drop for ConnectionDriver {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// An open follow stream. Dropping it closes the connection.
+#[derive(Debug)]
+pub struct RouterFollowStream {
+    body: Incoming,
+    decoder: SseEventDecoder,
+    ready: std::collections::VecDeque<String>,
+    _driver: ConnectionDriver,
+}
+
+impl RouterFollowStream {
+    /// The next event, or `None` once the Router closed the stream.
+    pub async fn next_event(&mut self) -> Result<Option<FollowStreamEvent>, RouterCallError> {
+        loop {
+            if let Some(data) = self.ready.pop_front() {
+                return parse_follow_event(&data).map(Some);
+            }
+            let Some(frame) = self.body.frame().await else {
+                return Ok(None);
+            };
+            let frame = frame.map_err(|error| RouterCallError::StreamBroken(error.to_string()))?;
+            if let Ok(data) = frame.into_data() {
+                let events = self.decoder.feed(&data).map_err(|error| match error {
+                    SseDecodeError::EventTooLarge { .. } => {
+                        RouterCallError::MalformedReply("a follow event past its bound")
+                    }
+                    SseDecodeError::NotText => {
+                        RouterCallError::MalformedReply("a follow event not UTF-8")
+                    }
+                })?;
+                self.ready.extend(events);
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RpcMessage {
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    params: Option<NotificationParams>,
+    #[serde(default)]
+    result: Option<RpcResult>,
+}
+
+#[derive(Deserialize)]
+struct NotificationParams {
+    frame: Box<RawValue>,
+}
+
+#[derive(Deserialize)]
+struct RpcResult {
+    #[serde(rename = "structuredContent")]
+    structured_content: Box<RawValue>,
+}
+
+fn parse_unary(body: &[u8]) -> Result<ToolReply, RouterCallError> {
+    let message: RpcMessage = serde_json::from_slice(body)
+        .map_err(|_| RouterCallError::MalformedReply("not a JSON-RPC message"))?;
+    message
+        .result
+        .map(|result| ToolReply(result.structured_content))
+        .ok_or(RouterCallError::MalformedReply("no structured result"))
+}
+
+fn parse_follow_event(data: &str) -> Result<FollowStreamEvent, RouterCallError> {
+    let message: RpcMessage = serde_json::from_str(data)
+        .map_err(|_| RouterCallError::MalformedReply("a follow event not JSON-RPC"))?;
+    match (message.method.as_deref(), message.params, message.result) {
+        (Some(FOLLOW_FRAME_NOTIFICATION), Some(params), None) => {
+            Ok(FollowStreamEvent::Frame(params.frame))
+        }
+        (None, None, Some(result)) => {
+            Ok(FollowStreamEvent::End(ToolReply(result.structured_content)))
+        }
+        _ => Err(RouterCallError::MalformedReply(
+            "an unexpected follow event",
+        )),
+    }
+}
+
+/// Calls the Router at one address.
+#[derive(Clone, Debug)]
+pub struct RouterHttpClient {
+    address: SocketAddr,
+}
+
+impl RouterHttpClient {
+    pub fn new(address: SocketAddr) -> Self {
+        Self { address }
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// Calls a unary read tool with `arguments` (the tool's request object).
+    pub async fn call(
+        &self,
+        tool: RouterReadTool,
+        arguments: &serde_json::Value,
+        credential: &RouterCredential,
+        reader: &ReaderSessionId,
+    ) -> Result<ToolReply, RouterCallError> {
+        let (response, _driver) = self.send(tool, arguments, credential, reader).await?;
+        let body = Limited::new(response.into_body(), MAX_UNARY_REPLY_BYTES)
+            .collect()
+            .await
+            .map_err(|_| RouterCallError::MalformedReply("a reply past its bound or broken"))?
+            .to_bytes();
+        parse_unary(&body)
+    }
+
+    /// Opens a follow with `arguments` (the follow request object).
+    pub async fn follow(
+        &self,
+        arguments: &serde_json::Value,
+        credential: &RouterCredential,
+        reader: &ReaderSessionId,
+    ) -> Result<FollowReply, RouterCallError> {
+        let (response, driver) = self
+            .send(RouterReadTool::Follow, arguments, credential, reader)
+            .await?;
+        let event_stream = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("text/event-stream"));
+        if !event_stream {
+            let body = Limited::new(response.into_body(), MAX_UNARY_REPLY_BYTES)
+                .collect()
+                .await
+                .map_err(|_| RouterCallError::MalformedReply("a reply past its bound or broken"))?
+                .to_bytes();
+            return parse_unary(&body).map(FollowReply::Ended);
+        }
+        Ok(FollowReply::Stream(RouterFollowStream {
+            body: response.into_body(),
+            decoder: SseEventDecoder::new(MAX_FOLLOW_EVENT_BYTES),
+            ready: std::collections::VecDeque::new(),
+            _driver: driver,
+        }))
+    }
+
+    async fn send(
+        &self,
+        tool: RouterReadTool,
+        arguments: &serde_json::Value,
+        credential: &RouterCredential,
+        reader: &ReaderSessionId,
+    ) -> Result<(hyper::Response<Incoming>, ConnectionDriver), RouterCallError> {
+        let stream = TcpStream::connect(self.address)
+            .await
+            .map_err(|error| RouterCallError::Unreachable(error.to_string()))?;
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(|error| RouterCallError::Unreachable(error.to_string()))?;
+        let driver = ConnectionDriver(tokio::spawn(async move {
+            let _closed = connection.await;
+        }));
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": tool.name(), "arguments": arguments },
+        });
+        let request = Request::post(ROUTER_SESSION_PATH)
+            .header(header::HOST, self.address.to_string())
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, credential.header_value())
+            .header("mcp-session-id", reader.as_str())
+            .body(Full::new(Bytes::from(
+                serde_json::to_vec(&body).unwrap_or_default(),
+            )))
+            .map_err(|_| RouterCallError::MalformedReply("the request could not be built"))?;
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(|error| RouterCallError::Unreachable(error.to_string()))?;
+        if !response.status().is_success() {
+            return Err(RouterCallError::HttpStatus(response.status().as_u16()));
+        }
+        Ok((response, driver))
+    }
+}
+
+#[cfg(test)]
+#[path = "router_http_client_test.rs"]
+mod tests;

@@ -251,6 +251,13 @@ pub enum StartAgainReason {
     HistoryReplaced,
     /// Too many unloaded items changed under this pin; the range must be re-read fresh.
     RangeDirty,
+    /// The in-memory run the reader's position belongs to has ended (the Router's own reason).
+    RunRestarted,
+    /// The session moved to another attachment generation (the Router's own reason).
+    AttachmentChanged,
+    /// The Router never issued the position the reader named in this history (the Router's
+    /// own reason).
+    PositionUnknown,
 }
 
 /// How a page request ended.

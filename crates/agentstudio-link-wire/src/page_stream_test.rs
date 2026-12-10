@@ -2,6 +2,7 @@
 //! the whole contract domain live in `page_stream_campaign_test.rs`.
 
 use super::*;
+use crate::read_endings::RouterReply;
 use crate::wire_frame_encoder::encode_link_frame;
 use crate::wire_limits::LENGTH_PREFIX_BYTES;
 use crate::wire_messages::{LinkFrame, WireVersion};
@@ -51,6 +52,52 @@ fn an_ending_frame_then_a_clean_finish_is_a_checked_page() {
             end: whole(2)
         }
     );
+}
+
+fn answered(item_count: u32, reply_len: usize) -> PageEnd {
+    PageEnd::Answered {
+        item_count,
+        reply: Box::new(RouterReply::new(vec![b'r'; reply_len]).unwrap()),
+    }
+}
+
+#[test]
+fn a_router_calls_reply_ends_the_page_after_its_items_and_takes_its_room() {
+    // Arrange: two items, then the answered ending carrying the reply.
+    let items = vec![item(1, 10), item(2, 20)];
+    let mut reader = PageStreamReader::new(ConnectionNumber(1));
+
+    // Act
+    reader
+        .on_bytes(&page_bytes(&items, answered(2, 30)))
+        .unwrap();
+    let page = reader.on_fin().unwrap();
+
+    // Assert: the items as sent, the reply in the ending, and the reply
+    // charged against the page's room like an item.
+    assert_eq!(page.items, items);
+    assert_eq!(page.end, answered(2, 30));
+    assert_eq!(page.storage_bytes(), 60 + 3 * PAGE_ITEM_SLOT_BYTES);
+}
+
+#[test]
+fn an_answered_ending_must_match_its_items_and_fit_the_room() {
+    let mut short = PageStreamReader::new(ConnectionNumber(1));
+    short
+        .on_bytes(&page_bytes(&[item(1, 10)], answered(2, 30)))
+        .unwrap();
+    let too_big_items = vec![item(1, PAGE_ROOM_BYTES - 64 * 1024)];
+    let past_room = PageStreamReader::new(ConnectionNumber(1))
+        .on_bytes(&page_bytes(&too_big_items, answered(1, 128 * 1024)));
+
+    assert_eq!(
+        short.on_fin().unwrap_err(),
+        FramingError::ItemCountMismatch {
+            declared: 2,
+            received: 1
+        }
+    );
+    assert!(matches!(past_room, Err(FramingError::OverPageRoom { .. })));
 }
 
 #[test]

@@ -18,7 +18,7 @@ use agentstudio_link_wire::wire_limits::{
 };
 use agentstudio_link_wire::{
     CheckedPage, ConnectionNumber, PageEnd, PageFailureReason, PageRefusalReason, RequestId,
-    RouterFrame,
+    RouterFrame, RouterReply,
 };
 use agentstudio_test_support::ReachTracker;
 use hegel::TestCase;
@@ -89,7 +89,10 @@ pub(crate) fn finished_ending_label(end: &PageEnd) -> &'static str {
         PageEnd::Failed {
             reason: PageFailureReason::BadFrame,
         } => "reach: a bad frame finish fails the page unshown",
-        PageEnd::Whole { .. } | PageEnd::Cancelled | PageEnd::Failed { .. } => {
+        PageEnd::Whole { .. }
+        | PageEnd::Answered { .. }
+        | PageEnd::Cancelled
+        | PageEnd::Failed { .. } => {
             panic!("a finished stream never ends as {end:?}")
         }
     }
@@ -254,13 +257,20 @@ pub(crate) fn generated_page(tc: &TestCase, request: u64) -> CheckedPage {
             RouterFrame::new(bytes).unwrap()
         })
         .collect();
-    CheckedPage {
-        end: PageEnd::Whole {
+    let item_count = u32::try_from(items.len()).unwrap();
+    // A router call's answer is handed on exactly as a whole page is.
+    let end = if tc.draw(gs::booleans()) {
+        PageEnd::Answered {
+            item_count,
+            reply: Box::new(RouterReply::new(request.to_be_bytes().to_vec()).unwrap()),
+        }
+    } else {
+        PageEnd::Whole {
             as_of: request,
-            item_count: u32::try_from(items.len()).unwrap(),
-        },
-        items,
-    }
+            item_count,
+        }
+    };
+    CheckedPage { end, items }
 }
 
 impl GatewayPagesModel {

@@ -403,7 +403,8 @@ impl PageTable {
             )];
         }
         match checked {
-            Ok(page) if matches!(page.end, PageEnd::Whole { .. }) => {
+            // A whole page and a router call's answer are handed on whole.
+            Ok(page) if matches!(page.end, PageEnd::Whole { .. } | PageEnd::Answered { .. }) => {
                 if let Some(entry) = self.requests.get_mut(&request) {
                     entry.state = PageState::HandingOver {
                         page,

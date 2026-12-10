@@ -231,6 +231,30 @@ test("R1/R4: accepts sparse strictly-increasing sequences while preserving neste
   ).rejects.toThrow("cursor ordering");
 });
 
+test("gw/DEL-02: a live piece after the cut and each honest ending decode as their own frames", async (): Promise<void> => {
+  const piece =
+    '{"fromByte":3,"itemId":"item-b","kind":"textAddition","ordinal":3,"partId":"part-1","partRevision":3,"text":"lo"}';
+  for (const reason of ["continue", "startAgain", "stop", "notAdmitted", "lost"] as const) {
+    const observed = await Array.fromAsync(
+      frames(
+        frame("snapshotEnd", `{"cursor":${cursor(0n)}}`),
+        frame("livePiece", `{"frame":${piece}}`),
+        frame("ended", `{"reason":"${reason}"}`),
+      ),
+    );
+    expect(observed.map((entry) => entry.kind)).toEqual(["snapshotEnd", "livePiece", "ended"]);
+    const shown = observed[1];
+    if (shown?.kind !== "livePiece") throw new Error("Expected the live piece");
+    expect(shown.frame).toEqual(JSON.parse(piece));
+    expect(observed.at(-1)).toEqual({ kind: "ended", reason });
+  }
+  await expect(
+    Array.fromAsync(
+      frames(frame("livePiece", `{"frame":${piece}}`), frame("ended", '{"reason":"stop"}')),
+    ),
+  ).rejects.toThrow("before the cut");
+});
+
 test("R5: rejects protocolError SSE frames and frames exceeding 512 KiB with zero partial output", async (): Promise<void> => {
   await expect(
     Array.fromAsync(

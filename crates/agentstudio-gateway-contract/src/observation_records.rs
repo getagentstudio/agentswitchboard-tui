@@ -12,11 +12,7 @@ impl RawRouterItem {
     /// newlines) so single-line SSE `data:` frames never break, while preserving every
     /// string escape, key order, and numeric token byte-for-byte (R4, R5).
     pub fn from_raw(raw: Box<RawValue>) -> Self {
-        let compact = strip_json_whitespace(raw.get());
-        match RawValue::from_string(compact) {
-            Ok(compacted) => Self(compacted),
-            Err(_) => Self(raw),
-        }
+        Self(compact_raw(raw))
     }
 
     pub fn as_str(&self) -> &str {
@@ -26,6 +22,70 @@ impl RawRouterItem {
     pub fn byte_len(&self) -> usize {
         self.0.get().len()
     }
+}
+
+/// One Router follow frame as the Router wrote it, never opened by the gateway (R5): an
+/// unsaved piece of live text (`openText`, `textAddition`) or a `baseline`. Whitespace
+/// between tokens is stripped exactly as for [`RawRouterItem`].
+#[derive(Debug)]
+pub struct RawRouterFollowFrame(Box<RawValue>);
+
+impl RawRouterFollowFrame {
+    pub fn from_raw(raw: Box<RawValue>) -> Self {
+        Self(compact_raw(raw))
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.get()
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.0.get().len()
+    }
+}
+
+impl Clone for RawRouterFollowFrame {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl PartialEq for RawRouterFollowFrame {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.get() == other.0.get()
+    }
+}
+
+impl Eq for RawRouterFollowFrame {}
+
+impl Serialize for RawRouterFollowFrame {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RawRouterFollowFrame {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Box::<RawValue>::deserialize(deserializer).map(Self)
+    }
+}
+
+impl JsonSchema for RawRouterFollowFrame {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("RouterPublishedFollowFrame")
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        schemars::json_schema!({
+            "x-router-contract-ref": "FollowFrame"
+        })
+    }
+}
+
+/// The raw value without whitespace between tokens, or the value as given if that fails.
+fn compact_raw(raw: Box<RawValue>) -> Box<RawValue> {
+    let compact = strip_json_whitespace(raw.get());
+    RawValue::from_string(compact).unwrap_or(raw)
 }
 
 fn strip_json_whitespace(input: &str) -> String {
@@ -216,12 +276,29 @@ pub enum GapReason {
     EventTooLarge,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+/// Why an observation ended. The last five are a live follow's honest endings (R6, R15,
+/// R54): each says something different about what the screen holds, so none stands in
+/// for another.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum EndReason {
     Completed,
     Cancelled,
     Closed,
+    /// The Router cut the follow off (it fell behind, or could not answer for now). What
+    /// the screen holds stays good; a new observation carries on from it.
+    Continue,
+    /// What the screen holds can no longer be continued (a replaced history, a restarted
+    /// run, a moved attachment or an unknown position): read the session again from its
+    /// newest page.
+    StartAgain,
+    /// The session's follow is over.
+    Stop,
+    /// The reader is no longer admitted to the session (a pushed revocation, R54). Nothing
+    /// else about the session is said.
+    NotAdmitted,
+    /// The link to the session's Mac was lost. Nothing was said about the session (R15).
+    Lost,
 }
 
 #[derive(Debug)]
@@ -234,6 +311,12 @@ pub enum SessionObservation {
     Live {
         cursor: Cursor,
         record: OrderedRecord,
+    },
+    /// An unsaved piece of live text, after the live records before it and before the ones
+    /// after it (R7). It is not a position: it never moves the cursor, and the next saved
+    /// body of its item supersedes it.
+    LivePiece {
+        frame: RawRouterFollowFrame,
     },
     Gap {
         cursor: Cursor,

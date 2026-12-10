@@ -76,9 +76,59 @@ pub struct StreamHeader {
 /// counted in the same limits as pages (R30).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PageQuery {
-    History { range: PageRange },
-    Search { text: String },
-    Inspect { event: EventNumber },
+    History {
+        range: PageRange,
+    },
+    Search {
+        text: String,
+    },
+    Inspect {
+        event: EventNumber,
+    },
+    /// One of the Router's own read calls (gw/DEL-02): the daemon makes it
+    /// with the arguments as given, adding the address and read version it
+    /// owns, and answers with the reply's items and one reply frame.
+    RouterCall {
+        tool: RouterReadTool,
+        arguments: RouterCallArguments,
+    },
+}
+
+/// The Router read tools a page-kind call may name (`/mcp/session`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RouterReadTool {
+    Page,
+    Search,
+    Inspect,
+    WaitingApprovals,
+}
+
+/// The longest Router call arguments the link carries: the link's search
+/// text limit, so every ask the gateway keeps stays inside A6's 3 MiB (R14).
+/// A search whose arguments do not fit is refused at the gateway, never cut.
+pub const MAX_ROUTER_CALL_ARGUMENTS_BYTES: usize = MAX_SEARCH_TEXT_BYTES;
+
+/// A Router read call's arguments: its request object as JSON without the
+/// address and read version, which the daemon supplies. Carried after the
+/// envelope like a Router frame, as bytes the link never opens.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RouterCallArguments(Vec<u8>);
+
+impl RouterCallArguments {
+    /// Wraps arguments, refusing empty ones or ones over the limit.
+    pub fn new(bytes: Vec<u8>) -> Option<Self> {
+        (!bytes.is_empty() && bytes.len() <= MAX_ROUTER_CALL_ARGUMENTS_BYTES).then_some(Self(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RouterCallArguments {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "RouterCallArguments({} bytes)", self.0.len())
+    }
 }
 
 /// The longest search text the envelope carries.
@@ -224,6 +274,15 @@ pub struct FollowEvent {
     pub frame: RouterFrame,
 }
 
+/// One unsaved piece of live text on a follow (the Router's whole open text
+/// or a text addition): it has no event number of its own, so it is ordered
+/// only by the follow's frame count, shared with the saved events (R7, R12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowPiece {
+    pub frame_count: u64,
+    pub frame: RouterFrame,
+}
+
 /// Every message on the link. The list has no grant, credit, debit or
 /// repayment message (R19).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,6 +304,7 @@ pub enum LinkMessage {
     PageEnd(PageEnd),
     FollowRequest(FollowRequest),
     FollowEvent(FollowEvent),
+    FollowPiece(FollowPiece),
     FollowEnd(FollowEnd),
     /// Gateway to daemon on the control stream, after the hello is accepted
     /// and the far end proved its key: Central's ticket, first or refreshed.

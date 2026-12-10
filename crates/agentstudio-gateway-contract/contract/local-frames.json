@@ -24,6 +24,9 @@
     "item": {
       "$ref": "#/$defs/ItemFrame"
     },
+    "live_piece": {
+      "$ref": "#/$defs/LivePieceFrame"
+    },
     "plugin_approval_state": {
       "$ref": "#/$defs/PluginApprovalState"
     },
@@ -104,6 +107,7 @@
     "heartbeat",
     "gap",
     "ended",
+    "live_piece",
     "protocol_error",
     "read_page_arguments",
     "read_page_reply",
@@ -192,11 +196,41 @@
       "pattern": "^(0|[1-9][0-9]*)$"
     },
     "EndReason": {
-      "type": "string",
-      "enum": [
-        "completed",
-        "cancelled",
-        "closed"
+      "description": "Why an observation ended. The last five are a live follow's honest endings (R6, R15,\nR54): each says something different about what the screen holds, so none stands in\nfor another.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "completed",
+            "cancelled",
+            "closed"
+          ]
+        },
+        {
+          "description": "The Router cut the follow off (it fell behind, or could not answer for now). What\nthe screen holds stays good; a new observation carries on from it.",
+          "type": "string",
+          "const": "continue"
+        },
+        {
+          "description": "What the screen holds can no longer be continued (a replaced history, a restarted\nrun, a moved attachment or an unknown position): read the session again from its\nnewest page.",
+          "type": "string",
+          "const": "startAgain"
+        },
+        {
+          "description": "The session's follow is over.",
+          "type": "string",
+          "const": "stop"
+        },
+        {
+          "description": "The reader is no longer admitted to the session (a pushed revocation, R54). Nothing\nelse about the session is said.",
+          "type": "string",
+          "const": "notAdmitted"
+        },
+        {
+          "description": "The link to the session's Mac was lost. Nothing was said about the session (R15).",
+          "type": "string",
+          "const": "lost"
+        }
       ]
     },
     "EndedFrame": {
@@ -426,6 +460,18 @@
       "enum": [
         "history",
         "live"
+      ]
+    },
+    "LivePieceFrame": {
+      "description": "The `livePiece` frame: one unsaved piece of live text as the Router's follow frame, after\nthe live items before it (R7). It carries no cursor because it is not a position.",
+      "type": "object",
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/RouterPublishedFollowFrame"
+        }
+      },
+      "required": [
+        "frame"
       ]
     },
     "LocalCause": {
@@ -1692,6 +1738,9 @@
         }
       ]
     },
+    "RouterPublishedFollowFrame": {
+      "x-router-contract-ref": "FollowFrame"
+    },
     "RouterPublishedItem": {
       "x-router-contract-ref": "Item"
     },
@@ -1939,6 +1988,21 @@
           "description": "Too many unloaded items changed under this pin; the range must be re-read fresh.",
           "type": "string",
           "const": "rangeDirty"
+        },
+        {
+          "description": "The in-memory run the reader's position belongs to has ended (the Router's own reason).",
+          "type": "string",
+          "const": "runRestarted"
+        },
+        {
+          "description": "The session moved to another attachment generation (the Router's own reason).",
+          "type": "string",
+          "const": "attachmentChanged"
+        },
+        {
+          "description": "The Router never issued the position the reader named in this history (the Router's\nown reason).",
+          "type": "string",
+          "const": "positionUnknown"
         }
       ]
     },
