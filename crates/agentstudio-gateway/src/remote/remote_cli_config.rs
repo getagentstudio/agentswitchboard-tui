@@ -1,15 +1,19 @@
 //! The `agentstudio-gateway --remote-link` launch config (gw/DEL-02 CLI wiring): one JSON
 //! file naming the gateway's socket, the far Mac's endpoint, the daemon's directory record
-//! as Central introduced it, the workspace ticket, Central's session list and the sessions
-//! this gateway may read.
+//! as Central introduced it, where the workspace ticket and the session list come from, and
+//! any sessions this gateway may read before Central lists them.
 //!
-//! Staged stand-in: the record, the ticket and the session table are given in this file, and
-//! the ticket is read again on `SIGHUP`, until Central's introduction feed and ticket refresh
-//! reach the gateway live. The ticket is a credential: nothing here prints it.
+//! The ticket comes from exactly one place. `central_person_link` names Central's
+//! Person-Link for the reader (`sessions/DEL-22`, `sessions/DEL-23`): the gateway asks it for
+//! the ticket and for the session list, and refreshes the ticket from it. Otherwise the staged
+//! stand-in: `workspace_ticket` is given here and read again on `SIGHUP`, with the session
+//! list, if any, from `central_session_list`. The record is given in this file either way,
+//! until Central's introduction feed reaches the gateway. The ticket and the bearer are
+//! credentials: nothing here prints them.
 //!
 //! Untrusted text is parsed here, where it enters: unknown fields are refused, the socket
-//! path must be absolute, every id must be a UUIDv7, and the record must be a well-formed
-//! ML-DSA-65 daemon identity.
+//! path must be absolute, every id must be a UUIDv7, the record must be a well-formed
+//! ML-DSA-65 daemon identity, and the Person-Link's URL and bearer what Central's gate reads.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -27,6 +31,9 @@ use uuid::{Uuid, Variant};
 use workspace_capability_ticket::MachineId;
 
 use super::link_session_addresses::FixedLinkSessions;
+use super::person_link_settings::{
+    PersonBearerToken, PersonLinkSettingError, PersonLinkSettings, PersonLinkUrl,
+};
 
 /// The config file as written.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -40,13 +47,20 @@ pub struct RemoteLinkConfig {
     pub machine_id: Uuid,
     /// The daemon's directory record, as Central introduced it.
     pub peer: PeerRecordConfig,
-    /// Central's signed workspace ticket, as Central issued it.
-    pub workspace_ticket: WorkspaceTicketText,
-    /// Central's session list (`GET /v1/sessions`); absent, `session_list` is out of scope.
+    /// Stand-in: Central's signed workspace ticket, as Central issued it. Absent exactly when
+    /// `central_person_link` is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_ticket: Option<WorkspaceTicketText>,
+    /// Central's Person-Link for the reader: the ticket, its refresh and the session list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub central_person_link: Option<CentralPersonLinkConfig>,
+    /// Stand-in: Central's session list (`GET /v1/sessions`). Absent with no
+    /// `central_person_link`, `session_list` is out of scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub central_session_list: Option<SocketAddr>,
-    /// Session id to the attachment generation the daemon's read address names. A session
-    /// not listed is denied without a read.
+    /// Session id to the attachment generation the daemon's read address names, readable
+    /// before any list. A session not listed is denied without a read.
+    #[serde(default)]
     pub sessions: BTreeMap<String, u64>,
     /// The UTC reading, in Unix milliseconds, the process's one clock starts at. Absent, the
     /// clock reads the system clock once at launch.
@@ -88,16 +102,63 @@ impl fmt::Debug for WorkspaceTicketText {
     }
 }
 
+/// Central's Person-Link as written.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CentralPersonLinkConfig {
+    /// `ws[s]://<host>/v1/organizations/<org>/ws/cli`.
+    pub url: String,
+    pub bearer_token: BearerTokenText,
+    /// The workspaces to ask a ticket for; absent, every workspace the reader may read on the
+    /// far Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_ids: Option<Vec<Uuid>>,
+}
+
+/// The reader's bearer as written. It reads and writes as the plain string; its `Debug` names
+/// only its length.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct BearerTokenText(pub String);
+
+impl fmt::Debug for BearerTokenText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "BearerTokenText(<{} bytes>)", self.0.len())
+    }
+}
+
+/// Where the gateway's workspace ticket comes from.
+pub enum GatewayTicketSource {
+    /// Stand-in: the config's ticket, read again on `SIGHUP`.
+    ConfigFile(WorkspaceTicketBytes),
+    /// Central's Person-Link, asked before the dial and again before each expiry.
+    CentralPersonLink {
+        settings: PersonLinkSettings,
+        workspace_ids: Option<Vec<workspace_ids::WorkspaceId>>,
+    },
+}
+
 /// The checked launch settings. No `Debug`: it holds the ticket.
 pub struct RemoteLinkLaunch {
     pub socket: PathBuf,
     pub endpoint: EndpointRef,
     pub machine_id: MachineId,
     pub peer: PeerIdentityRecord,
-    pub ticket: WorkspaceTicketBytes,
+    pub ticket_source: GatewayTicketSource,
     pub central_session_list: Option<SocketAddr>,
     pub sessions: FixedLinkSessions,
     pub utc_origin_unix_ms: Option<u64>,
+}
+
+impl RemoteLinkLaunch {
+    /// The far Mac's machine id as Central's calls spell it.
+    pub fn central_machine_id(&self) -> Option<workspace_ids::MachineId> {
+        Uuid::from_bytes(*self.machine_id.as_bytes())
+            .hyphenated()
+            .to_string()
+            .parse()
+            .ok()
+    }
 }
 
 /// Why a config is not one the gateway starts or refreshes with. No variant carries the
@@ -122,6 +183,12 @@ pub enum RemoteLinkConfigError {
     PeerRecord(#[from] MalformedPeerIdentity),
     #[error("the workspace ticket is empty or over the ticket limit")]
     TicketSize,
+    #[error(
+        "give either central_person_link or workspace_ticket (with central_session_list, if any), not both or neither"
+    )]
+    TicketSourceAmbiguous,
+    #[error("central_person_link: {0}")]
+    PersonLink(#[from] PersonLinkSettingError),
 }
 
 /// Reads and checks the config at `path`.
@@ -149,8 +216,11 @@ pub fn parse_remote_link_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLi
         }
     })?;
     let peer = peer_record(&config.peer)?;
-    let ticket = WorkspaceTicketBytes::new(config.workspace_ticket.0.into_bytes())
-        .map_err(|_| RemoteLinkConfigError::TicketSize)?;
+    let ticket_source = ticket_source(
+        config.workspace_ticket,
+        config.central_person_link,
+        config.central_session_list.is_some(),
+    )?;
     let endpoint = EndpointRef {
         service_id: config.endpoint.service_id,
         endpoint_id: config.endpoint.endpoint_id,
@@ -177,11 +247,51 @@ pub fn parse_remote_link_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLi
         endpoint,
         machine_id,
         peer,
-        ticket,
+        ticket_source,
         central_session_list: config.central_session_list,
         sessions,
         utc_origin_unix_ms: config.utc_origin_unix_ms,
     })
+}
+
+/// Exactly one ticket source. Central's Person-Link also answers the session list, so it
+/// takes no HTTP stand-in list beside it.
+fn ticket_source(
+    workspace_ticket: Option<WorkspaceTicketText>,
+    central_person_link: Option<CentralPersonLinkConfig>,
+    has_stand_in_list: bool,
+) -> Result<GatewayTicketSource, RemoteLinkConfigError> {
+    match (workspace_ticket, central_person_link) {
+        (Some(ticket), None) => Ok(GatewayTicketSource::ConfigFile(
+            WorkspaceTicketBytes::new(ticket.0.into_bytes())
+                .map_err(|_| RemoteLinkConfigError::TicketSize)?,
+        )),
+        (None, Some(link)) if !has_stand_in_list => {
+            let workspace_ids = link
+                .workspace_ids
+                .map(|ids| {
+                    ids.into_iter()
+                        .map(|id| {
+                            is_v7(id)
+                                .then(|| id.hyphenated().to_string().parse().ok())
+                                .flatten()
+                                .ok_or(RemoteLinkConfigError::NotUuidV7 {
+                                    field: "central_person_link.workspace_ids",
+                                })
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            Ok(GatewayTicketSource::CentralPersonLink {
+                settings: PersonLinkSettings {
+                    url: PersonLinkUrl::parse(&link.url)?,
+                    bearer: PersonBearerToken::parse(&link.bearer_token.0)?,
+                },
+                workspace_ids,
+            })
+        }
+        _ => Err(RemoteLinkConfigError::TicketSourceAmbiguous),
+    }
 }
 
 /// Whether a target on `endpoint` can pass the contract's `SessionRef::is_valid`, which is

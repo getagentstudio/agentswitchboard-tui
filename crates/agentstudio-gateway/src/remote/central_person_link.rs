@@ -1,0 +1,341 @@
+//! The gateway's calls to Central for its reader over Central's Person-Link WebSocket
+//! (`/v1/organizations/<org>/ws/cli`): `listPersonSessions` (`sessions/DEL-22`) and
+//! `issueMachineCapabilityTicket` (`sessions/DEL-23`), each a `CallCentral` frame answered by
+//! the `CentralCallReply` with its correlation id.
+//!
+//! One socket, opened on the first call and opened again after any failure; one call on it
+//! at a time. The upgrade carries the bearer only inside `Sec-WebSocket-Protocol`
+//! (`switchboard.v1, bearer.<jwt>`) and Central's 101 must name `switchboard.v1` back. Every
+//! wait is on the gateway's one injected clock. Nothing here prints or carries the bearer or
+//! a ticket's bytes.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use agentstudio_link_quiche::LinkClock;
+use agentstudio_link_wire::WorkspaceTicketBytes;
+use central_link_protocol::person_link_rpc::{
+    IssueMachineCapabilityTicket, IssueMachineCapabilityTicketRefusal,
+    IssueMachineCapabilityTicketResult, IssueMachineCapabilityTicketRpc, ListPersonSessions,
+    ListPersonSessionsRpc, PersonSessionPage, PersonSessionPageLimit,
+};
+use central_link_protocol::{
+    CentralCall, CentralCallReply, CentralLinkRpc, CorrelationId, DataFrame, FrameDirection,
+    LinkCallRefusal, LinkFrame, TypedCallResult, decode_text, encode_text,
+};
+use fleet_identity_protocol::SessionTitle;
+use fleet_rpc::Envelope;
+use futures_util::{SinkExt as _, StreamExt as _};
+use hyper::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
+use tokio::net::TcpStream;
+use tokio::sync::Mutex;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+use super::person_link_settings::PersonLinkSettings;
+
+/// The one subprotocol Central's 101 names.
+pub const LINK_SUBPROTOCOL: &str = "switchboard.v1";
+/// The longest a dial and WebSocket handshake may take.
+pub const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+/// The longest one call may wait for its reply.
+pub const CALL_LIMIT: Duration = Duration::from_secs(30);
+
+type PersonSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Why a call has no answer. None carries the bearer, a ticket or Central's text.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PersonLinkError {
+    #[error("the Person-Link request could not be made")]
+    RequestRefused,
+    #[error("Central could not be reached")]
+    Unreachable,
+    #[error("Central refused the upgrade with HTTP {status}")]
+    UpgradeRefused { status: u16 },
+    #[error("Central's 101 did not name switchboard.v1")]
+    SubprotocolNotEchoed,
+    #[error("Central did not answer in time")]
+    TimedOut,
+    #[error("Central closed the link")]
+    Closed,
+    #[error("the link failed")]
+    Transport,
+    #[error("Central's reply could not be read")]
+    MalformedReply,
+    #[error("Central refused the call ({0})")]
+    CallRefused(&'static str),
+    #[error("Central refused the ticket ({0})")]
+    TicketRefused(&'static str),
+    #[error("Central's ticket is not one the link carries")]
+    TicketMalformed,
+}
+
+impl PersonLinkError {
+    /// The socket may be gone: the next call opens a new one.
+    fn ends_socket(&self) -> bool {
+        matches!(
+            self,
+            Self::TimedOut | Self::Closed | Self::Transport | Self::MalformedReply
+        )
+    }
+}
+
+/// A ticket Central issued for this gateway's reader.
+#[derive(Clone)]
+pub struct IssuedWorkspaceTicket {
+    pub ticket: WorkspaceTicketBytes,
+    pub expires_at_ms: u64,
+}
+
+impl fmt::Debug for IssuedWorkspaceTicket {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "IssuedWorkspaceTicket({:?}, expires_at_ms={})",
+            self.ticket, self.expires_at_ms
+        )
+    }
+}
+
+const fn call_refusal(reason: LinkCallRefusal) -> &'static str {
+    match reason {
+        LinkCallRefusal::UnknownCall => "unknown-call",
+        LinkCallRefusal::WrongTarget => "wrong-target",
+        LinkCallRefusal::NotPermitted => "not-permitted",
+        LinkCallRefusal::AuthorityLapsed { .. } => "authority-lapsed",
+        LinkCallRefusal::SessionProofNotAccepted => "session-proof-not-accepted",
+        LinkCallRefusal::CentralFault => "central-fault",
+    }
+}
+
+const fn ticket_refusal(reason: &IssueMachineCapabilityTicketRefusal) -> &'static str {
+    match reason {
+        IssueMachineCapabilityTicketRefusal::NoReadableWorkspace {} => "no-readable-workspace",
+        IssueMachineCapabilityTicketRefusal::WorkspaceNotReadable { .. } => {
+            "workspace-not-readable"
+        }
+        IssueMachineCapabilityTicketRefusal::WorkspaceScopeTooWide { .. } => {
+            "workspace-scope-too-wide"
+        }
+        IssueMachineCapabilityTicketRefusal::InvalidWorkspaceSelection {} => {
+            "invalid-workspace-selection"
+        }
+        IssueMachineCapabilityTicketRefusal::IssuanceUnavailable {} => "issuance-unavailable",
+    }
+}
+
+/// rustls needs one process-wide crypto provider; the workspace's is aws-lc-rs.
+fn install_tls_provider() {
+    let _already = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+async fn open_socket(settings: &PersonLinkSettings) -> Result<PersonSocket, PersonLinkError> {
+    install_tls_provider();
+    let mut request = settings
+        .url
+        .as_str()
+        .into_client_request()
+        .map_err(|_| PersonLinkError::RequestRefused)?;
+    let mut protocols = HeaderValue::from_str(&format!(
+        "{LINK_SUBPROTOCOL}, bearer.{}",
+        settings.bearer.expose()
+    ))
+    .map_err(|_| PersonLinkError::RequestRefused)?;
+    protocols.set_sensitive(true);
+    request
+        .headers_mut()
+        .insert(SEC_WEBSOCKET_PROTOCOL, protocols);
+    let (socket, response) = match tokio_tungstenite::connect_async(request).await {
+        Ok(opened) => opened,
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+            return Err(PersonLinkError::UpgradeRefused {
+                status: response.status().as_u16(),
+            });
+        }
+        Err(tokio_tungstenite::tungstenite::Error::Protocol(
+            tokio_tungstenite::tungstenite::error::ProtocolError::SecWebSocketSubProtocolError(_),
+        )) => return Err(PersonLinkError::SubprotocolNotEchoed),
+        Err(_) => return Err(PersonLinkError::Unreachable),
+    };
+    let echoed = response
+        .headers()
+        .get(SEC_WEBSOCKET_PROTOCOL)
+        .is_some_and(|value| value.as_bytes() == LINK_SUBPROTOCOL.as_bytes());
+    if echoed {
+        Ok(socket)
+    } else {
+        Err(PersonLinkError::SubprotocolNotEchoed)
+    }
+}
+
+/// Sends one call and reads until its reply; anything else on the socket is passed over.
+async fn exchange(
+    socket: &mut PersonSocket,
+    call: String,
+    correlation_id: &CorrelationId,
+) -> Result<CentralCallReply, PersonLinkError> {
+    socket
+        .send(Message::text(call))
+        .await
+        .map_err(|_| PersonLinkError::Transport)?;
+    loop {
+        let text = match socket.next().await {
+            None | Some(Ok(Message::Close(_))) => return Err(PersonLinkError::Closed),
+            Some(Err(_)) => return Err(PersonLinkError::Transport),
+            Some(Ok(Message::Text(text))) => text,
+            Some(Ok(_)) => continue,
+        };
+        let Ok(LinkFrame::Data(DataFrame::CentralCallReply {
+            correlation_id: answered,
+            result,
+        })) = decode_text(text.as_str(), FrameDirection::ToRouter)
+        else {
+            continue;
+        };
+        if &answered != correlation_id {
+            continue;
+        }
+        return match *result {
+            TypedCallResult::Answered { reply } => Ok(reply),
+            TypedCallResult::Refused { reason } => {
+                Err(PersonLinkError::CallRefused(call_refusal(reason)))
+            }
+        };
+    }
+}
+
+/// Central's Person-Link for one reader.
+pub struct CentralPersonLinkClient {
+    settings: PersonLinkSettings,
+    clock: Arc<dyn LinkClock>,
+    socket: Mutex<Option<PersonSocket>>,
+}
+
+impl CentralPersonLinkClient {
+    pub fn new(settings: PersonLinkSettings, clock: Arc<dyn LinkClock>) -> Self {
+        Self {
+            settings,
+            clock,
+            socket: Mutex::new(None),
+        }
+    }
+
+    /// The first page of the sessions the reader may read, newest registration first,
+    /// narrowed to titles containing `title_contains`.
+    pub async fn list_person_sessions(
+        &self,
+        title_contains: Option<SessionTitle>,
+    ) -> Result<PersonSessionPage, PersonLinkError> {
+        let request = ListPersonSessionsRpc::request(Envelope {
+            target: self.settings.url.organization().clone(),
+            body: ListPersonSessions {
+                title_contains,
+                after: None,
+                limit: PersonSessionPageLimit::default(),
+            },
+        });
+        let reply = self.call(request).await?;
+        ListPersonSessionsRpc::take_reply(reply)
+            .map(|envelope| envelope.body)
+            .ok_or(PersonLinkError::MalformedReply)
+    }
+
+    /// A ticket to read sessions on `machine_id`, for `workspace_ids` or, absent, every
+    /// workspace the reader may read there.
+    pub async fn issue_machine_capability_ticket(
+        &self,
+        machine_id: workspace_ids::MachineId,
+        workspace_ids: Option<Vec<workspace_ids::WorkspaceId>>,
+    ) -> Result<IssuedWorkspaceTicket, PersonLinkError> {
+        let request = IssueMachineCapabilityTicketRpc::request(Envelope {
+            target: self.settings.url.organization().clone(),
+            body: IssueMachineCapabilityTicket {
+                machine_id,
+                workspace_ids,
+            },
+        });
+        let reply = self.call(request).await?;
+        let result = IssueMachineCapabilityTicketRpc::take_reply(reply)
+            .map(|envelope| envelope.body)
+            .ok_or(PersonLinkError::MalformedReply)?;
+        match result {
+            IssueMachineCapabilityTicketResult::Issued { ticket } => Ok(IssuedWorkspaceTicket {
+                ticket: WorkspaceTicketBytes::new(ticket.token.into_bytes())
+                    .map_err(|_| PersonLinkError::TicketMalformed)?,
+                expires_at_ms: ticket.expires_at_ms,
+            }),
+            IssueMachineCapabilityTicketResult::Refused { reason } => {
+                Err(PersonLinkError::TicketRefused(ticket_refusal(&reason)))
+            }
+        }
+    }
+
+    /// One call: on the open socket, or a new one; a socket that failed before any answer is
+    /// replaced once, so a socket Central closed while idle costs no call.
+    async fn call(&self, request: CentralCall) -> Result<CentralCallReply, PersonLinkError> {
+        let mut socket = self.socket.lock().await;
+        let reused = socket.is_some();
+        match self.call_on(&mut socket, request.clone()).await {
+            Err(error) if reused && error.ends_socket() && error != PersonLinkError::TimedOut => {
+                self.call_on(&mut socket, request).await
+            }
+            outcome => outcome,
+        }
+    }
+
+    async fn call_on(
+        &self,
+        socket: &mut Option<PersonSocket>,
+        request: CentralCall,
+    ) -> Result<CentralCallReply, PersonLinkError> {
+        if socket.is_none() {
+            let connect_limit = self
+                .clock
+                .sleep_until(self.clock.now().after(CONNECT_LIMIT));
+            // Boxed: the TLS and WebSocket handshake state is large.
+            let opened = tokio::select! {
+                opened = Box::pin(open_socket(&self.settings)) => opened,
+                () = connect_limit => Err(PersonLinkError::TimedOut),
+            };
+            *socket = Some(opened?);
+        }
+        let Some(open) = socket.as_mut() else {
+            return Err(PersonLinkError::Transport);
+        };
+        let correlation_id = self.fresh_correlation_id();
+        let call = encode_text(
+            &LinkFrame::Data(DataFrame::CallCentral {
+                correlation_id: correlation_id.clone(),
+                request: Box::new(request),
+            }),
+            FrameDirection::ToCentral,
+        )
+        .map_err(|_| PersonLinkError::RequestRefused)?;
+        let call_limit = self.clock.sleep_until(self.clock.now().after(CALL_LIMIT));
+        let outcome = tokio::select! {
+            outcome = exchange(open, call, &correlation_id) => outcome,
+            () = call_limit => Err(PersonLinkError::TimedOut),
+        };
+        if outcome.as_ref().is_err_and(PersonLinkError::ends_socket) {
+            *socket = None;
+        }
+        outcome
+    }
+
+    /// A fresh UUIDv7 correlation id, timed on the gateway's one clock.
+    fn fresh_correlation_id(&self) -> CorrelationId {
+        let millis = self.clock.now_unix_ms();
+        let nanos = u32::try_from(millis % 1_000).unwrap_or_default() * 1_000_000;
+        CorrelationId::mint(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            millis / 1_000,
+            nanos,
+        ))
+    }
+}
+
+#[cfg(test)]
+#[path = "central_person_link_test.rs"]
+pub(crate) mod tests;

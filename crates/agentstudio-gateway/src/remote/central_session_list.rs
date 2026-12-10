@@ -1,14 +1,15 @@
-//! Asking Central for the session list (R38, M18): a plain HTTP read of
-//! Central's list, answered without the link, so no listing message ever
-//! crosses it.
+//! Asking Central for the session list (R38, M18), answered without the link, so no listing
+//! message ever crosses it. `CentralSessionListSource` is what `session_list` reads; two
+//! sources implement it: Central's Person-Link call `listPersonSessions` (`sessions/DEL-22`,
+//! `central_person_link`) and, below, the plain HTTP stand-in.
 //!
-//! Named stand-in for `sessions/DEL-22` (A24): Central's list is not yet a
-//! settled record, so the endpoint (`GET /v1/sessions?title=...`) and its
-//! reply (`SessionListReply`) are this repository's own until DEL-22 lands.
+//! Named stand-in (A24): `CentralSessionListClient` reads `GET /v1/sessions?title=...` with
+//! this repository's own reply (`SessionListReply`), for the runs that predate DEL-22.
 
 use std::net::SocketAddr;
 
 use bytes::Bytes;
+use futures_util::future::BoxFuture;
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper::{Request, header};
 use hyper_util::rt::TokioIo;
@@ -16,6 +17,17 @@ use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 
 use agentstudio_gateway_contract::session_list_wire::{SessionListReply, TitleFilter};
+
+/// Where `session_list` reads Central's list.
+pub trait CentralSessionListSource: Send + Sync {
+    /// The sessions Central lists for this gateway's reader, narrowed by `filter` on
+    /// Central's side, or why not.
+    fn list<'call>(
+        &'call self,
+        filter: Option<&'call TitleFilter>,
+        cancellation: CancellationToken,
+    ) -> BoxFuture<'call, Result<SessionListReply, CentralListError>>;
+}
 
 /// Central's session list path on the stand-in.
 pub const CENTRAL_SESSION_LIST_PATH: &str = "/v1/sessions";
@@ -33,6 +45,8 @@ pub enum CentralListError {
     MalformedReply,
     #[error("the list read was cancelled")]
     Cancelled,
+    #[error("Central refused the list call ({0})")]
+    Refused(&'static str),
 }
 
 /// Reads the session list from Central at one address.
@@ -94,6 +108,16 @@ impl CentralSessionListClient {
             serde_json::from_slice(&body).map_err(|_| CentralListError::MalformedReply)
         }
         .await
+    }
+}
+
+impl CentralSessionListSource for CentralSessionListClient {
+    fn list<'call>(
+        &'call self,
+        filter: Option<&'call TitleFilter>,
+        cancellation: CancellationToken,
+    ) -> BoxFuture<'call, Result<SessionListReply, CentralListError>> {
+        Box::pin(CentralSessionListClient::list(self, filter, cancellation))
     }
 }
 

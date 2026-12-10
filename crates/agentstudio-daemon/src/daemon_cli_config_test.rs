@@ -26,12 +26,13 @@ fn config() -> DaemonCliConfig {
         serving_generation: 3,
         cert_pem_path: "/private/daemon.crt".into(),
         key_pem_path: "/private/daemon.key".into(),
-        key_set_generation: 9,
-        verifying_keys: vec![VerifyingKeyConfig {
+        central_authority_link: None,
+        key_set_generation: Some(9),
+        verifying_keys: Some(vec![VerifyingKeyConfig {
             kid: v7(0x61, 0),
             public_key_base64: one_key(),
-        }],
-        authority_fence: AuthorityFenceConfig {
+        }]),
+        authority_fence: Some(AuthorityFenceConfig {
             feed_epoch: Some(v7(0x71, 0)),
             organization_revision: Some(4),
             person_revisions: BTreeMap::from([(v7(0x21, 0), 5)]),
@@ -43,9 +44,34 @@ fn config() -> DaemonCliConfig {
             allowance_generations: BTreeMap::from([(v7(0x55, 0), 7)]),
             removed_kids: vec![v7(0x61, 1)],
             daemon_identity_generation: 3,
-        },
+        }),
         sessions: BTreeMap::from([("s-forty".to_owned(), v7(0x55, 0))]),
         utc_origin_unix_ms: Some(1_796_691_000_000),
+    }
+}
+
+/// The same daemon reading Central's live feed instead of the file's keys and fences.
+fn central_link_config() -> DaemonCliConfig {
+    DaemonCliConfig {
+        central_authority_link: Some(CentralMachineLinkConfig {
+            url: format!(
+                "wss://central.example/v1/organizations/{}/link",
+                v7(0x31, 0)
+            ),
+            machine_token: MachineTokenText("machine.token-1".to_owned()),
+        }),
+        key_set_generation: None,
+        verifying_keys: None,
+        authority_fence: None,
+        ..config()
+    }
+}
+
+/// The file's static authority, or the case fails.
+fn static_authority(launch: &DaemonLaunch) -> (&ValidatedTicketKeySet, &AuthorityFenceState) {
+    match &launch.authority {
+        DaemonAuthoritySource::ConfigFile { key_set, fence } => (key_set, fence),
+        DaemonAuthoritySource::CentralMachineLink(_) => panic!("not the file's authority"),
     }
 }
 
@@ -61,7 +87,7 @@ fn a_whole_config_maps_field_for_field_onto_the_daemons_authority() {
     // Assert: every fence floor where the daemon's checks read it (the literals above).
     let person = PersonId::from_bytes(*v7(0x21, 0).as_bytes()).unwrap();
     let workspace = WorkspaceId::from_bytes(*v7(0x55, 0).as_bytes()).unwrap();
-    let fence = &launch.reloadable.fence;
+    let (key_set, fence) = static_authority(&launch);
     assert_eq!(
         fence.feed_epoch.map(AuthorityFeedEpoch::id),
         Some(v7(0x71, 0))
@@ -78,8 +104,8 @@ fn a_whole_config_maps_field_for_field_onto_the_daemons_authority() {
         vec![TicketKeyId::from_bytes(*v7(0x61, 1).as_bytes()).unwrap()]
     );
     assert_eq!(fence.daemon_identity_generation, 3);
-    assert_eq!(launch.key_set.generation(), 9);
-    assert_eq!(launch.key_set.len(), 1);
+    assert_eq!(key_set.generation(), 9);
+    assert_eq!(key_set.len(), 1);
     assert_eq!(launch.machine_text(), v7(0x41, 0).hyphenated().to_string());
     assert_eq!(launch.serving_generation, 3);
     assert_eq!(launch.utc_origin_unix_ms, Some(1_796_691_000_000));
@@ -88,9 +114,89 @@ fn a_whole_config_maps_field_for_field_onto_the_daemons_authority() {
         history: 1,
     };
     use crate::session_workspace_directory::SessionWorkspaceDirectory as _;
+    assert_eq!(launch.sessions.workspace_of(&session), Some(workspace));
+}
+
+#[test]
+fn a_central_link_config_starts_the_daemon_fenced_and_names_its_link() {
+    // Act
+    let launch = parse_daemon_config(&text(&central_link_config())).unwrap();
+    let (key_set, fence) = launch.starting_authority().unwrap();
+
+    // Assert: nothing admits until the feed is whole; the link is the config's, for this
+    // machine; the token prints only as its length.
+    assert!(key_set.is_empty());
+    assert_eq!(fence.feed_epoch, None);
+    assert_eq!(fence.daemon_identity_generation, 3);
+    let DaemonAuthoritySource::CentralMachineLink(settings) = &launch.authority else {
+        panic!("not Central's link");
+    };
     assert_eq!(
-        launch.reloadable.sessions.workspace_of(&session),
-        Some(workspace)
+        settings.url.as_str(),
+        format!(
+            "wss://central.example/v1/organizations/{}/link",
+            v7(0x31, 0)
+        )
+    );
+    assert_eq!(settings.machine_token.expose(), "machine.token-1");
+    assert_eq!(
+        settings.target_machine_id.as_str(),
+        v7(0x41, 0).hyphenated().to_string()
+    );
+    let printed = format!("{launch:?} {:?}", central_link_config());
+    assert!(!printed.contains("machine.token-1"), "{printed}");
+}
+
+#[test]
+fn both_authority_sources_or_neither_or_a_wrong_link_is_refused() {
+    // Arrange
+    let both = DaemonCliConfig {
+        central_authority_link: central_link_config().central_authority_link,
+        ..config()
+    };
+    let neither = DaemonCliConfig {
+        central_authority_link: None,
+        ..central_link_config()
+    };
+    let half_static = DaemonCliConfig {
+        authority_fence: None,
+        ..config()
+    };
+    let mut person_link_url = central_link_config();
+    if let Some(link) = person_link_url.central_authority_link.as_mut() {
+        link.url = format!(
+            "wss://central.example/v1/organizations/{}/ws/cli",
+            v7(0x31, 0)
+        );
+    }
+    let mut spaced_token = central_link_config();
+    if let Some(link) = spaced_token.central_authority_link.as_mut() {
+        link.machine_token = MachineTokenText("two words".to_owned());
+    }
+
+    // Act
+    let refused: Vec<_> = [both, neither, half_static, person_link_url, spaced_token]
+        .iter()
+        .map(|config| parse_daemon_config(&text(config)).err())
+        .collect();
+
+    // Assert
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [
+                Some(DaemonConfigError::AuthoritySourceAmbiguous),
+                Some(DaemonConfigError::AuthoritySourceAmbiguous),
+                Some(DaemonConfigError::AuthoritySourceAmbiguous),
+                Some(DaemonConfigError::MachineLink(
+                    MachineLinkSettingError::UrlNotMachineLink
+                )),
+                Some(DaemonConfigError::MachineLink(
+                    MachineLinkSettingError::TokenNotBearer
+                )),
+            ]
+        ),
+        "{refused:?}"
     );
 }
 
@@ -132,7 +238,9 @@ fn an_id_that_is_not_a_uuid_v7_is_refused() {
     let mut machine = config();
     machine.machine_id = v4;
     let mut person = config();
-    person.authority_fence.person_revisions = BTreeMap::from([(v4, 1)]);
+    if let Some(fence) = person.authority_fence.as_mut() {
+        fence.person_revisions = BTreeMap::from([(v4, 1)]);
+    }
 
     // Act
     let machine = parse_daemon_config(&text(&machine));
@@ -151,11 +259,15 @@ fn an_id_that_is_not_a_uuid_v7_is_refused() {
 #[test]
 fn a_verifying_key_that_is_not_an_ml_dsa_65_key_is_refused() {
     // Arrange: one key too short, one not base64 at all.
-    let mut short = config();
-    short.verifying_keys[0].public_key_base64 =
-        base64::engine::general_purpose::STANDARD.encode([7_u8; 1951]);
-    let mut garbled = config();
-    garbled.verifying_keys[0].public_key_base64 = "not base64!".to_owned();
+    let with_key = |public_key_base64: String| DaemonCliConfig {
+        verifying_keys: Some(vec![VerifyingKeyConfig {
+            kid: v7(0x61, 0),
+            public_key_base64,
+        }]),
+        ..config()
+    };
+    let short = with_key(base64::engine::general_purpose::STANDARD.encode([7_u8; 1951]));
+    let garbled = with_key("not base64!".to_owned());
 
     // Act
     let short = parse_daemon_config(&text(&short));

@@ -15,6 +15,11 @@ agentstudio-link-quiche = { path = "../agentstudio-link-quiche" }
 agentstudio-link-wire = { path = "../agentstudio-link-wire" }
 base64.workspace = true
 bytes.workspace = true
+central-link-protocol.workspace = true
+fleet-identity-protocol.workspace = true
+fleet-rpc.workspace = true
+rustls.workspace = true
+tokio-tungstenite.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 workspace-capability-ticket.workspace = true
 switchboard-session-calls.workspace = true

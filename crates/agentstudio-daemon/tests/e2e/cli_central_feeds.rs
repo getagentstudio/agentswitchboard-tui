@@ -1,0 +1,217 @@
+//! gw/DEL-02 and gw/DEL-04 on Central's live feeds (`sessions/DEL-22`, `sessions/DEL-23`,
+//! R40): the two shipped binaries as separate signed processes, the daemon's authority read
+//! from Central's Machine-Link and the gateway's ticket and session list from Central's
+//! Person-Link, both over real `central-link-protocol` WebSocket frames.
+//!
+//! What a case reads: the gateway's answers on its socket, Central's record of the upgrades,
+//! sync sessions, calls and tickets it issued, the Router's record of the calls it got, and
+//! each process's stdout, stderr and exit status. No case sends the daemon a signal.
+
+use central_link_protocol::ticket_authority_feed::{AuthorityDelta, AuthorityFloor};
+use rustix::process::Signal;
+use serde_json::{Value, json};
+
+use crate::central_feeds_scene::CentralFeedsScene;
+use crate::central_link_fixture::{MACHINE_TOKEN, PERSON_BEARER};
+use crate::central_ticket_fixture::workspace;
+use crate::fake_router_sessions::message_item;
+use crate::gateway_socket_client::ObservationEvents;
+use crate::live_link_scene::{FORTY, QUIET, target};
+
+fn target_json(name: &str) -> Value {
+    serde_json::to_value(target(name)).unwrap()
+}
+
+async fn read_newest(scene: &CentralFeedsScene, name: &str) -> Value {
+    scene
+        .call(
+            "session_read_page",
+            json!({
+                "target": target_json(name),
+                "selector": { "kind": "newest" },
+                "messageLimit": 20,
+                "maxBytes": 512 * 1024,
+            }),
+        )
+        .await
+}
+
+/// The watch's history up to its cut.
+async fn baseline(scene: &CentralFeedsScene, events: &mut ObservationEvents) {
+    loop {
+        let event = scene
+            .bounded("the next baseline event", events.next())
+            .await
+            .expect("the watch ended inside its baseline");
+        if event.name == "snapshotEnd" {
+            return;
+        }
+    }
+}
+
+/// Ends both processes and reads every line each printed.
+async fn every_line_printed(scene: &mut CentralFeedsScene) -> Vec<String> {
+    let guard = scene.guard;
+    scene.gateway().signal(Signal::TERM);
+    scene.gateway().exit_status(&guard).await;
+    scene.daemon.signal(Signal::TERM);
+    scene.daemon.exit_status(&guard).await;
+    let mut lines = scene.daemon.seen.clone();
+    lines.extend(scene.gateway().seen.iter().cloned());
+    lines
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_central_live_feeds_bootstrap_cut_a_pushed_revocation_refresh_and_leak_nothing() {
+    // Arrange + Act 1, bootstrap: the daemon's feed is whole before the gateway starts; the
+    // gateway asks Central for its ticket, dials, and lists sessions.
+    let mut scene = CentralFeedsScene::serving().await;
+    let listed = scene
+        .call("session_list", json!({ "titleFilter": "parser" }))
+        .await;
+    let inspected = scene
+        .call(
+            "provider_session_inspect",
+            json!({ "target": target_json(FORTY) }),
+        )
+        .await;
+    let first_page = read_newest(&scene, FORTY).await;
+    let quiet_page = read_newest(&scene, QUIET).await;
+
+    // Act 2, a pushed revocation: Central raises person 0's membership epoch in workspace 0
+    // on the Machine-Link while a watch is open, with one live item already shown (as
+    // `cli_r54`). No signal reaches the daemon.
+    let mut events = ObservationEvents::open(&scene.socket, target_json(FORTY)).await;
+    baseline(&scene, &mut events).await;
+    scene
+        .router
+        .wait_for("the follow after the page", |seen| {
+            seen.open_follows.iter().any(|open| open == FORTY)
+        })
+        .await;
+    scene.router.append(FORTY, message_item(41, "before"));
+    let shown = scene.bounded("the live item", events.next()).await;
+    let person = scene.central.persons[0];
+    scene.feeds.push(AuthorityDelta::Floor {
+        floor: AuthorityFloor::Membership {
+            person_id: person.to_string().parse().unwrap(),
+            workspace_id: workspace(0).to_string().parse().unwrap(),
+            workspace_auth_epoch: 2,
+            reads_sessions: true,
+        },
+    });
+    let ending = scene.bounded("the watch's ending", events.next()).await;
+    let cut_page = read_newest(&scene, FORTY).await;
+    let pages_while_cut = scene.router.snapshot().calls_of("page").len();
+
+    // Act 3, a refresh: Central now issues tickets at the new epoch; SIGHUP makes the gateway
+    // ask for one over the Person-Link and present it on the live connection.
+    scene.feeds.issue_at_epoch(2);
+    let guard = scene.guard;
+    scene.gateway().signal(Signal::HUP);
+    scene
+        .gateway()
+        .line_starting("gateway-ticket-refresh-sent", &guard)
+        .await;
+    scene
+        .gateway()
+        .line_starting("gateway-link ticket-accepted grant_generation=", &guard)
+        .await;
+    scene
+        .router
+        .append(FORTY, message_item(42, "after the refresh"));
+    let refreshed_page = read_newest(&scene, FORTY).await;
+
+    // Act 4: end both processes and read everything they printed.
+    let lines = every_line_printed(&mut scene).await;
+
+    // Assert 1: Central's own list, filtered; the Router read nothing for it; the far Mac's
+    // session read across the link under Central's ticket.
+    assert_eq!(
+        listed["sessions"],
+        json!([{
+            "machineId": scene.central.machine_text(),
+            "sessionId": FORTY,
+            "title": "parser fix",
+        }]),
+        "{listed}"
+    );
+    assert_eq!(
+        inspected["readiness"]["kind"], "savedNotLoaded",
+        "{inspected}"
+    );
+    assert_eq!(first_page["kind"], "ok", "{first_page}");
+    assert_eq!(quiet_page["kind"], "ok", "{quiet_page}");
+    // Assert 2: the push alone cut the watch and the next read, before the Router.
+    assert_eq!(shown.map(|event| event.name).as_deref(), Some("item"));
+    let ending = ending.expect("the watch ended without an ending");
+    assert_eq!(ending.name, "ended", "{ending:?}");
+    assert_eq!(ending.data["reason"], "notAdmitted", "{ending:?}");
+    assert_eq!(cut_page["mcpResult"], "error", "{cut_page}");
+    assert_eq!(cut_page["kind"], "notFound", "{cut_page}");
+    // Assert 3: the refreshed ticket reads again, and reached the Router as a new read.
+    assert_eq!(refreshed_page["kind"], "ok", "{refreshed_page}");
+    assert!(scene.router.snapshot().calls_of("page").len() > pages_while_cut);
+    let record = scene.feeds.record.lock().unwrap();
+    assert_eq!(record.refused_upgrades, 0);
+    assert_eq!(
+        record.sync_ids.len(),
+        1,
+        "one feed session, never re-subscribed"
+    );
+    assert_eq!(
+        record.ticket_calls, 2,
+        "the bootstrap ticket and the refresh"
+    );
+    assert!(record.list_calls >= 2, "startup and the screen's list");
+    // Assert 4: no SIGHUP reached the daemon, and no secret reached any output.
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("daemon-central-authority-ready"))
+    );
+    assert!(!lines.iter().any(|line| line.starts_with("daemon-reloaded")));
+    let mut secrets = vec![MACHINE_TOKEN.to_owned(), PERSON_BEARER.to_owned()];
+    secrets.extend(record.issued_tokens.iter().cloned());
+    let leaks = lines
+        .iter()
+        .filter(|line| secrets.iter().any(|secret| line.contains(secret.as_str())))
+        .count();
+    println!(
+        "TOTAL_LEAKS={leaks} lines={} secrets={}",
+        lines.len(),
+        secrets.len()
+    );
+    assert_eq!(leaks, 0, "{lines:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_central_a_daemon_whose_feed_is_not_whole_admits_nothing_and_the_gateway_serves_nothing()
+ {
+    // Arrange: Central sends the snapshot but holds back Ready.
+    let mut scene = CentralFeedsScene::with_daemon(true).await;
+
+    // Act: the gateway gets Central's ticket and presents it to the fenced daemon.
+    let guard = scene.guard;
+    let refused = scene
+        .launch_gateway()
+        .line_starting("gateway-link-refused ", &guard)
+        .await;
+    let status = scene.gateway().exit_status(&guard).await;
+    scene.feeds.release_ready();
+    let ready = scene
+        .daemon
+        .line_starting("daemon-central-authority-ready", &guard)
+        .await;
+
+    // Assert: the daemon refused the ticket as authority-unavailable; the gateway ended
+    // before it bound a socket; nothing reached the Router; the feed became whole only
+    // when Central said Ready.
+    assert!(refused.starts_with("stage=ticket"), "{refused}");
+    assert!(refused.contains("AuthorityUnavailable"), "{refused}");
+    assert!(!status.success(), "{status:?}");
+    assert!(!scene.socket.exists());
+    assert!(scene.router.snapshot().calls.is_empty());
+    assert!(ready.starts_with(" sync="), "{ready}");
+    assert_eq!(scene.feeds.record.lock().unwrap().ticket_calls, 1);
+}

@@ -4,14 +4,19 @@
 //! Unix socket through `LinkSessionSource`; `session_list` comes from Central, never over the
 //! link (R38).
 //!
+//! With `central_person_link` the ticket is Central's (`sessions/DEL-23`): asked for over the
+//! Person-Link before the dial (a refusal or no answer ends the process before it binds),
+//! asked for again before each expiry on the process's one clock, and on `SIGHUP`; each is
+//! presented on the live connection. The session list is Central's `listPersonSessions`
+//! (`sessions/DEL-22`), read once at startup and again on every `session_list`, and each read
+//! refreshes the link's addresses. Without it, the staged stand-in: the config's ticket, read
+//! again on `SIGHUP`, and the config's session table.
+//!
 //! It serves nothing until the daemon accepted the ticket: a dial the handshake refuses (a
 //! record whose key the far end does not hold, R40) or a refused ticket ends the process
 //! with an error and no socket. A link lost later is told to the screen as `lost`; dialling
-//! again belongs to whoever holds Central's introduction, not this process.
-//!
-//! `SIGHUP` reads the config again and presents its ticket on the live connection (the
-//! staged stand-in for Central's ticket refresh). `SIGTERM` and `SIGINT` stop serving.
-//! Each line it prints names a link event, never the ticket.
+//! again belongs to whoever holds Central's introduction, not this process. `SIGTERM` and
+//! `SIGINT` stop serving. Each line it prints names an event, never the ticket or the bearer.
 
 use std::error::Error;
 use std::path::Path;
@@ -27,9 +32,15 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::remote::central_person_link::CentralPersonLinkClient;
 use crate::remote::central_session_list::CentralSessionListClient;
+use crate::remote::link_session_addresses::{LinkSessionAddresses as _, ReplaceableLinkSessions};
 use crate::remote::link_session_source::LinkSessionSource;
-use crate::remote::remote_cli_config::{RemoteLinkLaunch, read_remote_link_config};
+use crate::remote::person_link_session_list::PersonLinkSessionList;
+use crate::remote::person_link_ticket_refresh::{TicketScope, keep_ticket_fresh};
+use crate::remote::remote_cli_config::{
+    GatewayTicketSource, RemoteLinkLaunch, read_remote_link_config,
+};
 use crate::session::page_service::ReadLimits;
 use crate::unix_http::unix_gateway_server::GatewayServer;
 
@@ -40,6 +51,22 @@ const TICKET_ANSWER_LIMIT: Duration = Duration::from_secs(30);
 enum TicketAnswer {
     Accepted,
     Refused(String),
+}
+
+/// Central's Person-Link for this run, once its first ticket is in hand.
+struct CentralReader {
+    client: Arc<CentralPersonLinkClient>,
+    scope: TicketScope,
+    expires_at_ms: u64,
+}
+
+/// A spawned task, stopped when the gateway ends.
+struct OwnedTask(tokio::task::JoinHandle<()>);
+
+impl Drop for OwnedTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Runs the gateway for the config at `config_path` until `SIGTERM` or `SIGINT`.
@@ -54,21 +81,57 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         Some(origin) => Arc::new(TokioLinkClock::starting_now(origin)),
         None => Arc::new(SystemLinkClock::starting_now()),
     };
-    let (gateway, outputs) = GatewayHandle::new(clock.clone(), NegativeControls::none());
-    let (first_answer, answered) = oneshot::channel();
-    let (to_source, source_outputs) = mpsc::unbounded_channel();
-    tokio::spawn(hand_on_outputs(outputs, to_source, first_answer));
-
+    let central_machine_id = launch
+        .central_machine_id()
+        .ok_or("the machine id is not one Central names")?;
     let RemoteLinkLaunch {
         socket,
         endpoint,
         machine_id,
         peer,
-        ticket,
+        ticket_source,
         central_session_list,
         sessions,
         ..
     } = launch;
+    let (ticket, central) = match ticket_source {
+        GatewayTicketSource::ConfigFile(ticket) => (ticket, None),
+        GatewayTicketSource::CentralPersonLink {
+            settings,
+            workspace_ids,
+        } => {
+            let client = Arc::new(CentralPersonLinkClient::new(settings, clock.clone()));
+            let scope = TicketScope {
+                machine_id: central_machine_id.clone(),
+                workspace_ids,
+            };
+            let issued = match client
+                .issue_machine_capability_ticket(
+                    scope.machine_id.clone(),
+                    scope.workspace_ids.clone(),
+                )
+                .await
+            {
+                Ok(issued) => issued,
+                Err(error) => {
+                    eprintln!("gateway-link-refused stage=central reason={error}");
+                    return Err("Central issued no workspace ticket".into());
+                }
+            };
+            eprintln!("gateway-central-ticket-issued");
+            let reader = CentralReader {
+                client,
+                scope,
+                expires_at_ms: issued.expires_at_ms,
+            };
+            (issued.ticket, Some(reader))
+        }
+    };
+
+    let (gateway, outputs) = GatewayHandle::new(clock.clone(), NegativeControls::none());
+    let (first_answer, answered) = oneshot::channel();
+    let (to_source, source_outputs) = mpsc::unbounded_channel();
+    tokio::spawn(hand_on_outputs(outputs, to_source, first_answer));
     let directory = PeerDirectory::new();
     directory
         .apply(DirectoryFeedEvent::Snapshot {
@@ -105,6 +168,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         }
     }
 
+    let addresses = ReplaceableLinkSessions::new(sessions.readable_sessions());
     let source_outputs = futures_util::stream::unfold(source_outputs, |mut outputs| async move {
         outputs.recv().await.map(|output| (output, outputs))
     });
@@ -112,31 +176,74 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
     let source = LinkSessionSource::new(
         Arc::new(move |command| commands.send(command)),
         source_outputs,
-        Arc::new(sessions),
+        Arc::new(addresses.clone()),
     );
     let mut server = GatewayServer::bind_for_endpoint_with_read_limits(
         &socket,
         source,
-        endpoint,
+        endpoint.clone(),
         ReadLimits::CANDIDATE,
     )
     .await?;
-    if let Some(address) = central_session_list {
-        server = server.with_central_session_list(CentralSessionListClient::new(address));
-    }
+    let (refresh_now, refresh_rings) = mpsc::unbounded_channel();
+    let refreshing = match central {
+        Some(reader) => {
+            let list = PersonLinkSessionList::new(
+                reader.client.clone(),
+                addresses,
+                endpoint,
+                central_machine_id,
+            );
+            // Once now, so a target is readable before the screen lists anything.
+            match list.refresh(None).await {
+                Ok(listed) => eprintln!(
+                    "gateway-session-list-read sessions={}",
+                    listed.sessions.len()
+                ),
+                Err(error) => eprintln!("gateway-session-list-unread reason={error}"),
+            }
+            server = server.with_central_session_list(list);
+            let presenter = gateway.clone();
+            Some(OwnedTask(tokio::spawn(keep_ticket_fresh(
+                reader.client,
+                clock.clone(),
+                reader.scope,
+                reader.expires_at_ms,
+                refresh_rings,
+                move |ticket| presenter.send(GatewayCommand::RefreshWorkspaceTicket(ticket)),
+            ))))
+        }
+        None => {
+            if let Some(address) = central_session_list {
+                server = server.with_central_session_list(CentralSessionListClient::new(address));
+            }
+            None
+        }
+    };
+    let on_central = refreshing.is_some();
     let stop = CancellationToken::new();
     let serving = server.serve(stop.clone());
     tokio::pin!(serving);
     loop {
         tokio::select! {
             result = &mut serving => return result.map_err(Into::into),
-            _ = hangup.recv() => match read_remote_link_config(config_path) {
-                Ok(next) => {
-                    // Printed before the send, so the daemon's answer never precedes it.
-                    eprintln!("gateway-ticket-refresh-sent");
-                    gateway.send(GatewayCommand::RefreshWorkspaceTicket(next.ticket));
+            _ = hangup.recv() => {
+                if on_central {
+                    // The refresh task asks Central and prints before it presents.
+                    let _ = refresh_now.send(());
+                    continue;
                 }
-                Err(error) => eprintln!("gateway-ticket-refresh-refused reason={error}"),
+                match read_remote_link_config(config_path).map(|next| next.ticket_source) {
+                    Ok(GatewayTicketSource::ConfigFile(ticket)) => {
+                        // Printed before the send, so the daemon's answer never precedes it.
+                        eprintln!("gateway-ticket-refresh-sent");
+                        gateway.send(GatewayCommand::RefreshWorkspaceTicket(ticket));
+                    }
+                    Ok(GatewayTicketSource::CentralPersonLink { .. }) => {
+                        eprintln!("gateway-ticket-refresh-refused reason=the ticket source changed");
+                    }
+                    Err(error) => eprintln!("gateway-ticket-refresh-refused reason={error}"),
+                }
             },
             _ = terminate.recv() => break,
             _ = interrupt.recv() => break,

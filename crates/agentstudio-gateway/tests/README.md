@@ -25,9 +25,21 @@ session of an endpoint) and refuses switch 0 and malformed numbers; `remote/link
 proves the link source takes only a newer switch, tells the link at once, and stamps the screen's
 switch on every page ask and follow without ever moving it (R10). `remote/remote_cli_config_test`
 checks the `--remote-link` launch config: a whole config mapped onto the record dialled, the
-ticket and the readable sessions; the ticket never in a debug print; and each refusal (unknown
-field, relative path, a record that is not a daemon identity, an empty ticket). The
-`--remote-link` process itself is driven in `agentstudio-daemon`'s `cli_live_link` e2e.
+ticket and the readable sessions; a `central_person_link` config naming Central's Person-Link
+with its bearer never printed; the ticket never in a debug print; and each refusal (unknown
+field, relative path, a record that is not a daemon identity, an empty ticket, both ticket
+sources or neither, a URL or bearer Central's gate would not read).
+
+Central's Person-Link (`sessions/DEL-22`, `sessions/DEL-23`) is unit-tested against a real
+loopback WebSocket speaking `central-link-protocol` frames (the fake Central lives in
+`remote/central_person_link_test`): the bearer only inside `Sec-WebSocket-Protocol`, a 101 that
+does not name `switchboard.v1` refused, a list call and an issued or refused ticket, and a socket
+Central closed while idle costing no call. `remote/person_link_ticket_refresh_test` drives the
+refresh on a manual clock: nothing asked until the refresh is due, then a fresh ticket presented,
+and again at once when asked for. `remote/link_session_addresses_test` keeps the link's addresses
+to the far Mac's sessions at the attachment generation Central lists; `remote/person_link_settings_test`
+checks the URL and bearer. The `--remote-link` process itself is driven in `agentstudio-daemon`'s
+`cli_live_link` and `cli_central_feeds` e2e.
 
 `unix_gateway_server::tests::real_gateway_and_effect_attachment_report_pre_cut_gap_without_committing_history`
 runs the gateway client under Bun and needs the `vendors/opencode` submodule checked out with its

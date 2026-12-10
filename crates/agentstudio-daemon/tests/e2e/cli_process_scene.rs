@@ -49,7 +49,7 @@ pub enum PinnedKey {
     Another,
 }
 
-/// One launched binary: its stderr lines, read as they come.
+/// One launched binary: its stderr and stdout lines, read as they come.
 pub struct RunningProcess {
     name: &'static str,
     child: Child,
@@ -57,26 +57,30 @@ pub struct RunningProcess {
     pub seen: Vec<String>,
 }
 
+/// Drains `pipe` for the process's life, so a chatty process never blocks on it.
+fn drain_lines(pipe: impl std::io::Read + Send + 'static, sender: mpsc::UnboundedSender<String>) {
+    std::thread::spawn(move || {
+        for line in BufReader::new(pipe).lines() {
+            let Ok(line) = line else { return };
+            if sender.send(line).is_err() {
+                return;
+            }
+        }
+    });
+}
+
 impl RunningProcess {
-    fn spawn(name: &'static str, program: &Path, arguments: &[&str]) -> Self {
+    pub fn spawn(name: &'static str, program: &Path, arguments: &[&str]) -> Self {
         let mut child = Command::new(program)
             .args(arguments)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let stderr = child.stderr.take().unwrap();
         let (sender, lines) = mpsc::unbounded_channel();
-        // Drains the pipe for the process's life, so a chatty process never blocks on it.
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines() {
-                let Ok(line) = line else { return };
-                if sender.send(line).is_err() {
-                    return;
-                }
-            }
-        });
+        drain_lines(child.stderr.take().unwrap(), sender.clone());
+        drain_lines(child.stdout.take().unwrap(), sender);
         Self {
             name,
             child,
@@ -101,6 +105,19 @@ impl RunningProcess {
             if let Some(rest) = line.strip_prefix(prefix) {
                 return rest.to_owned();
             }
+        }
+    }
+
+    /// As `line_starting`, but a line already read counts: for an event that may come before
+    /// or after the line the case last waited for.
+    pub async fn printed(&mut self, prefix: &str, guard: &TokioLinkClock) -> String {
+        let already = self
+            .seen
+            .iter()
+            .find_map(|line| line.strip_prefix(prefix).map(str::to_owned));
+        match already {
+            Some(rest) => rest,
+            None => self.line_starting(prefix, guard).await,
         }
     }
 
@@ -141,7 +158,7 @@ impl Drop for RunningProcess {
 /// this profile before any test starts, and nothing there signs; a nested `cargo build` per
 /// test only contends for the build lock and starves its neighbours. So under `CI` the scene
 /// takes the built binary as it is and never runs Cargo, and a missing one fails at once.
-fn fresh_gateway_program() -> PathBuf {
+pub fn fresh_gateway_program() -> PathBuf {
     let program =
         Path::new(env!("CARGO_BIN_EXE_agentstudio-daemon")).with_file_name("agentstudio-gateway");
     if std::env::var_os("CI").is_some() {
@@ -182,7 +199,7 @@ fn fresh_gateway_program() -> PathBuf {
     program
 }
 
-fn uuid_of(bytes: [u8; 16]) -> Uuid {
+pub fn uuid_of(bytes: [u8; 16]) -> Uuid {
     Uuid::from_bytes(bytes)
 }
 
@@ -219,7 +236,7 @@ fn fence_config(fence: &AuthorityFenceState) -> AuthorityFenceConfig {
     }
 }
 
-fn peer_config(record: &PeerIdentityRecord) -> PeerRecordConfig {
+pub fn peer_config(record: &PeerIdentityRecord) -> PeerRecordConfig {
     PeerRecordConfig {
         address: record.address,
         public_key_base64: base64::engine::general_purpose::STANDARD.encode(&record.public_key),
@@ -231,7 +248,7 @@ fn peer_config(record: &PeerIdentityRecord) -> PeerRecordConfig {
     }
 }
 
-fn write_json(path: &Path, value: &impl serde::Serialize) {
+pub fn write_json(path: &Path, value: &impl serde::Serialize) {
     std::fs::write(path, serde_json::to_vec_pretty(value).unwrap()).unwrap();
 }
 
@@ -308,13 +325,14 @@ impl CliProcessScene {
             serving_generation: 1,
             cert_pem_path: identity.tls_files().certificate.clone(),
             key_pem_path: identity.tls_files().private_key.clone(),
-            key_set_generation: 1,
-            verifying_keys: vec![VerifyingKeyConfig {
+            central_authority_link: None,
+            key_set_generation: Some(1),
+            verifying_keys: Some(vec![VerifyingKeyConfig {
                 kid: uuid_of(*central.kid.as_bytes()),
                 public_key_base64: base64::engine::general_purpose::STANDARD
                     .encode(central.signing_public_key()),
-            }],
-            authority_fence: fence_config(&central.fence(1)),
+            }]),
+            authority_fence: Some(fence_config(&central.fence(1))),
             sessions: session_workspaces,
             utc_origin_unix_ms: Some(UTC_START_MS),
         };
@@ -348,7 +366,8 @@ impl CliProcessScene {
             },
             machine_id: uuid_of(*central.machine.as_bytes()),
             peer: peer_config(&central.record(&pinned_key, 1, daemon_address)),
-            workspace_ticket: ticket_text(&central, 0),
+            workspace_ticket: Some(ticket_text(&central, 0)),
+            central_person_link: None,
             central_session_list: Some(central_list.address),
             sessions: link_sessions,
             utc_origin_unix_ms: Some(UTC_START_MS),
@@ -411,7 +430,7 @@ impl CliProcessScene {
     /// Writes a ticket Central signed `issued_after_ms` after the start into the gateway's
     /// config, sends `SIGHUP`, and waits for the gateway to send it on the link.
     pub async fn refresh_gateway_ticket(&mut self, issued_after_ms: u64) {
-        self.gateway_config.workspace_ticket = ticket_text(&self.central, issued_after_ms);
+        self.gateway_config.workspace_ticket = Some(ticket_text(&self.central, issued_after_ms));
         write_json(&self.gateway_config_path, &self.gateway_config);
         self.gateway.signal(Signal::HUP);
         self.gateway
@@ -432,7 +451,7 @@ impl CliProcessScene {
         let mut fence = self.central.fence(1);
         change(&mut fence);
         let revoked = fence_config(&fence);
-        self.reload_daemon(|config| config.authority_fence = revoked)
+        self.reload_daemon(|config| config.authority_fence = Some(revoked))
             .await;
     }
 }

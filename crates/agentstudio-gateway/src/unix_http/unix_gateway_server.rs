@@ -37,7 +37,7 @@ use super::{
     observation_response::{ObservationLimits, encode_observation},
     observation_tap::tap_observation,
 };
-use crate::remote::central_session_list::{CentralListError, CentralSessionListClient};
+use crate::remote::central_session_list::{CentralListError, CentralSessionListSource};
 use crate::session::{
     gateway_scope::GatewayScope,
     page_service::{PageService, ReadLimits},
@@ -61,14 +61,17 @@ pub struct GatewayServer<Source> {
     scope: GatewayScope,
     /// Where `session_list` reads Central's list; without it the route is
     /// outside this gateway's scope.
-    session_list: Option<Arc<CentralSessionListClient>>,
+    session_list: Option<Arc<dyn CentralSessionListSource>>,
 }
 
 impl<Source: SessionSource + 'static> GatewayServer<Source> {
     /// Answers `session_list` from Central's list, never over the link (R38).
     #[must_use]
-    pub fn with_central_session_list(mut self, client: CentralSessionListClient) -> Self {
-        self.session_list = Some(Arc::new(client));
+    pub fn with_central_session_list(
+        mut self,
+        list: impl CentralSessionListSource + 'static,
+    ) -> Self {
+        self.session_list = Some(Arc::new(list));
         self
     }
 
@@ -244,7 +247,7 @@ struct Routes<'routes, Source> {
     source: &'routes Source,
     pages: &'routes Arc<PageService<Source>>,
     scope: &'routes GatewayScope,
-    session_list: Option<&'routes CentralSessionListClient>,
+    session_list: Option<&'routes dyn CentralSessionListSource>,
 }
 
 async fn dispatch<Source: SessionSource + 'static>(
