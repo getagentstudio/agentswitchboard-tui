@@ -222,32 +222,45 @@ export async function runCompiledV10AndV11Schedules(
       "V10 Schedule E expected fresh gen-2 digests on both reloaded tabs",
     );
 
-    // F4: Push a live update directly to the additional tab `ses_second` and assert it is
-    // delivered through the extra-session live monitor and witnessed at pos=40 with 0 repair pages!
+    // F4 (gw/DEL-04 R39): `ses_fixture` is on screen while `ses_second` is off-screen.
+    // Pushing a live update (seq=40) to off-screen `ses_second` must mark the tab stale
+    // (`live-change-off-screen`, `markedStale: true`) without publishing directly to the
+    // off-screen tab or issuing an extra page request while off-screen.
     gwE.pushLiveToSession(
       "ses_second",
-      makeFollowupRow(40n, "v10_t2_live40", "Tab 2 live update delivered via extra monitor"),
+      makeFollowupRow(40n, "v10_t2_live40", "Tab 2 off-screen live update marks tab stale"),
     );
-    const liveAnswerTab2 = await until(
-      "compiled V10 Schedule E tab-2 live-batch seq-40 witness-answer (F4)",
+    const offScreenLiveTab2 = await until(
+      "compiled V10 Schedule E tab-2 R39 live-change-off-screen (F4)",
       (): Record<string, unknown> | undefined =>
         appTrace(paneE).find(
           (ev) =>
-            ev.kind === "witness-answer" &&
+            ev.kind === "live-change-off-screen" &&
             ev.sessionId === "ses_second" &&
-            ev.matched === true &&
-            ev.accepted === true &&
-            ev.positionFrozen === false &&
-            ev.confirmedPosition === "40",
+            ev.markedStale === true,
         ),
     );
     must(
-      gwE.pageRequestsFor("ses_second") === 2 &&
-        liveAnswerTab2.actualDigest !== reconnectAnswerTab2.actualDigest,
-      `F4 additional-tab live update triggered unexpected page or unchanged digest (pages=${gwE.pageRequestsFor("ses_second")})`,
+      gwE.pageRequestsFor("ses_second") === 2,
+      `F4 off-screen live update triggered unexpected page request while off-screen (pages=${gwE.pageRequestsFor("ses_second")})`,
     );
     await terminal.detach(paneE);
     const traceE = appTrace(paneE);
+    const tab2PagesAfterOffScreenLive = gwE.pageRequestsFor("ses_second");
+    const unexpectedOffScreenWitnessTab2 = traceE.filter(
+      (ev) =>
+        ev.kind === "witness-answer" &&
+        ev.sessionId === "ses_second" &&
+        ev.confirmedPosition === "40",
+    );
+    must(
+      tab2PagesAfterOffScreenLive === 2,
+      `F4 off-screen live update triggered extra page request on ses_second (pages=${tab2PagesAfterOffScreenLive})`,
+    );
+    must(
+      unexpectedOffScreenWitnessTab2.length === 0,
+      `F4 off-screen live update unexpectedly witnessed seq=40 on ses_second: ${JSON.stringify(unexpectedOffScreenWitnessTab2)}`,
+    );
     const sseClosedIdx = traceE.findIndex((ev) => ev.kind === "sse-closed");
     const sseReconnectIdx = traceE.findIndex(
       (ev) => ev.kind === "sse-connected" && ev.reconnect === true,
@@ -304,10 +317,10 @@ export async function runCompiledV10AndV11Schedules(
       staleTab2,
       reconnectAnswerTab1,
       reconnectAnswerTab2,
-      liveAnswerTab2,
+      offScreenLiveTab2,
     });
     outcomes.push(
-      `V10 compiled Schedule E (two-tab SSE reconnect + F4 extra-tab live): same PID=${pidAfterDrop} reconnected /api/event (${sseClosedIdx}<${sseReconnectIdx}), reloaded BOTH tabs (pages 1->2 each), confirmed gen=${String(reconnectAnswerTab1.generation)}/${String(reconnectAnswerTab2.generation)} pos=30, and delivered live seq=40 on ses_second (0 repairs)`,
+      `V10 compiled Schedule E (two-tab SSE reconnect + F4 R39 off-screen stale): same PID=${pidAfterDrop} reconnected /api/event (${sseClosedIdx}<${sseReconnectIdx}), reloaded BOTH tabs (pages 1->2 each), confirmed gen=${String(reconnectAnswerTab1.generation)}/${String(reconnectAnswerTab2.generation)} pos=30, and marked off-screen ses_second stale on live seq=40 (0 extra pages, 0 off-screen seq-40 witness)`,
     );
 
     // Schedule F (V11): Observe compiled TUI footer transitions on a VALID lag frame with a

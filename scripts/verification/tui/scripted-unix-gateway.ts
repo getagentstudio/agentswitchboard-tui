@@ -99,6 +99,7 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
 
   const server = Bun.serve({
     unix: options.socketPath,
+    idleTimeout: 0,
     async fetch(request: Request): Promise<Response> {
       const url = new URL(request.url);
       if (request.method !== "POST" || url.pathname !== "/mcp") {
