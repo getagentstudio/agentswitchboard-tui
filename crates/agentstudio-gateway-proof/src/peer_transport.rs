@@ -347,6 +347,9 @@ fn reply_label(reply: &Reply) -> &'static str {
         Reply::ObservationItem {
             item: ObservationItem::SnapshotEnd { .. },
         } => "snapshotEnd",
+        Reply::ObservationItem {
+            item: ObservationItem::LivePiece { .. },
+        } => "livePiece",
         Reply::ObservationEnd { .. } => "observationEnd",
     }
 }

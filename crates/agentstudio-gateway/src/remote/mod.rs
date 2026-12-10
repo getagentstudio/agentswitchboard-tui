@@ -2,3 +2,6 @@
 //! link, from the daemon on the session's Mac.
 
 pub mod central_session_list;
+pub mod link_follow_observations;
+pub mod link_page_calls;
+pub mod link_session_source;

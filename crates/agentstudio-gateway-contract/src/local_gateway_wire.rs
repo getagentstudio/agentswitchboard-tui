@@ -1,7 +1,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::observation_records::{Cursor, EndReason, GapReason, OrderedRecord};
+use crate::observation_records::{
+    Cursor, EndReason, GapReason, OrderedRecord, RawRouterFollowFrame,
+};
 
 pub const VERSION_HEADER: &str = "agentstudio-wire-version";
 pub const WIRE_VERSION: &str = "1";
@@ -140,6 +142,13 @@ impl From<Option<Cursor>> for GapPosition {
 #[derive(JsonSchema, Serialize)]
 pub struct EndedFrame {
     pub reason: EndReason,
+}
+
+/// The `livePiece` frame: one unsaved piece of live text as the Router's follow frame, after
+/// the live items before it (R7). It carries no cursor because it is not a position.
+#[derive(JsonSchema, Serialize)]
+pub struct LivePieceFrame {
+    pub frame: RawRouterFollowFrame,
 }
 
 #[derive(JsonSchema, Serialize)]

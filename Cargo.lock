@@ -43,6 +43,9 @@ name = "agentstudio-gateway"
 version = "0.1.0"
 dependencies = [
  "agentstudio-gateway-contract",
+ "agentstudio-link-core",
+ "agentstudio-link-quiche",
+ "agentstudio-link-wire",
  "agentstudio-test-support",
  "bytes",
  "futures-util",
@@ -54,10 +57,13 @@ dependencies = [
  "serde",
  "serde_json",
  "state-machine-core",
+ "switchboard-session-calls",
+ "switchboard-session-payloads",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "workspace-ids",
 ]
 
 [[package]]

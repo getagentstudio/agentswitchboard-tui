@@ -19,8 +19,9 @@ use super::{
 use crate::session::session_source::ObservationStream;
 use agentstudio_gateway_contract::{
     local_gateway_wire::{
-        EndedFrame, GapFrame, HeartbeatFrame, ItemFrame, ItemPhase, MAX_ITEM_FRAME_BYTES,
-        ProtocolErrorFrame, RequestId, SnapshotEndFrame, TextContent, ToolResponse, ToolResult,
+        EndedFrame, GapFrame, HeartbeatFrame, ItemFrame, ItemPhase, LivePieceFrame,
+        MAX_ITEM_FRAME_BYTES, ProtocolErrorFrame, RequestId, SnapshotEndFrame, TextContent,
+        ToolResponse, ToolResult,
     },
     observation_records::{
         Cursor, EndReason, GapReason, OrderedRecord, ResultReason, SessionObservation,
@@ -50,6 +51,16 @@ impl EmittedRecords {
         self.items.push(record);
         self.size += bytes.len();
         self.position = Some(cursor);
+        true
+    }
+
+    /// Counts a live piece's bytes against the byte limit. A piece is not a record and not a
+    /// position, so it takes no event slot and leaves the position where it is.
+    fn admit_piece(&mut self, bytes: usize, limit: &ObservationLimits) -> bool {
+        if self.size + bytes > limit.max_bytes {
+            return false;
+        }
+        self.size += bytes;
         true
     }
 
@@ -225,6 +236,29 @@ pub(crate) fn encode_observation(
                             protocol_error_frame(
                                 "frameTooLarge",
                                 "Item frame exceeds the 512 KiB protocol limit",
+                            )?,
+                            true,
+                        ),
+                    }
+                }
+                SessionObservation::LivePiece { frame } => {
+                    let epoch = emitted.position.map_or(0, |cursor| cursor.epoch);
+                    match encode_frame("livePiece", &LivePieceFrame { frame }) {
+                        Some(bytes) if emitted.admit_piece(bytes.len(), limits) => (bytes, false),
+                        Some(_) => (
+                            emitted.terminal_result(
+                                id,
+                                target,
+                                epoch,
+                                ResultReason::ResultLimitReached,
+                                Vec::new(),
+                            )?,
+                            true,
+                        ),
+                        None => (
+                            protocol_error_frame(
+                                "frameTooLarge",
+                                "Live piece frame exceeds the 512 KiB protocol limit",
                             )?,
                             true,
                         ),

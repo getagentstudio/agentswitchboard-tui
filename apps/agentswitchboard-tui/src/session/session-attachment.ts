@@ -46,7 +46,19 @@ export type AttachmentObservation =
   | { readonly kind: "snapshot"; readonly snapshot: SessionSnapshot }
   | { readonly kind: "event"; readonly event: TranscriptEvent }
   | { readonly kind: "gap"; readonly reason: "lag" | "epoch" | "eventTooLarge" }
-  | { readonly kind: "ended"; readonly reason: "completed" | "cancelled" | "closed" };
+  | {
+      readonly kind: "ended";
+      /** The last five are a live follow's honest endings, each its own (R6, R15, R54). */
+      readonly reason:
+        | "completed"
+        | "cancelled"
+        | "closed"
+        | "continue"
+        | "startAgain"
+        | "stop"
+        | "notAdmitted"
+        | "lost";
+    };
 
 export interface SessionAttachment {
   readonly observations: ReadableStream<AttachmentObservation>;

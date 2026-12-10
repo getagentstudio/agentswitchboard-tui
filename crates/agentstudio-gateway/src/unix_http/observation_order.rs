@@ -41,6 +41,7 @@ impl EventTag for SourceArrival<'_> {
             SessionObservation::History { .. } => "history",
             SessionObservation::SnapshotEnd(_) => "cut",
             SessionObservation::Live { .. } => "live",
+            SessionObservation::LivePiece { .. } => "piece",
             SessionObservation::Gap { .. } => "gap",
             SessionObservation::Ended(_) => "ended",
             SessionObservation::Result { .. } => "result",
@@ -105,17 +106,20 @@ impl<'stream> StateMachine for ObservationOrder<'stream> {
                     history_items: arrival.emitted.len(),
                 })
             }
+            // A piece of live text is not a position: it follows the cut and moves nothing.
+            (Live { .. }, Frame::LivePiece { .. }) => forward(*phase),
             (History | Live { .. }, Frame::Result { epoch, records, .. }) => {
                 arrival.check_result(*epoch, records, matches!(phase, Live { .. }))?;
                 forward(Terminal)
             }
             (History | Live { .. }, Frame::Gap { .. } | Frame::Ended(_)) => forward(Terminal),
-            (History, Frame::Live { .. })
+            (History, Frame::Live { .. } | Frame::LivePiece { .. })
             | (Live { .. }, Frame::History { .. } | Frame::SnapshotEnd(_))
             | (
                 Terminal,
                 Frame::History { .. }
                 | Frame::Live { .. }
+                | Frame::LivePiece { .. }
                 | Frame::SnapshotEnd(_)
                 | Frame::Gap { .. }
                 | Frame::Ended(_)
@@ -132,6 +136,7 @@ impl<'stream> StateMachine for ObservationOrder<'stream> {
             transition("history", "history", "history", false),
             transition("history", "cut", "live", false),
             transition("live", "live", "live", false),
+            transition("live", "piece", "live", false),
             transition("history", "gap", "terminal", true),
             transition("history", "ended", "terminal", true),
             transition("history", "result", "terminal", true),
