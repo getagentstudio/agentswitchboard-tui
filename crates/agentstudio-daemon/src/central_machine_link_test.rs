@@ -286,3 +286,91 @@ async fn a_frame_from_another_session_fences_the_daemon_and_ends_the_socket() {
         "{closed:?}"
     );
 }
+
+/// Brings one dialled session to Ready; returns its socket and sync id.
+async fn ready_session(
+    guard: &Guard,
+    central: &FakeCentral,
+    heard: &mut mpsc::UnboundedReceiver<AuthorityLinkEvent>,
+) -> (WebSocketStream<TcpStream>, TicketAuthoritySyncId) {
+    let (mut socket, _, sync) = guard.bounded("the dial", central.accept()).await;
+    send(
+        &mut socket,
+        TicketAuthorityFeedFrame::SyncChunk(whole_snapshot(&sync)),
+    )
+    .await;
+    send(&mut socket, ready(&sync, 0)).await;
+    let event = guard.bounded("ready", heard.recv()).await.unwrap();
+    assert!(
+        matches!(event, AuthorityLinkEvent::Ready { .. }),
+        "{event:?}"
+    );
+    (socket, sync)
+}
+
+#[tokio::test]
+async fn a_frame_that_does_not_decode_fences_the_daemon_at_once_and_the_next_session_is_new() {
+    // Arrange: a ready session.
+    let guard = Guard(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS));
+    let clock = ManualLinkClock::at_unix_ms(1_796_691_000_000);
+    let authority = fenced_authority(&clock);
+    let central = FakeCentral::start().await;
+    let settings = MachineLinkSettings {
+        url: central.url(),
+        machine_token: MachineBearerToken::parse(TOKEN).unwrap(),
+        target_machine_id: v7_text(0x41, 0).parse().unwrap(),
+    };
+    let (events, mut heard) = mpsc::unbounded_channel();
+    let link = tokio::spawn(run_central_machine_link(
+        settings,
+        authority.clone(),
+        move |event: &AuthorityLinkEvent| {
+            let _ = events.send(event.clone());
+        },
+    ));
+    let (mut first, first_sync) = ready_session(&guard, &central, &mut heard).await;
+    let opened = authority.fence().feed_epoch;
+
+    // Act 1: a push carrying an authority change of a kind this daemon does not know (a
+    // revocation it cannot read must not be passed over).
+    let unknown_change = serde_json::json!({
+        "kind": "revocationPush",
+        "syncId": first_sync.as_str(),
+        "streamSeq": 1,
+        "delta": { "kind": "ticketKeyQuarantined", "kid": v7_text(0x61, 0) },
+    });
+    first
+        .send(Message::text(unknown_change.to_string()))
+        .await
+        .unwrap();
+    let first_loss = guard.bounded("the first loss", heard.recv()).await.unwrap();
+    let fenced_after_unknown = authority.fence().feed_epoch;
+    let first_end = guard.bounded("the first socket's end", first.next()).await;
+
+    // Act 2: after the backoff on the daemon's clock, a new session; then corrupt JSON.
+    clock.advance(FIRST_BACKOFF);
+    let (mut second, second_sync) = ready_session(&guard, &central, &mut heard).await;
+    second.send(Message::text("{not json")).await.unwrap();
+    let second_loss = guard
+        .bounded("the second loss", heard.recv())
+        .await
+        .unwrap();
+    let fenced_after_corrupt = authority.fence().feed_epoch;
+    link.abort();
+
+    // Assert: each frame fenced the daemon at once, ended its socket, and the daemon came
+    // back only through a whole new session.
+    assert!(opened.is_some());
+    let malformed = AuthorityLinkEvent::Lost {
+        reason: LinkLoss::MalformedFrame,
+    };
+    assert_eq!(first_loss, malformed);
+    assert_eq!(fenced_after_unknown, None);
+    assert!(
+        matches!(first_end, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
+        "{first_end:?}"
+    );
+    assert_ne!(second_sync, first_sync);
+    assert_eq!(second_loss, malformed);
+    assert_eq!(fenced_after_corrupt, None);
+}

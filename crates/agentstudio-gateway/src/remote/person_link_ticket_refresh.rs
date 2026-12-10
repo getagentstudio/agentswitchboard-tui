@@ -4,8 +4,8 @@
 //! refresh (`SIGHUP`) does the same at once.
 //!
 //! The next ask is due `min(30 s, a quarter of what is left)` before the current ticket's
-//! expiry, on the gateway's one injected clock. A refused or failed ask is told on stderr and
-//! tried again after `RETRY_AFTER`; the ticket on the link keeps its own expiry, after which
+//! expiry, on the gateway's one injected clock; a fresh ticket that is already due waits
+//! `RETRY_AFTER`. A refused or failed ask is told on stderr and tried again after `RETRY_AFTER`; the ticket on the link keeps its own expiry, after which
 //! the daemon releases nothing more under it. Each line printed names the event, never the
 //! ticket.
 
@@ -75,7 +75,13 @@ pub async fn keep_ticket_fresh(
                 // Printed before the send, so the daemon's answer never precedes it.
                 eprintln!("gateway-ticket-refresh-sent");
                 present(issued.ticket);
-                due_unix_ms = refresh_due_unix_ms(clock.now_unix_ms(), issued.expires_at_ms);
+                let now_unix_ms = clock.now_unix_ms();
+                due_unix_ms = refresh_due_unix_ms(now_unix_ms, issued.expires_at_ms);
+                if due_unix_ms <= now_unix_ms {
+                    // A ticket already due (this clock ahead of Central's, or a ticket that
+                    // expires at once) waits like a failed ask, never a hot loop.
+                    due_unix_ms = now_unix_ms.saturating_add(millis(RETRY_AFTER));
+                }
             }
             Err(error) => {
                 eprintln!("gateway-ticket-refresh-refused reason={error}");

@@ -68,3 +68,59 @@ async fn a_fresh_ticket_is_presented_when_its_refresh_comes_due_and_again_when_a
     assert_eq!(asked_for.as_bytes(), b"ticket-2");
     assert_eq!(central.calls().len(), 2);
 }
+
+#[tokio::test]
+async fn a_ticket_that_is_already_due_waits_the_retry_delay_instead_of_asking_again_at_once() {
+    // Arrange: Central's tickets expire before this clock's now (this Mac's clock ahead of
+    // Central's), so every fresh ticket is already due.
+    let clock = ManualLinkClock::at_unix_ms(START_MS);
+    let central = FakePersonCentral::start(
+        answers(START_MS - 1, None),
+        Some(crate::remote::central_person_link::LINK_SUBPROTOCOL),
+        AfterReply::KeepOpen,
+    )
+    .await;
+    let client = Arc::new(CentralPersonLinkClient::new(
+        central.settings(),
+        Arc::new(clock.clone()),
+    ));
+    let (_ask, asked) = mpsc::unbounded_channel();
+    let (presented, mut seen) = mpsc::unbounded_channel();
+    let refreshing = tokio::spawn(keep_ticket_fresh(
+        client,
+        Arc::new(clock.clone()),
+        TicketScope {
+            machine_id: MACHINE.parse().unwrap(),
+            workspace_ids: None,
+        },
+        START_MS - 1,
+        asked,
+        move |ticket: WorkspaceTicketBytes| {
+            let _ = presented.send(ticket);
+        },
+    ));
+
+    // Act: the first ask is due at once; then, with the manual clock standing still, the
+    // guard gives a hot loop time to ask again; then the clock moves by the retry delay.
+    let first = bounded("the first refresh", seen.recv()).await.unwrap();
+    let guard = agentstudio_link_quiche::TokioLinkClock::starting_now(
+        agentstudio_link_quiche::UNREAD_UNIX_ORIGIN_MS,
+    );
+    let quiet = guard.sleep_until(guard.now().after(Duration::from_millis(500)));
+    let while_still = tokio::select! {
+        again = seen.recv() => again,
+        () = quiet => None,
+    };
+    let calls_while_still = central.calls().len();
+    clock.advance(RETRY_AFTER);
+    let after_delay = bounded("the refresh after the delay", seen.recv())
+        .await
+        .unwrap();
+    refreshing.abort();
+
+    // Assert
+    assert_eq!(first.as_bytes(), b"ticket-1");
+    assert!(while_still.is_none(), "asked again with the clock still");
+    assert_eq!(calls_while_still, 1);
+    assert_eq!(after_delay.as_bytes(), b"ticket-2");
+}

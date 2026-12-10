@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use agentstudio_link_quiche::{DaemonAuthority, LinkClock};
 use central_link_protocol::ticket_authority_feed::SubscribeTicketAuthority;
-use central_link_protocol::{DataFrame, FrameDirection, LinkFrame, decode_text, encode_text};
+use central_link_protocol::{
+    DataFrame, FrameDirection, LinkFrame, ProtocolError, decode_text, encode_text,
+};
 use futures_util::{SinkExt as _, StreamExt as _};
 use hyper::header::{AUTHORIZATION, HeaderValue};
 use tokio::net::TcpStream;
@@ -62,6 +64,8 @@ pub enum LinkLoss {
     Silent,
     /// A frame broke the session's order.
     Violation(FeedViolation),
+    /// A text frame did not decode as one of Central's frames for this direction.
+    MalformedFrame,
 }
 
 impl fmt::Display for LinkLoss {
@@ -75,6 +79,7 @@ impl fmt::Display for LinkLoss {
             Self::Transport => formatter.write_str("transport"),
             Self::Silent => formatter.write_str("silent"),
             Self::Violation(violation) => write!(formatter, "violation ({violation})"),
+            Self::MalformedFrame => formatter.write_str("malformed-frame"),
         }
     }
 }
@@ -203,21 +208,25 @@ async fn one_session(
                     None | Some(Ok(Message::Close(_))) => return (reached_ready, LinkLoss::Closed),
                     Some(Err(_)) => return (reached_ready, LinkLoss::Transport),
                     Some(Ok(Message::Text(text))) => text,
-                    Some(Ok(_)) => {
+                    Some(Ok(Message::Pong(_))) => {
                         last_heard = clock.now();
                         continue;
                     }
+                    // Not Central speaking: nothing it says counts as heard.
+                    Some(Ok(_)) => continue,
                 };
-                last_heard = clock.now();
                 match take_text(&mut feed, text.as_str(), authority) {
-                    Ok(true) if !reached_ready => {
-                        reached_ready = true;
-                        report(&AuthorityLinkEvent::Ready { sync_id: feed.sync_id().clone() });
+                    Ok(became_ready) => {
+                        // Only a frame that decoded counts as Central heard.
+                        last_heard = clock.now();
+                        if became_ready && !reached_ready {
+                            reached_ready = true;
+                            report(&AuthorityLinkEvent::Ready { sync_id: feed.sync_id().clone() });
+                        }
                     }
-                    Ok(_) => {}
-                    Err(violation) => {
+                    Err(loss) => {
                         let _closing = outgoing.close().await;
-                        return (reached_ready, LinkLoss::Violation(violation));
+                        return (reached_ready, loss);
                     }
                 }
             }
@@ -235,16 +244,24 @@ async fn one_session(
     }
 }
 
-/// Takes one text frame. A frame that is not part of the feed (Central's `pong`, its
-/// `welcome`, a frame this daemon does not read) changes nothing. Returns whether the
-/// session became whole with this frame.
+/// Takes one text frame. A valid frame that is not part of the feed (Central's `pong`, its
+/// `welcome`, a well-formed call this daemon does not handle) changes nothing. Anything that
+/// does not decode (corrupt JSON, a frame or authority change of a kind this daemon does not
+/// know, a frame for the other direction) may have carried a revocation, so it fences the
+/// daemon at once and ends the session. Returns whether the session became whole with this
+/// frame.
 fn take_text(
     feed: &mut CentralAuthorityFeed,
     text: &str,
     authority: &DaemonAuthority,
-) -> Result<bool, FeedViolation> {
-    let Ok(LinkFrame::Data(data)) = decode_text(text, FrameDirection::ToRouter) else {
-        return Ok(false);
+) -> Result<bool, LinkLoss> {
+    let data = match decode_text(text, FrameDirection::ToRouter) {
+        Ok(LinkFrame::Data(data)) => data,
+        Ok(LinkFrame::Pong) | Err(ProtocolError::UnknownTypedCall { .. }) => return Ok(false),
+        Ok(LinkFrame::Ping) | Err(_) => {
+            fail_closed(authority);
+            return Err(LinkLoss::MalformedFrame);
+        }
     };
     let Ok(frame) = data.into_ticket_authority_frame() else {
         return Ok(false);
@@ -260,7 +277,7 @@ fn take_text(
         }
         FeedOutcome::FailClosed(violation) => {
             fail_closed(authority);
-            Err(violation)
+            Err(LinkLoss::Violation(violation))
         }
     }
 }

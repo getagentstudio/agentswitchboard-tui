@@ -159,10 +159,13 @@ async fn open_socket(settings: &PersonLinkSettings) -> Result<PersonSocket, Pers
         )) => return Err(PersonLinkError::SubprotocolNotEchoed),
         Err(_) => return Err(PersonLinkError::Unreachable),
     };
-    let echoed = response
-        .headers()
-        .get(SEC_WEBSOCKET_PROTOCOL)
-        .is_some_and(|value| value.as_bytes() == LINK_SUBPROTOCOL.as_bytes());
+    // Exactly one `Sec-WebSocket-Protocol` value, and it is `switchboard.v1`: a second or
+    // listed value (say an echoed bearer entry) is refused.
+    let mut protocols = response.headers().get_all(SEC_WEBSOCKET_PROTOCOL).iter();
+    let echoed = matches!(
+        (protocols.next(), protocols.next()),
+        (Some(value), None) if value.as_bytes() == LINK_SUBPROTOCOL.as_bytes()
+    );
     if echoed {
         Ok(socket)
     } else {
@@ -285,25 +288,14 @@ impl CentralPersonLinkClient {
         }
     }
 
+    /// The socket is taken out of `socket` for the whole call and put back only when the call
+    /// ends without breaking it: a call dropped mid-flight (a cancelled `session_list`) drops
+    /// its socket with it, so no half-sent frame or unread reply waits for the next caller.
     async fn call_on(
         &self,
         socket: &mut Option<PersonSocket>,
         request: CentralCall,
     ) -> Result<CentralCallReply, PersonLinkError> {
-        if socket.is_none() {
-            let connect_limit = self
-                .clock
-                .sleep_until(self.clock.now().after(CONNECT_LIMIT));
-            // Boxed: the TLS and WebSocket handshake state is large.
-            let opened = tokio::select! {
-                opened = Box::pin(open_socket(&self.settings)) => opened,
-                () = connect_limit => Err(PersonLinkError::TimedOut),
-            };
-            *socket = Some(opened?);
-        }
-        let Some(open) = socket.as_mut() else {
-            return Err(PersonLinkError::Transport);
-        };
         let correlation_id = self.fresh_correlation_id();
         let call = encode_text(
             &LinkFrame::Data(DataFrame::CallCentral {
@@ -313,13 +305,26 @@ impl CentralPersonLinkClient {
             FrameDirection::ToCentral,
         )
         .map_err(|_| PersonLinkError::RequestRefused)?;
+        let mut open = match socket.take() {
+            Some(open) => open,
+            None => {
+                let connect_limit = self
+                    .clock
+                    .sleep_until(self.clock.now().after(CONNECT_LIMIT));
+                // Boxed: the TLS and WebSocket handshake state is large.
+                tokio::select! {
+                    opened = Box::pin(open_socket(&self.settings)) => opened,
+                    () = connect_limit => Err(PersonLinkError::TimedOut),
+                }?
+            }
+        };
         let call_limit = self.clock.sleep_until(self.clock.now().after(CALL_LIMIT));
         let outcome = tokio::select! {
-            outcome = exchange(open, call, &correlation_id) => outcome,
+            outcome = exchange(&mut open, call, &correlation_id) => outcome,
             () = call_limit => Err(PersonLinkError::TimedOut),
         };
-        if outcome.as_ref().is_err_and(PersonLinkError::ends_socket) {
-            *socket = None;
+        if !outcome.as_ref().is_err_and(PersonLinkError::ends_socket) {
+            *socket = Some(open);
         }
         outcome
     }
