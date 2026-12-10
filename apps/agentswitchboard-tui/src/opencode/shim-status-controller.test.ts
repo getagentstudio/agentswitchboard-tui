@@ -193,6 +193,9 @@ function switchingScreen(options: SwitchingOptions = {}) {
             list: (id: string) =>
               data.session.message.list(id).filter((message) => message !== undefined),
           },
+          // A session the store holds no forms or permissions for yet has none.
+          form: { list: (id: string) => data.session.form.list(id) ?? [] },
+          permission: { list: (id: string) => data.session.permission.list(id) ?? [] },
           // The store may hold a session with no title yet; the plugin reads it as empty.
           get: (id: string) => {
             const stored = data.session.get(id);
