@@ -13,7 +13,10 @@ agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
 agentstudio-link-core = { path = "../agentstudio-link-core" }
 agentstudio-link-quiche = { path = "../agentstudio-link-quiche" }
 agentstudio-link-wire = { path = "../agentstudio-link-wire" }
+base64.workspace = true
 bytes.workspace = true
+uuid = { workspace = true, features = ["serde"] }
+workspace-capability-ticket.workspace = true
 switchboard-session-calls.workspace = true
 switchboard-session-payloads.workspace = true
 workspace-ids.workspace = true

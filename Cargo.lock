@@ -28,12 +28,14 @@ dependencies = [
  "agentstudio-link-wire",
  "agentstudio-test-support",
  "aws-lc-rs",
+ "base64 0.22.1",
  "bytes",
  "futures-util",
  "hegeltest",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "switchboard-session-calls",
@@ -56,6 +58,7 @@ dependencies = [
  "agentstudio-link-quiche",
  "agentstudio-link-wire",
  "agentstudio-test-support",
+ "base64 0.22.1",
  "bytes",
  "futures-util",
  "hegeltest",
@@ -72,6 +75,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "uuid",
+ "workspace-capability-ticket",
  "workspace-ids",
 ]
 
@@ -121,6 +126,7 @@ dependencies = [
  "agentstudio-link-core",
  "agentstudio-link-wire",
  "aws-lc-rs",
+ "base64 0.22.1",
  "boring",
  "futures-util",
  "rcgen",
@@ -3573,6 +3579,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

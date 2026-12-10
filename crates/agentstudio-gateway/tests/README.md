@@ -23,7 +23,11 @@ Central refusing the route as out of scope. `unix_http/session_focus_route_test`
 `session_focus` route over the real socket under each `GatewayScope` (one session, or every
 session of an endpoint) and refuses switch 0 and malformed numbers; `remote/link_session_focus_test`
 proves the link source takes only a newer switch, tells the link at once, and stamps the screen's
-switch on every page ask and follow without ever moving it (R10).
+switch on every page ask and follow without ever moving it (R10). `remote/remote_cli_config_test`
+checks the `--remote-link` launch config: a whole config mapped onto the record dialled, the
+ticket and the readable sessions; the ticket never in a debug print; and each refusal (unknown
+field, relative path, a record that is not a daemon identity, an empty ticket). The
+`--remote-link` process itself is driven in `agentstudio-daemon`'s `cli_live_link` e2e.
 
 `unix_gateway_server::tests::real_gateway_and_effect_attachment_report_pre_cut_gap_without_committing_history`
 runs the gateway client under Bun and needs the `vendors/opencode` submodule checked out with its

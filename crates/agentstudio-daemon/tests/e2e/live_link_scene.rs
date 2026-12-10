@@ -69,7 +69,8 @@ pub const AT_THE_BAR: &str = "s-large";
 /// A session in workspace 0 whose newest item is 600 KiB.
 pub const PAST_THE_BAR: &str = "s-oversized";
 
-fn sessions() -> Vec<FakeSession> {
+/// The far Mac's sessions, as the fake Router keeps them.
+pub fn sessions() -> Vec<FakeSession> {
     let saved = SessionKeeping::Saved;
     let mut at_the_bar = FakeSession::new(AT_THE_BAR, 6, Some(workspace(0)), saved, 2);
     at_the_bar.items.push(sized_item(3, BAR_ITEM_BYTES));

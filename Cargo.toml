@@ -58,6 +58,9 @@ unreachable = "deny"
 unwrap_used = "deny"
 
 [workspace.dependencies]
+# PEM bodies and the daemon and gateway launch configs' key and ticket bytes
+# (gw/DEL-02 CLI wiring); the version the lockfile already carried.
+base64 = "0.22"
 bytes = "1"
 futures-util = "0.3"
 http-body-util = "0.1"

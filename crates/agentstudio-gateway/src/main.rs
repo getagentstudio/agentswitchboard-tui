@@ -5,6 +5,7 @@ use agentstudio_gateway::{
         fixture_session_source::{FixtureSessionSource, fixture_target},
         read_clock::ReadClock,
     },
+    remote::remote_link_launch::run_remote_link,
     session::page_service::ReadLimits,
     unix_http::unix_gateway_server::GatewayServer,
 };
@@ -14,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 const USAGE: &str = "Usage: agentstudio-gateway --fixture-socket <absolute socket path> \
 [--recorded-turns | --oversized-fixture | --fixture-file <path>] \
 [--copy-session-bytes N] [--copy-global-bytes N] [--unloaded-changes N] [--unloaded-change-bytes N] \
-[--page-bytes N] [--endpoint-scope]";
+[--page-bytes N] [--endpoint-scope]\n       agentstudio-gateway --remote-link <absolute config path>";
 
 enum FixtureMode {
     Default,
@@ -73,7 +74,18 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let launch = parse_launch(std::env::args_os().skip(1).collect())?;
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // `--remote-link <config>`: the gateway in front of a daemon on another Mac.
+    if let [flag, config] = arguments.as_slice()
+        && flag == "--remote-link"
+    {
+        return run_remote_link(&PathBuf::from(config)).await;
+    }
+    run_fixture(arguments).await
+}
+
+async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    let launch = parse_launch(arguments)?;
     let mut publish = signal(SignalKind::user_defined1())?;
     let mut reset = signal(SignalKind::user_defined2())?;
     let mut terminate = signal(SignalKind::terminate())?;

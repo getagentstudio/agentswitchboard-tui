@@ -90,6 +90,11 @@ impl Central {
             .to_string()
     }
 
+    /// The ticket signing key's raw ML-DSA-65 public key, as Central's key feed publishes it.
+    pub fn signing_public_key(&self) -> Vec<u8> {
+        self.signing_key.public_key().as_ref().to_vec()
+    }
+
     pub fn key_set(&self) -> ValidatedTicketKeySet {
         ValidatedTicketKeySet::try_new(
             1,
