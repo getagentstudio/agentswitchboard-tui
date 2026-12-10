@@ -47,7 +47,9 @@ impl DaemonLink {
             | DaemonStream::AwaitingPageRequest(decoder)
             | DaemonStream::AwaitingFollowRequest(decoder) => match decoder.feed(bytes) {
                 Ok(frames) => frames,
-                Err(_) => {
+                Err(error) => {
+                    self.stats.frames_refused += 1;
+                    self.stats.last_frame_refusal = Some(error);
                     transport.shutdown_read(stream_id);
                     self.streams.insert(stream_id, DaemonStream::Refused);
                     return;
@@ -68,6 +70,9 @@ impl DaemonLink {
         source: &mut dyn ScriptedSource,
         commands: Vec<DaemonCommand>,
     ) {
+        // The release barrier first: nothing an authority change cut is
+        // written this turn or after (R40, R2).
+        self.release_sweep(transport);
         for command in commands {
             self.command(command, transport);
         }
@@ -115,6 +120,14 @@ impl DaemonLink {
                 && let Ok(accepted) = sent
             {
                 self.history_accepted(write.stream_id, accepted);
+            }
+            if let Ok(accepted) = sent
+                && matches!(
+                    self.streams.get(&write.stream_id),
+                    Some(DaemonStream::ServingFollow)
+                )
+            {
+                self.stats.live_bytes_accepted += accepted as u64;
             }
             match sent {
                 Ok(sent) if sent < write.bytes.len() => {
@@ -165,6 +178,7 @@ impl DaemonLink {
         for stream_id in done {
             self.streams.remove(&stream_id);
             self.page_sessions.remove(&stream_id);
+            self.forget_read_fence(stream_id);
         }
     }
 

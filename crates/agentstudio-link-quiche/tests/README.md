@@ -1,6 +1,7 @@
 # agentstudio-link-quiche tests
 
-- Unit tests sit beside their code as `src/*_test.rs` (the settings receipt).
+- Unit tests sit beside their code as `src/*_test.rs` (the settings receipt,
+  the link clock).
 - `tests/integration/` is V6 (`turmoil_harness`, `turmoil_pages`,
   `turmoil_follows`, `turmoil_fences`): the real `GatewayLink` and
   `DaemonLink` against each other on a Turmoil simulated network. Only the
@@ -26,6 +27,30 @@
     the product build passes the same run; the wrong builds need
     `--features test-support`, without it only the product half runs.
   - Every run prints its `EffectiveQuicheConfigReceipt`.
+- `tests/e2e/` also holds V15 (gw/DEL-08, with pq-cryptography V3/R4/R5),
+  the introduction, on the same stock stack over loopback UDP with both ends
+  in one process:
+  - `v15_harness`: Central's stand-in (real ML-DSA-65 signed tickets,
+    directory records, authority fences) and the scripted Router, which
+    verifies each admitted read's ticket again itself (R2) and counts
+    attempted, verified and admitted reads. `v15_scene`: daemons with real
+    ML-DSA-65 TLS identities, the gateway dialling through
+    `connect_gateway_introduced`, and the shared steps. `raw_link_client`: a
+    test-only QUIC peer, pinned like the gateway, that sends what an honest
+    gateway never would.
+  - `v15_introduction_core` (pin, CertificateVerify, directory currency,
+    stale and unintroduced addresses, no-hint refusals),
+    `v15_negative_controls` (reads before any ticket, the 16 KiB frame
+    bound, a ticket on the wrong stream, an altered ticket, the
+    `trust_gateway_claimed_identity` wrong build, which needs
+    `--features test-support`), `v15_release_barriers` (each authority floor
+    at admission and release, expiry on the clock's own wake, output held at
+    a full window or mid-frame), `v15_replacement_refresh` (live
+    replacement, refresh semantics).
+  - Stand-ins, named: the directory feed is applied in process (not Central's
+    authenticated Person Link subscription), the Router is scripted (not
+    mac-cutover/DEL-15's), and the link's time is one `ManualLinkClock` the
+    case advances. Two physical Macs over Tailnet are not exercised here.
 
 Run (every binary signed by the workspace runner, TeamIdentifier=974QD84WVC):
 

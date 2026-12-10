@@ -19,6 +19,9 @@ pub struct NegativeControls {
     /// After a reconnect, resume the follow from the position witnessed
     /// before the loss instead of a new witnessed baseline.
     pub resume_from_pre_loss_witness: bool,
+    /// The daemon trusts whatever identity the gateway claims: no workspace
+    /// ticket is required or checked before a read (V15's wrong build).
+    pub trust_gateway_claimed_identity: bool,
 }
 
 impl NegativeControls {
@@ -30,6 +33,7 @@ impl NegativeControls {
             without_reconnect_fence: false,
             resume_from_daemon_position: false,
             resume_from_pre_loss_witness: false,
+            trust_gateway_claimed_identity: false,
         }
     }
 

@@ -73,6 +73,20 @@ tokio-util = "0.7"
 # M3 link (gw/DEL-03): stock crates.io tokio-quiche, public interfaces only,
 # no fork (D2, D3, R31).
 tokio-quiche = { version = "=0.23.0", default-features = false }
+# M3 introduction (gw/DEL-08) on the stack pq-cryptography/DEL-02 proved:
+# `boring` is named only because tokio-quiche's public `ConnectionHook`
+# returns a `boring::ssl::SslContextBuilder`; the pin unifies with the boring
+# tokio-quiche resolves. aws-lc-rs verifies ML-DSA-65 ticket signatures and
+# makes the daemon's ML-DSA-65 key; rcgen wraps it in the X.509 carrier.
+boring = { version = "=5.6.1", default-features = false }
+aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["alloc", "non-fips"] }
+# =0.14.10, the version agentstudio-gateway-proof pins: it already generates
+# ML-DSA-65 keys and certificates through aws-lc-rs (PKCS_ML_DSA_65).
+rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
+uuid = { version = "1", default-features = false, features = ["std", "v7"] }
+# Central's ticket v1 codec, key-set validation and authority binding
+# (sessions/DEL-23), pinned to an exact revision.
+workspace-capability-ticket = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "f07314ed819b59e27cb397256229b85e72aa6e38" }
 
 # Test-only pins shared by every crate's Tier 2 (Hegel) and Tier 3 (Turmoil)
 # tests. Crates take them as dev-dependencies: `hegel.workspace = true`

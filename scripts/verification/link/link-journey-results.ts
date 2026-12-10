@@ -1,13 +1,16 @@
 /**
- * The decisions of the gw/DEL-03 link driver, kept apart from its process
- * calls so they can be tested: which journey each test proves, what nextest
- * reported for each test, which seeds the campaigns ran, and whether a
- * binary carries the debug Developer ID signature.
+ * The decisions of the link driver (gw/DEL-03 and gw/DEL-08), kept apart
+ * from its process calls so they can be tested: which journey each test
+ * proves, what nextest reported for each test, which adopted V15 and PQ-V3
+ * cases passed, which seeds the campaigns ran, and whether a binary carries
+ * the debug Developer ID signature.
  */
+
+import { type RequiredCase, requiredCaseOutcomes, requiredCaseProblems } from "./introduction-required-cases.ts";
 
 export const developerIdTeam = "974QD84WVC";
 
-export type JourneyId = "V5" | "V6" | "V8" | "V13" | "supporting";
+export type JourneyId = "V5" | "V6" | "V8" | "V13" | "V15" | "supporting";
 
 /** What each journey proves, from the crates' `tests/README.md` files. */
 export const journeyScope: Readonly<Record<JourneyId, string>> = {
@@ -15,10 +18,19 @@ export const journeyScope: Readonly<Record<JourneyId, string>> = {
   V6: "real GatewayLink and DaemonLink on a Turmoil simulated network, the gateway queue and floor-refusal delivery",
   V8: "stock tokio-quiche 0.23.0 with BBR v2 on loopback UDP: socket boundaries, shaped path, signed peer processes",
   V13: "deliberate wrong builds on real sockets, each failing its owning oracle while the product build passes",
-  supporting: "link-quiche unit tests (transport settings receipt, output queue)",
+  V15: "introduction on loopback UDP in one process: ML-DSA-65 pin and CertificateVerify, workspace tickets, admission and release; injected feed, Router and clock",
+  supporting: "link-quiche unit tests (transport settings receipt, output queue, link clock)",
 };
 
-export const requiredJourneys: readonly JourneyId[] = ["V5", "V6", "V8", "V13"];
+export const requiredJourneys: readonly JourneyId[] = ["V5", "V6", "V8", "V13", "V15"];
+
+/** The e2e modules that hold V15's tests; a test in any other `v15_` module is not placed. */
+export const v15TestModules: readonly string[] = [
+  "v15_introduction_core",
+  "v15_negative_controls",
+  "v15_release_barriers",
+  "v15_replacement_refresh",
+];
 
 /** The journey a test belongs to, or undefined when the driver cannot place it (a failure). */
 export function journeyOf(binaryId: string, testName: string): JourneyId | undefined {
@@ -32,6 +44,7 @@ export function journeyOf(binaryId: string, testName: string): JourneyId | undef
     case "agentstudio-link-quiche::e2e":
       if (testName.startsWith("v8_")) return "V8";
       if (testName.startsWith("v13_")) return "V13";
+      if (v15TestModules.includes(testName.split("::")[0] ?? "")) return "V15";
       return undefined;
     case "agentstudio-link-quiche":
       return "supporting";
@@ -264,6 +277,8 @@ export interface RunEvidence {
   readonly signatureProblems: readonly string[];
   readonly inspected: number;
   readonly requestedSeeds: { readonly hegel?: string; readonly turmoil?: string };
+  /** The adopted cases each named by the tests that prove them. */
+  readonly requiredCases: readonly RequiredCase[];
 }
 
 /** The decision the driver writes and prints for one finished run. */
@@ -275,16 +290,22 @@ export interface RunDecision {
   readonly turmoilSeed?: string;
   /** The journeys' outcome lines, empty unless the run passed. */
   readonly outcomes: readonly string[];
+  /** One line per required case, empty unless the run passed. */
+  readonly cases: readonly string[];
   readonly supporting: string;
-  /** Tests passed across the four journeys, zero unless the run passed. */
+  /** Tests passed across the required journeys, zero unless the run passed. */
   readonly passed: number;
 }
 
 /** Decides one finished run from its evidence: the driver's whole verdict. */
 export function qualifyRun(evidence: RunEvidence): RunDecision {
-  const { tallies, problems: tallyProblems } = tallyJourneys(
-    listedTests(evidence.listing),
-    reportedStatuses(evidence.log),
+  const listed = listedTests(evidence.listing);
+  const statuses = reportedStatuses(evidence.log);
+  const { tallies, problems: tallyProblems } = tallyJourneys(listed, statuses);
+  const caseProblems = requiredCaseProblems(
+    evidence.requiredCases,
+    new Set(listed.map(({ binaryId, testName }) => `${binaryId} ${testName}`)),
+    statuses,
   );
   const hegel = campaignSeed(seedsPrinted(evidence.log, "hegel seed"), evidence.requestedSeeds.hegel, "Hegel");
   const turmoil = campaignSeed(
@@ -300,6 +321,7 @@ export function qualifyRun(evidence: RunEvidence): RunDecision {
     journeys: [
       ...(evidence.nextestExit === 0 ? [] : [`nextest exited ${evidence.nextestExit}`]),
       ...tallyProblems,
+      ...caseProblems,
       ...[hegel.problem, turmoil.problem].filter((problem): problem is string => problem !== undefined),
     ],
   };
@@ -314,6 +336,7 @@ export function qualifyRun(evidence: RunEvidence): RunDecision {
     hegelSeed: hegel.seed,
     turmoilSeed: turmoil.seed,
     outcomes: verdict.printPass ? outcomes : [],
+    cases: verdict.printPass ? requiredCaseOutcomes(evidence.requiredCases) : [],
     supporting: `supporting: ${tallies.supporting.passed}/${tallies.supporting.tests} — ${journeyScope.supporting}`,
     passed: verdict.printPass ? requiredJourneys.reduce((sum, journey) => sum + tallies[journey].passed, 0) : 0,
   };

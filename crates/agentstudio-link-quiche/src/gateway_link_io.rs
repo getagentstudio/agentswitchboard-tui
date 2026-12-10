@@ -11,9 +11,7 @@ use agentstudio_link_wire::{
     LinkMessage, OfferClass, PageStreamReader, SessionRef, StreamHeader, StreamKind,
 };
 
-use super::{
-    CONTROL_READ_OUTPUT_BYTES, Decoded, GatewayLink, GatewayStream, HelloState, LocalWakePageRead,
-};
+use super::{CONTROL_READ_OUTPUT_BYTES, Decoded, GatewayLink, GatewayStream, LocalWakePageRead};
 use crate::link_transport::{BIDI_STREAM_STEP, LinkTransport, TransportError};
 use crate::shim_messages::{GatewayCommand, GatewayOutput};
 
@@ -212,34 +210,6 @@ impl GatewayLink {
         }
     }
 
-    fn control_frame(&mut self, number: ConnectionNumber, frame: LinkFrame) {
-        if frame.connection != number {
-            self.stats.stale_frames_dropped += 1;
-            return;
-        }
-        let output = {
-            let Some(streams) = self.connections.get_mut(&number) else {
-                return;
-            };
-            // The screen hears the hello's answer once per connection: a
-            // repeat from the daemon changes nothing and queues nothing (R14).
-            match (frame.message, streams.hello) {
-                (LinkMessage::HelloAccepted, HelloState::Sent) => {
-                    streams.hello = HelloState::Accepted;
-                    Some(GatewayOutput::HelloAccepted { connection: number })
-                }
-                (LinkMessage::ControlRefused(refusal), HelloState::Sent | HelloState::Accepted) => {
-                    streams.hello = HelloState::Refused;
-                    Some(GatewayOutput::ControlRefused(refusal))
-                }
-                _ => None,
-            }
-        };
-        if let Some(output) = output {
-            self.emit(output);
-        }
-    }
-
     /// Applies one follow frame if it belongs to the follow's current
     /// attempt: this connection, named by the frame, and the stream the
     /// attempt opened. Anything else is dropped and counted. Returns whether
@@ -357,12 +327,6 @@ impl GatewayLink {
         }
     }
 
-    fn hello_accepted(&self, number: ConnectionNumber) -> bool {
-        self.connections
-            .get(&number)
-            .is_some_and(|streams| streams.hello == HelloState::Accepted)
-    }
-
     fn allocate_stream(&mut self, number: ConnectionNumber) -> Option<u64> {
         let streams = self.connections.get_mut(&number)?;
         let stream_id = streams.next_stream;
@@ -385,7 +349,7 @@ impl GatewayLink {
     ) {
         // No new page is asked of the daemon while the screen is still owed
         // an output: the link takes in nothing new until it has caught up.
-        if !self.hello_accepted(number) || !self.owed_outputs.is_empty() {
+        if !self.reads_admitted(number) || !self.owed_outputs.is_empty() {
             return;
         }
         let now = self.now();
@@ -448,7 +412,7 @@ impl GatewayLink {
         number: ConnectionNumber,
         transport: &mut dyn LinkTransport,
     ) {
-        if !self.hello_accepted(number) || transport.peer_streams_left() == 0 {
+        if !self.reads_admitted(number) || transport.peer_streams_left() == 0 {
             return;
         }
         let now = self.now();

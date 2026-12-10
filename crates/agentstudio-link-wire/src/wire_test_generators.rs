@@ -5,7 +5,7 @@
 use hegel::TestCase;
 use hegel::generators as gs;
 
-use crate::wire_messages::RouterFrame;
+use crate::wire_messages::{RouterFrame, WorkspaceTicketBytes};
 
 /// Payloads up to this many bytes are drawn byte by byte; longer ones are
 /// expanded from a drawn seed, so drawing stays fast up to 512 KiB.
@@ -50,6 +50,11 @@ pub(crate) fn varied_bytes(tc: &TestCase, len: usize) -> Vec<u8> {
 /// A Router frame of `len` varied bytes; `len` must be within the frame limit.
 pub(crate) fn varied_frame(tc: &TestCase, len: usize) -> RouterFrame {
     RouterFrame::new(varied_bytes(tc, len)).unwrap()
+}
+
+/// A workspace ticket of `len` varied bytes; `len` must be `1..=16 KiB`.
+pub(crate) fn varied_ticket(tc: &TestCase, len: usize) -> WorkspaceTicketBytes {
+    WorkspaceTicketBytes::new(varied_bytes(tc, len)).unwrap()
 }
 
 /// True when the bytes are not all one value.

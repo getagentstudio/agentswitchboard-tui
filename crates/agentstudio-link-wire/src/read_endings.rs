@@ -30,6 +30,32 @@ pub enum PageRefusalReason {
     UnknownSession,
     /// The request is malformed for its kind.
     BadRequest,
+    /// No workspace ticket has been accepted on this connection yet.
+    TicketRequired,
+    /// The daemon's own identity generation is no longer current.
+    IdentityNotCurrent,
+}
+
+/// Why the daemon refused a `PresentWorkspaceTicket` (pq-cryptography R4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TicketRefusalReason {
+    /// The ticket failed its canonical decoding or structure.
+    Malformed,
+    /// The ML-DSA-65 signature did not verify.
+    InvalidSignature,
+    /// The ticket's time window has passed or is not valid.
+    Expired,
+    /// The signing key was removed, or a fence moved past the ticket.
+    RevokedOrStaleFence,
+    /// The ticket names another organization, machine or person.
+    WrongTarget,
+    /// The daemon's own identity generation is no longer current.
+    IdentityNotCurrent,
+    /// A refresh names another person, organization or machine than the
+    /// grant it would replace.
+    RefreshIdentityMismatch,
+    /// The daemon holds no current authority feed to check against.
+    AuthorityUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,4 +100,9 @@ pub enum StreamRefusal {
     UnknownApplication,
     /// The stream opened before the control hello was accepted.
     BeforeHello,
+    /// A page or follow stream opened before a workspace ticket was accepted
+    /// on this connection; refused at once, never queued.
+    TicketRequired,
+    /// The daemon's own identity generation is no longer current.
+    IdentityNotCurrent,
 }

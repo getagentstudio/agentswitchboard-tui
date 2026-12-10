@@ -2,8 +2,8 @@
 //! Router's frame bytes, which this crate never opens (R5). No message grants,
 //! spends or repays an allowance (R19, D4).
 
-use crate::read_endings::{ControlRefusal, FollowEnd, PageEnd, StreamRefusal};
-use crate::wire_limits::MAX_ROUTER_FRAME_BYTES;
+use crate::read_endings::{ControlRefusal, FollowEnd, PageEnd, StreamRefusal, TicketRefusalReason};
+use crate::wire_limits::{MAX_ROUTER_FRAME_BYTES, MAX_WORKSPACE_TICKET_BYTES};
 
 /// The wire version every message names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -168,6 +168,53 @@ pub struct OversizedRouterFrame {
     pub len: usize,
 }
 
+/// Central's encoded workspace ticket, carried as bytes the link never
+/// opens: present, and at most `MAX_WORKSPACE_TICKET_BYTES` (pq-cryptography
+/// R4). The daemon decodes and verifies it; the wire only bounds it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WorkspaceTicketBytes(Vec<u8>);
+
+impl WorkspaceTicketBytes {
+    /// Wraps a ticket, refusing an empty one or one over the ticket limit.
+    pub fn new(bytes: Vec<u8>) -> Result<Self, InvalidWorkspaceTicket> {
+        if bytes.is_empty() {
+            return Err(InvalidWorkspaceTicket::Empty);
+        }
+        if bytes.len() > MAX_WORKSPACE_TICKET_BYTES {
+            return Err(InvalidWorkspaceTicket::Oversized { len: bytes.len() });
+        }
+        Ok(Self(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Always false: an empty ticket is never made.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for WorkspaceTicketBytes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "WorkspaceTicketBytes({} bytes)", self.0.len())
+    }
+}
+
+/// Why bytes are not a workspace ticket the link carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidWorkspaceTicket {
+    #[error("workspace ticket is empty")]
+    Empty,
+    #[error("workspace ticket of {len} bytes exceeds the 16 KiB limit")]
+    Oversized { len: usize },
+}
+
 /// One live event on a follow: its event number, the follow's own frame
 /// count (a gap is a break in this count, R12) and the Router's frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,6 +246,15 @@ pub enum LinkMessage {
     FollowRequest(FollowRequest),
     FollowEvent(FollowEvent),
     FollowEnd(FollowEnd),
+    /// Gateway to daemon on the control stream, after the hello is accepted
+    /// and the far end proved its key: Central's ticket, first or refreshed.
+    PresentWorkspaceTicket(WorkspaceTicketBytes),
+    /// Daemon to gateway: the ticket verified; reads may begin.
+    WorkspaceTicketAccepted {
+        grant_generation: u64,
+    },
+    /// Daemon to gateway: the ticket was refused, with the reason.
+    WorkspaceTicketRefused(TicketRefusalReason),
 }
 
 /// One frame on the link: every message names its wire version and

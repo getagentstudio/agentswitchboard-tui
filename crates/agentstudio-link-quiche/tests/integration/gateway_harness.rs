@@ -45,6 +45,11 @@ impl LinkClock for HandSetClock {
         LinkInstant::from_millis(self.millis.load(Ordering::SeqCst))
     }
 
+    fn now_unix_ms(&self) -> u64 {
+        // The direct link reads no UTC: the hand-set reading serves both.
+        self.millis.load(Ordering::SeqCst)
+    }
+
     fn sleep_until(&self, _at: LinkInstant) -> LinkSleep {
         // The sans-I/O gateway never waits on time: the test moves the clock
         // and drives each turn itself.

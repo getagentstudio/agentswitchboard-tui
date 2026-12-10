@@ -11,6 +11,9 @@ workspace = true
 
 [dependencies]
 agentstudio-link-wire = { path = "../agentstudio-link-wire" }
+thiserror.workspace = true
+uuid.workspace = true
+workspace-capability-ticket.workspace = true
 
 [dev-dependencies]
 agentstudio-test-support.workspace = true

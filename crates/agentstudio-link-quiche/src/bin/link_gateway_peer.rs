@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use agentstudio_link_quiche::scripted_peer::{argument, parse_profile, scripted_page};
 use agentstudio_link_quiche::{
-    GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs, NegativeControls, TokioLinkClock,
-    connect_gateway,
+    GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs, NegativeControls,
+    SystemLinkClock, connect_gateway,
 };
 use agentstudio_link_wire::wire_limits::MAX_ITEM_BYTES;
 use agentstudio_link_wire::{
@@ -66,7 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let profile = parse_profile(&argument(&arguments, "--profile").unwrap_or_default())
         .ok_or("--profile narrow|wide|tight-shared")?;
     let (gateway, mut outputs) = GatewayHandle::new(
-        Arc::new(TokioLinkClock::starting_now()),
+        Arc::new(SystemLinkClock::starting_now()),
         NegativeControls::none(),
     );
     let (_, receipt) = connect_gateway(&gateway, daemon, profile).await?;

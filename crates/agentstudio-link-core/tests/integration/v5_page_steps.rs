@@ -569,10 +569,16 @@ fn drawn_finish(tc: &TestCase, id: u64) -> (Result<CheckedPage, FramingError>, O
             Some(end),
         )
     };
-    match tc.draw(gs::integers::<u8>().max_value(5)) {
+    match tc.draw(gs::integers::<u8>().max_value(7)) {
         0 => (Ok(generated_page(tc, id)), None),
         1 => ended(PageEnd::Refused {
             reason: PageRefusalReason::NotAdmitted,
+        }),
+        6 => ended(PageEnd::Refused {
+            reason: PageRefusalReason::TicketRequired,
+        }),
+        7 => ended(PageEnd::Refused {
+            reason: PageRefusalReason::IdentityNotCurrent,
         }),
         2 => ended(PageEnd::Refused {
             reason: PageRefusalReason::UnknownSession,

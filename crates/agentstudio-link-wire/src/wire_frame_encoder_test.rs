@@ -4,7 +4,7 @@
 use super::*;
 use crate::wire_frame_decoder::{FramingError, LinkFrameDecoder};
 use crate::wire_limits::MAX_ROUTER_FRAME_BYTES;
-use crate::wire_messages::{ConnectionNumber, StreamHeader, WireVersion};
+use crate::wire_messages::{ConnectionNumber, RouterFrame, StreamHeader, WireVersion};
 
 fn frame(message: LinkMessage) -> LinkFrame {
     LinkFrame {

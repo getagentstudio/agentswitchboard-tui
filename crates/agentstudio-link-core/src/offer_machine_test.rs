@@ -115,6 +115,22 @@ fn cutting_a_lane_keeps_the_rest_of_a_frame_already_partly_written() {
 }
 
 #[test]
+fn a_lane_is_off_a_frame_boundary_only_while_part_of_a_frame_waits() {
+    let mut machine = machine_with_lanes();
+    machine.enqueue(SCREEN_LIVE, vec![1; 100]);
+    let before = machine.has_partial_frame(SCREEN_LIVE);
+    let plan = machine.turn(|_| true);
+    machine.requeue_front(SCREEN_LIVE, plan.writes[0].bytes[40..].to_vec());
+    let mid_frame = machine.has_partial_frame(SCREEN_LIVE);
+    let rest = machine.turn(|_| true);
+
+    assert!(!before, "a whole frame waiting is on a boundary");
+    assert!(mid_frame);
+    assert_eq!(rest.writes[0].bytes, vec![1; 60]);
+    assert!(!machine.has_partial_frame(SCREEN_LIVE));
+}
+
+#[test]
 fn a_command_stream_is_refused_and_changes_nothing() {
     let mut machine = machine_with_lanes();
     let before = format!("{machine:?}");

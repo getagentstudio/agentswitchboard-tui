@@ -95,6 +95,14 @@ impl OfferMachine {
         self.lanes.get(&stream_id).map(|lane| lane.pending_bytes)
     }
 
+    /// True while the lane holds the rest of a frame already partly
+    /// written: the stream is not on a frame boundary.
+    pub fn has_partial_frame(&self, stream_id: u64) -> bool {
+        self.lanes
+            .get(&stream_id)
+            .is_some_and(|lane| lane.front_partial && !lane.pending.is_empty())
+    }
+
     /// Drops everything waiting on a lane (a follow cut off for falling
     /// behind, R14) and returns how many bytes were let go. The rest of a
     /// frame already partly written is kept, so the stream stays on a frame

@@ -10,7 +10,7 @@ use agentstudio_link_core::{
 };
 use agentstudio_link_quiche::{
     DaemonCommand, GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs, NegativeControls,
-    SourceEvent, TokioLinkClock,
+    SourceEvent, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS,
 };
 use agentstudio_link_wire::{EventNumber, FollowEnd};
 
@@ -29,7 +29,7 @@ fn turmoil_link_follow_continues_certified_then_rebases_after_a_reconnect_each_e
     let daemon = start_daemon(&mut sim, router);
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         dial(&gateway).await;
@@ -142,8 +142,10 @@ fn follow_across_a_cut(controls: NegativeControls) -> Vec<u64> {
     let screen_record = Arc::new(Mutex::new(Vec::new()));
     let result = screen_record.clone();
     sim.client("gateway", async move {
-        let (gateway, mut outputs) =
-            GatewayHandle::new(Arc::new(TokioLinkClock::starting_now()), controls);
+        let (gateway, mut outputs) = GatewayHandle::new(
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
+            controls,
+        );
         dial(&gateway).await;
         hello(&mut outputs).await;
         gateway.send(GatewayCommand::OpenFollow {
@@ -306,7 +308,7 @@ fn turmoil_link_a_position_that_can_no_longer_be_read_ends_the_follow_as_start_a
     let daemon = start_daemon(&mut sim, router.clone());
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         dial(&gateway).await;
@@ -410,7 +412,7 @@ fn turmoil_link_a_live_piece_out_of_step_rereads_and_a_loss_during_the_reread_re
     let daemon = start_daemon(&mut sim, router.clone());
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         dial(&gateway).await;
@@ -494,7 +496,7 @@ fn turmoil_link_old_connection_live_data_on_the_new_connection_is_dropped_and_co
     let daemon = start_daemon(&mut sim, router.clone());
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         let first = dial(&gateway).await;

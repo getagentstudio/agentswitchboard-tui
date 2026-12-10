@@ -17,11 +17,14 @@ use agentstudio_link_wire::{
     ApplicationTag, CURRENT_WIRE_VERSION, ConnectionNumber, ControlRefusal, EventNumber, FollowEnd,
     FollowEvent, FollowRequest, FollowStart, LinkFrame, LinkFrameDecoder, LinkMessage, PageEnd,
     PageRequest, RequestId, RouterFrame, SessionRef, StreamHeader, StreamKind, StreamRefusal,
-    WireVersion, encode_link_frame,
+    WireVersion, WorkspaceTicketBytes, encode_link_frame,
 };
+use workspace_capability_ticket::WorkspaceId;
 
+pub use crate::daemon_link_stats::{DaemonStats, HistoryWrite, PageFinish};
 use crate::link_transport::LinkTransport;
 use crate::negative_controls::NegativeControls;
+pub(crate) use daemon_ticket_gate::ConnectionTicketGate;
 
 /// The scripted stand-in for the Router behind the daemon.
 pub trait ScriptedSource: Send + 'static {
@@ -31,6 +34,31 @@ pub trait ScriptedSource: Send + 'static {
     fn cancel_read(&mut self, request: RequestId);
     /// The events after `after` a follow starts with.
     fn follow_from(&mut self, session: &SessionRef, after: EventNumber) -> Vec<SourceEvent>;
+    /// The workspace a session belongs to, which a ticket must grant before
+    /// any read of it; `None` admits no read when the daemon checks tickets.
+    fn session_workspace(&self, _session: &SessionRef) -> Option<WorkspaceId> {
+        None
+    }
+    /// A page read the daemon admitted, with the workspace ticket that
+    /// admitted it (`None` when the daemon checks no tickets). A Router that
+    /// verifies the ticket again itself (R2) overrides this; by default the
+    /// source answers as `read_page`.
+    fn read_page_admitted(
+        &mut self,
+        request: &PageRequest,
+        _ticket: Option<&WorkspaceTicketBytes>,
+    ) -> SourcePage {
+        self.read_page(request)
+    }
+    /// As `read_page_admitted`, for the start of a follow.
+    fn follow_from_admitted(
+        &mut self,
+        session: &SessionRef,
+        after: EventNumber,
+        _ticket: Option<&WorkspaceTicketBytes>,
+    ) -> Vec<SourceEvent> {
+        self.follow_from(session, after)
+    }
 }
 
 /// One page as the source answers it.
@@ -121,64 +149,6 @@ pub enum DaemonCommand {
     },
 }
 
-/// Counters a check can read.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DaemonStats {
-    pub tracked_bytes: usize,
-    pub peak_tracked_bytes: usize,
-    pub refused_versions: u64,
-    pub refused_commands: u64,
-    pub stale_frames_dropped: u64,
-    pub follows_cut_off: u64,
-    pub follows_opened: u64,
-    /// Live events the daemon took from its source, whether or not a follow
-    /// still wanted them: a check counts the turns traffic arrived in by it.
-    pub live_events_taken: u64,
-    /// Every history write's size, to check pieces stay at 16 KiB or less.
-    pub largest_history_write: usize,
-    /// History writes since the last applied switch, in order: the first
-    /// `OFFERED_ORDER_KEPT`, which is what a switch's order is read from.
-    pub offered_order: Vec<HistoryWrite>,
-    /// History writes since the last applied switch past `OFFERED_ORDER_KEPT`,
-    /// counted, not kept.
-    pub history_writes_unrecorded: u64,
-    /// Streams the daemon holds now: open ones and those still finishing.
-    /// A stream it is done with is let go, so this stays near the streams
-    /// open at once however many pages a connection serves (R14).
-    pub streams_held: usize,
-    /// Page sessions the daemon holds now, one per page stream it holds.
-    pub page_sessions_held: usize,
-    /// The switch number the offers follow now, once any was applied.
-    pub applied_switch: Option<u64>,
-    /// History bytes offered to the transport, in all, counted when the
-    /// offer machine chose the write (before the transport took any of it).
-    pub history_bytes_offered: u64,
-    /// Page bytes the transport accepted, per request: counted only after
-    /// `stream_send` returned them as written, so it grows only while that
-    /// page's stream and the connection have credit.
-    pub history_bytes_accepted: BTreeMap<RequestId, u64>,
-    /// Page streams whose last byte and clean finish the transport
-    /// accepted, in order, with the connection each was on.
-    pub page_finishes: Vec<PageFinish>,
-}
-
-/// A page stream the daemon finished: the transport accepted its last byte
-/// and its clean finish on this connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PageFinish {
-    pub connection: Option<ConnectionNumber>,
-    pub request: RequestId,
-}
-
-/// One history write as the daemon made it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HistoryWrite {
-    pub stream_id: u64,
-    /// The write belonged to the session on the screen when it was made.
-    pub on_screen: bool,
-    pub bytes: usize,
-}
-
 #[derive(Debug)]
 enum DaemonStream {
     Opening(LinkFrameDecoder),
@@ -220,11 +190,22 @@ pub struct DaemonLink {
     direct_writes: BTreeMap<u64, Vec<u8>>,
     stats: DaemonStats,
     read_buffer: Vec<u8>,
+    /// Set when the daemon checks workspace tickets (gw/DEL-08).
+    ticket_gate: Option<ConnectionTicketGate>,
 }
 
 impl DaemonLink {
+    /// A link that checks the gateway's workspace ticket before any read.
+    pub(crate) fn with_ticket_gate(controls: NegativeControls, gate: ConnectionTicketGate) -> Self {
+        Self {
+            ticket_gate: Some(gate),
+            ..Self::new(controls)
+        }
+    }
+
     pub fn new(controls: NegativeControls) -> Self {
         Self {
+            ticket_gate: None,
             controls: controls.effective(),
             served_version: CURRENT_WIRE_VERSION,
             connection: None,
@@ -345,6 +326,13 @@ impl DaemonLink {
                     .insert(stream_id, DaemonStream::Control(decoder));
                 self.apply_focus(&focus);
             }
+            (DaemonStream::Control(decoder), LinkMessage::PresentWorkspaceTicket(ticket)) => {
+                self.streams
+                    .insert(stream_id, DaemonStream::Control(decoder));
+                if hello_done {
+                    self.present_ticket(stream_id, &ticket);
+                }
+            }
             (DaemonStream::AwaitingPageRequest(_), LinkMessage::PageRequest(request)) => {
                 self.page_request(stream_id, request, transport, source);
             }
@@ -393,6 +381,13 @@ impl DaemonLink {
             }
             StreamKind::Page | StreamKind::LiveFollow if !hello_done => {
                 self.refuse_stream(stream_id, StreamRefusal::BeforeHello, transport);
+            }
+            StreamKind::Page | StreamKind::LiveFollow if self.ticket_refusal().is_some() => {
+                // Refused at once, never queued: no read waits on a ticket.
+                if let Some(refusal) = self.ticket_refusal() {
+                    self.stats.streams_refused_by_ticket += 1;
+                    self.refuse_stream(stream_id, refusal, transport);
+                }
             }
             StreamKind::Page => {
                 self.streams
@@ -450,7 +445,12 @@ impl DaemonLink {
             agentstudio_link_wire::OfferClass::for_stream(StreamKind::Page, on_screen)
                 .quiche_urgency(),
         );
-        let answer = source.read_page(&request);
+        // Admitted before the source is asked anything: a refused read
+        // never reaches the Router.
+        let answer = match self.admit_read(stream_id, &request.session, source) {
+            Ok(()) => source.read_page_admitted(&request, self.admitting_ticket()),
+            Err(end) => SourcePage::ending(end),
+        };
         self.streams
             .insert(stream_id, DaemonStream::ServingPage(request.request_id));
         self.page_sessions
@@ -511,6 +511,14 @@ impl DaemonLink {
         {
             return;
         }
+        if self
+            .admit_read(stream_id, &request.session, source)
+            .is_err()
+        {
+            // A follow refused at admission ends at once, as over.
+            self.end_refused_follow(stream_id);
+            return;
+        }
         let after = match request.start {
             FollowStart::Fresh => EventNumber(0),
             FollowStart::After { position } => position,
@@ -525,18 +533,29 @@ impl DaemonLink {
             .insert(request.session.clone(), (stream_id, 0));
         self.streams.insert(stream_id, DaemonStream::ServingFollow);
         self.stats.follows_opened += 1;
-        for event in source.follow_from(&request.session, after) {
+        for event in source.follow_from_admitted(&request.session, after, self.admitting_ticket()) {
             self.live(&request.session, event);
         }
     }
 
     fn live(&mut self, session: &SessionRef, event: SourceEvent) {
         self.stats.live_events_taken += 1;
-        let Some((stream_id, frame_count)) = self.follow_lanes.get_mut(session) else {
+        let Some(stream_id) = self
+            .follow_lanes
+            .get(session)
+            .map(|(stream_id, _)| *stream_id)
+        else {
+            return;
+        };
+        if !self.may_release(stream_id) {
+            // Cut at release: the next turn's sweep ends the follow.
+            return;
+        }
+        let Some((_, frame_count)) = self.follow_lanes.get_mut(session) else {
             return;
         };
         *frame_count += 1;
-        let (stream_id, frame_count) = (*stream_id, *frame_count);
+        let frame_count = *frame_count;
         let bytes = self.encode(LinkMessage::FollowEvent(FollowEvent {
             event: event.event,
             frame_count,
@@ -558,3 +577,6 @@ impl DaemonLink {
 
 #[path = "daemon_link_io.rs"]
 mod daemon_link_io;
+
+#[path = "daemon_ticket_gate.rs"]
+mod daemon_ticket_gate;

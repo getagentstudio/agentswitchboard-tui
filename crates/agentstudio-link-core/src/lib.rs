@@ -6,6 +6,7 @@
 //!
 //! There is no credit or allowance ledger anywhere in this crate (D4, R19).
 
+pub mod connection_grant;
 pub mod connection_machine;
 pub mod ended_ids;
 pub mod follow_machine;
@@ -13,6 +14,18 @@ pub mod link_instant;
 pub mod offer_machine;
 pub mod page_effects;
 pub mod page_table;
+pub mod peer_directory;
+
+pub use connection_grant::{
+    AuthorityFeedEpoch, AuthorityFenceState, CapturedWorkspaceGrant, ConnectionGrant,
+    ReadAdmissionRefusal, ReadReleaseFence, ReleaseCutReason, admit_read, check_installable,
+    install_or_refresh, try_release,
+};
+pub use peer_directory::{
+    DirectoryFeedEvent, FeedApplyRefusal, MachineFeedState, MalformedPeerIdentity,
+    PeerDirectoryState, PeerIdentity, PeerIdentityAlgorithm, PeerIdentityNotCurrent,
+    PeerIdentityRecord,
+};
 
 pub use connection_machine::{
     ConnectionEvent, ConnectionMachine, ConnectionState, DataAdmission, RefusedConnectionEvent,

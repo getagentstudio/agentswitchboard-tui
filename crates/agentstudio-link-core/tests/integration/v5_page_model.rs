@@ -51,6 +51,8 @@ pub(crate) const GATEWAY_PAGE_REACH: &[&str] = &[
     "reach: a finish refused as not admitted ends the page unshown",
     "reach: a finish refused as an unknown session ends the page unshown",
     "reach: a finish refused as a bad request ends the page unshown",
+    "reach: a finish refused as ticket required ends the page unshown",
+    "reach: a finish refused as identity not current ends the page unshown",
     "reach: an expired finish ends the page unshown",
     "reach: a bad frame finish fails the page unshown",
     "reach: page handed on whole",
@@ -77,6 +79,12 @@ pub(crate) fn finished_ending_label(end: &PageEnd) -> &'static str {
         PageEnd::Refused {
             reason: PageRefusalReason::BadRequest,
         } => "reach: a finish refused as a bad request ends the page unshown",
+        PageEnd::Refused {
+            reason: PageRefusalReason::TicketRequired,
+        } => "reach: a finish refused as ticket required ends the page unshown",
+        PageEnd::Refused {
+            reason: PageRefusalReason::IdentityNotCurrent,
+        } => "reach: a finish refused as identity not current ends the page unshown",
         PageEnd::Expired => "reach: an expired finish ends the page unshown",
         PageEnd::Failed {
             reason: PageFailureReason::BadFrame,
