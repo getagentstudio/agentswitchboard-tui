@@ -100,19 +100,16 @@ async fn a_ticket_that_is_already_due_waits_the_retry_delay_instead_of_asking_ag
         },
     ));
 
-    // Act: the first ask is due at once; then, with the manual clock standing still, the
-    // guard gives a hot loop time to ask again; then the clock moves by the retry delay.
+    // Act: the first ask is due at once; then the injected clock moves to one millisecond
+    // short of the retry delay, and the loop gets its turns; then the last millisecond.
     let first = bounded("the first refresh", seen.recv()).await.unwrap();
-    let guard = agentstudio_link_quiche::TokioLinkClock::starting_now(
-        agentstudio_link_quiche::UNREAD_UNIX_ORIGIN_MS,
-    );
-    let quiet = guard.sleep_until(guard.now().after(Duration::from_millis(500)));
-    let while_still = tokio::select! {
-        again = seen.recv() => again,
-        () = quiet => None,
-    };
-    let calls_while_still = central.calls().len();
-    clock.advance(RETRY_AFTER);
+    clock.advance(RETRY_AFTER - Duration::from_millis(1));
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    let short_of_delay = seen.try_recv();
+    let calls_short_of_delay = central.calls().len();
+    clock.advance(Duration::from_millis(1));
     let after_delay = bounded("the refresh after the delay", seen.recv())
         .await
         .unwrap();
@@ -120,7 +117,10 @@ async fn a_ticket_that_is_already_due_waits_the_retry_delay_instead_of_asking_ag
 
     // Assert
     assert_eq!(first.as_bytes(), b"ticket-1");
-    assert!(while_still.is_none(), "asked again with the clock still");
-    assert_eq!(calls_while_still, 1);
+    assert!(
+        short_of_delay.is_err(),
+        "asked again before the retry delay"
+    );
+    assert_eq!(calls_short_of_delay, 1);
     assert_eq!(after_delay.as_bytes(), b"ticket-2");
 }
