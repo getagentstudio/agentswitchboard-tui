@@ -12,6 +12,7 @@ use agentstudio_gateway_contract::{
         PluginHitContextRequest, PluginHitContextResponse, PluginOpenHitRequest,
         PluginOpenHitResponse, PluginSearchOpenEvent, PluginSearchRequest, PluginSearchResponse,
     },
+    session_contract::InspectResult,
     session_focus_wire::{
         PluginFocusRequest, PluginFocusResponse, SessionFocusArguments, SessionFocusResult,
     },
@@ -36,6 +37,7 @@ struct LocalFrameSchemas {
     ended: EndedFrame,
     live_piece: LivePieceFrame,
     protocol_error: ProtocolErrorFrame,
+    inspect_result: InspectResult,
     read_page_arguments: ReadPageArguments,
     read_page_reply: ReadPageReply,
     search_arguments: SearchArguments,

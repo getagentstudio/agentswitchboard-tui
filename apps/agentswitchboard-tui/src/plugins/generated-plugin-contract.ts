@@ -21,7 +21,7 @@ export type SearchHitRef = { readonly "historyId": string; readonly "itemId": st
 export type SearchMatchedField = ("userMessage" | "assistantText" | "toolRequest");
 export type HitMatch = ("unchanged" | "changed");
 export type PluginSearchRequest = { readonly "generation": number; readonly "sessionId": string; readonly "words": string };
-export type PluginSearchHit = { readonly "cut": SessionPosition; readonly "depthAtCut": number; readonly "hit": SearchHitRef; readonly "matchedField": SearchMatchedField; readonly "snippet": string };
+export type PluginSearchHit = { readonly "cut"?: (SessionPosition | null); readonly "depthAtCut"?: (number | null); readonly "hit": SearchHitRef; readonly "matchedField": SearchMatchedField; readonly "snippet": string };
 export type PluginSearchOutcome = ({ readonly "hits": readonly (PluginSearchHit)[]; readonly "kind": "hits"; readonly "truncated": boolean } | { readonly "kind": "superseded" } | { readonly "kind": "failed"; readonly "reason": string });
 export type PluginSearchResponse = { readonly "generation": number; readonly "outcome": PluginSearchOutcome };
 export type PluginHitContextRequest = { readonly "hit": SearchHitRef; readonly "sessionId": string };
@@ -29,7 +29,7 @@ export type PluginContextRole = ("user" | "assistant" | "notice");
 export type PluginContextRow = { readonly "isHit": boolean; readonly "messageId": string; readonly "role": PluginContextRole; readonly "text": string };
 export type PluginHitContextOutcome = ({ readonly "hit": HitMatch; readonly "kind": "context"; readonly "rows": readonly (PluginContextRow)[] } | { readonly "kind": "expired" } | { readonly "kind": "failed"; readonly "reason": string });
 export type PluginHitContextResponse = { readonly "outcome": PluginHitContextOutcome };
-export type PluginOpenHitRequest = { readonly "depthAtCut": number; readonly "hit": SearchHitRef; readonly "sessionId": string; readonly "witnessedCutN": DecimalPosition };
+export type PluginOpenHitRequest = { readonly "depthAtCut"?: (number | null); readonly "hit": SearchHitRef; readonly "sessionId": string; readonly "witnessedCutN"?: (DecimalPosition | null) };
 export type PluginOpenHitOutcome = ({ readonly "kind": "armed"; readonly "loadToken": string; readonly "messageId": string } | { readonly "depth": number; readonly "kind": "tooDeep"; readonly "limit": number } | { readonly "kind": "refused"; readonly "reason": string });
 export type PluginOpenHitResponse = { readonly "outcome": PluginOpenHitOutcome };
 export type PluginSearchOpenEvent = ({ readonly "hitDepth": number; readonly "kind": "opened"; readonly "loadToken": string; readonly "messageId": string; readonly "sessionId": string } | { readonly "kind": "declinedTooDeep"; readonly "limit": number; readonly "loadToken": string; readonly "sessionId": string } | { readonly "kind": "retired"; readonly "loadToken": string; readonly "reason": string; readonly "sessionId": string });
@@ -838,61 +838,71 @@ export const pluginWireSchemas = {
     "type": "object",
     "properties": {
       "cut": {
-        "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
-        "oneOf": [
+        "anyOf": [
           {
-            "type": "object",
-            "properties": {
-              "event": {
-                "type": "string",
-                "maxLength": 20,
-                "minLength": 1,
-                "pattern": "^(0|[1-9][0-9]*)$"
+            "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "event": {
+                    "type": "string",
+                    "maxLength": 20,
+                    "minLength": 1,
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
+                  "historyId": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "const": "savedHistory"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "historyId",
+                  "event"
+                ]
               },
-              "historyId": {
-                "type": "string"
-              },
-              "kind": {
-                "type": "string",
-                "const": "savedHistory"
+              {
+                "type": "object",
+                "properties": {
+                  "event": {
+                    "type": "string",
+                    "maxLength": 20,
+                    "minLength": 1,
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "const": "inMemoryRun"
+                  },
+                  "routerRunId": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "routerRunId",
+                  "event"
+                ]
               }
-            },
-            "additionalProperties": false,
-            "required": [
-              "kind",
-              "historyId",
-              "event"
             ]
           },
           {
-            "type": "object",
-            "properties": {
-              "event": {
-                "type": "string",
-                "maxLength": 20,
-                "minLength": 1,
-                "pattern": "^(0|[1-9][0-9]*)$"
-              },
-              "kind": {
-                "type": "string",
-                "const": "inMemoryRun"
-              },
-              "routerRunId": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "kind",
-              "routerRunId",
-              "event"
-            ]
+            "type": "null"
           }
         ]
       },
       "depthAtCut": {
-        "description": "1 is the newest whole message.",
-        "type": "integer",
+        "description": "How deep the hit's message sat at `cut`; 1 is the newest. Absent when the source\nmeasured no depth (a Router search over the link).",
+        "type": [
+          "integer",
+          "null"
+        ],
         "format": "uint32",
         "minimum": 0
       },
@@ -937,6 +947,7 @@ export const pluginWireSchemas = {
         ]
       },
       "snippet": {
+        "description": "Empty when the source sent no snippet for this hit.",
         "type": "string"
       }
     },
@@ -944,9 +955,7 @@ export const pluginWireSchemas = {
     "required": [
       "hit",
       "matchedField",
-      "snippet",
-      "depthAtCut",
-      "cut"
+      "snippet"
     ]
   },
   "PluginSearchOutcome": {
@@ -960,61 +969,71 @@ export const pluginWireSchemas = {
               "type": "object",
               "properties": {
                 "cut": {
-                  "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
-                  "oneOf": [
+                  "anyOf": [
                     {
-                      "type": "object",
-                      "properties": {
-                        "event": {
-                          "type": "string",
-                          "maxLength": 20,
-                          "minLength": 1,
-                          "pattern": "^(0|[1-9][0-9]*)$"
+                      "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "event": {
+                              "type": "string",
+                              "maxLength": 20,
+                              "minLength": 1,
+                              "pattern": "^(0|[1-9][0-9]*)$"
+                            },
+                            "historyId": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "const": "savedHistory"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "historyId",
+                            "event"
+                          ]
                         },
-                        "historyId": {
-                          "type": "string"
-                        },
-                        "kind": {
-                          "type": "string",
-                          "const": "savedHistory"
+                        {
+                          "type": "object",
+                          "properties": {
+                            "event": {
+                              "type": "string",
+                              "maxLength": 20,
+                              "minLength": 1,
+                              "pattern": "^(0|[1-9][0-9]*)$"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "const": "inMemoryRun"
+                            },
+                            "routerRunId": {
+                              "type": "string"
+                            }
+                          },
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "routerRunId",
+                            "event"
+                          ]
                         }
-                      },
-                      "additionalProperties": false,
-                      "required": [
-                        "kind",
-                        "historyId",
-                        "event"
                       ]
                     },
                     {
-                      "type": "object",
-                      "properties": {
-                        "event": {
-                          "type": "string",
-                          "maxLength": 20,
-                          "minLength": 1,
-                          "pattern": "^(0|[1-9][0-9]*)$"
-                        },
-                        "kind": {
-                          "type": "string",
-                          "const": "inMemoryRun"
-                        },
-                        "routerRunId": {
-                          "type": "string"
-                        }
-                      },
-                      "additionalProperties": false,
-                      "required": [
-                        "kind",
-                        "routerRunId",
-                        "event"
-                      ]
+                      "type": "null"
                     }
                   ]
                 },
                 "depthAtCut": {
-                  "description": "1 is the newest whole message.",
-                  "type": "integer",
+                  "description": "How deep the hit's message sat at `cut`; 1 is the newest. Absent when the source\nmeasured no depth (a Router search over the link).",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
                   "format": "uint32",
                   "minimum": 0
                 },
@@ -1059,6 +1078,7 @@ export const pluginWireSchemas = {
                   ]
                 },
                 "snippet": {
+                  "description": "Empty when the source sent no snippet for this hit.",
                   "type": "string"
                 }
               },
@@ -1066,9 +1086,7 @@ export const pluginWireSchemas = {
               "required": [
                 "hit",
                 "matchedField",
-                "snippet",
-                "depthAtCut",
-                "cut"
+                "snippet"
               ]
             }
           },
@@ -1139,61 +1157,71 @@ export const pluginWireSchemas = {
                   "type": "object",
                   "properties": {
                     "cut": {
-                      "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
-                      "oneOf": [
+                      "anyOf": [
                         {
-                          "type": "object",
-                          "properties": {
-                            "event": {
-                              "type": "string",
-                              "maxLength": 20,
-                              "minLength": 1,
-                              "pattern": "^(0|[1-9][0-9]*)$"
+                          "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "event": {
+                                  "type": "string",
+                                  "maxLength": 20,
+                                  "minLength": 1,
+                                  "pattern": "^(0|[1-9][0-9]*)$"
+                                },
+                                "historyId": {
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "type": "string",
+                                  "const": "savedHistory"
+                                }
+                              },
+                              "additionalProperties": false,
+                              "required": [
+                                "kind",
+                                "historyId",
+                                "event"
+                              ]
                             },
-                            "historyId": {
-                              "type": "string"
-                            },
-                            "kind": {
-                              "type": "string",
-                              "const": "savedHistory"
+                            {
+                              "type": "object",
+                              "properties": {
+                                "event": {
+                                  "type": "string",
+                                  "maxLength": 20,
+                                  "minLength": 1,
+                                  "pattern": "^(0|[1-9][0-9]*)$"
+                                },
+                                "kind": {
+                                  "type": "string",
+                                  "const": "inMemoryRun"
+                                },
+                                "routerRunId": {
+                                  "type": "string"
+                                }
+                              },
+                              "additionalProperties": false,
+                              "required": [
+                                "kind",
+                                "routerRunId",
+                                "event"
+                              ]
                             }
-                          },
-                          "additionalProperties": false,
-                          "required": [
-                            "kind",
-                            "historyId",
-                            "event"
                           ]
                         },
                         {
-                          "type": "object",
-                          "properties": {
-                            "event": {
-                              "type": "string",
-                              "maxLength": 20,
-                              "minLength": 1,
-                              "pattern": "^(0|[1-9][0-9]*)$"
-                            },
-                            "kind": {
-                              "type": "string",
-                              "const": "inMemoryRun"
-                            },
-                            "routerRunId": {
-                              "type": "string"
-                            }
-                          },
-                          "additionalProperties": false,
-                          "required": [
-                            "kind",
-                            "routerRunId",
-                            "event"
-                          ]
+                          "type": "null"
                         }
                       ]
                     },
                     "depthAtCut": {
-                      "description": "1 is the newest whole message.",
-                      "type": "integer",
+                      "description": "How deep the hit's message sat at `cut`; 1 is the newest. Absent when the source\nmeasured no depth (a Router search over the link).",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
                       "format": "uint32",
                       "minimum": 0
                     },
@@ -1238,6 +1266,7 @@ export const pluginWireSchemas = {
                       ]
                     },
                     "snippet": {
+                      "description": "Empty when the source sent no snippet for this hit.",
                       "type": "string"
                     }
                   },
@@ -1245,9 +1274,7 @@ export const pluginWireSchemas = {
                   "required": [
                     "hit",
                     "matchedField",
-                    "snippet",
-                    "depthAtCut",
-                    "cut"
+                    "snippet"
                   ]
                 }
               },
@@ -1578,11 +1605,14 @@ export const pluginWireSchemas = {
     ]
   },
   "PluginOpenHitRequest": {
-    "description": "Ask to open a hit in the transcript. Only hits at most 600 messages deep at the search's\ncut may be opened (`A16`); the shim arms one bounded first response for one native load.",
+    "description": "Ask to open a hit in the transcript. Only hits at most 600 messages deep may be opened\n(`A16`); the shim arms one bounded first response for one native load. A hit whose depth\nthe search measured is refused up front past the limit; one without a measured depth is\narmed, and the Gateway's newest-through-hit read decides its depth at the fresh cut.",
     "type": "object",
     "properties": {
       "depthAtCut": {
-        "type": "integer",
+        "type": [
+          "integer",
+          "null"
+        ],
         "format": "uint32",
         "minimum": 0
       },
@@ -1621,18 +1651,24 @@ export const pluginWireSchemas = {
         "type": "string"
       },
       "witnessedCutN": {
-        "type": "string",
-        "maxLength": 20,
-        "minLength": 1,
-        "pattern": "^(0|[1-9][0-9]*)$"
+        "description": "The cut the depth was measured at.",
+        "anyOf": [
+          {
+            "type": "string",
+            "maxLength": 20,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "additionalProperties": false,
     "required": [
       "sessionId",
-      "hit",
-      "depthAtCut",
-      "witnessedCutN"
+      "hit"
     ]
   },
   "PluginOpenHitOutcome": {

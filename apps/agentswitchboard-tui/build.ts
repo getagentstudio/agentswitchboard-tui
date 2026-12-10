@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { createSolidTransformPlugin } from "../../vendors/opencode/packages/tui/node_modules/@opentui/solid/scripts/solid-plugin.js";
+import { stage1PluginSourceFiles } from "./src/plugins/plugin-materializer.ts";
 
 const output = process.argv[2];
 if (!output || !isAbsolute(output)) {
@@ -29,22 +30,12 @@ const embeddedStage1PluginFiles: Bun.BunPlugin = {
   name: "embedded-stage1-plugin-files",
   setup(build): void {
     build.onLoad({ filter: /[/\\]src[/\\]plugins[/\\]plugin-materializer\.ts$/ }, () => {
-      const files = {
-        "generated-plugin-contract.ts": readFileSync(
-          join(pluginsRoot, "generated-plugin-contract.ts"),
-          "utf8",
-        ),
-        "canonical-projection.ts": readFileSync(join(pluginsRoot, "canonical-projection.ts"), "utf8"),
-        "search-plugin.ts": readFileSync(join(pluginsRoot, "search-plugin.ts"), "utf8"),
-        "switchboard-stage1/plugin-logic.ts": readFileSync(
-          join(pluginsRoot, "switchboard-stage1/plugin-logic.ts"),
-          "utf8",
-        ),
-        "switchboard-stage1/tui.tsx": readFileSync(
-          join(pluginsRoot, "switchboard-stage1/tui.tsx"),
-          "utf8",
-        ),
-      };
+      const files = Object.fromEntries(
+        stage1PluginSourceFiles.map((relativePath) => [
+          relativePath,
+          readFileSync(join(pluginsRoot, relativePath), "utf8"),
+        ]),
+      );
       return {
         loader: "ts",
         contents: `

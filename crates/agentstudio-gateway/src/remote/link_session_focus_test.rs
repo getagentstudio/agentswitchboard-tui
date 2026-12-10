@@ -7,6 +7,7 @@ use agentstudio_link_wire::ConnectionNumber;
 
 use super::*;
 use crate::remote::link_page_calls::tests::{carried, fixture};
+use crate::remote::link_session_addresses::FixedLinkSessions;
 
 fn target(session_id: &str) -> SessionRef {
     SessionRef {

@@ -28,7 +28,7 @@ enum TerminalFault {
 const END: &str = r#"{"kind":"observationEnd","end":{"kind":"ended","reason":"completed"}}"#;
 const BAD_NESTED: &str =
     r#"{"kind":"observationEnd","end":{"kind":"ended","reason":"completed","hidden":true}}"#;
-const WRONG_MODE: &str = r#"{"kind":"inspectResult","result":{"target":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"claude-local"},"sessionId":"ses_fixture"},"state":"idle","capabilities":{"load":false,"resume":false,"close":false,"list":false,"steer":false,"modes":false,"configOptions":false,"elicitation":false,"usage":false,"promptContent":{"image":false,"audio":false,"embeddedContext":false},"authStatus":{"kind":"notReported"}},"history":"available"}}"#;
+const WRONG_MODE: &str = r#"{"kind":"inspectResult","result":{"target":{"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"claude-local"},"sessionId":"ses_fixture"},"readiness":{"kind":"live","historyId":"history-1","savedHead":"9007199254740993","routerRunId":"run-1"},"history":"available"}}"#;
 const BAD_FIRST: &str = r#"{"kind":"observationItem","item":{"kind":"history","cursor":{"epoch":1,"sequence":2},"record":{"sequence":1,"event":{"kind":"itemCompleted","itemId":"one"}}}}"#;
 
 async fn independently_written_response(fault: TerminalFault) {
@@ -195,7 +195,8 @@ async fn exercise_closed_reply(
 ) -> Result<(), SessionSourceError> {
     use agentstudio_gateway_contract::{
         observation_records::{Cursor, SessionObservation, TranscriptEvent, TranscriptItemKind},
-        session_contract::{FixtureAuthStatus, InspectArguments},
+        session_contract::{InspectArguments, SessionReadiness},
+        session_read_wire::DecimalPosition,
     };
 
     let (server, certificate) = proof_server("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -274,10 +275,14 @@ async fn exercise_closed_reply(
                     })
                     .await?;
                 assert_eq!(result.target, fixture_target());
-                assert!(matches!(
-                    result.capabilities.auth_status,
-                    FixtureAuthStatus::NotReported
-                ));
+                assert_eq!(
+                    result.readiness,
+                    SessionReadiness::Live {
+                        history_id: "history-1".to_owned(),
+                        saved_head: DecimalPosition(9_007_199_254_740_993),
+                        router_run_id: "run-1".to_owned(),
+                    }
+                );
             }
         }
         Ok(())
@@ -310,13 +315,13 @@ async fn history_rejects_an_unknown_field_inside_the_item_kind() {
 }
 
 #[tokio::test]
-async fn inspect_rejects_an_unknown_field_inside_the_auth_status() {
+async fn inspect_rejects_an_unknown_field_inside_the_readiness() {
     exercise_closed_reply(ReplyMode::Inspect, WRONG_MODE.into())
         .await
         .unwrap();
     let extra = WRONG_MODE.replacen(
-        r#"{"kind":"notReported"}"#,
-        r#"{"kind":"notReported","unexpected":true}"#,
+        r#""routerRunId":"run-1"}"#,
+        r#""routerRunId":"run-1","unexpected":true}"#,
         1,
     );
     assert!(matches!(

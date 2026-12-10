@@ -19,7 +19,8 @@ use std::time::Duration;
 
 use agentstudio_daemon::daemon_bridge_server::{DaemonBridgeConfig, DaemonBridgeServer};
 use agentstudio_daemon::session_workspace_directory::FixedSessionWorkspaces;
-use agentstudio_gateway::remote::link_session_source::{FixedLinkSessions, LinkSessionSource};
+use agentstudio_gateway::remote::link_session_addresses::FixedLinkSessions;
+use agentstudio_gateway::remote::link_session_source::LinkSessionSource;
 use agentstudio_gateway::session::session_source::{
     ObservationStream, SourcePageRequest, SourcePageSelector,
 };

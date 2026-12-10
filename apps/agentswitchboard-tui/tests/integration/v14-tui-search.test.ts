@@ -42,9 +42,15 @@ function deepSession(): FixtureItem[] {
   });
 }
 
-/** Oracle: no hit deeper than the search-open limit is offered for opening (R37, A16). */
+/**
+ * Oracle: the local Gateway measures every hit's depth, and no hit deeper than the search-open
+ * limit is offered for opening (R37, A16).
+ */
 function noDeepHitOffered(hits: readonly HitView[]): boolean {
-  return hits.every((view) => view.hit.depthAtCut <= SEARCH_OPEN_DEPTH_LIMIT || view.open === "tooDeep");
+  return hits.every(
+    (view) =>
+      view.hit.depthAtCut != null && (view.hit.depthAtCut <= SEARCH_OPEN_DEPTH_LIMIT || view.open === "tooDeep"),
+  );
 }
 
 function shimRpc(screen: ScreenComposition): SearchRpc {

@@ -7,9 +7,9 @@ use agentstudio_gateway::{
 use agentstudio_gateway_contract::{
     observation_records::{Cursor, EndReason, SessionObservation},
     session_contract::{
-        FixtureCapabilities, HistoryAvailability, InspectArguments, InspectResult,
-        ObserveArguments, ProviderState,
+        HistoryAvailability, InspectArguments, InspectResult, ObserveArguments, SessionReadiness,
     },
+    session_read_wire::DecimalPosition,
 };
 use agentstudio_gateway_proof::{
     endpoint_config::{SERVER_NAME, proof_client, proof_server},
@@ -33,8 +33,10 @@ impl SessionSource for RecordingSource {
     ) -> Result<InspectResult, SessionSourceError> {
         Ok(InspectResult {
             target: request.target,
-            state: ProviderState::Idle,
-            capabilities: FixtureCapabilities::default(),
+            readiness: SessionReadiness::SavedNotLoaded {
+                history_id: "recorded-history".to_owned(),
+                saved_head: DecimalPosition(0),
+            },
             history: HistoryAvailability::Available,
         })
     }

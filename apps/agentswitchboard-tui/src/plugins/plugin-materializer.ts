@@ -1,11 +1,16 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-const sourceFiles = [
+/**
+ * Every file the Stage 1 plugin loads, relative to `src/plugins`: its entry and each file it
+ * imports by relative path. The one list both this materializer and the compiled build embed.
+ */
+export const stage1PluginSourceFiles = [
   "generated-plugin-contract.ts",
   "canonical-projection.ts",
   "search-plugin.ts",
   "switchboard-stage1/plugin-logic.ts",
+  "switchboard-stage1/plugin-wire-guards.ts",
   "switchboard-stage1/tui.tsx",
 ] as const;
 
@@ -17,7 +22,7 @@ const sourceFiles = [
  */
 export function materializeStage1Plugin(parentDirectory: string): string {
   const root = join(parentDirectory, "plugins");
-  for (const relativePath of sourceFiles) {
+  for (const relativePath of stage1PluginSourceFiles) {
     const source = readFileSync(join(import.meta.dirname, relativePath), "utf8");
     const target = join(root, relativePath);
     mkdirSync(dirname(target), { recursive: true, mode: 0o700 });

@@ -167,6 +167,34 @@ describe("Search-open first response bound to one native load (R22, R37, A16)", 
     ]);
   });
 
+  test("a remote hit with no measured depth is armed, opened at the depth the fresh cut measured, or declined past 600", async (): Promise<void> => {
+    // Arrange: two hits a Router search found, neither with a depth: u651 is 50 deep, u50 is 651 deep.
+    const h = harness(userRecords(700));
+    const unmeasured = (place: number) =>
+      h.gate.armSearchOpen({ sessionId: "ses_open", hit: hitRef(place) }, `msg_u${place}`);
+
+    // Act: open the shallow hit, then the deep one.
+    const shallow = unmeasured(651);
+    if (shallow.kind !== "armed") throw new Error("expected an arm");
+    const first = h.gate.handlePageRequest({ limit: 200, order: "desc" });
+    h.gate.receiveWitnessAck({ ...(await nextBegin(h, 1)), accepted: true, loadToken: shallow.loadToken });
+    const opened = await first;
+    const deep = unmeasured(50);
+    if (deep.kind !== "armed") throw new Error("expected an arm");
+    const second = h.gate.handlePageRequest({ limit: 200, order: "desc" });
+    h.gate.receiveWitnessAck({ ...(await nextBegin(h, 2)), accepted: true, loadToken: deep.loadToken });
+    const declined = await second;
+
+    // Assert
+    expect(opened.data).toHaveLength(50);
+    expect(declined.data).toHaveLength(200);
+    expect(h.calls.map((call) => call.selector.kind)).toEqual(["newestThroughHit", "newestThroughHit", "newest"]);
+    expect(h.openEvents).toEqual([
+      { kind: "opened", sessionId: "ses_open", loadToken: shallow.loadToken, messageId: "msg_u651", hitDepth: 50 },
+      { kind: "declinedTooDeep", sessionId: "ses_open", loadToken: deep.loadToken, limit: 600 },
+    ]);
+  });
+
   test("an arm its load did not claim within the expiry on the gate's clock retires and the load gets an ordinary page", async (): Promise<void> => {
     const h = harness(userRecords(30));
     const armed = arm(h.gate, 5, 26);

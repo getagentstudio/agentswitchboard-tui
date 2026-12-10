@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     fixture_history::{items_as_of, messages_newest_first, searchable_text, snippet_around},
-    fixture_pages::{history_id, page_outcome},
+    fixture_pages::{history_id, page_outcome, router_run_id},
     fixture_script::{FixtureFile, ReadTiming},
     read_clock::ReadClock,
 };
@@ -27,8 +27,8 @@ use agentstudio_gateway_contract::{
         SessionObservation, TranscriptEvent, TranscriptItem, TranscriptItemKind,
     },
     session_contract::{
-        EndpointRef, FixtureCapabilities, HistoryAvailability, InspectArguments, InspectResult,
-        ObserveArguments, ProviderState, SessionRef,
+        EndpointRef, HistoryAvailability, InspectArguments, InspectResult, ObserveArguments,
+        SessionReadiness, SessionRef,
     },
     session_read_wire::{DecimalPosition, SearchHit, SearchHitRef, SessionPosition},
 };
@@ -341,11 +341,15 @@ impl SessionSource for Arc<FixtureSessionSource> {
         request: InspectArguments,
     ) -> Result<InspectResult, SessionSourceError> {
         require_fixture_target(&request.target)?;
+        let (cursor, _) = self.snapshot()?;
         eprintln!("fixture-inspect session={FIXTURE_SESSION_ID}");
         Ok(InspectResult {
             target: request.target,
-            state: ProviderState::Idle,
-            capabilities: FixtureCapabilities::default(),
+            readiness: SessionReadiness::Live {
+                history_id: history_id(cursor.epoch),
+                saved_head: DecimalPosition(cursor.sequence),
+                router_run_id: router_run_id(cursor.epoch),
+            },
             history: HistoryAvailability::Available,
         })
     }
@@ -504,12 +508,12 @@ impl SessionSource for Arc<FixtureSessionSource> {
                     revision: DecimalPosition(saved.revision),
                 },
                 matched_field: field,
-                snippet,
-                depth_at_cut: depth,
-                cut: SessionPosition::SavedHistory {
+                snippet: Some(snippet),
+                depth_at_cut: Some(depth),
+                cut: Some(SessionPosition::SavedHistory {
                     history_id: history_id(cursor.epoch),
                     event: DecimalPosition(cursor.sequence),
-                },
+                }),
             });
         }
         held.answer(&format!("words={words:?} hits={matched}"));

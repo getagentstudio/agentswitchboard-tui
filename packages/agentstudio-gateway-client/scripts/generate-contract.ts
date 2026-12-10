@@ -19,6 +19,26 @@ function routerReadSource(name: string): Record<string, unknown> {
   return records(JSON.parse(readFileSync(join(routerReadDirectory, name), "utf8")));
 }
 
+/** `document` with only `root` and the definitions it reaches, as a document of `$defs`. */
+function definitionsReachableFrom(
+  document: Record<string, unknown>,
+  root: string,
+): Record<string, unknown> {
+  const definitions = records(document["$defs"] ?? {});
+  const reached: Record<string, unknown> = {};
+  const pending = [root];
+  for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
+    if (Object.hasOwn(reached, name)) continue;
+    const node = definitions[name];
+    if (node === undefined) throw new Error(`Missing $defs entry ${name}`);
+    reached[name] = node;
+    for (const match of JSON.stringify(node).matchAll(/"#\/\$defs\/([A-Za-z0-9_]+)"/g)) {
+      if (match[1] !== undefined) pending.push(match[1]);
+    }
+  }
+  return { $defs: reached };
+}
+
 function definitionNames(
   document: Record<string, unknown>,
   prefix: string,
@@ -266,7 +286,9 @@ function inlinePluginJsonSchema(
 }
 
 const router = source("router-success-schemas.json");
-const inspect = records(router.provider_session_inspect);
+// Only the adopted session address is taken from the Router's inspect schema: it checks every
+// target the client sends. The inspect result itself is the Gateway's own (`local-frames.json`).
+const sessionTarget = definitionsReachableFrom(records(router.provider_session_inspect), "SessionRef");
 const observe = records(router.events_observe);
 const local = source("local-frames.json");
 
@@ -301,15 +323,15 @@ const generated = [
   `export const RouterInspectResponse = ${schema(routerInspectResponseDoc, "RouterInspectResDef", routerOpts)};`,
   definitionNames(routerWaitingApprovalsDoc, "RouterWaitingDef", routerOpts),
   `export const RouterWaitingApprovalsResponse = ${schema(routerWaitingApprovalsDoc, "RouterWaitingDef", routerOpts)};`,
-  definitionNames(inspect, "Inspect"),
+  definitionNames(sessionTarget, "Target"),
   definitionNames(observe, "Observe"),
   definitionNames(local, "Local", {
     externalRefs: { Item: "RouterItem", FollowFrame: "RouterFollowFrame" },
     useExactU64: true,
   }),
-  `export const InspectSession = ${schema(inspect, "Inspect")};`,
+  "export const InspectSession = LocalInspectResult;",
   `export const BoundedObservation = ${schema(observe, "Observe")};`,
-  "export const SessionRef = InspectSessionRef;",
+  "export const SessionRef = TargetSessionRef;",
   "export const EnvelopeRefusal = LocalEnvelopeRefusal;",
   "export const OrderedRecord = LocalOrderedRecord;",
   "export const ItemFrame = LocalItemFrame;",

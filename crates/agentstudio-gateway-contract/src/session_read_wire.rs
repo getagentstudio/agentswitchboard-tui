@@ -5,11 +5,12 @@
 //! Router `Item`s of one message (one user item, one assistant group, or one session notice),
 //! oldest first. Converting those items into OpenCode rows stays with the TUI shim.
 
-use std::{borrow::Cow, fmt, str::FromStr};
+use std::borrow::Cow;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Serialize};
 
+pub use crate::decimal_position::DecimalPosition;
 use crate::{observation_records::RawRouterItem, session_contract::SessionRef};
 
 /// Most whole messages an ordinary screen page may hold (`R35`).
@@ -20,59 +21,6 @@ pub const SEARCH_OPEN_MESSAGE_LIMIT: u32 = 600;
 pub const SEARCH_HIT_LIMIT: u32 = 50;
 /// Search words: 1 to 4096 UTF-8 bytes without NUL (adopted `SearchWords`).
 pub const SEARCH_WORDS_MAX_BYTES: usize = 4096;
-
-/// An exact unsigned position written as decimal text, like the adopted `IssuedPosition`
-/// and `ItemOrder`, so a 64-bit value never loses precision in a JavaScript reader.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct DecimalPosition(pub u64);
-
-impl fmt::Display for DecimalPosition {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl FromStr for DecimalPosition {
-    type Err = &'static str;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let canonical = text == "0" || (!text.starts_with('0') && !text.is_empty());
-        if !canonical || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err("position must be canonical decimal digits");
-        }
-        text.parse::<u64>()
-            .map(Self)
-            .map_err(|_| "position exceeds 64 bits")
-    }
-}
-
-impl Serialize for DecimalPosition {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for DecimalPosition {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse().map_err(de::Error::custom)
-    }
-}
-
-impl JsonSchema for DecimalPosition {
-    fn schema_name() -> Cow<'static, str> {
-        "DecimalPosition".into()
-    }
-
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 20,
-            "pattern": "^(0|[1-9][0-9]*)$"
-        })
-    }
-}
 
 /// The search words a reader sends: 1 to 4096 UTF-8 bytes without NUL.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -323,17 +271,22 @@ pub enum SearchMatchedField {
     ToolRequest,
 }
 
-/// One hit, with how deep its message sat below the newest message at the search's cut.
+/// One hit (adopted `SearchHit`). The Router's own hits carry no depth and no cut, and a
+/// snippet only when the caller may see one; a source that measured them says so.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SearchHit {
     pub target: SessionRef,
     pub hit: SearchHitRef,
     pub matched_field: SearchMatchedField,
-    pub snippet: String,
-    /// 1 is the newest whole message.
-    pub depth_at_cut: u32,
-    pub cut: SessionPosition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    /// How deep the hit's message sat below the newest message at `cut`; 1 is the newest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_at_cut: Option<u32>,
+    /// The cut the depth was measured at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<SessionPosition>,
 }
 
 /// How a search ended.

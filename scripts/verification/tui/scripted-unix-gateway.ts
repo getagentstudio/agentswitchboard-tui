@@ -132,19 +132,11 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
         }
         return jsonRpcToolResult(rpcId, {
           target,
-          state: "idle",
-          capabilities: {
-            load: false,
-            resume: false,
-            close: false,
-            list: false,
-            steer: false,
-            modes: false,
-            configOptions: false,
-            elicitation: false,
-            usage: false,
-            promptContent: { image: false, audio: false, embeddedContext: false },
-            authStatus: { kind: "notReported" },
+          readiness: {
+            kind: "live",
+            historyId: "history-1",
+            savedHead: String(sessionHistory.length),
+            routerRunId: "run-1",
           },
           history: "available",
         });

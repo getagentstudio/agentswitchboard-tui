@@ -15,17 +15,17 @@ use hyper::{Request, Response, header};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use switchboard_session_calls::{
-    FollowRequest, HitMatch, PageRequest, PageResponse, PageSelector, SearchRequest,
-    SearchSelector, SessionCallResponse, SessionTargetError, StartAgainReason,
+    FollowRequest, HitMatch, InspectRequest, PageRequest, PageResponse, PageSelector,
+    SearchRequest, SearchSelector, SessionCallResponse, SessionTargetError, StartAgainReason,
 };
 use tokio::sync::{mpsc, watch};
 use workspace_ids::SessionReadAddress;
 
 use crate::central_ticket_fixture::v7_text;
 use crate::fake_router_sessions::{
-    FakeSession, FollowFrom, PageWindow, cut_page, end_frame, event_frame, follow_from, page_reply,
-    refused_reply, search_refused_reply, search_reply, start_again_end, start_again_reply,
-    too_large_reply,
+    FakeSession, FollowFrom, PageWindow, cut_page, end_frame, event_frame, follow_from,
+    inspect_reply, page_reply, refused_reply, search_refused_reply, search_reply, start_again_end,
+    start_again_reply, too_large_reply,
 };
 use crate::fake_session_router::{
     Follower, Pin, RouterBody, RouterCall, RouterSnapshot, RouterState, Shared,
@@ -129,6 +129,9 @@ pub async fn answer(shared: Arc<Shared>, request: Request<Incoming>) -> Response
             })
             .await;
             unary(&shared.with(|state| state.search(&reader, ticket.as_ref(), arguments)))
+        }
+        "session_read_inspect" => {
+            unary(&shared.with(|state| state.inspect(&reader, ticket.as_ref(), arguments)))
         }
         "session_read_follow" => follow(&shared, &reader, ticket.as_ref(), arguments),
         _ => unary(&refused_reply()),
@@ -268,6 +271,25 @@ impl RouterState {
             ),
             Err(needed) => too_large_reply(address, needed),
         }
+    }
+
+    fn inspect(
+        &mut self,
+        reader: &str,
+        ticket: Option<&WorkspaceTicketBytes>,
+        arguments: &str,
+    ) -> String {
+        let Ok(request) = serde_json::from_str::<InspectRequest>(arguments) else {
+            self.record("inspect", reader, None, false, arguments);
+            return refused_reply();
+        };
+        let session_id = request.address.session_id.as_str().to_owned();
+        let admitted = self.admitted(&request.address, ticket);
+        self.record("inspect", reader, Some(&session_id), admitted, arguments);
+        if !admitted {
+            return refused_reply();
+        }
+        inspect_reply(request.address, &self.sessions[&session_id])
     }
 
     fn search(

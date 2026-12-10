@@ -8,7 +8,7 @@ import {
   type PluginHostContext,
   type Stage1PluginHandle,
 } from "./plugin-logic.ts";
-import { SearchController, startFreshFirstLoad, type HitView } from "../search-plugin.ts";
+import { hitDepthLabel, SearchController, startFreshFirstLoad, type HitView } from "../search-plugin.ts";
 import { switchboardPluginRpcContract } from "../generated-plugin-contract.ts";
 
 export default {
@@ -193,7 +193,7 @@ export default {
             <For each={hits()}>
               {(view, index) => (
                 <text>
-                  {`${index() === selected() ? ">" : " "} ${index() + 1}. [${view.hit.depthAtCut} deep] ${view.hit.snippet.replace(/\n/g, " ").slice(0, 100)} — ${view.open === "offered" ? "ctrl+o open in the transcript" : view.message}`}
+                  {`${index() === selected() ? ">" : " "} ${index() + 1}. [${hitDepthLabel(view.hit)}] ${view.hit.snippet.replace(/\n/g, " ").slice(0, 100)} — ${view.open === "offered" ? "ctrl+o open in the transcript" : view.message}`}
                 </text>
               )}
             </For>

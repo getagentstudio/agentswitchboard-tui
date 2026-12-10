@@ -3,7 +3,7 @@
 //! is wrong is refused; and the ticket never appears in a debug print.
 
 use super::*;
-use crate::remote::link_session_source::LinkSessionAddresses as _;
+use crate::remote::link_session_addresses::LinkSessionAddresses as _;
 
 /// A UUIDv7 from `tag` (synthetic fixture ids).
 fn v7(tag: u8) -> Uuid {
