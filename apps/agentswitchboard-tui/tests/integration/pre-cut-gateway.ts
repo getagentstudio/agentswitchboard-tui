@@ -25,7 +25,7 @@ if (
   throw new Error("Expected one oversized Gateway gap with a null cursor");
 }
 
-const port = createGatewayAttachment(client);
+const port = createGatewayAttachment(client, target.endpoint);
 const admission = await port.open(target.sessionId);
 if (admission.kind !== "attached")
   throw new Error("Fixture inspect did not authorize the attachment");

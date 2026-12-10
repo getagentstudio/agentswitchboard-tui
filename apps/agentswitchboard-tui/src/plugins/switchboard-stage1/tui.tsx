@@ -205,6 +205,19 @@ export default {
         );
       },
     });
-    return handle.dispose;
+    // The session on the screen is the one the footer renders for: each change of it is the
+    // screen's switch, reported to the shim and on to the Gateway (M13, R10).
+    const disposeFocusReport = createRoot((dispose: () => void) => {
+      createEffect(() => {
+        const sessionId = currentSession();
+        if (sessionId) void handle?.reportScreenSession(sessionId);
+      });
+      return dispose;
+    });
+    const disposePlugin = handle.dispose;
+    return (): void => {
+      disposeFocusReport();
+      disposePlugin();
+    };
   },
 };

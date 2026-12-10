@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 const USAGE: &str = "Usage: agentstudio-gateway --fixture-socket <absolute socket path> \
 [--recorded-turns | --oversized-fixture | --fixture-file <path>] \
 [--copy-session-bytes N] [--copy-global-bytes N] [--unloaded-changes N] [--unloaded-change-bytes N] \
-[--page-bytes N]";
+[--page-bytes N] [--endpoint-scope]";
 
 enum FixtureMode {
     Default,
@@ -27,6 +27,8 @@ struct LaunchOptions {
     socket: PathBuf,
     mode: FixtureMode,
     read_limits: ReadLimits,
+    /// Serve every session of the fixture endpoint (M11), not only the fixture session.
+    endpoint_scope: bool,
 }
 
 fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error::Error>> {
@@ -34,6 +36,7 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
     let mut socket = None;
     let mut mode = FixtureMode::Default;
     let mut read_limits = ReadLimits::CANDIDATE;
+    let mut endpoint_scope = false;
     let number = |value: Option<OsString>| -> Result<u64, Box<dyn std::error::Error>> {
         Ok(value
             .and_then(|value| value.into_string().ok())
@@ -56,6 +59,7 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
             }
             // Lowers (never raises) the most item bytes one page assembles.
             "--page-bytes" => read_limits.page_bytes = number(args.next())?,
+            "--endpoint-scope" => endpoint_scope = true,
             _ => return Err(USAGE.into()),
         }
     }
@@ -63,6 +67,7 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
         socket: socket.ok_or(USAGE)?,
         mode,
         read_limits,
+        endpoint_scope,
     })
 }
 
@@ -93,13 +98,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         limits.page_bytes
     );
     let stop = CancellationToken::new();
-    let server = GatewayServer::bind_with_read_limits(
-        &launch.socket,
-        source.clone(),
-        fixture_target(),
-        limits,
-    )
-    .await?;
+    let server = if launch.endpoint_scope {
+        GatewayServer::bind_for_endpoint_with_read_limits(
+            &launch.socket,
+            source.clone(),
+            fixture_target().endpoint,
+            limits,
+        )
+        .await?
+    } else {
+        GatewayServer::bind_with_read_limits(
+            &launch.socket,
+            source.clone(),
+            fixture_target(),
+            limits,
+        )
+        .await?
+    };
     let serving = server.serve(stop.clone());
     tokio::pin!(serving);
 

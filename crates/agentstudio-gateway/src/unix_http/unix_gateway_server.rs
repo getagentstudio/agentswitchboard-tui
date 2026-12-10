@@ -23,7 +23,8 @@ use agentstudio_gateway_contract::{
         EnvelopeCode, EnvelopeError, EnvelopeRefusal, REQUEST_BYTES, RESPONSE_BYTES, RequestId,
         TextContent, ToolRequest, ToolResponse, ToolResult, VERSION_HEADER, WIRE_VERSION,
     },
-    session_contract::{InspectArguments, ObserveArguments, SessionRef},
+    session_contract::{EndpointRef, InspectArguments, ObserveArguments, SessionRef},
+    session_focus_wire::SessionFocusArguments,
     session_list_wire::SessionListArguments,
     session_read_wire::{
         GatewayStatsArguments, ORDINARY_PAGE_MESSAGE_LIMIT, PageSelector, ReadPageArguments,
@@ -38,6 +39,7 @@ use super::{
 };
 use crate::remote::central_session_list::{CentralListError, CentralSessionListClient};
 use crate::session::{
+    gateway_scope::GatewayScope,
     page_service::{PageService, ReadLimits},
     session_source::{SessionSource, SessionSourceError, SourceReadError},
 };
@@ -56,7 +58,7 @@ pub struct GatewayServer<Source> {
     owner_uid: u32,
     source: Arc<Source>,
     pages: Arc<PageService<Source>>,
-    allowed_target: SessionRef,
+    scope: GatewayScope,
     /// Where `session_list` reads Central's list; without it the route is
     /// outside this gateway's scope.
     session_list: Option<Arc<CentralSessionListClient>>,
@@ -86,6 +88,53 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
         allowed_target: SessionRef,
         read_limits: ReadLimits,
     ) -> Result<Self, GatewayError> {
+        Self::bind_scoped(
+            socket_path,
+            source,
+            GatewayScope::Single(allowed_target),
+            read_limits,
+        )
+        .await
+    }
+
+    /// Bind one gateway for every session of one machine's endpoint (M11): the screen's tabs
+    /// of that machine share it.
+    pub async fn bind_for_endpoint(
+        socket_path: &Path,
+        source: Source,
+        endpoint: EndpointRef,
+    ) -> Result<Self, GatewayError> {
+        Self::bind_for_endpoint_with_read_limits(
+            socket_path,
+            source,
+            endpoint,
+            ReadLimits::CANDIDATE,
+        )
+        .await
+    }
+
+    /// As `bind_for_endpoint`, with explicit read bounds.
+    pub async fn bind_for_endpoint_with_read_limits(
+        socket_path: &Path,
+        source: Source,
+        endpoint: EndpointRef,
+        read_limits: ReadLimits,
+    ) -> Result<Self, GatewayError> {
+        Self::bind_scoped(
+            socket_path,
+            source,
+            GatewayScope::Endpoint(endpoint),
+            read_limits,
+        )
+        .await
+    }
+
+    async fn bind_scoped(
+        socket_path: &Path,
+        source: Source,
+        scope: GatewayScope,
+        read_limits: ReadLimits,
+    ) -> Result<Self, GatewayError> {
         let directory = socket_path
             .parent()
             .ok_or(GatewayError::PrivateDirectoryRequired)?;
@@ -112,7 +161,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
             owner_uid: metadata.uid(),
             pages: Arc::new(PageService::new(source.clone(), read_limits)),
             source,
-            allowed_target,
+            scope,
             session_list: None,
         })
     }
@@ -132,7 +181,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                     let allowed_peer = socket.peer_cred().is_ok_and(|peer| peer.uid() == self.owner_uid);
                     let source = self.source.clone();
                     let pages = self.pages.clone();
-                    let allowed_target = self.allowed_target.clone();
+                    let scope = self.scope.clone();
                     let session_list = self.session_list.clone();
                     let connection_stop = stop.child_token();
                     connections.spawn(async move {
@@ -142,14 +191,14 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                             service_fn(move |request| {
                                 let source = source.clone();
                                 let pages = pages.clone();
-                                let target = allowed_target.clone();
+                                let scope = scope.clone();
                                 let session_list = session_list.clone();
                                 let request_stop = service_stop.child_token();
                                 async move {
                                     let routes = Routes {
                                         source: &*source,
                                         pages: &pages,
-                                        allowed_target: &target,
+                                        scope: &scope,
                                         session_list: session_list.as_deref(),
                                     };
                                     Ok::<_, Infallible>(dispatch(request, routes, allowed_peer, request_stop).await)
@@ -194,7 +243,7 @@ impl Drop for OwnedSocket {
 struct Routes<'routes, Source> {
     source: &'routes Source,
     pages: &'routes Arc<PageService<Source>>,
-    allowed_target: &'routes SessionRef,
+    scope: &'routes GatewayScope,
     session_list: Option<&'routes CentralSessionListClient>,
 }
 
@@ -210,7 +259,7 @@ async fn dispatch<Source: SessionSource + 'static>(
     let Routes {
         source,
         pages,
-        allowed_target,
+        scope,
         session_list,
     } = routes;
     let (parts, body) = request.into_parts();
@@ -263,7 +312,7 @@ async fn dispatch<Source: SessionSource + 'static>(
             else {
                 return refusal(EnvelopeCode::InvalidFrame);
             };
-            if !arguments.target.is_valid() || &arguments.target != allowed_target {
+            if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
                 return refusal(EnvelopeCode::ScopeDenied);
             }
             eprintln!("gateway-dispatch tool=provider_session_inspect request={id:?}");
@@ -277,7 +326,7 @@ async fn dispatch<Source: SessionSource + 'static>(
             else {
                 return refusal(EnvelopeCode::InvalidFrame);
             };
-            if !arguments.target.is_valid() || &arguments.target != allowed_target {
+            if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
                 return refusal(EnvelopeCode::ScopeDenied);
             }
             if arguments.timeout_seconds == 0
@@ -318,7 +367,7 @@ async fn dispatch<Source: SessionSource + 'static>(
             else {
                 return refusal(EnvelopeCode::InvalidFrame);
             };
-            if !arguments.target.is_valid() || &arguments.target != allowed_target {
+            if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
                 return refusal(EnvelopeCode::ScopeDenied);
             }
             let message_ceiling = match arguments.selector {
@@ -344,7 +393,7 @@ async fn dispatch<Source: SessionSource + 'static>(
                 return refusal(EnvelopeCode::InvalidFrame);
             };
             let SearchScope::Workspace { endpoint } = &arguments.scope;
-            if *endpoint != allowed_target.endpoint {
+            if endpoint != scope.endpoint() {
                 return refusal(EnvelopeCode::ScopeDenied);
             }
             if !(1..=SEARCH_HIT_LIMIT).contains(&arguments.limit) {
@@ -354,8 +403,33 @@ async fn dispatch<Source: SessionSource + 'static>(
                 "gateway-dispatch tool=session_search request={id:?} words={:?}",
                 arguments.words.as_str()
             );
-            match pages.search(arguments, allowed_target, cancellation).await {
+            match pages.search(arguments, scope, cancellation).await {
                 Ok(reply) => encode_tool_response(id, reply, false),
+                Err(error) => encode_source_error(id, error),
+            }
+        }
+        "session_focus" => {
+            let Ok(arguments) =
+                serde_json::from_str::<SessionFocusArguments>(params.arguments.get())
+            else {
+                return refusal(EnvelopeCode::InvalidFrame);
+            };
+            if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
+                return refusal(EnvelopeCode::ScopeDenied);
+            }
+            // Switch numbers count from 1: a 0 is no switch the screen made.
+            if arguments.switch_number == 0 {
+                return refusal(EnvelopeCode::InvalidFrame);
+            }
+            eprintln!(
+                "gateway-dispatch tool=session_focus request={id:?} switch={}",
+                arguments.switch_number
+            );
+            match source
+                .switch_focus(arguments.target, arguments.switch_number)
+                .await
+            {
+                Ok(result) => encode_tool_response(id, result, false),
                 Err(error) => encode_source_error(id, error),
             }
         }
@@ -488,3 +562,7 @@ mod source_guard_wire_test;
 #[cfg(test)]
 #[path = "session_list_route_test.rs"]
 mod session_list_route_test;
+
+#[cfg(test)]
+#[path = "session_focus_route_test.rs"]
+mod session_focus_route_test;

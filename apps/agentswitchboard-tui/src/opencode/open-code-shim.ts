@@ -8,30 +8,24 @@ import type {
   ProviderInfo,
   ServerInfo,
   SessionInfo,
-  SessionMessagesResponse,
   SessionsResponse,
   VcsGetOutput,
 } from "#opencode-client";
-import { Schema } from "#gateway/effect-runtime";
-import { parseWireJson } from "#gateway/contract/exact-u64";
-import {
-  PluginHitContextRequest,
-  PluginOpenHitRequest,
-  PluginSearchRequest,
-  PluginStatusRequest,
-  PluginWitnessAckRequest,
-  PluginWitnessAnswerRequest,
-} from "#gateway/contract/generated-contract";
 import type { CompositionTrace, InProcessFetch } from "#app/launch/launch-transport";
 import type { OpenCodeStream } from "#app/opencode/open-code-stream";
 import type { SessionPublicationGate } from "#app/opencode/publication-gate";
-import { ORDINARY_PAGE_MESSAGE_LIMIT } from "#app/opencode/publication-paging";
+import { answerPluginRpc, refuse } from "#app/opencode/shim-plugin-rpc";
 import { ShimSearchRoutes, type GatewaySearchReader } from "#app/opencode/shim-search-routes";
+import {
+  createShimStatusController,
+  type ScreenFocusGateway,
+  type ShimStatusController,
+} from "#app/opencode/shim-status-controller";
+import { answerTranscriptPage } from "#app/opencode/shim-transcript-page";
 import {
   SWITCHBOARD_PLUGIN_RPC_ID,
   type PluginApprovalState,
   type PluginLinkState,
-  type PluginStatusResponse,
 } from "#app/plugins/generated-plugin-contract";
 import type { AttachedSession } from "#app/session/session-attachment";
 
@@ -40,15 +34,7 @@ export interface PluginEntryDescriptor {
   readonly path: string;
 }
 
-export interface ShimStatusController {
-  setLinkState(link: PluginLinkState): void;
-  setApprovalState(approval: PluginApprovalState): void;
-  markSessionStale(sessionId: string, reason: string, refreshNow?: boolean): void;
-  clearSessionStale(sessionId: string): void;
-  getStatus(): PluginStatusResponse;
-  getRefusedWriteCount(): number;
-}
-
+/** The sessions of one machine the shim serves (`M11`): the first is the one the TUI opens on. */
 export interface ShimOptions {
   readonly attached: AttachedSession;
   readonly additionalSessions?: readonly AttachedSession[];
@@ -65,6 +51,12 @@ export interface ShimOptions {
   readonly onWitnessConfirmed?: (sessionId: string) => void;
   /** The attached endpoint's search through the local Gateway, read at call time. */
   readonly searchReader?: () => GatewaySearchReader | undefined;
+  /** Tells the Gateway which session the screen shows (`R10`). */
+  readonly focusGateway?: ScreenFocusGateway;
+  /** Moves the link's one live follow to the session now on the screen (Gap C). */
+  readonly moveLiveFollow?: (sessionId: string) => Promise<void>;
+  /** Test-only negative control (`V9` case 3); see `ShimStatusOptions`. */
+  readonly markStaleOnBackgroundChange?: boolean;
 }
 
 const switchboardModel = { id: "switchboard", providerID: "switchboard" };
@@ -111,34 +103,6 @@ const emptyLocationLists = new Set([
   "/api/vcs/branch",
   "/api/vcs/diff",
 ]);
-
-const pageQuery = Schema.Struct({
-  limit: Schema.optionalKey(
-    Schema.NumberFromString.check(
-      Schema.isInt(),
-      Schema.isGreaterThanOrEqualTo(1),
-      // R35: an ordinary screen page holds at most 200 whole messages.
-      Schema.isLessThanOrEqualTo(ORDINARY_PAGE_MESSAGE_LIMIT),
-    ),
-  ),
-  order: Schema.optionalKey(Schema.Literals(["asc", "desc"])),
-  type: Schema.optionalKey(
-    Schema.Literals([
-      "user",
-      "synthetic",
-      "agent-switched",
-      "model-switched",
-      "location-switched",
-      "system",
-      "skill",
-      "shell",
-      "assistant",
-      "compaction",
-      "idle",
-    ]),
-  ),
-  cursor: Schema.optionalKey(Schema.String),
-});
 
 export interface OpenCodeShimHandle {
   readonly fetch: InProcessFetch;
@@ -197,44 +161,24 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     trace: options.trace,
   });
 
-  let currentLink: PluginLinkState = options.initialLinkState ?? { kind: "connected" };
-  let currentApproval: PluginApprovalState = options.initialApprovalState ?? { kind: "none" };
-  const staleIds = new Set<string>();
   let refusedWriteCount = 0;
-
-  const statusPayload = (): PluginStatusResponse => ({
-    link: currentLink,
-    approval: currentApproval,
-    staleSessionIds: [...staleIds],
+  const statusController: ShimStatusController = createShimStatusController({
+    events: options.events,
+    trace: options.trace,
+    initialLinkState: options.initialLinkState,
+    initialApprovalState: options.initialApprovalState,
+    refusedWriteCount: (): number => refusedWriteCount,
+    focusGateway: options.focusGateway,
+    moveLiveFollow: options.moveLiveFollow,
+    markStaleOnBackgroundChange: options.markStaleOnBackgroundChange,
   });
-
-  const broadcastStatus = (): void => {
-    options.events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "statusChanged", statusPayload());
-  };
-
-  const statusController: ShimStatusController = {
-    setLinkState(link): void {
-      currentLink = link;
-      broadcastStatus();
-    },
-    setApprovalState(approval): void {
-      currentApproval = approval;
-      broadcastStatus();
-    },
-    markSessionStale(sessionId, reason, refreshNow = false): void {
-      staleIds.add(sessionId);
-      options.events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", {
-        sessionId,
-        reason,
-        refreshNow,
-      });
-      broadcastStatus();
-    },
-    clearSessionStale(sessionId): void {
-      if (staleIds.delete(sessionId)) broadcastStatus();
-    },
-    getStatus: statusPayload,
-    getRefusedWriteCount: (): number => refusedWriteCount,
+  const pluginRpcRoutes = {
+    status: statusController,
+    gatesById,
+    searchRoutes,
+    trace: options.trace,
+    onPluginRpcCall: options.onPluginRpcCall,
+    onWitnessConfirmed: options.onWitnessConfirmed,
   };
 
   const pluginInventory = (): readonly Record<string, unknown>[] => {
@@ -279,8 +223,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
       // Allowlist ONLY our typed Stage 1 plugin RPC calls in M3 (R25, R28).
       const rpcPrefix = `/api/rpc/${SWITCHBOARD_PLUGIN_RPC_ID}/`;
       if (request.method === "POST" && pathname.startsWith(rpcPrefix)) {
-        const method = pathname.slice(rpcPrefix.length);
-        return handlePluginRpc(method, request);
+        return answerPluginRpc(pluginRpcRoutes, pathname.slice(rpcPrefix.length), request);
       }
 
       // Refuse EVERY other non-GET write in M3 read-only mode (R28).
@@ -306,7 +249,15 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
         if (subroute === "/message") {
           const gate = gatesById.get(sessionId);
           if (!gate) return refuse(404, "NotFound", "Session gate unavailable");
-          return handleTranscriptPage(sessionId, gate, options.events, options.trace, query, request.signal);
+          return answerTranscriptPage({
+            sessionId,
+            gate,
+            status: statusController,
+            events: options.events,
+            trace: options.trace,
+            query,
+            signal: request.signal,
+          });
         }
         if (subroute.startsWith("/message/")) {
           const rawMsgId = subroute.slice("/message/".length);
@@ -392,133 +343,6 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
           return emptyLocationLists.has(pathname) ? atLocation([]) : unavailable();
       }
     }
-
-    async function handlePluginRpc(method: string, req: Request): Promise<Response> {
-      let bodyText: string;
-      let parsed: unknown;
-      try {
-        bodyText = await req.text();
-        parsed = parseWireJson(bodyText);
-      } catch {
-        return refuse(400, "BadRequest", "Invalid plugin RPC JSON payload");
-      }
-      // OpenCode's RPC channel wraps method inputs in `{ input: <payload> }` (protocol/src/groups/rpc.ts).
-      if (
-        typeof parsed !== "object" ||
-        parsed === null ||
-        Array.isArray(parsed) ||
-        !("input" in parsed)
-      ) {
-        return refuse(400, "BadRequest", "Expected OpenCode RpcInput envelope { input }");
-      }
-      const raw = parsed.input;
-      const strict = { onExcessProperty: "error" } as const;
-      switch (method) {
-        case "status": {
-          let decoded: typeof PluginStatusRequest.Type;
-          try {
-            decoded = Schema.decodeUnknownSync(PluginStatusRequest, strict)(raw);
-          } catch {
-            return refuse(400, "BadRequest", "Invalid plugin status request");
-          }
-          options.onPluginRpcCall?.("status", decoded);
-          return Response.json({ output: statusPayload() });
-        }
-        case "witnessAck": {
-          let decoded: typeof PluginWitnessAckRequest.Type;
-          try {
-            decoded = Schema.decodeUnknownSync(PluginWitnessAckRequest, strict)(raw);
-          } catch {
-            return refuse(400, "BadRequest", "Invalid witnessAck payload");
-          }
-          options.onPluginRpcCall?.("witnessAck", decoded);
-          const gate = gatesById.get(decoded.sessionId);
-          const recorded = gate
-            ? gate.receiveWitnessAck({
-                ...decoded,
-                generation: Number(decoded.generation),
-              })
-            : false;
-          options.trace({
-            kind: "witness-ack",
-            sessionId: decoded.sessionId,
-            groupId: decoded.groupId,
-            accepted: decoded.accepted,
-            recorded,
-            generation: Number(decoded.generation),
-          });
-          return Response.json({ output: { recorded } });
-        }
-        case "witnessAnswer": {
-          let decoded: typeof PluginWitnessAnswerRequest.Type;
-          try {
-            decoded = Schema.decodeUnknownSync(PluginWitnessAnswerRequest, strict)(raw);
-          } catch {
-            return refuse(400, "BadRequest", "Invalid witnessAnswer payload");
-          }
-          options.onPluginRpcCall?.("witnessAnswer", decoded);
-          const gate = gatesById.get(decoded.sessionId);
-          const accepted = gate
-            ? gate.receiveWitnessAnswer({
-                ...decoded,
-                generation: Number(decoded.generation),
-              })
-            : false;
-          const confirmed = accepted && decoded.matched && !(gate?.isPositionFrozen() ?? true);
-          if (confirmed) {
-            statusController.clearSessionStale(decoded.sessionId);
-          }
-          options.trace({
-            kind: "witness-answer",
-            sessionId: decoded.sessionId,
-            groupId: decoded.groupId ?? "",
-            markerNonce: decoded.markerNonce,
-            matched: decoded.matched,
-            accepted,
-            actualDigest: decoded.actualDigest,
-            confirmedPosition: gate ? gate.getConfirmedPosition().toString() : "0",
-            positionFrozen: gate ? gate.isPositionFrozen() : true,
-            generation: gate ? gate.getGeneration() : 0,
-          });
-          if (confirmed) {
-            options.onWitnessConfirmed?.(decoded.sessionId);
-          }
-          return Response.json({ output: { accepted } });
-        }
-        case "search": {
-          let decoded: typeof PluginSearchRequest.Type;
-          try {
-            decoded = Schema.decodeUnknownSync(PluginSearchRequest, strict)(raw);
-          } catch {
-            return refuse(400, "BadRequest", "Invalid search payload");
-          }
-          options.onPluginRpcCall?.("search", decoded);
-          return Response.json({ output: await searchRoutes.search(decoded) });
-        }
-        case "hitContext": {
-          let decoded: typeof PluginHitContextRequest.Type;
-          try {
-            decoded = Schema.decodeUnknownSync(PluginHitContextRequest, strict)(raw);
-          } catch {
-            return refuse(400, "BadRequest", "Invalid hitContext payload");
-          }
-          options.onPluginRpcCall?.("hitContext", decoded);
-          return Response.json({ output: await searchRoutes.hitContext(decoded, req.signal) });
-        }
-        case "openHit": {
-          let decoded: typeof PluginOpenHitRequest.Type;
-          try {
-            decoded = Schema.decodeUnknownSync(PluginOpenHitRequest, strict)(raw);
-          } catch {
-            return refuse(400, "BadRequest", "Invalid openHit payload");
-          }
-          options.onPluginRpcCall?.("openHit", decoded);
-          return Response.json({ output: searchRoutes.openHit(decoded) });
-        }
-        default:
-          return refuse(404, "NotFound", `Unknown plugin RPC method: ${method}`);
-      }
-    }
   };
 
   return { fetch: routeFetch, status: statusController };
@@ -544,52 +368,6 @@ function sessionMatches(query: URLSearchParams, session: SessionInfo): boolean {
   );
 }
 
-async function handleTranscriptPage(
-  sessionId: string,
-  gate: SessionPublicationGate,
-  events: OpenCodeStream,
-  trace: CompositionTrace,
-  query: URLSearchParams,
-  signal: AbortSignal,
-): Promise<Response> {
-  let decoded: typeof pageQuery.Type;
-  try {
-    decoded = Schema.decodeUnknownSync(pageQuery)(Object.fromEntries(query));
-  } catch {
-    return refuse(400, "BadRequest", "Invalid transcript page");
-  }
-  const { limit = 20, order = "desc", cursor, type } = decoded;
-  const answer = await gate.handlePageRequest({ limit, order, cursor, type, signal });
-  trace({
-    kind: "page-served",
-    sessionId,
-    status: answer.status,
-    rows: answer.data?.length ?? 0,
-    hasNextCursor: answer.nextCursor !== undefined,
-    groupId: answer.groupId ?? "",
-    cutSequence: answer.cutSequence?.toString() ?? "",
-    confirmedPosition: gate.getConfirmedPosition().toString(),
-    heldLive: gate.getHeldLiveCount(),
-  });
-  if (answer.status === 409) {
-    return refuse(409, "Conflict", answer.error ?? "Stale transcript cursor");
-  }
-  if (answer.status === 503) {
-    return refuse(503, "ServiceUnavailable", answer.error ?? "Witness declined page load");
-  }
-  for (const msg of answer.data ?? []) {
-    events.markMessageLoaded(msg.id, msg.type === "assistant" && msg.time.completed !== undefined);
-  }
-  return Response.json({
-    data: [...(answer.data ?? [])],
-    cursor: answer.nextCursor !== undefined ? { next: answer.nextCursor } : {},
-  } satisfies SessionMessagesResponse);
-}
-
 function unavailable(): Response {
   return refuse(404, "NotFound", "Capability unavailable in this fixture");
-}
-
-function refuse(status: number, tag: string, message: string): Response {
-  return Response.json({ _tag: tag, message }, { status });
 }

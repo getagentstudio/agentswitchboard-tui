@@ -30,6 +30,12 @@
     "plugin_approval_state": {
       "$ref": "#/$defs/PluginApprovalState"
     },
+    "plugin_focus_request": {
+      "$ref": "#/$defs/PluginFocusRequest"
+    },
+    "plugin_focus_response": {
+      "$ref": "#/$defs/PluginFocusResponse"
+    },
     "plugin_hit_context_request": {
       "$ref": "#/$defs/PluginHitContextRequest"
     },
@@ -96,6 +102,12 @@
     "search_reply": {
       "$ref": "#/$defs/SearchReply"
     },
+    "session_focus_arguments": {
+      "$ref": "#/$defs/SessionFocusArguments"
+    },
+    "session_focus_result": {
+      "$ref": "#/$defs/SessionFocusResult"
+    },
     "snapshot_end": {
       "$ref": "#/$defs/SnapshotEndFrame"
     }
@@ -132,7 +144,11 @@
     "plugin_hit_context_response",
     "plugin_open_hit_request",
     "plugin_open_hit_response",
-    "plugin_search_open_event"
+    "plugin_search_open_event",
+    "session_focus_arguments",
+    "session_focus_result",
+    "plugin_focus_request",
+    "plugin_focus_response"
   ],
   "$defs": {
     "AssembledPage": {
@@ -752,6 +768,40 @@
         "role",
         "text",
         "isHit"
+      ]
+    },
+    "PluginFocusRequest": {
+      "description": "The plugin's `focus` call: the OpenCode screen now shows `session_id` (M13). The shim turns\nit into the next switch number and a `session_focus` call to the gateway.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId"
+      ]
+    },
+    "PluginFocusResponse": {
+      "description": "How the shim took the screen's switch.",
+      "type": "object",
+      "properties": {
+        "staleReload": {
+          "description": "True when the session was marked stale and the switch started its reload (R39).",
+          "type": "boolean"
+        },
+        "switchNumber": {
+          "description": "The shim's switch number after this call; unchanged when the session was already on\nthe screen.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "switchNumber",
+        "staleReload"
       ]
     },
     "PluginHitContextOutcome": {
@@ -1896,6 +1946,48 @@
       "minLength": 1,
       "pattern": "^[^\\u0000]+$",
       "x-maxUtf8Bytes": 4096
+    },
+    "SessionFocusArguments": {
+      "description": "The arguments of the `session_focus` tool.",
+      "type": "object",
+      "properties": {
+        "switchNumber": {
+          "description": "The screen's switch number for this switch: 1 or more, rising with every switch.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "target": {
+          "description": "The session the screen shows now.",
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "switchNumber"
+      ]
+    },
+    "SessionFocusResult": {
+      "description": "How the gateway took one switch.",
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "description": "True when this switch is now the one the gateway follows; false when a switch with\nthis number or a higher one was taken before it.",
+          "type": "boolean"
+        },
+        "currentSwitchNumber": {
+          "description": "The switch number the gateway follows after this call.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "accepted",
+        "currentSwitchNumber"
+      ]
     },
     "SessionPosition": {
       "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",

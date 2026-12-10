@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Effect } from "#gateway/effect-runtime";
-import type { GatewayClient } from "#gateway/transport/gateway-client";
+import { GatewayCallError, type GatewayClient } from "#gateway/transport/gateway-client";
 import type { GatewayFrame, GatewayRecord, GatewayTarget } from "#gateway/transport/gateway-frames";
 import type { InspectSession } from "#gateway/contract/generated-contract";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
@@ -43,12 +43,107 @@ function createControlledClient(...observations: readonly GatewayFrame[]): Gatew
     readPage: () => Effect.succeed(okPageReply({ asOf: 1n, items: [] })),
     search: () => Effect.succeed({ kind: "ok", hits: [], truncated: false }),
     stats: () => Effect.die("stats are not part of this check"),
+    focusSession: (_target, switchNumber) =>
+      Effect.succeed({ accepted: true, currentSwitchNumber: BigInt(switchNumber) }),
   };
 }
+
+test("every target the attachment names, its focus included, is on the endpoint it was given (M11)", async (): Promise<void> => {
+  // Arrange: a second machine's endpoint, and a client that records the targets it is asked for.
+  const otherMachine = { serviceId: "00000000-0000-4000-8000-0000000000b2", endpointId: "codex-remote" };
+  const targets: GatewayTarget[] = [];
+  const base = createControlledClient({ kind: "snapshotEnd", cursor: cursor(1n) });
+  const client: GatewayClient = {
+    ...base,
+    inspect: (asked) => {
+      targets.push(asked);
+      return Effect.succeed({ ...inspection, target: asked });
+    },
+    observe: (asked, signal) => {
+      targets.push(asked);
+      return base.observe(asked, signal);
+    },
+    focusSession: (asked, switchNumber, signal) => {
+      targets.push(asked);
+      return base.focusSession(asked, switchNumber, signal);
+    },
+  };
+  const port = createGatewayAttachment(client, otherMachine);
+
+  // Act
+  const admission = await port.open("ses_on_other_machine");
+  const answer = await port.focus?.("ses_on_other_machine", 1, AbortSignal.timeout(1_000));
+
+  // Assert
+  expect(admission.kind).toBe("attached");
+  expect(answer).toEqual({ accepted: true, currentSwitchNumber: 1n });
+  expect(targets).toEqual([
+    { endpoint: otherMachine, sessionId: "ses_on_other_machine" },
+    { endpoint: otherMachine, sessionId: "ses_on_other_machine" },
+    { endpoint: otherMachine, sessionId: "ses_on_other_machine" },
+  ]);
+  if (admission.kind === "attached") admission.attachment.close();
+});
 
 const cursor = (sequence: bigint): { readonly epoch: bigint; readonly sequence: bigint } => ({
   epoch: 1n,
   sequence,
+});
+
+test("a follow handed to another tab ends the observation but keeps the tab's page reads and searches (Gap C, R39)", async (): Promise<void> => {
+  // Arrange: a client whose page reads and searches fail once their signal is aborted, as a
+  // cancelled Gateway call does; the observation is handed off with `closed`.
+  const base = createControlledClient(
+    { kind: "snapshotEnd", cursor: cursor(1n) },
+    { kind: "ended", reason: "closed" },
+  );
+  let observationSignal: AbortSignal | undefined;
+  const client: GatewayClient = {
+    ...base,
+    observe: (asked, signal) => {
+      observationSignal = signal;
+      return base.observe(asked, signal);
+    },
+    readPage: (_asked, _query, signal) =>
+      Effect.suspend(() =>
+        signal.aborted
+          ? Effect.fail(new GatewayCallError("page read aborted"))
+          : Effect.succeed(okPageReply({ asOf: 1n, items: [] })),
+      ),
+    search: (_asked, _query, signal) =>
+      Effect.suspend(() =>
+        signal.aborted
+          ? Effect.fail(new GatewayCallError("search aborted"))
+          : Effect.succeed({ kind: "ok" as const, hits: [], truncated: false }),
+      ),
+  };
+  const admission = await createGatewayAttachment(client, target.endpoint).open(target.sessionId);
+  if (admission.kind !== "attached") throw new Error("Expected an attachment");
+  const attachment = admission.attachment;
+  const reader = attachment.observations.getReader();
+  const newest = { selector: { kind: "newest" as const }, messageLimit: 20, maxBytes: 64 * 1024 };
+
+  // Act
+  const snapshot = await reader.read();
+  const ending = await reader.read();
+  const pageAfterHandoff = await attachment.pageReader?.readPage(newest);
+  const searchAfterHandoff = await attachment.searchReader?.search(
+    { words: "router", limit: 5 },
+    new AbortController().signal,
+  );
+  attachment.close();
+  const pageAfterClose = await attachment.pageReader
+    ?.readPage(newest)
+    .then(() => "read")
+    .catch((error: unknown) => String(error));
+
+  // Assert
+  expect(snapshot.value?.kind).toBe("snapshot");
+  expect(ending.value).toEqual({ kind: "ended", reason: "closed" });
+  expect(observationSignal?.aborted).toBe(true);
+  expect(pageAfterHandoff?.kind).toBe("ok");
+  expect(searchAfterHandoff?.kind).toBe("ok");
+  expect(pageAfterClose).toContain("page read aborted");
 });
 
 test("does not make pre-cut history visible through the private attachment", async (): Promise<void> => {
@@ -67,7 +162,7 @@ test("does not make pre-cut history visible through the private attachment", asy
     },
     { kind: "ended", reason: "completed" },
   );
-  const admission = await createGatewayAttachment(client).open(target.sessionId);
+  const admission = await createGatewayAttachment(client, target.endpoint).open(target.sessionId);
   if (admission.kind !== "attached") throw new Error("Expected an attachment");
   const reader = admission.attachment.observations.getReader();
 
@@ -110,7 +205,7 @@ test("advances across non-transcript records and applies assistant edits under o
     },
     { kind: "ended", reason: "completed" },
   );
-  const admission = await createGatewayAttachment(client).open(target.sessionId);
+  const admission = await createGatewayAttachment(client, target.endpoint).open(target.sessionId);
   if (admission.kind !== "attached") throw new Error("Expected an attachment");
   const reader = admission.attachment.observations.getReader();
   const first = (await reader.read()).value;
@@ -153,7 +248,7 @@ test("does not expose the good prefix of a semantically divergent result suffix"
       ],
     },
   );
-  const admission = await createGatewayAttachment(client).open(target.sessionId);
+  const admission = await createGatewayAttachment(client, target.endpoint).open(target.sessionId);
   if (admission.kind !== "attached") throw new Error("Expected an attachment");
   const reader = admission.attachment.observations.getReader();
 
@@ -299,7 +394,7 @@ test("F2 (R23 + R53): multi-part Router group derives real part ordinal and pres
     { kind: "ended", reason: "completed" },
   );
 
-  const admission = await createGatewayAttachment(client).open(target.sessionId);
+  const admission = await createGatewayAttachment(client, target.endpoint).open(target.sessionId);
   if (admission.kind !== "attached") throw new Error("Expected an attachment");
   const reader = admission.attachment.observations.getReader();
   const snap = (await reader.read()).value;

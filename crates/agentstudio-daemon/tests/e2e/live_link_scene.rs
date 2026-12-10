@@ -105,9 +105,10 @@ pub enum SceneClock {
 pub fn target(name: &str) -> SessionRef {
     SessionRef {
         endpoint: EndpointRef {
-            // Synthetic fixture ids, not any real Router's.
+            // Synthetic fixture ids, not any real Router's. An endpoint id starts with a
+            // lowercase letter, as the gateway's contract requires of every target.
             service_id: "01900000-0000-7000-8000-000000000050".to_owned(),
-            endpoint_id: "01900000-0000-7000-8000-000000000051".to_owned(),
+            endpoint_id: "far-mac-0051".to_owned(),
         },
         session_id: name.to_owned(),
     }
@@ -309,6 +310,11 @@ impl LiveLinkScene {
 
     /// The gateway's session source over this run's link. Once per run.
     pub fn source(&mut self) -> Arc<LinkSessionSource> {
+        Arc::new(self.link_source())
+    }
+
+    /// As `source`, owned, for a gateway server that holds it. Once per run.
+    pub fn link_source(&mut self) -> LinkSessionSource {
         let outputs = self.source_outputs.take().expect("one source per run");
         let outputs = futures_util::stream::unfold(outputs, |mut outputs| async move {
             outputs.recv().await.map(|output| (output, outputs))
@@ -327,11 +333,11 @@ impl LiveLinkScene {
             .map(|name| (target(name), link_session(name))),
         );
         let gateway = self.gateway.clone();
-        Arc::new(LinkSessionSource::new(
+        LinkSessionSource::new(
             Arc::new(move |command| gateway.send(command)),
             outputs,
             Arc::new(addresses),
-        ))
+        )
     }
 
     /// The first tap output `pick` accepts; `pick` sees every output before it.

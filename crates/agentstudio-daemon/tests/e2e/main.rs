@@ -22,3 +22,4 @@ mod v2_addendum_cases;
 mod v2_live_link;
 mod v2_reconnect_baselines;
 mod v2_router_restarts;
+mod v9_switching;

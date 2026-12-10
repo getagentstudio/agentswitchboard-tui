@@ -71,6 +71,21 @@ export type AttachmentAdmission =
   | { readonly kind: "attached"; readonly attachment: SessionAttachment }
   | { readonly kind: "denied" };
 
+/** The Gateway's answer to the screen's switch (`R10`): a late or repeated switch is not accepted. */
+export interface ScreenFocusAnswer {
+  readonly accepted: boolean;
+  readonly currentSwitchNumber: bigint;
+}
+
 export interface SessionAttachmentPort {
   open(sessionId: string): Promise<AttachmentAdmission>;
+  /**
+   * Tell the Gateway the screen now shows `sessionId` under `switchNumber` (1 or more, rising
+   * with every switch). Absent where no Gateway stands behind the port (the in-process fixture).
+   */
+  readonly focus?: (
+    sessionId: string,
+    switchNumber: number,
+    signal: AbortSignal,
+  ) => Promise<ScreenFocusAnswer>;
 }

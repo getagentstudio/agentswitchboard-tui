@@ -8,6 +8,7 @@ import {
   PageSelector,
   ReadPageReply,
   SearchReply,
+  SessionFocusResult,
   SessionRef,
 } from "#gateway/contract/generated-contract";
 import {
@@ -38,6 +39,7 @@ export interface ReadPageQuery {
 export type GatewayPageReply = typeof ReadPageReply.Type;
 export type GatewaySearchReply = typeof SearchReply.Type;
 export type GatewayCounterSnapshot = typeof GatewayCounters.Type;
+export type GatewayFocusResult = typeof SessionFocusResult.Type;
 
 export interface SearchQuery {
   readonly words: string;
@@ -69,6 +71,16 @@ export interface GatewayClient {
     signal: AbortSignal,
   ): Effect.Effect<GatewaySearchReply, GatewayCallError>;
   stats(signal: AbortSignal): Effect.Effect<GatewayCounterSnapshot, GatewayCallError>;
+  /**
+   * Tell the Gateway the screen now shows `target` (`R10`). `switchNumber` is the screen's own
+   * switch count: 1 or more, rising with every switch. A late or repeated switch is answered
+   * with `accepted: false` and changes nothing.
+   */
+  focusSession(
+    target: GatewayTarget,
+    switchNumber: number,
+    signal: AbortSignal,
+  ): Effect.Effect<GatewayFocusResult, GatewayCallError>;
 }
 
 export type GatewayTool =
@@ -76,6 +88,7 @@ export type GatewayTool =
   | "events_observe"
   | "session_read_page"
   | "session_search"
+  | "session_focus"
   | "gateway_stats";
 
 export type GatewayTraceEvent =
@@ -113,6 +126,7 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
         return { target };
       case "session_read_page":
       case "session_search":
+      case "session_focus":
       case "gateway_stats":
         return extra;
     }
@@ -243,6 +257,21 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
         try: async (): Promise<GatewayCounterSnapshot> => {
           const { response, requestId } = await send("gateway_stats", undefined, signal, {});
           return decodeToolResult(await readJson(response), requestId, GatewayCounters);
+        },
+        catch: (error): GatewayCallError => new GatewayCallError(error),
+      });
+    },
+    focusSession(target, switchNumber, signal): Effect.Effect<GatewayFocusResult, GatewayCallError> {
+      return Effect.tryPromise({
+        try: async (): Promise<GatewayFocusResult> => {
+          if (!Number.isSafeInteger(switchNumber) || switchNumber < 1) {
+            throw new Error("A switch number is a whole number of 1 or more");
+          }
+          const { response, requestId } = await send("session_focus", target, signal, {
+            target,
+            switchNumber,
+          });
+          return decodeToolResult(await readJson(response), requestId, SessionFocusResult);
         },
         catch: (error): GatewayCallError => new GatewayCallError(error),
       });

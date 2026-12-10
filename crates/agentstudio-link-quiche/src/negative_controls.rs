@@ -1,5 +1,5 @@
-//! Deliberate wrong builds for V6's forced wrong resumes and V13's negative
-//! controls. Only the `test-support` feature can turn one on; a product
+//! Deliberate wrong builds for V6's forced wrong resumes and V9's and V13's
+//! negative controls. Only the `test-support` feature can turn one on; a product
 //! build always runs with every guard in place.
 
 /// Which guards a run removes.
@@ -22,6 +22,10 @@ pub struct NegativeControls {
     /// The daemon trusts whatever identity the gateway claims: no workspace
     /// ticket is required or checked before a read (V15's wrong build).
     pub trust_gateway_claimed_identity: bool,
+    /// Rank each stream once, when it opens, and never again: a switch
+    /// neither re-ranks the offers nor re-sets quiche urgency on open
+    /// streams (V9 case 7's wrong build).
+    pub rank_streams_once_at_open: bool,
 }
 
 impl NegativeControls {
@@ -34,6 +38,7 @@ impl NegativeControls {
             resume_from_daemon_position: false,
             resume_from_pre_loss_witness: false,
             trust_gateway_claimed_identity: false,
+            rank_streams_once_at_open: false,
         }
     }
 

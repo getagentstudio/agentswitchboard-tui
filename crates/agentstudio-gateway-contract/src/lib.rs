@@ -4,5 +4,6 @@ pub mod local_gateway_wire;
 pub mod observation_records;
 pub mod plugin_search_wire;
 pub mod session_contract;
+pub mod session_focus_wire;
 pub mod session_list_wire;
 pub mod session_read_wire;

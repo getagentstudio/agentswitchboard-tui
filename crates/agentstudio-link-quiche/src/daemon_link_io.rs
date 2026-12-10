@@ -139,6 +139,7 @@ impl DaemonLink {
                     self.stats.largest_history_write.max(write.bytes.len());
                 self.record_history_write(HistoryWrite {
                     stream_id: write.stream_id,
+                    request: self.page_request_on(write.stream_id),
                     on_screen: write.class == agentstudio_link_wire::OfferClass::OnScreen,
                     bytes: write.bytes.len(),
                 });
@@ -339,6 +340,14 @@ impl DaemonLink {
         })
     }
 
+    /// The page request a stream serves, if it serves one.
+    fn page_request_on(&self, stream_id: u64) -> Option<RequestId> {
+        match self.streams.get(&stream_id) {
+            Some(DaemonStream::ServingPage(request)) => Some(*request),
+            _ => None,
+        }
+    }
+
     fn write_direct(&mut self, transport: &mut dyn LinkTransport) {
         let streams: Vec<u64> = self.direct_writes.keys().copied().collect();
         for stream_id in streams {
@@ -363,6 +372,7 @@ impl DaemonLink {
                 });
                 self.record_history_write(HistoryWrite {
                     stream_id,
+                    request: self.page_request_on(stream_id),
                     on_screen,
                     bytes: written,
                 });

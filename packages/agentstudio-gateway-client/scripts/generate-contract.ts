@@ -340,6 +340,10 @@ const generated = [
   "export const PluginWitnessCheckEvent = LocalPluginWitnessCheckEvent;",
   "export const PluginWitnessAnswerRequest = LocalPluginWitnessAnswerRequest;",
   "export const PluginWitnessAnswerResponse = LocalPluginWitnessAnswerResponse;",
+  "export const SessionFocusArguments = LocalSessionFocusArguments;",
+  "export const SessionFocusResult = LocalSessionFocusResult;",
+  "export const PluginFocusRequest = LocalPluginFocusRequest;",
+  "export const PluginFocusResponse = LocalPluginFocusResponse;",
 ].join("\n");
 
 // Generate effect-free plugin RPC/event contract from Rust local-frames.json (R25).
@@ -357,6 +361,8 @@ const pluginTypeNames = [
   "PluginWitnessCheckEvent",
   "PluginWitnessAnswerRequest",
   "PluginWitnessAnswerResponse",
+  "PluginFocusRequest",
+  "PluginFocusResponse",
   "DecimalPosition",
   "SessionPosition",
   "SearchHitRef",
@@ -407,6 +413,10 @@ const generatedPluginContract = [
   "    witnessAnswer: {",
   "      input: pluginWireSchemas.PluginWitnessAnswerRequest,",
   "      output: pluginWireSchemas.PluginWitnessAnswerResponse,",
+  "    },",
+  "    focus: {",
+  "      input: pluginWireSchemas.PluginFocusRequest,",
+  "      output: pluginWireSchemas.PluginFocusResponse,",
   "    },",
   "    search: {",
   "      input: pluginWireSchemas.PluginSearchRequest,",

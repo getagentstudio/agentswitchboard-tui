@@ -85,6 +85,9 @@ pub struct PageFinish {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistoryWrite {
     pub stream_id: u64,
+    /// The page request the stream serves: which session's page a
+    /// switch's order is read for, whatever rank the write was made in.
+    pub request: Option<RequestId>,
     /// The write belonged to the session on the screen when it was made.
     pub on_screen: bool,
     pub bytes: usize,

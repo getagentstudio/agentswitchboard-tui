@@ -42,3 +42,10 @@ for `sessions/DEL-22`).
 - `v2_addendum_cases` — R2, R7, and the whole-history and Router-only-revocation wrong builds.
 - `paired_link_timing` — the R41 estimator run across the real link: estimator only, on
   loopback, timed in whole milliseconds; it closes no part of R41's bar.
+- `v9_switching` — V9 (gw/DEL-04): one gateway bound for the far Mac's endpoint
+  (`GatewayServer::bind_for_endpoint`) over its real Unix socket serves two sessions; each
+  `session_focus` reaches the daemon's applied switch, a late switch is answered and not taken,
+  a background read rides behind the screen's switch, switch 0 and another machine's session
+  are refused; and R41's estimator for a switch plus its page, with a failed pair counted
+  slower than any bar (estimator only; R41's bar stays unknown on one Mac). The offer order
+  itself is read in link-quiche's `v9_switching`, where the source answers at once.

@@ -1,15 +1,21 @@
 import {
   switchboardPluginRpcContract,
   type PluginApprovalState,
+  type PluginFocusResponse,
   type PluginLinkState,
   type PluginSearchOpenEvent,
-  type PluginStaleEvent,
   type PluginStatusResponse,
   type PluginWitnessBeginEvent,
-  type PluginWitnessCheckEvent,
 } from "../generated-plugin-contract.ts";
 import { isPluginSearchOpenEvent, type SearchRpc } from "../search-plugin.ts";
 import { readStoreOwnedProjection } from "../canonical-projection.ts";
+import {
+  isPluginFocusResponse,
+  isPluginStaleEvent,
+  isPluginStatusResponse,
+  isPluginWitnessBeginEvent,
+  isPluginWitnessCheckEvent,
+} from "./plugin-wire-guards.ts";
 
 export interface TrackedLoad {
   readonly groupId: string;
@@ -78,6 +84,8 @@ export interface PluginHostContext {
       readonly status: (input: { readonly sessionId: string }) => Promise<PluginStatusResponse>;
       readonly witnessAck: (input: Record<string, unknown>) => Promise<{ readonly recorded: boolean }>;
       readonly witnessAnswer: (input: Record<string, unknown>) => Promise<{ readonly accepted: boolean }>;
+      /** The screen now shows `sessionId` (`M13`); absent on a host whose shim predates it. */
+      readonly focus?: (input: { readonly sessionId: string }) => Promise<PluginFocusResponse>;
     };
     readonly session?: {
       readonly list?: (input: { readonly limit?: number }) => Promise<{
@@ -124,100 +132,16 @@ export interface Stage1PluginCallbacks {
   readonly onSearchOpen?: (event: PluginSearchOpenEvent) => void;
 }
 
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isStringArray(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
-}
-
-function isPluginLinkState(value: unknown): value is PluginLinkState {
-  if (!isRecord(value) || typeof value.kind !== "string") return false;
-  switch (value.kind) {
-    case "connected":
-      return true;
-    case "reconnecting":
-    case "catchingUp":
-      return typeof value.asOfMs === "number";
-    case "lost":
-      return typeof value.asOfMs === "number" && typeof value.reason === "string";
-    default:
-      return false;
-  }
-}
-
-function isPluginApprovalState(value: unknown): value is PluginApprovalState {
-  if (!isRecord(value) || typeof value.kind !== "string") return false;
-  switch (value.kind) {
-    case "none":
-      return true;
-    case "unavailable":
-      return typeof value.reason === "string";
-    case "waitingApproval":
-    case "waitingQuestion":
-      return typeof value.count === "number" && typeof value.message === "string";
-    default:
-      return false;
-  }
-}
-
-function isPluginStatusResponse(value: unknown): value is PluginStatusResponse {
-  return (
-    isRecord(value) &&
-    isPluginLinkState(value.link) &&
-    isPluginApprovalState(value.approval) &&
-    isStringArray(value.staleSessionIds)
-  );
-}
-
-function isPluginStaleEvent(value: unknown): value is PluginStaleEvent {
-  return (
-    isRecord(value) &&
-    typeof value.sessionId === "string" &&
-    typeof value.reason === "string" &&
-    typeof value.refreshNow === "boolean"
-  );
-}
-
-function isPluginWitnessBeginEvent(value: unknown): value is PluginWitnessBeginEvent {
-  return (
-    isRecord(value) &&
-    typeof value.groupId === "string" &&
-    (value.kind === "first" || value.kind === "older") &&
-    typeof value.sessionId === "string" &&
-    typeof value.machineId === "string" &&
-    typeof value.consumerId === "string" &&
-    typeof value.linkId === "string" &&
-    typeof value.attachmentId === "string" &&
-    typeof value.historyId === "string" &&
-    typeof value.generation === "number"
-  );
-}
-
-function isPluginWitnessCheckEvent(value: unknown): value is PluginWitnessCheckEvent {
-  return (
-    isRecord(value) &&
-    (value.groupId === undefined || value.groupId === null || typeof value.groupId === "string") &&
-    typeof value.markerNonce === "string" &&
-    typeof value.sessionId === "string" &&
-    typeof value.machineId === "string" &&
-    typeof value.consumerId === "string" &&
-    typeof value.linkId === "string" &&
-    typeof value.attachmentId === "string" &&
-    typeof value.historyId === "string" &&
-    typeof value.generation === "number" &&
-    typeof value.rangeStart === "string" &&
-    typeof value.rangeEnd === "string" &&
-    typeof value.expectDigest === "string"
-  );
-}
-
 export interface Stage1PluginHandle {
   readonly dispose: () => void;
   /** Settles once every first-page load of the session already in flight has settled. */
   readonly firstLoadsSettled: (sessionId: string) => Promise<void>;
+  /**
+   * The screen now shows `sessionId` (`M13`, `R10`): tells the shim, once per change, which tells
+   * the Gateway. When the shim answers that the tab was marked stale, its newest page is fetched
+   * now (`R39`); the store's own sync for the tab joins that fetch.
+   */
+  readonly reportScreenSession: (sessionId: string) => Promise<PluginFocusResponse | undefined>;
 }
 
 export function attachStage1Plugin(
@@ -240,6 +164,7 @@ export function attachStage1PluginWithHandle(
   const canAttachFirstLoad = typeof msg.sync === "function";
 
   const trackedLoads = new Map<string, TrackedLoad>();
+  let reportedScreenSession: string | undefined;
   const trackedKey = (sessionId: string, groupId: string): string => `${sessionId}:${groupId}`;
   const cleanups: (() => void)[] = [];
   const registerCleanup = (maybeDispose: (() => void) | void): void => {
@@ -588,6 +513,22 @@ export function attachStage1PluginWithHandle(
           )
           .map(([, load]) => load.settled),
       );
+    },
+    reportScreenSession: async (sessionId): Promise<PluginFocusResponse | undefined> => {
+      if (sessionId === reportedScreenSession || !rpc.focus) return undefined;
+      reportedScreenSession = sessionId;
+      const answer: unknown = await rpc.focus({ sessionId }).catch((): undefined => undefined);
+      if (!isPluginFocusResponse(answer)) {
+        // Not taken: the next report of this session tries again.
+        if (reportedScreenSession === sessionId) reportedScreenSession = undefined;
+        return undefined;
+      }
+      // A later switch may have left this session while its focus was answered: the reload then
+      // waits for the screen's return, whose own focus answer asks for it.
+      if (answer.staleReload && reportedScreenSession === sessionId) {
+        await msg.sync?.(sessionId).catch((): void => {});
+      }
+      return answer;
     },
   };
 }
