@@ -3,7 +3,7 @@
 //! the source is owed for every read and follow the link stops. A child of
 //! `daemon_link`, so it works on the link's own state.
 
-use agentstudio_link_wire::{FollowEnd, LinkMessage, SessionRef};
+use agentstudio_link_wire::{FollowEnd, FollowPiece, LinkMessage, RouterFrame, SessionRef};
 
 use super::{DaemonLink, DaemonStream};
 use crate::daemon_source::{
@@ -72,6 +72,17 @@ impl DaemonLink {
     pub(super) fn live_on(&mut self, follow: &FollowKey, event: SourceEvent) {
         if follow.link == self.serial {
             self.live(&follow.session, event);
+        }
+    }
+
+    /// An unsaved piece of live text for this connection's follow, if
+    /// `follow` names it: written in the lane's frame order, with no event
+    /// number (R7).
+    pub(super) fn piece_on(&mut self, follow: &FollowKey, frame: RouterFrame) {
+        if follow.link == self.serial {
+            self.write_live(&follow.session, |frame_count| {
+                LinkMessage::FollowPiece(FollowPiece { frame_count, frame })
+            });
         }
     }
 

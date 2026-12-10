@@ -21,7 +21,9 @@ type FenceChange = fn(&Scene);
 
 /// One change against a quiet open follow: it ends at once with no further
 /// event, and the next read is refused at admission without a Router read.
-async fn a_change_cuts_the_quiet_follow(change: FenceChange) {
+/// A revocation (a floor or key moved past the grant) ends it as not
+/// admitted (R54); a feed that is unavailable or restarted ends it as over.
+async fn a_change_cuts_the_quiet_follow(change: FenceChange, expected: FollowEnd) {
     let mut scene = Scene::start(router(), NegativeControls::none()).await;
     scene.connected().await;
     scene.following().await;
@@ -36,7 +38,7 @@ async fn a_change_cuts_the_quiet_follow(change: FenceChange) {
         .await;
     let end = scene.gateway.page_end(5, "s-granted").await;
 
-    assert_eq!(ended, FollowEnd::Stop);
+    assert_eq!(ended, expected);
     assert_eq!(
         end,
         PageEnd::Refused {
@@ -49,75 +51,96 @@ async fn a_change_cuts_the_quiet_follow(change: FenceChange) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v15_an_organization_revision_advance_cuts_the_quiet_follow() {
-    a_change_cuts_the_quiet_follow(|scene| {
-        scene
-            .daemon
-            .update_fences(|fence| fence.organization_revision = Some(2));
-    })
+    a_change_cuts_the_quiet_follow(
+        |scene| {
+            scene
+                .daemon
+                .update_fences(|fence| fence.organization_revision = Some(2));
+        },
+        FollowEnd::NotAdmitted,
+    )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v15_a_person_revision_advance_cuts_the_quiet_follow() {
-    a_change_cuts_the_quiet_follow(|scene| {
-        let person = scene.central.persons[0];
-        scene.daemon.update_fences(|fence| {
-            fence.person_revisions.insert(person, 2);
-        });
-    })
+    a_change_cuts_the_quiet_follow(
+        |scene| {
+            let person = scene.central.persons[0];
+            scene.daemon.update_fences(|fence| {
+                fence.person_revisions.insert(person, 2);
+            });
+        },
+        FollowEnd::NotAdmitted,
+    )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v15_a_workspace_auth_epoch_advance_cuts_the_quiet_follow() {
-    a_change_cuts_the_quiet_follow(|scene| {
-        let person = scene.central.persons[0];
-        scene.daemon.update_fences(|fence| {
-            fence
-                .workspace_auth_epochs
-                .insert((person, workspace(0)), 2);
-        });
-    })
+    a_change_cuts_the_quiet_follow(
+        |scene| {
+            let person = scene.central.persons[0];
+            scene.daemon.update_fences(|fence| {
+                fence
+                    .workspace_auth_epochs
+                    .insert((person, workspace(0)), 2);
+            });
+        },
+        FollowEnd::NotAdmitted,
+    )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v15_an_allowance_generation_advance_cuts_the_quiet_follow() {
-    a_change_cuts_the_quiet_follow(|scene| {
-        scene.daemon.update_fences(|fence| {
-            fence.allowance_generations.insert(workspace(0), 2);
-        });
-    })
+    a_change_cuts_the_quiet_follow(
+        |scene| {
+            scene.daemon.update_fences(|fence| {
+                fence.allowance_generations.insert(workspace(0), 2);
+            });
+        },
+        FollowEnd::NotAdmitted,
+    )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v15_a_revoked_kid_cuts_the_quiet_follow() {
-    a_change_cuts_the_quiet_follow(|scene| {
-        let kid = scene.central.kid;
-        scene.daemon.update_fences(|fence| {
-            fence.removed_kids.insert(kid);
-        });
-    })
+    a_change_cuts_the_quiet_follow(
+        |scene| {
+            let kid = scene.central.kid;
+            scene.daemon.update_fences(|fence| {
+                fence.removed_kids.insert(kid);
+            });
+        },
+        FollowEnd::NotAdmitted,
+    )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v15_the_authority_feed_going_unavailable_cuts_the_quiet_follow() {
-    a_change_cuts_the_quiet_follow(|scene| {
-        scene.daemon.update_fences(|fence| fence.feed_epoch = None);
-    })
+    a_change_cuts_the_quiet_follow(
+        |scene| {
+            scene.daemon.update_fences(|fence| fence.feed_epoch = None);
+        },
+        FollowEnd::Stop,
+    )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v15_a_new_authority_feed_epoch_cuts_the_quiet_follow() {
-    a_change_cuts_the_quiet_follow(|scene| {
-        let restarted = AuthorityFeedEpoch::new(Uuid::from_bytes(v7_bytes(0x71, 1)));
-        scene
-            .daemon
-            .update_fences(|fence| fence.feed_epoch = restarted);
-    })
+    a_change_cuts_the_quiet_follow(
+        |scene| {
+            let restarted = AuthorityFeedEpoch::new(Uuid::from_bytes(v7_bytes(0x71, 1)));
+            scene
+                .daemon
+                .update_fences(|fence| fence.feed_epoch = restarted);
+        },
+        FollowEnd::Stop,
+    )
     .await;
 }
 

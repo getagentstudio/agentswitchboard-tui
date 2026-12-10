@@ -183,6 +183,73 @@ fn a_cancelled_page_tells_its_source_and_a_late_answer_takes_nothing() {
 }
 
 #[test]
+fn unsaved_pieces_arrive_between_saved_events_in_order_without_moving_the_position() {
+    let mut sim = simulation();
+    let source = Arc::new(Mutex::new(AnsweringLater::default()));
+    let daemon = start_daemon_with(&mut sim, source.clone());
+    sim.client("gateway", async move {
+        // Arrange: a follow after event 5.
+        let (gateway, mut outputs) = gateway();
+        dial(&gateway).await;
+        hello(&mut outputs).await;
+        gateway.send(GatewayCommand::OpenFollow {
+            session: session("a"),
+            after: EventNumber(5),
+            focus: screen(),
+        });
+        wait_until(&source, |seen| !seen.follows.is_empty()).await;
+        let follow = source.lock().unwrap().follows[0].clone();
+        let saved = |event: u64| DaemonCommand::LiveOn {
+            follow: follow.clone(),
+            event: SourceEvent {
+                event: EventNumber(event),
+                frame: page_frame(event, 0, None),
+            },
+        };
+        let piece = |seed: u64| DaemonCommand::PieceOn {
+            follow: follow.clone(),
+            frame: page_frame(seed, 1, None),
+        };
+
+        // Act: a saved event, two pieces of its open text, the next event.
+        daemon.send(saved(6));
+        daemon.send(piece(61));
+        daemon.send(piece(62));
+        daemon.send(saved(7));
+        let mut seen = Vec::new();
+        while seen.len() < 4 {
+            let output = next(
+                &mut outputs,
+                Duration::from_secs(5),
+                |output| match output {
+                    GatewayOutput::LiveEvent { event, frame } => {
+                        Some(format!("event {} {:?}", event.0, frame))
+                    }
+                    GatewayOutput::LivePiece { frame } => Some(format!("piece {frame:?}")),
+                    _ => None,
+                },
+            )
+            .await
+            .expect("every live frame arrives");
+            seen.push(output);
+        }
+
+        // Assert: the daemon's order, each once, pieces unnumbered.
+        assert_eq!(
+            seen,
+            vec![
+                format!("event 6 {:?}", page_frame(6, 0, None)),
+                format!("piece {:?}", page_frame(61, 1, None)),
+                format!("piece {:?}", page_frame(62, 1, None)),
+                format!("event 7 {:?}", page_frame(7, 0, None)),
+            ]
+        );
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
+#[test]
 fn a_replaced_follow_and_a_closed_connection_stop_their_reads_upstream() {
     let mut sim = simulation();
     let source = Arc::new(Mutex::new(AnsweringLater::default()));

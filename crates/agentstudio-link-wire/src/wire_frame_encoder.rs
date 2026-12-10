@@ -13,7 +13,8 @@ use crate::read_endings::{
 use crate::wire_limits::{LENGTH_PREFIX_BYTES, MAX_ENVELOPE_BYTES};
 use crate::wire_messages::{
     ApplicationTag, FollowStart, LinkFrame, LinkMessage, MAX_SEARCH_TEXT_BYTES,
-    MAX_SESSION_ID_BYTES, PageQuery, PageRange, ScreenFocus, SessionRef, StreamKind,
+    MAX_SESSION_ID_BYTES, PageQuery, PageRange, RouterReadTool, ScreenFocus, SessionRef,
+    StreamKind,
 };
 
 /// Why a frame could not be encoded.
@@ -40,6 +41,51 @@ pub(crate) const TAG_FOLLOW_END: u8 = 12;
 pub(crate) const TAG_PRESENT_WORKSPACE_TICKET: u8 = 13;
 pub(crate) const TAG_WORKSPACE_TICKET_ACCEPTED: u8 = 14;
 pub(crate) const TAG_WORKSPACE_TICKET_REFUSED: u8 = 15;
+pub(crate) const TAG_FOLLOW_PIECE: u8 = 16;
+
+/// The wire code of each Router read tool; `wire_frame_decoder` reads it back.
+pub(crate) fn router_tool_code(tool: RouterReadTool) -> u8 {
+    match tool {
+        RouterReadTool::Page => 1,
+        RouterReadTool::Search => 2,
+        RouterReadTool::Inspect => 3,
+        RouterReadTool::WaitingApprovals => 4,
+    }
+}
+
+/// The Router read tool a wire code names.
+pub(crate) fn router_tool_from_code(code: u8) -> Option<RouterReadTool> {
+    [
+        RouterReadTool::Page,
+        RouterReadTool::Search,
+        RouterReadTool::Inspect,
+        RouterReadTool::WaitingApprovals,
+    ]
+    .into_iter()
+    .find(|tool| router_tool_code(*tool) == code)
+}
+
+/// The follow ending a wire code names.
+pub(crate) fn follow_end_from_code(code: u8) -> Option<FollowEnd> {
+    [
+        FollowEnd::Continue,
+        FollowEnd::StartAgain,
+        FollowEnd::Stop,
+        FollowEnd::NotAdmitted,
+    ]
+    .into_iter()
+    .find(|end| follow_end_code(*end) == code)
+}
+
+/// The wire code of each follow ending; `wire_frame_decoder` reads it back.
+pub(crate) fn follow_end_code(end: FollowEnd) -> u8 {
+    match end {
+        FollowEnd::Continue => 1,
+        FollowEnd::StartAgain => 2,
+        FollowEnd::Stop => 3,
+        FollowEnd::NotAdmitted => 4,
+    }
+}
 
 pub(crate) const ENVELOPE_LENGTH_BYTES: usize = 2;
 
@@ -157,12 +203,24 @@ fn encode_message<'message>(
                     envelope.put_u8(3);
                     envelope.put_u64(event.0);
                 }
+                PageQuery::RouterCall { tool, .. } => {
+                    envelope.put_u8(4);
+                    envelope.put_u8(router_tool_code(*tool));
+                }
             }
             envelope.put_focus(&request.focus)?;
+            if let PageQuery::RouterCall { arguments, .. } = &request.query {
+                return Ok(Some(arguments.as_bytes()));
+            }
         }
         LinkMessage::PageItem(frame) => {
             envelope.put_u8(TAG_PAGE_ITEM);
             return Ok(Some(frame.as_bytes()));
+        }
+        LinkMessage::FollowPiece(piece) => {
+            envelope.put_u8(TAG_FOLLOW_PIECE);
+            envelope.put_u64(piece.frame_count);
+            return Ok(Some(piece.frame.as_bytes()));
         }
         LinkMessage::PageEnd(end) => {
             envelope.put_u8(TAG_PAGE_END);
@@ -193,6 +251,11 @@ fn encode_message<'message>(
                         PageFailureReason::BadFrame => 4,
                     });
                 }
+                PageEnd::Answered { item_count, reply } => {
+                    envelope.put_u8(6);
+                    envelope.put_u32(*item_count);
+                    return Ok(Some(reply.as_bytes()));
+                }
             }
         }
         LinkMessage::FollowRequest(request) => {
@@ -215,11 +278,7 @@ fn encode_message<'message>(
         }
         LinkMessage::FollowEnd(end) => {
             envelope.put_u8(TAG_FOLLOW_END);
-            envelope.put_u8(match end {
-                FollowEnd::Continue => 1,
-                FollowEnd::StartAgain => 2,
-                FollowEnd::Stop => 3,
-            });
+            envelope.put_u8(follow_end_code(*end));
         }
         LinkMessage::PresentWorkspaceTicket(ticket) => {
             envelope.put_u8(TAG_PRESENT_WORKSPACE_TICKET);

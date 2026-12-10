@@ -17,6 +17,44 @@ pub enum PageEnd {
     Cancelled,
     /// The request failed, with the reason.
     Failed { reason: PageFailureReason },
+    /// A router call answered (gw/DEL-02): its items came before as page
+    /// items, and the Router's reply without them is this ending.
+    Answered {
+        item_count: u32,
+        reply: Box<RouterReply>,
+    },
+}
+
+/// The Router's reply to a router call without its items, as bytes the link
+/// never opens: present, and at most one Router frame.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RouterReply(Vec<u8>);
+
+impl RouterReply {
+    /// Wraps the reply, refusing an empty one or one over the frame limit.
+    pub fn new(bytes: Vec<u8>) -> Option<Self> {
+        (!bytes.is_empty() && bytes.len() <= crate::wire_limits::MAX_ROUTER_FRAME_BYTES)
+            .then_some(Self(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Always false: an empty reply is never made.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for RouterReply {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "RouterReply({} bytes)", self.0.len())
+    }
 }
 
 /// The event number a whole page is as of (its cut).
@@ -82,6 +120,9 @@ pub enum FollowEnd {
     StartAgain,
     /// The follow is over.
     Stop,
+    /// The reader is no longer admitted (a pushed revocation, R54): the
+    /// follow is over and says why, apart from an ordinary stop.
+    NotAdmitted,
 }
 
 /// Refusals sent on the control stream before any request is taken.

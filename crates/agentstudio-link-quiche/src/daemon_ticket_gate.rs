@@ -9,12 +9,12 @@ use std::collections::BTreeMap;
 
 use agentstudio_link_core::{
     ConnectionGrant, ReadAdmissionRefusal, ReadReleaseFence, ReleaseCutReason, admit_read,
-    try_release,
+    check_installable, try_release,
 };
 use agentstudio_link_wire::wire_limits::IDENTITY_NOT_CURRENT_CLOSE_CODE;
 use agentstudio_link_wire::{
     FollowEnd, LinkMessage, PageEnd, PageRefusalReason, SessionRef, StreamRefusal,
-    WorkspaceTicketBytes,
+    TicketRefusalReason, WorkspaceTicketBytes,
 };
 
 use super::{DaemonLink, DaemonStream, ScriptedSource};
@@ -148,13 +148,52 @@ impl DaemonLink {
         }
     }
 
-    /// Ends a follow refused at admission: its stream says the follow is
-    /// over and finishes.
-    pub(super) fn end_refused_follow(&mut self, stream_id: u64) {
-        let end = self.encode(LinkMessage::FollowEnd(FollowEnd::Stop));
+    /// Ends a follow refused at admission: its stream says the reader is not
+    /// admitted (nothing about the session), or over for any other refusal,
+    /// and finishes.
+    pub(super) fn end_refused_follow(&mut self, stream_id: u64, refusal: &PageEnd) {
+        let ending = match refusal {
+            PageEnd::Refused {
+                reason: PageRefusalReason::NotAdmitted,
+            } => FollowEnd::NotAdmitted,
+            _ => FollowEnd::Stop,
+        };
+        let end = self.encode(LinkMessage::FollowEnd(ending));
         self.offers.enqueue(stream_id, end);
         self.finish_after_drain.insert(stream_id);
         self.streams.insert(stream_id, DaemonStream::ServingFollow);
+    }
+
+    /// Admits a search: it spans every session the ticket may read, so the
+    /// daemon checks the grant itself (current identity, feed, expiry, key
+    /// and floors) and the Router, verifying the same ticket, keeps the hits
+    /// to the workspaces it grants (R2; gw/DEL-02 seam decision 5).
+    pub(super) fn admit_search(&mut self) -> Result<(), PageEnd> {
+        let trusting = self.controls.trust_gateway_claimed_identity;
+        let Some(gate) = self.ticket_gate.as_ref() else {
+            return Ok(());
+        };
+        if trusting {
+            return Ok(());
+        }
+        let refusal = |reason| Err(PageEnd::Refused { reason });
+        let Some(grant) = gate.grant.as_ref() else {
+            return refusal(PageRefusalReason::TicketRequired);
+        };
+        match check_installable(grant, &gate.authority.fence(), gate.authority.now_unix_ms()) {
+            Ok(()) => {
+                self.stats.reads_admitted += 1;
+                Ok(())
+            }
+            Err(TicketRefusalReason::IdentityNotCurrent) => {
+                self.stats.reads_refused_at_admission += 1;
+                refusal(PageRefusalReason::IdentityNotCurrent)
+            }
+            Err(_) => {
+                self.stats.reads_refused_at_admission += 1;
+                refusal(PageRefusalReason::NotAdmitted)
+            }
+        }
     }
 
     /// True while the read on `stream_id` may release more: always, for a
@@ -190,9 +229,9 @@ impl DaemonLink {
                     .map(|reason| (*stream_id, reason))
             })
             .collect();
-        for (stream_id, _reason) in cut {
+        for (stream_id, reason) in cut {
             let mid_frame = self.offers.has_partial_frame(stream_id);
-            self.cut_read(stream_id, mid_frame, transport);
+            self.cut_read(stream_id, mid_frame, reason, transport);
         }
     }
 
@@ -231,16 +270,23 @@ impl DaemonLink {
                 {
                     gate.close_code = Some(IDENTITY_NOT_CURRENT_CLOSE_CODE);
                 }
-                self.cut_read(stream_id, mid_frame, transport);
+                self.cut_read(stream_id, mid_frame, reason, transport);
                 None
             }
         }
     }
 
     /// Cuts one read: nothing more of it is written. A follow on a frame
-    /// boundary ends as over; a follow partway through a frame, and any
-    /// page, is reset, so not even the rest of a frame leaves.
-    fn cut_read(&mut self, stream_id: u64, mid_frame: bool, transport: &mut dyn LinkTransport) {
+    /// boundary ends, as not admitted when the reader's grant was revoked
+    /// (R54) and as over otherwise; a follow partway through a frame, and
+    /// any page, is reset, so not even the rest of a frame leaves.
+    fn cut_read(
+        &mut self,
+        stream_id: u64,
+        mid_frame: bool,
+        reason: ReleaseCutReason,
+        transport: &mut dyn LinkTransport,
+    ) {
         if let Some(gate) = self.ticket_gate.as_mut() {
             gate.fences.remove(&stream_id);
         }
@@ -260,7 +306,13 @@ impl DaemonLink {
             self.cancel_upstream_read(stream_id);
         }
         if follow && !mid_frame && self.offers.has_lane(stream_id) {
-            let end = self.encode(LinkMessage::FollowEnd(FollowEnd::Stop));
+            let ending = match reason {
+                ReleaseCutReason::AuthorityRevoked => FollowEnd::NotAdmitted,
+                ReleaseCutReason::IdentityNotCurrent
+                | ReleaseCutReason::AuthorityUnavailable
+                | ReleaseCutReason::GrantExpired => FollowEnd::Stop,
+            };
+            let end = self.encode(LinkMessage::FollowEnd(ending));
             self.offers.enqueue(stream_id, end);
             self.finish_after_drain.insert(stream_id);
         } else if self.offers.has_lane(stream_id) {

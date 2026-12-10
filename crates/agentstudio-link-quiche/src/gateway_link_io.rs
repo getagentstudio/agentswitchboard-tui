@@ -237,6 +237,15 @@ impl GatewayLink {
                     self.follow_effect(effect);
                 }
             }
+            LinkMessage::FollowPiece(piece) => {
+                // Unsaved live text, in the follow's own frame order (R7).
+                let effect = follow.machine.on_piece(piece.frame_count);
+                if effect == FollowEffect::HandOnPiece {
+                    self.emit(GatewayOutput::LivePiece { frame: piece.frame });
+                } else {
+                    self.follow_effect(effect);
+                }
+            }
             LinkMessage::FollowEnd(end) => {
                 let effect = follow.machine.on_follow_end(end, now);
                 self.emit(GatewayOutput::FollowEnded(end));

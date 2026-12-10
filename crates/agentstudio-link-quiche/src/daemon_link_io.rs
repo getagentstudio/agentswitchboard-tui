@@ -214,6 +214,7 @@ impl DaemonLink {
         match command {
             DaemonCommand::AnswerPage { read, page } => self.answer_page(read, page),
             DaemonCommand::LiveOn { follow, event } => self.live_on(&follow, event),
+            DaemonCommand::PieceOn { follow, frame } => self.piece_on(&follow, frame),
             DaemonCommand::EndFollowOn { follow, end } => self.end_follow_on(&follow, end),
             DaemonCommand::Live { session, event } => self.live(&session, event),
             DaemonCommand::EndFollow { session, end } => {

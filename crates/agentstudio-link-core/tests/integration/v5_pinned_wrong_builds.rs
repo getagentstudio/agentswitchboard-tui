@@ -276,6 +276,8 @@ fn wrong_build_credit_ledger_fails_the_message_list_has_no_allowance_message() {
             | LinkMessage::PageEnd(_)
             | LinkMessage::FollowRequest(_)
             | LinkMessage::FollowEvent(_)
+            // Unsaved live text carries Router bytes, never an allowance.
+            | LinkMessage::FollowPiece(_)
             | LinkMessage::FollowEnd(_)
             // The ticket authorizes reads; it grants no flow allowance.
             | LinkMessage::PresentWorkspaceTicket(_)

@@ -8,25 +8,27 @@
 //! own. A body larger than a stream's window is read in parts as it arrives.
 
 use crate::read_endings::{
-    ControlRefusal, FollowEnd, PageEnd, PageFailureReason, PageRefusalReason, StreamRefusal,
+    ControlRefusal, PageEnd, PageFailureReason, PageRefusalReason, RouterReply, StreamRefusal,
     TicketRefusalReason,
 };
 use crate::wire_frame_encoder::{
-    ENVELOPE_LENGTH_BYTES, TAG_CONTROL_REFUSED, TAG_FOLLOW_END, TAG_FOLLOW_EVENT,
+    ENVELOPE_LENGTH_BYTES, TAG_CONTROL_REFUSED, TAG_FOLLOW_END, TAG_FOLLOW_EVENT, TAG_FOLLOW_PIECE,
     TAG_FOLLOW_REQUEST, TAG_HELLO, TAG_HELLO_ACCEPTED, TAG_PAGE_END, TAG_PAGE_ITEM,
     TAG_PAGE_REQUEST, TAG_PRESENT_WORKSPACE_TICKET, TAG_STREAM_OPEN, TAG_STREAM_REFUSED,
-    TAG_SWITCH, TAG_WORKSPACE_TICKET_ACCEPTED, TAG_WORKSPACE_TICKET_REFUSED, ticket_refusal_code,
+    TAG_SWITCH, TAG_WORKSPACE_TICKET_ACCEPTED, TAG_WORKSPACE_TICKET_REFUSED, follow_end_from_code,
+    router_tool_from_code, ticket_refusal_code,
 };
 use crate::wire_limits::{
     LENGTH_PREFIX_BYTES, MAX_ENVELOPE_BYTES, MAX_LINK_BODY_BYTES, MAX_ROUTER_FRAME_BYTES,
     MAX_WORKSPACE_TICKET_BYTES,
 };
 use crate::wire_messages::{
-    ApplicationTag, ConnectionNumber, EventNumber, FollowEvent, FollowRequest, FollowStart,
-    LinkFrame, LinkMessage, MAX_SEARCH_TEXT_BYTES, MAX_SESSION_ID_BYTES, PageQuery, PageRange,
-    PageRequest, RequestId, RouterFrame, ScreenFocus, SessionRef, StreamHeader, StreamKind,
-    SwitchNumber, WireVersion, WorkspaceTicketBytes,
+    ApplicationTag, ConnectionNumber, EventNumber, FollowEvent, FollowPiece, FollowRequest,
+    FollowStart, LinkFrame, LinkMessage, MAX_SEARCH_TEXT_BYTES, PageQuery, PageRange, PageRequest,
+    RequestId, RouterCallArguments, RouterFrame, StreamHeader, StreamKind, WireVersion,
+    WorkspaceTicketBytes,
 };
+use wire_envelope_reader::EnvelopeReader;
 
 /// Why bytes on a stream are not a checked frame. Kept apart from every
 /// request's named ending and from a lost connection.
@@ -348,7 +350,12 @@ fn decode_message(
 ) -> Result<LinkMessage, FramingError> {
     let carries_payload = matches!(
         tag,
-        TAG_PAGE_ITEM | TAG_FOLLOW_EVENT | TAG_PRESENT_WORKSPACE_TICKET
+        TAG_PAGE_ITEM
+            | TAG_PAGE_END
+            | TAG_PAGE_REQUEST
+            | TAG_FOLLOW_EVENT
+            | TAG_FOLLOW_PIECE
+            | TAG_PRESENT_WORKSPACE_TICKET
     );
     if !carries_payload && !router_bytes.is_empty() {
         return Err(FramingError::MalformedEnvelope(
@@ -415,8 +422,20 @@ fn decode_message(
                 3 => PageQuery::Inspect {
                     event: EventNumber(envelope.u64()?),
                 },
+                4 => PageQuery::RouterCall {
+                    tool: router_tool_from_code(envelope.u8()?)
+                        .ok_or(FramingError::MalformedEnvelope("unknown router read tool"))?,
+                    arguments: RouterCallArguments::new(router_bytes.to_vec()).ok_or(
+                        FramingError::MalformedEnvelope("router call arguments out of range"),
+                    )?,
+                },
                 _ => return Err(FramingError::MalformedEnvelope("unknown page query")),
             };
+            if !matches!(query, PageQuery::RouterCall { .. }) && !router_bytes.is_empty() {
+                return Err(FramingError::MalformedEnvelope(
+                    "router bytes on a page request without a router call",
+                ));
+            }
             let focus = envelope.focus()?;
             LinkMessage::PageRequest(PageRequest {
                 request_id,
@@ -426,34 +445,47 @@ fn decode_message(
             })
         }
         TAG_PAGE_ITEM => LinkMessage::PageItem(router_frame()?),
-        TAG_PAGE_END => LinkMessage::PageEnd(match envelope.u8()? {
-            1 => PageEnd::Whole {
-                as_of: envelope.u64()?,
-                item_count: envelope.u32()?,
-            },
-            2 => PageEnd::Refused {
-                reason: match envelope.u8()? {
-                    1 => PageRefusalReason::NotAdmitted,
-                    2 => PageRefusalReason::UnknownSession,
-                    3 => PageRefusalReason::BadRequest,
-                    4 => PageRefusalReason::TicketRequired,
-                    5 => PageRefusalReason::IdentityNotCurrent,
-                    _ => return Err(FramingError::MalformedEnvelope("unknown refusal reason")),
-                },
-            },
-            3 => PageEnd::Expired,
-            4 => PageEnd::Cancelled,
-            5 => PageEnd::Failed {
-                reason: match envelope.u8()? {
-                    1 => PageFailureReason::RouterUnreachable,
-                    2 => PageFailureReason::NoProgress,
-                    3 => PageFailureReason::DeadlinePassed,
-                    4 => PageFailureReason::BadFrame,
-                    _ => return Err(FramingError::MalformedEnvelope("unknown failure reason")),
-                },
-            },
-            _ => return Err(FramingError::MalformedEnvelope("unknown page ending")),
+        TAG_FOLLOW_PIECE => LinkMessage::FollowPiece(FollowPiece {
+            frame_count: envelope.u64()?,
+            frame: router_frame()?,
         }),
+        TAG_PAGE_END => LinkMessage::PageEnd(page_end_with_payload(
+            router_bytes,
+            match envelope.u8()? {
+                1 => PageEnd::Whole {
+                    as_of: envelope.u64()?,
+                    item_count: envelope.u32()?,
+                },
+                2 => PageEnd::Refused {
+                    reason: match envelope.u8()? {
+                        1 => PageRefusalReason::NotAdmitted,
+                        2 => PageRefusalReason::UnknownSession,
+                        3 => PageRefusalReason::BadRequest,
+                        4 => PageRefusalReason::TicketRequired,
+                        5 => PageRefusalReason::IdentityNotCurrent,
+                        _ => return Err(FramingError::MalformedEnvelope("unknown refusal reason")),
+                    },
+                },
+                3 => PageEnd::Expired,
+                4 => PageEnd::Cancelled,
+                5 => PageEnd::Failed {
+                    reason: match envelope.u8()? {
+                        1 => PageFailureReason::RouterUnreachable,
+                        2 => PageFailureReason::NoProgress,
+                        3 => PageFailureReason::DeadlinePassed,
+                        4 => PageFailureReason::BadFrame,
+                        _ => return Err(FramingError::MalformedEnvelope("unknown failure reason")),
+                    },
+                },
+                6 => PageEnd::Answered {
+                    item_count: envelope.u32()?,
+                    reply: Box::new(RouterReply::new(router_bytes.to_vec()).ok_or(
+                        FramingError::MalformedEnvelope("an answered ending with no reply"),
+                    )?),
+                },
+                _ => return Err(FramingError::MalformedEnvelope("unknown page ending")),
+            },
+        )?),
         TAG_FOLLOW_REQUEST => {
             let session = envelope.session()?;
             let start = match envelope.u8()? {
@@ -475,12 +507,10 @@ fn decode_message(
             frame_count: envelope.u64()?,
             frame: router_frame()?,
         }),
-        TAG_FOLLOW_END => LinkMessage::FollowEnd(match envelope.u8()? {
-            1 => FollowEnd::Continue,
-            2 => FollowEnd::StartAgain,
-            3 => FollowEnd::Stop,
-            _ => return Err(FramingError::MalformedEnvelope("unknown follow ending")),
-        }),
+        TAG_FOLLOW_END => LinkMessage::FollowEnd(
+            follow_end_from_code(envelope.u8()?)
+                .ok_or(FramingError::MalformedEnvelope("unknown follow ending"))?,
+        ),
         TAG_PRESENT_WORKSPACE_TICKET => {
             // The bound is checked here, at the frame boundary, before the
             // daemon decodes or verifies anything of the ticket (R4, V3).
@@ -505,60 +535,18 @@ fn decode_message(
     })
 }
 
-struct EnvelopeReader<'bytes> {
-    bytes: &'bytes [u8],
+/// Only an answered ending carries bytes after its envelope (its reply).
+fn page_end_with_payload(router_bytes: &[u8], end: PageEnd) -> Result<PageEnd, FramingError> {
+    if !matches!(end, PageEnd::Answered { .. }) && !router_bytes.is_empty() {
+        return Err(FramingError::MalformedEnvelope(
+            "router bytes on a page ending without a reply",
+        ));
+    }
+    Ok(end)
 }
 
-impl<'bytes> EnvelopeReader<'bytes> {
-    fn take(&mut self, count: usize) -> Result<&'bytes [u8], FramingError> {
-        let (taken, rest) = self
-            .bytes
-            .split_at_checked(count)
-            .ok_or(FramingError::MalformedEnvelope("envelope ends early"))?;
-        self.bytes = rest;
-        Ok(taken)
-    }
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], FramingError> {
-        let (taken, rest) = self
-            .bytes
-            .split_first_chunk::<N>()
-            .ok_or(FramingError::MalformedEnvelope("envelope ends early"))?;
-        self.bytes = rest;
-        Ok(*taken)
-    }
-    fn u8(&mut self) -> Result<u8, FramingError> {
-        Ok(u8::from_be_bytes(self.array()?))
-    }
-    fn u16(&mut self) -> Result<u16, FramingError> {
-        Ok(u16::from_be_bytes(self.array()?))
-    }
-    fn u32(&mut self) -> Result<u32, FramingError> {
-        Ok(u32::from_be_bytes(self.array()?))
-    }
-    fn u64(&mut self) -> Result<u64, FramingError> {
-        Ok(u64::from_be_bytes(self.array()?))
-    }
-    fn text(&mut self, max_bytes: usize) -> Result<String, FramingError> {
-        let len = usize::from(self.u16()?);
-        if len > max_bytes {
-            return Err(FramingError::MalformedEnvelope("text field too long"));
-        }
-        String::from_utf8(self.take(len)?.to_vec())
-            .map_err(|_| FramingError::MalformedEnvelope("text field is not UTF-8"))
-    }
-    fn session(&mut self) -> Result<SessionRef, FramingError> {
-        Ok(SessionRef {
-            session_id: self.text(MAX_SESSION_ID_BYTES)?,
-            history: self.u64()?,
-        })
-    }
-    fn focus(&mut self) -> Result<ScreenFocus, FramingError> {
-        Ok(ScreenFocus {
-            switch_number: SwitchNumber(self.u64()?),
-            session: self.session()?,
-        })
-    }
-}
+#[path = "wire_envelope_reader.rs"]
+mod wire_envelope_reader;
 
 #[cfg(test)]
 #[path = "wire_frame_decoder_test.rs"]

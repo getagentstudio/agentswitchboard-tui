@@ -36,7 +36,9 @@ use agentstudio_link_wire::wire_limits::{
     GATEWAY_TRACKED_MEMORY_BYTES, MAX_LINK_BODY_BYTES, PAGE_ABANDONING_SLOTS, PAGE_READING_SLOTS,
     PAGE_ROOM_BYTES,
 };
-use agentstudio_link_wire::wire_messages::{MAX_SEARCH_TEXT_BYTES, MAX_SESSION_ID_BYTES};
+use agentstudio_link_wire::wire_messages::{
+    MAX_ROUTER_CALL_ARGUMENTS_BYTES, MAX_SEARCH_TEXT_BYTES, MAX_SESSION_ID_BYTES,
+};
 
 use crate::link_clock::LinkClock;
 use crate::negative_controls::NegativeControls;
@@ -179,11 +181,16 @@ const _: () = assert!(
     OWED_OUTPUTS_MAX * std::mem::size_of::<GatewayOutput>() <= GATEWAY_OUTPUT_RESERVE_BYTES
 );
 /// Tracked memory per kept request body at its largest: its map entry,
-/// twice over for the map's nodes, plus its session names and search text.
+/// twice over for the map's nodes, plus its session names and its search
+/// text or Router call arguments, whichever it carries.
 const REQUEST_BODY_RECORD_MAX_BYTES: usize = 2
     * (std::mem::size_of::<RequestId>() + std::mem::size_of::<PageRequest>())
     + 2 * MAX_SESSION_ID_BYTES
-    + MAX_SEARCH_TEXT_BYTES;
+    + if MAX_ROUTER_CALL_ARGUMENTS_BYTES > MAX_SEARCH_TEXT_BYTES {
+        MAX_ROUTER_CALL_ARGUMENTS_BYTES
+    } else {
+        MAX_SEARCH_TEXT_BYTES
+    };
 /// Tracked memory per publication counter kept in the stats: its map entry,
 /// twice over, and its place in the order the counters are forgotten in.
 const PUBLICATION_RECORD_BYTES: usize = 2
@@ -213,6 +220,7 @@ const _: () = assert!(
 fn request_body_bytes(request: &PageRequest) -> usize {
     let search = match &request.query {
         PageQuery::Search { text } => text.len(),
+        PageQuery::RouterCall { arguments, .. } => arguments.as_bytes().len(),
         PageQuery::History { .. } | PageQuery::Inspect { .. } => 0,
     };
     2 * (std::mem::size_of::<RequestId>() + std::mem::size_of::<PageRequest>())

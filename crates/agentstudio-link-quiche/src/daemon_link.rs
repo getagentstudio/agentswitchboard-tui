@@ -39,6 +39,11 @@ pub enum DaemonCommand {
         follow: FollowKey,
         event: SourceEvent,
     },
+    /// An unsaved piece of live text for one connection's follow.
+    PieceOn {
+        follow: FollowKey,
+        frame: agentstudio_link_wire::RouterFrame,
+    },
     /// The session stream ends one connection's follow.
     EndFollowOn { follow: FollowKey, end: FollowEnd },
     /// A live event for a followed session.
@@ -407,7 +412,19 @@ impl DaemonLink {
             link: self.serial,
             request: request.request_id,
         };
-        let answer = match self.admit_read(stream_id, &request.session, source) {
+        let searching = matches!(
+            request.query,
+            agentstudio_link_wire::PageQuery::RouterCall {
+                tool: agentstudio_link_wire::RouterReadTool::Search,
+                ..
+            }
+        );
+        let admitted = if searching {
+            self.admit_search()
+        } else {
+            self.admit_read(stream_id, &request.session, source)
+        };
+        let answer = match admitted {
             Ok(()) => source.read_page_on(read, &request, self.admitting_ticket()),
             Err(end) => SourcePage::ending(end),
         };
@@ -478,12 +495,9 @@ impl DaemonLink {
         {
             return;
         }
-        if self
-            .admit_read(stream_id, &request.session, source)
-            .is_err()
-        {
-            // A follow refused at admission ends at once, as over.
-            self.end_refused_follow(stream_id);
+        if let Err(refusal) = self.admit_read(stream_id, &request.session, source) {
+            // A follow refused at admission ends at once.
+            self.end_refused_follow(stream_id, &refusal);
             return;
         }
         let after = match request.start {
@@ -512,6 +526,19 @@ impl DaemonLink {
 
     fn live(&mut self, session: &SessionRef, event: SourceEvent) {
         self.stats.live_events_taken += 1;
+        self.write_live(session, |frame_count| {
+            LinkMessage::FollowEvent(FollowEvent {
+                event: event.event,
+                frame_count,
+                frame: event.frame,
+            })
+        });
+    }
+
+    /// Writes one live frame (a saved event or an unsaved piece) on the
+    /// session's follow lane with the lane's next frame count, unless its
+    /// read was cut; a lane its reader stopped reading is cut off (R14).
+    fn write_live(&mut self, session: &SessionRef, message: impl FnOnce(u64) -> LinkMessage) {
         let Some(stream_id) = self
             .follow_lanes
             .get(session)
@@ -528,11 +555,7 @@ impl DaemonLink {
         };
         *frame_count += 1;
         let frame_count = *frame_count;
-        let bytes = self.encode(LinkMessage::FollowEvent(FollowEvent {
-            event: event.event,
-            frame_count,
-            frame: event.frame,
-        }));
+        let bytes = self.encode(message(frame_count));
         self.offers.enqueue(stream_id, bytes);
         if self.offers.pending_bytes(stream_id).unwrap_or(0) > LIVE_LANE_BOUND_BYTES {
             // The reader stopped reading: cut the follow off rather than

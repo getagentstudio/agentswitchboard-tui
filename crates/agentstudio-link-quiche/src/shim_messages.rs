@@ -73,6 +73,11 @@ pub enum GatewayOutput {
         event: EventNumber,
         frame: RouterFrame,
     },
+    /// An unsaved piece of live text, after the events before it and before
+    /// the ones after it; it is not a position (R7, R24).
+    LivePiece {
+        frame: RouterFrame,
+    },
     /// The follow's named ending as it arrived on the current connection,
     /// before the follow machine acts on it.
     FollowEnded(FollowEnd),

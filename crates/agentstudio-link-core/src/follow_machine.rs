@@ -78,6 +78,9 @@ pub enum FollowState {
 pub enum FollowEffect {
     /// Hand this event on to the shim.
     HandOn(EventNumber),
+    /// Hand this unsaved live-text piece on to the shim; the position does
+    /// not move (R7, R24).
+    HandOnPiece,
     /// Open a follow attempt with this start.
     OpenAttempt(FollowStart),
     /// A break in the follow's own frame count: replace the attempt with a
@@ -232,6 +235,41 @@ impl FollowMachine {
         }
     }
 
+    /// One unsaved live-text piece on the current attempt. It has no event
+    /// number, so only the follow's own frame count orders it: the next count
+    /// is handed on, an old one dropped, and a skipped count is a gap that
+    /// reads the stretch again, as for events. It never moves the position:
+    /// a re-read's whole open text supersedes every piece before it.
+    pub fn on_piece(&mut self, frame_count: u64) -> FollowEffect {
+        match self.state {
+            FollowState::Opening { .. } | FollowState::Live => {
+                if frame_count < self.next_frame_count {
+                    self.dropped_events += 1;
+                    return FollowEffect::Dropped;
+                }
+                if frame_count > self.next_frame_count {
+                    self.state = FollowState::Repairing {
+                        after: self.last_handed,
+                    };
+                    return FollowEffect::RereadStretch {
+                        after: self.last_handed,
+                    };
+                }
+                self.next_frame_count += 1;
+                self.state = FollowState::Live;
+                self.open_deadline = None;
+                FollowEffect::HandOnPiece
+            }
+            FollowState::Repairing { .. } => {
+                self.dropped_events += 1;
+                FollowEffect::Dropped
+            }
+            FollowState::Waiting | FollowState::AwaitingBaseline | FollowState::Ended(_) => {
+                self.refuse()
+            }
+        }
+    }
+
     /// The re-read attempt for a missing stretch is open; its events count
     /// from frame 1 and only events after the last handed on are shown.
     pub fn on_reread_open(&mut self, now: LinkInstant) -> FollowEffect {
@@ -260,7 +298,7 @@ impl FollowMachine {
                         self.state = FollowState::AwaitingBaseline;
                         FollowEffect::NeedBaseline
                     }
-                    FollowEnd::StartAgain | FollowEnd::Stop => {
+                    FollowEnd::StartAgain | FollowEnd::Stop | FollowEnd::NotAdmitted => {
                         let terminal = FollowTerminal::Ended(end);
                         self.state = FollowState::Ended(terminal);
                         FollowEffect::Ended(terminal)

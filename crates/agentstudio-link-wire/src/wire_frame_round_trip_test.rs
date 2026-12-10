@@ -11,12 +11,13 @@ use hegel::TestCase;
 use hegel::generators as gs;
 
 use super::*;
-use crate::read_endings::TicketRefusalReason;
+use crate::read_endings::{RouterReply, TicketRefusalReason};
 use crate::wire_frame_decoder::LinkFrameDecoder;
 use crate::wire_limits::{MAX_ROUTER_FRAME_BYTES, MAX_WORKSPACE_TICKET_BYTES};
 use crate::wire_messages::{
-    ConnectionNumber, EventNumber, FollowEvent, FollowRequest, PageRequest, RequestId, RouterFrame,
-    StreamHeader, SwitchNumber, WireVersion, WorkspaceTicketBytes,
+    ConnectionNumber, EventNumber, FollowEvent, FollowPiece, FollowRequest,
+    MAX_ROUTER_CALL_ARGUMENTS_BYTES, PageRequest, RequestId, RouterCallArguments, RouterFrame,
+    RouterReadTool, StreamHeader, SwitchNumber, WireVersion, WorkspaceTicketBytes,
 };
 use crate::wire_test_generators::{
     drawn_length, is_varied, seeded_bytes, varied_frame, varied_ticket,
@@ -67,6 +68,12 @@ const CODEC_REACH: &[&str] = &[
     "follow end: continue",
     "follow end: start again",
     "follow end: stop",
+    "follow end: not admitted",
+    "page end: answered",
+    "page end: answered with a reply at the 512 KiB limit",
+    "message: follow piece",
+    "page request: router call",
+    "router call arguments of varied bytes at the 16 KiB limit",
     "router frame of varied bytes at the 512 KiB limit",
     "session id of varied characters at its byte limit",
     "search text of varied characters at its byte limit",
@@ -148,7 +155,14 @@ fn router_frames(tc: &TestCase) -> RouterFrame {
 fn page_ends(tc: &TestCase) -> PageEnd {
     let refused = |reason| PageEnd::Refused { reason };
     let failed = |reason| PageEnd::Failed { reason };
-    match tc.draw(gs::integers::<u8>().max_value(11)) {
+    match tc.draw(gs::integers::<u8>().max_value(12)) {
+        12 => PageEnd::Answered {
+            item_count: tc.draw(gs::integers::<u32>()),
+            reply: Box::new(
+                RouterReply::new(tc.draw(router_frames()).into_bytes())
+                    .unwrap_or_else(|| RouterReply::new(vec![0]).unwrap()),
+            ),
+        },
         0 => PageEnd::Whole {
             as_of: tc.draw(gs::integers::<u64>()),
             item_count: tc.draw(gs::integers::<u32>()),
@@ -194,7 +208,7 @@ const TICKET_REFUSALS: [TicketRefusalReason; 8] = [
 fn page_queries(tc: &TestCase) -> PageQuery {
     // Search takes two of the five draws, at the boundary end of the range:
     // its text limit is the rarest boundary the campaign must reach.
-    match tc.draw(gs::integers::<u8>().max_value(4)) {
+    match tc.draw(gs::integers::<u8>().max_value(5)) {
         0 | 1 => PageQuery::Search {
             text: drawn_text(tc, MAX_SEARCH_TEXT_BYTES),
         },
@@ -210,15 +224,40 @@ fn page_queries(tc: &TestCase) -> PageQuery {
                 max_items: tc.draw(gs::integers::<u16>()),
             },
         },
-        _ => PageQuery::Inspect {
+        4 => PageQuery::Inspect {
             event: EventNumber(tc.draw(gs::integers::<u64>())),
+        },
+        _ => PageQuery::RouterCall {
+            tool: tc.draw(gs::sampled_from(vec![
+                RouterReadTool::Page,
+                RouterReadTool::Search,
+                RouterReadTool::Inspect,
+                RouterReadTool::WaitingApprovals,
+            ])),
+            arguments: tc.draw(router_call_arguments()),
         },
     }
 }
 
+/// Router call arguments over their whole domain `1..=16 KiB`, the limit
+/// drawn outright.
+#[hegel::composite]
+fn router_call_arguments(tc: &TestCase) -> RouterCallArguments {
+    let len = if tc.draw(gs::booleans()) {
+        MAX_ROUTER_CALL_ARGUMENTS_BYTES
+    } else {
+        drawn_length(tc, MAX_ROUTER_CALL_ARGUMENTS_BYTES).max(1)
+    };
+    RouterCallArguments::new(seeded_bytes(tc.draw(gs::integers::<u64>()), len)).unwrap()
+}
+
 #[hegel::composite]
 fn link_messages(tc: &TestCase) -> LinkMessage {
-    match tc.draw(gs::integers::<u8>().max_value(14)) {
+    match tc.draw(gs::integers::<u8>().max_value(15)) {
+        15 => LinkMessage::FollowPiece(FollowPiece {
+            frame_count: tc.draw(gs::integers::<u64>()),
+            frame: tc.draw(router_frames()),
+        }),
         12 => LinkMessage::PresentWorkspaceTicket(tc.draw(workspace_tickets())),
         13 => LinkMessage::WorkspaceTicketAccepted {
             grant_generation: tc.draw(gs::integers::<u64>()),
@@ -277,6 +316,7 @@ fn link_messages(tc: &TestCase) -> LinkMessage {
             FollowEnd::Continue,
             FollowEnd::StartAgain,
             FollowEnd::Stop,
+            FollowEnd::NotAdmitted,
         ]))),
     }
 }
@@ -373,6 +413,14 @@ fn frame_labels(frame: &LinkFrame) -> Vec<&'static str> {
                     "search text of varied characters at its byte limit",
                 ));
             }
+            if let PageQuery::RouterCall { arguments, .. } = &request.query {
+                labels.push("page request: router call");
+                if arguments.as_bytes().len() == MAX_ROUTER_CALL_ARGUMENTS_BYTES
+                    && is_varied(arguments.as_bytes())
+                {
+                    labels.push("router call arguments of varied bytes at the 16 KiB limit");
+                }
+            }
             labels
         }
         LinkMessage::PageItem(item) => {
@@ -380,7 +428,21 @@ fn frame_labels(frame: &LinkFrame) -> Vec<&'static str> {
             labels.extend(payload_labels(item));
             labels
         }
-        LinkMessage::PageEnd(end) => vec![page_end_label(end)],
+        LinkMessage::FollowPiece(piece) => {
+            let mut labels = vec!["message: follow piece"];
+            labels.extend(payload_labels(&piece.frame));
+            labels
+        }
+        LinkMessage::PageEnd(end) => {
+            let mut labels = vec![page_end_label(end)];
+            if let PageEnd::Answered { reply, .. } = end
+                && reply.len() == MAX_ROUTER_FRAME_BYTES
+                && is_varied(reply.as_bytes())
+            {
+                labels.push("page end: answered with a reply at the 512 KiB limit");
+            }
+            labels
+        }
         LinkMessage::FollowRequest(request) => {
             let mut labels = vec!["message: follow request"];
             labels.extend(session_labels(&request.session));
@@ -396,6 +458,7 @@ fn frame_labels(frame: &LinkFrame) -> Vec<&'static str> {
             FollowEnd::Continue => "follow end: continue",
             FollowEnd::StartAgain => "follow end: start again",
             FollowEnd::Stop => "follow end: stop",
+            FollowEnd::NotAdmitted => "follow end: not admitted",
         }],
     }
 }
@@ -404,6 +467,7 @@ fn frame_labels(frame: &LinkFrame) -> Vec<&'static str> {
 fn page_end_label(end: &PageEnd) -> &'static str {
     match end {
         PageEnd::Whole { .. } => "page end: whole",
+        PageEnd::Answered { .. } => "page end: answered",
         PageEnd::Refused { reason } => match reason {
             PageRefusalReason::NotAdmitted => "page end: refused, not admitted",
             PageRefusalReason::UnknownSession => "page end: refused, unknown session",
