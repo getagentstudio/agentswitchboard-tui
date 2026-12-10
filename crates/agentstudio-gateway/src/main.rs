@@ -5,7 +5,7 @@ use agentstudio_gateway::{
         fixture_session_source::{FixtureSessionSource, fixture_target},
         read_clock::ReadClock,
     },
-    remote::remote_link_launch::run_remote_link,
+    remote_link_launch::run_remote_link,
     session::page_service::ReadLimits,
     unix_http::unix_gateway_server::GatewayServer,
 };

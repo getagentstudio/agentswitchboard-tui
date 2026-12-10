@@ -27,9 +27,9 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::central_session_list::CentralSessionListClient;
-use super::link_session_source::LinkSessionSource;
-use super::remote_cli_config::{RemoteLinkLaunch, read_remote_link_config};
+use crate::remote::central_session_list::CentralSessionListClient;
+use crate::remote::link_session_source::LinkSessionSource;
+use crate::remote::remote_cli_config::{RemoteLinkLaunch, read_remote_link_config};
 use crate::session::page_service::ReadLimits;
 use crate::unix_http::unix_gateway_server::GatewayServer;
 
