@@ -120,8 +120,9 @@ negative-control fixture.
 Local Apple Silicon `cargo run`, `cargo test` and `cargo nextest run` go
 through `scripts/tooling/cargo_debug_signing_runner.sh` (set in
 `.cargo/config.toml`), which signs every executable it runs with the Developer
-ID of team `974QD84WVC` before launch: `agentstudio-gateway` and
-`agentstudio-gateway-proof` as `dev.shravansunder.<binary>.debug`, test and
+ID of team `974QD84WVC` before launch: `agentstudio-gateway`,
+`agentstudio-gateway-proof` and `agentstudio-daemon` as
+`dev.shravansunder.<binary>.debug`, test and
 example binaries as `dev.shravansunder.test.<name>`. macOS verifies each new
 ad-hoc-signed executable it launches, and nextest launches every test binary.
 A binary another process starts directly bypasses the runner; sign it first
