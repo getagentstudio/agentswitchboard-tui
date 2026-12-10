@@ -10,7 +10,7 @@ use agentstudio_gateway::session::session_source::{
 use agentstudio_gateway_contract::observation_records::{EndReason, SessionObservation};
 use agentstudio_gateway_contract::session_list_wire::{ListedSession, TitleFilter};
 use agentstudio_gateway_contract::session_read_wire::{DecimalPosition, HitMatch, SearchHitRef};
-use agentstudio_link_quiche::GatewayOutput;
+use agentstudio_link_quiche::{GatewayOutput, LinkClock};
 use agentstudio_link_wire::{FollowEnd, PageEnd, PageRefusalReason, RouterReadTool};
 use switchboard_session_calls::SearchResponse;
 use tokio_util::sync::CancellationToken;
@@ -18,8 +18,8 @@ use tokio_util::sync::CancellationToken;
 use crate::central_list_fixture::CentralListFixture;
 use crate::fake_router_sessions::{item_bytes, message_item, sized_item};
 use crate::live_link_scene::{
-    AT_THE_BAR, BAR_ITEM_BYTES, ELSEWHERE, FORTY, LOCAL_ONLY, LiveLinkScene, OVERSIZED_ITEM_BYTES,
-    PAST_THE_BAR, QUIET, RawAnswer, page_read, watch,
+    AT_THE_BAR, BAR_ITEM_BYTES, ELSEWHERE, FORTY, LOCAL_ONLY, LiveLinkScene, OUTCOME_LIMIT,
+    OVERSIZED_ITEM_BYTES, PAST_THE_BAR, QUIET, RawAnswer, page_read, watch,
 };
 use crate::row_oracles::{newest_page_only, revocation_cut_at_once};
 
@@ -423,4 +423,102 @@ async fn v2_r54_a_pushed_revocation_ends_the_follow_not_admitted() {
     ));
     assert_eq!(scene.router.snapshot().calls_of("page").len(), pages_before);
     assert!(scene.daemon.handle.stats().reads_cut_at_release >= 1);
+    // The revoked follow's upstream Router follow is cancelled too (M10, R54).
+    upstream_follow_gone(&scene).await;
+}
+
+/// Waits until the Router saw its one follow's connection go with nothing left open, then
+/// checks the daemon cancelled that follow itself rather than the Router ending it.
+async fn upstream_follow_gone(scene: &LiveLinkScene) {
+    scene
+        .router
+        .wait_for("the follow's connection go", |seen| {
+            seen.follows_dropped == 1 && seen.open_follows.is_empty()
+        })
+        .await;
+    assert_eq!(
+        BridgeCounters::read(&scene.daemon.counters.follows_cancelled),
+        1
+    );
+    let seen = scene.router.snapshot();
+    assert_eq!(seen.follows_dropped, 1);
+    assert!(seen.open_follows.is_empty(), "{:?}", seen.open_follows);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r6_dropping_a_watch_stops_the_routers_follow() {
+    // Arrange: watching, with one live item already shown.
+    let mut scene = LiveLinkScene::start_default().await;
+    scene.connect().await;
+    let source = scene.source();
+    let mut stream = source
+        .observe(watch(FORTY), CancellationToken::new())
+        .await
+        .unwrap();
+    scene.baseline(&mut stream).await;
+    follow_open(&scene, FORTY).await;
+    scene.router.append(FORTY, message_item(41, "before"));
+    scene.next_live_item(&mut stream).await;
+
+    // Act: the screen lets go of the watch.
+    drop(stream);
+
+    // Assert: every hop stops; the Router's follow is gone and nothing else was read.
+    upstream_follow_gone(&scene).await;
+    assert_eq!(scene.router.snapshot().calls_of("follow").len(), 1);
+    link_still_up(&scene, &*source).await;
+}
+
+/// The watch closed on its own, not because the link went: a page read on the same
+/// connection still answers. A link that lost its connection would answer `Unavailable`.
+/// A read on a link that lost its connection waits for a re-dial, so the scene's guard
+/// clock bounds it and a hang fails.
+async fn link_still_up(scene: &LiveLinkScene, source: &impl SessionSource) {
+    let guard = scene
+        .guard
+        .sleep_until(scene.guard.now().after(OUTCOME_LIMIT));
+    let page = tokio::select! {
+        page = source.read_page(
+            page_read(FORTY, SourcePageSelector::Newest, 20),
+            CancellationToken::new(),
+        ) => page,
+        () = guard => panic!("the page read after the watch closed never answered"),
+    };
+    assert!(
+        matches!(page, Ok(SourcePageOutcome::Page(_))),
+        "the link is still up: {page:?}"
+    );
+    assert_eq!(
+        BridgeCounters::read(&scene.daemon.counters.follows_cancelled),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r6_cancelling_a_watch_ends_it_cancelled_and_stops_the_routers_follow() {
+    // Arrange: watching, with one live item already shown.
+    let mut scene = LiveLinkScene::start_default().await;
+    scene.connect().await;
+    let source = scene.source();
+    let cancellation = CancellationToken::new();
+    let mut stream = source
+        .observe(watch(FORTY), cancellation.clone())
+        .await
+        .unwrap();
+    scene.baseline(&mut stream).await;
+    follow_open(&scene, FORTY).await;
+    scene.router.append(FORTY, message_item(41, "before"));
+    scene.next_live_item(&mut stream).await;
+
+    // Act: the screen cancels the watch.
+    cancellation.cancel();
+    let ending = scene.next_observation(&mut stream).await;
+
+    // Assert
+    assert!(
+        matches!(ending, SessionObservation::Ended(EndReason::Cancelled)),
+        "{ending:?}"
+    );
+    upstream_follow_gone(&scene).await;
+    link_still_up(&scene, &*source).await;
 }

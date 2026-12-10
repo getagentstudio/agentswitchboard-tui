@@ -391,6 +391,13 @@ impl GatewayLink {
                     });
                     self.follow_effect(effect);
                 }
+                // Stopping the follow stream for reading tells the daemon, which cancels
+                // the upstream follow behind it (R6).
+                GatewayCommand::CloseFollow => {
+                    if let Some(old) = self.follow.take() {
+                        self.retire_follow_stream(old.stream);
+                    }
+                }
                 GatewayCommand::Switch(focus) => {
                     self.focus = Some(focus.clone());
                     let control = self.connections.get(&number).and_then(|streams| {

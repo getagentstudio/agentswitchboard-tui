@@ -162,9 +162,9 @@ impl OutputRoutes {
                 return;
             }
         }
-        if route.sink.send(FollowFeed::Output(output)).is_err() {
-            self.follow = None;
-        }
+        // An observation no longer read keeps its route until its lease lets go of it, so
+        // the lease, not this, closes the follow on the link (R6).
+        let _ = route.sink.send(FollowFeed::Output(output));
     }
 
     /// Makes `route` the one observation following; the one it replaces is told so.
@@ -316,10 +316,14 @@ async fn read_outputs(
     routes.follow = None;
 }
 
-/// Lets go of the follow route when its observation is dropped, unless a newer one took it.
+/// Lets go of the follow route when its observation ends, is cancelled or is dropped, and
+/// closes the follow on the link so the daemon stops its upstream follow (R6), unless a newer
+/// observation took the route. The close is sent under the routes lock, as `observe` sends
+/// its `OpenFollow`, so a close never reaches the link after a newer follow's open.
 struct FollowRouteLease {
     id: u64,
     routes: Arc<Mutex<OutputRoutes>>,
+    commands: LinkCommands,
 }
 
 impl Drop for FollowRouteLease {
@@ -331,6 +335,7 @@ impl Drop for FollowRouteLease {
             .is_some_and(|route| route.id == self.id)
         {
             routes.follow = None;
+            (self.commands)(GatewayCommand::CloseFollow);
         }
     }
 }
@@ -432,25 +437,30 @@ impl SessionSource for LinkSessionSource {
         let history = history_observations(page.items, &mut cursor);
         let (sink, outputs) = mpsc::unbounded_channel();
         let id = self.next_follow.fetch_add(1, Ordering::SeqCst);
-        lock(&self.routes).follow_with(FollowRoute {
-            id,
-            opening_after: Some(after),
-            sink,
-        });
+        // The screen now shows this session: a new switch, and the follow after the cut. The
+        // open is sent under the routes lock, so it is ordered against any lease's close.
+        {
+            let mut routes = lock(&self.routes);
+            routes.follow_with(FollowRoute {
+                id,
+                opening_after: Some(after),
+                sink,
+            });
+            let switch_number = SwitchNumber(self.switch_number.fetch_add(1, Ordering::SeqCst) + 1);
+            (self.commands)(GatewayCommand::OpenFollow {
+                session: session.clone(),
+                after,
+                focus: ScreenFocus {
+                    switch_number,
+                    session,
+                },
+            });
+        }
         let lease = FollowRouteLease {
             id,
             routes: self.routes.clone(),
+            commands: self.commands.clone(),
         };
-        // The screen now shows this session: a new switch, and the follow after the cut.
-        let switch_number = SwitchNumber(self.switch_number.fetch_add(1, Ordering::SeqCst) + 1);
-        (self.commands)(GatewayCommand::OpenFollow {
-            session: session.clone(),
-            after,
-            focus: ScreenFocus {
-                switch_number,
-                session,
-            },
-        });
         let live = live_observations(LiveFollow {
             outputs,
             cursor,

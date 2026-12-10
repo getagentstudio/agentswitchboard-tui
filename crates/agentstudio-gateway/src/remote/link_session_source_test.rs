@@ -215,12 +215,17 @@ async fn a_target_this_gateway_may_not_read_is_denied_with_nothing_asked() {
 /// Starts an observation and answers its newest page; returns the stream once the follow
 /// is asked for, with the cut it was asked after.
 async fn observing(link: &mut ScriptedLink) -> (ObservationStream, EventNumber) {
+    observing_until(link, CancellationToken::new()).await
+}
+
+/// As `observing`, with the observation cancelled by `cancellation`.
+async fn observing_until(
+    link: &mut ScriptedLink,
+    cancellation: CancellationToken,
+) -> (ObservationStream, EventNumber) {
     let source = link.source.clone();
-    let opening = tokio::spawn(async move {
-        source
-            .observe(observe_arguments(), CancellationToken::new())
-            .await
-    });
+    let opening =
+        tokio::spawn(async move { source.observe(observe_arguments(), cancellation).await });
     let asked = link.page_asked().await;
     link.hand_on(GatewayOutput::PagePublished {
         request: asked.request_id,
@@ -365,6 +370,70 @@ async fn a_newer_observation_closes_the_one_it_replaced() {
         second.last(),
         Some(SessionObservation::Ended(EndReason::Stop))
     ));
+}
+
+fn closes_follow(commands: &[GatewayCommand]) -> usize {
+    commands
+        .iter()
+        .filter(|command| matches!(command, GatewayCommand::CloseFollow))
+        .count()
+}
+
+#[tokio::test]
+async fn dropping_an_observation_closes_its_follow_on_the_link() {
+    // Arrange
+    let mut link = ScriptedLink::new();
+    let (observation, after) = observing(&mut link).await;
+    link.hand_on(opened(after));
+
+    // Act
+    drop(observation);
+
+    // Assert
+    assert_eq!(closes_follow(&link.sent_since()), 1);
+}
+
+#[tokio::test]
+async fn cancelling_an_observation_ends_it_cancelled_and_closes_its_follow_on_the_link() {
+    // Arrange
+    let mut link = ScriptedLink::new();
+    let cancellation = CancellationToken::new();
+    let (observation, after) = observing_until(&mut link, cancellation.clone()).await;
+    link.hand_on(opened(after));
+
+    // Act
+    cancellation.cancel();
+    let seen: Vec<SessionObservation> = observation.collect().await;
+
+    // Assert
+    assert!(matches!(
+        seen.last(),
+        Some(SessionObservation::Ended(EndReason::Cancelled))
+    ));
+    assert_eq!(closes_follow(&link.sent_since()), 1);
+}
+
+#[tokio::test]
+async fn dropping_a_replaced_observation_leaves_the_newer_follow_open() {
+    // Arrange
+    let mut link = ScriptedLink::new();
+    let (first, _) = observing(&mut link).await;
+    let (second, after) = observing(&mut link).await;
+    link.hand_on(opened(after));
+
+    // Act
+    drop(first);
+    let after_first = link.sent_since();
+    drop(second);
+    let after_second = link.sent_since();
+
+    // Assert
+    assert_eq!(
+        closes_follow(&after_first),
+        0,
+        "the replaced one closes nothing"
+    );
+    assert_eq!(closes_follow(&after_second), 1);
 }
 
 #[tokio::test]
