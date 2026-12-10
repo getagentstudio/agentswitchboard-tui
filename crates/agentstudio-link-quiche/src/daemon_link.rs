@@ -12,95 +12,35 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use crate::daemon_link_stats::{DaemonStats, HistoryWrite, PageFinish};
+use crate::daemon_source::UpstreamCancel;
+pub use crate::daemon_source::{
+    FollowKey, LinkSerial, ReadKey, ScriptedSource, SourceEvent, SourcePage,
+};
+use crate::link_transport::LinkTransport;
+use crate::negative_controls::NegativeControls;
 use agentstudio_link_core::OfferMachine;
 use agentstudio_link_wire::{
     ApplicationTag, CURRENT_WIRE_VERSION, ConnectionNumber, ControlRefusal, EventNumber, FollowEnd,
-    FollowEvent, FollowRequest, FollowStart, LinkFrame, LinkFrameDecoder, LinkMessage, PageEnd,
-    PageRequest, RequestId, RouterFrame, SessionRef, StreamHeader, StreamKind, StreamRefusal,
-    WireVersion, WorkspaceTicketBytes, encode_link_frame,
+    FollowEvent, FollowRequest, FollowStart, LinkFrame, LinkFrameDecoder, LinkMessage, PageRequest,
+    RequestId, SessionRef, StreamHeader, StreamKind, StreamRefusal, WireVersion, encode_link_frame,
 };
-use workspace_capability_ticket::WorkspaceId;
-
-pub use crate::daemon_link_stats::{DaemonStats, HistoryWrite, PageFinish};
-use crate::link_transport::LinkTransport;
-use crate::negative_controls::NegativeControls;
 pub(crate) use daemon_ticket_gate::ConnectionTicketGate;
 
-/// The scripted stand-in for the Router behind the daemon.
-pub trait ScriptedSource: Send + 'static {
-    /// Starts (and here completes) one Router read for a page-kind request.
-    fn read_page(&mut self, request: &PageRequest) -> SourcePage;
-    /// The read behind a stopped stream is cancelled.
-    fn cancel_read(&mut self, request: RequestId);
-    /// The events after `after` a follow starts with.
-    fn follow_from(&mut self, session: &SessionRef, after: EventNumber) -> Vec<SourceEvent>;
-    /// The workspace a session belongs to, which a ticket must grant before
-    /// any read of it; `None` admits no read when the daemon checks tickets.
-    fn session_workspace(&self, _session: &SessionRef) -> Option<WorkspaceId> {
-        None
-    }
-    /// A page read the daemon admitted, with the workspace ticket that
-    /// admitted it (`None` when the daemon checks no tickets). A Router that
-    /// verifies the ticket again itself (R2) overrides this; by default the
-    /// source answers as `read_page`.
-    fn read_page_admitted(
-        &mut self,
-        request: &PageRequest,
-        _ticket: Option<&WorkspaceTicketBytes>,
-    ) -> SourcePage {
-        self.read_page(request)
-    }
-    /// As `read_page_admitted`, for the start of a follow.
-    fn follow_from_admitted(
-        &mut self,
-        session: &SessionRef,
-        after: EventNumber,
-        _ticket: Option<&WorkspaceTicketBytes>,
-    ) -> Vec<SourceEvent> {
-        self.follow_from(session, after)
-    }
-}
-
-/// One page as the source answers it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourcePage {
-    pub items: Vec<RouterFrame>,
-    pub end: PageEnd,
-    /// The scripted source writes nothing for this page itself; the harness
-    /// supplies the stream's bytes with `DaemonCommand::RawPageBytes` (V8's
-    /// exact-size and framing cases).
-    pub raw_bytes_follow: bool,
-}
-
-impl SourcePage {
-    pub fn whole(items: Vec<RouterFrame>, as_of: u64) -> Self {
-        let item_count = u32::try_from(items.len()).unwrap_or(u32::MAX);
-        Self {
-            items,
-            end: PageEnd::Whole { as_of, item_count },
-            raw_bytes_follow: false,
-        }
-    }
-
-    pub fn ending(end: PageEnd) -> Self {
-        Self {
-            items: Vec::new(),
-            end,
-            raw_bytes_follow: false,
-        }
-    }
-}
-
-/// One live event as the source writes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceEvent {
-    pub event: EventNumber,
-    pub frame: RouterFrame,
-}
-
-/// What the harness tells the daemon while it runs.
+/// What the source (or a harness standing in for it) tells the daemon while
+/// it runs.
 #[derive(Clone, Debug)]
 pub enum DaemonCommand {
+    /// The answer to a read its source answered later: written on that
+    /// read's stream, on that connection only, as a synchronous answer is.
+    AnswerPage { read: ReadKey, page: SourcePage },
+    /// A live event for one connection's follow.
+    LiveOn {
+        follow: FollowKey,
+        event: SourceEvent,
+    },
+    /// The session stream ends one connection's follow.
+    EndFollowOn { follow: FollowKey, end: FollowEnd },
     /// A live event for a followed session.
     Live {
         session: SessionRef,
@@ -192,6 +132,12 @@ pub struct DaemonLink {
     read_buffer: Vec<u8>,
     /// Set when the daemon checks workspace tickets (gw/DEL-08).
     ticket_gate: Option<ConnectionTicketGate>,
+    /// This connection's number among the daemon's connections.
+    serial: LinkSerial,
+    /// Page streams whose source answers later, by `AnswerPage`.
+    awaiting_answer: BTreeSet<u64>,
+    /// Reads and follows stopped since the source was last told.
+    upstream_cancels: Vec<UpstreamCancel>,
 }
 
 impl DaemonLink {
@@ -218,7 +164,17 @@ impl DaemonLink {
             direct_writes: BTreeMap::new(),
             stats: DaemonStats::default(),
             read_buffer: vec![0; READ_CHUNK],
+            serial: LinkSerial(0),
+            awaiting_answer: BTreeSet::new(),
+            upstream_cancels: Vec::new(),
         }
+    }
+
+    /// The same link, numbered `serial` among the daemon's connections.
+    #[must_use]
+    pub(crate) fn with_serial(mut self, serial: LinkSerial) -> Self {
+        self.serial = serial;
+        self
     }
 
     pub fn stats(&self) -> &DaemonStats {
@@ -447,8 +403,12 @@ impl DaemonLink {
         );
         // Admitted before the source is asked anything: a refused read
         // never reaches the Router.
+        let read = ReadKey {
+            link: self.serial,
+            request: request.request_id,
+        };
         let answer = match self.admit_read(stream_id, &request.session, source) {
-            Ok(()) => source.read_page_admitted(&request, self.admitting_ticket()),
+            Ok(()) => source.read_page_on(read, &request, self.admitting_ticket()),
             Err(end) => SourcePage::ending(end),
         };
         self.streams
@@ -463,8 +423,15 @@ impl DaemonLink {
             return;
         }
         if answer.raw_bytes_follow {
+            self.awaiting_answer.insert(stream_id);
             return;
         }
+        self.write_page_answer(stream_id, answer);
+    }
+
+    /// Writes a page's items and ending on its stream and finishes it once
+    /// they drain: one frame per item, never split or merged (R5).
+    fn write_page_answer(&mut self, stream_id: u64, answer: SourcePage) {
         let mut bytes = Vec::new();
         for item in answer.items {
             bytes.extend(self.encode(LinkMessage::PageItem(item)));
@@ -526,14 +493,19 @@ impl DaemonLink {
         // One follow per connection: a newer one, for this session or any
         // other, replaces the older, whose lane stops now (one live, one
         // closing; the gateway shuts its end too).
-        for (_, (old_stream, _)) in std::mem::take(&mut self.follow_lanes) {
+        for (old_session, (old_stream, _)) in std::mem::take(&mut self.follow_lanes) {
             self.offers.stop(old_stream);
+            self.cancel_upstream_follow(old_session);
         }
         self.follow_lanes
             .insert(request.session.clone(), (stream_id, 0));
         self.streams.insert(stream_id, DaemonStream::ServingFollow);
         self.stats.follows_opened += 1;
-        for event in source.follow_from_admitted(&request.session, after, self.admitting_ticket()) {
+        let follow = FollowKey {
+            link: self.serial,
+            session: request.session.clone(),
+        };
+        for event in source.follow_from_on(&follow, after, self.admitting_ticket()) {
             self.live(&request.session, event);
         }
     }
@@ -570,6 +542,7 @@ impl DaemonLink {
             let end = self.encode(LinkMessage::FollowEnd(FollowEnd::Continue));
             self.offers.enqueue(stream_id, end);
             self.follow_lanes.remove(session);
+            self.cancel_upstream_follow(session.clone());
             self.finish_after_drain.insert(stream_id);
         }
     }
@@ -580,3 +553,6 @@ mod daemon_link_io;
 
 #[path = "daemon_ticket_gate.rs"]
 mod daemon_ticket_gate;
+
+#[path = "daemon_source_hooks.rs"]
+mod daemon_source_hooks;

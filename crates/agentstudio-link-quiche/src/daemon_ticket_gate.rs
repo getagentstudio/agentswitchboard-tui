@@ -251,9 +251,13 @@ impl DaemonLink {
             self.streams.get(&stream_id),
             Some(DaemonStream::ServingFollow)
         );
+        // A cut read stops upstream too: nothing keeps reading for it (M10).
         if follow {
+            self.cancel_upstream_follow_on_stream(stream_id);
             self.follow_lanes
                 .retain(|_, (lane_stream, _)| *lane_stream != stream_id);
+        } else {
+            self.cancel_upstream_read(stream_id);
         }
         if follow && !mid_frame && self.offers.has_lane(stream_id) {
             let end = self.encode(LinkMessage::FollowEnd(FollowEnd::Stop));

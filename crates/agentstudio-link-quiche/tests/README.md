@@ -15,6 +15,11 @@
   The gateway's queue to the screen is driven turn by turn without a network
   through `gateway_harness` (`gateway_queue`, `remembered_requests`,
   `floor_refusal_delivery`).
+  `turmoil_source_hooks` (gw/DEL-02, M10) runs the same harness with a source
+  that answers every read later, as the daemon's Router bridge does: an
+  answer is written once on the stream still waiting for it and never on
+  another connection's read; a cancelled page, a replaced follow and a closed
+  connection each reach the source as a cancel naming its connection.
 - `tests/e2e/` is V8 and V13 on stock tokio-quiche 0.23.0 with BBR v2:
   - `v8_stock_sockets`, `v8_shaped_path`, `v8_socket_boundaries`: both ends
     in one process over loopback UDP (`socket_harness`); the slowed path

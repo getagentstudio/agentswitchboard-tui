@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use agentstudio_link_core::PeerIdentity;
@@ -21,7 +22,8 @@ use tokio_quiche::{ConnectionParams, QuicResult, listen};
 
 use crate::daemon_authority::DaemonAuthority;
 use crate::daemon_link::{
-    ConnectionTicketGate, DaemonCommand, DaemonLink, DaemonStats, PAGE_RECORDS_KEPT, ScriptedSource,
+    ConnectionTicketGate, DaemonCommand, DaemonLink, DaemonStats, LinkSerial, PAGE_RECORDS_KEPT,
+    ScriptedSource,
 };
 use crate::gateway_link::{GatewayLink, GatewayStats};
 use crate::link_clock::{LinkClock, instant_at_unix_ms};
@@ -260,6 +262,8 @@ pub struct DaemonHandle {
     /// The ticket authority and the identity generation this daemon's
     /// certificate carries, when it checks workspace tickets (gw/DEL-08).
     ticket_authority: Option<(DaemonAuthority, u64)>,
+    /// The serial the next accepted connection gets.
+    next_serial: Arc<AtomicU64>,
 }
 
 impl DaemonHandle {
@@ -272,6 +276,7 @@ impl DaemonHandle {
             controls,
             source,
             ticket_authority: None,
+            next_serial: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -320,7 +325,8 @@ impl DaemonHandle {
                 ConnectionTicketGate::new(authority.clone(), *serving_generation),
             ),
             None => DaemonLink::new(self.controls),
-        };
+        }
+        .with_serial(LinkSerial(self.next_serial.fetch_add(1, Ordering::Relaxed)));
         (
             DaemonSide {
                 link,
@@ -424,7 +430,12 @@ impl LinkSide for DaemonSide {
         self.publish_stats();
     }
 
-    fn on_closed(&mut self) {}
+    fn on_closed(&mut self) {
+        // Every read and follow the connection served stops upstream (R9).
+        let source = self.handle.source.clone();
+        let mut source = lock(&source);
+        self.link.connection_closed(&mut *source);
+    }
 
     fn next_wake_at(&self) -> Option<agentstudio_link_core::LinkInstant> {
         // A read's ticket expiry cuts it on time with no packet or command.

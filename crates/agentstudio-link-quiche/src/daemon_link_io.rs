@@ -27,6 +27,7 @@ impl DaemonLink {
                 }
             }
         }
+        self.deliver_upstream_cancels(source);
         self.update_tracked();
     }
 
@@ -101,10 +102,10 @@ impl DaemonLink {
             .collect();
         let plan = self.offers.turn(|stream_id| writable.contains(&stream_id));
         for stream_id in plan.cancelled_reads {
-            if let Some(DaemonStream::ServingPage(request)) = self.streams.get(&stream_id) {
-                source.cancel_read(*request);
-            }
-            // A stopped follow lane takes no more live events.
+            self.cancel_upstream_read(stream_id);
+            // A stopped follow lane takes no more live events, and its
+            // upstream follow stops with it (R6).
+            self.cancel_upstream_follow_on_stream(stream_id);
             self.follow_lanes
                 .retain(|_, (lane_stream, _)| *lane_stream != stream_id);
             transport.reset_write(stream_id);
@@ -171,6 +172,7 @@ impl DaemonLink {
         }
         self.finish_drained(transport);
         self.retire_done_streams(transport);
+        self.deliver_upstream_cancels(source);
         self.update_tracked();
     }
 
@@ -210,6 +212,9 @@ impl DaemonLink {
 
     fn command(&mut self, command: DaemonCommand, transport: &mut dyn LinkTransport) {
         match command {
+            DaemonCommand::AnswerPage { read, page } => self.answer_page(read, page),
+            DaemonCommand::LiveOn { follow, event } => self.live_on(&follow, event),
+            DaemonCommand::EndFollowOn { follow, end } => self.end_follow_on(&follow, end),
             DaemonCommand::Live { session, event } => self.live(&session, event),
             DaemonCommand::EndFollow { session, end } => {
                 if let Some((stream_id, _)) = self.follow_lanes.remove(&session) {
@@ -326,7 +331,7 @@ impl DaemonLink {
         }
     }
 
-    fn serving_stream(&self, request: RequestId) -> Option<u64> {
+    pub(super) fn serving_stream(&self, request: RequestId) -> Option<u64> {
         self.streams.iter().find_map(|(stream_id, stream)| {
             matches!(stream, DaemonStream::ServingPage(serving) if *serving == request)
                 .then_some(*stream_id)

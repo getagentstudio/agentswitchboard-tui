@@ -229,7 +229,15 @@ pub(crate) fn start_daemon(
     sim: &mut turmoil::Sim<'static>,
     router: Arc<Mutex<ScriptedRouter>>,
 ) -> DaemonHandle {
-    let daemon = DaemonHandle::new(router, NegativeControls::none());
+    start_daemon_with(sim, router)
+}
+
+/// As `start_daemon`, for any source behind the daemon.
+pub(crate) fn start_daemon_with(
+    sim: &mut turmoil::Sim<'static>,
+    source: Arc<Mutex<dyn ScriptedSource>>,
+) -> DaemonHandle {
+    let daemon = DaemonHandle::new(source, NegativeControls::none());
     let host_daemon = daemon.clone();
     sim.host("daemon", move || {
         let daemon = host_daemon.clone();

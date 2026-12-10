@@ -20,3 +20,4 @@ mod turmoil_fences;
 mod turmoil_follows;
 mod turmoil_harness;
 mod turmoil_pages;
+mod turmoil_source_hooks;
