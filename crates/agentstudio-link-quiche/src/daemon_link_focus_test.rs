@@ -1,14 +1,16 @@
 //! A switch re-ranks the streams already open (D14): the daemon link, fed the
 //! gateway's frames through a transport that records every urgency it is
-//! given, re-sets each open page stream's urgency on a newer switch, and the
-//! wrong build that ranks streams once at open leaves them as they opened.
+//! given, re-sets each open page and live follow stream's urgency on a newer
+//! switch, and the wrong build that ranks streams once at open leaves them as
+//! they opened.
 
 use std::collections::{BTreeMap, VecDeque};
 
 use agentstudio_link_wire::{
-    ApplicationTag, CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, LinkFrame, LinkMessage,
-    OfferClass, PageQuery, PageRange, PageRequest, RequestId, RouterFrame, ScreenFocus, SessionRef,
-    StreamHeader, StreamKind, SwitchNumber, encode_link_frame,
+    ApplicationTag, CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, FollowRequest,
+    FollowStart, LinkFrame, LinkMessage, OfferClass, PageQuery, PageRange, PageRequest, RequestId,
+    RouterFrame, ScreenFocus, SessionRef, StreamHeader, StreamKind, SwitchNumber,
+    encode_link_frame,
 };
 
 use super::super::DaemonLink;
@@ -19,6 +21,7 @@ use crate::negative_controls::NegativeControls;
 const CONTROL: u64 = 0;
 const PAGE_A: u64 = 4;
 const PAGE_B: u64 = 8;
+const FOLLOW_A: u64 = 12;
 
 /// Hands the daemon the gateway's bytes and records each urgency set.
 #[derive(Default)]
@@ -157,33 +160,66 @@ fn page_request(request: u64, session_id: &str, screen: ScreenFocus) -> LinkMess
     })
 }
 
-/// A's page asked while A is on the screen, then a background read of B,
-/// then a switch to B: the urgency each page stream ends with.
-fn urgencies_after_a_switch(controls: NegativeControls) -> (Option<u8>, Option<u8>) {
+/// The urgency each open stream ended with.
+#[derive(Debug)]
+struct OpenStreamUrgencies {
+    old_page: Option<u8>,
+    new_page: Option<u8>,
+    old_follow: Option<u8>,
+    old_follow_at_open: Option<u8>,
+}
+
+/// A's live follow and A's page asked while A is on the screen, then a
+/// background read of B, then a switch to B: the urgency each stream ends with.
+fn urgencies_after_a_switch(controls: NegativeControls) -> OpenStreamUrgencies {
     let mut link = DaemonLink::new(controls);
     let mut transport = RecordingTransport::default();
     let mut source = OneItemPages;
     transport.open(CONTROL, StreamKind::Control);
     transport.deliver(CONTROL, LinkMessage::Hello);
+    transport.open(FOLLOW_A, StreamKind::LiveFollow);
+    transport.deliver(
+        FOLLOW_A,
+        LinkMessage::FollowRequest(FollowRequest {
+            session: SessionRef {
+                session_id: "a".to_owned(),
+                history: 1,
+            },
+            start: FollowStart::Fresh,
+            focus: focus(1, "a"),
+        }),
+    );
     transport.open(PAGE_A, StreamKind::Page);
     transport.deliver(PAGE_A, page_request(1, "a", focus(1, "a")));
     transport.open(PAGE_B, StreamKind::Page);
     transport.deliver(PAGE_B, page_request(2, "b", focus(1, "a")));
     link.read(&mut transport, &mut source);
+    let old_follow_at_open = transport.urgency_of(FOLLOW_A);
     transport.deliver(CONTROL, LinkMessage::Switch(focus(2, "b")));
     link.read(&mut transport, &mut source);
     assert_eq!(link.stats().applied_switch, Some(2));
-    (transport.urgency_of(PAGE_A), transport.urgency_of(PAGE_B))
+    assert_eq!(link.stats().follows_opened, 1, "A's follow is open");
+    OpenStreamUrgencies {
+        old_page: transport.urgency_of(PAGE_A),
+        new_page: transport.urgency_of(PAGE_B),
+        old_follow: transport.urgency_of(FOLLOW_A),
+        old_follow_at_open,
+    }
 }
 
 #[test]
 fn a_switch_gives_the_open_streams_the_urgency_of_their_new_rank() {
     // Act
-    let (old_page, new_page) = urgencies_after_a_switch(NegativeControls::none());
+    let urgencies = urgencies_after_a_switch(NegativeControls::none());
 
-    // Assert
-    assert_eq!(old_page, Some(OfferClass::Background.quiche_urgency()));
-    assert_eq!(new_page, Some(OfferClass::OnScreen.quiche_urgency()));
+    // Assert: the old session's page and its live follow both drop behind the
+    // new session's page.
+    let on_screen = Some(OfferClass::OnScreen.quiche_urgency());
+    let background = Some(OfferClass::Background.quiche_urgency());
+    assert_eq!(urgencies.old_follow_at_open, on_screen, "{urgencies:?}");
+    assert_eq!(urgencies.old_page, background, "{urgencies:?}");
+    assert_eq!(urgencies.old_follow, background, "{urgencies:?}");
+    assert_eq!(urgencies.new_page, on_screen, "{urgencies:?}");
 }
 
 #[test]
@@ -195,15 +231,18 @@ fn the_build_that_ranks_streams_once_leaves_them_as_they_opened() {
     };
 
     // Act
-    let (old_page, new_page) = urgencies_after_a_switch(controls);
+    let urgencies = urgencies_after_a_switch(controls);
 
     // Assert: only with `test-support` can a build rank once; a product
     // build re-ranks whatever it is asked.
-    if cfg!(feature = "test-support") {
-        assert_eq!(old_page, Some(OfferClass::OnScreen.quiche_urgency()));
-        assert_eq!(new_page, Some(OfferClass::Background.quiche_urgency()));
+    let on_screen = Some(OfferClass::OnScreen.quiche_urgency());
+    let background = Some(OfferClass::Background.quiche_urgency());
+    let (old, new) = if cfg!(feature = "test-support") {
+        (on_screen, background)
     } else {
-        assert_eq!(old_page, Some(OfferClass::Background.quiche_urgency()));
-        assert_eq!(new_page, Some(OfferClass::OnScreen.quiche_urgency()));
-    }
+        (background, on_screen)
+    };
+    assert_eq!(urgencies.old_page, old, "{urgencies:?}");
+    assert_eq!(urgencies.old_follow, old, "{urgencies:?}");
+    assert_eq!(urgencies.new_page, new, "{urgencies:?}");
 }

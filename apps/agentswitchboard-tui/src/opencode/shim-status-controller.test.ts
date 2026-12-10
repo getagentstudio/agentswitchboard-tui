@@ -12,6 +12,7 @@ import {
   monitorExtraSession,
   type ExtraSessionState,
 } from "#app/opencode/render-monitors";
+import { SWITCHBOARD_PLUGIN_RPC_ID } from "#app/plugins/generated-plugin-contract";
 import { attachStage1PluginWithHandle } from "#app/plugins/switchboard-stage1/plugin-logic";
 import type {
   AttachedSession,
@@ -69,6 +70,8 @@ async function loopTurns(turns: number): Promise<void> {
 
 interface SwitchingOptions {
   readonly markStaleOnBackgroundChange?: boolean;
+  /** Runs the plugin's witness of each load (R24, R53), as the renderer does once the plugin calls. */
+  readonly witness?: boolean;
   readonly focusGateway?: (sessionId: string, switchNumber: number) => Promise<ScreenFocusAnswer>;
 }
 
@@ -95,16 +98,23 @@ function switchingScreen(options: SwitchingOptions = {}) {
       binding: { machineId: "m", consumerId: "c", linkId: "l", attachmentId: id, historyId: "h" },
       fallbackPauseMs: 0,
       pageReader: pages[id].reader,
+      // As the renderer wires it: with the witness on, the plugin acknowledges each load and
+      // answers each marker from OpenCode's own store, over the shim's event stream and RPC.
       channel: {
-        enabled: () => false,
-        emitBegin: () => {},
-        emitCheck: () => {},
-        emitStale: () => {},
+        enabled: () => options.witness === true,
+        emitBegin: (begin) => events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessBegin", begin),
+        emitCheck: (check) => events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessCheck", check),
+        emitStale: (sessionId, reason, refreshNow) =>
+          events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", { sessionId, reason, refreshNow }),
         publishLiveEvent: (sessionId, event) => events.publish(sessionId, event),
       },
     });
   const gateB = gateFor("ses_b");
   const focusCalls: { readonly sessionId: string; readonly switchNumber: number }[] = [];
+  /** For each page of B the shim served: whether B was still marked stale then. */
+  const staleWhenBServed: boolean[] = [];
+  let witnessConfirmedB = deferred<void>();
+  let staleIdsNow = (): readonly string[] => [];
   const shim = createOpenCodeShimWithController({
     attached: session("ses_a"),
     additionalSessions: [session("ses_b")],
@@ -116,6 +126,17 @@ function switchingScreen(options: SwitchingOptions = {}) {
       traces.push(event);
       if (event.kind === "live-change-off-screen") offScreenChange.resolve();
       if (event.kind === "page-waits-for-switch") pageWaitsForSwitch.resolve();
+      if (event.kind === "page-served" && event.sessionId === "ses_b") {
+        staleWhenBServed.push(staleIdsNow().includes("ses_b"));
+      }
+      if (
+        event.kind === "witness-answer" &&
+        event.sessionId === "ses_b" &&
+        event.matched === true &&
+        event.accepted === true
+      ) {
+        witnessConfirmedB.resolve();
+      }
     },
     markStaleOnBackgroundChange: options.markStaleOnBackgroundChange,
     focusGateway: async (sessionId, switchNumber) => {
@@ -125,6 +146,7 @@ function switchingScreen(options: SwitchingOptions = {}) {
         : { accepted: true, currentSwitchNumber: BigInt(switchNumber) };
     },
   });
+  staleIdsNow = (): readonly string[] => shim.status.getStatus().staleSessionIds;
   const shimFetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
     Promise.resolve(shim.fetch(new Request(input, init)));
   const api = OpenCode.make({ baseUrl: syntheticOrigin, fetch: shimFetch as typeof fetch });
@@ -162,7 +184,21 @@ function switchingScreen(options: SwitchingOptions = {}) {
           listeners.set(event, listener);
           return () => listeners.delete(event);
         },
-        session: data.session,
+        session: {
+          ...data.session,
+          // Outside a browser build, Solid's store leaves empty slots after a reload shortens a
+          // session's list (see `rowsOf`); the plugin sees the messages the store holds.
+          message: {
+            ...data.session.message,
+            list: (id: string) =>
+              data.session.message.list(id).filter((message) => message !== undefined),
+          },
+          // The store may hold a session with no title yet; the plugin reads it as empty.
+          get: (id: string) => {
+            const stored = data.session.get(id);
+            return stored ? { id: stored.id, title: stored.title ?? "", revert: stored.revert } : undefined;
+          },
+        },
       },
       keymap: { layer: () => () => {} },
       ui: { slot: () => () => {}, router: { register: () => () => {}, navigate: () => {} } },
@@ -247,6 +283,12 @@ function switchingScreen(options: SwitchingOptions = {}) {
     pages,
     offScreenChange: offScreenChange.promise,
     pageWaitsForSwitch: pageWaitsForSwitch.promise,
+    staleWhenBServed,
+    /** Settles at the next witness answer for B that the shim confirms. */
+    nextWitnessConfirmOfB(): Promise<void> {
+      witnessConfirmedB = deferred<void>();
+      return witnessConfirmedB.promise;
+    },
     staleSeenByPlugin: staleSeenByPlugin.promise,
     rowsOf,
     /** Live rows the shim published to the screen's stream. */
@@ -279,6 +321,8 @@ function switchingScreen(options: SwitchingOptions = {}) {
 
 /** Opens tab B with its newest page and one older page, then puts tab A on the screen. */
 async function leaveBWithTwoPagesLoaded(screen: ReturnType<typeof switchingScreen>): Promise<void> {
+  // As OpenCode does when it opens a tab: the session itself, then its messages.
+  await screen.data.session.sync("ses_b");
   await screen.handle.reportScreenSession("ses_b");
   await screen.data.session.message.sync("ses_b");
   await screen.data.session.message.loadMore("ses_b");
@@ -335,6 +379,31 @@ describe("switching tabs (M13, R39, V9 cases 2 and 3)", () => {
     expect(back.rows).toHaveLength(40);
     expect(back.rows).not.toContain("ses_b row 41");
     expect(screen.publishedRows()).toBe(0);
+    expect(screen.shim.status.getStatus().staleSessionIds).not.toContain("ses_b");
+    await screen.close();
+  });
+
+  test("a stale tab stays marked through its reload and is cleared only when the plugin witnesses the reloaded page", async (): Promise<void> => {
+    // Arrange: the plugin witnesses every load from OpenCode's own store.
+    const screen = switchingScreen({ witness: true });
+    await leaveBWithTwoPagesLoaded(screen);
+    screen.changeB();
+    await screen.staleSeenByPlugin;
+    const servedBefore = screen.staleWhenBServed.length;
+    const witnessed = screen.nextWitnessConfirmOfB();
+
+    // Act
+    const back = await switchBackToB(screen);
+    await witnessed;
+
+    // Assert
+    expect(back.pageReads).toBe(1);
+    expect(back.rows.at(-1)).toBe("ses_b row 41");
+    // Every page of B served on the way back found B still marked: the switch and the reload
+    // alone never clear it (a late answer for a superseded load may add a reload, never a clear).
+    const servedOnReturn = screen.staleWhenBServed.slice(servedBefore);
+    expect(servedOnReturn.length).toBeGreaterThan(0);
+    expect(servedOnReturn.every((stillStale) => stillStale)).toBe(true);
     expect(screen.shim.status.getStatus().staleSessionIds).not.toContain("ses_b");
     await screen.close();
   });
