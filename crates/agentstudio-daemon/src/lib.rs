@@ -1,0 +1,9 @@
+//! The daemon on the session's Mac (M2, M10): it accepts the gateway's link
+//! for its own machine, verifies Central's signed workspace ticket locally and
+//! carries each admitted read to the Router's `/mcp/session`, one cancellable
+//! read per request.
+//!
+//! `paired_timing` is the estimator the feels-local comparison (R41, D19)
+//! reports with; it lives here beside the link it times.
+
+pub mod paired_timing;

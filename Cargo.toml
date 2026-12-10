@@ -3,6 +3,7 @@ members = [
     "crates/agentstudio-gateway-contract",
     "crates/agentstudio-gateway",
     "crates/agentstudio-gateway-proof",
+    "crates/agentstudio-daemon",
     "crates/agentstudio-link-wire",
     "crates/agentstudio-link-core",
     "crates/agentstudio-link-quiche",
@@ -60,7 +61,7 @@ unwrap_used = "deny"
 bytes = "1"
 futures-util = "0.3"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["server", "http1"] }
+hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -85,8 +86,13 @@ aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["alloc"
 rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 uuid = { version = "1", default-features = false, features = ["std", "v7"] }
 # Central's ticket v1 codec, key-set validation and authority binding
-# (sessions/DEL-23), pinned to an exact revision.
-workspace-capability-ticket = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "f07314ed819b59e27cb397256229b85e72aa6e38" }
+# (sessions/DEL-23), and the Router's session read calls, item payloads and
+# ids served on /mcp/session (mac-cutover/DEL-15), all at one exact revision
+# so the daemon and the Router read the same shapes (M2, D12).
+workspace-capability-ticket = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
+switchboard-session-calls = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
+switchboard-session-payloads = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
+workspace-ids = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
 
 # Test-only pins shared by every crate's Tier 2 (Hegel) and Tier 3 (Turmoil)
 # tests. Crates take them as dev-dependencies: `hegel.workspace = true`

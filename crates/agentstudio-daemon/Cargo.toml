@@ -1,0 +1,17 @@
+[package]
+name = "agentstudio-daemon"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "The daemon on the session's Mac: accepts the gateway's link, verifies Central's workspace ticket and bridges each read to the Router's /mcp/session (M2, M10)."
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+agentstudio-test-support.workspace = true
+hegel.workspace = true

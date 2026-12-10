@@ -18,6 +18,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agentstudio-daemon"
+version = "0.1.0"
+dependencies = [
+ "agentstudio-test-support",
+ "hegeltest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "agentstudio-gateway"
 version = "0.1.0"
 dependencies = [
@@ -3801,8 +3810,8 @@ dependencies = [
 
 [[package]]
 name = "workspace-capability-ticket"
-version = "0.1.201"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=f07314ed819b59e27cb397256229b85e72aa6e38#f07314ed819b59e27cb397256229b85e72aa6e38"
+version = "0.1.202"
+source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe#43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe"
 dependencies = [
  "base64 0.22.1",
  "thiserror 2.0.21",
