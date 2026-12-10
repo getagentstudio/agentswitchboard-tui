@@ -13,7 +13,24 @@ use crate::cargo_metadata_model::{
 /// stack wire -> core (the pure machines) -> quiche (the transport adapters).
 const LAYER_POLICY: &[(&str, &[&str])] = &[
     ("agentstudio-gateway-contract", &[]),
-    ("agentstudio-gateway", &["agentstudio-gateway-contract"]),
+    (
+        "agentstudio-gateway",
+        &[
+            "agentstudio-gateway-contract",
+            "agentstudio-link-wire",
+            "agentstudio-link-core",
+            "agentstudio-link-quiche",
+        ],
+    ),
+    (
+        "agentstudio-daemon",
+        &[
+            "agentstudio-gateway-contract",
+            "agentstudio-link-wire",
+            "agentstudio-link-core",
+            "agentstudio-link-quiche",
+        ],
+    ),
     (
         "agentstudio-gateway-proof",
         &["agentstudio-gateway-contract", "agentstudio-gateway"],
