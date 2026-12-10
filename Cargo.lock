@@ -21,9 +21,13 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 name = "agentstudio-daemon"
 version = "0.1.0"
 dependencies = [
+ "agentstudio-gateway",
+ "agentstudio-gateway-contract",
+ "agentstudio-link-core",
  "agentstudio-link-quiche",
  "agentstudio-link-wire",
  "agentstudio-test-support",
+ "aws-lc-rs",
  "bytes",
  "futures-util",
  "hegeltest",
@@ -33,9 +37,14 @@ dependencies = [
  "serde",
  "serde_json",
  "switchboard-session-calls",
+ "switchboard-session-payloads",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
+ "uuid",
  "workspace-capability-ticket",
+ "workspace-ids",
 ]
 
 [[package]]

@@ -24,6 +24,21 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+# The e2e suite drives the real gateway end (dev edges are allowed by the
+# crate layer table; the daemon itself never depends on the gateway).
+agentstudio-gateway = { path = "../agentstudio-gateway" }
+agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
+agentstudio-link-core = { path = "../agentstudio-link-core" }
 agentstudio-test-support.workspace = true
+aws-lc-rs.workspace = true
 futures-util.workspace = true
 hegel.workspace = true
+switchboard-session-payloads.workspace = true
+tempfile = "3"
+tokio-util.workspace = true
+uuid.workspace = true
+workspace-ids.workspace = true
+
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
