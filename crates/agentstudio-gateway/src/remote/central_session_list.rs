@@ -1,0 +1,126 @@
+//! Asking Central for the session list (R38, M18): a plain HTTP read of
+//! Central's list, answered without the link, so no listing message ever
+//! crosses it.
+//!
+//! Named stand-in for `sessions/DEL-22` (A24): Central's list is not yet a
+//! settled record, so the endpoint (`GET /v1/sessions?title=...`) and its
+//! reply (`SessionListReply`) are this repository's own until DEL-22 lands.
+
+use std::net::SocketAddr;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Empty, Limited};
+use hyper::{Request, header};
+use hyper_util::rt::TokioIo;
+use tokio::net::TcpStream;
+use tokio_util::sync::CancellationToken;
+
+use agentstudio_gateway_contract::session_list_wire::{SessionListReply, TitleFilter};
+
+/// Central's session list path on the stand-in.
+pub const CENTRAL_SESSION_LIST_PATH: &str = "/v1/sessions";
+/// The largest list reply the gateway reads.
+pub const MAX_SESSION_LIST_BYTES: usize = 1024 * 1024;
+
+/// Why the list could not be read.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CentralListError {
+    #[error("Central could not be reached: {0}")]
+    Unreachable(String),
+    #[error("Central answered HTTP {0}")]
+    HttpStatus(u16),
+    #[error("Central's list could not be read")]
+    MalformedReply,
+    #[error("the list read was cancelled")]
+    Cancelled,
+}
+
+/// Reads the session list from Central at one address.
+#[derive(Clone, Debug)]
+pub struct CentralSessionListClient {
+    address: SocketAddr,
+}
+
+impl CentralSessionListClient {
+    pub fn new(address: SocketAddr) -> Self {
+        Self { address }
+    }
+
+    /// The sessions Central lists, narrowed by `filter` on Central's side.
+    pub async fn list(
+        &self,
+        filter: Option<&TitleFilter>,
+        cancellation: CancellationToken,
+    ) -> Result<SessionListReply, CentralListError> {
+        tokio::select! {
+            () = cancellation.cancelled() => Err(CentralListError::Cancelled),
+            reply = self.read(filter) => reply,
+        }
+    }
+
+    async fn read(
+        &self,
+        filter: Option<&TitleFilter>,
+    ) -> Result<SessionListReply, CentralListError> {
+        let stream = TcpStream::connect(self.address)
+            .await
+            .map_err(|error| CentralListError::Unreachable(error.to_string()))?;
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(|error| CentralListError::Unreachable(error.to_string()))?;
+        let driver = tokio::spawn(async move {
+            let _closed = connection.await;
+        });
+        let result = async {
+            let request = Request::get(list_path(filter))
+                .header(header::HOST, self.address.to_string())
+                .header(header::ACCEPT, "application/json")
+                .body(Empty::<Bytes>::new())
+                .map_err(|_| CentralListError::MalformedReply)?;
+            let response = sender
+                .send_request(request)
+                .await
+                .map_err(|error| CentralListError::Unreachable(error.to_string()))?;
+            if !response.status().is_success() {
+                return Err(CentralListError::HttpStatus(response.status().as_u16()));
+            }
+            let body = Limited::new(response.into_body(), MAX_SESSION_LIST_BYTES)
+                .collect()
+                .await
+                .map_err(|_| CentralListError::MalformedReply)?
+                .to_bytes();
+            serde_json::from_slice(&body).map_err(|_| CentralListError::MalformedReply)
+        }
+        .await;
+        driver.abort();
+        result
+    }
+}
+
+/// The list path, with the title filter as a percent-encoded query.
+pub fn list_path(filter: Option<&TitleFilter>) -> String {
+    match filter {
+        None => CENTRAL_SESSION_LIST_PATH.to_owned(),
+        Some(filter) => format!(
+            "{CENTRAL_SESSION_LIST_PATH}?title={}",
+            percent_encode(filter.as_str())
+        ),
+    }
+}
+
+/// Percent-encodes every byte but RFC 3986's unreserved characters.
+fn percent_encode(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+#[cfg(test)]
+#[path = "central_session_list_test.rs"]
+mod tests;
