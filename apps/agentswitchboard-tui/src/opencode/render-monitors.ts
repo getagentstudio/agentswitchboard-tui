@@ -24,15 +24,24 @@ export const LIVE_FOLLOW_MOVED = "live-follow-moved";
  * The link holds one live follow (Gap C): observing the session on the screen ends the follow of
  * the one it left with `closed`. That is a handoff, not a lost link. The left session's monitor
  * parks here until the screen returns to it, then opens its observation again.
+ *
+ * It remembers the session the screen shows, so a return never gets lost: when the screen came
+ * back to a session before its monitor read the `closed` of an earlier handoff (a quick A → B → A,
+ * or extra tabs opening at launch), that monitor does not park and opens again at once.
  */
 export class LiveFollowHandoffs {
   private readonly parked = new Map<string, () => void>();
+  private sessionOnScreen: string | undefined;
 
-  /** Parks `sessionId`'s monitor; true once the screen returned to it, false if aborted. */
+  /** Parks `sessionId`'s monitor; true once the screen is on it, false if aborted. */
   untilReturned(sessionId: string, signal: AbortSignal): Promise<boolean> {
     return new Promise((resolve) => {
       if (signal.aborted) {
         resolve(false);
+        return;
+      }
+      if (this.sessionOnScreen === sessionId) {
+        resolve(true);
         return;
       }
       const onAbort = (): void => {
@@ -47,8 +56,9 @@ export class LiveFollowHandoffs {
     });
   }
 
-  /** The screen returned to `sessionId` (the Gateway already took the switch): wake its monitor. */
+  /** The screen now shows `sessionId` (the Gateway already took the switch): wake its monitor. */
   returned(sessionId: string): void {
+    this.sessionOnScreen = sessionId;
     const wake = this.parked.get(sessionId);
     this.parked.delete(sessionId);
     wake?.();
@@ -88,6 +98,7 @@ export async function monitorExtraSession(params: {
   const { extra, port, status, trace, signal, isPluginWitnessActive } = params;
   while (!signal.aborted) {
     let reconnect = false;
+    let handedOff = false;
     try {
       while (!signal.aborted) {
         const next = await extra.reader.read();
@@ -114,6 +125,7 @@ export async function monitorExtraSession(params: {
           trace({ kind: "live-follow-handed-off", sessionId: extra.sessionId });
           status.markSessionStale(extra.sessionId, LIVE_FOLLOW_MOVED, false);
           if (!(await params.handoffs.untilReturned(extra.sessionId, signal))) return;
+          handedOff = true;
           reconnect = true;
           break;
         }
@@ -168,9 +180,15 @@ export async function monitorExtraSession(params: {
       reconnect = true;
     }
     if (!reconnect || signal.aborted) return;
-    extra.attachment.close();
     await extra.reader.cancel().catch((): void => {});
-    if (!(await sleepAbortable(150, signal))) return;
+    // A gap or failure closes the attachment and backs off. A handoff return opens again at
+    // once (the switch margin, D19), and leaves the old attachment open: its observation has
+    // ended and it carries only page reads, such as a reload started while the tab was away,
+    // which finish rather than being cut (R39).
+    if (!handedOff) {
+      extra.attachment.close();
+      if (!(await sleepAbortable(150, signal))) return;
+    }
     try {
       const reopened = await port.open(extra.sessionId);
       if (signal.aborted) {

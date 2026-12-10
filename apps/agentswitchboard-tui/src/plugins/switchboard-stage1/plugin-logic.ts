@@ -523,7 +523,11 @@ export function attachStage1PluginWithHandle(
         if (reportedScreenSession === sessionId) reportedScreenSession = undefined;
         return undefined;
       }
-      if (answer.staleReload) await msg.sync?.(sessionId).catch((): void => {});
+      // A later switch may have left this session while its focus was answered: the reload then
+      // waits for the screen's return, whose own focus answer asks for it.
+      if (answer.staleReload && reportedScreenSession === sessionId) {
+        await msg.sync?.(sessionId).catch((): void => {});
+      }
       return answer;
     },
   };

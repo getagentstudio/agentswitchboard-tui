@@ -27,7 +27,14 @@ export function createGatewayAttachment(
       Effect.runPromise(client.focusSession({ endpoint, sessionId }, switchNumber, signal)),
     async open(sessionId): Promise<AttachmentAdmission> {
       const target: GatewayTarget = { endpoint, sessionId };
+      // The attachment's lifetime ends only at `close()` (or a failed open): its page reads and
+      // searches run under it. The observation has its own end, so a follow that ends (a
+      // switch handing the link's one live follow to another tab, Gap C) leaves the tab
+      // readable: its stale reload and background fetches still go through (R39, V9 case 6).
       const lifetime = new AbortController();
+      const observation = new AbortController();
+      const endObservation = (): void => observation.abort();
+      lifetime.signal.addEventListener("abort", endObservation, { once: true });
       const openDeadline = AbortSignal.timeout(5_000);
       const opening = (): void => lifetime.abort(openDeadline.reason);
       openDeadline.addEventListener("abort", opening, { once: true });
@@ -37,7 +44,7 @@ export function createGatewayAttachment(
           lifetime.abort();
           return { kind: "denied" };
         }
-        const frames = await Effect.runPromise(client.observe(target, lifetime.signal));
+        const frames = await Effect.runPromise(client.observe(target, observation.signal));
         let entries = new Map<string, TranscriptEntry>();
         let routerGroups = new Map<string, Map<string, RouterItem>>();
         let created = fixtureSession.created;
@@ -98,26 +105,27 @@ export function createGatewayAttachment(
                     controller.enqueue(frame);
                     controller.close();
                     openDeadline.removeEventListener("abort", opening);
-                    lifetime.abort();
+                    observation.abort();
                     await frames.return(undefined);
                     return;
                 }
               }
             } catch (error) {
               openDeadline.removeEventListener("abort", opening);
-              lifetime.abort();
+              observation.abort();
               await frames.return(undefined).catch((): void => {});
               controller.error(error);
             }
           },
           async cancel(): Promise<void> {
             openDeadline.removeEventListener("abort", opening);
-            lifetime.abort();
+            observation.abort();
             await frames.return(undefined);
           },
         });
         // Each page read and search ends with the screen's request or the attachment, whichever
-        // comes first; either abort closes the Gateway call and cancels its source read.
+        // comes first (never with the observation); either abort closes the Gateway call and
+        // cancels its source read.
         const pageReader: GatewayPageReader = {
           readPage(query, signal) {
             const effectiveSignal = signal

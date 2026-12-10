@@ -6,6 +6,7 @@ import {
 } from "#app/plugins/canonical-projection";
 import {
   attachStage1Plugin,
+  attachStage1PluginWithHandle,
   formatApprovalStatusLine,
   formatLinkStatusLine,
 } from "#app/plugins/switchboard-stage1/plugin-logic";
@@ -253,5 +254,64 @@ describe("Step 5: Effect-free Stage 1 OpenCode plugin (R24-R28, R53)", () => {
     );
     expect(cap.ok).toBe(true);
     dispose();
+  });
+
+  test("R39: a stale tab's reload runs only while the screen still shows it, not after a later switch left it", async (): Promise<void> => {
+    // Arrange: the shim's answer to each focus is held until the test hands it out.
+    const focusAnswers = new Map<string, (answer: { switchNumber: number; staleReload: boolean }) => void>();
+    const synced: string[] = [];
+    const handle = attachStage1PluginWithHandle(
+      {
+        client: {
+          rpc: () => ({
+            status: () => new Promise<never>(() => {}),
+            witnessAck: async () => ({ recorded: true }),
+            witnessAnswer: async () => ({ accepted: true }),
+            focus: ({ sessionId }) =>
+              new Promise((resolve) => {
+                focusAnswers.set(sessionId, resolve);
+              }),
+            search: () => Promise.reject(new Error("search is not part of this check")),
+            hitContext: () => Promise.reject(new Error("search is not part of this check")),
+            openHit: () => Promise.reject(new Error("search is not part of this check")),
+          }),
+        },
+        data: {
+          on: () => () => {},
+          session: {
+            message: {
+              list: () => [],
+              sync: async (sessionId: string): Promise<void> => {
+                synced.push(sessionId);
+              },
+            },
+            status: () => "idle",
+            pending: { list: () => [] },
+          },
+        },
+        keymap: { layer: () => () => {} },
+        ui: { slot: () => () => {}, router: { register: () => () => {}, navigate: () => {} } },
+      },
+      {
+        onStatus: () => {},
+        onStaleAdded: () => {},
+        onStaleCleared: () => {},
+        watchLoadingEnd: () => {},
+        renderFooter: () => null,
+        renderSearchPage: () => null,
+      },
+    );
+
+    // Act: the screen shows B, then C before B's focus is answered; B's answer then says stale.
+    const reportOfB = handle.reportScreenSession("ses_b");
+    const reportOfC = handle.reportScreenSession("ses_c");
+    focusAnswers.get("ses_c")?.({ switchNumber: 2, staleReload: true });
+    await reportOfC;
+    focusAnswers.get("ses_b")?.({ switchNumber: 1, staleReload: true });
+    await reportOfB;
+
+    // Assert: C, still on the screen, reloads; B, which the screen left, waits for its return.
+    expect(synced).toEqual(["ses_c"]);
+    handle.dispose();
   });
 });

@@ -394,9 +394,12 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         return false;
       };
 
-      /** Opens the session's observation again once the screen returned to it after a handoff. */
+      /**
+       * Opens the session's observation again, at once, when the screen is back on it after a
+       * handoff. The old attachment stays open: its observation ended and it carries only page
+       * reads, such as the tab's reload, which finish rather than being cut (R39).
+       */
       const reopenAfterHandoff = async (): Promise<boolean> => {
-        activeAttachment.close();
         await activeReader.cancel().catch((): void => {});
         const reopened = await port.open(options.sessionId).catch(() => undefined);
         if (reopened?.kind !== "attached" || renderer.signal.aborted) {

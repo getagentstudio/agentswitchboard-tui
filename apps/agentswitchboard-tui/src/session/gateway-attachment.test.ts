@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Effect } from "#gateway/effect-runtime";
-import type { GatewayClient } from "#gateway/transport/gateway-client";
+import { GatewayCallError, type GatewayClient } from "#gateway/transport/gateway-client";
 import type { GatewayFrame, GatewayRecord, GatewayTarget } from "#gateway/transport/gateway-frames";
 import type { InspectSession } from "#gateway/contract/generated-contract";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
@@ -88,6 +88,62 @@ test("every target the attachment names, its focus included, is on the endpoint 
 const cursor = (sequence: bigint): { readonly epoch: bigint; readonly sequence: bigint } => ({
   epoch: 1n,
   sequence,
+});
+
+test("a follow handed to another tab ends the observation but keeps the tab's page reads and searches (Gap C, R39)", async (): Promise<void> => {
+  // Arrange: a client whose page reads and searches fail once their signal is aborted, as a
+  // cancelled Gateway call does; the observation is handed off with `closed`.
+  const base = createControlledClient(
+    { kind: "snapshotEnd", cursor: cursor(1n) },
+    { kind: "ended", reason: "closed" },
+  );
+  let observationSignal: AbortSignal | undefined;
+  const client: GatewayClient = {
+    ...base,
+    observe: (asked, signal) => {
+      observationSignal = signal;
+      return base.observe(asked, signal);
+    },
+    readPage: (_asked, _query, signal) =>
+      Effect.suspend(() =>
+        signal.aborted
+          ? Effect.fail(new GatewayCallError("page read aborted"))
+          : Effect.succeed(okPageReply({ asOf: 1n, items: [] })),
+      ),
+    search: (_asked, _query, signal) =>
+      Effect.suspend(() =>
+        signal.aborted
+          ? Effect.fail(new GatewayCallError("search aborted"))
+          : Effect.succeed({ kind: "ok" as const, hits: [], truncated: false }),
+      ),
+  };
+  const admission = await createGatewayAttachment(client, target.endpoint).open(target.sessionId);
+  if (admission.kind !== "attached") throw new Error("Expected an attachment");
+  const attachment = admission.attachment;
+  const reader = attachment.observations.getReader();
+  const newest = { selector: { kind: "newest" as const }, messageLimit: 20, maxBytes: 64 * 1024 };
+
+  // Act
+  const snapshot = await reader.read();
+  const ending = await reader.read();
+  const pageAfterHandoff = await attachment.pageReader?.readPage(newest);
+  const searchAfterHandoff = await attachment.searchReader?.search(
+    { words: "router", limit: 5 },
+    new AbortController().signal,
+  );
+  attachment.close();
+  const pageAfterClose = await attachment.pageReader
+    ?.readPage(newest)
+    .then(() => "read")
+    .catch((error: unknown) => String(error));
+
+  // Assert
+  expect(snapshot.value?.kind).toBe("snapshot");
+  expect(ending.value).toEqual({ kind: "ended", reason: "closed" });
+  expect(observationSignal?.aborted).toBe(true);
+  expect(pageAfterHandoff?.kind).toBe("ok");
+  expect(searchAfterHandoff?.kind).toBe("ok");
+  expect(pageAfterClose).toContain("page read aborted");
 });
 
 test("does not make pre-cut history visible through the private attachment", async (): Promise<void> => {
