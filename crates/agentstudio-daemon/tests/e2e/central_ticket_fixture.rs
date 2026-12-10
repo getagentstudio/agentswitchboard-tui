@@ -32,7 +32,7 @@ pub const UTC_START_MS: u64 = 1_796_691_000_000;
 /// How long a directory record stays valid from the start.
 const RECORD_LIFETIME_MS: u64 = 3_600_000;
 /// A ticket's lifetime: Central's maximum.
-const TICKET_TTL_MS: u64 = 300_000;
+pub const TICKET_TTL_MS: u64 = 300_000;
 /// Workspaces the fences carry floors for.
 const FENCED_WORKSPACES: u16 = 8;
 
@@ -136,12 +136,23 @@ impl Central {
     /// Central's ML-DSA-65 ticket for person 0 on `workspaces` of this
     /// machine (read and write, every captured floor at 1).
     pub fn ticket(&self, workspaces: &[WorkspaceId], issued_at_ms: u64) -> WorkspaceTicketBytes {
+        self.ticket_at_epoch(workspaces, issued_at_ms, 1)
+    }
+
+    /// As `ticket`, capturing `workspace_auth_epoch` for every workspace: what Central issues
+    /// after the person's membership moved to that epoch.
+    pub fn ticket_at_epoch(
+        &self,
+        workspaces: &[WorkspaceId],
+        issued_at_ms: u64,
+        workspace_auth_epoch: u64,
+    ) -> WorkspaceTicketBytes {
         let grants = workspaces
             .iter()
             .map(|workspace_id| WorkspaceGrant {
                 workspace_id: *workspace_id,
                 permissions: WorkspacePermissions::ReadWrite,
-                workspace_auth_epoch: 1,
+                workspace_auth_epoch,
                 allowance_generation: 1,
             })
             .collect();

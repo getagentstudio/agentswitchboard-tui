@@ -14,8 +14,21 @@ Unit tests, including the Hegel campaigns, stay colocated with their implementat
 - `router_sse_events_test` — the event-stream decoder: events split across reads, comments and
   CRLF separators, and an event past its bound refused rather than grown (R14).
 - `daemon_cli_config_test` — the `agentstudio-daemon` launch config: a whole config mapped field
-  for field onto the authority fences, key set and session table, and each refusal (unknown
-  field, relative path, non-UUIDv7 id, a key that is not ML-DSA-65).
+  for field onto the authority fences, key set and session table; a `central_authority_link`
+  config starting the daemon fenced with its Machine-Link named and its token never printed;
+  and each refusal (unknown field, relative path, non-UUIDv7 id, a key that is not ML-DSA-65,
+  both authority sources or neither, a URL or token Central's gate would not read).
+- `authority_floor_ledger_test` — Central's ticket authority floors move forward only, a
+  withdrawal wins a tie and leaves the fences, a revoked key never returns; a Hegel campaign
+  checks any sequence of one person's floors against a plain forward-only fold.
+- `central_authority_feed_test` — one sync session (`sessions/DEL-23`): nothing admitted before
+  Ready, snapshot and catch-up landing together under the session's own epoch, a live push
+  landing at once, and every break of the order (another session's frame, a refusal, a chunk
+  out of order or over its cap, a push gap, a Ready naming a push never sent) ending it fenced.
+- `central_machine_link_test`, `machine_link_settings_test` — the Machine-Link driver against a
+  real loopback WebSocket speaking Central's frames: the bearer and no `Origin` on the upgrade,
+  a whole session opening the daemon, a push landing, a lost socket fencing it until a new
+  session; the URL and token checked as Central's gate reads them.
 - `session_workspace_directory_test` — the table a `SIGHUP` reload replaces, seen by the bridge.
 - `paired_timing_test` — the paired local-versus-link estimator (R41, D19): quantiles of the
   per-pair added time, never a difference of quantiles; a failed or timed-out pair is slower
@@ -60,9 +73,22 @@ for `sessions/DEL-22`).
   test process. Locally the scene builds and signs the gateway binary itself before launching
   it, so a run never proves a stale build; under `CI` it takes the binary the workspace run
   already built and never runs Cargo. Cases: the session list from Central with no Router call
-  (R38); newest and older pages, then a watch and its live turn over `/mcp` and SSE (V2); the
-  screen's switches and a late one refused (gw/DEL-04); a revocation the daemon reloads on
-  `SIGHUP` ending the watch `notAdmitted` with no Router read after (R54); a refreshed ticket
-  the gateway presents on `SIGHUP`; and a gateway pinned to another key ending before it binds,
-  with nothing read (R40). Inspect and search over the link stay `Unavailable` (Lead decision A2)
-  and are not driven here.
+  (R38); newest and older pages, then a watch and its live turn over `/mcp` and SSE (V2); inspect
+  telling a saved session from a running one and search with the page around a hit across the
+  link (A1); the screen's switches and a late one refused (gw/DEL-04); a revocation the daemon
+  reloads on `SIGHUP` ending the watch `notAdmitted` with no Router read after (R54); a refreshed
+  ticket the gateway presents on `SIGHUP`; and a gateway pinned to another key ending before it
+  binds, with nothing read (R40).
+- `central_link_fixture`, `central_feeds_scene`, `cli_central_feeds` — the same two signed
+  processes on Central's live WebSocket feeds (`sessions/DEL-22`, `sessions/DEL-23`), with no
+  keys, fences, ticket or sessions in either config. The fixture serves Central's
+  `/v1/organizations/{org}/link` (Machine-Link: `Authorization: Bearer`, no `Origin`; one
+  snapshot, Ready, then pushed changes) and `/v1/organizations/{org}/ws/cli` (Person-Link:
+  `switchboard.v1, bearer.<jwt>` echoed as `switchboard.v1`, no `Authorization` or `Origin`;
+  `listPersonSessions` and `issueMachineCapabilityTicket` answered with real ML-DSA-65 tickets),
+  refusing any other upgrade. Cases: bootstrap (the daemon's feed whole, the gateway's ticket
+  and list from Central, inspect and pages across the link); a pushed membership change ending
+  the watch `notAdmitted` and refusing the next read with no signal to the daemon; a refresh the
+  gateway asks Central for on `SIGHUP` reading again; no machine token, bearer or issued ticket
+  in either process's stdout or stderr (`TOTAL_LEAKS=0`); and a daemon whose feed is not whole
+  refusing the ticket `AuthorityUnavailable`, the gateway ending before it binds.

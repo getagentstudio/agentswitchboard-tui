@@ -15,7 +15,12 @@ agentstudio-link-quiche = { path = "../agentstudio-link-quiche" }
 agentstudio-link-wire = { path = "../agentstudio-link-wire" }
 base64.workspace = true
 bytes.workspace = true
+central-link-protocol.workspace = true
+futures-util.workspace = true
+rustls.workspace = true
+tokio-tungstenite.workspace = true
 uuid = { workspace = true, features = ["serde"] }
+workspace-ids.workspace = true
 switchboard-session-calls.workspace = true
 workspace-capability-ticket.workspace = true
 http-body-util.workspace = true
@@ -33,14 +38,14 @@ agentstudio-gateway = { path = "../agentstudio-gateway" }
 agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
 agentstudio-test-support.workspace = true
 aws-lc-rs.workspace = true
-futures-util.workspace = true
+# The CLI e2e's stand-in Central builds its call replies in their envelope.
+fleet-rpc.workspace = true
 hegel.workspace = true
 # The CLI e2e signals the daemon process (SIGHUP, SIGTERM) without unsafe.
 rustix.workspace = true
 switchboard-session-payloads.workspace = true
 tempfile = "3"
 tokio-util.workspace = true
-workspace-ids.workspace = true
 
 [[bin]]
 name = "agentstudio-daemon"

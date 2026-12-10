@@ -32,10 +32,35 @@ fn config() -> RemoteLinkConfig {
             organization_id: v7(0x31),
             not_after_unix_ms: 1_796_694_600_000,
         },
-        workspace_ticket: WorkspaceTicketText(TICKET.to_owned()),
+        workspace_ticket: Some(WorkspaceTicketText(TICKET.to_owned())),
+        central_person_link: None,
         central_session_list: Some("127.0.0.1:4200".parse().unwrap()),
         sessions: BTreeMap::from([("s-forty".to_owned(), 3)]),
         utc_origin_unix_ms: None,
+    }
+}
+
+const BEARER: &str = "eyJhbGciOi.eyJzdWIi.c2ln";
+
+/// The same gateway asking Central's Person-Link for its ticket and list.
+fn central_config() -> RemoteLinkConfig {
+    RemoteLinkConfig {
+        workspace_ticket: None,
+        central_session_list: None,
+        central_person_link: Some(CentralPersonLinkConfig {
+            url: format!("wss://central.example/v1/organizations/{}/ws/cli", v7(0x31)),
+            bearer_token: BearerTokenText(BEARER.to_owned()),
+            workspace_ids: Some(vec![v7(0x55)]),
+        }),
+        sessions: BTreeMap::new(),
+        ..config()
+    }
+}
+
+fn config_ticket(launch: &RemoteLinkLaunch) -> &WorkspaceTicketBytes {
+    match &launch.ticket_source {
+        GatewayTicketSource::ConfigFile(ticket) => ticket,
+        GatewayTicketSource::CentralPersonLink { .. } => panic!("not the config's ticket"),
     }
 }
 
@@ -54,7 +79,7 @@ fn a_whole_config_maps_onto_the_record_the_ticket_and_the_readable_sessions() {
     assert_eq!(launch.peer.generation, 2);
     assert_eq!(launch.peer.not_after_unix_ms, 1_796_694_600_000);
     assert_eq!(launch.machine_id.as_bytes(), v7(0x41).as_bytes());
-    assert_eq!(launch.ticket.as_bytes(), TICKET.as_bytes());
+    assert_eq!(config_ticket(&launch).as_bytes(), TICKET.as_bytes());
     assert_eq!(launch.endpoint.endpoint_id, "far-mac-0051");
     assert_eq!(
         launch.central_session_list,
@@ -84,6 +109,92 @@ fn the_ticket_never_appears_in_a_debug_print() {
 
     assert!(!printed.contains(TICKET), "{printed}");
     assert!(printed.contains(&format!("<{} bytes>", TICKET.len())));
+}
+
+#[test]
+fn a_person_link_config_asks_central_for_the_ticket_and_never_prints_the_bearer() {
+    // Act
+    let launch = parse_remote_link_config(&text(&central_config())).unwrap();
+
+    // Assert
+    let GatewayTicketSource::CentralPersonLink {
+        settings,
+        workspace_ids,
+    } = &launch.ticket_source
+    else {
+        panic!("not Central's Person-Link");
+    };
+    assert_eq!(settings.url.organization().as_str(), v7(0x31).to_string());
+    assert_eq!(settings.bearer.expose(), BEARER);
+    assert_eq!(
+        workspace_ids
+            .as_ref()
+            .map(|ids| ids.iter().map(ToString::to_string).collect::<Vec<_>>()),
+        Some(vec![v7(0x55).to_string()])
+    );
+    assert_eq!(
+        launch.central_machine_id().map(|id| id.to_string()),
+        Some(v7(0x41).to_string())
+    );
+    assert!(launch.sessions.readable_sessions().is_empty());
+    let printed = format!("{:?} {settings:?}", central_config());
+    assert!(!printed.contains(BEARER), "{printed}");
+}
+
+#[test]
+fn both_ticket_sources_or_neither_or_a_wrong_person_link_is_refused() {
+    // Arrange
+    let both = RemoteLinkConfig {
+        workspace_ticket: config().workspace_ticket,
+        ..central_config()
+    };
+    let neither = RemoteLinkConfig {
+        central_person_link: None,
+        ..central_config()
+    };
+    let beside_stand_in_list = RemoteLinkConfig {
+        central_session_list: config().central_session_list,
+        ..central_config()
+    };
+    let mut machine_link_url = central_config();
+    if let Some(link) = machine_link_url.central_person_link.as_mut() {
+        link.url = format!("wss://central.example/v1/organizations/{}/link", v7(0x31));
+    }
+    let mut spaced_bearer = central_config();
+    if let Some(link) = spaced_bearer.central_person_link.as_mut() {
+        link.bearer_token = BearerTokenText("two words".to_owned());
+    }
+
+    // Act
+    let refused: Vec<_> = [
+        both,
+        neither,
+        beside_stand_in_list,
+        machine_link_url,
+        spaced_bearer,
+    ]
+    .iter()
+    .map(|config| parse_remote_link_config(&text(config)).err())
+    .collect();
+
+    // Assert
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [
+                Some(RemoteLinkConfigError::TicketSourceAmbiguous),
+                Some(RemoteLinkConfigError::TicketSourceAmbiguous),
+                Some(RemoteLinkConfigError::TicketSourceAmbiguous),
+                Some(RemoteLinkConfigError::PersonLink(
+                    PersonLinkSettingError::UrlNotPersonLink
+                )),
+                Some(RemoteLinkConfigError::PersonLink(
+                    PersonLinkSettingError::BearerNotJwt
+                )),
+            ]
+        ),
+        "{refused:?}"
+    );
 }
 
 #[test]
@@ -170,7 +281,7 @@ fn an_endpoint_no_target_could_name_is_refused_at_startup() {
 #[test]
 fn an_empty_ticket_is_refused() {
     let mut empty = config();
-    empty.workspace_ticket = WorkspaceTicketText(String::new());
+    empty.workspace_ticket = Some(WorkspaceTicketText(String::new()));
 
     let refused = parse_remote_link_config(&text(&empty));
 

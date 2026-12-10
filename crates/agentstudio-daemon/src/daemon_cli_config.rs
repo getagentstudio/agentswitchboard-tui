@@ -1,17 +1,21 @@
 //! The `agentstudio-daemon` launch config (gw/DEL-02 CLI wiring): one JSON file naming where
-//! the daemon listens, the Router it bridges to, its identity files, and the ticket authority
-//! it checks every read against.
+//! the daemon listens, the Router it bridges to, its identity files, and where the ticket
+//! authority it checks every read against comes from.
 //!
-//! Staged stand-in: Central's ticket keys, the authority feed's fences and the session to
-//! workspace table are given in this file, and the fences and table are read again on
-//! `SIGHUP`, until Central's live push feed and the daemon's enrollment are designed and
-//! built. The file names the private key's path, never its bytes.
+//! The authority comes from exactly one of two places. `central_authority_link` names
+//! Central's Machine-Link, whose ticket authority feed (`sessions/DEL-23`) the daemon reads
+//! live; the daemon starts fenced and admits nothing until the feed's first session is whole.
+//! Otherwise the staged stand-in: Central's ticket keys (`key_set_generation`,
+//! `verifying_keys`) and the feed's fences (`authority_fence`) are given in this file and the
+//! fences are read again on `SIGHUP`. The session to workspace table is in this file either
+//! way and is read again on `SIGHUP`. The file names the private key's path, never its bytes.
 //!
 //! Untrusted text is parsed here, where it enters: unknown fields are refused, every id must
-//! be a UUIDv7, every path absolute, and every key exactly an ML-DSA-65 public key. Nothing
-//! the daemon reads is defaulted.
+//! be a UUIDv7, every path absolute, every key exactly an ML-DSA-65 public key, and the link's
+//! URL and token what Central's gate reads. Nothing the daemon reads is defaulted.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +28,9 @@ use workspace_capability_ticket::{
     TicketKeyEntry, TicketKeyId, TicketKeySetError, ValidatedTicketKeySet, WorkspaceId,
 };
 
+use crate::machine_link_settings::{
+    MachineBearerToken, MachineLinkSettingError, MachineLinkSettings, MachineLinkUrl,
+};
 use crate::session_workspace_directory::FixedSessionWorkspaces;
 
 /// The config file as written.
@@ -40,16 +47,46 @@ pub struct DaemonCliConfig {
     pub serving_generation: u64,
     pub cert_pem_path: PathBuf,
     pub key_pem_path: PathBuf,
-    /// Central's key set generation (`central_revocation_log.seq`).
-    pub key_set_generation: u64,
-    pub verifying_keys: Vec<VerifyingKeyConfig>,
-    pub authority_fence: AuthorityFenceConfig,
+    /// Central's Machine-Link, whose ticket authority feed the daemon reads live. Given, the
+    /// three static authority fields below are absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub central_authority_link: Option<CentralMachineLinkConfig>,
+    /// Stand-in: Central's key set generation (`central_revocation_log.seq`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_set_generation: Option<u64>,
+    /// Stand-in: Central's active ticket signing keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifying_keys: Option<Vec<VerifyingKeyConfig>>,
+    /// Stand-in: the authority feed's fences, read again on `SIGHUP`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_fence: Option<AuthorityFenceConfig>,
     /// Session id to the workspace it belongs to; a session not listed is read by no one.
     pub sessions: BTreeMap<String, Uuid>,
     /// The UTC reading, in Unix milliseconds, the process's one clock starts at. Absent, the
     /// clock reads the system clock once at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub utc_origin_unix_ms: Option<u64>,
+}
+
+/// Central's Machine-Link as written.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CentralMachineLinkConfig {
+    /// `ws[s]://<host>/v1/organizations/<org>/link`.
+    pub url: String,
+    pub machine_token: MachineTokenText,
+}
+
+/// The machine token as written. It reads and writes as the plain string; its `Debug` names
+/// only its length.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct MachineTokenText(pub String);
+
+impl fmt::Debug for MachineTokenText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "MachineTokenText(<{} bytes>)", self.0.len())
+    }
 }
 
 /// One of Central's active ML-DSA-65 ticket signing keys.
@@ -84,11 +121,16 @@ pub struct WorkspaceAuthEpochConfig {
     pub epoch: u64,
 }
 
-/// What a reload replaces: the fences and the session table.
+/// Where the daemon's ticket authority comes from.
 #[derive(Clone, Debug)]
-pub struct DaemonReloadable {
-    pub fence: AuthorityFenceState,
-    pub sessions: FixedSessionWorkspaces,
+pub enum DaemonAuthoritySource {
+    /// Stand-in: keys and fences from this file; the fences are read again on `SIGHUP`.
+    ConfigFile {
+        key_set: ValidatedTicketKeySet,
+        fence: AuthorityFenceState,
+    },
+    /// Central's live ticket authority feed over its Machine-Link.
+    CentralMachineLink(MachineLinkSettings),
 }
 
 /// The checked launch settings.
@@ -101,8 +143,9 @@ pub struct DaemonLaunch {
     pub serving_generation: u64,
     pub certificate: PathBuf,
     pub private_key: PathBuf,
-    pub key_set: ValidatedTicketKeySet,
-    pub reloadable: DaemonReloadable,
+    pub authority: DaemonAuthoritySource,
+    /// Read again on `SIGHUP`.
+    pub sessions: FixedSessionWorkspaces,
     pub utc_origin_unix_ms: Option<u64>,
 }
 
@@ -112,6 +155,25 @@ impl DaemonLaunch {
         Uuid::from_bytes(*self.machine_id.as_bytes())
             .hyphenated()
             .to_string()
+    }
+
+    /// The key set and fences the daemon starts with: the file's, or, on Central's link,
+    /// none at all (no feed epoch, so nothing is admitted until the feed is whole).
+    pub fn starting_authority(
+        &self,
+    ) -> Result<(ValidatedTicketKeySet, AuthorityFenceState), TicketKeySetError> {
+        Ok(match &self.authority {
+            DaemonAuthoritySource::ConfigFile { key_set, fence } => {
+                (key_set.clone(), fence.clone())
+            }
+            DaemonAuthoritySource::CentralMachineLink(_) => (
+                ValidatedTicketKeySet::try_new(0, [])?,
+                AuthorityFenceState {
+                    daemon_identity_generation: self.serving_generation,
+                    ..AuthorityFenceState::default()
+                },
+            ),
+        })
     }
 }
 
@@ -132,6 +194,12 @@ pub enum DaemonConfigError {
     KeyNotBase64 { kid: Uuid },
     #[error("Central's key set is refused: {0}")]
     KeySet(#[from] TicketKeySetError),
+    #[error(
+        "give either central_authority_link or all of key_set_generation, verifying_keys and authority_fence"
+    )]
+    AuthoritySourceAmbiguous,
+    #[error("central_authority_link: {0}")]
+    MachineLink(#[from] MachineLinkSettingError),
 }
 
 /// Reads and checks the config at `path`.
@@ -150,6 +218,7 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
             .then_some(path)
             .ok_or(DaemonConfigError::PathNotAbsolute { field })
     };
+    let authority = authority_source(&config)?;
     Ok(DaemonLaunch {
         bind: config.bind,
         router: config.router,
@@ -162,13 +231,51 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
         serving_generation: config.serving_generation,
         certificate: absolute(config.cert_pem_path, "cert_pem_path")?,
         private_key: absolute(config.key_pem_path, "key_pem_path")?,
-        key_set: key_set(config.key_set_generation, &config.verifying_keys)?,
-        reloadable: DaemonReloadable {
-            fence: fence(&config.authority_fence)?,
-            sessions: sessions(&config.sessions)?,
-        },
+        authority,
+        sessions: sessions(&config.sessions)?,
         utc_origin_unix_ms: config.utc_origin_unix_ms,
     })
+}
+
+/// Exactly one source: Central's link, or the file's whole static authority.
+fn authority_source(config: &DaemonCliConfig) -> Result<DaemonAuthoritySource, DaemonConfigError> {
+    match (
+        &config.central_authority_link,
+        config.key_set_generation,
+        &config.verifying_keys,
+        &config.authority_fence,
+    ) {
+        (Some(link), None, None, None) => {
+            if !is_v7(config.machine_id) {
+                return Err(DaemonConfigError::NotUuidV7 {
+                    field: "machine_id",
+                });
+            }
+            let target_machine_id =
+                config
+                    .machine_id
+                    .hyphenated()
+                    .to_string()
+                    .parse()
+                    .map_err(|_| DaemonConfigError::NotUuidV7 {
+                        field: "machine_id",
+                    })?;
+            Ok(DaemonAuthoritySource::CentralMachineLink(
+                MachineLinkSettings {
+                    url: MachineLinkUrl::parse(&link.url)?,
+                    machine_token: MachineBearerToken::parse(&link.machine_token.0)?,
+                    target_machine_id,
+                },
+            ))
+        }
+        (None, Some(generation), Some(keys), Some(fence_config)) => {
+            Ok(DaemonAuthoritySource::ConfigFile {
+                key_set: key_set(generation, keys)?,
+                fence: fence(fence_config)?,
+            })
+        }
+        _ => Err(DaemonConfigError::AuthoritySourceAmbiguous),
+    }
 }
 
 fn is_v7(id: Uuid) -> bool {

@@ -96,6 +96,18 @@ workspace-capability-ticket = { git = "https://github.com/agent-collaboration/ag
 switchboard-session-calls = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
 switchboard-session-payloads = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
 workspace-ids = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
+# Central's link frames (`sessions/DEL-22`, `sessions/DEL-23`): the daemon's
+# Machine-Link ticket authority feed and the gateway's Person-Link calls, at the
+# same revision as the ticket and session crates above.
+central-link-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
+# The call envelope and the organization and title types those calls name.
+fleet-rpc = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
+fleet-identity-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
+# The WebSocket client both Central links ride. TLS (`wss://`) goes through
+# rustls on the aws-lc-rs provider the workspace already carries, with the
+# platform's roots; no ring, no native-tls, no bundled root list.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 
 # Test-only pins shared by every crate's Tier 2 (Hegel) and Tier 3 (Turmoil)
 # tests. Crates take them as dev-dependencies: `hegel.workspace = true`

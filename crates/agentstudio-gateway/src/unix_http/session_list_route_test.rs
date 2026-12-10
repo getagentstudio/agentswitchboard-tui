@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::fixture::fixture_session_source::{FixtureSessionSource, fixture_target};
+use crate::remote::central_session_list::CentralSessionListClient;
 
 /// A stand-in Central that answers every list read with two sessions and
 /// reports each path it was asked for.

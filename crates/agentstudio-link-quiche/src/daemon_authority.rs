@@ -62,6 +62,21 @@ impl DaemonAuthority {
         self.changes.send_modify(|count| *count += 1);
     }
 
+    /// Applies one change from Central's authority feed to the key set and the fences
+    /// together, under the one lock, then wakes every connection: no ticket is ever checked
+    /// against the keys of one feed state and the fences of another.
+    pub fn update_authority(
+        &self,
+        change: impl FnOnce(&mut ValidatedTicketKeySet, &mut AuthorityFenceState),
+    ) {
+        {
+            let mut state = self.state();
+            let AuthorityState { key_set, fence } = &mut *state;
+            change(key_set, fence);
+        }
+        self.changes.send_modify(|count| *count += 1);
+    }
+
     /// Installs a new validated key set and wakes every connection.
     pub fn replace_key_set(&self, key_set: ValidatedTicketKeySet) {
         self.state().key_set = key_set;
@@ -79,6 +94,10 @@ impl DaemonAuthority {
 
     pub fn fence(&self) -> AuthorityFenceState {
         self.state().fence.clone()
+    }
+
+    pub fn key_set(&self) -> ValidatedTicketKeySet {
+        self.state().key_set.clone()
     }
 
     /// Runs `release` against the current fences and time with the authority
@@ -133,3 +152,7 @@ impl DaemonAuthority {
         install_or_refresh(current, grant)
     }
 }
+
+#[cfg(test)]
+#[path = "daemon_authority_test.rs"]
+mod daemon_authority_test;
