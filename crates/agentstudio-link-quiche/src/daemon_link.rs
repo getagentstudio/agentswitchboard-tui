@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use crate::daemon_commands::DaemonCommand;
 pub use crate::daemon_link_stats::{DaemonStats, HistoryWrite, PageFinish};
 use crate::daemon_source::UpstreamCancel;
 pub use crate::daemon_source::{
@@ -26,73 +27,6 @@ use agentstudio_link_wire::{
     RequestId, SessionRef, StreamHeader, StreamKind, StreamRefusal, WireVersion, encode_link_frame,
 };
 pub(crate) use daemon_ticket_gate::ConnectionTicketGate;
-
-/// What the source (or a harness standing in for it) tells the daemon while
-/// it runs.
-#[derive(Clone, Debug)]
-pub enum DaemonCommand {
-    /// The answer to a read its source answered later: written on that
-    /// read's stream, on that connection only, as a synchronous answer is.
-    AnswerPage { read: ReadKey, page: SourcePage },
-    /// A live event for one connection's follow.
-    LiveOn {
-        follow: FollowKey,
-        event: SourceEvent,
-    },
-    /// An unsaved piece of live text for one connection's follow.
-    PieceOn {
-        follow: FollowKey,
-        frame: agentstudio_link_wire::RouterFrame,
-    },
-    /// The session stream ends one connection's follow.
-    EndFollowOn { follow: FollowKey, end: FollowEnd },
-    /// A live event for a followed session.
-    Live {
-        session: SessionRef,
-        event: SourceEvent,
-    },
-    /// The session stream ends the follow (continue, start again, stop).
-    EndFollow { session: SessionRef, end: FollowEnd },
-    /// Write a raw frame body on a page stream (V8 exact-size and framing
-    /// cases); the stream is finished only if `fin`.
-    RawPageBytes {
-        request: RequestId,
-        bytes: Vec<u8>,
-        fin: bool,
-    },
-    /// As `RawPageBytes`, acted on only by the side serving `connection`
-    /// (V13: one connection's late completion, written after another
-    /// connection's answer was shown).
-    RawPageBytesOnConnection {
-        connection: ConnectionNumber,
-        request: RequestId,
-        bytes: Vec<u8>,
-        fin: bool,
-    },
-    /// Abandon a page stream's write half (a reset, so no clean finish).
-    ResetPage { request: RequestId },
-    /// The session stream loses one piece before the link: the next live
-    /// event's frame count does not continue from the last (V6's live piece
-    /// that does not continue from the text held).
-    SkipLiveFrame { session: SessionRef },
-    /// A live event that names an older connection, delivered on this one's
-    /// follow stream (V6: data from the old connection arriving after the
-    /// new one is in use). Its frame count is the lane's next, so only the
-    /// connection it names tells it apart.
-    LateLiveFromConnection {
-        session: SessionRef,
-        connection: ConnectionNumber,
-        event: SourceEvent,
-    },
-    /// Ends the session's follow with an ending frame that names
-    /// `connection`, then finishes the stream. Naming an older connection
-    /// leaves the stream with no ending the gateway can accept (V6).
-    FollowEndNamingConnection {
-        session: SessionRef,
-        connection: ConnectionNumber,
-        end: FollowEnd,
-    },
-}
 
 #[derive(Debug)]
 enum DaemonStream {
@@ -155,13 +89,20 @@ impl DaemonLink {
     }
 
     pub fn new(controls: NegativeControls) -> Self {
+        let controls = controls.effective();
+        let offers = if controls.rank_streams_once_at_open {
+            // V9's wrong build: each stream keeps the rank it opened with.
+            OfferMachine::ranking_once_at_open()
+        } else {
+            OfferMachine::new()
+        };
         Self {
             ticket_gate: None,
-            controls: controls.effective(),
+            controls,
             served_version: CURRENT_WIRE_VERSION,
             connection: None,
             version_refused: false,
-            offers: OfferMachine::new(),
+            offers,
             streams: BTreeMap::new(),
             finish_after_drain: BTreeSet::new(),
             follow_lanes: BTreeMap::new(),
@@ -285,7 +226,7 @@ impl DaemonLink {
             (DaemonStream::Control(decoder), LinkMessage::Switch(focus)) => {
                 self.streams
                     .insert(stream_id, DaemonStream::Control(decoder));
-                self.apply_focus(&focus);
+                self.apply_focus(&focus, transport);
             }
             (DaemonStream::Control(decoder), LinkMessage::PresentWorkspaceTicket(ticket)) => {
                 self.streams
@@ -304,14 +245,6 @@ impl DaemonLink {
                 self.streams.insert(stream_id, state);
             }
         }
-    }
-
-    fn apply_focus(&mut self, focus: &agentstudio_link_wire::ScreenFocus) {
-        if self.offers.apply_focus(focus) {
-            self.stats.offered_order.clear();
-            self.stats.history_writes_unrecorded = 0;
-        }
-        self.stats.applied_switch = self.offers.applied().map(|applied| applied.switch_number.0);
     }
 
     fn stream_opened(
@@ -396,7 +329,7 @@ impl DaemonLink {
             self.streams.insert(stream_id, DaemonStream::Refused);
             return;
         }
-        self.apply_focus(&request.focus);
+        self.apply_focus(&request.focus, transport);
         let on_screen = self
             .offers
             .applied()
@@ -474,7 +407,7 @@ impl DaemonLink {
             self.streams.insert(stream_id, DaemonStream::Refused);
             return;
         }
-        self.apply_focus(&request.focus);
+        self.apply_focus(&request.focus, transport);
         let on_screen = self
             .offers
             .applied()
@@ -576,6 +509,9 @@ impl DaemonLink {
 
 #[path = "daemon_link_io.rs"]
 mod daemon_link_io;
+
+#[path = "daemon_link_focus.rs"]
+mod daemon_link_focus;
 
 #[path = "daemon_ticket_gate.rs"]
 mod daemon_ticket_gate;

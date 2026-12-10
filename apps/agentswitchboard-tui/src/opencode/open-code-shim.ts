@@ -8,30 +8,24 @@ import type {
   ProviderInfo,
   ServerInfo,
   SessionInfo,
-  SessionMessagesResponse,
   SessionsResponse,
   VcsGetOutput,
 } from "#opencode-client";
-import { Schema } from "#gateway/effect-runtime";
-import { parseWireJson } from "#gateway/contract/exact-u64";
-import {
-  PluginHitContextRequest,
-  PluginOpenHitRequest,
-  PluginSearchRequest,
-  PluginStatusRequest,
-  PluginWitnessAckRequest,
-  PluginWitnessAnswerRequest,
-} from "#gateway/contract/generated-contract";
 import type { CompositionTrace, InProcessFetch } from "#app/launch/launch-transport";
 import type { OpenCodeStream } from "#app/opencode/open-code-stream";
 import type { SessionPublicationGate } from "#app/opencode/publication-gate";
-import { ORDINARY_PAGE_MESSAGE_LIMIT } from "#app/opencode/publication-paging";
+import { answerPluginRpc, refuse } from "#app/opencode/shim-plugin-rpc";
 import { ShimSearchRoutes, type GatewaySearchReader } from "#app/opencode/shim-search-routes";
+import {
+  createShimStatusController,
+  type ScreenFocusGateway,
+  type ShimStatusController,
+} from "#app/opencode/shim-status-controller";
+import { answerTranscriptPage } from "#app/opencode/shim-transcript-page";
 import {
   SWITCHBOARD_PLUGIN_RPC_ID,
   type PluginApprovalState,
   type PluginLinkState,
-  type PluginStatusResponse,
 } from "#app/plugins/generated-plugin-contract";
 import type { AttachedSession } from "#app/session/session-attachment";
 
@@ -40,15 +34,7 @@ export interface PluginEntryDescriptor {
   readonly path: string;
 }
 
-export interface ShimStatusController {
-  setLinkState(link: PluginLinkState): void;
-  setApprovalState(approval: PluginApprovalState): void;
-  markSessionStale(sessionId: string, reason: string, refreshNow?: boolean): void;
-  clearSessionStale(sessionId: string): void;
-  getStatus(): PluginStatusResponse;
-  getRefusedWriteCount(): number;
-}
-
+/** The sessions of one machine the shim serves (`M11`): the first is the one the TUI opens on. */
 export interface ShimOptions {
   readonly attached: AttachedSession;
   readonly additionalSessions?: readonly AttachedSession[];
@@ -65,6 +51,12 @@ export interface ShimOptions {
   readonly onWitnessConfirmed?: (sessionId: string) => void;
   /** The attached endpoint's search through the local Gateway, read at call time. */
   readonly searchReader?: () => GatewaySearchReader | undefined;
+  /** Tells the Gateway which session the screen shows (`R10`). */
+  readonly focusGateway?: ScreenFocusGateway;
+  /** Moves the link's one live follow to the session now on the screen (Gap C). */
+  readonly moveLiveFollow?: (sessionId: string) => Promise<void>;
+  /** Test-only negative control (`V9` case 3); see `ShimStatusOptions`. */
+  readonly markStaleOnBackgroundChange?: boolean;
 }
 
 const switchboardModel = { id: "switchboard", providerID: "switchboard" };
@@ -111,34 +103,6 @@ const emptyLocationLists = new Set([
   "/api/vcs/branch",
   "/api/vcs/diff",
 ]);
-
-const pageQuery = Schema.Struct({
-  limit: Schema.optionalKey(
-    Schema.NumberFromString.check(
-      Schema.isInt(),
-      Schema.isGreaterThanOrEqualTo(1),
-      // R35: an ordinary screen page holds at most 200 whole messages.
-      Schema.isLessThanOrEqualTo(ORDINARY_PAGE_MESSAGE_LIMIT),
-    ),
-  ),
-  order: Schema.optionalKey(Schema.Literals(["asc", "desc"])),
-  type: Schema.optionalKey(
-    Schema.Literals([
-      "user",
-      "synthetic",
-      "agent-switched",
-      "model-switched",
-      "location-switched",
-      "system",
-      "skill",
-      "shell",
-      "assistant",
-      "compaction",
-      "idle",
-    ]),
-  ),
-  cursor: Schema.optionalKey(Schema.String),
-});
 
 export interface OpenCodeShimHandle {
   readonly fetch: InProcessFetch;
@@ -197,44 +161,24 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     trace: options.trace,
   });
 
-  let currentLink: PluginLinkState = options.initialLinkState ?? { kind: "connected" };
-  let currentApproval: PluginApprovalState = options.initialApprovalState ?? { kind: "none" };
-  const staleIds = new Set<string>();
   let refusedWriteCount = 0;
-
-  const statusPayload = (): PluginStatusResponse => ({
-    link: currentLink,
-    approval: currentApproval,
-    staleSessionIds: [...staleIds],
+  const statusController: ShimStatusController = createShimStatusController({
+    events: options.events,
+    trace: options.trace,
+    initialLinkState: options.initialLinkState,
+    initialApprovalState: options.initialApprovalState,
+    refusedWriteCount: (): number => refusedWriteCount,
+    focusGateway: options.focusGateway,
+    moveLiveFollow: options.moveLiveFollow,
+    markStaleOnBackgroundChange: options.markStaleOnBackgroundChange,
   });
-
-  const broadcastStatus = (): void => {
-    options.events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "statusChanged", statusPayload());
-  };
-
-  const statusController: ShimStatusController = {
-    setLinkState(link): void {
-      currentLink = link;
-      broadcastStatus();
-    },
-    setApprovalState(approval): void {
-      currentApproval = approval;
-      broadcastStatus();
-    },
-    markSessionStale(sessionId, reason, refreshNow = false): void {
-      staleIds.add(sessionId);
-      options.events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", {
-        sessionId,
-        reason,
-        refreshNow,
-      });
-      broadcastStatus();
-    },
-    clearSessionStale(sessionId): void {
-      if (staleIds.delete(sessionId)) broadcastStatus();
-    },
-    getStatus: statusPayload,
-    getRefusedWriteCount: (): number => refusedWriteCount,
+  const pluginRpcRoutes = {
+    status: statusController,
+    gatesById,
+    searchRoutes,
+    trace: options.trace,
+    onPluginRpcCall: options.onPluginRpcCall,
+    onWitnessConfirmed: options.onWitnessConfirmed,
   };
 
   const pluginInventory = (): readonly Record<string, unknown>[] => {
@@ -279,8 +223,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
       // Allowlist ONLY our typed Stage 1 plugin RPC calls in M3 (R25, R28).
       const rpcPrefix = `/api/rpc/${SWITCHBOARD_PLUGIN_RPC_ID}/`;
       if (request.method === "POST" && pathname.startsWith(rpcPrefix)) {
-        const method = pathname.slice(rpcPrefix.length);
-        return handlePluginRpc(method, request);
+        return answerPluginRpc(pluginRpcRoutes, pathname.slice(rpcPrefix.length), request);
       }
 
       // Refuse EVERY other non-GET write in M3 read-only mode (R28).
@@ -306,7 +249,15 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
         if (subroute === "/message") {
           const gate = gatesById.get(sessionId);
           if (!gate) return refuse(404, "NotFound", "Session gate unavailable");
-          return handleTranscriptPage(sessionId, gate, options.events, options.trace, query, request.signal);
+          return answerTranscriptPage({
+            sessionId,
+            gate,
+            status: statusController,
+            events: options.events,
+            trace: options.trace,
+            query,
+            signal: request.signal,
+          });
         }
         if (subroute.startsWith("/message/")) {
           const rawMsgId = subroute.slice("/message/".length);

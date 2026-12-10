@@ -142,3 +142,59 @@ fn a_command_stream_is_refused_and_changes_nothing() {
     let after = format!("{machine:?}").replace("refused_commands: 1", "refused_commands: 0");
     assert_eq!(before, after);
 }
+
+/// Opens a page lane for the screen's session and one for another, each with
+/// four pieces waiting, switches to the other, and writes every piece:
+/// returns the order the two pages' writes were offered in.
+fn pages_written_after_a_switch(mut machine: OfferMachine) -> Vec<u64> {
+    machine.apply_focus(&focus(1, "screen"));
+    machine
+        .open_lane(SCREEN_PAGE, StreamKind::Page, Some(session("screen")))
+        .unwrap();
+    machine
+        .open_lane(OTHER_PAGE, StreamKind::Page, Some(session("other")))
+        .unwrap();
+    machine.enqueue(SCREEN_PAGE, vec![1; 4 * OFFER_PIECE_BYTES]);
+    machine.enqueue(OTHER_PAGE, vec![2; 4 * OFFER_PIECE_BYTES]);
+    machine.apply_focus(&focus(2, "other"));
+    let mut order = Vec::new();
+    for _ in 0..8 {
+        order.extend(
+            machine
+                .turn(|_| true)
+                .writes
+                .iter()
+                .map(|write| write.stream_id),
+        );
+    }
+    order
+}
+
+#[test]
+fn a_switch_reranks_open_lanes_unless_the_build_ranks_each_lane_once_at_open() {
+    // Arrange
+    let product = OfferMachine::new();
+    let ranked_once = OfferMachine::ranking_once_at_open();
+
+    // Act
+    let product_order = pages_written_after_a_switch(product);
+    let ranked_once_order = pages_written_after_a_switch(ranked_once);
+
+    // Assert: the product offers every piece of the new session's page
+    // first; the wrong build keeps the old page on the screen's rank and
+    // finishes it first.
+    assert_eq!(
+        product_order,
+        [OTHER_PAGE; 4]
+            .into_iter()
+            .chain([SCREEN_PAGE; 4])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        ranked_once_order,
+        [SCREEN_PAGE; 4]
+            .into_iter()
+            .chain([OTHER_PAGE; 4])
+            .collect::<Vec<_>>()
+    );
+}

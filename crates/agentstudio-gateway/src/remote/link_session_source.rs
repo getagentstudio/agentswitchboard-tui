@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use agentstudio_gateway_contract::{
     observation_records::{EndReason, GapReason, SessionObservation},
     session_contract::{InspectArguments, InspectResult, ObserveArguments, SessionRef},
+    session_focus_wire::SessionFocusResult,
     session_read_wire::ORDINARY_PAGE_MESSAGE_LIMIT,
 };
 use agentstudio_link_core::FollowEffect;
@@ -189,7 +190,9 @@ pub struct LinkSessionSource {
     addresses: Arc<dyn LinkSessionAddresses>,
     routes: Arc<Mutex<OutputRoutes>>,
     next_request: AtomicU64,
-    switch_number: AtomicU64,
+    /// The screen's newest switch, once it made one. Only `switch_focus` moves it; every page
+    /// ask and follow carries it, so a read of another tab never takes the screen (R10).
+    current_focus: Mutex<Option<ScreenFocus>>,
     next_follow: AtomicU64,
     output_reader: JoinHandle<()>,
 }
@@ -219,7 +222,7 @@ impl LinkSessionSource {
             addresses,
             routes,
             next_request: AtomicU64::new(1),
-            switch_number: AtomicU64::new(1),
+            current_focus: Mutex::new(None),
             next_follow: AtomicU64::new(1),
             output_reader,
         }
@@ -241,11 +244,13 @@ impl LinkSessionSource {
         )
     }
 
-    fn focus(&self, session: LinkSessionRef) -> ScreenFocus {
-        ScreenFocus {
-            switch_number: SwitchNumber(self.switch_number.load(Ordering::SeqCst)),
-            session,
-        }
+    /// The focus a request carries: the screen's newest switch, or, before the screen made
+    /// any, switch 0 naming the session asked for, which any real switch replaces.
+    fn stamped_focus(current: &Option<ScreenFocus>, session: &LinkSessionRef) -> ScreenFocus {
+        current.clone().unwrap_or_else(|| ScreenFocus {
+            switch_number: SwitchNumber(0),
+            session: session.clone(),
+        })
     }
 
     /// Asks the link for one page and waits for its answer, or for `cancellation`.
@@ -263,12 +268,18 @@ impl LinkSessionSource {
             routes: self.routes.clone(),
             commands: self.commands.clone(),
         };
-        (self.commands)(GatewayCommand::RequestPage(PageRequest {
-            request_id: request,
-            session: session.clone(),
-            query,
-            focus: self.focus(session),
-        }));
+        {
+            // Stamped and sent under the focus lock, so the link sees asks and switches in the
+            // order the focus moved.
+            let current = lock(&self.current_focus);
+            let focus = Self::stamped_focus(&current, &session);
+            (self.commands)(GatewayCommand::RequestPage(PageRequest {
+                request_id: request,
+                session,
+                query,
+                focus,
+            }));
+        }
         let outcome = tokio::select! {
             answer = answered => answer.map_err(|_| unavailable()),
             () = cancellation.cancelled() => Err(SourceReadError::Cancelled),
@@ -437,8 +448,9 @@ impl SessionSource for LinkSessionSource {
         let history = history_observations(page.items, &mut cursor);
         let (sink, outputs) = mpsc::unbounded_channel();
         let id = self.next_follow.fetch_add(1, Ordering::SeqCst);
-        // The screen now shows this session: a new switch, and the follow after the cut. The
-        // open is sent under the routes lock, so it is ordered against any lease's close.
+        // The follow after the cut, carrying the screen's switch as it stands: observing a
+        // session never switches the screen to it (`switch_focus` does). The open is sent under
+        // the routes lock, so it is ordered against any lease's close.
         {
             let mut routes = lock(&self.routes);
             routes.follow_with(FollowRoute {
@@ -446,14 +458,12 @@ impl SessionSource for LinkSessionSource {
                 opening_after: Some(after),
                 sink,
             });
-            let switch_number = SwitchNumber(self.switch_number.fetch_add(1, Ordering::SeqCst) + 1);
+            let current = lock(&self.current_focus);
+            let focus = Self::stamped_focus(&current, &session);
             (self.commands)(GatewayCommand::OpenFollow {
-                session: session.clone(),
+                session,
                 after,
-                focus: ScreenFocus {
-                    switch_number,
-                    session,
-                },
+                focus,
             });
         }
         let lease = FollowRouteLease {
@@ -487,6 +497,40 @@ impl SessionSource for LinkSessionSource {
         }
     }
 
+    /// Takes the screen's switch when it is newer than the newest one taken, and tells the
+    /// daemon at once, so it offers the new session first (R10). A late or repeated switch
+    /// changes nothing and sends nothing.
+    async fn switch_focus(
+        &self,
+        target: SessionRef,
+        switch_number: u64,
+    ) -> Result<SessionFocusResult, SessionSourceError> {
+        let session = self
+            .addresses
+            .link_session(&target)
+            .ok_or(SessionSourceError::Denied)?;
+        let mut current = lock(&self.current_focus);
+        let current_switch_number = current
+            .as_ref()
+            .map_or(0, |focus| focus.switch_number.0);
+        if switch_number <= current_switch_number {
+            return Ok(SessionFocusResult {
+                accepted: false,
+                current_switch_number,
+            });
+        }
+        let focus = ScreenFocus {
+            switch_number: SwitchNumber(switch_number),
+            session,
+        };
+        *current = Some(focus.clone());
+        (self.commands)(GatewayCommand::Switch(focus));
+        Ok(SessionFocusResult {
+            accepted: true,
+            current_switch_number: switch_number,
+        })
+    }
+
     /// The Router's search hits carry no depth below the newest message and no cut, which
     /// the gateway's `SearchHit` requires, so search is not carried over the link yet.
     async fn search(
@@ -501,3 +545,7 @@ impl SessionSource for LinkSessionSource {
 #[cfg(test)]
 #[path = "link_session_source_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "link_session_focus_test.rs"]
+mod focus_tests;

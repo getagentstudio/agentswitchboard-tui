@@ -5,6 +5,7 @@ use agentstudio_gateway_contract::{
     session_contract::{
         EndpointRef, InspectArguments, InspectResult, ObserveArguments, SessionRef,
     },
+    session_focus_wire::SessionFocusResult,
     session_read_wire::{
         DecimalPosition, HitMatch, PageEdge, SearchHit, SearchHitRef, SearchWords, SessionPosition,
         StartAgainReason,
@@ -122,5 +123,21 @@ pub trait SessionSource: Send + Sync {
         _cancellation: CancellationToken,
     ) -> impl Future<Output = Result<SourceSearchResult, SourceReadError>> + Send {
         async { Err(SessionSourceError::Unavailable.into()) }
+    }
+    /// The screen now shows `target`; `switch_number` is the screen's switch count, 1 or more
+    /// (R10). A source that ranks what it sends follows only a newer switch and answers a late
+    /// or repeated one as not accepted. A source with nothing to rank, such as one on this Mac,
+    /// serves every session as it is asked, so it takes each switch as it comes.
+    fn switch_focus(
+        &self,
+        _target: SessionRef,
+        switch_number: u64,
+    ) -> impl Future<Output = Result<SessionFocusResult, SessionSourceError>> + Send {
+        async move {
+            Ok(SessionFocusResult {
+                accepted: true,
+                current_switch_number: switch_number,
+            })
+        }
     }
 }

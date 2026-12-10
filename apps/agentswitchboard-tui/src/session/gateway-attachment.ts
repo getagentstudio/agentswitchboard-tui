@@ -15,15 +15,18 @@ import {
 } from "#app/session/session-attachment";
 import { fixtureSession } from "#app/session/fixture-display";
 
-const fixtureEndpoint = {
-  serviceId: "00000000-0000-4000-8000-000000000001",
-  endpointId: "claude-local",
-};
+/** The machine whose sessions this attachment serves (`M11`): every target names it. */
+export type GatewayEndpoint = GatewayTarget["endpoint"];
 
-export function createGatewayAttachment(client: GatewayClient): SessionAttachmentPort {
+export function createGatewayAttachment(
+  client: GatewayClient,
+  endpoint: GatewayEndpoint,
+): SessionAttachmentPort {
   return {
+    focus: (sessionId, switchNumber, signal) =>
+      Effect.runPromise(client.focusSession({ endpoint, sessionId }, switchNumber, signal)),
     async open(sessionId): Promise<AttachmentAdmission> {
-      const target: GatewayTarget = { endpoint: fixtureEndpoint, sessionId };
+      const target: GatewayTarget = { endpoint, sessionId };
       const lifetime = new AbortController();
       const openDeadline = AbortSignal.timeout(5_000);
       const opening = (): void => lifetime.abort(openDeadline.reason);

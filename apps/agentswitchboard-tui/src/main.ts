@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { Schema } from "#gateway/effect-runtime";
 import { createGatewayClient } from "#gateway/transport/gateway-client";
 import { createGatewayAttachment } from "#app/session/gateway-attachment";
+import { fixtureEndpoint } from "#app/session/fixture-display";
 import { isolateLaunchProfile } from "#app/launch/launch-profile";
 import type { CompositionTrace } from "#app/launch/launch-transport";
 import type { PluginApprovalState } from "#app/plugins/generated-plugin-contract";
@@ -98,6 +99,7 @@ async function main(): Promise<void> {
         createPort: (platformFetch) =>
           createGatewayAttachment(
             createGatewayClient({ socketPath: args["gateway-socket"], platformFetch, trace }),
+            fixtureEndpoint,
           ),
         profile,
         trace,

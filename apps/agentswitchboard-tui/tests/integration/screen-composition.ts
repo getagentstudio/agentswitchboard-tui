@@ -136,7 +136,7 @@ export async function composeScreen(
 }
 
 async function openAttachment(gateway: RunningGateway): Promise<SessionAttachment> {
-  const admission = await createGatewayAttachment(gateway.client).open("ses_fixture");
+  const admission = await createGatewayAttachment(gateway.client, gatewayTarget.endpoint).open("ses_fixture");
   if (admission.kind !== "attached") throw new Error("Gateway refused the fixture session");
   return admission.attachment;
 }

@@ -13,6 +13,8 @@ export type PluginWitnessAckResponse = { readonly "recorded": boolean };
 export type PluginWitnessCheckEvent = { readonly "attachmentId": string; readonly "consumerId": string; readonly "expectDigest": string; readonly "generation": number; readonly "groupId"?: (string | null); readonly "historyId": string; readonly "linkId": string; readonly "machineId": string; readonly "markerNonce": string; readonly "rangeEnd": string; readonly "rangeStart": string; readonly "sessionId": string };
 export type PluginWitnessAnswerRequest = { readonly "actualDigest": string; readonly "attachmentId": string; readonly "consumerId": string; readonly "detail"?: (string | null); readonly "generation": number; readonly "groupId"?: (string | null); readonly "historyId": string; readonly "linkId": string; readonly "machineId": string; readonly "markerNonce": string; readonly "matched": boolean; readonly "rangeEnd": string; readonly "rangeStart": string; readonly "sessionId": string };
 export type PluginWitnessAnswerResponse = { readonly "accepted": boolean };
+export type PluginFocusRequest = { readonly "sessionId": string };
+export type PluginFocusResponse = { readonly "staleReload": boolean; readonly "switchNumber": number };
 export type DecimalPosition = string;
 export type SessionPosition = ({ readonly "event": DecimalPosition; readonly "historyId": string; readonly "kind": "savedHistory" } | { readonly "event": DecimalPosition; readonly "kind": "inMemoryRun"; readonly "routerRunId": string });
 export type SearchHitRef = { readonly "historyId": string; readonly "itemId": string; readonly "place": DecimalPosition; readonly "revision": DecimalPosition };
@@ -666,6 +668,40 @@ export const pluginWireSchemas = {
     "additionalProperties": false,
     "required": [
       "accepted"
+    ]
+  },
+  "PluginFocusRequest": {
+    "description": "The plugin's `focus` call: the OpenCode screen now shows `session_id` (M13). The shim turns\nit into the next switch number and a `session_focus` call to the gateway.",
+    "type": "object",
+    "properties": {
+      "sessionId": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "sessionId"
+    ]
+  },
+  "PluginFocusResponse": {
+    "description": "How the shim took the screen's switch.",
+    "type": "object",
+    "properties": {
+      "staleReload": {
+        "description": "True when the session was marked stale and the switch started its reload (R39).",
+        "type": "boolean"
+      },
+      "switchNumber": {
+        "description": "The shim's switch number after this call; unchanged when the session was already on\nthe screen.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "switchNumber",
+      "staleReload"
     ]
   },
   "DecimalPosition": {
@@ -1853,6 +1889,10 @@ export const switchboardPluginRpcContract = {
     witnessAnswer: {
       input: pluginWireSchemas.PluginWitnessAnswerRequest,
       output: pluginWireSchemas.PluginWitnessAnswerResponse,
+    },
+    focus: {
+      input: pluginWireSchemas.PluginFocusRequest,
+      output: pluginWireSchemas.PluginFocusResponse,
     },
     search: {
       input: pluginWireSchemas.PluginSearchRequest,

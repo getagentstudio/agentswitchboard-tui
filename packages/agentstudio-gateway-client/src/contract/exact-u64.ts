@@ -64,6 +64,9 @@ const wireU64Paths: readonly (readonly PathSegment[])[] = [
     "dirtyRangesMarkedTotal",
     "sessionsCached",
   ].flatMap((counter) => [[counter], ["result", "structuredContent", counter]]),
+  // The switch number a `session_focus` answer says the Gateway follows.
+  ["currentSwitchNumber"],
+  ["result", "structuredContent", "currentSwitchNumber"],
 ];
 
 function isWireU64Path(path: readonly (string | number)[]): boolean {

@@ -33,6 +33,9 @@ struct Lane {
     /// The front entry is the rest of a frame already partly on the wire;
     /// it must be sent before anything else, even when the lane is cut.
     front_partial: bool,
+    /// The rank the lane opened with, kept only by the wrong build that
+    /// ranks each stream once (V9 case 7).
+    ranked_at_open: Option<OfferClass>,
 }
 
 /// One write the daemon makes this turn.
@@ -61,11 +64,25 @@ pub struct OfferMachine {
     live_streak: u32,
     background_after: Option<u64>,
     refused_commands: u64,
+    /// The wrong build: a lane keeps the rank it opened with.
+    ranks_frozen_at_open: bool,
 }
 
 impl OfferMachine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A deliberate wrong build for V9's negative control: each lane is
+    /// ranked once, by the switch applied when it opens, and a later switch
+    /// never re-ranks it. Only `agentstudio-link-quiche`'s
+    /// `rank_streams_once_at_open` control, which a product build cannot turn
+    /// on, builds one.
+    pub fn ranking_once_at_open() -> Self {
+        Self {
+            ranks_frozen_at_open: true,
+            ..Self::default()
+        }
     }
 
     /// The switch the daemon applies: the highest switch number seen.
@@ -161,6 +178,9 @@ impl OfferMachine {
                 return Err(StreamRefusal::UnknownApplication);
             }
         };
+        let ranked_at_open = self
+            .ranks_frozen_at_open
+            .then(|| self.class_of_kind(&lane_kind));
         self.lanes.insert(
             stream_id,
             Lane {
@@ -168,6 +188,7 @@ impl OfferMachine {
                 pending: VecDeque::new(),
                 pending_bytes: 0,
                 front_partial: false,
+                ranked_at_open,
             },
         );
         Ok(())
@@ -214,12 +235,18 @@ impl OfferMachine {
     }
 
     fn class_of(&self, lane: &Lane) -> OfferClass {
+        lane.ranked_at_open
+            .unwrap_or_else(|| self.class_of_kind(&lane.kind))
+    }
+
+    /// The rank of a lane of `kind` under the switch applied now.
+    fn class_of_kind(&self, kind: &LaneKind) -> OfferClass {
         let on_screen = |session: &SessionRef| {
             self.applied
                 .as_ref()
                 .is_some_and(|applied| &applied.session == session)
         };
-        match &lane.kind {
+        match kind {
             LaneKind::Control => OfferClass::Control,
             LaneKind::Live { session } | LaneKind::Page { session } if on_screen(session) => {
                 OfferClass::OnScreen

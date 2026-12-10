@@ -20,6 +20,7 @@ use super::{
     around_window::{AroundOutcome, assemble_around},
     copy_cache::{CompletedRead, CopyLimits, CopyTicket, InFlightCharge, SessionCopyCache},
     gateway_meter::{GatewayMeter, ReadSlots, SourceReadGuard},
+    gateway_scope::GatewayScope,
     message_assembler::{
         ASSEMBLY_BYTES_CANDIDATE, AssembledMessages, AssemblyGoal, AssemblyLimits, AssemblyOutcome,
         MessageAssembler,
@@ -464,7 +465,7 @@ impl<Source: SessionSource> PageService<Source> {
     pub async fn search(
         &self,
         arguments: SearchArguments,
-        allowed_target: &SessionRef,
+        scope: &GatewayScope,
         cancellation: CancellationToken,
     ) -> Result<SearchReply, SourceReadError> {
         GatewayMeter::count(&self.meter.search_requests_total);
@@ -489,11 +490,11 @@ impl<Source: SessionSource> PageService<Source> {
             guard.answered();
         }
         let result = result?;
-        // The local Gateway is scoped to one attached session: other sessions' hits stay out.
+        // Hits outside this gateway's scope stay out.
         let hits = result
             .hits
             .into_iter()
-            .filter(|hit| hit.target == *allowed_target)
+            .filter(|hit| scope.allows(&hit.target))
             .collect();
         Ok(SearchReply::Ok {
             hits,

@@ -6,6 +6,7 @@
 //! or tokio-quiche, public interfaces only, and no quinn.
 
 pub mod daemon_authority;
+pub mod daemon_commands;
 pub mod daemon_link;
 pub mod daemon_link_stats;
 pub mod daemon_source;
