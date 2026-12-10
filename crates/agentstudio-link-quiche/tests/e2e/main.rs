@@ -8,6 +8,7 @@
     reason = "fixtures and harness helpers fail at the test site; clippy.toml relaxes these only inside #[test] bodies"
 )]
 
+mod hand_over_interposer;
 mod raw_link_client;
 mod shaped_relay;
 mod socket_harness;
@@ -16,6 +17,7 @@ mod v15_harness;
 mod v15_introduction_core;
 mod v15_negative_controls;
 mod v15_release_barriers;
+mod v15_release_interleaving;
 mod v15_replacement_refresh;
 mod v15_scene;
 mod v8_shaped_path;

@@ -128,7 +128,7 @@ test("a required case passes only when every test it names was listed and passed
 
 test("every adopted V15 and PQ-V3 case names tests the driver places in a journey", (): void => {
   const ids = introductionRequiredCases.map((requiredCase) => requiredCase.id);
-  expect(ids.filter((id) => id.startsWith("V15 "))).toHaveLength(11);
+  expect(ids.filter((id) => id.startsWith("V15 "))).toHaveLength(12);
   expect(ids.filter((id) => id.startsWith("PQ-"))).toHaveLength(3);
   expect(new Set(ids).size).toBe(ids.length);
   for (const requiredCase of introductionRequiredCases) {

@@ -24,6 +24,7 @@ use agentstudio_link_wire::{
 };
 use workspace_capability_ticket::WorkspaceId;
 
+use crate::hand_over_interposer::{HandOverInterposer, start_interposed_daemon};
 use crate::v15_harness::{Central, UTC_START_MS, V15Router, live_frame, workspace};
 
 /// The longest one expected outcome may take on loopback.
@@ -76,8 +77,20 @@ impl IntroducedDaemon {
         central: &Central,
         clock: Arc<dyn LinkClock>,
         generation: u64,
+        router: V15Router,
+        controls: NegativeControls,
+    ) -> Self {
+        Self::start_listening(central, clock, generation, router, controls, None).await
+    }
+
+    /// A daemon whose every transport call goes through `interposer`.
+    async fn start_listening(
+        central: &Central,
+        clock: Arc<dyn LinkClock>,
+        generation: u64,
         mut router: V15Router,
         controls: NegativeControls,
+        interposer: Option<&HandOverInterposer>,
     ) -> Self {
         let identity_dir = tempfile::tempdir().unwrap();
         let identity = MlDsa65DaemonIdentity::generate(identity_dir.path(), "link-daemon").unwrap();
@@ -96,20 +109,35 @@ impl IntroducedDaemon {
             authority.clone(),
             generation,
         );
-        let server = start_daemon(
-            "127.0.0.1:0".parse().unwrap(),
-            WindowProfile::Narrow,
-            handle.clone(),
-            identity.tls_files(),
-            clock,
-        )
-        .await
-        .unwrap();
+        let address = match interposer {
+            None => {
+                start_daemon(
+                    "127.0.0.1:0".parse().unwrap(),
+                    WindowProfile::Narrow,
+                    handle.clone(),
+                    identity.tls_files(),
+                    clock,
+                )
+                .await
+                .unwrap()
+                .local_addr
+            }
+            Some(interposer) => {
+                start_interposed_daemon(
+                    handle.clone(),
+                    identity.tls_files(),
+                    clock,
+                    authority.clone(),
+                    interposer,
+                )
+                .await
+            }
+        };
         Self {
             handle,
             authority,
             router,
-            address: server.local_addr,
+            address,
             identity,
             generation,
             _identity_dir: identity_dir,
@@ -271,11 +299,31 @@ pub struct Scene {
 
 impl Scene {
     pub async fn start(router: V15Router, daemon_controls: NegativeControls) -> Self {
+        Self::start_listening(router, daemon_controls, None).await
+    }
+
+    /// A run whose daemon's transport calls go through `interposer`.
+    pub async fn start_interposed(router: V15Router, interposer: &HandOverInterposer) -> Self {
+        Self::start_listening(router, NegativeControls::none(), Some(interposer)).await
+    }
+
+    async fn start_listening(
+        router: V15Router,
+        daemon_controls: NegativeControls,
+        interposer: Option<&HandOverInterposer>,
+    ) -> Self {
         let central = Central::new();
         let clock = ManualLinkClock::at_unix_ms(UTC_START_MS);
         let shared: Arc<dyn LinkClock> = Arc::new(clock.clone());
-        let daemon =
-            IntroducedDaemon::start(&central, shared.clone(), 1, router, daemon_controls).await;
+        let daemon = IntroducedDaemon::start_listening(
+            &central,
+            shared.clone(),
+            1,
+            router,
+            daemon_controls,
+            interposer,
+        )
+        .await;
         let gateway = GatewayEnd::new(shared);
         gateway.publish_snapshot(1, vec![daemon.record(&central)]);
         Self {

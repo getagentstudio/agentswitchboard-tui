@@ -322,3 +322,11 @@ pub fn try_release(
 #[cfg(test)]
 #[path = "connection_grant_test.rs"]
 mod connection_grant_test;
+
+#[cfg(test)]
+#[path = "connection_grant_model_test.rs"]
+mod connection_grant_model_test;
+
+#[cfg(test)]
+#[path = "connection_grant_campaign_test.rs"]
+mod connection_grant_campaign_test;

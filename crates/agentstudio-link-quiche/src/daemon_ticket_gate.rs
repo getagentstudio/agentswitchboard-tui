@@ -1,7 +1,8 @@
 //! The daemon link's ticket gate (R40, R2; pq-cryptography R4, R5): no page
 //! or follow stream opens before a workspace ticket is accepted, every read
 //! is admitted against the ticket's grant before the source is asked, and
-//! every admitted read passes the release barrier before each turn's writes.
+//! every admitted read passes the release barrier before each turn's writes
+//! and again, with the authority held, at each write's hand-over.
 //! A child of `daemon_link`, so it works on the link's own state.
 
 use std::collections::BTreeMap;
@@ -18,7 +19,7 @@ use agentstudio_link_wire::{
 
 use super::{DaemonLink, DaemonStream, ScriptedSource};
 use crate::daemon_authority::DaemonAuthority;
-use crate::link_transport::LinkTransport;
+use crate::link_transport::{LinkTransport, TransportError};
 
 /// One connection's ticket state.
 pub(crate) struct ConnectionTicketGate {
@@ -190,19 +191,52 @@ impl DaemonLink {
             })
             .collect();
         for (stream_id, _reason) in cut {
-            if let Some(gate) = self.ticket_gate.as_mut() {
-                gate.fences.remove(&stream_id);
+            let mid_frame = self.offers.has_partial_frame(stream_id);
+            self.cut_read(stream_id, mid_frame, transport);
+        }
+    }
+
+    /// Hands one prepared write to the transport only while its read may
+    /// still release. The authority is held across the check and the send:
+    /// a change committed after the turn's sweep is seen here, and one
+    /// arriving during the send waits until the transport has taken the
+    /// bytes. A refused write is dropped and its read cut (`mid_frame` says
+    /// whether the write was the rest of a frame already partly sent).
+    /// `None` means the read was cut and nothing was sent.
+    pub(super) fn send_if_released(
+        &mut self,
+        stream_id: u64,
+        bytes: &[u8],
+        mid_frame: bool,
+        transport: &mut dyn LinkTransport,
+    ) -> Option<Result<usize, TransportError>> {
+        let admitted = self
+            .ticket_gate
+            .as_ref()
+            .and_then(|gate| Some((&gate.authority, gate.fences.get(&stream_id)?)));
+        let Some((authority, read)) = admitted else {
+            return Some(transport.stream_send(stream_id, bytes, false));
+        };
+        let released = authority.while_held(|fence, now| {
+            try_release(read, fence, now).map(|()| transport.stream_send(stream_id, bytes, false))
+        });
+        match released {
+            Ok(sent) => Some(sent),
+            Err(_reason) => {
+                self.cut_read(stream_id, mid_frame, transport);
+                None
             }
-            self.cut_read(stream_id, transport);
         }
     }
 
     /// Cuts one read: nothing more of it is written. A follow on a frame
     /// boundary ends as over; a follow partway through a frame, and any
     /// page, is reset, so not even the rest of a frame leaves.
-    fn cut_read(&mut self, stream_id: u64, transport: &mut dyn LinkTransport) {
+    fn cut_read(&mut self, stream_id: u64, mid_frame: bool, transport: &mut dyn LinkTransport) {
+        if let Some(gate) = self.ticket_gate.as_mut() {
+            gate.fences.remove(&stream_id);
+        }
         self.stats.reads_cut_at_release += 1;
-        let mid_frame = self.offers.has_partial_frame(stream_id);
         self.offers.discard_pending(stream_id);
         self.direct_writes.remove(&stream_id);
         let follow = matches!(

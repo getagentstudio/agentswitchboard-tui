@@ -1,15 +1,15 @@
 //! V15 and pq-cryptography V3's refusals, each driven to the gate it
 //! names: a raw peer that proved nothing but its handshake sends what an
 //! honest gateway never would (reads before any ticket, a ticket one byte
-//! over 16 KiB, a ticket on a page stream), the gateway carries an altered
-//! ticket, and a wrong build that trusts the gateway's claim lets a read
-//! reach the Router.
+//! over 16 KiB, a ticket on a page stream before or after the connection's
+//! ticket was accepted), the gateway carries an altered ticket, and a wrong
+//! build that trusts the gateway's claim lets a read reach the Router.
 
 use agentstudio_link_quiche::{GatewayCommand, GatewayOutput, NegativeControls};
 use agentstudio_link_wire::wire_limits::MAX_WORKSPACE_TICKET_BYTES;
 use agentstudio_link_wire::{
-    FramingError, LinkMessage, PageEnd, StreamKind, StreamRefusal, TicketRefusalReason,
-    WorkspaceTicketBytes,
+    EventNumber, FollowRequest, FollowStart, FramingError, LinkMessage, PageEnd, StreamKind,
+    StreamRefusal, TicketRefusalReason, WorkspaceTicketBytes,
 };
 
 use crate::raw_link_client::{
@@ -18,7 +18,7 @@ use crate::raw_link_client::{
     stream_open,
 };
 use crate::v15_harness::workspace;
-use crate::v15_scene::{Scene, newest_page, router};
+use crate::v15_scene::{Scene, newest_page, router, screen, session};
 
 fn refused_ticket_required(message: &LinkMessage) -> bool {
     *message == LinkMessage::StreamRefused(StreamRefusal::TicketRequired)
@@ -47,9 +47,14 @@ async fn v15_page_and_follow_streams_before_any_ticket_are_refused_and_never_rep
             // The hello is accepted; no ticket has been presented.
             RawPhase {
                 after: Some((CONTROL_STREAM, 1)),
-                writes: vec![page_read(PAGE_STREAM, 1), follow_read()],
+                writes: vec![page_read(PAGE_STREAM, 1)],
             },
-            // Both were refused; now a valid ticket.
+            // The page was refused; still no ticket, a follow.
+            RawPhase {
+                after: Some((PAGE_STREAM, 1)),
+                writes: vec![follow_read()],
+            },
+            // Both refusals arrived; only now a valid ticket.
             RawPhase {
                 after: Some((FOLLOW_STREAM, 1)),
                 writes: vec![present(ticket)],
@@ -204,6 +209,129 @@ async fn v15_a_ticket_on_a_page_stream_is_never_verified_or_installed() {
     assert_eq!((stats.tickets_accepted, stats.tickets_refused), (1, 0));
 }
 
+/// A data stream opened after the connection's ticket was accepted,
+/// carrying `ticket` ahead of its `read`, in stream order.
+fn ticket_then_read(
+    stream: u64,
+    kind: StreamKind,
+    ticket: WorkspaceTicketBytes,
+    read: LinkMessage,
+) -> RawWrite {
+    RawWrite {
+        stream,
+        bytes: [
+            stream_open(kind),
+            frame_bytes(LinkMessage::PresentWorkspaceTicket(ticket)),
+            frame_bytes(read),
+        ]
+        .concat(),
+        fin: true,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v15_a_ticket_on_an_admitted_page_or_follow_stream_is_never_verified_or_installed() {
+    let scene = Scene::start(router(), NegativeControls::none()).await;
+    let ticket = scene.ticket(&[workspace(0)]);
+    // Wider than the grant: installed, it would be grant 2.
+    let wider = scene.ticket(&[workspace(0), workspace(1)]);
+    let refresh = scene.ticket(&[workspace(0)]);
+    let follow = LinkMessage::FollowRequest(FollowRequest {
+        session: session("s-granted"),
+        start: FollowStart::After {
+            position: EventNumber(0),
+        },
+        focus: screen("s-granted"),
+    });
+
+    let mut replies = raw_connect(
+        &pin_of(&scene),
+        vec![
+            RawPhase {
+                after: None,
+                writes: vec![control_hello()],
+            },
+            RawPhase {
+                after: Some((CONTROL_STREAM, 1)),
+                writes: vec![present(ticket)],
+            },
+            // Admitted (grant 1): each new data stream carries the wider
+            // ticket ahead of its read.
+            RawPhase {
+                after: Some((CONTROL_STREAM, 2)),
+                writes: vec![
+                    ticket_then_read(
+                        PAGE_STREAM,
+                        StreamKind::Page,
+                        wider.clone(),
+                        LinkMessage::PageRequest(newest_page(1, "s-granted")),
+                    ),
+                    ticket_then_read(FOLLOW_STREAM, StreamKind::LiveFollow, wider, follow),
+                ],
+            },
+            // The follow's first event, sent only once both streams' reads
+            // were served: a refresh on the control stream, the positive
+            // control.
+            RawPhase {
+                after: Some((FOLLOW_STREAM, 1)),
+                writes: vec![present(refresh)],
+            },
+        ],
+    )
+    .await;
+    replies
+        .wait_for(PAGE_STREAM, |message| {
+            matches!(message, LinkMessage::PageEnd(_))
+        })
+        .await;
+    let router = scene.daemon.router.clone();
+    scene
+        .gateway
+        .wait_until("the follow's read reached the Router", || {
+            router.lock().unwrap().follow_reads > 0
+        })
+        .await;
+    scene.daemon.live("s-granted", 1, 8);
+    replies
+        .wait_for(CONTROL_STREAM, |message| {
+            matches!(message, LinkMessage::WorkspaceTicketAccepted { grant_generation } if *grant_generation > 1)
+        })
+        .await;
+
+    // The control stream's two tickets are the only ones verified: the
+    // refresh is grant 2, so neither data stream's ticket was installed.
+    assert_eq!(
+        replies.frames(CONTROL_STREAM),
+        vec![
+            LinkMessage::HelloAccepted,
+            LinkMessage::WorkspaceTicketAccepted {
+                grant_generation: 1
+            },
+            LinkMessage::WorkspaceTicketAccepted {
+                grant_generation: 2
+            },
+        ]
+    );
+    let stats = scene.daemon.handle.stats();
+    assert_eq!((stats.tickets_accepted, stats.tickets_refused), (2, 0));
+    // Neither data stream answered the ticket; each served its own read.
+    let page = replies.frames(PAGE_STREAM);
+    assert!(
+        page.iter()
+            .all(|message| matches!(message, LinkMessage::PageItem(_) | LinkMessage::PageEnd(_)))
+    );
+    assert!(matches!(
+        page.last(),
+        Some(LinkMessage::PageEnd(PageEnd::Whole { .. }))
+    ));
+    assert!(
+        replies
+            .frames(FOLLOW_STREAM)
+            .iter()
+            .all(|message| matches!(message, LinkMessage::FollowEvent(_)))
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v15_an_altered_ticket_fails_its_ml_dsa_65_signature_and_no_read_is_asked() {
     let mut scene = Scene::start(router(), NegativeControls::none()).await;
@@ -229,6 +357,12 @@ async fn v15_an_altered_ticket_fails_its_ml_dsa_65_signature_and_no_read_is_aske
             _ => None,
         })
         .await;
+    // Measured before the genuine ticket: the refused one let no read out.
+    assert_eq!(
+        scene.daemon.attempted_reads(),
+        0,
+        "no read reached the Router under the altered ticket"
+    );
     // The genuine ticket on the same route: the positive control.
     scene
         .gateway

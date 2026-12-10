@@ -29,6 +29,7 @@ export const v15TestModules: readonly string[] = [
   "v15_introduction_core",
   "v15_negative_controls",
   "v15_release_barriers",
+  "v15_release_interleaving",
   "v15_replacement_refresh",
 ];
 

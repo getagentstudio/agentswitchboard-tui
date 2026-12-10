@@ -19,6 +19,7 @@ const ticketFrame = `${wire} wire_frame_decoder::wire_ticket_frame_test`;
 const introduction = `${e2e} v15_introduction_core`;
 const negative = `${e2e} v15_negative_controls`;
 const barriers = `${e2e} v15_release_barriers`;
+const interleaving = `${e2e} v15_release_interleaving`;
 const replacement = `${e2e} v15_replacement_refresh`;
 
 export const introductionRequiredCases: readonly RequiredCase[] = [
@@ -87,7 +88,14 @@ export const introductionRequiredCases: readonly RequiredCase[] = [
       `${barriers}::v15_a_new_authority_feed_epoch_cuts_the_quiet_follow`,
       `${barriers}::v15_a_page_prepared_behind_a_full_window_releases_nothing_after_a_cut`,
       `${barriers}::v15_a_follow_event_partway_through_a_frame_releases_nothing_after_a_cut`,
-      `${core} connection_grant::connection_grant_test::reads_follow_the_grant_and_the_fences_at_admission_and_release`,
+      `${core} connection_grant::connection_grant_campaign_test::reads_follow_the_grant_and_the_fences_at_admission_and_release`,
+    ],
+  },
+  {
+    id: "V15 authority change committed between the release sweep and a write's hand-over releases nothing",
+    tests: [
+      `${interleaving}::v15_a_change_committed_between_the_sweep_and_a_page_writes_hand_over_releases_nothing`,
+      `${interleaving}::v15_a_change_committed_between_the_sweep_and_a_follow_writes_hand_over_releases_nothing`,
     ],
   },
   {
@@ -101,6 +109,7 @@ export const introductionRequiredCases: readonly RequiredCase[] = [
       `${ticketFrame}::a_ticket_carried_inside_a_request_envelope_is_refused_as_oversized`,
       `${ticketFrame}::payload_bytes_after_a_ticket_answer_are_refused`,
       `${negative}::v15_a_ticket_on_a_page_stream_is_never_verified_or_installed`,
+      `${negative}::v15_a_ticket_on_an_admitted_page_or_follow_stream_is_never_verified_or_installed`,
     ],
   },
   {

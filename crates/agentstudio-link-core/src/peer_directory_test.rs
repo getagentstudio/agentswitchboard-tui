@@ -135,6 +135,62 @@ fn the_directory_dials_only_a_ready_current_unexpired_record() {
     reach.assert_all_reached();
 }
 
+/// What a step's reach label claims the directory shows afterwards.
+enum Shown {
+    /// The verdict alone: the state is the model's, checked for every
+    /// machine.
+    Verdict,
+    /// No machine is dialled before the first snapshot.
+    FeedNotReady,
+    /// Each machine named is refused as syncing.
+    Syncing(Vec<MachineId>),
+    /// Some machine is dialled.
+    SomeDialable,
+    /// No machine is syncing, and some machine is dialled.
+    NoneSyncingSomeDialable,
+    /// The machine is dialled at exactly this generation.
+    Dialable(MachineId, u64),
+}
+
+/// A label and what it claims; marked only once the directory shows it.
+type Claim = (&'static str, Shown);
+
+impl Shown {
+    /// Asserts the claims the step's own refusal made certain; for the
+    /// claims an expiry can still void, says whether the directory shows them.
+    fn confirmed(&self, directory: &PeerDirectoryState, now: u64) -> bool {
+        let dial = |machine_id| directory.dial_target(machine_id, now);
+        let machines = || (0..MACHINES).map(machine_id);
+        match self {
+            Self::Verdict => true,
+            Self::FeedNotReady => {
+                for id in machines() {
+                    assert_eq!(dial(id), Err(PeerIdentityNotCurrent::FeedNotReady));
+                }
+                true
+            }
+            Self::Syncing(ids) => {
+                for id in ids {
+                    assert_eq!(
+                        dial(*id),
+                        Err(PeerIdentityNotCurrent::MachineSyncing { machine_id: *id })
+                    );
+                }
+                true
+            }
+            Self::SomeDialable => machines().any(|id| dial(id).is_ok()),
+            Self::NoneSyncingSomeDialable => {
+                let syncing =
+                    |id| matches!(dial(id), Err(PeerIdentityNotCurrent::MachineSyncing { .. }));
+                !machines().any(syncing) && machines().any(|id| dial(id).is_ok())
+            }
+            Self::Dialable(id, generation) => {
+                dial(*id).is_ok_and(|identity| identity.generation() == *generation)
+            }
+        }
+    }
+}
+
 fn directory_follows_the_rule(tc: &TestCase, reach: &mut ReachTracker) {
     let mut directory = PeerDirectoryState::new();
     let mut model = Model::default();
@@ -142,12 +198,22 @@ fn directory_follows_the_rule(tc: &TestCase, reach: &mut ReachTracker) {
     let mut pins: Vec<PeerIdentity> = Vec::new();
     let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(24));
     for _ in 0..steps {
-        match tc.draw(gs::integers::<u8>().max_value(5)) {
-            0 => snapshot_step(tc, &mut directory, &mut model, now, reach),
-            1..=3 => delta_step(tc, &mut directory, &mut model, now, reach),
-            _ => now += tc.draw(gs::integers::<u64>().max_value(400)),
-        }
+        let claims = match tc.draw(gs::integers::<u8>().max_value(5)) {
+            0 => snapshot_step(tc, &mut directory, &mut model, now),
+            1..=3 => delta_step(tc, &mut directory, &mut model, now),
+            _ => {
+                now += tc.draw(gs::integers::<u64>().max_value(400));
+                Vec::new()
+            }
+        };
         check_every_machine(&directory, &model, now, &mut pins, reach);
+        // Each step's labels count only after the state check above and the
+        // directory showing what the label names.
+        for (label, shown) in claims {
+            if shown.confirmed(&directory, now) {
+                reach.mark(label);
+            }
+        }
     }
 }
 
@@ -160,8 +226,7 @@ fn snapshot_step(
     directory: &mut PeerDirectoryState,
     model: &mut Model,
     now: u64,
-    reach: &mut ReachTracker,
-) {
+) -> Vec<Claim> {
     let base = model.cursor.unwrap_or(0);
     let cursor = if model.cursor.is_some() && tc.draw(gs::integers::<u8>().max_value(5)) == 0 {
         base.saturating_sub(1 + tc.draw(gs::integers::<u64>().max_value(2)))
@@ -195,9 +260,9 @@ fn snapshot_step(
                 received: cursor
             })
         );
-        reach.mark("a stale snapshot refused");
-        return;
+        return vec![("a stale snapshot refused", Shown::Verdict)];
     }
+    let mut claims = Vec::new();
     let mut ready = BTreeMap::new();
     let mut syncing = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -215,27 +280,35 @@ fn snapshot_step(
                     len: ML_DSA_65_PUBLIC_KEY_BYTES - 1,
                 },
             ));
-            reach.mark("a malformed snapshot row made the machine syncing");
+            claims.push((
+                "a malformed snapshot row made the machine syncing",
+                Shown::Syncing(vec![id]),
+            ));
         } else if duplicate {
             ready.remove(&id);
             syncing.insert(id);
-            reach.mark("a duplicate snapshot row made the machine syncing");
+            claims.push((
+                "a duplicate snapshot row made the machine syncing",
+                Shown::Syncing(vec![id]),
+            ));
         } else {
             ready.insert(id, PeerIdentity::try_from(row).unwrap());
         }
     }
     assert_eq!(verdict, first_malformed.map_or(Ok(()), Err));
-    if !ready.is_empty() {
-        reach.mark("a snapshot made machines dialable");
-    }
-    if was_syncing && syncing.is_empty() && !ready.is_empty() {
-        reach.mark("a fresh snapshot cleared syncing");
+    claims.push(("a snapshot made machines dialable", Shown::SomeDialable));
+    if was_syncing && syncing.is_empty() {
+        claims.push((
+            "a fresh snapshot cleared syncing",
+            Shown::NoneSyncingSomeDialable,
+        ));
     }
     *model = Model {
         cursor: Some(cursor),
         ready,
         syncing,
     };
+    claims
 }
 
 fn delta_step(
@@ -243,8 +316,7 @@ fn delta_step(
     directory: &mut PeerDirectoryState,
     model: &mut Model,
     now: u64,
-    reach: &mut ReachTracker,
-) {
+) -> Vec<Claim> {
     let machine = tc.draw(gs::integers::<u8>().max_value(MACHINES - 1));
     let id = machine_id(machine);
     let generation = tc.draw(gs::integers::<u64>().max_value(8));
@@ -261,8 +333,7 @@ fn delta_step(
     });
     let Some(current_cursor) = model.cursor else {
         assert_eq!(verdict, Err(FeedApplyRefusal::FeedNotReady));
-        reach.mark("a delta before any snapshot refused");
-        return;
+        return vec![("a delta before any snapshot refused", Shown::FeedNotReady)];
     };
     if gap > 0 {
         assert_eq!(
@@ -273,25 +344,35 @@ fn delta_step(
             })
         );
         let ready: Vec<MachineId> = model.ready.keys().copied().collect();
-        for ready_machine in ready {
-            model.mark_syncing(ready_machine);
+        for ready_machine in &ready {
+            model.mark_syncing(*ready_machine);
         }
-        reach.mark("a cursor gap made every machine syncing");
-        return;
+        if ready.is_empty() {
+            return Vec::new();
+        }
+        return vec![(
+            "a cursor gap made every machine syncing",
+            Shown::Syncing(ready),
+        )];
     }
     if model.syncing.contains(&id) {
         assert_eq!(
             verdict,
             Err(FeedApplyRefusal::MachineSyncing { machine_id: id })
         );
-        reach.mark("an ordered delta refused while the machine is syncing");
-        return;
+        // The latch: the ordered delta left the machine syncing.
+        return vec![(
+            "an ordered delta refused while the machine is syncing",
+            Shown::Syncing(vec![id]),
+        )];
     }
     if broken {
         assert!(matches!(verdict, Err(FeedApplyRefusal::MalformedRecord(_))));
         model.mark_syncing(id);
-        reach.mark("a malformed delta made the machine syncing");
-        return;
+        return vec![(
+            "a malformed delta made the machine syncing",
+            Shown::Syncing(vec![id]),
+        )];
     }
     if let Some(current) = model.ready.get(&id)
         && generation <= current.generation()
@@ -304,17 +385,20 @@ fn delta_step(
             })
         );
         model.mark_syncing(id);
-        reach.mark("a generation that does not grow made the machine syncing");
-        return;
+        return vec![(
+            "a generation that does not grow made the machine syncing",
+            Shown::Syncing(vec![id]),
+        )];
     }
     assert_eq!(verdict, Ok(()));
-    if model.ready.contains_key(&id) {
-        reach.mark("an ordered delta installed a newer generation");
+    let label = if model.ready.contains_key(&id) {
+        "an ordered delta installed a newer generation"
     } else {
-        reach.mark("a delta for a new machine made it dialable");
-    }
+        "a delta for a new machine made it dialable"
+    };
     model.ready.insert(id, PeerIdentity::try_from(row).unwrap());
     model.cursor = Some(cursor);
+    vec![(label, Shown::Dialable(id, generation))]
 }
 
 fn check_every_machine(

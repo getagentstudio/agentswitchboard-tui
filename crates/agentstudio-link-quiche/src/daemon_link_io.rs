@@ -91,6 +91,14 @@ impl DaemonLink {
                 _ => {}
             }
         }
+        // A data lane gives at most one write a turn, its front: that write
+        // is the rest of a partly sent frame exactly when the lane was
+        // mid-frame before the plan took it.
+        let mid_frame: BTreeSet<u64> = writable
+            .iter()
+            .copied()
+            .filter(|stream_id| self.offers.has_partial_frame(*stream_id))
+            .collect();
         let plan = self.offers.turn(|stream_id| writable.contains(&stream_id));
         for stream_id in plan.cancelled_reads {
             if let Some(DaemonStream::ServingPage(request)) = self.streams.get(&stream_id) {
@@ -104,7 +112,23 @@ impl DaemonLink {
             self.direct_writes.remove(&stream_id);
             self.streams.insert(stream_id, DaemonStream::Refused);
         }
+        let mut cut_at_hand_over = BTreeSet::new();
         for write in plan.writes {
+            if cut_at_hand_over.contains(&write.stream_id) {
+                continue;
+            }
+            // The release barrier again, at the hand-over itself: an
+            // authority change committed since the sweep cuts the read
+            // before any of this write leaves.
+            let Some(sent) = self.send_if_released(
+                write.stream_id,
+                &write.bytes,
+                mid_frame.contains(&write.stream_id),
+                transport,
+            ) else {
+                cut_at_hand_over.insert(write.stream_id);
+                continue;
+            };
             if write.history {
                 self.stats.history_bytes_offered += write.bytes.len() as u64;
                 self.stats.largest_history_write =
@@ -115,7 +139,6 @@ impl DaemonLink {
                     bytes: write.bytes.len(),
                 });
             }
-            let sent = transport.stream_send(write.stream_id, &write.bytes, false);
             if write.history
                 && let Ok(accepted) = sent
             {
@@ -310,7 +333,10 @@ impl DaemonLink {
             let Some(bytes) = self.direct_writes.remove(&stream_id) else {
                 continue;
             };
-            let sent = transport.stream_send(stream_id, &bytes, false);
+            // Direct writes are page bytes: a cut page is reset either way.
+            let Some(sent) = self.send_if_released(stream_id, &bytes, true, transport) else {
+                continue;
+            };
             if let Ok(written) = sent
                 && written > 0
             {

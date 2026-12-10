@@ -37,16 +37,22 @@
     ML-DSA-65 TLS identities, the gateway dialling through
     `connect_gateway_introduced`, and the shared steps. `raw_link_client`: a
     test-only QUIC peer, pinned like the gateway, that sends what an honest
-    gateway never would.
+    gateway never would. `hand_over_interposer`: the stock daemon side
+    served behind a seam on its transport that, once armed, commits an
+    authority change the moment the daemon asks for room with a write
+    waiting, and keeps every byte the transport takes after it.
   - `v15_introduction_core` (pin, CertificateVerify, directory currency,
     stale and unintroduced addresses, no-hint refusals),
     `v15_negative_controls` (reads before any ticket, the 16 KiB frame
-    bound, a ticket on the wrong stream, an altered ticket, the
+    bound, a ticket on a page or follow stream before and after the
+    connection's ticket was accepted, an altered ticket, the
     `trust_gateway_claimed_identity` wrong build, which needs
     `--features test-support`), `v15_release_barriers` (each authority floor
     at admission and release, expiry on the clock's own wake, output held at
-    a full window or mid-frame), `v15_replacement_refresh` (live
-    replacement, refresh semantics).
+    a full window or mid-frame), `v15_release_interleaving` (a change
+    committed between a turn's release sweep and a write's hand-over lets
+    no byte leave), `v15_replacement_refresh` (live replacement, refresh
+    semantics).
   - Stand-ins, named: the directory feed is applied in process (not Central's
     authenticated Person Link subscription), the Router is scripted (not
     mac-cutover/DEL-15's), and the link's time is one `ManualLinkClock` the

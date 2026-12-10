@@ -81,6 +81,15 @@ impl DaemonAuthority {
         self.state().fence.clone()
     }
 
+    /// Runs `release` against the current fences and time with the authority
+    /// held, so no change commits while it runs: a write `release` makes
+    /// either saw a change that committed before it, or precedes one that
+    /// commits after (R40, R2).
+    pub(crate) fn while_held<T>(&self, release: impl FnOnce(&AuthorityFenceState, u64) -> T) -> T {
+        let state = self.state();
+        release(&state.fence, self.now_unix_ms())
+    }
+
     pub fn clock(&self) -> &Arc<dyn LinkClock> {
         &self.clock
     }
