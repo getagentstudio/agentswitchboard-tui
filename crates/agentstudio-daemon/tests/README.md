@@ -57,8 +57,9 @@ for `sessions/DEL-22`).
   separate signed OS processes: `agentstudio-daemon --config` and
   `agentstudio-gateway --remote-link`, each from a config file the scene writes (both clocks
   start at Central's `UTC_START_MS`), with Central, the fake Router and Central's list in the
-  test process. The scene builds and signs the gateway binary itself before launching it, so a
-  run never proves a stale build. Cases: the session list from Central with no Router call
+  test process. Locally the scene builds and signs the gateway binary itself before launching
+  it, so a run never proves a stale build; under `CI` it takes the binary the workspace run
+  already built and never runs Cargo. Cases: the session list from Central with no Router call
   (R38); newest and older pages, then a watch and its live turn over `/mcp` and SSE (V2); the
   screen's switches and a late one refused (gw/DEL-04); a revocation the daemon reloads on
   `SIGHUP` ending the watch `notAdmitted` with no Router read after (R54); a refreshed ticket

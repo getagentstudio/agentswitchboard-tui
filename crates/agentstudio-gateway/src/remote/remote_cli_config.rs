@@ -112,6 +112,8 @@ pub enum RemoteLinkConfigError {
     Malformed(#[from] serde_json::Error),
     #[error("the socket path must be absolute")]
     SocketNotAbsolute,
+    #[error("the endpoint is not one a gateway target can name")]
+    EndpointInvalid,
     #[error("{field} must be a UUIDv7")]
     NotUuidV7 { field: &'static str },
     #[error("the peer's public key is not base64")]
@@ -153,6 +155,9 @@ pub fn parse_remote_link_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLi
         service_id: config.endpoint.service_id,
         endpoint_id: config.endpoint.endpoint_id,
     };
+    if !endpoint_can_be_named(&endpoint) {
+        return Err(RemoteLinkConfigError::EndpointInvalid);
+    }
     let sessions = FixedLinkSessions::new(config.sessions.into_iter().map(
         |(session_id, attachment_generation)| {
             (
@@ -177,6 +182,17 @@ pub fn parse_remote_link_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLi
         sessions,
         utc_origin_unix_ms: config.utc_origin_unix_ms,
     })
+}
+
+/// Whether a target on `endpoint` can pass the contract's `SessionRef::is_valid`, which is
+/// where the endpoint's rules live: a gateway serving an endpoint no target can name would
+/// refuse every call, so it is refused at startup instead. The session id is any valid one.
+fn endpoint_can_be_named(endpoint: &EndpointRef) -> bool {
+    SessionRef {
+        endpoint: endpoint.clone(),
+        session_id: "s".to_owned(),
+    }
+    .is_valid()
 }
 
 fn is_v7(id: Uuid) -> bool {

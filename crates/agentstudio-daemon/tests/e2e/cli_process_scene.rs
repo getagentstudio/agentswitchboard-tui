@@ -133,10 +133,25 @@ impl Drop for RunningProcess {
 /// The gateway binary, built from the current sources and signed. Cargo names only this
 /// package's binaries to its tests, and a run that builds only this package's targets leaves
 /// another package's binary as it last was; a stale gateway would make this suite prove old
-/// code. So the scene asks Cargo for the gateway (a no-op when it is fresh), into the same
-/// profile directory as the daemon, then signs it the way the repository signs a binary
-/// another process starts.
+/// code. So, locally, the scene asks Cargo for the gateway (a no-op when it is fresh), into
+/// the same profile directory as the daemon, then signs it the way the repository signs a
+/// binary another process starts.
+///
+/// In CI the workspace run (`cargo nextest run --workspace`) has already built the gateway in
+/// this profile before any test starts, and nothing there signs; a nested `cargo build` per
+/// test only contends for the build lock and starves its neighbours. So under `CI` the scene
+/// takes the built binary as it is and never runs Cargo, and a missing one fails at once.
 fn fresh_gateway_program() -> PathBuf {
+    let program =
+        Path::new(env!("CARGO_BIN_EXE_agentstudio-daemon")).with_file_name("agentstudio-gateway");
+    if std::env::var_os("CI").is_some() {
+        assert!(
+            program.is_file(),
+            "CI must build agentstudio-gateway before this suite runs (cargo nextest run --workspace): {}",
+            program.display()
+        );
+        return program;
+    }
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let built = Command::new(cargo)
@@ -155,8 +170,6 @@ fn fresh_gateway_program() -> PathBuf {
         built.success(),
         "building agentstudio-gateway failed: {built:?}"
     );
-    let program =
-        Path::new(env!("CARGO_BIN_EXE_agentstudio-daemon")).with_file_name("agentstudio-gateway");
     let signed = Command::new(workspace.join("scripts/tooling/cargo_debug_signing_runner.sh"))
         .arg("--sign-only")
         .arg(&program)

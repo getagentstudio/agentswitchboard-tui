@@ -132,8 +132,9 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             result = &mut serving => return result.map_err(Into::into),
             _ = hangup.recv() => match read_remote_link_config(config_path) {
                 Ok(next) => {
-                    gateway.send(GatewayCommand::RefreshWorkspaceTicket(next.ticket));
+                    // Printed before the send, so the daemon's answer never precedes it.
                     eprintln!("gateway-ticket-refresh-sent");
+                    gateway.send(GatewayCommand::RefreshWorkspaceTicket(next.ticket));
                 }
                 Err(error) => eprintln!("gateway-ticket-refresh-refused reason={error}"),
             },

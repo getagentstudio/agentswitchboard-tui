@@ -143,6 +143,31 @@ fn a_peer_record_that_is_not_a_daemon_identity_is_refused() {
 }
 
 #[test]
+fn an_endpoint_no_target_could_name_is_refused_at_startup() {
+    // Arrange: an empty endpoint id, an endpoint id that does not start with a lowercase
+    // letter, and a service id that is not a canonical lowercase UUID.
+    let mut empty_endpoint = config();
+    empty_endpoint.endpoint.endpoint_id = String::new();
+    let mut uppercase_endpoint = config();
+    uppercase_endpoint.endpoint.endpoint_id = "Far-Mac".to_owned();
+    let mut bad_service = config();
+    bad_service.endpoint.service_id = "not-a-uuid".to_owned();
+
+    // Act
+    let refused = [empty_endpoint, uppercase_endpoint, bad_service]
+        .map(|config| parse_remote_link_config(&text(&config)));
+
+    // Assert
+    for outcome in refused {
+        assert!(
+            matches!(outcome, Err(RemoteLinkConfigError::EndpointInvalid)),
+            "{:?}",
+            outcome.err()
+        );
+    }
+}
+
+#[test]
 fn an_empty_ticket_is_refused() {
     let mut empty = config();
     empty.workspace_ticket = WorkspaceTicketText(String::new());
