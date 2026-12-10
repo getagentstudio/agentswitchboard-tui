@@ -32,6 +32,9 @@ const listing = {
       "binary-path": "/t/debug/deps/e2e-0123456789abcdef",
       testcases: {
         "v8_stock_sockets::item": { ignored: false },
+        "v9_switching::v9_after_a_switch_the_new_page_goes_ahead_of_every_remaining_byte_of_the_old_one": {
+          ignored: false,
+        },
         "v13_negative_controls::fence": { ignored: false },
         "v15_introduction_core::proved": { ignored: false },
       },
@@ -40,13 +43,14 @@ const listing = {
 };
 
 const allPassLog = [
-  "        PASS [   1.104s] (  1/5) agentstudio-link-core::integration v5_follow::campaign",
+  "        PASS [   1.104s] (  1/6) agentstudio-link-core::integration v5_follow::campaign",
   "        SLOW [> 60.000s] (───────) agentstudio-link-quiche::e2e v8_stock_sockets::item",
-  "        PASS [  60.487s] (  2/5) agentstudio-link-quiche::e2e v8_stock_sockets::item",
-  "        PASS [   0.075s] (  3/5) agentstudio-link-quiche::e2e v13_negative_controls::fence",
-  "        PASS [   0.081s] (  4/5) agentstudio-link-quiche::integration turmoil_pages::cut",
-  "        PASS [   0.203s] (  5/5) agentstudio-link-quiche::e2e v15_introduction_core::proved",
-  "     Summary [  61.366s] 5 tests run: 5 passed (1 slow), 0 skipped",
+  "        PASS [  60.487s] (  2/6) agentstudio-link-quiche::e2e v8_stock_sockets::item",
+  "        PASS [   0.312s] (  3/6) agentstudio-link-quiche::e2e v9_switching::v9_after_a_switch_the_new_page_goes_ahead_of_every_remaining_byte_of_the_old_one",
+  "        PASS [   0.075s] (  4/6) agentstudio-link-quiche::e2e v13_negative_controls::fence",
+  "        PASS [   0.081s] (  5/6) agentstudio-link-quiche::integration turmoil_pages::cut",
+  "        PASS [   0.203s] (  6/6) agentstudio-link-quiche::e2e v15_introduction_core::proved",
+  "     Summary [  61.678s] 6 tests run: 6 passed (1 slow), 0 skipped",
 ].join("\n");
 
 const v15Case = {
@@ -59,20 +63,24 @@ test("each link test binary maps to the journey its tests README names, and an u
   expect(journeyOf("agentstudio-link-core::integration", "v5_follow::x")).toBe("V5");
   expect(journeyOf("agentstudio-link-quiche::integration", "floor_refusal_delivery::x")).toBe("V6");
   expect(journeyOf("agentstudio-link-quiche::e2e", "v8_signed_peers::x")).toBe("V8");
+  expect(journeyOf("agentstudio-link-quiche::e2e", "v9_switching::v9_after_a_switch")).toBe("V9");
   expect(journeyOf("agentstudio-link-quiche::e2e", "v13_negative_controls::x")).toBe("V13");
   expect(journeyOf("agentstudio-link-quiche::e2e", "v15_release_barriers::x")).toBe("V15");
   expect(journeyOf("agentstudio-link-quiche::e2e", "v15_harness::x")).toBeUndefined();
+  expect(journeyOf("agentstudio-link-quiche::e2e", "v99_unknown::x")).toBeUndefined();
   expect(journeyOf("agentstudio-link-quiche::e2e", "socket_harness::x")).toBeUndefined();
   expect(journeyOf("agentstudio-gateway", "anything")).toBeUndefined();
 });
 
 test("every listed test passing gives each journey its count and no problem; ignored tests are not listed", (): void => {
   const listed = listedTests(listing);
-  expect(listed).toHaveLength(5);
+  expect(listed).toHaveLength(6);
   const { tallies, problems } = tallyJourneys(listed, reportedStatuses(allPassLog));
   expect(problems).toEqual([]);
   expect(tallies.V5).toEqual({ tests: 1, passed: 1 });
+  expect(tallies.V6).toEqual({ tests: 1, passed: 1 });
   expect(tallies.V8).toEqual({ tests: 1, passed: 1 });
+  expect(tallies.V9).toEqual({ tests: 1, passed: 1 });
   expect(tallies.V13).toEqual({ tests: 1, passed: 1 });
   expect(tallies.V15).toEqual({ tests: 1, passed: 1 });
 });
@@ -86,11 +94,18 @@ test("a failed, missing, unplaced or unlisted test and an empty journey are each
   expect(tallyJourneys(listedTests(listing), reportedStatuses(missing)).problems).toEqual([
     "V6 agentstudio-link-quiche::integration turmoil_pages::cut: no result",
   ]);
-  const unplaced = [{ binaryId: "agentstudio-link-quiche::e2e", testName: "socket_harness::helper" }];
-  expect(tallyJourneys(unplaced, new Map()).problems).toContain(
+  const unplaced = [
+    { binaryId: "agentstudio-link-quiche::e2e", testName: "socket_harness::helper" },
+    { binaryId: "agentstudio-link-quiche::e2e", testName: "v99_unknown::case" },
+  ];
+  const unplacedProblems = tallyJourneys(unplaced, new Map()).problems;
+  expect(unplacedProblems).toContain(
     "no journey for agentstudio-link-quiche::e2e socket_harness::helper",
   );
-  const extra = `${allPassLog}\n        PASS [   0.1s] (  5/5) agentstudio-link-wire stray::test`;
+  expect(unplacedProblems).toContain(
+    "no journey for agentstudio-link-quiche::e2e v99_unknown::case",
+  );
+  const extra = `${allPassLog}\n        PASS [   0.1s] (  6/6) agentstudio-link-wire stray::test`;
   expect(tallyJourneys(listedTests(listing), reportedStatuses(extra)).problems).toEqual([
     "reported but not listed: agentstudio-link-wire stray::test",
   ]);
@@ -98,6 +113,7 @@ test("a failed, missing, unplaced or unlisted test and an empty journey are each
     "V5 ran no test",
     "V6 ran no test",
     "V8 ran no test",
+    "V9 ran no test",
     "V13 ran no test",
     "V15 ran no test",
   ]);
@@ -236,7 +252,8 @@ test("the driver's decision fails closed when every expected executable is absen
   const present = new Map(expected.map((path) => [path, `sha256:${path}`]));
   const positive = qualifyRun({ ...evidence, before: present, after: present, inspected: expected.length });
   expect(positive.verdict).toEqual({ exit: 0, qualifiedSigned: true, printPass: true });
-  expect(positive.outcomes).toHaveLength(5);
+  expect(positive.outcomes).toHaveLength(6);
+  expect(positive.outcomes.some((line) => line.startsWith("V9: 1/1 tests passed"))).toBe(true);
   expect(positive.cases).toEqual(["V15 proved: 1/1 tests passed"]);
 
   // Signed and fenced, but a required V15 case failed: no PASS is printed.
