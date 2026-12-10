@@ -17,6 +17,8 @@ import {
   type GatewayPageReader,
 } from "#app/opencode/publication-gate";
 import {
+  LIVE_FOLLOW_MOVED,
+  LiveFollowHandoffs,
   monitorExtraSession,
   sleepAbortable,
   type ExtraSessionState,
@@ -288,9 +290,12 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         });
       }
 
+      const handoffs = new LiveFollowHandoffs();
       const shim = createOpenCodeShimWithController({
         attached: snapshot.session,
         additionalSessions,
+        focusGateway: port.focus,
+        moveLiveFollow: async (sessionId): Promise<void> => handoffs.returned(sessionId),
         temporaryDirectory: options.profile.temporary,
         publicationGate: gate,
         additionalGates,
@@ -389,6 +394,31 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         return false;
       };
 
+      /** Opens the session's observation again once the screen returned to it after a handoff. */
+      const reopenAfterHandoff = async (): Promise<boolean> => {
+        activeAttachment.close();
+        await activeReader.cancel().catch((): void => {});
+        const reopened = await port.open(options.sessionId).catch(() => undefined);
+        if (reopened?.kind !== "attached" || renderer.signal.aborted) {
+          if (reopened?.kind === "attached") reopened.attachment.close();
+          return false;
+        }
+        const nextReader = reopened.attachment.observations.getReader();
+        const nextInitial = await nextReader.read();
+        if (nextInitial.done || nextInitial.value.kind !== "snapshot") {
+          reopened.attachment.close();
+          await nextReader.cancel().catch((): void => {});
+          return false;
+        }
+        activeAttachment = reopened.attachment;
+        activeReader = nextReader;
+        activePageReader = reopened.attachment.pageReader;
+        projection = new SessionProjection(nextInitial.value.snapshot);
+        gate.markTextUnsafeForDelta();
+        shim.status.markSessionStale(snapshot.session.id, "gateway-catching-up", true);
+        return true;
+      };
+
       const monitorEvents = async (): Promise<void> => {
         while (!renderer.signal.aborted) {
           let reconnectReason: string | undefined;
@@ -414,6 +444,16 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
                 reconnectReason = `Gateway gap (${next.value.reason})`;
                 break;
               }
+              if (next.value.kind === "ended" && next.value.reason === "closed") {
+                // Gap C: the link's one live follow moved to the session now on the screen.
+                // Not a lost link: the tab reloads on return, and its follow opens again then.
+                options.trace({ kind: "live-follow-handed-off", sessionId: snapshot.session.id });
+                shim.status.markSessionStale(snapshot.session.id, LIVE_FOLLOW_MOVED, false);
+                if (!(await handoffs.untilReturned(snapshot.session.id, renderer.signal))) return;
+                if (await reopenAfterHandoff()) continue;
+                reconnectReason = "Gateway did not reopen the session after a switch";
+                break;
+              }
               if (next.value.kind !== "event") {
                 options.trace({ kind: "attachment-ended", reason: next.value.kind });
                 // R26/R27: Link loss keeps the screen's SSE stream alive and updates the link status plugin!
@@ -435,7 +475,8 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
                 events.reportUnavailable("Session cursor lost continuity");
                 return;
               }
-              if (applied.kind === "accepted") {
+              // A change while another session is on the screen marks this tab stale (R39).
+              if (applied.kind === "accepted" && shim.status.admitLiveChange(snapshot.session.id)) {
                 const needsWholeMessageReplace =
                   applied.event.kind === "entry" &&
                   applied.event.entry.kind === "assistant" &&
@@ -485,6 +526,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
           trace: options.trace,
           signal: renderer.signal,
           isPluginWitnessActive: () => pluginWitnessActive,
+          handoffs,
         }),
       );
       try {

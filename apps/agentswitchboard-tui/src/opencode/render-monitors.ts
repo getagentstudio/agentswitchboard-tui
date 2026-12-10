@@ -1,6 +1,6 @@
 import type { CompositionTrace } from "#app/launch/launch-transport";
-import type { ShimStatusController } from "#app/opencode/open-code-shim";
 import type { GatewayPageReader, SessionPublicationGate } from "#app/opencode/publication-gate";
+import type { ShimStatusController } from "#app/opencode/shim-status-controller";
 import type {
   AttachmentObservation,
   SessionAttachment,
@@ -15,6 +15,44 @@ export interface ExtraSessionState {
   pageReader: GatewayPageReader | undefined;
   projection: SessionProjection;
   readonly gate: SessionPublicationGate;
+}
+
+/** The stale reason for a tab whose live follow moved to the session now on the screen (Gap C). */
+export const LIVE_FOLLOW_MOVED = "live-follow-moved";
+
+/**
+ * The link holds one live follow (Gap C): observing the session on the screen ends the follow of
+ * the one it left with `closed`. That is a handoff, not a lost link. The left session's monitor
+ * parks here until the screen returns to it, then opens its observation again.
+ */
+export class LiveFollowHandoffs {
+  private readonly parked = new Map<string, () => void>();
+
+  /** Parks `sessionId`'s monitor; true once the screen returned to it, false if aborted. */
+  untilReturned(sessionId: string, signal: AbortSignal): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (signal.aborted) {
+        resolve(false);
+        return;
+      }
+      const onAbort = (): void => {
+        this.parked.delete(sessionId);
+        resolve(false);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.parked.set(sessionId, (): void => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(true);
+      });
+    });
+  }
+
+  /** The screen returned to `sessionId` (the Gateway already took the switch): wake its monitor. */
+  returned(sessionId: string): void {
+    const wake = this.parked.get(sessionId);
+    this.parked.delete(sessionId);
+    wake?.();
+  }
 }
 
 export function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
@@ -45,6 +83,7 @@ export async function monitorExtraSession(params: {
   readonly trace: CompositionTrace;
   readonly signal: AbortSignal;
   readonly isPluginWitnessActive: () => boolean;
+  readonly handoffs: LiveFollowHandoffs;
 }): Promise<void> {
   const { extra, port, status, trace, signal, isPluginWitnessActive } = params;
   while (!signal.aborted) {
@@ -70,6 +109,14 @@ export async function monitorExtraSession(params: {
           reconnect = true;
           break;
         }
+        if (next.value.kind === "ended" && next.value.reason === "closed") {
+          // Gap C: the follow moved to the session on the screen. Return reloads this tab.
+          trace({ kind: "live-follow-handed-off", sessionId: extra.sessionId });
+          status.markSessionStale(extra.sessionId, LIVE_FOLLOW_MOVED, false);
+          if (!(await params.handoffs.untilReturned(extra.sessionId, signal))) return;
+          reconnect = true;
+          break;
+        }
         if (next.value.kind !== "event") {
           trace({
             kind: "attachment-ended",
@@ -84,7 +131,8 @@ export async function monitorExtraSession(params: {
           status.markSessionStale(extra.sessionId, "cursor-invalidated", false);
           return;
         }
-        if (applied.kind === "accepted") {
+        // A change of a session off the screen is never published: its tab is marked stale (R39).
+        if (applied.kind === "accepted" && status.admitLiveChange(extra.sessionId)) {
           const needsReplace =
             applied.event.kind === "entry" &&
             applied.event.entry.kind === "assistant" &&
