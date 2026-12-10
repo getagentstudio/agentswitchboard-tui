@@ -104,8 +104,13 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
         source: Source,
         endpoint: EndpointRef,
     ) -> Result<Self, GatewayError> {
-        Self::bind_for_endpoint_with_read_limits(socket_path, source, endpoint, ReadLimits::CANDIDATE)
-            .await
+        Self::bind_for_endpoint_with_read_limits(
+            socket_path,
+            source,
+            endpoint,
+            ReadLimits::CANDIDATE,
+        )
+        .await
     }
 
     /// As `bind_for_endpoint`, with explicit read bounds.

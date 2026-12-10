@@ -107,8 +107,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?
     } else {
-        GatewayServer::bind_with_read_limits(&launch.socket, source.clone(), fixture_target(), limits)
-            .await?
+        GatewayServer::bind_with_read_limits(
+            &launch.socket,
+            source.clone(),
+            fixture_target(),
+            limits,
+        )
+        .await?
     };
     let serving = server.serve(stop.clone());
     tokio::pin!(serving);

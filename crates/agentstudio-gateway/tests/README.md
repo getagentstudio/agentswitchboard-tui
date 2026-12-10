@@ -19,7 +19,11 @@ Unit tests, including the Hegel campaigns, stay colocated with their implementat
 `unix_http/session_list_route_test` read the session list from a stand-in Central on a loopback
 socket (R38; a named stand-in for sessions/DEL-22, A24): the title filter sent to Central encoded,
 refusing and garbled answers named, a cancelled read ending cancelled, and a gateway with no
-Central refusing the route as out of scope.
+Central refusing the route as out of scope. `unix_http/session_focus_route_test` drives the
+`session_focus` route over the real socket under each `GatewayScope` (one session, or every
+session of an endpoint) and refuses switch 0 and malformed numbers; `remote/link_session_focus_test`
+proves the link source takes only a newer switch, tells the link at once, and stamps the screen's
+switch on every page ask and follow without ever moving it (R10).
 
 `unix_gateway_server::tests::real_gateway_and_effect_attachment_report_pre_cut_gap_without_committing_history`
 runs the gateway client under Bun and needs the `vendors/opencode` submodule checked out with its

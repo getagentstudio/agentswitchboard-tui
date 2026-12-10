@@ -6,9 +6,9 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use agentstudio_link_wire::{
-    ApplicationTag, ConnectionNumber, CURRENT_WIRE_VERSION, EventNumber, LinkFrame, LinkMessage,
-    OfferClass, PageQuery, PageRange, PageRequest, RequestId, RouterFrame, ScreenFocus,
-    SessionRef, StreamHeader, StreamKind, SwitchNumber, encode_link_frame,
+    ApplicationTag, CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, LinkFrame, LinkMessage,
+    OfferClass, PageQuery, PageRange, PageRequest, RequestId, RouterFrame, ScreenFocus, SessionRef,
+    StreamHeader, StreamKind, SwitchNumber, encode_link_frame,
 };
 
 use super::super::DaemonLink;
@@ -73,8 +73,15 @@ impl LinkTransport for RecordingTransport {
         Ok(bytes.len())
     }
 
-    fn stream_recv(&mut self, stream_id: u64, out: &mut [u8]) -> Result<(usize, bool), TransportError> {
-        let inbound = self.inbound.get_mut(&stream_id).ok_or(TransportError::Done)?;
+    fn stream_recv(
+        &mut self,
+        stream_id: u64,
+        out: &mut [u8],
+    ) -> Result<(usize, bool), TransportError> {
+        let inbound = self
+            .inbound
+            .get_mut(&stream_id)
+            .ok_or(TransportError::Done)?;
         if inbound.is_empty() {
             return Err(TransportError::Done);
         }

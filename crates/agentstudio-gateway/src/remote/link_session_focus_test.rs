@@ -170,7 +170,8 @@ async fn reading_or_observing_another_tab_carries_the_screens_switch_and_never_t
         after_sequence: None,
         epoch: None,
     };
-    let opening = tokio::spawn(async move { source.observe(watch, CancellationToken::new()).await });
+    let opening =
+        tokio::spawn(async move { source.observe(watch, CancellationToken::new()).await });
     let GatewayCommand::RequestPage(asked) = link.commands.recv().await.unwrap() else {
         panic!("the observation's newest page");
     };

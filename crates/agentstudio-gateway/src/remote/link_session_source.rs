@@ -510,9 +510,7 @@ impl SessionSource for LinkSessionSource {
             .link_session(&target)
             .ok_or(SessionSourceError::Denied)?;
         let mut current = lock(&self.current_focus);
-        let current_switch_number = current
-            .as_ref()
-            .map_or(0, |focus| focus.switch_number.0);
+        let current_switch_number = current.as_ref().map_or(0, |focus| focus.switch_number.0);
         if switch_number <= current_switch_number {
             return Ok(SessionFocusResult {
                 accepted: false,

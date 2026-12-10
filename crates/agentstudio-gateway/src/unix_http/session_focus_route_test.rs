@@ -78,11 +78,20 @@ async fn an_endpoint_gateway_takes_a_switch_to_any_session_of_its_endpoint_and_n
 
     // Assert
     assert_eq!(status(&answered[0]), "HTTP/1.1 200 OK", "{}", answered[0]);
-    assert!(answered[0].contains(r#""accepted":true"#), "{}", answered[0]);
+    assert!(
+        answered[0].contains(r#""accepted":true"#),
+        "{}",
+        answered[0]
+    );
     assert!(answered[0].contains(r#""currentSwitchNumber":1"#));
     assert_eq!(status(&answered[1]), "HTTP/1.1 200 OK", "{}", answered[1]);
     assert!(answered[1].contains(r#""currentSwitchNumber":2"#));
-    assert_eq!(status(&answered[2]), "HTTP/1.1 403 Forbidden", "{}", answered[2]);
+    assert_eq!(
+        status(&answered[2]),
+        "HTTP/1.1 403 Forbidden",
+        "{}",
+        answered[2]
+    );
 }
 
 #[tokio::test]
@@ -100,7 +109,12 @@ async fn a_single_session_gateway_refuses_a_switch_to_any_other_session() {
 
     // Assert
     assert_eq!(status(&answered[0]), "HTTP/1.1 200 OK", "{}", answered[0]);
-    assert_eq!(status(&answered[1]), "HTTP/1.1 403 Forbidden", "{}", answered[1]);
+    assert_eq!(
+        status(&answered[1]),
+        "HTTP/1.1 403 Forbidden",
+        "{}",
+        answered[1]
+    );
 }
 
 #[tokio::test]

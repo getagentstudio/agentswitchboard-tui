@@ -32,6 +32,17 @@
     the product build passes the same run; the wrong builds need
     `--features test-support`, without it only the product half runs.
   - Every run prints its `EffectiveQuicheConfigReceipt`.
+- `tests/e2e/v9_switching` is V9's offer order (gw/DEL-04, R10, D14) on the
+  same slowed path, read per page request in the daemon's record of what it
+  offered after it applied a switch: a switch while the old page is half
+  sent (with and without a switch message: the new page's request alone
+  applies it), the new session's live text ahead of the rest of the old
+  page, two switches in quick succession with a late switch and a late
+  request after them, and a background fetch of another tab's first page.
+  The `rank_streams_once_at_open` wrong build fails the same oracle the
+  product passes; it needs `--features test-support`. The source answers
+  each page at once; the daemon crate's `v9_switching` runs the same
+  switches through its real Router bridge.
 - `tests/e2e/` also holds V15 (gw/DEL-08, with pq-cryptography V3/R4/R5),
   the introduction, on the same stock stack over loopback UDP with both ends
   in one process:
