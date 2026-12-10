@@ -26,10 +26,13 @@ pub struct ReadKey {
     pub request: RequestId,
 }
 
-/// One live follow: the connection it is on and the session it follows.
+/// One live follow: the connection it is on, the stream that carries it and
+/// the session it follows. A newer follow of the same session is on another
+/// stream, so a cancel or a late event of the one it replaced never reaches it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FollowKey {
     pub link: LinkSerial,
+    pub stream_id: u64,
     pub session: SessionRef,
 }
 
@@ -94,6 +97,9 @@ pub trait ScriptedSource: Send + 'static {
     /// replaced, or its connection closed. A follow the source ended itself
     /// is not reported back.
     fn cancel_follow_on(&mut self, _follow: &FollowKey) {}
+    /// The connection `link` closed, after every cancel it was owed: the
+    /// source lets go of anything it kept for that connection.
+    fn connection_closed_on(&mut self, _link: LinkSerial) {}
 }
 
 /// One page as the source answers it.

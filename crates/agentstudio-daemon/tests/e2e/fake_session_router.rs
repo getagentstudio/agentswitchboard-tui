@@ -65,6 +65,7 @@ pub struct RouterSnapshot {
     pub follows_dropped: u64,
     pub open_follows: Vec<String>,
     pub holding_pages: u64,
+    pub holding_searches: u64,
 }
 
 impl RouterSnapshot {
@@ -108,6 +109,7 @@ pub struct Shared {
     state: Mutex<RouterState>,
     changed: watch::Sender<u64>,
     pub hold: watch::Sender<bool>,
+    pub hold_search: watch::Sender<bool>,
 }
 
 impl Shared {
@@ -176,6 +178,7 @@ impl FakeSessionRouter {
             state: Mutex::new(state),
             changed: watch::channel(0).0,
             hold: watch::channel(false).0,
+            hold_search: watch::channel(false).0,
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -217,6 +220,11 @@ impl FakeSessionRouter {
     /// While on, every page call waits for `hold_pages(false)` before it answers.
     pub fn hold_pages(&self, holding: bool) {
         self.shared.hold.send_replace(holding);
+    }
+
+    /// While on, every search call waits for `hold_searches(false)` before it answers.
+    pub fn hold_searches(&self, holding: bool) {
+        self.shared.hold_search.send_replace(holding);
     }
 
     /// Central's push as the Router's own authority receives it.

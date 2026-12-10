@@ -438,13 +438,26 @@ async fn dropping_a_replaced_observation_leaves_the_newer_follow_open() {
 
 #[tokio::test]
 async fn search_and_inspect_are_not_carried_over_the_link() {
+    // Arrange
     let mut link = ScriptedLink::new();
+    let search = SourceSearchRequest {
+        endpoint: target().endpoint,
+        words: "message 7".to_owned().try_into().unwrap(),
+        limit: 10,
+    };
 
+    // Act
+    let searched = link.source.search(search, CancellationToken::new()).await;
     let inspected = link
         .source
         .inspect(InspectArguments { target: target() })
         .await;
 
+    // Assert: both answer `Unavailable` and nothing is asked of the link.
+    assert!(matches!(
+        searched,
+        Err(SourceReadError::Source(SessionSourceError::Unavailable))
+    ));
     assert!(matches!(inspected, Err(SessionSourceError::Unavailable)));
     assert!(link.sent_since().is_empty());
 }

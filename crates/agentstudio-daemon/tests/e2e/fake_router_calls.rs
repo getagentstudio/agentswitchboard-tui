@@ -2,7 +2,7 @@
 //! reader id and `SwitchboardTicket`, verifies the ticket itself (R2), and
 //! answers a page or search as one JSON-RPC result, or a follow as an event
 //! stream. A call whose connection goes before it is answered is counted
-//! (M10, R9); a page can be held until the case releases it.
+//! (M10, R9); a page or a search can be held until the case releases it.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use switchboard_session_calls::{
     FollowRequest, HitMatch, PageRequest, PageResponse, PageSelector, SearchRequest,
     SearchSelector, SessionCallResponse, SessionTargetError, StartAgainReason,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use workspace_ids::SessionReadAddress;
 
 use crate::central_ticket_fixture::v7_text;
@@ -27,7 +27,9 @@ use crate::fake_router_sessions::{
     refused_reply, search_refused_reply, search_reply, start_again_end, start_again_reply,
     too_large_reply,
 };
-use crate::fake_session_router::{Follower, Pin, RouterBody, RouterCall, RouterState, Shared};
+use crate::fake_session_router::{
+    Follower, Pin, RouterBody, RouterCall, RouterSnapshot, RouterState, Shared,
+};
 
 const FOLLOW_FRAME_NOTIFICATION: &str = "notifications/switchboard/session_follow_frame";
 
@@ -78,6 +80,22 @@ struct RpcParams {
     arguments: Box<RawValue>,
 }
 
+/// Waits while `hold` is on, counting the call in `holding` meanwhile.
+async fn wait_while_held(
+    shared: &Shared,
+    hold: &watch::Sender<bool>,
+    holding: impl Fn(&mut RouterSnapshot) -> &mut u64,
+) {
+    let mut held = hold.subscribe();
+    if *held.borrow_and_update() {
+        shared.with(|state| *holding(&mut state.seen) += 1);
+        while *held.borrow_and_update() {
+            held.changed().await.unwrap();
+        }
+        shared.with(|state| *holding(&mut state.seen) -= 1);
+    }
+}
+
 /// The fake Router's answer to one call.
 pub async fn answer(shared: Arc<Shared>, request: Request<Incoming>) -> Response<RouterBody> {
     let header_text = |name: &str| {
@@ -102,17 +120,14 @@ pub async fn answer(shared: Arc<Shared>, request: Request<Incoming>) -> Response
     let arguments = call.params.arguments.get();
     let response = match call.params.name.as_str() {
         "session_read_page" => {
-            let mut hold = shared.hold.subscribe();
-            if *hold.borrow_and_update() {
-                shared.with(|state| state.seen.holding_pages += 1);
-                while *hold.borrow_and_update() {
-                    hold.changed().await.unwrap();
-                }
-                shared.with(|state| state.seen.holding_pages -= 1);
-            }
+            wait_while_held(&shared, &shared.hold, |seen| &mut seen.holding_pages).await;
             unary(&shared.with(|state| state.page(&reader, ticket.as_ref(), arguments)))
         }
         "session_read_search" => {
+            wait_while_held(&shared, &shared.hold_search, |seen| {
+                &mut seen.holding_searches
+            })
+            .await;
             unary(&shared.with(|state| state.search(&reader, ticket.as_ref(), arguments)))
         }
         "session_read_follow" => follow(&shared, &reader, ticket.as_ref(), arguments),

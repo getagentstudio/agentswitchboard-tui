@@ -23,11 +23,14 @@ impl DaemonLink {
         }
     }
 
-    /// The source is owed a cancel for this connection's follow of `session`.
-    pub(super) fn cancel_upstream_follow(&mut self, session: SessionRef) {
+    /// The source is owed a cancel for this connection's follow of `session`
+    /// on `stream_id`, and only that one: a newer follow of the session is on
+    /// another stream.
+    pub(super) fn cancel_upstream_follow(&mut self, session: SessionRef, stream_id: u64) {
         self.upstream_cancels
             .push(UpstreamCancel::Follow(FollowKey {
                 link: self.serial,
+                stream_id,
                 session,
             }));
     }
@@ -42,8 +45,18 @@ impl DaemonLink {
             .map(|(session, _)| session.clone())
             .collect();
         for session in sessions {
-            self.cancel_upstream_follow(session);
+            self.cancel_upstream_follow(session, stream_id);
         }
+    }
+
+    /// True when `follow` is this connection's current follow of its session:
+    /// anything a replaced or stopped follow's source still sends is dropped.
+    fn is_current_follow(&self, follow: &FollowKey) -> bool {
+        follow.link == self.serial
+            && self
+                .follow_lanes
+                .get(&follow.session)
+                .is_some_and(|(lane_stream, _)| *lane_stream == follow.stream_id)
     }
 
     /// Tells the source every cancel it is owed, in the order they arose.
@@ -70,7 +83,7 @@ impl DaemonLink {
 
     /// A live event for this connection's follow, if `follow` names it.
     pub(super) fn live_on(&mut self, follow: &FollowKey, event: SourceEvent) {
-        if follow.link == self.serial {
+        if self.is_current_follow(follow) {
             self.live(&follow.session, event);
         }
     }
@@ -79,7 +92,7 @@ impl DaemonLink {
     /// `follow` names it: written in the lane's frame order, with no event
     /// number (R7).
     pub(super) fn piece_on(&mut self, follow: &FollowKey, frame: RouterFrame) {
-        if follow.link == self.serial {
+        if self.is_current_follow(follow) {
             self.write_live(&follow.session, |frame_count| {
                 LinkMessage::FollowPiece(FollowPiece { frame_count, frame })
             });
@@ -89,7 +102,7 @@ impl DaemonLink {
     /// The session stream ended this connection's follow, if `follow` names
     /// it: the ending is written and the stream finishes once it drains.
     pub(super) fn end_follow_on(&mut self, follow: &FollowKey, end: FollowEnd) {
-        if follow.link != self.serial {
+        if !self.is_current_follow(follow) {
             return;
         }
         if let Some((stream_id, _)) = self.follow_lanes.remove(&follow.session) {
@@ -113,9 +126,10 @@ impl DaemonLink {
             self.cancel_upstream_read(stream_id);
             self.streams.insert(stream_id, DaemonStream::Refused);
         }
-        for (session, _) in std::mem::take(&mut self.follow_lanes) {
-            self.cancel_upstream_follow(session);
+        for (session, (stream_id, _)) in std::mem::take(&mut self.follow_lanes) {
+            self.cancel_upstream_follow(session, stream_id);
         }
         self.deliver_upstream_cancels(source);
+        source.connection_closed_on(self.serial);
     }
 }

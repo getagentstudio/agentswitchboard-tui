@@ -174,6 +174,29 @@ impl ReadReleaseFence {
     }
 }
 
+/// What an admitted search was admitted under: the grant as it stood then,
+/// with every workspace it lets the reader read. A search spans all of them,
+/// and the hits it releases may come from any, so it releases only while
+/// every one still holds. A refresh later never changes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchReleaseFence {
+    head: GrantHead,
+    workspaces: BTreeMap<WorkspaceId, CapturedWorkspaceGrant>,
+    grant_generation: u64,
+}
+
+impl SearchReleaseFence {
+    pub fn workspace_ids(&self) -> impl Iterator<Item = &WorkspaceId> {
+        self.workspaces.keys()
+    }
+    pub fn grant_generation(&self) -> u64 {
+        self.grant_generation
+    }
+    pub fn expires_at_ms(&self) -> u64 {
+        self.head.expires_at_ms
+    }
+}
+
 /// Why a read was not admitted. `NotAdmitted` covers every grant and fence
 /// failure alike, so the caller learns nothing about the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,6 +340,51 @@ pub fn try_release(
         fence,
         now_unix_ms,
     )
+}
+
+/// Invariant 1 for a search: admitted only under a grant that lets the
+/// reader read at least one workspace, on a current identity, within every
+/// fence of every workspace it reads, before its expiry. The search's fence
+/// is captured here.
+pub fn admit_search(
+    grant: Option<&ConnectionGrant>,
+    fence: &AuthorityFenceState,
+    now_unix_ms: u64,
+) -> Result<SearchReleaseFence, ReadAdmissionRefusal> {
+    let grant = grant.ok_or(ReadAdmissionRefusal::TicketRequired)?;
+    let search = SearchReleaseFence {
+        head: grant.head,
+        workspaces: grant
+            .workspace_grants
+            .iter()
+            .filter(|(_, workspace)| workspace.permissions.allows_read())
+            .map(|(workspace_id, workspace)| (*workspace_id, *workspace))
+            .collect(),
+        grant_generation: grant.grant_generation,
+    };
+    if search.workspaces.is_empty() {
+        return Err(ReadAdmissionRefusal::NotAdmitted);
+    }
+    match try_release_search(&search, fence, now_unix_ms) {
+        Ok(()) => Ok(search),
+        Err(ReleaseCutReason::IdentityNotCurrent) => Err(ReadAdmissionRefusal::IdentityNotCurrent),
+        Err(_) => Err(ReadAdmissionRefusal::NotAdmitted),
+    }
+}
+
+/// Invariant 3 for a search: nothing more of it leaves once its identity,
+/// feed, expiry or key, or the floors of any workspace it reads, no longer
+/// hold.
+pub fn try_release_search(
+    search: &SearchReleaseFence,
+    fence: &AuthorityFenceState,
+    now_unix_ms: u64,
+) -> Result<(), ReleaseCutReason> {
+    fences_admit(&search.head, None, fence, now_unix_ms)?;
+    search
+        .workspaces
+        .iter()
+        .try_for_each(|workspace| fences_admit(&search.head, Some(workspace), fence, now_unix_ms))
 }
 
 #[cfg(test)]

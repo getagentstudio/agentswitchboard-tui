@@ -470,9 +470,8 @@ async fn r6_dropping_a_watch_stops_the_routers_follow() {
 }
 
 /// The watch closed on its own, not because the link went: a page read on the same
-/// connection still answers. A link that lost its connection would answer `Unavailable`.
-/// A read on a link that lost its connection waits for a re-dial, so the scene's guard
-/// clock bounds it and a hang fails.
+/// connection still answers. On a link that lost its connection the read waits for a
+/// re-dial, so the scene's guard clock bounds it and a hang fails.
 async fn link_still_up(scene: &LiveLinkScene, source: &impl SessionSource) {
     let guard = scene
         .guard
@@ -521,4 +520,53 @@ async fn r6_cancelling_a_watch_ends_it_cancelled_and_stops_the_routers_follow() 
     );
     upstream_follow_gone(&scene).await;
     link_still_up(&scene, &*source).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r6_watching_the_same_session_again_stops_only_the_old_routers_follow() {
+    // Arrange: watching, with the Router's follow open.
+    let mut scene = LiveLinkScene::start_default().await;
+    scene.connect().await;
+    let source = scene.source();
+    let mut first = source
+        .observe(watch(FORTY), CancellationToken::new())
+        .await
+        .unwrap();
+    scene.baseline(&mut first).await;
+    follow_open(&scene, FORTY).await;
+
+    // Act: the screen watches the same session again, then a turn arrives.
+    let mut second = source
+        .observe(watch(FORTY), CancellationToken::new())
+        .await
+        .unwrap();
+    scene.baseline(&mut second).await;
+    let replaced = scene.next_observation(&mut first).await;
+    scene
+        .router
+        .wait_for("the old follow go and the new one open", |seen| {
+            seen.calls_of("follow").len() == 2
+                && seen.follows_dropped == 1
+                && seen.open_follows == [FORTY]
+        })
+        .await;
+    scene.router.append(FORTY, message_item(41, "after"));
+    let live = scene.next_live_item(&mut second).await;
+
+    // Assert: the old watch closed and only its Router follow was cancelled;
+    // the new watch's Router follow stays open and delivers.
+    assert!(
+        matches!(replaced, SessionObservation::Ended(EndReason::Closed)),
+        "{replaced:?}"
+    );
+    assert_eq!(live, item_bytes(&message_item(41, "after")));
+    assert_eq!(
+        BridgeCounters::read(&scene.daemon.counters.follows_started),
+        2
+    );
+    assert_eq!(
+        BridgeCounters::read(&scene.daemon.counters.follows_cancelled),
+        1
+    );
+    assert_eq!(scene.router.snapshot().open_follows, [FORTY]);
 }

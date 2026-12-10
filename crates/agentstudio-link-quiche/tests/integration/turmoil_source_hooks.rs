@@ -250,6 +250,70 @@ fn unsaved_pieces_arrive_between_saved_events_in_order_without_moving_the_positi
 }
 
 #[test]
+fn a_follow_replaced_on_the_same_session_stops_only_the_old_one_and_its_late_events_take_nothing() {
+    let mut sim = simulation();
+    let source = Arc::new(Mutex::new(AnsweringLater::default()));
+    let daemon = start_daemon_with(&mut sim, source.clone());
+    sim.client("gateway", async move {
+        // Arrange: a follow of "a", then another of "a" that replaces it.
+        let (gateway, mut outputs) = gateway();
+        dial(&gateway).await;
+        hello(&mut outputs).await;
+        let follow_a = || GatewayCommand::OpenFollow {
+            session: session("a"),
+            after: EventNumber(5),
+            focus: screen(),
+        };
+        gateway.send(follow_a());
+        wait_until(&source, |seen| seen.follows.len() == 1).await;
+        gateway.send(follow_a());
+        wait_until(&source, |seen| {
+            seen.follows.len() == 2 && !seen.cancelled_follows.is_empty()
+        })
+        .await;
+        let (replaced, current) = {
+            let seen = source.lock().unwrap();
+            (seen.follows[0].clone(), seen.follows[1].clone())
+        };
+        let live = |follow: &FollowKey, seed: u64| DaemonCommand::LiveOn {
+            follow: follow.clone(),
+            event: SourceEvent {
+                event: EventNumber(6),
+                frame: page_frame(seed, 0, None),
+            },
+        };
+
+        // Act: the replaced follow's source sends late, then the current one.
+        daemon.send(live(&replaced, 66));
+        daemon.send(DaemonCommand::EndFollowOn {
+            follow: replaced.clone(),
+            end: agentstudio_link_wire::FollowEnd::Stop,
+        });
+        daemon.send(live(&current, 6));
+        let first_live = next(
+            &mut outputs,
+            Duration::from_secs(5),
+            |output| match output {
+                GatewayOutput::LiveEvent { frame, .. } => Some(frame.clone()),
+                GatewayOutput::FollowEnded(end) => panic!("the current follow ended: {end:?}"),
+                _ => None,
+            },
+        )
+        .await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+
+        // Assert: two follows on two streams; only the old one was cancelled;
+        // the current follow shows its own event and nothing of the old one.
+        assert_eq!(replaced.session, current.session);
+        assert_ne!(replaced.stream_id, current.stream_id);
+        assert_eq!(source.lock().unwrap().cancelled_follows, vec![replaced]);
+        assert_eq!(first_live, Some(page_frame(6, 0, None)));
+        Ok(())
+    });
+    sim.run().unwrap();
+}
+
+#[test]
 fn a_replaced_follow_and_a_closed_connection_stop_their_reads_upstream() {
     let mut sim = simulation();
     let source = Arc::new(Mutex::new(AnsweringLater::default()));

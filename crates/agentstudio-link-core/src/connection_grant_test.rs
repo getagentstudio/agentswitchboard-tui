@@ -230,6 +230,74 @@ fn a_read_held_under_grant_a_is_cut_at_as_expiry_while_grant_b_admits_new_reads(
 }
 
 #[test]
+fn a_search_holds_every_readable_workspace_and_is_cut_when_any_of_their_floors_moves() {
+    // Arrange: workspaces 0 and 1 are granted for reading, 2 is not.
+    let grant = ConnectionGrant::capture(&verified(&base_claims()), epoch(0), 1, 1);
+    let search = admit_search(Some(&grant), &base_fence(), ISSUED_AT).unwrap();
+    let floor_moved = |index: u8| {
+        let mut fence = base_fence();
+        fence
+            .workspace_auth_epochs
+            .insert((person(0), workspace(index)), 6);
+        fence
+    };
+
+    // Act
+    let held: Vec<WorkspaceId> = search.workspace_ids().copied().collect();
+    let released = try_release_search(&search, &base_fence(), ISSUED_AT);
+    let cut_by: Vec<Result<(), ReleaseCutReason>> = (0..WORKSPACES)
+        .map(|index| try_release_search(&search, &floor_moved(index), ISSUED_AT))
+        .collect();
+    let at_expiry = try_release_search(&search, &base_fence(), search.expires_at_ms());
+
+    // Assert
+    assert_eq!(held, vec![workspace(0), workspace(1)]);
+    assert_eq!(released, Ok(()));
+    assert_eq!(
+        cut_by,
+        vec![
+            Err(ReleaseCutReason::AuthorityRevoked),
+            Err(ReleaseCutReason::AuthorityRevoked),
+            Ok(()),
+        ],
+        "a floor of a workspace the search does not read changes nothing"
+    );
+    assert_eq!(at_expiry, Err(ReleaseCutReason::GrantExpired));
+    assert_eq!(search.grant_generation(), 1);
+}
+
+#[test]
+fn a_search_is_refused_without_a_grant_a_readable_workspace_or_a_current_fence() {
+    let mut unreadable = base_claims();
+    unreadable.grants = vec![(2, 0x02, 5, 5)];
+    let grant = ConnectionGrant::capture(&verified(&base_claims()), epoch(0), 1, 1);
+    let without_read = ConnectionGrant::capture(&verified(&unreadable), epoch(0), 1, 1);
+    let mut revoked = base_fence();
+    revoked
+        .workspace_auth_epochs
+        .insert((person(0), workspace(1)), 6);
+    let mut replaced = base_fence();
+    replaced.daemon_identity_generation = 2;
+
+    assert_eq!(
+        admit_search(None, &base_fence(), ISSUED_AT),
+        Err(ReadAdmissionRefusal::TicketRequired)
+    );
+    assert_eq!(
+        admit_search(Some(&without_read), &base_fence(), ISSUED_AT),
+        Err(ReadAdmissionRefusal::NotAdmitted)
+    );
+    assert_eq!(
+        admit_search(Some(&grant), &revoked, ISSUED_AT),
+        Err(ReadAdmissionRefusal::NotAdmitted)
+    );
+    assert_eq!(
+        admit_search(Some(&grant), &replaced, ISSUED_AT),
+        Err(ReadAdmissionRefusal::IdentityNotCurrent)
+    );
+}
+
+#[test]
 fn a_feed_restart_cuts_reads_admitted_under_the_old_epoch() {
     let grant = ConnectionGrant::capture(&verified(&base_claims()), epoch(0), 1, 1);
     let read = admit_read(Some(&grant), &workspace(0), &base_fence(), ISSUED_AT).unwrap();

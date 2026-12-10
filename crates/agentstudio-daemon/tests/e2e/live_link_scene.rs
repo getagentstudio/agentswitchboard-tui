@@ -105,8 +105,9 @@ pub enum SceneClock {
 pub fn target(name: &str) -> SessionRef {
     SessionRef {
         endpoint: EndpointRef {
-            service_id: "01a22cdd-5037-7283-8c9e-740cdcc98608".to_owned(),
-            endpoint_id: "01a22cdd-5037-7283-8c9e-740cdcc98609".to_owned(),
+            // Synthetic fixture ids, not any real Router's.
+            service_id: "01900000-0000-7000-8000-000000000050".to_owned(),
+            endpoint_id: "01900000-0000-7000-8000-000000000051".to_owned(),
         },
         session_id: name.to_owned(),
     }
@@ -361,6 +362,12 @@ impl LiveLinkScene {
         tool: RouterReadTool,
         arguments: &str,
     ) -> RawAnswer {
+        self.ask_raw(request, name, tool, arguments);
+        self.raw_answer(request).await
+    }
+
+    /// Asks one Router call straight on the link, without waiting for it.
+    pub fn ask_raw(&self, request: u64, name: &str, tool: RouterReadTool, arguments: &str) {
         let session = link_session(name);
         self.gateway.send(GatewayCommand::RequestPage(PageRequest {
             request_id: RequestId(request),
@@ -374,6 +381,10 @@ impl LiveLinkScene {
                 session,
             },
         }));
+    }
+
+    /// How the raw call `request` ended on the link.
+    pub async fn raw_answer(&mut self, request: u64) -> RawAnswer {
         self.expect("the raw call's answer", |output| match output {
             GatewayOutput::PagePublished {
                 request: id, page, ..

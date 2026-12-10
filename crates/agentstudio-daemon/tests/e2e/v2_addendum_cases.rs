@@ -4,6 +4,7 @@
 //! nobody watches stays quiet), and the wrong builds for whole-history pages
 //! and a revocation the daemon never heard of (R54).
 
+use agentstudio_daemon::router_read_bridge::BridgeCounters;
 use agentstudio_gateway::session::session_source::{
     SessionSource, SessionSourceError, SourcePageOutcome, SourcePageSelector, SourceReadError,
 };
@@ -23,6 +24,50 @@ use crate::live_link_scene::{
 };
 use crate::row_oracles::{newest_page_only, revocation_cut_at_once};
 use crate::v2_live_link::{NEWEST_TWENTY, follow_open};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r54_a_revocation_cuts_a_search_in_flight_and_releases_none_of_it() {
+    // Arrange: a search the Router holds before it answers.
+    let mut scene = LiveLinkScene::start_default().await;
+    scene.connect().await;
+    scene.router.hold_searches(true);
+    scene.ask_raw(
+        7,
+        FORTY,
+        RouterReadTool::Search,
+        r#"{"selector":{"kind":"words","words":"message 7"},"limit":10}"#,
+    );
+    scene
+        .router
+        .wait_for("the held search", |seen| seen.holding_searches == 1)
+        .await;
+
+    // Act: Central's feed revokes the ticket's workspace, then the Router
+    // would answer if anything still waited for it.
+    scene.revoke_workspace(true);
+    scene
+        .router
+        .wait_for("the search's connection go", |seen| seen.dropped_calls == 1)
+        .await;
+    scene.router.hold_searches(false);
+    let answer = scene.raw_answer(7).await;
+
+    // Assert: cut at release, nothing of it published, and the daemon
+    // stopped the Router's search, which was never answered.
+    assert!(matches!(answer, RawAnswer::Ended(_)), "{answer:?}");
+    assert!(
+        !matches!(answer, RawAnswer::Ended(PageEnd::Answered { .. })),
+        "{answer:?}"
+    );
+    assert_eq!(scene.daemon.handle.stats().reads_cut_at_release, 1);
+    assert_eq!(
+        BridgeCounters::read(&scene.daemon.counters.page_reads_cancelled),
+        1
+    );
+    let seen = scene.router.snapshot();
+    assert!(seen.calls_of("search").is_empty(), "never answered");
+    assert_eq!(seen.dropped_calls, 1);
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r2_reads_call_no_central_and_the_router_refuses_on_its_own() {

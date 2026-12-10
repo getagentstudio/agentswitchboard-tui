@@ -136,6 +136,10 @@ impl RouterReadBridge {
         let client = self.client.clone();
         let daemon = self.daemon.clone();
         let places = self.places.clone();
+        // Only a newest page is a new baseline whose history a follow starts
+        // after; an older or around page read while following keeps the
+        // follow's own place.
+        let baseline = *tool == RouterReadTool::Page && asks_newest(arguments.as_bytes());
         let tool = *tool;
         let session = request.session.clone();
         let task = self.runtime.spawn(async move {
@@ -144,7 +148,7 @@ impl RouterReadBridge {
                 .await;
             let page = match answered {
                 Ok(reply) => {
-                    if tool == RouterReadTool::Page {
+                    if baseline {
                         remember_page_history(&places, read.link, &session, reply.as_str());
                     }
                     link_answer(reply.as_str())
@@ -258,7 +262,21 @@ async fn relay_follow(
     }
 }
 
-/// Remembers the history a page reply was read in, so a follow after that
+/// True when a page call's arguments ask for the newest page.
+fn asks_newest(arguments: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Selector {
+        kind: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Arguments {
+        selector: Selector,
+    }
+    serde_json::from_slice::<Arguments>(arguments)
+        .is_ok_and(|arguments| arguments.selector.kind == "newest")
+}
+
+/// Remembers the history a newest page was read in, so a follow after that
 /// page names it.
 fn remember_page_history(places: &Places, link: LinkSerial, session: &SessionRef, reply: &str) {
     #[derive(serde::Deserialize)]
@@ -348,4 +366,15 @@ impl ScriptedSource for RouterReadBridge {
             task.abort();
         }
     }
+
+    /// A closed connection's follow places go with it: a new connection
+    /// starts from a new baseline, and the map stays near what is open.
+    fn connection_closed_on(&mut self, link: LinkSerial) {
+        lock(&self.places).retain(|(place_link, _), _| *place_link != link);
+        self.forget_finished();
+    }
 }
+
+#[cfg(test)]
+#[path = "router_read_bridge_test.rs"]
+mod tests;

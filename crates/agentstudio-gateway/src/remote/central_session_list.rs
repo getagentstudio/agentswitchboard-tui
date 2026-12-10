@@ -68,10 +68,12 @@ impl CentralSessionListClient {
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .map_err(|error| CentralListError::Unreachable(error.to_string()))?;
-        let driver = tokio::spawn(async move {
+        // Dropping this read, as a cancelled `list` does, closes the
+        // connection at once rather than leaving it open until Central answers.
+        let _driver = ConnectionDriver(tokio::spawn(async move {
             let _closed = connection.await;
-        });
-        let result = async {
+        }));
+        async {
             let request = Request::get(list_path(filter))
                 .header(header::HOST, self.address.to_string())
                 .header(header::ACCEPT, "application/json")
@@ -91,9 +93,16 @@ impl CentralSessionListClient {
                 .to_bytes();
             serde_json::from_slice(&body).map_err(|_| CentralListError::MalformedReply)
         }
-        .await;
-        driver.abort();
-        result
+        .await
+    }
+}
+
+/// A list read's connection driver, stopped when the read ends or is dropped.
+struct ConnectionDriver(tokio::task::JoinHandle<()>);
+
+impl Drop for ConnectionDriver {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

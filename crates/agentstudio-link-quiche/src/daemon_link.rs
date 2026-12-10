@@ -420,7 +420,7 @@ impl DaemonLink {
             }
         );
         let admitted = if searching {
-            self.admit_search()
+            self.admit_search(stream_id)
         } else {
             self.admit_read(stream_id, &request.session, source)
         };
@@ -507,9 +507,11 @@ impl DaemonLink {
         // One follow per connection: a newer one, for this session or any
         // other, replaces the older, whose lane stops now (one live, one
         // closing; the gateway shuts its end too).
+        // The cancel names the old stream, so it can only stop the old
+        // upstream follow, even when the new one follows the same session.
         for (old_session, (old_stream, _)) in std::mem::take(&mut self.follow_lanes) {
             self.offers.stop(old_stream);
-            self.cancel_upstream_follow(old_session);
+            self.cancel_upstream_follow(old_session, old_stream);
         }
         self.follow_lanes
             .insert(request.session.clone(), (stream_id, 0));
@@ -517,6 +519,7 @@ impl DaemonLink {
         self.stats.follows_opened += 1;
         let follow = FollowKey {
             link: self.serial,
+            stream_id,
             session: request.session.clone(),
         };
         for event in source.follow_from_on(&follow, after, self.admitting_ticket()) {
@@ -565,7 +568,7 @@ impl DaemonLink {
             let end = self.encode(LinkMessage::FollowEnd(FollowEnd::Continue));
             self.offers.enqueue(stream_id, end);
             self.follow_lanes.remove(session);
-            self.cancel_upstream_follow(session.clone());
+            self.cancel_upstream_follow(session.clone(), stream_id);
             self.finish_after_drain.insert(stream_id);
         }
     }
