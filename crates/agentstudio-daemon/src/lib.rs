@@ -7,5 +7,9 @@
 //! reports with; it lives here beside the link it times.
 
 pub mod paired_timing;
+pub mod router_call_shapes;
+pub mod router_follow_frames;
 pub mod router_http_client;
+pub mod router_read_bridge;
 pub mod router_sse_events;
+pub mod session_workspace_directory;

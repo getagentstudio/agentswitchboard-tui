@@ -21,6 +21,8 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 name = "agentstudio-daemon"
 version = "0.1.0"
 dependencies = [
+ "agentstudio-link-quiche",
+ "agentstudio-link-wire",
  "agentstudio-test-support",
  "bytes",
  "futures-util",
@@ -30,8 +32,10 @@ dependencies = [
  "hyper-util",
  "serde",
  "serde_json",
+ "switchboard-session-calls",
  "thiserror 2.0.21",
  "tokio",
+ "workspace-capability-ticket",
 ]
 
 [[package]]
@@ -2998,6 +3002,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "switchboard-session-calls"
+version = "0.1.202"
+source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe#43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "switchboard-session-payloads",
+ "thiserror 2.0.21",
+ "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-session-payloads"
+version = "0.1.202"
+source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe#43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "workspace-ids",
+]
+
+[[package]]
 name = "syn"
 version = "1.0.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3082,7 +3109,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -3822,6 +3849,17 @@ version = "0.1.202"
 source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe#43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe"
 dependencies = [
  "base64 0.22.1",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "workspace-ids"
+version = "0.1.202"
+source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe#43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
  "thiserror 2.0.21",
  "uuid",
 ]
