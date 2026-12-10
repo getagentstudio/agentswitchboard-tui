@@ -3,11 +3,14 @@
 //! hands back on the queue to the screen. Kept apart from `gateway_link` so
 //! the output queue can carry outputs without depending on the link itself.
 
-use agentstudio_link_core::{FollowEffect, PageAskRefusal, WitnessAnswer};
+use agentstudio_link_core::{FollowEffect, PageAskRefusal, PeerIdentityNotCurrent, WitnessAnswer};
 use agentstudio_link_wire::{
     CheckedPage, ConnectionNumber, ControlRefusal, EventNumber, FollowEnd, FramingError, PageEnd,
-    PageRequest, RequestId, RouterFrame, ScreenFocus, SessionRef,
+    PageRequest, RequestId, RouterFrame, ScreenFocus, SessionRef, TicketRefusalReason,
+    WorkspaceTicketBytes,
 };
+
+use crate::tls_pin_hook::{HandshakeProof, PresentationRefusal};
 
 /// What the shim (or a test harness standing in for it) asks of the link.
 #[derive(Clone, Debug)]
@@ -36,6 +39,9 @@ pub enum GatewayCommand {
     /// The gateway has decided the current connection is lost (silence or
     /// blackout); nothing more from it is shown.
     AbandonConnection,
+    /// Present a refreshed workspace ticket on the current connection.
+    /// Reads already admitted keep the grant they were admitted under.
+    RefreshWorkspaceTicket(WorkspaceTicketBytes),
 }
 
 /// What the link hands back to the shim.
@@ -75,4 +81,29 @@ pub enum GatewayOutput {
         connection: ConnectionNumber,
     },
     FrameRefused(FramingError),
+    /// The far end of an introduced connection proved the pinned ML-DSA-65
+    /// key and passed the presentation gate, before anything was sent.
+    PeerProved {
+        connection: ConnectionNumber,
+        proof: HandshakeProof,
+    },
+    /// The presentation gate refused the connection; nothing was sent.
+    IntroductionRefused {
+        connection: ConnectionNumber,
+        refusal: PresentationRefusal,
+    },
+    WorkspaceTicketAccepted {
+        connection: ConnectionNumber,
+        grant_generation: u64,
+    },
+    WorkspaceTicketRefused {
+        connection: ConnectionNumber,
+        reason: TicketRefusalReason,
+    },
+    /// The connection's pinned identity stopped being current: it is cut,
+    /// nothing more from it is shown, and it closes.
+    PeerIdentityNotCurrent {
+        connection: ConnectionNumber,
+        reason: PeerIdentityNotCurrent,
+    },
 }

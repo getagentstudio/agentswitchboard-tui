@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use agentstudio_link_quiche::{
     GatewayCommand, GatewayHandle, GatewayOutput, NegativeControls, TokioLinkClock,
+    UNREAD_UNIX_ORIGIN_MS,
 };
 use agentstudio_link_wire::wire_limits::PAGE_DEADLINE;
 use agentstudio_link_wire::{
@@ -27,7 +28,7 @@ fn turmoil_link_a_version_the_daemon_does_not_serve_is_refused_with_no_source_re
     start_daemon(&mut sim, router.clone());
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         gateway.set_wire_version(WireVersion(9));
@@ -77,7 +78,7 @@ fn turmoil_link_refused_and_expired_pages_end_named_and_nothing_is_handed_on() {
     start_daemon(&mut sim, router);
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         dial(&gateway).await;
@@ -122,7 +123,7 @@ fn turmoil_link_a_cut_with_half_a_page_in_shows_nothing_then_the_page_once_after
     start_daemon(&mut sim, router);
     sim.client("gateway", async move {
         let (gateway, mut outputs) =
-            GatewayHandle::new(Arc::new(TokioLinkClock::starting_now()), NegativeControls::none());
+            GatewayHandle::new(Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)), NegativeControls::none());
         let first = dial(&gateway).await;
         hello(&mut outputs).await;
         // The page's bytes reach the gateway but are not yet read whole.
@@ -172,7 +173,7 @@ fn turmoil_link_an_unreachable_daemon_fails_every_open_request_at_its_deadline()
     start_daemon(&mut sim, router);
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         dial(&gateway).await;
@@ -221,7 +222,7 @@ fn turmoil_link_a_cancel_delayed_behind_the_pages_data_shows_nothing_and_release
     start_daemon(&mut sim, router.clone());
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         dial(&gateway).await;
@@ -299,7 +300,7 @@ fn turmoil_link_a_switch_delayed_behind_the_new_sessions_request_still_puts_it_f
     let daemon = start_daemon(&mut sim, router.clone());
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         dial(&gateway).await;
@@ -377,7 +378,7 @@ fn turmoil_link_a_daemon_silent_after_taking_requests_asks_again_or_fails_at_the
     let daemon = start_daemon(&mut sim, router.clone());
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         dial(&gateway).await;

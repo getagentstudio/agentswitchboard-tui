@@ -5,10 +5,11 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use agentstudio_link_wire::ConnectionNumber;
+use agentstudio_link_core::PeerIdentity;
+use agentstudio_link_wire::wire_limits::IDENTITY_NOT_CURRENT_CLOSE_CODE;
+use agentstudio_link_wire::{ConnectionNumber, WorkspaceTicketBytes};
 use futures_util::StreamExt;
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
@@ -18,52 +19,25 @@ use tokio_quiche::settings::{CertificateKind, Hooks, TlsCertificatePaths};
 use tokio_quiche::socket::Socket;
 use tokio_quiche::{ConnectionParams, QuicResult, listen};
 
+use crate::daemon_authority::DaemonAuthority;
 use crate::daemon_link::{
-    DaemonCommand, DaemonLink, DaemonStats, PAGE_RECORDS_KEPT, ScriptedSource,
+    ConnectionTicketGate, DaemonCommand, DaemonLink, DaemonStats, PAGE_RECORDS_KEPT, ScriptedSource,
 };
 use crate::gateway_link::{GatewayLink, GatewayStats};
-use crate::link_clock::LinkClock;
+use crate::link_clock::{LinkClock, instant_at_unix_ms};
 use crate::link_transport::LinkTransport;
 use crate::negative_controls::NegativeControls;
 use crate::output_queue::GatewayOutputs;
+use crate::peer_directory_feed::PeerDirectory;
+use crate::peer_errors::PeerError;
 use crate::quiche_app::{LinkQuicApp, LinkSide};
 use crate::shim_messages::GatewayCommand;
+use crate::tls_identity_files::TlsIdentityFiles;
+use crate::tls_pin_hook::{HandshakeProof, PresentationRefusal};
 use crate::transport_settings::{EffectiveQuicheConfigReceipt, WindowProfile, link_quic_settings};
 
 fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum PeerError {
-    #[error("TLS identity: {0}")]
-    Identity(String),
-    #[error("socket: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("QUIC: {0}")]
-    Quic(String),
-    #[error("the gateway may not dial now (the old connection is not closed)")]
-    DialRefused,
-}
-
-/// A self-signed identity for the daemon, written where the caller says.
-/// M3 does not verify the far end's key (introduction is gw/DEL-08).
-pub struct TlsIdentityFiles {
-    pub certificate: PathBuf,
-    pub private_key: PathBuf,
-}
-
-pub fn write_tls_identity(directory: &Path) -> Result<TlsIdentityFiles, PeerError> {
-    let identity = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
-        .map_err(|error| PeerError::Identity(error.to_string()))?;
-    let certificate = directory.join("link-daemon.crt");
-    let private_key = directory.join("link-daemon.key");
-    std::fs::write(&certificate, identity.cert.pem())?;
-    std::fs::write(&private_key, identity.signing_key.serialize_pem())?;
-    Ok(TlsIdentityFiles {
-        certificate,
-        private_key,
-    })
 }
 
 /// The gateway's handle: commands in, outputs out, counters to read.
@@ -137,13 +111,41 @@ impl GatewayHandle {
             GatewaySide {
                 link: self.link.clone(),
                 number,
+                introduction: None,
+                clock: self.clock.clone(),
             },
             self.wake.subscribe(),
         )
     }
 
+    /// A side for one introduced connection, cut and closed the moment
+    /// `pin` stops being current in `directory`.
+    pub(crate) fn introduced_side_for(
+        &self,
+        number: ConnectionNumber,
+        pin: PeerIdentity,
+        directory: PeerDirectory,
+    ) -> (GatewaySide, watch::Receiver<u64>) {
+        let (mut side, wake) = self.side_for(number);
+        side.introduction = Some(IntroducedPin {
+            pin,
+            directory,
+            cut: false,
+        });
+        (side, wake)
+    }
+
     pub fn dial(&self) -> Option<ConnectionNumber> {
         lock(&self.link).dial()
+    }
+
+    /// Dials the next connection, which presents `ticket` after its hello.
+    pub fn dial_presenting(&self, ticket: WorkspaceTicketBytes) -> Option<ConnectionNumber> {
+        lock(&self.link).dial_presenting(ticket)
+    }
+
+    pub fn clock(&self) -> &Arc<dyn LinkClock> {
+        &self.clock
     }
 
     pub fn dial_failed(&self, number: ConnectionNumber) {
@@ -151,10 +153,39 @@ impl GatewayHandle {
     }
 }
 
+/// What an introduced connection is pinned to.
+struct IntroducedPin {
+    pin: PeerIdentity,
+    directory: PeerDirectory,
+    /// Set once the pin stopped being current: the connection is cut.
+    cut: bool,
+}
+
 /// The gateway side of one connection.
 pub struct GatewaySide {
     link: Arc<Mutex<GatewayLink>>,
     number: ConnectionNumber,
+    introduction: Option<IntroducedPin>,
+    clock: Arc<dyn LinkClock>,
+}
+
+impl GatewaySide {
+    /// The release barrier of an introduced connection, run before any
+    /// read or write: once its pin is not current, the link stops admitting
+    /// reads on it and shows nothing more it delivers (R40).
+    fn check_pin(&mut self) {
+        let Some(introduction) = self.introduction.as_mut() else {
+            return;
+        };
+        if introduction.cut {
+            return;
+        }
+        let now = self.clock.now_unix_ms();
+        if let Err(reason) = introduction.directory.check_current(&introduction.pin, now) {
+            introduction.cut = true;
+            lock(&self.link).identity_not_current(self.number, reason);
+        }
+    }
 }
 
 impl LinkSide for GatewaySide {
@@ -163,10 +194,12 @@ impl LinkSide for GatewaySide {
     }
 
     fn on_packets(&mut self, transport: &mut dyn LinkTransport) {
+        self.check_pin();
         lock(&self.link).read(self.number, transport, true);
     }
 
     fn on_turn(&mut self, transport: &mut dyn LinkTransport, local_wake: bool) {
+        self.check_pin();
         lock(&self.link).turn(self.number, transport, local_wake);
     }
 
@@ -175,11 +208,38 @@ impl LinkSide for GatewaySide {
     }
 
     fn next_wake_at(&self) -> Option<agentstudio_link_core::LinkInstant> {
-        lock(&self.link).next_deadline()
+        let link = lock(&self.link).next_deadline();
+        let expiry = self
+            .introduction
+            .as_ref()
+            .filter(|introduction| !introduction.cut)
+            .map(|introduction| {
+                instant_at_unix_ms(&*self.clock, introduction.pin.not_after_unix_ms())
+            });
+        match (link, expiry) {
+            (Some(link), Some(expiry)) => Some(link.min(expiry)),
+            (link, expiry) => link.or(expiry),
+        }
     }
 
     fn wanted(&self) -> bool {
         !lock(&self.link).is_retired(self.number)
+    }
+
+    fn close_request(&self) -> Option<u64> {
+        self.introduction
+            .as_ref()
+            .filter(|introduction| introduction.cut)
+            .map(|_| IDENTITY_NOT_CURRENT_CLOSE_CODE)
+    }
+
+    fn on_introduced(&mut self, proof: HandshakeProof) {
+        lock(&self.link).peer_proved(self.number, proof);
+    }
+
+    fn on_introduction_refused(&mut self, refusal: PresentationRefusal) {
+        // The binding closes the refused connection itself.
+        lock(&self.link).introduction_refused(self.number, refusal);
     }
 }
 
@@ -197,6 +257,9 @@ pub struct DaemonHandle {
     wake: Arc<watch::Sender<u64>>,
     controls: NegativeControls,
     source: Arc<Mutex<dyn ScriptedSource>>,
+    /// The ticket authority and the identity generation this daemon's
+    /// certificate carries, when it checks workspace tickets (gw/DEL-08).
+    ticket_authority: Option<(DaemonAuthority, u64)>,
 }
 
 impl DaemonHandle {
@@ -208,7 +271,29 @@ impl DaemonHandle {
             wake: Arc::new(wake),
             controls,
             source,
+            ticket_authority: None,
         }
+    }
+
+    /// A daemon that serves no read before the gateway presents a workspace
+    /// ticket `authority` verifies, on a certificate of identity generation
+    /// `serving_generation`.
+    pub fn new_with_authority(
+        source: Arc<Mutex<dyn ScriptedSource>>,
+        controls: NegativeControls,
+        authority: DaemonAuthority,
+        serving_generation: u64,
+    ) -> Self {
+        Self {
+            ticket_authority: Some((authority, serving_generation)),
+            ..Self::new(source, controls)
+        }
+    }
+
+    fn authority_wake(&self) -> Option<watch::Receiver<u64>> {
+        self.ticket_authority
+            .as_ref()
+            .map(|(authority, _)| authority.subscribe())
     }
 
     pub fn send(&self, command: DaemonCommand) {
@@ -229,9 +314,16 @@ impl DaemonHandle {
     pub fn side(&self) -> (DaemonSide, watch::Receiver<u64>) {
         let commands = Arc::new(Mutex::new(VecDeque::new()));
         lock(&self.queues).push(Arc::downgrade(&commands));
+        let link = match &self.ticket_authority {
+            Some((authority, serving_generation)) => DaemonLink::with_ticket_gate(
+                self.controls,
+                ConnectionTicketGate::new(authority.clone(), *serving_generation),
+            ),
+            None => DaemonLink::new(self.controls),
+        };
         (
             DaemonSide {
-                link: DaemonLink::new(self.controls),
+                link,
                 handle: self.clone(),
                 commands,
             },
@@ -289,6 +381,26 @@ impl DaemonSide {
         if current.applied_switch.is_some() {
             stats.applied_switch = current.applied_switch;
         }
+        stats.tickets_accepted = stats.tickets_accepted.max(current.tickets_accepted);
+        stats.tickets_refused = stats.tickets_refused.max(current.tickets_refused);
+        stats.last_ticket_refusal = current.last_ticket_refusal.or(stats.last_ticket_refusal);
+        stats.streams_refused_by_ticket = stats
+            .streams_refused_by_ticket
+            .max(current.streams_refused_by_ticket);
+        stats.reads_refused_at_admission = stats
+            .reads_refused_at_admission
+            .max(current.reads_refused_at_admission);
+        stats.reads_cut_at_release = stats.reads_cut_at_release.max(current.reads_cut_at_release);
+        stats.last_peer_close_code = current.last_peer_close_code.or(stats.last_peer_close_code);
+        stats.frames_refused = stats.frames_refused.max(current.frames_refused);
+        if current.last_frame_refusal.is_some() {
+            stats.last_frame_refusal = current.last_frame_refusal.clone();
+        }
+        stats.reads_admitted = stats.reads_admitted.max(current.reads_admitted);
+        stats.live_bytes_accepted = stats.live_bytes_accepted.max(current.live_bytes_accepted);
+        stats.last_ticket_connection = current
+            .last_ticket_connection
+            .or(stats.last_ticket_connection);
     }
 }
 
@@ -315,7 +427,18 @@ impl LinkSide for DaemonSide {
     fn on_closed(&mut self) {}
 
     fn next_wake_at(&self) -> Option<agentstudio_link_core::LinkInstant> {
-        None
+        // A read's ticket expiry cuts it on time with no packet or command.
+        let (authority, _) = self.handle.ticket_authority.as_ref()?;
+        let expiry = self.link.earliest_read_expiry_unix_ms()?;
+        Some(instant_at_unix_ms(&**authority.clock(), expiry))
+    }
+
+    fn close_request(&self) -> Option<u64> {
+        self.link.ticket_close_code()
+    }
+
+    fn on_peer_closed(&mut self, application_code: u64) {
+        lock(&self.handle.stats).last_peer_close_code = Some(application_code);
     }
 }
 
@@ -359,7 +482,11 @@ pub async fn start_daemon(
                 continue;
             };
             let (side, wake) = handle.side();
-            let _running = connection.start(LinkQuicApp::new(side, wake, clock.clone()));
+            let mut app = LinkQuicApp::new(side, wake, clock.clone());
+            if let Some(authority_wake) = handle.authority_wake() {
+                app = app.with_authority_wake(authority_wake);
+            }
+            let _running = connection.start(app);
         }
     });
     Ok(DaemonServer {

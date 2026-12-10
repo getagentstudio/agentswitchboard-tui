@@ -8,11 +8,12 @@
 
 use crate::read_endings::{
     ControlRefusal, FollowEnd, PageEnd, PageFailureReason, PageRefusalReason, StreamRefusal,
+    TicketRefusalReason,
 };
 use crate::wire_limits::{LENGTH_PREFIX_BYTES, MAX_ENVELOPE_BYTES};
 use crate::wire_messages::{
     ApplicationTag, FollowStart, LinkFrame, LinkMessage, MAX_SEARCH_TEXT_BYTES,
-    MAX_SESSION_ID_BYTES, PageQuery, PageRange, RouterFrame, ScreenFocus, SessionRef, StreamKind,
+    MAX_SESSION_ID_BYTES, PageQuery, PageRange, ScreenFocus, SessionRef, StreamKind,
 };
 
 /// Why a frame could not be encoded.
@@ -36,21 +37,38 @@ pub(crate) const TAG_PAGE_END: u8 = 9;
 pub(crate) const TAG_FOLLOW_REQUEST: u8 = 10;
 pub(crate) const TAG_FOLLOW_EVENT: u8 = 11;
 pub(crate) const TAG_FOLLOW_END: u8 = 12;
+pub(crate) const TAG_PRESENT_WORKSPACE_TICKET: u8 = 13;
+pub(crate) const TAG_WORKSPACE_TICKET_ACCEPTED: u8 = 14;
+pub(crate) const TAG_WORKSPACE_TICKET_REFUSED: u8 = 15;
 
 pub(crate) const ENVELOPE_LENGTH_BYTES: usize = 2;
+
+/// The wire code of each ticket refusal; `wire_frame_decoder` reads it back.
+pub(crate) fn ticket_refusal_code(reason: TicketRefusalReason) -> u8 {
+    match reason {
+        TicketRefusalReason::Malformed => 1,
+        TicketRefusalReason::InvalidSignature => 2,
+        TicketRefusalReason::Expired => 3,
+        TicketRefusalReason::RevokedOrStaleFence => 4,
+        TicketRefusalReason::WrongTarget => 5,
+        TicketRefusalReason::IdentityNotCurrent => 6,
+        TicketRefusalReason::RefreshIdentityMismatch => 7,
+        TicketRefusalReason::AuthorityUnavailable => 8,
+    }
+}
 
 /// Encodes one frame as its length prefix plus body.
 pub fn encode_link_frame(frame: &LinkFrame) -> Result<Vec<u8>, EncodeError> {
     let mut envelope = EnvelopeWriter::default();
     envelope.put_u16(frame.version.0);
     envelope.put_u64(frame.connection.0);
-    let router_frame = encode_message(&mut envelope, &frame.message)?;
+    let payload = encode_message(&mut envelope, &frame.message)?;
     let envelope_len = ENVELOPE_LENGTH_BYTES + envelope.bytes.len();
     if envelope_len > MAX_ENVELOPE_BYTES {
         return Err(EncodeError::OversizedEnvelope { len: envelope_len });
     }
-    let router_len = router_frame.map_or(0, RouterFrame::len);
-    let body_len = envelope_len + router_len;
+    let payload_len = payload.map_or(0, <[u8]>::len);
+    let body_len = envelope_len + payload_len;
     let mut encoded = Vec::with_capacity(LENGTH_PREFIX_BYTES + body_len);
     // Both lengths are bounded above (516 KiB and 4 KiB), so they fit.
     encoded.extend_from_slice(&u32::try_from(body_len).unwrap_or(u32::MAX).to_be_bytes());
@@ -60,16 +78,18 @@ pub fn encode_link_frame(frame: &LinkFrame) -> Result<Vec<u8>, EncodeError> {
             .to_be_bytes(),
     );
     encoded.extend_from_slice(&envelope.bytes);
-    if let Some(router_frame) = router_frame {
-        encoded.extend_from_slice(router_frame.as_bytes());
+    if let Some(payload) = payload {
+        encoded.extend_from_slice(payload);
     }
     Ok(encoded)
 }
 
+/// Writes the message's envelope fields and returns the payload that follows
+/// the envelope: a Router frame or a workspace ticket, never both.
 fn encode_message<'message>(
     envelope: &mut EnvelopeWriter,
     message: &'message LinkMessage,
-) -> Result<Option<&'message RouterFrame>, EncodeError> {
+) -> Result<Option<&'message [u8]>, EncodeError> {
     match message {
         LinkMessage::StreamOpen(header) => {
             envelope.put_u8(TAG_STREAM_OPEN);
@@ -101,6 +121,8 @@ fn encode_message<'message>(
                 StreamRefusal::CommandStreamReservedInM3 => 1,
                 StreamRefusal::UnknownApplication => 2,
                 StreamRefusal::BeforeHello => 3,
+                StreamRefusal::TicketRequired => 4,
+                StreamRefusal::IdentityNotCurrent => 5,
             });
         }
         LinkMessage::PageRequest(request) => {
@@ -140,7 +162,7 @@ fn encode_message<'message>(
         }
         LinkMessage::PageItem(frame) => {
             envelope.put_u8(TAG_PAGE_ITEM);
-            return Ok(Some(frame));
+            return Ok(Some(frame.as_bytes()));
         }
         LinkMessage::PageEnd(end) => {
             envelope.put_u8(TAG_PAGE_END);
@@ -156,6 +178,8 @@ fn encode_message<'message>(
                         PageRefusalReason::NotAdmitted => 1,
                         PageRefusalReason::UnknownSession => 2,
                         PageRefusalReason::BadRequest => 3,
+                        PageRefusalReason::TicketRequired => 4,
+                        PageRefusalReason::IdentityNotCurrent => 5,
                     });
                 }
                 PageEnd::Expired => envelope.put_u8(3),
@@ -187,7 +211,7 @@ fn encode_message<'message>(
             envelope.put_u8(TAG_FOLLOW_EVENT);
             envelope.put_u64(event.event.0);
             envelope.put_u64(event.frame_count);
-            return Ok(Some(&event.frame));
+            return Ok(Some(event.frame.as_bytes()));
         }
         LinkMessage::FollowEnd(end) => {
             envelope.put_u8(TAG_FOLLOW_END);
@@ -196,6 +220,18 @@ fn encode_message<'message>(
                 FollowEnd::StartAgain => 2,
                 FollowEnd::Stop => 3,
             });
+        }
+        LinkMessage::PresentWorkspaceTicket(ticket) => {
+            envelope.put_u8(TAG_PRESENT_WORKSPACE_TICKET);
+            return Ok(Some(ticket.as_bytes()));
+        }
+        LinkMessage::WorkspaceTicketAccepted { grant_generation } => {
+            envelope.put_u8(TAG_WORKSPACE_TICKET_ACCEPTED);
+            envelope.put_u64(*grant_generation);
+        }
+        LinkMessage::WorkspaceTicketRefused(reason) => {
+            envelope.put_u8(TAG_WORKSPACE_TICKET_REFUSED);
+            envelope.put_u8(ticket_refusal_code(*reason));
         }
     }
     Ok(None)

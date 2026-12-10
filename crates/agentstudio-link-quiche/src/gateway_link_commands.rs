@@ -56,6 +56,7 @@ impl GatewayLink {
         let control = first_local_bidi_stream(transport.is_server());
         let mut streams = ConnectionStreams {
             hello: HelloState::Sent,
+            ticket: self.ticket_for(number),
             next_stream: control + BIDI_STREAM_STEP,
             streams: BTreeMap::new(),
             outbound: BTreeMap::new(),
@@ -422,6 +423,9 @@ impl GatewayLink {
                 GatewayCommand::AbandonConnection => {
                     self.lost(number);
                     return;
+                }
+                GatewayCommand::RefreshWorkspaceTicket(ticket) => {
+                    self.refresh_ticket(number, ticket);
                 }
             }
         }

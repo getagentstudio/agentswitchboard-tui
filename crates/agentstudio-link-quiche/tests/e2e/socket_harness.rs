@@ -11,8 +11,8 @@ use agentstudio_link_core::LinkInstant;
 use agentstudio_link_quiche::{
     DaemonHandle, EffectiveQuicheConfigReceipt, GatewayCommand, GatewayHandle, GatewayOutput,
     GatewayOutputs, LinkClock, NegativeControls, ScriptedSource, SourceEvent, SourcePage,
-    TlsIdentityFiles, TokioLinkClock, WindowProfile, connect_gateway, start_daemon,
-    write_tls_identity,
+    TlsIdentityFiles, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS, WindowProfile, connect_gateway,
+    start_daemon, write_tls_identity,
 };
 use agentstudio_link_wire::{
     EventNumber, PageEnd, PageQuery, PageRange, PageRequest, RequestId, RouterFrame, ScreenFocus,
@@ -185,7 +185,8 @@ impl LinkPair {
         let identity: TlsIdentityFiles = write_tls_identity(identity_dir.path()).unwrap();
         // The run's one clock, made here and passed to both ends and to the
         // source.
-        let clock: Arc<dyn LinkClock> = Arc::new(TokioLinkClock::starting_now());
+        let clock: Arc<dyn LinkClock> =
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS));
         let source = Arc::new(Mutex::new(ScriptedSessions {
             clock: Some(clock.clone()),
             ..source

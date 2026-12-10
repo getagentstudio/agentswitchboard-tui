@@ -9,20 +9,23 @@
 
 use crate::read_endings::{
     ControlRefusal, FollowEnd, PageEnd, PageFailureReason, PageRefusalReason, StreamRefusal,
+    TicketRefusalReason,
 };
 use crate::wire_frame_encoder::{
     ENVELOPE_LENGTH_BYTES, TAG_CONTROL_REFUSED, TAG_FOLLOW_END, TAG_FOLLOW_EVENT,
     TAG_FOLLOW_REQUEST, TAG_HELLO, TAG_HELLO_ACCEPTED, TAG_PAGE_END, TAG_PAGE_ITEM,
-    TAG_PAGE_REQUEST, TAG_STREAM_OPEN, TAG_STREAM_REFUSED, TAG_SWITCH,
+    TAG_PAGE_REQUEST, TAG_PRESENT_WORKSPACE_TICKET, TAG_STREAM_OPEN, TAG_STREAM_REFUSED,
+    TAG_SWITCH, TAG_WORKSPACE_TICKET_ACCEPTED, TAG_WORKSPACE_TICKET_REFUSED, ticket_refusal_code,
 };
 use crate::wire_limits::{
     LENGTH_PREFIX_BYTES, MAX_ENVELOPE_BYTES, MAX_LINK_BODY_BYTES, MAX_ROUTER_FRAME_BYTES,
+    MAX_WORKSPACE_TICKET_BYTES,
 };
 use crate::wire_messages::{
     ApplicationTag, ConnectionNumber, EventNumber, FollowEvent, FollowRequest, FollowStart,
     LinkFrame, LinkMessage, MAX_SEARCH_TEXT_BYTES, MAX_SESSION_ID_BYTES, PageQuery, PageRange,
     PageRequest, RequestId, RouterFrame, ScreenFocus, SessionRef, StreamHeader, StreamKind,
-    SwitchNumber, WireVersion,
+    SwitchNumber, WireVersion, WorkspaceTicketBytes,
 };
 
 /// Why bytes on a stream are not a checked frame. Kept apart from every
@@ -53,6 +56,24 @@ pub enum FramingError {
     OverPageRoom { declared: usize, room: usize },
     #[error("a whole page declares {declared} items and {received} arrived")]
     ItemCountMismatch { declared: u32, received: usize },
+    #[error("workspace ticket of {len} bytes exceeds the 16 KiB limit")]
+    OversizedWorkspaceTicket { len: usize },
+}
+
+/// The ticket refusal a wire code names, written by `ticket_refusal_code`.
+fn ticket_refusal_from_code(code: u8) -> Option<TicketRefusalReason> {
+    [
+        TicketRefusalReason::Malformed,
+        TicketRefusalReason::InvalidSignature,
+        TicketRefusalReason::Expired,
+        TicketRefusalReason::RevokedOrStaleFence,
+        TicketRefusalReason::WrongTarget,
+        TicketRefusalReason::IdentityNotCurrent,
+        TicketRefusalReason::RefreshIdentityMismatch,
+        TicketRefusalReason::AuthorityUnavailable,
+    ]
+    .into_iter()
+    .find(|reason| ticket_refusal_code(*reason) == code)
 }
 
 /// The head of a body that says which connection it belongs to: the
@@ -325,8 +346,11 @@ fn decode_message(
     envelope: &mut EnvelopeReader<'_>,
     router_bytes: &[u8],
 ) -> Result<LinkMessage, FramingError> {
-    let carries_router_frame = matches!(tag, TAG_PAGE_ITEM | TAG_FOLLOW_EVENT);
-    if !carries_router_frame && !router_bytes.is_empty() {
+    let carries_payload = matches!(
+        tag,
+        TAG_PAGE_ITEM | TAG_FOLLOW_EVENT | TAG_PRESENT_WORKSPACE_TICKET
+    );
+    if !carries_payload && !router_bytes.is_empty() {
         return Err(FramingError::MalformedEnvelope(
             "router bytes on a message without a frame",
         ));
@@ -364,6 +388,8 @@ fn decode_message(
             1 => StreamRefusal::CommandStreamReservedInM3,
             2 => StreamRefusal::UnknownApplication,
             3 => StreamRefusal::BeforeHello,
+            4 => StreamRefusal::TicketRequired,
+            5 => StreamRefusal::IdentityNotCurrent,
             _ => return Err(FramingError::MalformedEnvelope("unknown stream refusal")),
         }),
         TAG_PAGE_REQUEST => {
@@ -410,6 +436,8 @@ fn decode_message(
                     1 => PageRefusalReason::NotAdmitted,
                     2 => PageRefusalReason::UnknownSession,
                     3 => PageRefusalReason::BadRequest,
+                    4 => PageRefusalReason::TicketRequired,
+                    5 => PageRefusalReason::IdentityNotCurrent,
                     _ => return Err(FramingError::MalformedEnvelope("unknown refusal reason")),
                 },
             },
@@ -453,6 +481,26 @@ fn decode_message(
             3 => FollowEnd::Stop,
             _ => return Err(FramingError::MalformedEnvelope("unknown follow ending")),
         }),
+        TAG_PRESENT_WORKSPACE_TICKET => {
+            // The bound is checked here, at the frame boundary, before the
+            // daemon decodes or verifies anything of the ticket (R4, V3).
+            if router_bytes.len() > MAX_WORKSPACE_TICKET_BYTES {
+                return Err(FramingError::OversizedWorkspaceTicket {
+                    len: router_bytes.len(),
+                });
+            }
+            LinkMessage::PresentWorkspaceTicket(
+                WorkspaceTicketBytes::new(router_bytes.to_vec())
+                    .map_err(|_| FramingError::MalformedEnvelope("empty workspace ticket"))?,
+            )
+        }
+        TAG_WORKSPACE_TICKET_ACCEPTED => LinkMessage::WorkspaceTicketAccepted {
+            grant_generation: envelope.u64()?,
+        },
+        TAG_WORKSPACE_TICKET_REFUSED => LinkMessage::WorkspaceTicketRefused(
+            ticket_refusal_from_code(envelope.u8()?)
+                .ok_or(FramingError::MalformedEnvelope("unknown ticket refusal"))?,
+        ),
         other => return Err(FramingError::UnknownMessageTag(other)),
     })
 }
@@ -515,3 +563,7 @@ impl<'bytes> EnvelopeReader<'bytes> {
 #[cfg(test)]
 #[path = "wire_frame_decoder_test.rs"]
 mod wire_frame_decoder_test;
+
+#[cfg(test)]
+#[path = "wire_ticket_frame_test.rs"]
+mod wire_ticket_frame_test;

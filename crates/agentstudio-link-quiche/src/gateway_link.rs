@@ -22,8 +22,9 @@ use agentstudio_link_core::{
 use agentstudio_link_wire::{
     CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, FramingError, LinkFrame, LinkFrameDecoder,
     LinkMessage, PageQuery, PageRequest, PageStreamReader, RequestId, ScreenFocus, SessionRef,
-    WireVersion, encode_link_frame,
+    WireVersion, WorkspaceTicketBytes, encode_link_frame,
 };
+use gateway_link_control::TicketPresentation;
 
 use agentstudio_link_core::ended_ids::FORGOTTEN_ID_RANGES_MAX_BYTES;
 use agentstudio_link_core::page_table::{
@@ -77,6 +78,8 @@ pub struct GatewayStats {
     pub packet_reads: u64,
     /// The first read that took page bytes with no packet behind it (A11).
     pub first_local_wake_page_read: Option<LocalWakePageRead>,
+    /// Introduced dials started: each passed the directory check first.
+    pub introduced_dials: u64,
 }
 
 /// A read of page bytes that the link's own wake made, not a packet.
@@ -112,6 +115,9 @@ enum HelloState {
 #[derive(Debug)]
 struct ConnectionStreams {
     hello: HelloState,
+    /// Where the connection's workspace ticket stands; reads start only
+    /// once it admits them.
+    ticket: TicketPresentation,
     next_stream: u64,
     streams: BTreeMap<u64, GatewayStream>,
     outbound: BTreeMap<u64, (VecDeque<u8>, bool)>,
@@ -265,6 +271,8 @@ pub struct GatewayLink {
     /// The requests in `stats.publications`, oldest first, so the oldest
     /// counter is forgotten past `REMEMBERED_ENDED_REQUESTS`.
     publication_order: VecDeque<RequestId>,
+    /// The ticket the connection being dialled presents after its hello.
+    dialling_ticket: Option<(ConnectionNumber, WorkspaceTicketBytes)>,
 }
 
 impl GatewayLink {
@@ -292,6 +300,7 @@ impl GatewayLink {
             awaiting_hand_over: VecDeque::new(),
             owed_outputs: VecDeque::new(),
             publication_order: VecDeque::new(),
+            dialling_ticket: None,
         };
         (link, receiver)
     }
@@ -533,3 +542,6 @@ mod gateway_link_io;
 
 #[path = "gateway_link_commands.rs"]
 mod gateway_link_commands;
+
+#[path = "gateway_link_control.rs"]
+mod gateway_link_control;

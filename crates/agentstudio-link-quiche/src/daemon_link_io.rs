@@ -47,7 +47,9 @@ impl DaemonLink {
             | DaemonStream::AwaitingPageRequest(decoder)
             | DaemonStream::AwaitingFollowRequest(decoder) => match decoder.feed(bytes) {
                 Ok(frames) => frames,
-                Err(_) => {
+                Err(error) => {
+                    self.stats.frames_refused += 1;
+                    self.stats.last_frame_refusal = Some(error);
                     transport.shutdown_read(stream_id);
                     self.streams.insert(stream_id, DaemonStream::Refused);
                     return;
@@ -68,6 +70,9 @@ impl DaemonLink {
         source: &mut dyn ScriptedSource,
         commands: Vec<DaemonCommand>,
     ) {
+        // The release barrier first: nothing an authority change cut is
+        // written this turn or after (R40, R2).
+        self.release_sweep(transport);
         for command in commands {
             self.command(command, transport);
         }
@@ -86,6 +91,14 @@ impl DaemonLink {
                 _ => {}
             }
         }
+        // A data lane gives at most one write a turn, its front: that write
+        // is the rest of a partly sent frame exactly when the lane was
+        // mid-frame before the plan took it.
+        let mid_frame: BTreeSet<u64> = writable
+            .iter()
+            .copied()
+            .filter(|stream_id| self.offers.has_partial_frame(*stream_id))
+            .collect();
         let plan = self.offers.turn(|stream_id| writable.contains(&stream_id));
         for stream_id in plan.cancelled_reads {
             if let Some(DaemonStream::ServingPage(request)) = self.streams.get(&stream_id) {
@@ -98,8 +111,27 @@ impl DaemonLink {
             self.finish_after_drain.remove(&stream_id);
             self.direct_writes.remove(&stream_id);
             self.streams.insert(stream_id, DaemonStream::Refused);
+            // A cancelled read releases nothing more: its fence goes with it.
+            self.forget_read_fence(stream_id);
         }
+        let mut cut_at_hand_over = BTreeSet::new();
         for write in plan.writes {
+            if cut_at_hand_over.contains(&write.stream_id) {
+                continue;
+            }
+            // The release barrier again, at the hand-over itself: an
+            // authority change committed since the sweep cuts the read
+            // before any of this write leaves.
+            let Some(sent) = self.send_if_released(
+                write.stream_id,
+                &write.bytes,
+                false,
+                mid_frame.contains(&write.stream_id),
+                transport,
+            ) else {
+                cut_at_hand_over.insert(write.stream_id);
+                continue;
+            };
             if write.history {
                 self.stats.history_bytes_offered += write.bytes.len() as u64;
                 self.stats.largest_history_write =
@@ -110,11 +142,18 @@ impl DaemonLink {
                     bytes: write.bytes.len(),
                 });
             }
-            let sent = transport.stream_send(write.stream_id, &write.bytes, false);
             if write.history
                 && let Ok(accepted) = sent
             {
                 self.history_accepted(write.stream_id, accepted);
+            }
+            if let Ok(accepted) = sent
+                && matches!(
+                    self.streams.get(&write.stream_id),
+                    Some(DaemonStream::ServingFollow)
+                )
+            {
+                self.stats.live_bytes_accepted += accepted as u64;
             }
             match sent {
                 Ok(sent) if sent < write.bytes.len() => {
@@ -165,6 +204,7 @@ impl DaemonLink {
         for stream_id in done {
             self.streams.remove(&stream_id);
             self.page_sessions.remove(&stream_id);
+            self.forget_read_fence(stream_id);
         }
     }
 
@@ -257,7 +297,10 @@ impl DaemonLink {
         if let Some(stream_id) = self.serving_stream(request) {
             self.finish_after_drain.remove(&stream_id);
             self.offers.discard_pending(stream_id);
-            self.offers.enqueue(stream_id, bytes);
+            // No bytes is no write: only the finish, if asked.
+            if !bytes.is_empty() {
+                self.offers.enqueue(stream_id, bytes);
+            }
             if fin {
                 self.finish_after_drain.insert(stream_id);
             }
@@ -296,7 +339,11 @@ impl DaemonLink {
             let Some(bytes) = self.direct_writes.remove(&stream_id) else {
                 continue;
             };
-            let sent = transport.stream_send(stream_id, &bytes, false);
+            // Direct writes are page bytes: a cut page is reset either way.
+            let Some(sent) = self.send_if_released(stream_id, &bytes, false, true, transport)
+            else {
+                continue;
+            };
             if let Ok(written) = sent
                 && written > 0
             {
@@ -339,7 +386,13 @@ impl DaemonLink {
             })
             .collect();
         for stream_id in drained {
-            if transport.stream_send(stream_id, &[], true).is_ok() {
+            // The finish is what lets the gateway publish a page, so it
+            // passes the release barrier at its hand-over like any write; a
+            // read cut there is reset, never finished.
+            let Some(sent) = self.send_if_released(stream_id, &[], true, true, transport) else {
+                continue;
+            };
+            if sent.is_ok() {
                 self.finish_after_drain.remove(&stream_id);
                 self.offers.close_lane(stream_id);
                 if let Some(DaemonStream::ServingPage(request)) = self.streams.get(&stream_id) {

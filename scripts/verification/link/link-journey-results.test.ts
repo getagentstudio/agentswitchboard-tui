@@ -16,6 +16,7 @@ import {
   tallyJourneys,
   targetProblems,
 } from "./link-journey-results.ts";
+import { introductionRequiredCases, requiredCaseProblems } from "./introduction-required-cases.ts";
 
 const listing = {
   "rust-suites": {
@@ -29,19 +30,29 @@ const listing = {
     },
     "agentstudio-link-quiche::e2e": {
       "binary-path": "/t/debug/deps/e2e-0123456789abcdef",
-      testcases: { "v8_stock_sockets::item": { ignored: false }, "v13_negative_controls::fence": { ignored: false } },
+      testcases: {
+        "v8_stock_sockets::item": { ignored: false },
+        "v13_negative_controls::fence": { ignored: false },
+        "v15_introduction_core::proved": { ignored: false },
+      },
     },
   },
 };
 
 const allPassLog = [
-  "        PASS [   1.104s] (  1/4) agentstudio-link-core::integration v5_follow::campaign",
+  "        PASS [   1.104s] (  1/5) agentstudio-link-core::integration v5_follow::campaign",
   "        SLOW [> 60.000s] (───────) agentstudio-link-quiche::e2e v8_stock_sockets::item",
-  "        PASS [  60.487s] (  2/4) agentstudio-link-quiche::e2e v8_stock_sockets::item",
-  "        PASS [   0.075s] (  3/4) agentstudio-link-quiche::e2e v13_negative_controls::fence",
-  "        PASS [   0.081s] (  4/4) agentstudio-link-quiche::integration turmoil_pages::cut",
-  "     Summary [  61.366s] 4 tests run: 4 passed (1 slow), 0 skipped",
+  "        PASS [  60.487s] (  2/5) agentstudio-link-quiche::e2e v8_stock_sockets::item",
+  "        PASS [   0.075s] (  3/5) agentstudio-link-quiche::e2e v13_negative_controls::fence",
+  "        PASS [   0.081s] (  4/5) agentstudio-link-quiche::integration turmoil_pages::cut",
+  "        PASS [   0.203s] (  5/5) agentstudio-link-quiche::e2e v15_introduction_core::proved",
+  "     Summary [  61.366s] 5 tests run: 5 passed (1 slow), 0 skipped",
 ].join("\n");
+
+const v15Case = {
+  id: "V15 proved",
+  tests: ["agentstudio-link-quiche::e2e v15_introduction_core::proved"],
+};
 
 test("each link test binary maps to the journey its tests README names, and an unknown one to none", (): void => {
   expect(journeyOf("agentstudio-link-wire", "wire_frame_encoder::round_trip")).toBe("V5");
@@ -49,18 +60,21 @@ test("each link test binary maps to the journey its tests README names, and an u
   expect(journeyOf("agentstudio-link-quiche::integration", "floor_refusal_delivery::x")).toBe("V6");
   expect(journeyOf("agentstudio-link-quiche::e2e", "v8_signed_peers::x")).toBe("V8");
   expect(journeyOf("agentstudio-link-quiche::e2e", "v13_negative_controls::x")).toBe("V13");
+  expect(journeyOf("agentstudio-link-quiche::e2e", "v15_release_barriers::x")).toBe("V15");
+  expect(journeyOf("agentstudio-link-quiche::e2e", "v15_harness::x")).toBeUndefined();
   expect(journeyOf("agentstudio-link-quiche::e2e", "socket_harness::x")).toBeUndefined();
   expect(journeyOf("agentstudio-gateway", "anything")).toBeUndefined();
 });
 
 test("every listed test passing gives each journey its count and no problem; ignored tests are not listed", (): void => {
   const listed = listedTests(listing);
-  expect(listed).toHaveLength(4);
+  expect(listed).toHaveLength(5);
   const { tallies, problems } = tallyJourneys(listed, reportedStatuses(allPassLog));
   expect(problems).toEqual([]);
   expect(tallies.V5).toEqual({ tests: 1, passed: 1 });
   expect(tallies.V8).toEqual({ tests: 1, passed: 1 });
   expect(tallies.V13).toEqual({ tests: 1, passed: 1 });
+  expect(tallies.V15).toEqual({ tests: 1, passed: 1 });
 });
 
 test("a failed, missing, unplaced or unlisted test and an empty journey are each a problem", (): void => {
@@ -85,7 +99,45 @@ test("a failed, missing, unplaced or unlisted test and an empty journey are each
     "V6 ran no test",
     "V8 ran no test",
     "V13 ran no test",
+    "V15 ran no test",
   ]);
+});
+
+test("a required case passes only when every test it names was listed and passed alone", (): void => {
+  const listedKeys = new Set(
+    listedTests(listing).map(({ binaryId, testName }) => `${binaryId} ${testName}`),
+  );
+  const passing = reportedStatuses(allPassLog);
+  expect(requiredCaseProblems([v15Case], listedKeys, passing)).toEqual([]);
+  const failed = reportedStatuses(allPassLog.replace("PASS [   0.203s]", "FAIL [   0.203s]"));
+  expect(requiredCaseProblems([v15Case], listedKeys, failed)).toEqual([
+    "V15 proved: agentstudio-link-quiche::e2e v15_introduction_core::proved FAIL",
+  ]);
+  const silent = reportedStatuses(allPassLog.split("\n").filter((line) => !line.includes("::proved")).join("\n"));
+  expect(requiredCaseProblems([v15Case], listedKeys, silent)).toEqual([
+    "V15 proved: agentstudio-link-quiche::e2e v15_introduction_core::proved no result",
+  ]);
+  const absent = { id: "V15 absent", tests: ["agentstudio-link-quiche::e2e v15_negative_controls::gone"] };
+  expect(requiredCaseProblems([absent], listedKeys, passing)).toEqual([
+    "V15 absent: agentstudio-link-quiche::e2e v15_negative_controls::gone not listed",
+  ]);
+  expect(requiredCaseProblems([{ id: "V15 empty", tests: [] }], listedKeys, passing)).toEqual([
+    "V15 empty: names no test",
+  ]);
+});
+
+test("every adopted V15 and PQ-V3 case names tests the driver places in a journey", (): void => {
+  const ids = introductionRequiredCases.map((requiredCase) => requiredCase.id);
+  expect(ids.filter((id) => id.startsWith("V15 "))).toHaveLength(12);
+  expect(ids.filter((id) => id.startsWith("PQ-"))).toHaveLength(3);
+  expect(new Set(ids).size).toBe(ids.length);
+  for (const requiredCase of introductionRequiredCases) {
+    expect(requiredCase.tests.length).toBeGreaterThan(0);
+    for (const key of requiredCase.tests) {
+      const [binaryId = "", testName = ""] = key.split(" ");
+      expect(journeyOf(binaryId, testName)).toBeDefined();
+    }
+  }
 });
 
 test("a SLOW annotation neither passes nor fails a test; only its terminal status decides", (): void => {
@@ -179,11 +231,28 @@ test("the driver's decision fails closed when every expected executable is absen
     expected,
     signatureProblems: [],
     requestedSeeds: {},
+    requiredCases: [v15Case],
   };
   const present = new Map(expected.map((path) => [path, `sha256:${path}`]));
   const positive = qualifyRun({ ...evidence, before: present, after: present, inspected: expected.length });
   expect(positive.verdict).toEqual({ exit: 0, qualifiedSigned: true, printPass: true });
-  expect(positive.outcomes).toHaveLength(4);
+  expect(positive.outcomes).toHaveLength(5);
+  expect(positive.cases).toEqual(["V15 proved: 1/1 tests passed"]);
+
+  // Signed and fenced, but a required V15 case failed: no PASS is printed.
+  const failedCase = qualifyRun({
+    ...evidence,
+    log: passingLog.replace("PASS [   0.203s]", "FAIL [   0.203s]"),
+    nextestExit: 100,
+    before: present,
+    after: present,
+    inspected: expected.length,
+  });
+  expect(failedCase.verdict).toEqual({ exit: 1, qualifiedSigned: true, printPass: false });
+  expect(failedCase.cases).toEqual([]);
+  expect(failedCase.problems).toContain(
+    "V15 proved: agentstudio-link-quiche::e2e v15_introduction_core::proved FAIL",
+  );
 
   const absent = qualifyRun({ ...evidence, before: new Map(), after: new Map(), inspected: 0 });
   expect(absent.verdict).toEqual({ exit: 1, qualifiedSigned: false, printPass: false });

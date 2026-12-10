@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agentstudio_link_core::LinkInstant;
+use agentstudio_link_wire::wire_limits::IDENTITY_NOT_CURRENT_CLOSE_CODE;
 use tokio::sync::watch;
 use tokio_quiche::metrics::Metrics;
 use tokio_quiche::quic::{HandshakeInfo, QuicheConnection};
@@ -24,6 +25,7 @@ use tokio_quiche::{ApplicationOverQuic, QuicResult};
 
 use crate::link_clock::LinkClock;
 use crate::link_transport::{LinkTransport, TransportError};
+use crate::tls_pin_hook::{HandshakeProof, IntroductionGate, PresentationRefusal};
 
 /// `LinkTransport` over one quiche connection.
 pub struct QuicheTransport<'connection> {
@@ -123,12 +125,28 @@ pub trait LinkSide: Send + 'static {
     fn wanted(&self) -> bool {
         true
     }
+    /// An application close code the side asks the connection to close
+    /// with now (identity not current, R40).
+    fn close_request(&self) -> Option<u64> {
+        None
+    }
+    /// The introduction gate passed: the far end proved the pinned key.
+    fn on_introduced(&mut self, _proof: HandshakeProof) {}
+    /// The introduction gate refused the connection; it is closed unused.
+    fn on_introduction_refused(&mut self, _refusal: PresentationRefusal) {}
+    /// The peer closed with an application close code.
+    fn on_peer_closed(&mut self, _application_code: u64) {}
 }
 
 /// The stock tokio-quiche application for one connection of one side.
 pub struct LinkQuicApp<S> {
     side: S,
     wake: watch::Receiver<u64>,
+    /// A second wake: the directory feed (gateway) or the ticket authority
+    /// (daemon) changed, and the side must recheck what it may release.
+    authority_wake: Option<watch::Receiver<u64>>,
+    /// The introduced gateway's post-handshake gate.
+    gate: Option<IntroductionGate>,
     clock: Arc<dyn LinkClock>,
     established: bool,
     woken_locally: bool,
@@ -152,12 +170,27 @@ impl<S: LinkSide> LinkQuicApp<S> {
         Self {
             side,
             wake,
+            authority_wake: None,
+            gate: None,
             clock,
             established: false,
             woken_locally: false,
             last_packet_in: now,
             last_keepalive: now,
         }
+    }
+
+    /// Also wakes the side whenever `authority_wake` changes.
+    pub fn with_authority_wake(mut self, authority_wake: watch::Receiver<u64>) -> Self {
+        self.authority_wake = Some(authority_wake);
+        self
+    }
+
+    /// Runs `gate` once the handshake completes, before the side sends
+    /// anything; a refused connection is closed unused.
+    pub fn with_introduction_gate(mut self, gate: IntroductionGate) -> Self {
+        self.gate = Some(gate);
+        self
     }
 
     /// True once the link's clock is `KEEPALIVE_AFTER_QUIET` past `since`.
@@ -174,6 +207,20 @@ impl<S: LinkSide> ApplicationOverQuic for LinkQuicApp<S> {
         connection: &mut QuicheConnection,
         _handshake: &HandshakeInfo,
     ) -> QuicResult<()> {
+        if let Some(gate) = &self.gate {
+            match gate.check(connection, self.clock.now_unix_ms()) {
+                Ok(proof) => self.side.on_introduced(proof),
+                Err(refusal) => {
+                    let code = match refusal {
+                        PresentationRefusal::NotCurrent(_) => IDENTITY_NOT_CURRENT_CLOSE_CODE,
+                        _ => 0,
+                    };
+                    self.side.on_introduction_refused(refusal);
+                    let _ = connection.close(true, code, b"introduction refused");
+                    return Ok(());
+                }
+            }
+        }
         self.established = true;
         self.side
             .on_established(&mut QuicheTransport::new(connection));
@@ -191,12 +238,23 @@ impl<S: LinkSide> ApplicationOverQuic for LinkQuicApp<S> {
             .next_wake_at()
             .map_or(idle_turn_at, |at| at.min(idle_turn_at));
         let sleep = self.clock.sleep_until(deadline);
+        let authority_wake = self.authority_wake.as_mut();
+        let authority = async move {
+            if let Some(wake) = authority_wake
+                && wake.changed().await.is_ok()
+            {
+                return;
+            }
+            // No authority, or a dropped one: it never changes again.
+            std::future::pending::<()>().await;
+        };
         tokio::select! {
             changed = self.wake.changed() => {
                 if changed.is_err() {
                     return Err("link side controller dropped".into());
                 }
             }
+            () = authority => {}
             () = sleep => {}
         }
         self.woken_locally = true;
@@ -213,7 +271,11 @@ impl<S: LinkSide> ApplicationOverQuic for LinkQuicApp<S> {
         let local_wake = std::mem::take(&mut self.woken_locally);
         self.side
             .on_turn(&mut QuicheTransport::new(connection), local_wake);
-        if !self.side.wanted() && !connection.is_closed() {
+        if let Some(code) = self.side.close_request()
+            && !connection.is_closed()
+        {
+            let _ = connection.close(true, code, b"identity not current");
+        } else if !self.side.wanted() && !connection.is_closed() {
             // The old connection is closed before the next one is used (M5).
             let _ = connection.close(true, 0, b"retired");
         } else if self.quiet_since(self.last_packet_in) && self.quiet_since(self.last_keepalive) {
@@ -225,10 +287,15 @@ impl<S: LinkSide> ApplicationOverQuic for LinkQuicApp<S> {
 
     fn on_conn_close<M: Metrics>(
         &mut self,
-        _connection: &mut QuicheConnection,
+        connection: &mut QuicheConnection,
         _metrics: &M,
         _result: &QuicResult<()>,
     ) {
+        if let Some(error) = connection.peer_error()
+            && error.is_app
+        {
+            self.side.on_peer_closed(error.error_code);
+        }
         self.side.on_closed();
     }
 }

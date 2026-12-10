@@ -17,6 +17,17 @@ pub const MAX_ENVELOPE_BYTES: usize = 4 * KIB;
 /// The largest link body after its length prefix: one envelope plus one
 /// Router frame.
 pub const MAX_LINK_BODY_BYTES: usize = MAX_ENVELOPE_BYTES + MAX_ROUTER_FRAME_BYTES;
+/// The largest workspace ticket `PresentWorkspaceTicket` carries: Central's
+/// encoded ticket cap (pq-cryptography R4, V3). It travels after the
+/// envelope, like a Router frame, never inside the 4 KiB envelope.
+pub const MAX_WORKSPACE_TICKET_BYTES: usize = 16 * KIB;
+/// The application close code for a connection whose peer identity is no
+/// longer current: superseded, expired, or the machine is syncing (R40).
+pub const IDENTITY_NOT_CURRENT_CLOSE_CODE: u64 = 0xe01;
+
+// A ticket frame fits one link body, so the decoder reads it whole and
+// refuses an oversized ticket at the frame boundary, before any decode.
+const _: () = assert!(MAX_WORKSPACE_TICKET_BYTES <= MAX_ROUTER_FRAME_BYTES);
 /// The length prefix in front of every link body, big-endian.
 pub const LENGTH_PREFIX_BYTES: usize = 4;
 /// Room set aside per page being read or handed over: one whole link body.

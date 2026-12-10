@@ -11,13 +11,16 @@ use hegel::TestCase;
 use hegel::generators as gs;
 
 use super::*;
+use crate::read_endings::TicketRefusalReason;
 use crate::wire_frame_decoder::LinkFrameDecoder;
-use crate::wire_limits::MAX_ROUTER_FRAME_BYTES;
+use crate::wire_limits::{MAX_ROUTER_FRAME_BYTES, MAX_WORKSPACE_TICKET_BYTES};
 use crate::wire_messages::{
-    ConnectionNumber, EventNumber, FollowEvent, FollowRequest, PageRequest, RequestId,
-    StreamHeader, SwitchNumber, WireVersion,
+    ConnectionNumber, EventNumber, FollowEvent, FollowRequest, PageRequest, RequestId, RouterFrame,
+    StreamHeader, SwitchNumber, WireVersion, WorkspaceTicketBytes,
 };
-use crate::wire_test_generators::{drawn_length, is_varied, seeded_bytes, varied_frame};
+use crate::wire_test_generators::{
+    drawn_length, is_varied, seeded_bytes, varied_frame, varied_ticket,
+};
 use agentstudio_test_support::{ReachTracker, campaign_settings};
 
 /// Every branch the campaign must reach, each marked only after the decoded
@@ -35,10 +38,26 @@ const CODEC_REACH: &[&str] = &[
     "stream refused: command stream reserved in M3",
     "stream refused: unknown application",
     "stream refused: before hello",
+    "stream refused: ticket required",
+    "stream refused: identity not current",
+    "message: present workspace ticket",
+    "message: workspace ticket accepted",
+    "workspace ticket of varied bytes at the 16 KiB limit",
+    "workspace ticket of one byte",
+    "ticket refused: malformed",
+    "ticket refused: invalid signature",
+    "ticket refused: expired",
+    "ticket refused: revoked or stale fence",
+    "ticket refused: wrong target",
+    "ticket refused: identity not current",
+    "ticket refused: refresh identity mismatch",
+    "ticket refused: authority unavailable",
     "page end: whole",
     "page end: refused, not admitted",
     "page end: refused, unknown session",
     "page end: refused, bad request",
+    "page end: refused, ticket required",
+    "page end: refused, identity not current",
     "page end: expired",
     "page end: cancelled",
     "page end: failed, router unreachable",
@@ -129,7 +148,7 @@ fn router_frames(tc: &TestCase) -> RouterFrame {
 fn page_ends(tc: &TestCase) -> PageEnd {
     let refused = |reason| PageEnd::Refused { reason };
     let failed = |reason| PageEnd::Failed { reason };
-    match tc.draw(gs::integers::<u8>().max_value(9)) {
+    match tc.draw(gs::integers::<u8>().max_value(11)) {
         0 => PageEnd::Whole {
             as_of: tc.draw(gs::integers::<u64>()),
             item_count: tc.draw(gs::integers::<u32>()),
@@ -137,14 +156,39 @@ fn page_ends(tc: &TestCase) -> PageEnd {
         1 => refused(PageRefusalReason::NotAdmitted),
         2 => refused(PageRefusalReason::UnknownSession),
         3 => refused(PageRefusalReason::BadRequest),
-        4 => PageEnd::Expired,
-        5 => PageEnd::Cancelled,
-        6 => failed(PageFailureReason::RouterUnreachable),
-        7 => failed(PageFailureReason::NoProgress),
-        8 => failed(PageFailureReason::DeadlinePassed),
+        4 => refused(PageRefusalReason::TicketRequired),
+        5 => refused(PageRefusalReason::IdentityNotCurrent),
+        6 => PageEnd::Expired,
+        7 => PageEnd::Cancelled,
+        8 => failed(PageFailureReason::RouterUnreachable),
+        9 => failed(PageFailureReason::NoProgress),
+        10 => failed(PageFailureReason::DeadlinePassed),
         _ => failed(PageFailureReason::BadFrame),
     }
 }
+
+/// A workspace ticket over its whole domain `1..=16 KiB`, the limit and the
+/// one-byte floor each drawn outright.
+#[hegel::composite]
+fn workspace_tickets(tc: &TestCase) -> WorkspaceTicketBytes {
+    let len = match tc.draw(gs::integers::<u8>().max_value(3)) {
+        0 => MAX_WORKSPACE_TICKET_BYTES,
+        1 => 1,
+        _ => drawn_length(tc, MAX_WORKSPACE_TICKET_BYTES).max(1),
+    };
+    varied_ticket(tc, len)
+}
+
+const TICKET_REFUSALS: [TicketRefusalReason; 8] = [
+    TicketRefusalReason::Malformed,
+    TicketRefusalReason::InvalidSignature,
+    TicketRefusalReason::Expired,
+    TicketRefusalReason::RevokedOrStaleFence,
+    TicketRefusalReason::WrongTarget,
+    TicketRefusalReason::IdentityNotCurrent,
+    TicketRefusalReason::RefreshIdentityMismatch,
+    TicketRefusalReason::AuthorityUnavailable,
+];
 
 #[hegel::composite]
 fn page_queries(tc: &TestCase) -> PageQuery {
@@ -174,7 +218,14 @@ fn page_queries(tc: &TestCase) -> PageQuery {
 
 #[hegel::composite]
 fn link_messages(tc: &TestCase) -> LinkMessage {
-    match tc.draw(gs::integers::<u8>().max_value(11)) {
+    match tc.draw(gs::integers::<u8>().max_value(14)) {
+        12 => LinkMessage::PresentWorkspaceTicket(tc.draw(workspace_tickets())),
+        13 => LinkMessage::WorkspaceTicketAccepted {
+            grant_generation: tc.draw(gs::integers::<u64>()),
+        },
+        14 => {
+            LinkMessage::WorkspaceTicketRefused(tc.draw(gs::sampled_from(TICKET_REFUSALS.to_vec())))
+        }
         0 => LinkMessage::StreamOpen(StreamHeader {
             application: ApplicationTag::Sessions,
             kind: tc.draw(gs::sampled_from(vec![
@@ -195,6 +246,8 @@ fn link_messages(tc: &TestCase) -> LinkMessage {
             StreamRefusal::CommandStreamReservedInM3,
             StreamRefusal::UnknownApplication,
             StreamRefusal::BeforeHello,
+            StreamRefusal::TicketRequired,
+            StreamRefusal::IdentityNotCurrent,
         ]))),
         6 => LinkMessage::PageRequest(PageRequest {
             request_id: RequestId(tc.draw(gs::integers::<u64>())),
@@ -283,6 +336,31 @@ fn frame_labels(frame: &LinkFrame) -> Vec<&'static str> {
             }
             StreamRefusal::UnknownApplication => "stream refused: unknown application",
             StreamRefusal::BeforeHello => "stream refused: before hello",
+            StreamRefusal::TicketRequired => "stream refused: ticket required",
+            StreamRefusal::IdentityNotCurrent => "stream refused: identity not current",
+        }],
+        LinkMessage::PresentWorkspaceTicket(ticket) => {
+            let mut labels = vec!["message: present workspace ticket"];
+            if ticket.len() == MAX_WORKSPACE_TICKET_BYTES && is_varied(ticket.as_bytes()) {
+                labels.push("workspace ticket of varied bytes at the 16 KiB limit");
+            }
+            if ticket.len() == 1 {
+                labels.push("workspace ticket of one byte");
+            }
+            labels
+        }
+        LinkMessage::WorkspaceTicketAccepted { .. } => vec!["message: workspace ticket accepted"],
+        LinkMessage::WorkspaceTicketRefused(reason) => vec![match reason {
+            TicketRefusalReason::Malformed => "ticket refused: malformed",
+            TicketRefusalReason::InvalidSignature => "ticket refused: invalid signature",
+            TicketRefusalReason::Expired => "ticket refused: expired",
+            TicketRefusalReason::RevokedOrStaleFence => "ticket refused: revoked or stale fence",
+            TicketRefusalReason::WrongTarget => "ticket refused: wrong target",
+            TicketRefusalReason::IdentityNotCurrent => "ticket refused: identity not current",
+            TicketRefusalReason::RefreshIdentityMismatch => {
+                "ticket refused: refresh identity mismatch"
+            }
+            TicketRefusalReason::AuthorityUnavailable => "ticket refused: authority unavailable",
         }],
         LinkMessage::PageRequest(request) => {
             let mut labels = vec!["message: page request"];
@@ -330,6 +408,8 @@ fn page_end_label(end: &PageEnd) -> &'static str {
             PageRefusalReason::NotAdmitted => "page end: refused, not admitted",
             PageRefusalReason::UnknownSession => "page end: refused, unknown session",
             PageRefusalReason::BadRequest => "page end: refused, bad request",
+            PageRefusalReason::TicketRequired => "page end: refused, ticket required",
+            PageRefusalReason::IdentityNotCurrent => "page end: refused, identity not current",
         },
         PageEnd::Expired => "page end: expired",
         PageEnd::Cancelled => "page end: cancelled",

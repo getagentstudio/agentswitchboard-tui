@@ -1,16 +1,18 @@
 #!/usr/bin/env bun
 /**
- * Cold verification driver for gw/DEL-03, the link: runs the V5, V6, V8 and
- * V13 journeys as the signed link test suites, places every listed test in
- * its journey, requires a lone PASS for each, checks that every launched
- * binary is signed by Developer ID team 974QD84WVC, fences the declared
- * target (a clean tree whose HEAD and executables do not change from the
- * run's start to its end), and writes a receipt.
+ * Cold verification driver for the link, gw/DEL-03 and gw/DEL-08: runs the
+ * V5, V6, V8, V13 and V15 journeys as the signed link test suites, places
+ * every listed test in its journey, requires a lone PASS for each and for
+ * every test each adopted V15 and PQ-V3 case names, checks that every
+ * launched binary is signed by Developer ID team 974QD84WVC, fences the
+ * declared target (a clean tree whose HEAD and executables do not change
+ * from the run's start to its end), and writes a receipt.
  */
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { introductionRequiredCases } from "./introduction-required-cases.ts";
 import {
   developerIdTeam,
   isU64,
@@ -25,7 +27,8 @@ const usage = [
   "Usage: bun scripts/verification/link/verify-gw-del03-link.ts --output <evidence dir>",
   "  [--hegel-seed <u64>] [--turmoil-seed <u64>]",
   "Runs gw/DEL-03's V5 (codec and machines, Hegel), V6 (Turmoil link), V8 (stock tokio-quiche sockets)",
-  "and V13 (wrong builds) through the workspace signing runner and writes <output>/receipt.json.",
+  "and V13 (wrong builds), and gw/DEL-08's V15 (introduction) with every adopted V15 and PQ-V3 case,",
+  "through the workspace signing runner and writes <output>/receipt.json.",
   "Every expected executable (each listed test binary, link-daemon-peer, link-gateway-peer) must exist",
   "at the run's start and end and be signed by Developer ID 974QD84WVC. The target is fenced: tracked",
   "changes at either end, a HEAD that moves, a test binary whose SHA-256 changes, or a peer program",
@@ -204,6 +207,7 @@ async function main(): Promise<number> {
       signatureProblems: binaries.flatMap((binary) => (binary.problem ? [binary.problem] : [])),
       inspected: binaries.length,
       requestedSeeds: seeds,
+      requiredCases: introductionRequiredCases,
     });
     const { verdict } = decision;
     writeReceipt(output, {
@@ -217,6 +221,8 @@ async function main(): Promise<number> {
       nextestExit,
       passed: decision.passed,
       outcomes: decision.outcomes,
+      cases: decision.cases,
+      requiredCases: introductionRequiredCases,
       supporting: decision.supporting,
       journeys: decision.tallies,
       expectedExecutables: launched.length,
@@ -226,7 +232,11 @@ async function main(): Promise<number> {
     console.log(`SEEDS hegel=${decision.hegelSeed ?? "?"} turmoil=${decision.turmoilSeed ?? "?"}`);
     for (const binary of binaries) console.log(`BINARY ${binary.path} sha256=${binary.sha256} ${binary.problem ?? "signed 974QD84WVC"}`);
     for (const problem of decision.problems) console.log(`FAIL ${problem}`);
-    if (verdict.printPass) for (const outcome of [...decision.outcomes, decision.supporting]) console.log(`PASS ${outcome}`);
+    if (verdict.printPass) {
+      for (const outcome of [...decision.outcomes, ...decision.cases, decision.supporting]) {
+        console.log(`PASS ${outcome}`);
+      }
+    }
     console.log(`RECEIPT ${join(output, "receipt.json")} exit=${verdict.exit} qualifiedSigned=${verdict.qualifiedSigned}`);
     return verdict.exit;
   } catch (error) {

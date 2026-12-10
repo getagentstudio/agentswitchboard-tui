@@ -11,7 +11,7 @@ use std::time::Duration;
 use agentstudio_link_core::FollowEffect;
 use agentstudio_link_quiche::{
     DaemonCommand, DaemonHandle, GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs,
-    NegativeControls, SourceEvent, TokioLinkClock,
+    NegativeControls, SourceEvent, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS,
 };
 use agentstudio_link_wire::{
     CURRENT_WIRE_VERSION, ConnectionNumber, EventNumber, FollowEnd, LinkFrame, LinkMessage,
@@ -90,7 +90,7 @@ fn turmoil_fences_a_stale_item_larger_than_the_room_left_never_fails_the_page() 
     let daemon = start_daemon(&mut sim, router.clone());
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         let (first, second) = second_connection(&gateway, &mut outputs).await;
@@ -148,7 +148,7 @@ fn turmoil_fences_page_frames_naming_an_old_connection_never_join_the_page() {
     let daemon = start_daemon(&mut sim, router.clone());
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         let (first, second) = second_connection(&gateway, &mut outputs).await;
@@ -227,7 +227,7 @@ fn turmoil_fences_a_follow_ending_naming_an_old_connection_leaves_a_lost_connect
     let daemon = start_daemon(&mut sim, router.clone());
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         let (first, second) = second_connection(&gateway, &mut outputs).await;
@@ -300,7 +300,7 @@ fn turmoil_fences_a_replaced_follows_traffic_never_reaches_the_new_follow() {
     let daemon = start_daemon(&mut sim, router.clone());
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         dial(&gateway).await;
@@ -376,7 +376,7 @@ fn turmoil_fences_a_refused_duplicate_never_changes_what_a_retry_asks_for() {
     start_daemon(&mut sim, router.clone());
     sim.client("gateway", async move {
         let (gateway, mut outputs) = GatewayHandle::new(
-            Arc::new(TokioLinkClock::starting_now()),
+            Arc::new(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS)),
             NegativeControls::none(),
         );
         dial(&gateway).await;
