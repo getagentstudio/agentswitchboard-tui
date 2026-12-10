@@ -7,3 +7,5 @@
 //! reports with; it lives here beside the link it times.
 
 pub mod paired_timing;
+pub mod router_http_client;
+pub mod router_sse_events;

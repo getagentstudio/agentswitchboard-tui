@@ -10,8 +10,16 @@ autotests = false
 workspace = true
 
 [dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 agentstudio-test-support.workspace = true
+futures-util.workspace = true
 hegel.workspace = true
