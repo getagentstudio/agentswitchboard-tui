@@ -6,6 +6,7 @@
 //! `paired_timing` is the estimator the feels-local comparison (R41, D19)
 //! reports with; it lives here beside the link it times.
 
+pub mod daemon_bridge_server;
 pub mod paired_timing;
 pub mod router_call_shapes;
 pub mod router_follow_frames;

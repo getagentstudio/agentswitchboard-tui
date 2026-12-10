@@ -1,0 +1,84 @@
+//! Starting the daemon (M2): its ML-DSA-65 identity on stock tokio-quiche,
+//! the ticket authority it checks every read against, and the Router bridge
+//! behind the link.
+//!
+//! The authority (Central's key set and the fences its feed pushes) is given
+//! to the daemon; how the feed reaches an installed daemon is not designed in
+//! gw/DEL-02, so there is no product binary yet, only this entry.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use agentstudio_link_quiche::{
+    DaemonAuthority, DaemonHandle, LinkClock, MlDsa65DaemonIdentity, NegativeControls, PeerError,
+    ScriptedSource, WindowProfile, start_daemon,
+};
+
+use crate::router_http_client::RouterHttpClient;
+use crate::router_read_bridge::{BridgeCounters, RouterReadBridge};
+use crate::session_workspace_directory::SessionWorkspaceDirectory;
+
+/// What a daemon is started with.
+pub struct DaemonBridgeConfig {
+    /// Where the daemon listens for the gateway.
+    pub bind: SocketAddr,
+    /// The Router's `/mcp/session` listener on this Mac.
+    pub router: SocketAddr,
+    /// This Mac's machine id, as the Router's read addresses name it.
+    pub machine_id: String,
+    pub authority: DaemonAuthority,
+    /// The identity generation the daemon's certificate carries.
+    pub serving_generation: u64,
+    pub directory: Arc<dyn SessionWorkspaceDirectory>,
+    pub clock: Arc<dyn LinkClock>,
+    pub profile: WindowProfile,
+    /// Wrong-build switches for negative controls; `none()` in a product.
+    pub controls: NegativeControls,
+}
+
+/// A running daemon.
+pub struct DaemonBridgeServer {
+    pub address: SocketAddr,
+    pub handle: DaemonHandle,
+    pub counters: Arc<BridgeCounters>,
+}
+
+impl DaemonBridgeServer {
+    /// Starts the daemon under `identity` with `config`.
+    pub async fn start(
+        config: DaemonBridgeConfig,
+        identity: &MlDsa65DaemonIdentity,
+    ) -> Result<Self, PeerError> {
+        let slot = Arc::new(OnceLock::new());
+        let bridge = RouterReadBridge::new(
+            tokio::runtime::Handle::current(),
+            RouterHttpClient::new(config.router),
+            config.machine_id,
+            config.directory,
+            slot.clone(),
+        );
+        let counters = bridge.counters();
+        let source: Arc<Mutex<dyn ScriptedSource>> = Arc::new(Mutex::new(bridge));
+        let handle = DaemonHandle::new_with_authority(
+            source,
+            config.controls,
+            config.authority,
+            config.serving_generation,
+        );
+        // The bridge answers through the daemon it is the source of.
+        let _ = slot.set(handle.clone());
+        let server = start_daemon(
+            config.bind,
+            config.profile,
+            handle.clone(),
+            identity.tls_files(),
+            config.clock,
+        )
+        .await?;
+        Ok(Self {
+            address: server.local_addr,
+            handle,
+            counters,
+        })
+    }
+}
