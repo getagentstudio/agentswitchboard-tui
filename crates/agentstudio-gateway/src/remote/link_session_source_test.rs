@@ -6,6 +6,7 @@ use agentstudio_link_wire::{ConnectionNumber, FollowEnd, RouterFrame};
 
 use super::*;
 use crate::remote::link_page_calls::tests::{carried, fixture, target};
+use crate::remote::link_session_addresses::FixedLinkSessions;
 
 const FOLLOW_FIXTURES: &str = include_str!(
     "../../../agentstudio-gateway-contract/contract/router-read-contract/FollowFrame.fixtures.json"
@@ -22,21 +23,21 @@ fn follow_fixture(name: &str) -> RouterFrame {
     RouterFrame::new(serde_json::to_vec(&example["value"]).unwrap()).unwrap()
 }
 
-fn link_session() -> LinkSessionRef {
+pub(super) fn link_session() -> LinkSessionRef {
     LinkSessionRef {
         session_id: "native/thread".to_owned(),
         history: 2,
     }
 }
 
-struct ScriptedLink {
-    source: Arc<LinkSessionSource>,
+pub(super) struct ScriptedLink {
+    pub(super) source: Arc<LinkSessionSource>,
     commands: mpsc::UnboundedReceiver<GatewayCommand>,
     outputs: mpsc::UnboundedSender<GatewayOutput>,
 }
 
 impl ScriptedLink {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (sent, commands) = mpsc::unbounded_channel();
         let (outputs, handed_on) = mpsc::unbounded_channel();
         let handed_on = stream::unfold(handed_on, |mut handed_on| async move {
@@ -60,18 +61,18 @@ impl ScriptedLink {
         self.commands.recv().await.unwrap()
     }
 
-    async fn page_asked(&mut self) -> PageRequest {
+    pub(super) async fn page_asked(&mut self) -> PageRequest {
         match self.next_command().await {
             GatewayCommand::RequestPage(request) => request,
             other => panic!("a page ask, got {other:?}"),
         }
     }
 
-    fn hand_on(&self, output: GatewayOutput) {
+    pub(super) fn hand_on(&self, output: GatewayOutput) {
         self.outputs.send(output).unwrap();
     }
 
-    fn sent_since(&mut self) -> Vec<GatewayCommand> {
+    pub(super) fn sent_since(&mut self) -> Vec<GatewayCommand> {
         std::iter::from_fn(|| self.commands.try_recv().ok()).collect()
     }
 }
@@ -96,7 +97,7 @@ fn observe_arguments() -> ObserveArguments {
     }
 }
 
-fn cancels(commands: &[GatewayCommand], request: RequestId) -> bool {
+pub(super) fn cancels(commands: &[GatewayCommand], request: RequestId) -> bool {
     commands
         .iter()
         .any(|command| matches!(command, GatewayCommand::CancelPage(id) if *id == request))
@@ -434,30 +435,4 @@ async fn dropping_a_replaced_observation_leaves_the_newer_follow_open() {
         "the replaced one closes nothing"
     );
     assert_eq!(closes_follow(&after_second), 1);
-}
-
-#[tokio::test]
-async fn search_and_inspect_are_not_carried_over_the_link() {
-    // Arrange
-    let mut link = ScriptedLink::new();
-    let search = SourceSearchRequest {
-        endpoint: target().endpoint,
-        words: "message 7".to_owned().try_into().unwrap(),
-        limit: 10,
-    };
-
-    // Act
-    let searched = link.source.search(search, CancellationToken::new()).await;
-    let inspected = link
-        .source
-        .inspect(InspectArguments { target: target() })
-        .await;
-
-    // Assert: both answer `Unavailable` and nothing is asked of the link.
-    assert!(matches!(
-        searched,
-        Err(SourceReadError::Source(SessionSourceError::Unavailable))
-    ));
-    assert!(matches!(inspected, Err(SessionSourceError::Unavailable)));
-    assert!(link.sent_since().is_empty());
 }

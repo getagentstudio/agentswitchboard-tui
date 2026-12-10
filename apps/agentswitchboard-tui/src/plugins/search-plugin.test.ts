@@ -7,6 +7,7 @@ import type {
   PluginWitnessBeginEvent,
 } from "./generated-plugin-contract.ts";
 import {
+  hitDepthLabel,
   SearchController,
   SEARCH_OPEN_DEPTH_LIMIT,
   startFreshFirstLoad,
@@ -131,6 +132,32 @@ describe("Effect-free search plugin (M13, R37)", () => {
     expect(scripted.opens[0]?.witnessedCutN).toBe("900");
     expect(shown).toEqual(["ses_search"]);
     expect(search.open).toEqual({ kind: "opening", loadToken: "token-1", messageId: "msg_u600" });
+  });
+
+  test("a remote hit with no measured depth is offered, labelled as such, and asks the shim without a depth", async (): Promise<void> => {
+    // Arrange: a Router hit over the link carries no depth and no cut.
+    const scripted = scriptedRpc();
+    const { search } = controller(scripted.rpc);
+    const remote: PluginSearchHit = {
+      hit: { historyId: "history-1", itemId: "u_remote", place: "7", revision: "7" },
+      matchedField: "assistantText",
+      snippet: "",
+    };
+    const query = search.query("deploy");
+    scripted.answer(1, { generation: 1, outcome: { kind: "hits", hits: [remote], truncated: false } });
+    await query;
+    if (search.results.kind !== "results") throw new Error("expected results");
+    const [view] = search.results.hits;
+
+    // Act
+    await search.openInTranscript(view!.hit);
+
+    // Assert
+    expect(view?.open).toBe("offered");
+    expect(hitDepthLabel(view!.hit)).toBe("depth unknown");
+    expect(hitDepthLabel(hit("u_local", 12))).toBe("12 deep");
+    expect(scripted.opens).toEqual([{ sessionId: "ses_search", hit: remote.hit }]);
+    expect(search.open).toEqual({ kind: "opening", loadToken: "token-1", messageId: "msg_u_remote" });
   });
 
   test("only a first-page begin seen after the plugin's own load starts gets the load token, once", async (): Promise<void> => {

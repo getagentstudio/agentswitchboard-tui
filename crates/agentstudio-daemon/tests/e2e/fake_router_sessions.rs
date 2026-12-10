@@ -12,9 +12,10 @@ use std::num::NonZeroU32;
 
 use switchboard_session_calls::{
     AuthorizedSessionEnding, FollowEnd, FollowFrame, FollowStart, FrameOrdinal, HitMatch,
-    IssuedPosition, MachineReadEnding, PageBody, PageEdge, PageResponse, SearchBody, SearchHit,
-    SearchHitRef, SearchMatchedField, SearchNext, SearchResponse, SessionCallResponse,
-    SessionPosition, SessionReadEnding, SessionTargetError, StartAgainReason,
+    InspectBody, InspectResponse, IssuedPosition, MachineReadEnding, PageBody, PageEdge,
+    PageResponse, SearchBody, SearchHit, SearchHitRef, SearchMatchedField, SearchNext,
+    SearchResponse, SessionCallResponse, SessionPosition, SessionReadEnding, SessionReadiness,
+    SessionTargetError, StartAgainReason,
 };
 use switchboard_session_payloads::{
     BoundedText, FirstSeenAtMs, Item, ItemBody, ItemId, ItemOrder, PartId, SessionEventEncoding,
@@ -302,6 +303,29 @@ pub fn start_again_reply(address: SessionReadAddress, reason: StartAgainReason) 
 pub fn refused_reply() -> String {
     let reply: PageResponse = SessionCallResponse::Ending {
         ending: SessionReadEnding::Refused,
+    };
+    serde_json::to_string(&reply).unwrap()
+}
+
+/// What inspect finds: a session kept by an in-memory run is running in that run; a saved
+/// session here has no agent program running it.
+pub fn inspect_reply(address: SessionReadAddress, session: &FakeSession) -> String {
+    let saved_head = IssuedPosition::from(session.newest());
+    let readiness = match session.keeping {
+        SessionKeeping::InMemory => SessionReadiness::Live {
+            history_id: session.history_id.clone(),
+            saved_head,
+            router_run_id: session.run_id.clone(),
+        },
+        SessionKeeping::Saved => SessionReadiness::SavedNotLoaded {
+            history_id: session.history_id.clone(),
+            saved_head,
+        },
+    };
+    let reply: InspectResponse = SessionCallResponse::Ok {
+        address,
+        waiting_prompts: Vec::new(),
+        body: InspectBody { readiness },
     };
     serde_json::to_string(&reply).unwrap()
 }

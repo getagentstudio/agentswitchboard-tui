@@ -21,6 +21,9 @@
     "heartbeat": {
       "$ref": "#/$defs/HeartbeatFrame"
     },
+    "inspect_result": {
+      "$ref": "#/$defs/InspectResult"
+    },
     "item": {
       "$ref": "#/$defs/ItemFrame"
     },
@@ -121,6 +124,7 @@
     "ended",
     "live_piece",
     "protocol_error",
+    "inspect_result",
     "read_page_arguments",
     "read_page_reply",
     "search_arguments",
@@ -444,12 +448,39 @@
         "serverTsMs"
       ]
     },
+    "HistoryAvailability": {
+      "type": "string",
+      "enum": [
+        "available"
+      ]
+    },
     "HitMatch": {
       "description": "For a page around a search hit: whether the hit's item changed since the search.",
       "type": "string",
       "enum": [
         "unchanged",
         "changed"
+      ]
+    },
+    "InspectResult": {
+      "description": "What an inspect found for one session: whether it is running or only saved (the Router's\nown `InspectBody`, at the pinned read contract). Inspecting never pins, loads or starts it.",
+      "type": "object",
+      "properties": {
+        "history": {
+          "$ref": "#/$defs/HistoryAvailability"
+        },
+        "readiness": {
+          "$ref": "#/$defs/SessionReadiness"
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "readiness",
+        "history"
       ]
     },
     "ItemFrame": {
@@ -1046,11 +1077,14 @@
       ]
     },
     "PluginOpenHitRequest": {
-      "description": "Ask to open a hit in the transcript. Only hits at most 600 messages deep at the search's\ncut may be opened (`A16`); the shim arms one bounded first response for one native load.",
+      "description": "Ask to open a hit in the transcript. Only hits at most 600 messages deep may be opened\n(`A16`); the shim arms one bounded first response for one native load. A hit whose depth\nthe search measured is refused up front past the limit; one without a measured depth is\narmed, and the Gateway's newest-through-hit read decides its depth at the fresh cut.",
       "type": "object",
       "properties": {
         "depthAtCut": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },
@@ -1062,15 +1096,20 @@
         },
         "witnessedCutN": {
           "description": "The cut the depth was measured at.",
-          "$ref": "#/$defs/DecimalPosition"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
       "required": [
         "sessionId",
-        "hit",
-        "depthAtCut",
-        "witnessedCutN"
+        "hit"
       ]
     },
     "PluginOpenHitResponse": {
@@ -1089,11 +1128,21 @@
       "type": "object",
       "properties": {
         "cut": {
-          "$ref": "#/$defs/SessionPosition"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "depthAtCut": {
-          "description": "1 is the newest whole message.",
-          "type": "integer",
+          "description": "How deep the hit's message sat at `cut`; 1 is the newest. Absent when the source\nmeasured no depth (a Router search over the link).",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },
@@ -1104,6 +1153,7 @@
           "$ref": "#/$defs/SearchMatchedField"
         },
         "snippet": {
+          "description": "Empty when the source sent no snippet for this hit.",
           "type": "string"
         }
       },
@@ -1111,9 +1161,7 @@
       "required": [
         "hit",
         "matchedField",
-        "snippet",
-        "depthAtCut",
-        "cut"
+        "snippet"
       ]
     },
     "PluginSearchOpenEvent": {
@@ -1819,15 +1867,26 @@
       ]
     },
     "SearchHit": {
-      "description": "One hit, with how deep its message sat below the newest message at the search's cut.",
+      "description": "One hit (adopted `SearchHit`). The Router's own hits carry no depth and no cut, and a\nsnippet only when the caller may see one; a source that measured them says so.",
       "type": "object",
       "properties": {
         "cut": {
-          "$ref": "#/$defs/SessionPosition"
+          "description": "The cut the depth was measured at.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "depthAtCut": {
-          "description": "1 is the newest whole message.",
-          "type": "integer",
+          "description": "How deep the hit's message sat below the newest message at `cut`; 1 is the newest.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
           "minimum": 0
         },
@@ -1838,7 +1897,10 @@
           "$ref": "#/$defs/SearchMatchedField"
         },
         "snippet": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "target": {
           "$ref": "#/$defs/SessionRef"
@@ -1848,10 +1910,7 @@
       "required": [
         "target",
         "hit",
-        "matchedField",
-        "snippet",
-        "depthAtCut",
-        "cut"
+        "matchedField"
       ]
     },
     "SearchHitRef": {
@@ -2032,6 +2091,59 @@
             "kind",
             "routerRunId",
             "event"
+          ]
+        }
+      ]
+    },
+    "SessionReadiness": {
+      "description": "Whether the session is running or only saved (adopted `SessionReadiness`). The saved head\nis the last committed event when inspect read it, not a promise that it is still the latest.",
+      "oneOf": [
+        {
+          "description": "An agent program is running the session; its saved history and live run can be read.",
+          "type": "object",
+          "properties": {
+            "historyId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "live"
+            },
+            "routerRunId": {
+              "type": "string"
+            },
+            "savedHead": {
+              "$ref": "#/$defs/DecimalPosition"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "historyId",
+            "savedHead",
+            "routerRunId"
+          ]
+        },
+        {
+          "description": "The session's history is saved and no agent program runs it. Reading never starts one.",
+          "type": "object",
+          "properties": {
+            "historyId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "savedNotLoaded"
+            },
+            "savedHead": {
+              "$ref": "#/$defs/DecimalPosition"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "historyId",
+            "savedHead"
           ]
         }
       ]

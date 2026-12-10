@@ -166,10 +166,14 @@ export class SearchController {
     this.host.onChange();
   }
 
-  /** Open a hit in the transcript: refused at depth 601 and deeper without asking the shim. */
+  /**
+   * Open a hit in the transcript: a hit the search measured at depth 601 or deeper is refused
+   * without asking the shim. A hit without a measured depth is asked for; the Gateway decides.
+   */
   async openInTranscript(hit: PluginSearchHit): Promise<void> {
-    if (hit.depthAtCut > SEARCH_OPEN_DEPTH_LIMIT) {
-      this.open = { kind: "tooDeep", depth: hit.depthAtCut, message: tooDeepMessage(hit.depthAtCut) };
+    const depthAtCut = hit.depthAtCut ?? undefined;
+    if (depthAtCut !== undefined && depthAtCut > SEARCH_OPEN_DEPTH_LIMIT) {
+      this.open = { kind: "tooDeep", depth: depthAtCut, message: tooDeepMessage(depthAtCut) };
       this.host.onChange();
       return;
     }
@@ -178,8 +182,9 @@ export class SearchController {
       .openHit({
         sessionId,
         hit: hit.hit,
-        depthAtCut: hit.depthAtCut,
-        witnessedCutN: hit.cut.event,
+        ...(depthAtCut !== undefined && hit.cut != null
+          ? { depthAtCut, witnessedCutN: hit.cut.event }
+          : {}),
       })
       .catch((error: unknown): PluginOpenHitResponse => ({
         outcome: { kind: "refused", reason: String(error) },
@@ -285,7 +290,13 @@ export async function startFreshFirstLoad(
 }
 
 function viewHit(hit: PluginSearchHit): HitView {
-  return hit.depthAtCut > SEARCH_OPEN_DEPTH_LIMIT
-    ? { hit, open: "tooDeep", message: tooDeepMessage(hit.depthAtCut) }
+  const depthAtCut = hit.depthAtCut ?? undefined;
+  return depthAtCut !== undefined && depthAtCut > SEARCH_OPEN_DEPTH_LIMIT
+    ? { hit, open: "tooDeep", message: tooDeepMessage(depthAtCut) }
     : { hit, open: "offered" };
+}
+
+/** How the results list labels a hit's depth: measured at the search's cut, or not known. */
+export function hitDepthLabel(hit: PluginSearchHit): string {
+  return hit.depthAtCut == null ? "depth unknown" : `${hit.depthAtCut} deep`;
 }

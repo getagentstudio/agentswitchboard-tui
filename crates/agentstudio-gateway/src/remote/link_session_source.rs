@@ -6,10 +6,8 @@
 //! to its read, a follow's outputs to the observation following. A read its caller stops,
 //! by cancelling or by letting go of it, cancels its page on the link at once (R9).
 //!
-//! Not carried here, and answered `Unavailable` rather than made up: search, because the
-//! Router's hits carry no depth or cut and the gateway's `SearchHit` requires both; and
-//! inspect, because the gateway's `InspectResult` is the fixture-era shape. Dialling again
-//! after a lost link belongs to whoever holds Central's introduction and the workspace
+//! Inspect and search are each one Router call on the link too (`link_inspect_search`). Dialling
+//! again after a lost link belongs to whoever holds Central's introduction and the workspace
 //! ticket; this source tells the screen `lost` and leaves the dial to them.
 
 use std::collections::HashMap;
@@ -37,39 +35,13 @@ use tokio_util::sync::CancellationToken;
 use super::link_follow_observations::{
     FollowStep, ObservationCursor, follow_step, history_observations,
 };
+use super::link_inspect_search::{inspect_outcome, inspect_query, search_outcome, search_query};
 use super::link_page_calls::{page_ending, page_outcome, page_query};
+use super::link_session_addresses::LinkSessionAddresses;
 use crate::session::session_source::{
     ObservationStream, SessionSource, SessionSourceError, SourcePageOutcome, SourcePageRequest,
     SourcePageSelector, SourceReadError, SourceSearchRequest, SourceSearchResult,
 };
-
-/// Which session on the link a gateway target is: the Router's session id and the attachment
-/// generation the daemon puts in its read address.
-pub trait LinkSessionAddresses: Send + Sync {
-    /// The session on the link, or `None` when this gateway may not read `target`.
-    fn link_session(&self, target: &SessionRef) -> Option<LinkSessionRef>;
-}
-
-/// A fixed table of the sessions this gateway may read: the stand-in until Central's session
-/// list names each session's attachment generation. A target not in it is denied.
-#[derive(Clone, Debug, Default)]
-pub struct FixedLinkSessions {
-    sessions: HashMap<SessionRef, LinkSessionRef>,
-}
-
-impl FixedLinkSessions {
-    pub fn new(sessions: impl IntoIterator<Item = (SessionRef, LinkSessionRef)>) -> Self {
-        Self {
-            sessions: sessions.into_iter().collect(),
-        }
-    }
-}
-
-impl LinkSessionAddresses for FixedLinkSessions {
-    fn link_session(&self, target: &SessionRef) -> Option<LinkSessionRef> {
-        self.sessions.get(target).cloned()
-    }
-}
 
 /// How the source tells the link what to do (in production, `GatewayHandle::send`).
 pub type LinkCommands = Arc<dyn Fn(GatewayCommand) + Send + Sync>;
@@ -400,13 +372,24 @@ fn newest_page_items(max_events: usize) -> u32 {
 }
 
 impl SessionSource for LinkSessionSource {
-    /// The gateway's `InspectResult` is the fixture-era shape; a Router inspect cannot be
-    /// told in it without making up state, so inspect is not carried over the link yet.
+    /// One Router inspect call on the link for the target's session.
     async fn inspect(
         &self,
-        _request: InspectArguments,
+        request: InspectArguments,
     ) -> Result<InspectResult, SessionSourceError> {
-        Err(SessionSourceError::Unavailable)
+        let session = self
+            .addresses
+            .link_session(&request.target)
+            .ok_or(SessionSourceError::Denied)?;
+        let answer = self
+            .ask_page(session, inspect_query()?, &CancellationToken::new())
+            .await
+            .map_err(source_error)?;
+        match answer {
+            PageAnswer::Published(page) => inspect_outcome(request.target, &page),
+            PageAnswer::Ended(end) => Err(source_error(page_ending(end))),
+            PageAnswer::NotTaken | PageAnswer::LinkLost => Err(SessionSourceError::Unavailable),
+        }
     }
 
     async fn observe(
@@ -529,14 +512,40 @@ impl SessionSource for LinkSessionSource {
         })
     }
 
-    /// The Router's search hits carry no depth below the newest message and no cut, which
-    /// the gateway's `SearchHit` requires, so search is not carried over the link yet.
+    /// One Router search call on the link, kept to the sessions of `request.endpoint` this
+    /// gateway may read. With none to read, nothing is asked and nothing is found.
     async fn search(
         &self,
-        _request: SourceSearchRequest,
-        _cancellation: CancellationToken,
+        request: SourceSearchRequest,
+        cancellation: CancellationToken,
     ) -> Result<SourceSearchResult, SourceReadError> {
-        Err(unavailable())
+        let readable: Vec<(SessionRef, LinkSessionRef)> = self
+            .addresses
+            .readable_sessions()
+            .into_iter()
+            .filter(|(target, _)| target.endpoint == request.endpoint)
+            .collect();
+        // A search names no session; the ask is carried on one the caller may read.
+        let Some((_, carrier)) = readable.first() else {
+            return Ok(SourceSearchResult {
+                hits: Vec::new(),
+                truncated: false,
+            });
+        };
+        let query = search_query(&request.words, request.limit)?;
+        match self.ask_page(carrier.clone(), query, &cancellation).await? {
+            PageAnswer::Published(page) => search_outcome(&page, &readable),
+            PageAnswer::Ended(end) => Err(page_ending(end)),
+            PageAnswer::NotTaken | PageAnswer::LinkLost => Err(unavailable()),
+        }
+    }
+}
+
+/// An inspect has no reader to cancel it, so a read ending of any other kind is unavailable.
+fn source_error(error: SourceReadError) -> SessionSourceError {
+    match error {
+        SourceReadError::Source(error) => error,
+        SourceReadError::Cancelled => SessionSourceError::Unavailable,
     }
 }
 
@@ -547,3 +556,7 @@ mod tests;
 #[cfg(test)]
 #[path = "link_session_focus_test.rs"]
 mod focus_tests;
+
+#[cfg(test)]
+#[path = "link_session_inspect_search_test.rs"]
+mod inspect_search_tests;

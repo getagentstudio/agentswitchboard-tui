@@ -77,12 +77,15 @@ export class ShimSearchRoutes {
       return reply({
         kind: "hits",
         truncated: result.truncated,
+        // A Router search over the link measures no depth or cut and may send no snippet;
+        // the hit then carries neither, and opening it lets the Gateway measure at a fresh cut.
         hits: result.hits.map((hit) => ({
           hit: hit.hit,
           matchedField: hit.matchedField,
-          snippet: hit.snippet,
-          depthAtCut: hit.depthAtCut,
-          cut: hit.cut,
+          snippet: hit.snippet ?? "",
+          ...(hit.depthAtCut != null && hit.cut != null
+            ? { depthAtCut: hit.depthAtCut, cut: hit.cut }
+            : {}),
         })),
       });
     } catch (error) {
@@ -125,15 +128,12 @@ export class ShimSearchRoutes {
   openHit(request: DecodedOpenHitRequest): PluginOpenHitResponse {
     const gate = this.deps.gates.get(request.sessionId);
     if (!gate) return { outcome: { kind: "refused", reason: "Session is outside this attachment" } };
-    const outcome = gate.armSearchOpen(
-      { ...request, depthAtCut: request.depthAtCut },
-      stableMessageId(request.hit.itemId),
-    );
+    const outcome = gate.armSearchOpen(request, stableMessageId(request.hit.itemId));
     this.deps.trace({
       kind: "search-open-armed",
       sessionId: request.sessionId,
       outcome: outcome.kind,
-      depthAtCut: request.depthAtCut,
+      ...(request.depthAtCut != null ? { depthAtCut: request.depthAtCut } : {}),
     });
     return { outcome };
   }

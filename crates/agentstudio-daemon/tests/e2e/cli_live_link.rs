@@ -6,10 +6,6 @@
 //! What a case reads: the gateway's answers on its socket, the Router's own record of the
 //! calls it got, Central's list's request count, and each process's stderr and exit status.
 //! The daemon's internal counters live in another process and are not read.
-//!
-//! Not here (Lead decision A2): `provider_session_inspect` and `session_search` over the link,
-//! which the gateway's source answers `Unavailable` until the gateway contract carries the
-//! Router's inspect and search shapes.
 
 use hyper::StatusCode;
 use serde_json::{Value, json};
@@ -17,7 +13,7 @@ use serde_json::{Value, json};
 use crate::cli_process_scene::{CliProcessScene, PinnedKey};
 use crate::fake_router_sessions::{item_bytes, message_item};
 use crate::gateway_socket_client::{ObservationEvents, item_of, tool_call};
-use crate::live_link_scene::{FORTY, QUIET, target};
+use crate::live_link_scene::{ELSEWHERE, FORTY, IN_MEMORY, QUIET, target};
 
 fn target_json(name: &str) -> Value {
     serde_json::to_value(target(name)).unwrap()
@@ -43,24 +39,36 @@ fn page_items(page: &Value) -> Vec<Value> {
         .collect()
 }
 
-async fn read_page(scene: &CliProcessScene, name: &str, selector: Value) -> Value {
+/// One tool call on the gateway's socket; its structured answer.
+async fn call(scene: &CliProcessScene, tool: &str, arguments: Value) -> Value {
     let (status, reply) = scene
-        .bounded(
-            "session_read_page",
-            tool_call(
-                &scene.socket,
-                "session_read_page",
-                json!({
-                    "target": target_json(name),
-                    "selector": selector,
-                    "messageLimit": 20,
-                    "maxBytes": 512 * 1024,
-                }),
-            ),
-        )
+        .bounded(tool, tool_call(&scene.socket, tool, arguments))
         .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     reply["result"]["structuredContent"].clone()
+}
+
+async fn read_page(scene: &CliProcessScene, name: &str, selector: Value) -> Value {
+    call(
+        scene,
+        "session_read_page",
+        json!({
+            "target": target_json(name),
+            "selector": selector,
+            "messageLimit": 20,
+            "maxBytes": 512 * 1024,
+        }),
+    )
+    .await
+}
+
+async fn inspect(scene: &CliProcessScene, name: &str) -> Value {
+    call(
+        scene,
+        "provider_session_inspect",
+        json!({ "target": target_json(name) }),
+    )
+    .await
 }
 
 async fn focus(scene: &CliProcessScene, name: &str, switch_number: u64) -> (bool, u64) {
@@ -199,6 +207,106 @@ async fn cli_v2_pages_then_a_watch_and_its_live_turn_cross_the_link_between_proc
         pages[0].arguments
     );
     assert_eq!(seen.calls_of("follow").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_a1_inspect_crosses_the_link_and_tells_a_saved_session_from_a_running_one() {
+    // Arrange
+    let scene = CliProcessScene::serving().await;
+    let newest = read_page(&scene, FORTY, json!({ "kind": "newest" })).await;
+
+    // Act
+    let saved = inspect(&scene, FORTY).await;
+    let running = inspect(&scene, IN_MEMORY).await;
+    let ungranted = inspect(&scene, ELSEWHERE).await;
+
+    // Assert: each answer is the Router's readiness for that session, in the history the
+    // pages read; a session in a workspace the ticket does not grant is refused before the
+    // Router.
+    assert_eq!(saved["target"], target_json(FORTY), "{saved}");
+    assert_eq!(saved["history"], "available");
+    assert_eq!(
+        saved["readiness"],
+        json!({
+            "kind": "savedNotLoaded",
+            "historyId": newest["page"]["asOf"]["historyId"],
+            "savedHead": "40",
+        })
+    );
+    assert_eq!(running["readiness"]["kind"], "live", "{running}");
+    assert_eq!(running["readiness"]["savedHead"], "5");
+    assert!(running["readiness"]["routerRunId"].is_string(), "{running}");
+    assert_eq!(ungranted["mcpResult"], "error", "{ungranted}");
+    assert_eq!(ungranted["kind"], "notFound", "{ungranted}");
+    let inspected: Vec<Option<String>> = scene
+        .router
+        .snapshot()
+        .calls_of("inspect")
+        .iter()
+        .map(|call| call.session_id.clone())
+        .collect();
+    assert_eq!(
+        inspected,
+        [Some(FORTY.to_owned()), Some(IN_MEMORY.to_owned())]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_a1_search_crosses_the_link_and_a_hit_opens_around_it() {
+    // Arrange
+    let scene = CliProcessScene::serving().await;
+
+    // Act: search the endpoint, then read the page around the first hit.
+    let found = call(
+        &scene,
+        "session_search",
+        json!({
+            "scope": { "kind": "workspace", "endpoint": target_json(FORTY)["endpoint"] },
+            "words": "message 3",
+            "limit": 50,
+        }),
+    )
+    .await;
+    let hits = found["hits"].as_array().expect("search hits").clone();
+    let around = read_page(
+        &scene,
+        FORTY,
+        json!({ "kind": "around", "hit": hits[0]["hit"] }),
+    )
+    .await;
+
+    // Assert: the Router's hits in the sessions the ticket grants, each on its own session's
+    // gateway target, with no depth or cut the Router never measured; the page around a hit
+    // holds the hit's item, unchanged since the search.
+    assert_eq!(found["kind"], "ok", "{found}");
+    assert_eq!(found["truncated"], false);
+    let mut expected: Vec<(Value, String)> = std::iter::once(3)
+        .chain(30..=39)
+        .map(|place| (target_json(FORTY), format!("item-{place:04}")))
+        .collect();
+    expected.push((target_json(QUIET), "item-0003".to_owned()));
+    expected.push((target_json(IN_MEMORY), "item-0003".to_owned()));
+    let found_hits: Vec<(Value, String)> = hits
+        .iter()
+        .map(|hit| {
+            assert!(
+                hit.get("depthAtCut").is_none() && hit.get("cut").is_none(),
+                "{hit}"
+            );
+            (
+                hit["target"].clone(),
+                hit["hit"]["itemId"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found_hits, expected);
+    assert_eq!(around["kind"], "ok", "{around}");
+    assert_eq!(around["page"]["hit"], "unchanged");
+    let three = serde_json::from_str::<Value>(&item_bytes(&message_item(3, "message 3"))).unwrap();
+    assert!(page_items(&around["page"]).contains(&three), "{around}");
+    let seen = scene.router.snapshot();
+    assert_eq!(seen.calls_of("search").len(), 1);
+    assert!(seen.calls_of("search")[0].admitted);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

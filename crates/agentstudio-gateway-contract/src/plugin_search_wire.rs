@@ -24,10 +24,14 @@ pub struct PluginSearchRequest {
 pub struct PluginSearchHit {
     pub hit: SearchHitRef,
     pub matched_field: SearchMatchedField,
+    /// Empty when the source sent no snippet for this hit.
     pub snippet: String,
-    /// 1 is the newest whole message.
-    pub depth_at_cut: u32,
-    pub cut: SessionPosition,
+    /// How deep the hit's message sat at `cut`; 1 is the newest. Absent when the source
+    /// measured no depth (a Router search over the link).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_at_cut: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<SessionPosition>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -106,16 +110,20 @@ pub struct PluginHitContextResponse {
     pub outcome: PluginHitContextOutcome,
 }
 
-/// Ask to open a hit in the transcript. Only hits at most 600 messages deep at the search's
-/// cut may be opened (`A16`); the shim arms one bounded first response for one native load.
+/// Ask to open a hit in the transcript. Only hits at most 600 messages deep may be opened
+/// (`A16`); the shim arms one bounded first response for one native load. A hit whose depth
+/// the search measured is refused up front past the limit; one without a measured depth is
+/// armed, and the Gateway's newest-through-hit read decides its depth at the fresh cut.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginOpenHitRequest {
     pub session_id: String,
     pub hit: SearchHitRef,
-    pub depth_at_cut: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_at_cut: Option<u32>,
     /// The cut the depth was measured at.
-    pub witnessed_cut_n: DecimalPosition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witnessed_cut_n: Option<DecimalPosition>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]

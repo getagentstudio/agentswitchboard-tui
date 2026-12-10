@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant};
 use workspace_capability_ticket::MachineId;
 
-use super::link_session_source::FixedLinkSessions;
+use super::link_session_addresses::FixedLinkSessions;
 
 /// The config file as written.
 #[derive(Clone, Debug, Deserialize, Serialize)]

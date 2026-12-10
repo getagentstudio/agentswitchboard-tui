@@ -15,9 +15,10 @@ use agentstudio_gateway_contract::{
         TranscriptItem, TranscriptItemKind,
     },
     session_contract::{
-        FixtureCapabilities, HistoryAvailability, InspectArguments, InspectResult,
-        ObserveArguments, ProviderState, SessionRef,
+        HistoryAvailability, InspectArguments, InspectResult, ObserveArguments, SessionReadiness,
+        SessionRef,
     },
+    session_read_wire::DecimalPosition,
 };
 use futures_util::stream;
 use tokio::{
@@ -115,14 +116,25 @@ impl SessionSource for WitnessFixture {
         request: InspectArguments,
     ) -> Result<InspectResult, SessionSourceError> {
         self.scope(&request.target)?;
+        let saved_head = self
+            .0
+            .history
+            .lock()
+            .map_err(|_| SessionSourceError::Unavailable)?
+            .last()
+            .map_or(0, |record| record.sequence);
         eprintln!(
             "quinn-peer-source-inspect session={}",
             request.target.session_id
         );
+        // The witness session is one running epoch, as its observations say (`epoch=1`).
         Ok(InspectResult {
             target: request.target,
-            state: ProviderState::Idle,
-            capabilities: FixtureCapabilities::default(),
+            readiness: SessionReadiness::Live {
+                history_id: "witness-history-1".to_owned(),
+                saved_head: DecimalPosition(saved_head),
+                router_run_id: "witness-run-1".to_owned(),
+            },
             history: HistoryAvailability::Available,
         })
     }

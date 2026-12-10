@@ -17,20 +17,7 @@ const target: GatewayTarget = {
 const inspection: typeof InspectSession.Type = {
   target,
   history: "available",
-  state: "idle",
-  capabilities: {
-    load: false,
-    resume: false,
-    close: false,
-    list: false,
-    steer: false,
-    modes: false,
-    configOptions: false,
-    elicitation: false,
-    usage: false,
-    authStatus: { kind: "notReported" },
-    promptContent: { image: false, audio: false, embeddedContext: false },
-  },
+  readiness: { kind: "live", historyId: "history-1", savedHead: "41", routerRunId: "run-1" },
 };
 
 function createControlledClient(...observations: readonly GatewayFrame[]): GatewayClient {
@@ -88,6 +75,31 @@ test("every target the attachment names, its focus included, is on the endpoint 
 const cursor = (sequence: bigint): { readonly epoch: bigint; readonly sequence: bigint } => ({
   epoch: 1n,
   sequence,
+});
+
+test("a session the Router reports running or only saved opens alike to its snapshot", async (): Promise<void> => {
+  const readinesses: readonly (typeof InspectSession.Type)["readiness"][] = [
+    { kind: "live", historyId: "history-1", savedHead: "41", routerRunId: "run-1" },
+    { kind: "savedNotLoaded", historyId: "history-1", savedHead: "41" },
+  ];
+  for (const readiness of readinesses) {
+    // Arrange
+    const base = createControlledClient({ kind: "snapshotEnd", cursor: cursor(41n) });
+    const client: GatewayClient = { ...base, inspect: () => Effect.succeed({ ...inspection, readiness }) };
+    const port = createGatewayAttachment(client, target.endpoint);
+
+    // Act
+    const admission = await port.open(target.sessionId);
+
+    // Assert
+    expect(admission.kind).toBe("attached");
+    if (admission.kind !== "attached") return;
+    const reader = admission.attachment.observations.getReader();
+    const first = await reader.read();
+    expect(first.value).toMatchObject({ kind: "snapshot", snapshot: { session: { id: "ses_fixture" } } });
+    reader.releaseLock();
+    admission.attachment.close();
+  }
 });
 
 test("a follow handed to another tab ends the observation but keeps the tab's page reads and searches (Gap C, R39)", async (): Promise<void> => {

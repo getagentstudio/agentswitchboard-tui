@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::{Deserialize, Serialize};
 
-use crate::closed_kind::deserialize_closed_kind;
+use crate::session_read_wire::DecimalPosition;
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -58,65 +58,41 @@ pub struct ObserveArguments {
     pub epoch: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// What an inspect found for one session: whether it is running or only saved (the Router's
+/// own `InspectBody`, at the pinned read contract). Inspecting never pins, loads or starts it.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InspectResult {
     pub target: SessionRef,
-    pub state: ProviderState,
-    pub capabilities: FixtureCapabilities,
+    pub readiness: SessionReadiness,
     pub history: HistoryAvailability,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ProviderState {
-    Idle,
+/// Whether the session is running or only saved (adopted `SessionReadiness`). The saved head
+/// is the last committed event when inspect read it, not a promise that it is still the latest.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SessionReadiness {
+    /// An agent program is running the session; its saved history and live run can be read.
+    Live {
+        history_id: String,
+        saved_head: DecimalPosition,
+        router_run_id: String,
+    },
+    /// The session's history is saved and no agent program runs it. Reading never starts one.
+    SavedNotLoaded {
+        history_id: String,
+        saved_head: DecimalPosition,
+    },
 }
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HistoryAvailability {
     Available,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct FixtureCapabilities {
-    pub load: bool,
-    pub resume: bool,
-    pub close: bool,
-    pub list: bool,
-    pub steer: bool,
-    pub modes: bool,
-    pub config_options: bool,
-    pub elicitation: bool,
-    pub usage: bool,
-    pub prompt_content: PromptCapabilities,
-    pub auth_status: FixtureAuthStatus,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PromptCapabilities {
-    pub image: bool,
-    pub audio: bool,
-    pub embedded_context: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub enum FixtureAuthStatus {
-    #[default]
-    NotReported,
-}
-
-impl<'de> Deserialize<'de> for FixtureAuthStatus {
-    fn deserialize<Input>(input: Input) -> Result<Self, Input::Error>
-    where
-        Input: Deserializer<'de>,
-    {
-        match deserialize_closed_kind(input)?.as_str() {
-            "notReported" => Ok(Self::NotReported),
-            unknown => Err(de::Error::unknown_variant(unknown, &["notReported"])),
-        }
-    }
 }

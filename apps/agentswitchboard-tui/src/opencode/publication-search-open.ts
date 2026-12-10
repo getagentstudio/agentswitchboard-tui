@@ -50,13 +50,20 @@ export async function fetchFirstPageForLoad(params: {
   });
   if (opened.ok) {
     group.searchOpenSettled = true;
-    params.emit({
-      kind: "opened",
-      sessionId,
-      loadToken: arm.loadToken,
-      messageId: opened.hitMessageId ?? arm.hitMessageId,
-      hitDepth: opened.hitDepth ?? arm.depthAtCut,
-    });
+    // The Gateway measures the depth at its fresh cut; the search's own depth, when it had
+    // one, stands in only if the Gateway's page left it out.
+    const hitDepth = opened.hitDepth ?? arm.depthAtCut;
+    params.emit(
+      hitDepth === undefined
+        ? { kind: "retired", sessionId, loadToken: arm.loadToken, reason: "hit-depth-unreported" }
+        : {
+            kind: "opened",
+            sessionId,
+            loadToken: arm.loadToken,
+            messageId: opened.hitMessageId ?? arm.hitMessageId,
+            hitDepth,
+          },
+    );
     return { result: opened, gatewayCalls: opened.gatewayCalls };
   }
   if (opened.refusal !== "hitTooDeep" && opened.refusal !== "hitExpired") {
@@ -84,8 +91,9 @@ export interface SearchOpenArm {
   readonly sessionId: string;
   readonly hit: SearchHitRef;
   readonly hitMessageId: string;
-  readonly witnessedCutN: bigint;
-  readonly depthAtCut: number;
+  /** The search's cut and the hit's depth there, when the search measured them. */
+  readonly witnessedCutN?: bigint;
+  readonly depthAtCut?: number;
   readonly expiresAtMs: number;
   /** Only first-page loads that began after the arm (a larger serial) may claim it. */
   readonly armedAfterLoadSerial: number;
@@ -106,7 +114,10 @@ export class SearchOpenArms {
     private readonly now: () => number,
   ) {}
 
-  /** Arm one open, or refuse a hit deeper than the search-open limit. */
+  /**
+   * Arm one open, or refuse a hit the search measured deeper than the search-open limit. A hit
+   * without a measured depth is armed; the newest-through-hit read decides at its fresh cut.
+   */
   armOpen(
     request: PluginOpenHitRequest,
     hitMessageId: string,
@@ -115,8 +126,9 @@ export class SearchOpenArms {
     if (request.sessionId !== this.sessionId) {
       return { kind: "refused", reason: "Hit belongs to another session" };
     }
-    if (request.depthAtCut > SEARCH_OPEN_MESSAGE_LIMIT) {
-      return { kind: "tooDeep", depth: request.depthAtCut, limit: SEARCH_OPEN_MESSAGE_LIMIT };
+    const depthAtCut = request.depthAtCut ?? undefined;
+    if (depthAtCut !== undefined && depthAtCut > SEARCH_OPEN_MESSAGE_LIMIT) {
+      return { kind: "tooDeep", depth: depthAtCut, limit: SEARCH_OPEN_MESSAGE_LIMIT };
     }
     this.retire("replaced-by-newer-open");
     this.nextToken += 1;
@@ -126,8 +138,10 @@ export class SearchOpenArms {
       sessionId: this.sessionId,
       hit: request.hit,
       hitMessageId,
-      witnessedCutN: decodeDecimalCursor(request.witnessedCutN),
-      depthAtCut: request.depthAtCut,
+      ...(request.witnessedCutN != null
+        ? { witnessedCutN: decodeDecimalCursor(request.witnessedCutN) }
+        : {}),
+      ...(depthAtCut !== undefined ? { depthAtCut } : {}),
       expiresAtMs: this.now() + SEARCH_OPEN_ARM_TTL_MS,
       armedAfterLoadSerial: currentLoadSerial,
     };

@@ -22,6 +22,11 @@ pub fn history_id(epoch: u64) -> String {
     format!("history-{epoch}")
 }
 
+/// The scripted session is always running: one in-memory run per history epoch.
+pub fn router_run_id(epoch: u64) -> String {
+    format!("run-{epoch}")
+}
+
 fn pin_id(epoch: u64, as_of: u64) -> String {
     format!("pin-{epoch}-{as_of}")
 }

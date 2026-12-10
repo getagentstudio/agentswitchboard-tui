@@ -265,9 +265,37 @@ async fn search_reports_hit_depth_below_the_newest_message() {
         .find(|hit| hit.hit.item_id == "item_claude_user_1")
         .unwrap();
     // Newest first: antigravity group, antigravity user, cursor group, cursor user, claude group, claude user.
-    assert_eq!(user_hit.depth_at_cut, 6);
+    assert_eq!(user_hit.depth_at_cut, Some(6));
     assert_eq!(
         user_hit.matched_field,
         agentstudio_gateway_contract::session_read_wire::SearchMatchedField::UserMessage
+    );
+}
+
+#[tokio::test]
+async fn inspect_reports_the_running_session_at_its_saved_head() {
+    // Arrange
+    let source = Arc::new(FixtureSessionSource::default());
+    source
+        .append_notice("Saved after attachment".into())
+        .unwrap();
+
+    // Act
+    let inspected = source
+        .inspect(InspectArguments {
+            target: fixture_target(),
+        })
+        .await
+        .unwrap();
+
+    // Assert: the head is the newest saved event, not the one the source started with.
+    assert_eq!(inspected.target, fixture_target());
+    assert_eq!(
+        inspected.readiness,
+        SessionReadiness::Live {
+            history_id: "history-1".to_owned(),
+            saved_head: DecimalPosition(9_007_199_254_740_993),
+            router_run_id: "run-1".to_owned(),
+        }
     );
 }
