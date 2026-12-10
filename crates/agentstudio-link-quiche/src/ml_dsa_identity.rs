@@ -11,7 +11,10 @@
 use std::path::{Path, PathBuf};
 
 use agentstudio_link_wire::TicketRefusalReason;
-use aws_lc_rs::signature::{ML_DSA_65, UnparsedPublicKey};
+use aws_lc_rs::signature::{
+    KeyPair as _, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
+};
+use base64::Engine as _;
 use rcgen::{CertificateParams, KeyPair, PKCS_ML_DSA_65};
 use workspace_capability_ticket::{
     AuthorityContext, ML_DSA_65_PUBLIC_KEY_BYTES, SignatureCheckOutcome, TicketVerificationError,
@@ -56,6 +59,39 @@ impl MlDsa65DaemonIdentity {
         })
     }
 
+    /// Reads an identity a previous `generate` (or the daemon's installer) wrote: the raw
+    /// public key is derived from the PKCS #8 private key, so the key the gateway pins is the
+    /// key the daemon signs its handshakes with. A key that is not ML-DSA-65 is refused; the
+    /// error never carries the key's bytes.
+    pub fn load(certificate: &Path, private_key: &Path) -> Result<Self, PeerError> {
+        if !std::fs::metadata(certificate)?.is_file() {
+            return Err(PeerError::Identity(
+                "the certificate is not a file".to_owned(),
+            ));
+        }
+        let pem = std::fs::read_to_string(private_key)?;
+        let der = pkcs8_der_from_pem(&pem).ok_or_else(|| {
+            PeerError::Identity("the private key is not one PEM PRIVATE KEY block".to_owned())
+        })?;
+        let key_pair = PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, &der).map_err(|_| {
+            PeerError::Identity("the private key is not an ML-DSA-65 key".to_owned())
+        })?;
+        let raw = key_pair.public_key().as_ref();
+        let len = raw.len();
+        let raw_public_key = raw
+            .to_vec()
+            .into_boxed_slice()
+            .try_into()
+            .map_err(|_| PeerError::Identity(format!("ML-DSA-65 public key of {len} bytes")))?;
+        Ok(Self {
+            raw_public_key,
+            files: TlsIdentityFiles {
+                certificate: certificate.to_path_buf(),
+                private_key: private_key.to_path_buf(),
+            },
+        })
+    }
+
     /// The raw key the gateway pins.
     pub fn raw_public_key(&self) -> &[u8; ML_DSA_65_PUBLIC_KEY_BYTES] {
         &self.raw_public_key
@@ -64,6 +100,19 @@ impl MlDsa65DaemonIdentity {
     pub fn tls_files(&self) -> &TlsIdentityFiles {
         &self.files
     }
+}
+
+const PRIVATE_KEY_BEGIN: &str = "-----BEGIN PRIVATE KEY-----";
+const PRIVATE_KEY_END: &str = "-----END PRIVATE KEY-----";
+
+/// The DER bytes of the one `PRIVATE KEY` block in `pem`, or `None` for anything else.
+fn pkcs8_der_from_pem(pem: &str) -> Option<Vec<u8>> {
+    let body = pem.trim().strip_prefix(PRIVATE_KEY_BEGIN)?;
+    let body = body.strip_suffix(PRIVATE_KEY_END)?;
+    let base64_text: String = body.split_whitespace().collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(base64_text)
+        .ok()
 }
 
 /// Writes a private key only its owner may read (0600 on Unix), into a new

@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { Schema } from "#gateway/effect-runtime";
 import { createGatewayClient } from "#gateway/transport/gateway-client";
 import { createGatewayAttachment } from "#app/session/gateway-attachment";
-import { fixtureEndpoint } from "#app/session/fixture-display";
+import { launchEndpoint } from "#app/launch/launch-endpoint";
 import { isolateLaunchProfile } from "#app/launch/launch-profile";
 import type { CompositionTrace } from "#app/launch/launch-transport";
 import type { PluginApprovalState } from "#app/plugins/generated-plugin-contract";
@@ -16,6 +16,8 @@ const launchArguments = Schema.Struct({
     Schema.Array(Schema.String.check(Schema.isMinLength(1))),
   ),
   "gateway-socket": absolutePath,
+  "endpoint-service-id": Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  "endpoint-id": Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   "fixture-ide-port": Schema.optionalKey(
     Schema.NumberFromString.check(
       Schema.isInt(),
@@ -59,6 +61,8 @@ async function main(): Promise<void> {
       session: { type: "string" },
       "extra-session": { type: "string", multiple: true },
       "gateway-socket": { type: "string" },
+      "endpoint-service-id": { type: "string" },
+      "endpoint-id": { type: "string" },
       "fixture-ide-port": { type: "string" },
       trace: { type: "string" },
       "extra-plugin": { type: "string" },
@@ -68,11 +72,12 @@ async function main(): Promise<void> {
   });
   if (parsed.values.help) {
     process.stdout.write(
-      "Usage: agstui --gateway-socket <absolute socket> --session <id> [--trace <absolute file>] [--extra-plugin <absolute dir>] [--approval-status <none|unavailable|waitingApproval|waitingQuestion>]\n",
+      "Usage: agstui --gateway-socket <absolute socket> --session <id> [--endpoint-service-id <id> --endpoint-id <id>] [--trace <absolute file>] [--extra-plugin <absolute dir>] [--approval-status <none|unavailable|waitingApproval|waitingQuestion>]\n",
     );
     return;
   }
   const args = Schema.decodeUnknownSync(launchArguments)(parsed.values);
+  const endpoint = launchEndpoint(args["endpoint-service-id"], args["endpoint-id"]);
   const descriptor = args.trace === undefined ? undefined : openSync(args.trace, "wx", 0o600);
   const trace: CompositionTrace = (event): void => {
     if (descriptor !== undefined)
@@ -99,7 +104,7 @@ async function main(): Promise<void> {
         createPort: (platformFetch) =>
           createGatewayAttachment(
             createGatewayClient({ socketPath: args["gateway-socket"], platformFetch, trace }),
-            fixtureEndpoint,
+            endpoint,
           ),
         profile,
         trace,

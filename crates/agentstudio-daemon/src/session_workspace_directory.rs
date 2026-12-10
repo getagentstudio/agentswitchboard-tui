@@ -8,6 +8,7 @@
 //! no remote reader (fail closed), as a local-only session must be.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use agentstudio_link_wire::SessionRef;
 use workspace_capability_ticket::WorkspaceId;
@@ -35,3 +36,36 @@ impl SessionWorkspaceDirectory for FixedSessionWorkspaces {
         self.by_session.get(&session.session_id).copied()
     }
 }
+
+/// A table the daemon's launcher replaces whole when its config is reloaded (the staged
+/// stand-in for an owner that publishes it). Each read sees one table, the old or the new.
+#[derive(Clone, Debug, Default)]
+pub struct ReplaceableSessionWorkspaces {
+    current: Arc<RwLock<FixedSessionWorkspaces>>,
+}
+
+impl ReplaceableSessionWorkspaces {
+    pub fn new(table: FixedSessionWorkspaces) -> Self {
+        Self {
+            current: Arc::new(RwLock::new(table)),
+        }
+    }
+
+    /// Puts `table` in place of the current one for every read after this.
+    pub fn replace(&self, table: FixedSessionWorkspaces) {
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) = table;
+    }
+}
+
+impl SessionWorkspaceDirectory for ReplaceableSessionWorkspaces {
+    fn workspace_of(&self, session: &SessionRef) -> Option<WorkspaceId> {
+        self.current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .workspace_of(session)
+    }
+}
+
+#[cfg(test)]
+#[path = "session_workspace_directory_test.rs"]
+mod tests;

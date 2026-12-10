@@ -3,8 +3,9 @@
 //! behind the link.
 //!
 //! The authority (Central's key set and the fences its feed pushes) is given
-//! to the daemon; how the feed reaches an installed daemon is not designed in
-//! gw/DEL-02, so there is no product binary yet, only this entry.
+//! to the daemon. How the feed reaches an installed daemon is not designed in
+//! gw/DEL-02: the `agentstudio-daemon` binary reads it from its config file
+//! and again on `SIGHUP`, a staged stand-in (`daemon_cli_config`).
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};

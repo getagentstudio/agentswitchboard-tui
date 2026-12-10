@@ -1,0 +1,323 @@
+//! V2, R38, R40, R54 and gw/DEL-04's switch across the two shipped binaries as separate
+//! processes: the screen's calls go in on the `agentstudio-gateway --remote-link` socket, cross
+//! the real ML-DSA-65 tokio-quiche link to the `agentstudio-daemon` process, and reach the
+//! fake Router here, which verifies every ticket the daemon hands it.
+//!
+//! What a case reads: the gateway's answers on its socket, the Router's own record of the
+//! calls it got, Central's list's request count, and each process's stderr and exit status.
+//! The daemon's internal counters live in another process and are not read.
+//!
+//! Not here (Lead decision A2): `provider_session_inspect` and `session_search` over the link,
+//! which the gateway's source answers `Unavailable` until the gateway contract carries the
+//! Router's inspect and search shapes.
+
+use hyper::StatusCode;
+use serde_json::{Value, json};
+
+use crate::cli_process_scene::{CliProcessScene, PinnedKey};
+use crate::fake_router_sessions::{item_bytes, message_item};
+use crate::gateway_socket_client::{ObservationEvents, item_of, tool_call};
+use crate::live_link_scene::{FORTY, QUIET, target};
+
+fn target_json(name: &str) -> Value {
+    serde_json::to_value(target(name)).unwrap()
+}
+
+/// The Router's items of `name`, as JSON.
+fn router_items(scene: &CliProcessScene, name: &str) -> Vec<Value> {
+    scene
+        .router
+        .items(name)
+        .iter()
+        .map(|item| serde_json::from_str(&item_bytes(item)).unwrap())
+        .collect()
+}
+
+/// Every item of every message on a page, oldest first.
+fn page_items(page: &Value) -> Vec<Value> {
+    page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message["items"].as_array().unwrap().clone())
+        .collect()
+}
+
+async fn read_page(scene: &CliProcessScene, name: &str, selector: Value) -> Value {
+    let (status, reply) = scene
+        .bounded(
+            "session_read_page",
+            tool_call(
+                &scene.socket,
+                "session_read_page",
+                json!({
+                    "target": target_json(name),
+                    "selector": selector,
+                    "messageLimit": 20,
+                    "maxBytes": 512 * 1024,
+                }),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    reply["result"]["structuredContent"].clone()
+}
+
+async fn focus(scene: &CliProcessScene, name: &str, switch_number: u64) -> (bool, u64) {
+    let (status, reply) = scene
+        .bounded(
+            "session_focus",
+            tool_call(
+                &scene.socket,
+                "session_focus",
+                json!({ "target": target_json(name), "switchNumber": switch_number }),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let answer = &reply["result"]["structuredContent"];
+    (
+        answer["accepted"].as_bool().unwrap(),
+        answer["currentSwitchNumber"].as_u64().unwrap(),
+    )
+}
+
+/// The watch's history up to its cut: each item event's Router item.
+async fn baseline(scene: &CliProcessScene, events: &mut ObservationEvents) -> Vec<Value> {
+    let mut items = Vec::new();
+    loop {
+        let event = scene
+            .bounded("the next baseline event", events.next())
+            .await
+            .expect("the watch ended inside its baseline");
+        match event.name.as_str() {
+            "item" => items.push(item_of(&event)),
+            "snapshotEnd" => return items,
+            other => panic!("not a baseline event: {other} {event:?}"),
+        }
+    }
+}
+
+async fn follow_open(scene: &CliProcessScene, name: &str) {
+    scene
+        .router
+        .wait_for("the follow after the page", |seen| {
+            seen.open_follows.iter().any(|open| open == name)
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_r38_the_session_list_comes_from_central_and_the_router_reads_nothing() {
+    // Arrange
+    let scene = CliProcessScene::serving().await;
+
+    // Act
+    let (status, reply) = scene
+        .bounded(
+            "session_list",
+            tool_call(
+                &scene.socket,
+                "session_list",
+                json!({ "titleFilter": "parser" }),
+            ),
+        )
+        .await;
+
+    // Assert: Central answered with its filtered list; the Router got no call at all.
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let sessions = &reply["result"]["structuredContent"]["sessions"];
+    assert_eq!(
+        sessions,
+        &json!([{
+            "machineId": scene.central.machine_text(),
+            "sessionId": FORTY,
+            "title": "parser fix",
+        }])
+    );
+    assert_eq!(scene.central_list.calls(), 1);
+    assert_eq!(
+        scene.central_list.queries(),
+        vec!["title=parser".to_owned()]
+    );
+    assert!(scene.router.snapshot().calls.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_v2_pages_then_a_watch_and_its_live_turn_cross_the_link_between_processes() {
+    // Arrange
+    let scene = CliProcessScene::serving().await;
+    let forty = router_items(&scene, FORTY);
+
+    // Act: the newest page, the page older than it, then a watch and a live turn.
+    let newest = read_page(&scene, FORTY, json!({ "kind": "newest" })).await;
+    let older = read_page(
+        &scene,
+        FORTY,
+        json!({
+            "kind": "olderThan",
+            "pinId": newest["page"]["pinId"],
+            "before": newest["page"]["older"]["from"],
+        }),
+    )
+    .await;
+    let mut events = ObservationEvents::open(&scene.socket, target_json(FORTY)).await;
+    let watched = baseline(&scene, &mut events).await;
+    follow_open(&scene, FORTY).await;
+    scene.router.push_text(FORTY, 41, "hel", "lo");
+    scene.router.append(FORTY, message_item(41, "hello"));
+    let mut live = Vec::new();
+    for _ in 0..3 {
+        live.push(scene.bounded("a live event", events.next()).await.unwrap());
+    }
+
+    // Assert: each page is the Router's items, unchanged, newest twenty then the twenty
+    // before; the watch opens on its newest page (all forty fit the ordinary page limit),
+    // then the turn's text, then its item.
+    assert_eq!(newest["kind"], "ok", "{newest}");
+    assert_eq!(page_items(&newest["page"]), forty[20..40].to_vec());
+    assert_eq!(older["kind"], "ok", "{older}");
+    assert_eq!(page_items(&older["page"]), forty[0..20].to_vec());
+    assert_eq!(older["page"]["older"]["kind"], "exhausted");
+    assert_eq!(watched, forty);
+    let names: Vec<&str> = live.iter().map(|event| event.name.as_str()).collect();
+    assert_eq!(names, ["livePiece", "livePiece", "item"], "{live:?}");
+    assert_eq!(live[2].data["phase"], "live", "{:?}", live[2]);
+    assert_eq!(
+        item_of(&live[2]),
+        serde_json::from_str::<Value>(&item_bytes(&message_item(41, "hello"))).unwrap()
+    );
+    // One gateway source read takes 64 items, so the screen's newest page brought all forty
+    // across the link and its older page came from the gateway's copy of them; the watch's
+    // newest page is the second Router read.
+    let seen = scene.router.snapshot();
+    let pages = seen.calls_of("page");
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert!(
+        pages[0].arguments.contains(r#""limit":64"#),
+        "{}",
+        pages[0].arguments
+    );
+    assert_eq!(seen.calls_of("follow").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_del04_the_screens_switches_cross_the_processes_and_a_late_one_is_refused() {
+    // Arrange
+    let scene = CliProcessScene::serving().await;
+
+    // Act: on the forty-message tab, switch to the quiet one, then a late switch back
+    // arrives and the screen still reads the other tab.
+    let first = focus(&scene, FORTY, 1).await;
+    let forty = page_items(&read_page(&scene, FORTY, json!({ "kind": "newest" })).await["page"]);
+    let second = focus(&scene, QUIET, 2).await;
+    let quiet = page_items(&read_page(&scene, QUIET, json!({ "kind": "newest" })).await["page"]);
+    let late = focus(&scene, FORTY, 1).await;
+    let background =
+        page_items(&read_page(&scene, FORTY, json!({ "kind": "newest" })).await["page"]);
+
+    // Assert
+    assert_eq!(first, (true, 1));
+    assert_eq!(forty.len(), 20);
+    assert_eq!(second, (true, 2));
+    assert_eq!(quiet, router_items(&scene, QUIET));
+    assert_eq!(late, (false, 2), "a late switch is answered, not taken");
+    assert_eq!(background, forty, "the other tab is still read");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_r54_a_revocation_the_daemon_reloads_ends_the_watch_not_admitted() {
+    // Arrange: watching, with one live item already shown.
+    let mut scene = CliProcessScene::serving().await;
+    let mut events = ObservationEvents::open(&scene.socket, target_json(FORTY)).await;
+    baseline(&scene, &mut events).await;
+    follow_open(&scene, FORTY).await;
+    scene.router.append(FORTY, message_item(41, "before"));
+    let shown = scene.bounded("the live item", events.next()).await.unwrap();
+    let pages_before = scene.router.snapshot().calls_of("page").len();
+
+    // Act: Central's revocation reaches the daemon through its config and SIGHUP.
+    scene.revoke_workspace().await;
+    let ending = scene.bounded("the watch's ending", events.next()).await;
+    let next_read = read_page(&scene, FORTY, json!({ "kind": "newest" })).await;
+
+    // Assert: the watch ends not admitted, the next read is refused before the Router, and
+    // the daemon let go of the Router's follow.
+    assert_eq!(shown.name, "item");
+    let ending = ending.expect("the watch ended without an ending");
+    assert_eq!(ending.name, "ended", "{ending:?}");
+    assert_eq!(ending.data["reason"], "notAdmitted", "{ending:?}");
+    assert_eq!(next_read["mcpResult"], "error", "{next_read}");
+    assert_eq!(next_read["kind"], "notFound", "{next_read}");
+    scene
+        .router
+        .wait_for("the follow's connection go", |seen| {
+            seen.follows_dropped == 1 && seen.open_follows.is_empty()
+        })
+        .await;
+    assert_eq!(scene.router.snapshot().calls_of("page").len(), pages_before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_a_sighup_presents_the_refreshed_ticket_on_the_live_connection() {
+    // Arrange
+    let mut scene = CliProcessScene::serving().await;
+    let first_grant = scene.gateway.seen.iter().find_map(|line| {
+        line.strip_prefix("gateway-link ticket-accepted grant_generation=")
+            .map(str::to_owned)
+    });
+
+    // Act
+    scene.refresh_gateway_ticket(1).await;
+    let refreshed_grant = scene
+        .gateway
+        .line_starting(
+            "gateway-link ticket-accepted grant_generation=",
+            &scene.guard,
+        )
+        .await;
+    let page = read_page(&scene, FORTY, json!({ "kind": "newest" })).await;
+
+    // Assert: the daemon accepted the new ticket as a new grant on the same connection,
+    // and reads go on.
+    assert!(first_grant.is_some(), "{:?}", scene.gateway.seen);
+    assert_ne!(Some(refreshed_grant), first_grant);
+    assert!(
+        !scene
+            .gateway
+            .seen
+            .iter()
+            .any(|line| line.contains("connection-lost"))
+    );
+    assert_eq!(page["kind"], "ok", "{page}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_r40_a_gateway_pinned_to_another_key_serves_nothing_and_the_router_reads_nothing() {
+    // Arrange: Central's record for the daemon's address carries a key the daemon does not
+    // hold.
+    let mut scene = CliProcessScene::launch(PinnedKey::Another).await;
+
+    // Act
+    let refused = scene
+        .gateway
+        .line_starting("gateway-link-refused ", &scene.guard)
+        .await;
+    let status = scene.gateway.exit_status(&scene.guard).await;
+
+    // Assert: the gateway ends with an error before it binds a socket; nothing reached the
+    // Router.
+    assert!(!status.success(), "{status:?}");
+    assert!(refused.starts_with("stage=dial"), "{refused}");
+    assert!(
+        !scene
+            .gateway
+            .seen
+            .iter()
+            .any(|line| line.starts_with("gateway-ready")),
+        "{:?}",
+        scene.gateway.seen
+    );
+    assert!(!scene.socket.exists());
+    assert!(scene.router.snapshot().calls.is_empty());
+}

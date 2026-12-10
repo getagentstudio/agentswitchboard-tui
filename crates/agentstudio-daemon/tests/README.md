@@ -13,6 +13,10 @@ Unit tests, including the Hegel campaigns, stay colocated with their implementat
   (M10), and an unreachable Router named as such.
 - `router_sse_events_test` — the event-stream decoder: events split across reads, comments and
   CRLF separators, and an event past its bound refused rather than grown (R14).
+- `daemon_cli_config_test` — the `agentstudio-daemon` launch config: a whole config mapped field
+  for field onto the authority fences, key set and session table, and each refusal (unknown
+  field, relative path, non-UUIDv7 id, a key that is not ML-DSA-65).
+- `session_workspace_directory_test` — the table a `SIGHUP` reload replaces, seen by the bridge.
 - `paired_timing_test` — the paired local-versus-link estimator (R41, D19): quantiles of the
   per-pair added time, never a difference of quantiles; a failed or timed-out pair is slower
   than any bar; block-bootstrap intervals stay ordered and inside the data; the clock-skew bound
@@ -49,3 +53,16 @@ for `sessions/DEL-22`).
   are refused; and R41's estimator for a switch plus its page, with a failed pair counted
   slower than any bar (estimator only; R41's bar stays unknown on one Mac). The offer order
   itself is read in link-quiche's `v9_switching`, where the source answers at once.
+- `cli_process_scene`, `gateway_socket_client`, `cli_live_link` — the two shipped binaries as
+  separate signed OS processes: `agentstudio-daemon --config` and
+  `agentstudio-gateway --remote-link`, each from a config file the scene writes (both clocks
+  start at Central's `UTC_START_MS`), with Central, the fake Router and Central's list in the
+  test process. Locally the scene builds and signs the gateway binary itself before launching
+  it, so a run never proves a stale build; under `CI` it takes the binary the workspace run
+  already built and never runs Cargo. Cases: the session list from Central with no Router call
+  (R38); newest and older pages, then a watch and its live turn over `/mcp` and SSE (V2); the
+  screen's switches and a late one refused (gw/DEL-04); a revocation the daemon reloads on
+  `SIGHUP` ending the watch `notAdmitted` with no Router read after (R54); a refreshed ticket
+  the gateway presents on `SIGHUP`; and a gateway pinned to another key ending before it binds,
+  with nothing read (R40). Inspect and search over the link stay `Unavailable` (Lead decision A2)
+  and are not driven here.

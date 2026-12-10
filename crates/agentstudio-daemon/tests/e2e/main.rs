@@ -12,9 +12,12 @@
 
 mod central_list_fixture;
 mod central_ticket_fixture;
+mod cli_live_link;
+mod cli_process_scene;
 mod fake_router_calls;
 mod fake_router_sessions;
 mod fake_session_router;
+mod gateway_socket_client;
 mod live_link_scene;
 mod paired_link_timing;
 mod row_oracles;
