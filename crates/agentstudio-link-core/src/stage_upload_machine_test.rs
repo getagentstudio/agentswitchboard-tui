@@ -124,7 +124,7 @@ fn a_stop_cancels_an_open_stage_and_releases_its_room_at_once() {
     let mut machine = StageUploadMachine::new(64 * MIB);
     opened(&mut machine, command(1), 2 * MIB);
     assert_eq!(
-        machine.cancel(command(1), false),
+        machine.cancel(command(1)),
         StageCancelOutcome::Cancel(CallStep::StageCancel {
             stage_id: "stage-1".to_owned()
         })
@@ -135,10 +135,7 @@ fn a_stop_cancels_an_open_stage_and_releases_its_room_at_once() {
         None,
         "no piece after cancel"
     );
-    assert_eq!(
-        machine.cancel(command(1), false),
-        StageCancelOutcome::Untouched
-    );
+    assert_eq!(machine.cancel(command(1)), StageCancelOutcome::Untouched);
 }
 
 #[test]
@@ -146,7 +143,7 @@ fn a_stop_while_begin_is_on_the_link_cancels_when_begin_is_answered() {
     let mut machine = StageUploadMachine::new(64 * MIB);
     machine.reserve(command(1), session("a"), 2 * MIB).unwrap();
     assert_eq!(
-        machine.cancel(command(1), false),
+        machine.cancel(command(1)),
         StageCancelOutcome::AwaitingBegin
     );
     assert_eq!(machine.reserved_bytes(), 0);
@@ -170,11 +167,18 @@ fn a_stage_whose_finalize_has_left_is_left_to_the_ordinary_command_rules() {
     while matches!(step, CallStep::StagePiece { .. }) {
         step = machine.piece_taken(command(1)).unwrap();
     }
-    assert_eq!(
-        machine.cancel(command(1), true),
-        StageCancelOutcome::Untouched
-    );
+    machine.finalize_sent(command(1));
+    assert_eq!(machine.cancel(command(1)), StageCancelOutcome::Untouched);
     assert_eq!(machine.reserved_bytes(), COMMAND_INLINE_MAX_BYTES + 1);
+    // Its expiry no longer applies: the finalize call's own bound does.
+    let long_after = LinkInstant::from_millis(0).after(STAGE_EXPIRY_LIMIT * 2);
+    assert!(machine.expire(long_after).is_empty());
+    assert_eq!(
+        machine.phase(command(1)),
+        Some(&StagePhase::FinalizeSent {
+            stage_id: "stage-1".to_owned()
+        })
+    );
 }
 
 #[test]
@@ -186,12 +190,48 @@ fn a_stage_whose_finalize_has_not_left_is_still_staging_and_is_cancelled() {
     }
     assert!(matches!(step, CallStep::StageFinalize { .. }));
     assert_eq!(
-        machine.cancel(command(1), false),
+        machine.cancel(command(1)),
         StageCancelOutcome::Cancel(CallStep::StageCancel {
             stage_id: "stage-1".to_owned()
         })
     );
     assert_eq!(machine.reserved_bytes(), 0);
+}
+
+/// Verifier finding F1 (2922dac): the stage's expiry holds while finalize
+/// is queued and not sent (A36).
+#[test]
+fn a_stage_whose_finalize_has_not_left_still_expires_and_is_released() {
+    let mut machine = StageUploadMachine::new(64 * MIB);
+    let begun_at = LinkInstant::from_millis(0);
+    machine
+        .reserve(command(1), session("a"), COMMAND_INLINE_MAX_BYTES + 1)
+        .unwrap();
+    let mut step = machine
+        .begun(
+            command(1),
+            "stage-1".to_owned(),
+            Duration::from_secs(1),
+            begun_at,
+        )
+        .unwrap();
+    while matches!(step, CallStep::StagePiece { .. }) {
+        step = machine.piece_taken(command(1)).unwrap();
+    }
+    assert_eq!(
+        machine.phase(command(1)),
+        Some(&StagePhase::Finalizing {
+            stage_id: "stage-1".to_owned(),
+            expires_at: begun_at.after(Duration::from_secs(1)),
+        })
+    );
+    assert!(machine.expire(LinkInstant::from_millis(999)).is_empty());
+    assert_eq!(
+        machine.expire(LinkInstant::from_millis(1_000)),
+        vec![command(1)]
+    );
+    assert_eq!(machine.reserved_bytes(), 0);
+    assert!(machine.is_empty());
 }
 
 #[test]

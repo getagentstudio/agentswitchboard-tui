@@ -34,9 +34,7 @@ use crate::command_call_types::{
     ContentFingerprint, OutboundCall, StatusAskRefusal, SubmitRefusal, UnknownCause,
 };
 use crate::link_instant::LinkInstant;
-use crate::stage_upload_machine::{
-    StageCancelOutcome, StagePhase, StageRefusal, StageUploadMachine,
-};
+use crate::stage_upload_machine::{StageCancelOutcome, StageRefusal, StageUploadMachine};
 use crate::upward_call_queue::{QueuedCall, UpwardCallQueue};
 
 /// Commands not yet ended that the machine holds at once.
@@ -205,13 +203,7 @@ impl CommandCallMachine {
     fn cancel_stages(&mut self, session: &SessionRef) -> Vec<CommandEffect> {
         let mut effects = Vec::new();
         for command_id in self.stages.stages_of(session) {
-            let finalize_sent = matches!(
-                self.stages.phase(command_id),
-                Some(StagePhase::Finalizing { .. })
-            ) && !self.queue.holds(command_id, |step| {
-                matches!(step, CallStep::StageFinalize { .. })
-            });
-            match self.stages.cancel(command_id, finalize_sent) {
+            match self.stages.cancel(command_id) {
                 StageCancelOutcome::AwaitingBegin => {
                     let begin_unsent = self.queue.holds(command_id, |step| {
                         matches!(step, CallStep::StageBegin { .. })
@@ -359,6 +351,10 @@ impl CommandCallMachine {
                     record.answer_by = Some(deadline);
                 }
             }
+        }
+        if matches!(queued.step, CallStep::StageFinalize { .. }) {
+            // From here a stop or the stage's expiry leaves it to the Router.
+            self.stages.finalize_sent(queued.command_id);
         }
         self.calls.insert(
             call,

@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::command_call_types::{AnswerRefusal, CallAnswer};
+use crate::stage_upload_machine::StagePhase;
 
 const MIB: usize = 1024 * 1024;
 
@@ -217,6 +218,59 @@ fn a_stop_with_finalize_queued_but_not_sent_cancels_the_stage_instead() {
             }
         ],
         "no finalize after a stop while it was still queued"
+    );
+}
+
+/// Verifier finding F1 (2922dac): a stage whose last piece was taken, with
+/// finalize queued and not sent, lost its expiry (A36) and kept its room.
+#[test]
+fn a_stage_expiring_with_finalize_queued_is_abandoned_and_asked_about() {
+    let mut machine = connected();
+    submit(&mut machine, 1, prompt(COMMAND_INLINE_MAX_BYTES + 1));
+    let begin = machine.next_call(at(0)).unwrap();
+    let staging = CallAnswer::Staging {
+        stage_id: "stage-1".to_owned(),
+        expires_in: Duration::from_secs(1),
+    };
+    machine.on_answer(begin.call, staging, at(0)).unwrap();
+    loop {
+        let piece = machine.next_call(at(10)).unwrap();
+        assert!(matches!(piece.step, CallStep::StagePiece { .. }));
+        machine
+            .on_answer(piece.call, CallAnswer::PieceTaken, at(20))
+            .unwrap();
+        if matches!(
+            machine.stages().phase(command(1)),
+            Some(StagePhase::Finalizing { .. })
+        ) {
+            break; // every piece taken; finalize is queued, not sent
+        }
+    }
+    assert!(machine.tick(at(999)).is_empty());
+    assert!(
+        machine.stages().reserved_bytes() > 0,
+        "still staging before expiry"
+    );
+    machine.tick(at(1_000));
+    assert_eq!(
+        machine.stages().reserved_bytes(),
+        0,
+        "room released at expiry"
+    );
+    assert_eq!(machine.stages().phase(command(1)), None);
+    assert_eq!(
+        machine.state(command(1)),
+        Some(CommandState::Unknown {
+            cause: UnknownCause::StageAbandoned
+        })
+    );
+    let taken: Vec<CallStep> = std::iter::from_fn(|| machine.next_call(at(1_001)))
+        .map(|out| out.step)
+        .collect();
+    assert_eq!(
+        taken,
+        vec![CallStep::Status],
+        "no stale finalize: the expired stage's fate is asked"
     );
 }
 

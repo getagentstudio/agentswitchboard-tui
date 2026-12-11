@@ -26,17 +26,17 @@ use agentstudio_link_core::stage_upload_machine::STAGE_RECORD_BYTES;
 use agentstudio_link_core::upward_call_queue::QUEUED_CALL_RECORD_BYTES;
 use agentstudio_link_core::{
     AnswerRefusal, CallAnswer, CallStep, CommandAction, CommandCallMachine, CommandEffect,
-    CommandId, CommandState, ContentFingerprint, LinkInstant, MAX_LIVE_COMMANDS,
-    MAX_SETTLED_HISTORY, StagePhase, StatusAskRefusal, SubmitRefusal, UnknownCause,
+    CommandId, CommandSettlement, CommandState, ContentFingerprint, LinkInstant, MAX_LIVE_COMMANDS,
+    MAX_SETTLED_HISTORY, StagePhase, StatusAskRefusal, SubmitRefusal,
 };
 use agentstudio_link_wire::wire_limits::COMMAND_INLINE_MAX_BYTES;
-use agentstudio_link_wire::{CommandPriority, CommandRefusalReason, SessionRef};
+use agentstudio_link_wire::{CommandPriority, SessionRef};
 use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::TestCase;
 use hegel::generators as gs;
 use uuid::Uuid;
 
-use crate::v16_command_oracle::{CommandOracle, RouterWorld, SeenCall};
+use crate::v16_command_oracle::{CommandOracle, RouterWorld, SeenCall, expected_settlement};
 
 const V16_REACH: &[&str] = &[
     "R42: a duplicate submit with the same content sent nothing",
@@ -64,12 +64,6 @@ const TRACKED_BYTES_BOUND: usize = MAX_LIVE_COMMANDS
         + 2 * QUEUED_CALL_RECORD_BYTES
         + STAGE_RECORD_BYTES)
     + MAX_SETTLED_HISTORY * SETTLED_ID_BYTES;
-
-const REFUSALS: [CommandRefusalReason; 3] = [
-    CommandRefusalReason::NotAdmitted,
-    CommandRefusalReason::BadRequest,
-    CommandRefusalReason::NoRoom,
-];
 
 fn session(name: &str) -> SessionRef {
     SessionRef {
@@ -127,9 +121,16 @@ impl CommandDriver {
                 !self.machine.is_connected() || waiting_before == 0,
                 "a queued call was held back on a live link"
             );
+            assert!(
+                !self.machine.is_connected() || self.oracle.urgent_waiting.is_empty(),
+                "an owed interrupt or status question was never queued: {:?}",
+                self.oracle.urgent_waiting
+            );
             return None;
         };
         let was_dropped = self.oracle.dropped_unasked.contains(&out.command_id);
+        let expiry_owed =
+            out.step == CallStep::Status && self.oracle.expiry_status_owed.remove(&out.command_id);
         let deadline = self.now.after(Duration::from_secs(10));
         self.oracle
             .observe_call(out.call, out.command_id, &out.step, deadline);
@@ -142,6 +143,10 @@ impl CommandDriver {
                 "R42: a command cut by a drop was asked about, never resent",
             );
         }
+        if expiry_owed {
+            // Marked on the status call itself, not on the machine's state.
+            self.reached(tc, "R50: a stage expired and its fate was asked");
+        }
         if out.step.is_stage_step() {
             self.ever_staged = true;
         }
@@ -153,66 +158,43 @@ impl CommandDriver {
         })
     }
 
-    /// The scripted Router's answer: the success, or any answer it could
-    /// truthfully give.
-    fn router_answer(&mut self, tc: &TestCase, seen: &SeenCall, success: bool) -> CallAnswer {
+    /// The command ends exactly as the answer says, read from the answer
+    /// alone: the same settlement (a receipt's own number included), and a
+    /// prompt's text comes back only for an ending that gives it back (R43,
+    /// R44). An answer that ends nothing settles nothing and gives no text.
+    fn check_settlement_matches_answer(
+        &self,
+        seen: &SeenCall,
+        answer: &CallAnswer,
+        effects: &[CommandEffect],
+        text_back_before: bool,
+    ) {
         let command_id = seen.command_id;
-        let choice = if success {
-            0
-        } else {
-            tc.draw(gs::integers::<u8>().max_value(3))
-        };
-        let refused = || CallAnswer::Refused(tc.draw(gs::sampled_from(REFUSALS.to_vec())));
-        match &seen.step {
-            CallStep::Submit
-            | CallStep::Interrupt
-            | CallStep::BodyRange
-            | CallStep::StageFinalize { .. } => match choice {
-                0 => self.world.arrive(command_id).map_or(
-                    CallAnswer::Refused(CommandRefusalReason::BadRequest),
-                    |receipt| CallAnswer::OnRecord { receipt },
-                ),
-                1 => refused(),
-                _ => {
-                    if tc.draw(gs::booleans()) {
-                        self.world.arrive(command_id);
-                    }
-                    CallAnswer::Unavailable
-                }
-            },
-            CallStep::Status => match (self.world.receipt(command_id), choice) {
-                (Some(receipt), 0 | 1) => CallAnswer::OnRecord { receipt },
-                (None, 0 | 1) => {
-                    self.world.retire(command_id);
-                    CallAnswer::NotAdmitted
-                }
-                (_, 2) => CallAnswer::CannotTellYet,
-                _ => CallAnswer::Unavailable,
-            },
-            CallStep::StageBegin { .. } => match choice {
-                0 | 1 => CallAnswer::Staging {
-                    stage_id: format!("stage-{}", command_id.0.as_u128()),
-                    expires_in: Duration::from_secs(
-                        tc.draw(gs::integers::<u64>().min_value(1).max_value(400)),
-                    ),
-                },
-                2 => refused(),
-                _ => CallAnswer::Unavailable,
-            },
-            CallStep::StagePiece { .. } => match choice {
-                0 | 1 => CallAnswer::PieceTaken,
-                2 => refused(),
-                _ => CallAnswer::Unavailable,
-            },
-            CallStep::StageCancel { .. } => match choice {
-                0 | 1 => {
-                    self.world.cancel(command_id);
-                    CallAnswer::StageCancelled
-                }
-                2 => refused(),
-                _ => CallAnswer::Unavailable,
-            },
-        }
+        let settled: Vec<CommandSettlement> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                CommandEffect::Settled {
+                    command_id: ended,
+                    settlement,
+                } if *ended == command_id => Some(*settlement),
+                _ => None,
+            })
+            .collect();
+        let text_back = effects.contains(&CommandEffect::ReturnTextToComposer { command_id });
+        let expected = expected_settlement(&seen.step, answer);
+        assert_eq!(
+            settled,
+            expected.into_iter().collect::<Vec<_>>(),
+            "{answer:?} to {:?} must end the command as the answer says",
+            seen.step
+        );
+        let gives_text = expected
+            .is_some_and(|settlement| !matches!(settlement, CommandSettlement::OnRecord { .. }));
+        assert_eq!(
+            text_back,
+            gives_text && self.oracle.is_prompt(command_id) && !text_back_before,
+            "text back must follow only a refusal, a retirement or a cancel"
+        );
     }
 
     /// Answers one call the oracle saw, and checks what the machine did.
@@ -220,12 +202,20 @@ impl CommandDriver {
         let Some(seen) = self.oracle.in_flight.remove(&call) else {
             return;
         };
-        let answer = self.router_answer(tc, &seen, success);
+        let answer = self.world.answer(tc, &seen, success);
         let command_id = seen.command_id;
+        let text_back_before = self.oracle.text_returned.contains(&command_id);
         match self.machine.on_answer(call, answer.clone(), self.now) {
             Ok(effects) => {
+                self.check_settlement_matches_answer(&seen, &answer, &effects, text_back_before);
                 self.oracle.observe_effects(&effects, &self.world);
                 let settled = self.oracle.settled.contains_key(&command_id);
+                if let (CallStep::StageBegin { .. }, CallAnswer::Staging { expires_in, .. }) =
+                    (&seen.step, &answer)
+                {
+                    self.oracle
+                        .observe_stage_opened(command_id, *expires_in, self.now);
+                }
                 // No answer of these proves the command's fate: it is unknown.
                 let fate_unknown = matches!(
                     (&seen.step, &answer),
@@ -451,18 +441,6 @@ impl CommandDriver {
     fn advance_clock(&mut self, tc: TestCase) {
         let step = tc.draw(gs::sampled_from(vec![1u64, 2_000, 10_000, 60_000, 300_000]));
         self.now = LinkInstant::from_millis(self.now.as_millis() + step);
-        let open_before: Vec<CommandId> = self
-            .oracle
-            .actions
-            .keys()
-            .filter(|command_id| {
-                matches!(
-                    self.machine.stages().phase(**command_id),
-                    Some(StagePhase::Open { .. })
-                )
-            })
-            .copied()
-            .collect();
         let status_in_flight: Vec<CommandId> = self
             .oracle
             .in_flight
@@ -471,7 +449,17 @@ impl CommandDriver {
             .map(|seen| seen.command_id)
             .collect();
         self.oracle.observe_clock(self.now);
+        let expired = self.oracle.observe_stage_expiry(self.now);
         let effects = self.machine.tick(self.now);
+        for command_id in expired {
+            // A36: the stage stopped and its room was released; the status
+            // question it is owed is checked when it is taken.
+            assert_eq!(
+                self.machine.stages().phase(command_id),
+                None,
+                "expired stage kept"
+            );
+        }
         self.oracle.observe_effects(&effects, &self.world);
         self.oracle.assert_text_due_came_back(self.now);
         if effects
@@ -487,17 +475,6 @@ impl CommandDriver {
                     Some(CommandState::Unreachable)
                 );
                 self.reached(&tc, "R43: status unreachable");
-            }
-        }
-        for command_id in open_before {
-            if self.machine.stages().phase(command_id).is_none()
-                && self.machine.state(command_id)
-                    == Some(CommandState::Unknown {
-                        cause: UnknownCause::StageAbandoned,
-                    })
-            {
-                self.oracle.unknown_ever.insert(command_id);
-                self.reached(&tc, "R50: a stage expired and its fate was asked");
             }
         }
     }

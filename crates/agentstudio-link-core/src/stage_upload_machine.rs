@@ -35,8 +35,15 @@ pub enum StagePhase {
         next_seq: u32,
         sent_bytes: usize,
     },
-    /// Every piece was taken; finalize is queued or on the link.
-    Finalizing { stage_id: String },
+    /// Every piece was taken and finalize is queued, not yet sent: still
+    /// staging, so a stop cancels it and its expiry still holds (A36, R49).
+    Finalizing {
+        stage_id: String,
+        expires_at: LinkInstant,
+    },
+    /// Finalize is on the link: whether the prompt is admitted is the
+    /// Router's to say; the call bound (A17) applies, not the expiry.
+    FinalizeSent { stage_id: String },
     /// A stop cancelled it; cancel is queued or on the link.
     Cancelling { stage_id: String },
 }
@@ -62,7 +69,8 @@ pub enum StageCancelOutcome {
     AwaitingBegin,
     /// The cancel to send.
     Cancel(CallStep),
-    /// Finalizing or already cancelling: the ordinary command rules apply.
+    /// Finalize has left, or already cancelling: the ordinary command rules
+    /// apply.
     Untouched,
 }
 
@@ -204,9 +212,9 @@ impl StageUploadMachine {
         let body_bytes = record.body_bytes;
         let StagePhase::Open {
             stage_id,
+            expires_at,
             next_seq,
             sent_bytes,
-            ..
         } = &mut record.phase
         else {
             return None;
@@ -215,6 +223,7 @@ impl StageUploadMachine {
             let stage_id = std::mem::take(stage_id);
             record.phase = StagePhase::Finalizing {
                 stage_id: stage_id.clone(),
+                expires_at: *expires_at,
             };
             return Some(CallStep::StageFinalize { stage_id });
         }
@@ -230,11 +239,22 @@ impl StageUploadMachine {
         Some(step)
     }
 
+    /// The finalize the stage handed out has left on the link: from now on
+    /// a stop or the expiry leaves it to the ordinary command rules.
+    pub fn finalize_sent(&mut self, command_id: CommandId) {
+        if let Some(record) = self.stages.get_mut(&command_id)
+            && let StagePhase::Finalizing { stage_id, .. } = &mut record.phase
+        {
+            let stage_id = std::mem::take(stage_id);
+            record.phase = StagePhase::FinalizeSent { stage_id };
+        }
+    }
+
     /// A stop for this command's stage (R49): a stage still staging (open,
-    /// or its finalize not yet sent) is cancelled and its room released at
-    /// once; one whose finalize has left is left to the ordinary command
-    /// rules.
-    pub fn cancel(&mut self, command_id: CommandId, finalize_sent: bool) -> StageCancelOutcome {
+    /// or its finalize queued and not sent) is cancelled and its room
+    /// released at once; one whose finalize has left is left to the
+    /// ordinary command rules.
+    pub fn cancel(&mut self, command_id: CommandId) -> StageCancelOutcome {
         let Some(record) = self.stages.get_mut(&command_id) else {
             return StageCancelOutcome::NotStaged;
         };
@@ -243,18 +263,14 @@ impl StageUploadMachine {
                 *cancel_requested = true;
                 StageCancelOutcome::AwaitingBegin
             }
-            StagePhase::Open { stage_id, .. } | StagePhase::Finalizing { stage_id }
-                if !finalize_sent =>
-            {
+            StagePhase::Open { stage_id, .. } | StagePhase::Finalizing { stage_id, .. } => {
                 let stage_id = std::mem::take(stage_id);
                 record.phase = StagePhase::Cancelling {
                     stage_id: stage_id.clone(),
                 };
                 StageCancelOutcome::Cancel(CallStep::StageCancel { stage_id })
             }
-            StagePhase::Open { .. }
-            | StagePhase::Finalizing { .. }
-            | StagePhase::Cancelling { .. } => {
+            StagePhase::FinalizeSent { .. } | StagePhase::Cancelling { .. } => {
                 return StageCancelOutcome::Untouched;
             }
         };
@@ -263,17 +279,22 @@ impl StageUploadMachine {
         outcome
     }
 
-    /// Open stages whose expiry has come: forgotten and released; their
-    /// commands are returned so their fate can be asked.
+    /// Stages still staging (open, or finalize queued and not sent) whose
+    /// expiry has come: forgotten and released; their commands are returned
+    /// so their fate can be asked.
     pub fn expire(&mut self, now: LinkInstant) -> Vec<CommandId> {
-        let expired: Vec<CommandId> = self
-            .stages
-            .iter()
-            .filter(|(_, record)| {
-                matches!(record.phase, StagePhase::Open { expires_at, .. } if now.has_reached(expires_at))
-            })
-            .map(|(command_id, _)| *command_id)
-            .collect();
+        let expired: Vec<CommandId> =
+            self.stages
+                .iter()
+                .filter(|(_, record)| match record.phase {
+                    StagePhase::Open { expires_at, .. }
+                    | StagePhase::Finalizing { expires_at, .. } => now.has_reached(expires_at),
+                    StagePhase::AwaitingBegin { .. }
+                    | StagePhase::FinalizeSent { .. }
+                    | StagePhase::Cancelling { .. } => false,
+                })
+                .map(|(command_id, _)| *command_id)
+                .collect();
         for command_id in &expired {
             self.forget(*command_id);
         }

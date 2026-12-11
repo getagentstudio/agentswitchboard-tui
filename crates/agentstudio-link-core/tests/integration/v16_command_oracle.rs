@@ -5,11 +5,20 @@
 //! The oracle sees only what crossed the link, the effects and the clock.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use agentstudio_link_core::LinkInstant;
-use agentstudio_link_core::{CallStep, CommandAction, CommandEffect, CommandId, CommandSettlement};
-use agentstudio_link_wire::wire_limits::{COMMAND_INLINE_MAX_BYTES, STAGE_PIECE_MAX_BYTES};
-use agentstudio_link_wire::{CommandPriority, EventNumber, RequestId, SessionRef};
+use agentstudio_link_core::{
+    CallAnswer, CallStep, CommandAction, CommandEffect, CommandId, CommandSettlement,
+};
+use agentstudio_link_wire::wire_limits::{
+    COMMAND_INLINE_MAX_BYTES, STAGE_EXPIRY_LIMIT, STAGE_PIECE_MAX_BYTES,
+};
+use agentstudio_link_wire::{
+    CommandPriority, CommandRefusalReason, EventNumber, RequestId, SessionRef,
+};
+use hegel::TestCase;
+use hegel::generators as gs;
 
 /// The scripted Router: what it saved, retired and cancelled.
 #[derive(Debug, Default)]
@@ -59,6 +68,101 @@ impl RouterWorld {
             .map(|(count, _)| *count)
             .max()
             .unwrap_or(0)
+    }
+
+    /// The Router's answer to one call: the success, or any answer it could
+    /// truthfully give from what it holds.
+    pub fn answer(&mut self, tc: &TestCase, seen: &SeenCall, success: bool) -> CallAnswer {
+        let command_id = seen.command_id;
+        let choice = if success {
+            0
+        } else {
+            tc.draw(gs::integers::<u8>().max_value(3))
+        };
+        let refused = || CallAnswer::Refused(tc.draw(gs::sampled_from(REFUSALS.to_vec())));
+        match &seen.step {
+            CallStep::Submit
+            | CallStep::Interrupt
+            | CallStep::BodyRange
+            | CallStep::StageFinalize { .. } => match choice {
+                0 => self.arrive(command_id).map_or(
+                    CallAnswer::Refused(CommandRefusalReason::BadRequest),
+                    |receipt| CallAnswer::OnRecord { receipt },
+                ),
+                1 => refused(),
+                _ => {
+                    if tc.draw(gs::booleans()) {
+                        self.arrive(command_id);
+                    }
+                    CallAnswer::Unavailable
+                }
+            },
+            CallStep::Status => match (self.receipt(command_id), choice) {
+                (Some(receipt), 0 | 1) => CallAnswer::OnRecord { receipt },
+                (None, 0 | 1) => {
+                    self.retire(command_id);
+                    CallAnswer::NotAdmitted
+                }
+                (_, 2) => CallAnswer::CannotTellYet,
+                _ => CallAnswer::Unavailable,
+            },
+            CallStep::StageBegin { .. } => match choice {
+                0 | 1 => CallAnswer::Staging {
+                    stage_id: format!("stage-{}", command_id.0.as_u128()),
+                    expires_in: Duration::from_secs(
+                        tc.draw(gs::integers::<u64>().min_value(1).max_value(400)),
+                    ),
+                },
+                2 => refused(),
+                _ => CallAnswer::Unavailable,
+            },
+            CallStep::StagePiece { .. } => match choice {
+                0 | 1 => CallAnswer::PieceTaken,
+                2 => refused(),
+                _ => CallAnswer::Unavailable,
+            },
+            CallStep::StageCancel { .. } => match choice {
+                0 | 1 => {
+                    self.cancel(command_id);
+                    CallAnswer::StageCancelled
+                }
+                2 => refused(),
+                _ => CallAnswer::Unavailable,
+            },
+        }
+    }
+}
+
+const REFUSALS: [CommandRefusalReason; 3] = [
+    CommandRefusalReason::NotAdmitted,
+    CommandRefusalReason::BadRequest,
+    CommandRefusalReason::NoRoom,
+];
+
+/// How the rules say an answer ends its call's command, read from the
+/// answer alone (R43, R44, R49): `None` when the answer ends nothing.
+pub fn expected_settlement(step: &CallStep, answer: &CallAnswer) -> Option<CommandSettlement> {
+    match (step, answer) {
+        (
+            CallStep::Submit
+            | CallStep::Interrupt
+            | CallStep::BodyRange
+            | CallStep::Status
+            | CallStep::StageFinalize { .. },
+            CallAnswer::OnRecord { receipt },
+        ) => Some(CommandSettlement::OnRecord { receipt: *receipt }),
+        (CallStep::Status, CallAnswer::NotAdmitted) => Some(CommandSettlement::NotAdmitted),
+        (CallStep::StageCancel { .. }, CallAnswer::StageCancelled) => {
+            Some(CommandSettlement::Cancelled)
+        }
+        (
+            CallStep::Submit
+            | CallStep::Interrupt
+            | CallStep::BodyRange
+            | CallStep::StageBegin { .. },
+            CallAnswer::Refused(reason),
+        ) => Some(CommandSettlement::Refused(*reason)),
+        _ => None,
     }
 }
 
@@ -112,11 +216,55 @@ pub struct CommandOracle {
     /// Stages a stop reached before finalize: no piece or finalize after.
     pub stopped_stages: BTreeSet<CommandId>,
     pub in_flight: BTreeMap<RequestId, SeenCall>,
+    /// When each stage the Router opened expires: its expiry from begin's
+    /// answer, never past the ceiling (A36).
+    stage_expiry: BTreeMap<CommandId, LinkInstant>,
+    /// Stages that expired while still staging: each is owed one status
+    /// question, observed as a call before it counts (R43, R50).
+    pub expiry_status_owed: BTreeSet<CommandId>,
 }
 
 impl CommandOracle {
     pub fn sent_any(&self, command_id: CommandId) -> bool {
         self.sent.iter().any(|(sent, _)| *sent == command_id)
+    }
+
+    /// Begin was answered "staging" at `now`: the stage expires at the
+    /// Router's expiry, never past the ceiling (A36).
+    pub fn observe_stage_opened(
+        &mut self,
+        command_id: CommandId,
+        expires_in: Duration,
+        now: LinkInstant,
+    ) {
+        self.stage_expiry
+            .insert(command_id, now.after(expires_in.min(STAGE_EXPIRY_LIMIT)));
+    }
+
+    /// The clock reached `now`: every stage still staging (opened, not
+    /// stopped, finalize not sent, fate not unknown, not ended) whose expiry
+    /// has come stops, its room is released, and it is owed a status
+    /// question. Returns those stages. Call after `observe_clock`.
+    pub fn observe_stage_expiry(&mut self, now: LinkInstant) -> Vec<CommandId> {
+        let expired: Vec<CommandId> = self
+            .stage_expiry
+            .iter()
+            .filter(|(command_id, expires_at)| {
+                now.has_reached(**expires_at)
+                    && !self.settled.contains_key(command_id)
+                    && !self.unknown_ever.contains(command_id)
+                    && !self.stopped_stages.contains(command_id)
+                    && !self.sent_step(**command_id, SendKey::Finalize)
+            })
+            .map(|(command_id, _)| *command_id)
+            .collect();
+        for command_id in &expired {
+            self.stage_expiry.remove(command_id);
+            self.unknown_ever.insert(*command_id);
+            self.urgent_waiting.insert(*command_id);
+            self.expiry_status_owed.insert(*command_id);
+        }
+        expired
     }
 
     fn sent_step(&self, command_id: CommandId, key: SendKey) -> bool {
@@ -336,6 +484,7 @@ impl CommandOracle {
                     );
                     self.urgent_waiting.remove(command_id);
                     self.dropped_unasked.remove(command_id);
+                    self.expiry_status_owed.remove(command_id);
                     self.in_flight
                         .retain(|_, seen| seen.command_id != *command_id);
                 }
