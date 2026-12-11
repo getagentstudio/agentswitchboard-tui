@@ -45,6 +45,8 @@ pub struct MuxTransport {
     send_credit: BTreeMap<u64, usize>,
     stopped_by_peer: BTreeSet<u64>,
     outbound: VecDeque<MuxFrame>,
+    /// Streams the far end lets this side open, when a case limits them.
+    peer_streams_limit: Option<u64>,
 }
 
 impl MuxTransport {
@@ -84,6 +86,11 @@ impl MuxTransport {
         }
     }
 
+    /// Lets the far end allow `limit` more streams (`None`: plenty).
+    pub fn limit_peer_streams(&mut self, limit: Option<u64>) {
+        self.peer_streams_limit = limit;
+    }
+
     pub fn take_outbound(&mut self) -> Vec<MuxFrame> {
         self.outbound.drain(..).collect()
     }
@@ -99,7 +106,7 @@ impl LinkTransport for MuxTransport {
     }
 
     fn peer_streams_left(&self) -> u64 {
-        1_000
+        self.peer_streams_limit.unwrap_or(1_000)
     }
 
     fn stream_send(

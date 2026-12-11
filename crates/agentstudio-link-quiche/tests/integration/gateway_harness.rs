@@ -130,6 +130,16 @@ impl Connection {
             .count()
     }
 
+    /// The streams the gateway asked follows on, oldest first.
+    pub(crate) fn follow_asks(&mut self) -> Vec<u64> {
+        self.collect_sent();
+        self.sent
+            .iter()
+            .filter(|(_, message)| matches!(message, LinkMessage::FollowRequest(_)))
+            .map(|(stream, _)| *stream)
+            .collect()
+    }
+
     /// How many page requests the gateway has sent on this connection.
     pub(crate) fn pages_asked(&mut self) -> usize {
         self.collect_sent();

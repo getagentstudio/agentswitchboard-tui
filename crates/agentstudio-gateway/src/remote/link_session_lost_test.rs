@@ -11,7 +11,7 @@ use futures_util::FutureExt;
 
 use super::tests::{ScriptedLink, link_session};
 use super::*;
-use crate::remote::link_page_calls::tests::target;
+use crate::remote::link_page_calls::tests::{carried, fixture, target};
 use crate::remote::link_session_addresses::FixedLinkSessions;
 
 fn newest() -> SourcePageRequest {
@@ -203,4 +203,102 @@ async fn once_the_links_outputs_end_every_later_ask_fails_at_once_with_nothing_a
     let sent_commands: Vec<GatewayCommand> =
         std::iter::from_fn(|| commands.try_recv().ok()).collect();
     assert_eq!(page_asks(&sent_commands), 0);
+}
+
+fn watch_target() -> ObserveArguments {
+    ObserveArguments {
+        target: target(),
+        timeout_seconds: 30,
+        max_events: 50,
+        max_bytes: 1024 * 1024,
+        after_sequence: None,
+        epoch: None,
+    }
+}
+
+fn opens_follow(commands: &[GatewayCommand]) -> bool {
+    commands
+        .iter()
+        .any(|command| matches!(command, GatewayCommand::OpenFollow { .. }))
+}
+
+#[tokio::test]
+async fn a_loss_right_after_the_newest_page_ends_the_observation_unavailable_with_no_follow() {
+    // Arrange: an observation waiting on its newest page.
+    let mut link = ScriptedLink::new();
+    let source = link.source.clone();
+    let observing = tokio::spawn(async move {
+        source
+            .observe(watch_target(), CancellationToken::new())
+            .await
+    });
+    let asked = link.page_asked().await;
+
+    // Act: the page is answered and the connection lost, both before the observation
+    // takes its page and opens the follow.
+    link.hand_on(GatewayOutput::PagePublished {
+        request: asked.request_id,
+        connection: ConnectionNumber(1),
+        page: carried(&fixture("newest-page")),
+    });
+    link.hand_on(GatewayOutput::ConnectionLost {
+        connection: ConnectionNumber(1),
+    });
+    let observed = observing.await.unwrap();
+
+    // Assert
+    assert!(
+        matches!(observed, Err(SessionSourceError::Unavailable)),
+        "the observation went on after the loss"
+    );
+    assert!(lock(&link.source.routes).follow.is_none());
+    assert!(!opens_follow(&link.sent_since()));
+}
+
+#[tokio::test]
+async fn outputs_ending_right_after_the_newest_page_end_the_observation_unavailable() {
+    // Arrange: a link whose outputs the test can end, and an observation waiting on its
+    // newest page.
+    let (sent, mut commands) = mpsc::unbounded_channel();
+    let (outputs, handed_on) = mpsc::unbounded_channel::<GatewayOutput>();
+    let handed_on = stream::unfold(handed_on, |mut handed_on| async move {
+        handed_on.recv().await.map(|output| (output, handed_on))
+    });
+    let source = Arc::new(LinkSessionSource::new(
+        Arc::new(move |command| {
+            let _ = sent.send(command);
+        }),
+        handed_on,
+        Arc::new(FixedLinkSessions::new([(target(), link_session())])),
+    ));
+    let observer = source.clone();
+    let observing = tokio::spawn(async move {
+        observer
+            .observe(watch_target(), CancellationToken::new())
+            .await
+    });
+    let Some(GatewayCommand::RequestPage(asked)) = commands.recv().await else {
+        panic!("the newest page ask");
+    };
+
+    // Act: the page is answered, then the link's outputs end.
+    outputs
+        .send(GatewayOutput::PagePublished {
+            request: asked.request_id,
+            connection: ConnectionNumber(1),
+            page: carried(&fixture("newest-page")),
+        })
+        .unwrap();
+    drop(outputs);
+    let observed = observing.await.unwrap();
+
+    // Assert
+    assert!(
+        matches!(observed, Err(SessionSourceError::Unavailable)),
+        "the observation went on after the link was gone"
+    );
+    assert!(lock(&source.routes).follow.is_none());
+    let sent_commands: Vec<GatewayCommand> =
+        std::iter::from_fn(|| commands.try_recv().ok()).collect();
+    assert!(!opens_follow(&sent_commands));
 }

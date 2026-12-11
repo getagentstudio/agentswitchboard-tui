@@ -36,26 +36,39 @@ impl GatewayLink {
             self.drop_stale(transport);
             return;
         }
-        if packet_arrived && current {
-            self.far_end_heard(number);
-        }
         for stream_id in transport.readable() {
             self.read_stream(number, stream_id, transport);
+        }
+        // After the packet's own frames: an ending it carries starts the next
+        // attempt first, and that attempt is not heard by the same packet.
+        if packet_arrived && self.connection.current() == Some(number) {
+            self.far_end_heard(number);
         }
         self.update_tracked();
     }
 
     /// A packet from the far end arrived on `number`. When the follow's
-    /// attempt was asked for on this connection in an earlier turn, the far
-    /// end is alive after the ask, so the attempt is open even before its
-    /// first frame: a follow after a page carries nothing while its session
-    /// is quiet, and an idle watch is never taken for a silent link.
+    /// current attempt was asked for on this connection and its ask has left
+    /// for the transport, the far end is alive after the ask, so the attempt
+    /// is open even before its first frame: a follow after a page carries
+    /// nothing while its session is quiet, and an idle watch is never taken
+    /// for a silent link. An attempt not asked for yet (its open deferred) or
+    /// whose ask still waits in the outbound queue is not heard.
     fn far_end_heard(&mut self, number: ConnectionNumber) {
-        if let Some(follow) = self.follow.as_mut()
-            && follow
-                .stream
-                .is_some_and(|(stream_number, _)| stream_number == number)
-        {
+        let Some(follow) = self.follow.as_mut() else {
+            return;
+        };
+        if follow.pending_open.is_some() {
+            return;
+        }
+        let Some((stream_number, stream_id)) = follow.stream else {
+            return;
+        };
+        let ask_still_queued = self
+            .connections
+            .get(&number)
+            .is_some_and(|streams| streams.outbound.contains_key(&stream_id));
+        if stream_number == number && !ask_still_queued {
             follow.machine.on_attempt_heard();
         }
     }

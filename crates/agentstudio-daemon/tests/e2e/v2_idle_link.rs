@@ -49,6 +49,15 @@ async fn v2_an_open_follow_on_a_quiet_session_outlives_the_first_frame_limit() {
     let as_of: u64 = reply["body"]["asOf"].as_str().unwrap().parse().unwrap();
     scene.open_follow(QUIET, as_of);
     follow_open(&scene, QUIET).await;
+    // Receipt barrier: the Router holds the follow, so its ask has left the
+    // gateway; a page answered now reaches the gateway in packets read after
+    // that, so the gateway has heard the far end before the clock moves.
+    let packet_reads_before = scene.gateway.stats().packet_reads;
+    scene
+        .raw_call(2, QUIET, RouterReadTool::Page, NEWEST_TWENTY)
+        .await
+        .reply();
+    assert!(scene.gateway.stats().packet_reads > packet_reads_before);
 
     // Act: the session stays quiet past the first-frame limit, then gets an event.
     scene.advance(FOLLOW_FIRST_FRAME_LIMIT + Duration::from_secs(1));

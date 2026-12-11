@@ -450,6 +450,10 @@ impl SessionSource for LinkSessionSource {
         // the routes lock, so it is ordered against any lease's close.
         {
             let mut routes = lock(&self.routes);
+            // A loss between the page and here would never reach this follow.
+            if routes.serving != LinkServing::Serving {
+                return Err(SessionSourceError::Unavailable);
+            }
             routes.follow_with(FollowRoute {
                 id,
                 opening_after: Some(after),
