@@ -18,6 +18,16 @@ fn the_control_reserve_follows_from_the_fixed_windows() {
 }
 
 #[test]
+fn command_limits_are_the_design_values() {
+    assert_eq!(COMMAND_CALL_LIMIT, Duration::from_secs(10), "A17");
+    assert_eq!(COMMAND_INLINE_MAX_BYTES, 393_216, "A19: 384 KiB");
+    assert_eq!(STAGE_PIECE_MAX_BYTES, 16_384, "R50, D18: 16 KiB");
+    assert_eq!(STAGE_EXPIRY_LIMIT, Duration::from_secs(300), "A36");
+    assert_eq!(COMMAND_QUEUE_MAX_ENTRIES, 32, "A18");
+    assert_eq!(COMMAND_QUEUE_MAX_BYTES, 4_194_304, "A18: 4 MiB");
+}
+
+#[test]
 fn tracked_memory_limits_match_a6() {
     assert_eq!(GATEWAY_TRACKED_MEMORY_BYTES, 3 * 1024 * 1024);
     assert_eq!(DAEMON_TRACKED_MEMORY_BYTES, 4_718_592);

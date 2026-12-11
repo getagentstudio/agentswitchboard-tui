@@ -1,0 +1,297 @@
+//! Pinned command-machine cases, one per rule the generated V16 campaign
+//! (`tests/integration/v16_commands.rs`) also drives.
+
+use std::time::Duration;
+
+use agentstudio_link_wire::wire_limits::COMMAND_INLINE_MAX_BYTES;
+use agentstudio_link_wire::{CommandRefusalReason, EventNumber};
+use uuid::Uuid;
+
+use super::*;
+use crate::command_call_types::{AnswerRefusal, CallAnswer};
+
+const MIB: usize = 1024 * 1024;
+
+fn command(n: u128) -> CommandId {
+    CommandId(Uuid::from_u128(n))
+}
+
+fn session() -> SessionRef {
+    SessionRef {
+        session_id: "a".to_owned(),
+        history: 1,
+    }
+}
+
+fn at(millis: u64) -> LinkInstant {
+    LinkInstant::from_millis(millis)
+}
+
+fn prompt(body_bytes: usize) -> CommandAction {
+    CommandAction::Prompt { body_bytes }
+}
+
+fn connected() -> CommandCallMachine {
+    let mut machine = CommandCallMachine::new(64 * MIB);
+    machine.connection_up();
+    machine
+}
+
+fn submit(machine: &mut CommandCallMachine, n: u128, action: CommandAction) -> Vec<CommandEffect> {
+    machine
+        .submit(
+            command(n),
+            session(),
+            action,
+            ContentFingerprint(u64::try_from(n).unwrap()),
+        )
+        .unwrap()
+}
+
+/// Opens a staged prompt and answers begin; returns its first piece's call.
+fn staged(machine: &mut CommandCallMachine, n: u128, body_bytes: usize) -> OutboundCall {
+    submit(machine, n, prompt(body_bytes));
+    let begin = machine.next_call(at(0)).unwrap();
+    assert!(matches!(begin.step, CallStep::StageBegin { .. }));
+    let staging = CallAnswer::Staging {
+        stage_id: "stage-1".to_owned(),
+        expires_in: Duration::from_secs(60),
+    };
+    machine.on_answer(begin.call, staging, at(1)).unwrap();
+    machine.next_call(at(2)).unwrap()
+}
+
+#[test]
+fn a_dropped_link_never_resends_and_the_next_connection_asks_what_happened() {
+    let mut machine = connected();
+    submit(&mut machine, 1, prompt(10));
+    let sent = machine.next_call(at(0)).unwrap();
+    assert_eq!(sent.step, CallStep::Submit);
+    machine.connection_lost();
+    assert_eq!(
+        machine.state(command(1)),
+        Some(CommandState::Unknown {
+            cause: UnknownCause::LinkDropped
+        })
+    );
+    assert_eq!(machine.next_call(at(1)), None, "nothing leaves while down");
+    machine.connection_up();
+    let asked = machine.next_call(at(2)).unwrap();
+    assert_eq!(asked.step, CallStep::Status, "a question, never a resend");
+    assert_eq!(machine.next_call(at(3)), None);
+    let effects = machine
+        .on_answer(asked.call, CallAnswer::NotAdmitted, at(4))
+        .unwrap();
+    assert_eq!(
+        effects,
+        vec![
+            CommandEffect::ReturnTextToComposer {
+                command_id: command(1)
+            },
+            CommandEffect::Settled {
+                command_id: command(1),
+                settlement: CommandSettlement::NotAdmitted
+            },
+        ]
+    );
+    assert_eq!(
+        machine.submit(command(1), session(), prompt(10), ContentFingerprint(1)),
+        Err(SubmitRefusal::AlreadySettled)
+    );
+}
+
+#[test]
+fn an_unanswered_call_at_the_bound_gives_the_text_back_and_a_late_receipt_still_settles() {
+    let mut machine = connected();
+    submit(&mut machine, 1, prompt(10));
+    let sent = machine.next_call(at(0)).unwrap();
+    assert!(machine.tick(at(9_999)).is_empty());
+    assert_eq!(
+        machine.tick(at(10_000)),
+        vec![CommandEffect::ReturnTextToComposer {
+            command_id: command(1)
+        }]
+    );
+    assert_eq!(
+        machine.state(command(1)),
+        Some(CommandState::Unknown {
+            cause: UnknownCause::CallBoundPassed
+        })
+    );
+    assert!(
+        machine.tick(at(20_000)).is_empty(),
+        "the text goes back once"
+    );
+    let receipt = EventNumber(41);
+    assert_eq!(
+        machine
+            .on_answer(sent.call, CallAnswer::OnRecord { receipt }, at(20_001))
+            .unwrap(),
+        vec![CommandEffect::Settled {
+            command_id: command(1),
+            settlement: CommandSettlement::OnRecord { receipt }
+        }]
+    );
+}
+
+#[test]
+fn an_interrupt_goes_ahead_of_queued_prompts_and_pieces() {
+    let mut machine = connected();
+    let first_piece = staged(&mut machine, 1, COMMAND_INLINE_MAX_BYTES + 1);
+    machine
+        .on_answer(first_piece.call, CallAnswer::PieceTaken, at(3))
+        .unwrap();
+    submit(&mut machine, 2, prompt(10));
+    submit(&mut machine, 3, CommandAction::Interrupt);
+    assert_eq!(machine.next_call(at(4)).unwrap().step, CallStep::Interrupt);
+}
+
+#[test]
+fn an_interrupt_cancels_the_sessions_open_stage_and_its_text_comes_back() {
+    let mut machine = connected();
+    let piece = staged(&mut machine, 1, 2 * MIB);
+    assert!(machine.stages().reserved_bytes() > 0);
+    let effects = submit(&mut machine, 2, CommandAction::Interrupt);
+    assert_eq!(
+        effects,
+        vec![CommandEffect::CancelOpenStages { session: session() }]
+    );
+    assert_eq!(machine.stages().reserved_bytes(), 0, "released at once");
+    assert_eq!(machine.next_call(at(3)).unwrap().step, CallStep::Interrupt);
+    // The piece on the link is answered; no more pieces follow it.
+    machine
+        .on_answer(piece.call, CallAnswer::PieceTaken, at(4))
+        .unwrap();
+    let cancel = machine.next_call(at(5)).unwrap();
+    assert_eq!(
+        cancel.step,
+        CallStep::StageCancel {
+            stage_id: "stage-1".to_owned()
+        }
+    );
+    assert_eq!(machine.next_call(at(6)), None);
+    assert_eq!(
+        machine
+            .on_answer(cancel.call, CallAnswer::StageCancelled, at(7))
+            .unwrap(),
+        vec![
+            CommandEffect::ReturnTextToComposer {
+                command_id: command(1)
+            },
+            CommandEffect::Settled {
+                command_id: command(1),
+                settlement: CommandSettlement::Cancelled
+            },
+        ]
+    );
+}
+
+/// The V16 campaign's first red (seed 1592590339): a stop after the last
+/// piece, with finalize queued and not sent, let finalize go up.
+#[test]
+fn a_stop_with_finalize_queued_but_not_sent_cancels_the_stage_instead() {
+    let mut machine = connected();
+    let mut call = staged(&mut machine, 1, COMMAND_INLINE_MAX_BYTES + 1);
+    loop {
+        machine
+            .on_answer(call.call, CallAnswer::PieceTaken, at(3))
+            .unwrap();
+        if matches!(
+            machine.stages().phase(command(1)),
+            Some(StagePhase::Finalizing { .. })
+        ) {
+            break; // the last piece was taken; finalize is queued, not sent
+        }
+        call = machine.next_call(at(3)).unwrap();
+    }
+    submit(&mut machine, 2, CommandAction::Interrupt);
+    let taken: Vec<CallStep> = std::iter::from_fn(|| machine.next_call(at(4)))
+        .map(|out| out.step)
+        .collect();
+    assert_eq!(
+        taken,
+        vec![
+            CallStep::Interrupt,
+            CallStep::StageCancel {
+                stage_id: "stage-1".to_owned()
+            }
+        ],
+        "no finalize after a stop while it was still queued"
+    );
+}
+
+#[test]
+fn the_same_id_with_other_content_is_refused_and_with_the_same_content_sends_nothing() {
+    let mut machine = connected();
+    submit(&mut machine, 1, prompt(10));
+    assert_eq!(
+        machine.submit(command(1), session(), prompt(11), ContentFingerprint(1)),
+        Err(SubmitRefusal::ConflictingContent)
+    );
+    assert_eq!(
+        machine.submit(command(1), session(), prompt(10), ContentFingerprint(1)),
+        Ok(Vec::new())
+    );
+    assert!(machine.next_call(at(0)).is_some());
+    assert_eq!(machine.next_call(at(1)), None, "sent once");
+}
+
+#[test]
+fn the_status_question_answers_cannot_tell_yet_and_unreachable_without_concluding() {
+    let mut machine = connected();
+    submit(&mut machine, 1, prompt(10));
+    machine.next_call(at(0)).unwrap();
+    machine.tick(at(10_000));
+    machine.ask_status(command(1)).unwrap();
+    let asked = machine.next_call(at(10_001)).unwrap();
+    machine
+        .on_answer(asked.call, CallAnswer::CannotTellYet, at(10_002))
+        .unwrap();
+    assert_eq!(machine.state(command(1)), Some(CommandState::CannotTellYet));
+    machine.ask_status(command(1)).unwrap();
+    machine.next_call(at(10_003)).unwrap();
+    machine.tick(at(20_003));
+    assert_eq!(machine.state(command(1)), Some(CommandState::Unreachable));
+    assert_eq!(machine.queued_calls(), 0, "nothing is resent by itself");
+}
+
+#[test]
+fn a_refusal_before_the_router_settles_and_gives_the_text_back() {
+    let mut machine = connected();
+    submit(&mut machine, 1, prompt(10));
+    let sent = machine.next_call(at(0)).unwrap();
+    let refused = CallAnswer::Refused(CommandRefusalReason::NotAdmitted);
+    assert_eq!(
+        machine.on_answer(sent.call, refused, at(1)).unwrap(),
+        vec![
+            CommandEffect::ReturnTextToComposer {
+                command_id: command(1)
+            },
+            CommandEffect::Settled {
+                command_id: command(1),
+                settlement: CommandSettlement::Refused(CommandRefusalReason::NotAdmitted)
+            },
+        ]
+    );
+    assert_eq!(machine.live_commands(), 0);
+    assert_eq!(machine.calls_in_flight(), 0);
+}
+
+#[test]
+fn an_answer_that_does_not_fit_its_step_changes_nothing() {
+    let mut machine = connected();
+    submit(&mut machine, 1, prompt(10));
+    let sent = machine.next_call(at(0)).unwrap();
+    assert_eq!(
+        machine.on_answer(sent.call, CallAnswer::PieceTaken, at(1)),
+        Err(AnswerRefusal::UnexpectedAnswer)
+    );
+    assert!(matches!(
+        machine.state(command(1)),
+        Some(CommandState::InFlight { .. })
+    ));
+    assert_eq!(
+        machine.on_answer(RequestId(999), CallAnswer::PieceTaken, at(1)),
+        Err(AnswerRefusal::UnknownCall)
+    );
+}

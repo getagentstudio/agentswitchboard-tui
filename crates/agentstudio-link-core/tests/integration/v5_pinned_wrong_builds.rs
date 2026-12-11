@@ -282,7 +282,12 @@ fn wrong_build_credit_ledger_fails_the_message_list_has_no_allowance_message() {
             // The ticket authorizes reads; it grants no flow allowance.
             | LinkMessage::PresentWorkspaceTicket(_)
             | LinkMessage::WorkspaceTicketAccepted { .. }
-            | LinkMessage::WorkspaceTicketRefused(_) => false,
+            | LinkMessage::WorkspaceTicketRefused(_)
+            // A command call, piece and reply carry Router bytes and a call
+            // number; none grants or repays an allowance (M4).
+            | LinkMessage::CommandCall(_)
+            | LinkMessage::CommandPiece(_)
+            | LinkMessage::CommandReply(_) => false,
         }
     }
     assert!(!carries_allowance(&LinkMessage::Hello));
