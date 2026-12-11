@@ -6,7 +6,9 @@ use agentstudio_link_core::{
     Coverage, FollowEffect, FollowMachine, LinkInstant, OfferMachine, PageEffect, PageKind,
     PageTable, StreamRef, WitnessAnswer, WitnessVerdict,
 };
-use agentstudio_link_wire::wire_limits::{LIVE_OFFERS_BEFORE_PAGE_TURN, PAGE_DEADLINE};
+use agentstudio_link_wire::wire_limits::{
+    LIVE_OFFERS_BEFORE_PAGE_TURN, PAGE_DEADLINE, UPWARD_STREAM_SLOTS,
+};
 use agentstudio_link_wire::{
     CheckedPage, ConnectionNumber, EventNumber, FollowEnd, LinkMessage, PageEnd, RequestId,
     RouterFrame, ScreenFocus, SessionRef, StreamKind, StreamRefusal, SwitchNumber,
@@ -246,15 +248,22 @@ fn wrong_build_advance_past_a_missing_report_fails_markers_5_and_7_advance_to_5(
 
 #[test]
 fn wrong_build_command_mutation_fails_a_command_stream_changes_nothing() {
+    // A command stream past the upward slots changes nothing (M4).
     let mut offers = OfferMachine::new();
     offers.open_lane(0, StreamKind::Control, None).unwrap();
     offers.enqueue(0, vec![1, 2, 3]);
+    for slot in 0..UPWARD_STREAM_SLOTS as u64 {
+        offers
+            .open_lane(4 + 4 * slot, StreamKind::Command, None)
+            .unwrap();
+    }
     let tracked = offers.tracked_bytes();
     assert_eq!(
-        offers.open_lane(4, StreamKind::Command, None),
-        Err(StreamRefusal::CommandStreamReservedInM3)
+        offers.open_lane(400, StreamKind::Command, None),
+        Err(StreamRefusal::CommandStreamsFull)
     );
-    assert!(!offers.has_lane(4));
+    assert!(!offers.has_lane(400));
+    assert_eq!(offers.command_lanes(), UPWARD_STREAM_SLOTS);
     assert_eq!(offers.tracked_bytes(), tracked);
     assert_eq!(offers.refused_commands(), 1);
 }

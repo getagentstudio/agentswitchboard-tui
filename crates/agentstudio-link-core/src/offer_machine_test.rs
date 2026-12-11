@@ -131,16 +131,42 @@ fn a_lane_is_off_a_frame_boundary_only_while_part_of_a_frame_waits() {
 }
 
 #[test]
-fn a_command_stream_is_refused_and_changes_nothing() {
+fn a_command_reply_goes_at_rank_one_ahead_of_the_screen() {
     let mut machine = machine_with_lanes();
+    machine.enqueue(SCREEN_LIVE, vec![1; 10]);
+    machine.enqueue(SCREEN_PAGE, vec![2; 10]);
+    machine
+        .open_lane(40, StreamKind::Command, Some(session("other")))
+        .unwrap();
+    machine.enqueue(40, vec![3; 10]);
+
+    let plan = machine.turn(|_| true);
+
+    assert_eq!(plan.writes[0].stream_id, 40);
+    assert_eq!(plan.writes[0].class, OfferClass::Control);
+    assert!(!plan.writes[0].history);
+    assert_eq!(plan.writes[1].stream_id, SCREEN_LIVE);
+}
+
+#[test]
+fn a_command_stream_past_the_upward_slots_is_refused_and_changes_nothing() {
+    let mut machine = machine_with_lanes();
+    for slot in 0..UPWARD_STREAM_SLOTS as u64 {
+        machine
+            .open_lane(40 + 4 * slot, StreamKind::Command, None)
+            .unwrap();
+    }
     let before = format!("{machine:?}");
     assert_eq!(
-        machine.open_lane(40, StreamKind::Command, None),
-        Err(StreamRefusal::CommandStreamReservedInM3)
+        machine.open_lane(100, StreamKind::Command, None),
+        Err(StreamRefusal::CommandStreamsFull)
     );
     assert_eq!(machine.refused_commands(), 1);
     let after = format!("{machine:?}").replace("refused_commands: 1", "refused_commands: 0");
     assert_eq!(before, after);
+    // A slot that frees takes the next command stream.
+    machine.close_lane(40);
+    assert_eq!(machine.open_lane(100, StreamKind::Command, None), Ok(()));
 }
 
 /// Opens a page lane for the screen's session and one for another, each with

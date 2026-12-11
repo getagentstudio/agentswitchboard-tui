@@ -171,7 +171,7 @@ fn encode_message<'message>(
         LinkMessage::StreamRefused(refusal) => {
             envelope.put_u8(TAG_STREAM_REFUSED);
             envelope.put_u8(match refusal {
-                StreamRefusal::CommandStreamReservedInM3 => 1,
+                StreamRefusal::CommandStreamsFull => 1,
                 StreamRefusal::UnknownApplication => 2,
                 StreamRefusal::BeforeHello => 3,
                 StreamRefusal::TicketRequired => 4,

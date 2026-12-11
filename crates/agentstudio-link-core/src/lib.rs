@@ -1,9 +1,9 @@
 //! The link state machines, as pure code with the clock passed in (M5, M6,
 //! M7, M8): connection, follow, page and offer. Events in, decisions out; no
 //! socket, no wall clock, no Tokio. The fifth machine, for commands (M4,
-//! gw/DEL-05), is `command_call_machine` with the stage machine it owns;
-//! until the daemon serves commands, the offer machine still refuses a
-//! command stream without changing any machine (R17).
+//! gw/DEL-05), is `command_call_machine` with the stage machine it owns; the
+//! offer machine carries each command stream's reply at rank 1, with at most
+//! `UPWARD_STREAM_SLOTS` command streams open at once.
 //!
 //! There is no credit or allowance ledger anywhere in this crate (D4, R19).
 
@@ -18,6 +18,7 @@ pub mod offer_machine;
 pub mod page_effects;
 pub mod page_table;
 pub mod peer_directory;
+pub mod stage_piece_plan;
 pub mod stage_upload_machine;
 pub mod upward_call_queue;
 
@@ -39,6 +40,7 @@ pub use peer_directory::{
     PeerDirectoryState, PeerIdentity, PeerIdentityAlgorithm, PeerIdentityNotCurrent,
     PeerIdentityRecord,
 };
+pub use stage_piece_plan::StagePiecePlan;
 pub use stage_upload_machine::{StageCancelOutcome, StagePhase, StageRefusal, StageUploadMachine};
 
 pub use connection_machine::{

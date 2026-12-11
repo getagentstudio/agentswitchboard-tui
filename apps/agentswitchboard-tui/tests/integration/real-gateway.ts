@@ -20,14 +20,24 @@ export const gatewayTarget: GatewayTarget = {
 
 let built = false;
 
-/** Build the real Gateway binary once per test process. */
+/**
+ * Build the real Gateway binary once per test process, and sign it: these tests start it directly,
+ * which bypasses Cargo's signing runner (AGENTS.md, Signed Debug Builds).
+ */
 export function buildGateway(): string {
+  const binary = join(repoRoot, "target/debug/agentstudio-gateway");
   if (!built) {
     const build = Bun.spawnSync(cargoBuildCommand("agentstudio-gateway"), { cwd: repoRoot });
     if (build.exitCode !== 0) throw new Error(`Gateway build failed: ${build.stderr.toString()}`);
+    if (process.platform === "darwin") {
+      const signing = Bun.spawnSync([join(repoRoot, "scripts/tooling/cargo_debug_signing_runner.sh"), "--sign-only", binary], {
+        cwd: repoRoot,
+      });
+      if (signing.exitCode !== 0) throw new Error(`Gateway signing failed: ${signing.stderr.toString()}`);
+    }
     built = true;
   }
-  return join(repoRoot, "target/debug/agentstudio-gateway");
+  return binary;
 }
 
 /** A Router item JSON object for fixture files. */

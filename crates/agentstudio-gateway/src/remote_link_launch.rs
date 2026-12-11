@@ -174,11 +174,14 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         outputs.recv().await.map(|output| (output, outputs))
     });
     let commands = gateway.clone();
+    // The ticket was accepted: the current connection admits reads, and commands too (M4).
+    let admitting = gateway.current_connection();
     let source = LinkSessionSource::new(
         Arc::new(move |command| commands.send(command)),
         source_outputs,
         Arc::new(addresses.clone()),
-    );
+    )
+    .with_command_driving(clock.clone(), admitting);
     let mut server = GatewayServer::bind_for_endpoint_with_read_limits(
         &socket,
         source,

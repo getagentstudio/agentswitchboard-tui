@@ -14,6 +14,8 @@ agentstudio-link-core = { path = "../agentstudio-link-core" }
 agentstudio-link-quiche = { path = "../agentstudio-link-quiche" }
 agentstudio-link-wire = { path = "../agentstudio-link-wire" }
 approval-request-protocol.workspace = true
+# A staged prompt's SHA-256 (R60): the digest the workspace already takes from aws-lc-rs.
+aws-lc-rs.workspace = true
 base64.workspace = true
 bytes.workspace = true
 central-link-protocol.workspace = true

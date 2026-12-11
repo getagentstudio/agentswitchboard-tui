@@ -9,14 +9,15 @@ use std::time::Duration;
 
 use agentstudio_link_core::LinkInstant;
 use agentstudio_link_quiche::{
-    DaemonHandle, EffectiveQuicheConfigReceipt, GatewayCommand, GatewayHandle, GatewayOutput,
-    GatewayOutputs, LinkClock, NegativeControls, ScriptedSource, SourceEvent, SourcePage,
-    TlsIdentityFiles, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS, WindowProfile, connect_gateway,
-    start_daemon, write_tls_identity,
+    CommandAnswer, CommandKey, DaemonHandle, EffectiveQuicheConfigReceipt, GatewayCommand,
+    GatewayHandle, GatewayOutput, GatewayOutputs, LinkClock, NegativeControls, ScriptedSource,
+    SourceEvent, SourcePage, TlsIdentityFiles, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS,
+    WindowProfile, connect_gateway, start_daemon, write_tls_identity,
 };
 use agentstudio_link_wire::{
-    EventNumber, PageEnd, PageQuery, PageRange, PageRequest, RequestId, RouterFrame, ScreenFocus,
-    SessionRef, SwitchNumber,
+    CommandCall, CommandPiece, CommandWireOutcome, EventNumber, PageEnd, PageQuery, PageRange,
+    PageRequest, RequestId, RouterFrame, RouterReply, ScreenFocus, SessionRef, SwitchNumber,
+    WorkspaceTicketBytes,
 };
 
 use agentstudio_link_wire::wire_limits::{
@@ -78,6 +79,25 @@ pub struct ScriptedSessions {
     pub cancelled_at: BTreeMap<RequestId, LinkInstant>,
     /// The run's one clock, given by the link pair this source serves.
     pub clock: Option<Arc<dyn LinkClock>>,
+    /// Every command call and stage piece the daemon handed over (M4), in
+    /// the order it handed them.
+    pub commands: Vec<(CommandKey, ScriptedCommand)>,
+    /// When set, every command is answered later, by the case, with
+    /// `DaemonCommand::AnswerCommand`; otherwise at once with `answered`.
+    pub commands_answer_later: bool,
+}
+
+/// One command message as the scripted Router received it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScriptedCommand {
+    Call(CommandCall),
+    Piece(CommandPiece),
+}
+
+/// The scripted Router's reply to the call numbered `request`.
+pub fn answered(request: RequestId) -> CommandWireOutcome {
+    let reply = format!("{{\"kind\":\"answered\",\"call\":{}}}", request.0);
+    CommandWireOutcome::Answered(RouterReply::new(reply.into_bytes()).unwrap())
 }
 
 impl ScriptedSessions {
@@ -132,6 +152,38 @@ impl ScriptedSource for ScriptedSessions {
 
     fn follow_from(&mut self, _session: &SessionRef, _after: EventNumber) -> Vec<SourceEvent> {
         Vec::new()
+    }
+
+    fn call_command_on(
+        &mut self,
+        command: CommandKey,
+        call: &CommandCall,
+        _ticket: Option<&WorkspaceTicketBytes>,
+    ) -> CommandAnswer {
+        self.commands
+            .push((command, ScriptedCommand::Call(call.clone())));
+        self.command_answer(command)
+    }
+
+    fn append_stage_piece_on(
+        &mut self,
+        command: CommandKey,
+        piece: &CommandPiece,
+        _ticket: Option<&WorkspaceTicketBytes>,
+    ) -> CommandAnswer {
+        self.commands
+            .push((command, ScriptedCommand::Piece(piece.clone())));
+        self.command_answer(command)
+    }
+}
+
+impl ScriptedSessions {
+    fn command_answer(&self, command: CommandKey) -> CommandAnswer {
+        if self.commands_answer_later {
+            CommandAnswer::Later
+        } else {
+            CommandAnswer::Now(answered(command.request))
+        }
     }
 }
 

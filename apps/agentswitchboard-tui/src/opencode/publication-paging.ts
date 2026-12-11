@@ -43,12 +43,24 @@ export interface WholeMessagePage {
   readonly hitDepth?: number;
   /** For a search-open page: the OpenCode message holding the hit's item. */
   readonly hitMessageId?: string;
+  /** Each user row's Router item, by the row's OpenCode id (a fork cuts at the Router's id). */
+  readonly routerItemIds: ReadonlyMap<string, string>;
   readonly gatewayCalls: number;
 }
 
 /** The OpenCode message an unchanged Router item lands in (assistant items join their group). */
 export function messageIdForItem(item: RouterItem): string {
   return item.body.kind === "assistant" ? stableMessageId(item.body.group.id) : stableMessageId(item.id);
+}
+
+/**
+ * The Router item behind each user row, by the row's OpenCode id. The row id is derived
+ * (`stableMessageId`) and cannot be turned back into the item id, so it is kept as read.
+ */
+export function userRowRouterItemIds(items: readonly RouterItem[]): ReadonlyMap<string, string> {
+  return new Map(
+    items.flatMap((item) => (item.body.kind === "user" ? [[messageIdForItem(item), item.id] as const] : [])),
+  );
 }
 
 export type PageRefusal =
@@ -128,6 +140,7 @@ export async function fetchWholeMessagePage(params: {
         pinId: reply.page.pinId,
         cutSequence: decodeDecimalCursor(reply.page.asOf.event),
         messagesAsc: projectRouterItemsToOpenCodeMessages(items),
+        routerItemIds: userRowRouterItemIds(items),
         ...(reply.page.older.kind === "more" ? { olderFrom: reply.page.older.from } : {}),
         ...(typeof reply.page.hitDepth === "number" ? { hitDepth: reply.page.hitDepth } : {}),
         gatewayCalls: 1,
@@ -163,6 +176,7 @@ export type OlderStepFetchResult =
   | {
       readonly ok: true;
       readonly messagesAsc: readonly SessionMessageInfo[];
+      readonly routerItemIds: ReadonlyMap<string, string>;
       readonly olderFrom?: string;
       readonly gatewayCalls: number;
     }
@@ -191,6 +205,7 @@ export async function fetchUniqueOlderStep(params: {
 }): Promise<OlderStepFetchResult> {
   let before: string | undefined = params.before;
   let accumulated: SessionMessageInfo[] = [];
+  const routerItemIds = new Map<string, string>();
   let olderFrom: string | undefined;
   let gatewayCalls = 0;
   const localSeen = new Set(params.existingSeenIds);
@@ -219,7 +234,11 @@ export async function fetchUniqueOlderStep(params: {
     const fresh = fetched.messagesAsc.filter(
       (msg) => (!params.typeFilter || msg.type === params.typeFilter) && !localSeen.has(msg.id),
     );
-    for (const msg of fresh) localSeen.add(msg.id);
+    for (const msg of fresh) {
+      localSeen.add(msg.id);
+      const routerItemId = fetched.routerItemIds.get(msg.id);
+      if (routerItemId !== undefined) routerItemIds.set(msg.id, routerItemId);
+    }
     accumulated = [...fresh, ...accumulated];
     olderFrom = fetched.olderFrom;
     if (accumulated.length > 0) break;
@@ -229,6 +248,7 @@ export async function fetchUniqueOlderStep(params: {
   return {
     ok: true,
     messagesAsc: accumulated,
+    routerItemIds,
     ...(olderFrom !== undefined ? { olderFrom } : {}),
     gatewayCalls,
   };

@@ -20,6 +20,7 @@ mod v15_release_barriers;
 mod v15_release_interleaving;
 mod v15_replacement_refresh;
 mod v15_scene;
+mod v16_command_streams;
 mod v8_shaped_path;
 mod v8_signed_peers;
 mod v8_socket_boundaries;

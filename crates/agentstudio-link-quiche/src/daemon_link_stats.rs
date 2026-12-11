@@ -12,7 +12,16 @@ pub struct DaemonStats {
     pub tracked_bytes: usize,
     pub peak_tracked_bytes: usize,
     pub refused_versions: u64,
+    /// Command streams refused at their header: before the hello, without
+    /// an accepted ticket, or past the upward slots.
     pub refused_commands: u64,
+    /// Command calls and stage pieces read off command streams (M4).
+    pub command_calls_taken: u64,
+    pub command_pieces_taken: u64,
+    /// Calls and pieces the ticket gate refused before the source was asked.
+    pub commands_refused_at_admission: u64,
+    /// Command replies queued on their streams.
+    pub command_replies_written: u64,
     pub stale_frames_dropped: u64,
     pub follows_cut_off: u64,
     pub follows_opened: u64,

@@ -114,7 +114,7 @@ fn a_version_refusal_and_a_command_stream_refusal_are_their_own_messages() {
             offered: 9,
             served: 1,
         }),
-        LinkMessage::StreamRefused(StreamRefusal::CommandStreamReservedInM3),
+        LinkMessage::StreamRefused(StreamRefusal::CommandStreamsFull),
         LinkMessage::StreamOpen(StreamHeader {
             application: ApplicationTag::Sessions,
             kind: StreamKind::Command,

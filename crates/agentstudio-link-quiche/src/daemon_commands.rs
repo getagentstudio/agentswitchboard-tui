@@ -2,14 +2,23 @@
 //! daemon link while it runs: later page answers, live events and endings,
 //! and the raw writes V6, V8 and V13 script.
 
-use agentstudio_link_wire::{ConnectionNumber, FollowEnd, RequestId, RouterFrame, SessionRef};
+use agentstudio_link_wire::{
+    CommandWireOutcome, ConnectionNumber, FollowEnd, RequestId, RouterFrame, SessionRef,
+};
 
-use crate::daemon_source::{FollowKey, ReadKey, SourceEvent, SourcePage};
+use crate::daemon_source::{CommandKey, FollowKey, ReadKey, SourceEvent, SourcePage};
 
 /// What the source (or a harness standing in for it) tells the daemon while
 /// it runs.
 #[derive(Clone, Debug)]
 pub enum DaemonCommand {
+    /// The ending of a command call or piece its source answered later:
+    /// written on that call's stream, on that connection only. A call whose
+    /// stream or connection is gone takes nothing.
+    AnswerCommand {
+        command: CommandKey,
+        outcome: CommandWireOutcome,
+    },
     /// The answer to a read its source answered later: written on that
     /// read's stream, on that connection only, as a synchronous answer is.
     AnswerPage { read: ReadKey, page: SourcePage },

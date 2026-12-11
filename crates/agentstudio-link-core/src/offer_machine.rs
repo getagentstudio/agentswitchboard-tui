@@ -8,20 +8,30 @@
 //! everything else in turn. A page is offered in pieces of at most 16 KiB and
 //! never more than one piece of history a turn. A rank that is blocked is
 //! skipped, not waited on. It counts no connection allowance (R19, D4): the
-//! fixed windows keep the room for control and live text (A21). M3 accepts no
-//! command: a command stream is refused and counted with no state change.
+//! fixed windows keep the room for control and live text (A21). A command
+//! stream's reply goes at rank 1 with control (M4, R49), and at most
+//! `UPWARD_STREAM_SLOTS` command streams are open at once: one more is refused
+//! and counted with no state change.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use agentstudio_link_wire::wire_limits::{LIVE_OFFERS_BEFORE_PAGE_TURN, OFFER_PIECE_BYTES};
+use agentstudio_link_wire::wire_limits::{
+    LIVE_OFFERS_BEFORE_PAGE_TURN, OFFER_PIECE_BYTES, UPWARD_STREAM_SLOTS,
+};
 use agentstudio_link_wire::{OfferClass, ScreenFocus, SessionRef, StreamKind, StreamRefusal};
 
 /// Which kind of data a lane carries on the daemon side.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaneKind {
     Control,
-    Live { session: SessionRef },
-    Page { session: SessionRef },
+    /// One command call's reply (M4): rank 1, whatever the screen shows.
+    Command,
+    Live {
+        session: SessionRef,
+    },
+    Page {
+        session: SessionRef,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -158,8 +168,16 @@ impl OfferMachine {
         newer
     }
 
-    /// A stream the gateway opened. A command stream is refused in M3 and
-    /// changes nothing but the refusal count.
+    /// Command lanes open now.
+    pub fn command_lanes(&self) -> usize {
+        self.lanes
+            .values()
+            .filter(|lane| lane.kind == LaneKind::Command)
+            .count()
+    }
+
+    /// A stream the gateway opened. A command stream past the upward slots
+    /// is refused and changes nothing but the refusal count.
     pub fn open_lane(
         &mut self,
         stream_id: u64,
@@ -167,10 +185,11 @@ impl OfferMachine {
         session: Option<SessionRef>,
     ) -> Result<(), StreamRefusal> {
         let lane_kind = match (kind, session) {
-            (StreamKind::Command, _) => {
+            (StreamKind::Command, _) if self.command_lanes() >= UPWARD_STREAM_SLOTS => {
                 self.refused_commands += 1;
-                return Err(StreamRefusal::CommandStreamReservedInM3);
+                return Err(StreamRefusal::CommandStreamsFull);
             }
+            (StreamKind::Command, _) => LaneKind::Command,
             (StreamKind::Control, _) => LaneKind::Control,
             (StreamKind::LiveFollow, Some(session)) => LaneKind::Live { session },
             (StreamKind::Page, Some(session)) => LaneKind::Page { session },
@@ -247,7 +266,7 @@ impl OfferMachine {
                 .is_some_and(|applied| &applied.session == session)
         };
         match kind {
-            LaneKind::Control => OfferClass::Control,
+            LaneKind::Control | LaneKind::Command => OfferClass::Control,
             LaneKind::Live { session } | LaneKind::Page { session } if on_screen(session) => {
                 OfferClass::OnScreen
             }

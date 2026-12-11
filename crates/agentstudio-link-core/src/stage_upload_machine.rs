@@ -13,13 +13,14 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use agentstudio_link_wire::wire_limits::{
-    COMMAND_INLINE_MAX_BYTES, COMMAND_QUEUE_MAX_ENTRIES, STAGE_EXPIRY_LIMIT, STAGE_PIECE_MAX_BYTES,
+    COMMAND_INLINE_MAX_BYTES, COMMAND_QUEUE_MAX_ENTRIES, STAGE_EXPIRY_LIMIT,
 };
 use agentstudio_link_wire::wire_messages::MAX_SESSION_ID_BYTES;
 use agentstudio_link_wire::{MAX_STAGE_ID_BYTES, SessionRef};
 
 use crate::command_call_types::{CallStep, CommandId};
 use crate::link_instant::LinkInstant;
+use crate::stage_piece_plan::StagePiecePlan;
 
 /// Where one stage is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,13 +78,14 @@ pub enum StageCancelOutcome {
 #[derive(Clone, Debug)]
 struct StageRecord {
     session: SessionRef,
-    body_bytes: usize,
+    /// Where the body is cut into pieces; it names the body's length.
+    plan: StagePiecePlan,
     reserved_bytes: usize,
     phase: StagePhase,
 }
 
 /// Tracked memory per stage: its map entry plus the longest session id and
-/// stage id it may hold.
+/// stage id it may hold; a plan's cut list is counted beside it.
 pub const STAGE_RECORD_BYTES: usize =
     std::mem::size_of::<(CommandId, StageRecord)>() + MAX_SESSION_ID_BYTES + MAX_STAGE_ID_BYTES;
 
@@ -121,6 +123,11 @@ impl StageUploadMachine {
     /// is counted apart, in `reserved_bytes`).
     pub fn tracked_bytes(&self) -> usize {
         self.stages.len() * STAGE_RECORD_BYTES
+            + self
+                .stages
+                .values()
+                .map(|record| record.plan.tracked_bytes())
+                .sum::<usize>()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -140,15 +147,32 @@ impl StageUploadMachine {
             .collect()
     }
 
-    /// Reserves room for a prompt of `body_bytes` and returns its begin, or
-    /// refuses before anything is reserved.
+    /// Reserves room for a prompt of `body_bytes` cut every 16 KiB and
+    /// returns its begin, or refuses before anything is reserved.
     pub fn reserve(
         &mut self,
         command_id: CommandId,
         session: SessionRef,
         body_bytes: usize,
     ) -> Result<CallStep, StageRefusal> {
-        if body_bytes <= COMMAND_INLINE_MAX_BYTES {
+        let plan = StagePiecePlan::Fixed { body_bytes };
+        self.reserve_planned(command_id, session, plan, body_bytes)
+    }
+
+    /// Reserves room for a prompt cut as `plan` says (a text body on its
+    /// character boundaries) and returns its begin, or refuses before
+    /// anything is reserved. Its encoded request, `request_bytes`, alone
+    /// decides that it goes in pieces (A19): a request within the inline
+    /// bound is refused as `InlineSized`, however long its body.
+    pub fn reserve_planned(
+        &mut self,
+        command_id: CommandId,
+        session: SessionRef,
+        plan: StagePiecePlan,
+        request_bytes: usize,
+    ) -> Result<CallStep, StageRefusal> {
+        let body_bytes = plan.body_bytes();
+        if request_bytes <= COMMAND_INLINE_MAX_BYTES {
             return Err(StageRefusal::InlineSized);
         }
         if self.stages_of(&session).len() >= COMMAND_QUEUE_MAX_ENTRIES {
@@ -162,7 +186,7 @@ impl StageUploadMachine {
             command_id,
             StageRecord {
                 session,
-                body_bytes,
+                plan,
                 reserved_bytes: body_bytes,
                 phase: StagePhase::AwaitingBegin {
                     cancel_requested: false,
@@ -209,7 +233,6 @@ impl StageUploadMachine {
 
     /// The step after the pieces handed out so far, for an open stage.
     fn next_step(record: &mut StageRecord) -> Option<CallStep> {
-        let body_bytes = record.body_bytes;
         let StagePhase::Open {
             stage_id,
             expires_at,
@@ -219,15 +242,14 @@ impl StageUploadMachine {
         else {
             return None;
         };
-        if *sent_bytes >= body_bytes {
+        let Some(len) = record.plan.piece_at(*sent_bytes) else {
             let stage_id = std::mem::take(stage_id);
             record.phase = StagePhase::Finalizing {
                 stage_id: stage_id.clone(),
                 expires_at: *expires_at,
             };
             return Some(CallStep::StageFinalize { stage_id });
-        }
-        let len = (body_bytes - *sent_bytes).min(STAGE_PIECE_MAX_BYTES);
+        };
         let step = CallStep::StagePiece {
             stage_id: stage_id.clone(),
             stage_seq: *next_seq,

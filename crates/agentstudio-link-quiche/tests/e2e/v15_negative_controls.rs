@@ -1,6 +1,7 @@
 //! V15 and pq-cryptography V3's refusals, each driven to the gate it
 //! names: a raw peer that proved nothing but its handshake sends what an
-//! honest gateway never would (reads before any ticket, a ticket one byte
+//! honest gateway never would (reads and command calls before any ticket, a
+//! command call outside the ticket's grant, a ticket one byte
 //! over 16 KiB, a ticket on a page stream before or after the connection's
 //! ticket was accepted), the gateway carries an altered ticket, and a wrong
 //! build that trusts the gateway's claim lets a read reach the Router.
@@ -8,8 +9,10 @@
 use agentstudio_link_quiche::{GatewayCommand, GatewayOutput, NegativeControls};
 use agentstudio_link_wire::wire_limits::MAX_WORKSPACE_TICKET_BYTES;
 use agentstudio_link_wire::{
-    EventNumber, FollowRequest, FollowStart, FramingError, LinkMessage, PageEnd, StreamKind,
-    StreamRefusal, TicketRefusalReason, WorkspaceTicketBytes,
+    CommandArguments, CommandCall, CommandCallKind, CommandRefusalReason, CommandReply,
+    CommandWireOutcome, EventNumber, FollowRequest, FollowStart, FramingError, LinkMessage,
+    PageEnd, RequestId, RouterReply, StreamKind, StreamRefusal, TicketRefusalReason,
+    WorkspaceTicketBytes,
 };
 
 use crate::raw_link_client::{
@@ -99,6 +102,108 @@ async fn v15_page_and_follow_streams_before_any_ticket_are_refused_and_never_rep
     assert_eq!((router.attempted_reads, router.admitted_reads), (1, 1));
     assert_eq!(router.follow_reads, 0);
     assert_eq!(scene.daemon.handle.stats().streams_refused_by_ticket, 2);
+}
+
+/// Command streams the raw client opens after the page and follow streams.
+const COMMAND_BEFORE_TICKET_STREAM: u64 = 16;
+const COMMAND_OUTSIDE_GRANT_STREAM: u64 = 20;
+const COMMAND_ADMITTED_STREAM: u64 = 24;
+
+/// A command stream opened on `stream` carrying one prompt call for `session_name`.
+fn command_call(stream: u64, request: u64, session_name: &str) -> RawWrite {
+    RawWrite {
+        stream,
+        bytes: [
+            stream_open(StreamKind::Command),
+            frame_bytes(LinkMessage::CommandCall(CommandCall {
+                request_id: RequestId(request),
+                session: session(session_name),
+                kind: CommandCallKind::Submit,
+                arguments: CommandArguments::new(b"{\"prompt\":1}".to_vec()).unwrap(),
+            })),
+        ]
+        .concat(),
+        fin: true,
+    }
+}
+
+/// M4 (gw/DEL-05): a command stream before any ticket is refused at once and never queued; once
+/// a ticket is accepted, a call for a session outside its grant is refused at the daemon's
+/// admission, and only a call inside the grant reaches the Router.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v15_a_command_before_any_ticket_or_outside_the_grant_never_reaches_the_router() {
+    let scene = Scene::start(
+        router().with_session("s-other", workspace(1)),
+        NegativeControls::none(),
+    )
+    .await;
+    let ticket = scene.ticket(&[workspace(0)]);
+
+    let mut replies = raw_connect(
+        &pin_of(&scene),
+        vec![
+            RawPhase {
+                after: None,
+                writes: vec![control_hello()],
+            },
+            // The hello is accepted; no ticket has been presented.
+            RawPhase {
+                after: Some((CONTROL_STREAM, 1)),
+                writes: vec![command_call(COMMAND_BEFORE_TICKET_STREAM, 1, "s-granted")],
+            },
+            // Refused; only now a ticket for workspace 0.
+            RawPhase {
+                after: Some((COMMAND_BEFORE_TICKET_STREAM, 1)),
+                writes: vec![present(ticket)],
+            },
+            // Accepted: one call outside the grant, one inside it.
+            RawPhase {
+                after: Some((CONTROL_STREAM, 2)),
+                writes: vec![
+                    command_call(COMMAND_OUTSIDE_GRANT_STREAM, 2, "s-other"),
+                    command_call(COMMAND_ADMITTED_STREAM, 3, "s-granted"),
+                ],
+            },
+        ],
+    )
+    .await;
+    for stream in [COMMAND_OUTSIDE_GRANT_STREAM, COMMAND_ADMITTED_STREAM] {
+        replies
+            .wait_for(stream, |message| {
+                matches!(message, LinkMessage::CommandReply(_))
+            })
+            .await;
+    }
+
+    assert_eq!(
+        replies.frames(COMMAND_BEFORE_TICKET_STREAM),
+        vec![LinkMessage::StreamRefused(StreamRefusal::TicketRequired)]
+    );
+    assert_eq!(
+        replies.frames(COMMAND_OUTSIDE_GRANT_STREAM),
+        vec![LinkMessage::CommandReply(CommandReply {
+            request_id: RequestId(2),
+            outcome: CommandWireOutcome::Refused(CommandRefusalReason::NotAdmitted),
+        })]
+    );
+    assert_eq!(
+        replies.frames(COMMAND_ADMITTED_STREAM),
+        vec![LinkMessage::CommandReply(CommandReply {
+            request_id: RequestId(3),
+            outcome: CommandWireOutcome::Answered(
+                RouterReply::new(b"{\"kind\":\"answered\"}".to_vec()).unwrap()
+            ),
+        })]
+    );
+    // Only the call inside the grant reached the Router.
+    assert_eq!(
+        scene.daemon.router.lock().unwrap().command_calls,
+        vec!["s-granted".to_owned()]
+    );
+    let stats = scene.daemon.handle.stats();
+    assert_eq!(stats.streams_refused_by_ticket, 1);
+    assert_eq!(stats.commands_refused_at_admission, 1);
+    assert_eq!(stats.command_calls_taken, 2);
 }
 
 /// A `PresentWorkspaceTicket` frame carrying `len` bytes, built by hand:

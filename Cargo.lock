@@ -81,6 +81,7 @@ dependencies = [
  "agentstudio-link-wire",
  "agentstudio-test-support",
  "approval-request-protocol",
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
  "central-link-protocol",

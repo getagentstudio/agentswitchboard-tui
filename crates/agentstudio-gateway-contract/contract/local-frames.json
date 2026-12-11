@@ -117,6 +117,18 @@
     "session_approvals_reply": {
       "$ref": "#/$defs/SessionApprovalsReply"
     },
+    "session_body_range_arguments": {
+      "$ref": "#/$defs/SessionBodyRangeArguments"
+    },
+    "session_command_arguments": {
+      "$ref": "#/$defs/SessionCommandArguments"
+    },
+    "session_command_result": {
+      "$ref": "#/$defs/SessionCommandResult"
+    },
+    "session_command_status_arguments": {
+      "$ref": "#/$defs/SessionCommandStatusArguments"
+    },
     "session_focus_arguments": {
       "$ref": "#/$defs/SessionFocusArguments"
     },
@@ -165,6 +177,10 @@
     "session_focus_result",
     "plugin_focus_request",
     "plugin_focus_response",
+    "session_command_arguments",
+    "session_command_status_arguments",
+    "session_body_range_arguments",
+    "session_command_result",
     "session_approvals_arguments",
     "session_approvals_reply",
     "approval_decide_arguments",
@@ -377,6 +393,62 @@
         "messages",
         "older",
         "newer"
+      ]
+    },
+    "CommandNotTakenReason": {
+      "description": "Why the gateway did not take an action.",
+      "oneOf": [
+        {
+          "description": "The request is not a command request the gateway can send.",
+          "type": "string",
+          "const": "badRequest"
+        },
+        {
+          "description": "The same id with a different request.",
+          "type": "string",
+          "const": "conflictingContent"
+        },
+        {
+          "description": "The id already ended.",
+          "type": "string",
+          "const": "alreadySettled"
+        },
+        {
+          "description": "Too many commands not yet ended.",
+          "type": "string",
+          "const": "tooManyCommands"
+        },
+        {
+          "description": "An empty prompt.",
+          "type": "string",
+          "const": "emptyPrompt"
+        },
+        {
+          "description": "Too many prompts in pieces for this session (A18).",
+          "type": "string",
+          "const": "tooManyStages"
+        },
+        {
+          "description": "No room for this prompt (A34).",
+          "type": "string",
+          "const": "noRoom"
+        },
+        {
+          "description": "The prompt is too large for one call yet too small to send in pieces.",
+          "type": "string",
+          "const": "inlineSized"
+        }
+      ]
+    },
+    "CommandRefusalCause": {
+      "description": "Why a command was refused before the Router.",
+      "type": "string",
+      "enum": [
+        "notAdmitted",
+        "ticketRequired",
+        "badRequest",
+        "identityNotCurrent",
+        "noRoom"
       ]
     },
     "DecimalPosition": {
@@ -2776,6 +2848,315 @@
         }
       ]
     },
+    "SessionBodyRangeArguments": {
+      "description": "The arguments of `session_command_body_range`.",
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "description": "A UUID the screen makes for this read, as for a command.",
+          "type": "string"
+        },
+        "request": {
+          "description": "The Router's body range request without `address` and `readVersion`.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "commandId",
+        "request"
+      ]
+    },
+    "SessionCommandArguments": {
+      "description": "The arguments of `session_command_submit` and `session_command_interrupt`.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The Router's command request without `address` and `readVersion`. Its `requestId` (a\nUUID made once by the screen before it sends) is the command's lasting id: the same id\nwith the same request is harmless, with another request is refused.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "target": {
+          "description": "The session the command drives.",
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "request"
+      ]
+    },
+    "SessionCommandOutcome": {
+      "description": "Where a command stands. The first five are final; the rest may still change, and only an\nanswer from the Router moves them: nothing is ever sent twice (R42).",
+      "oneOf": [
+        {
+          "description": "The Router saved it: its receipt's event number (a recorded refusal is a receipt too).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "onRecord"
+            },
+            "receipt": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "receipt"
+          ]
+        },
+        {
+          "description": "The Router found no receipt and retired the request: never admitted afterwards (R43).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notAdmitted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Refused before the Router: no effect exists.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "$ref": "#/$defs/CommandRefusalCause"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "A prompt sent in pieces was cancelled before it was admitted (R49).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cancelled"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "A body range read the Router answered: its reply is `routerReply`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "read"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Saved here and not yet sent: it goes once the link is up.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "waiting"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "On the link, not yet answered.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "inFlight"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "A large prompt still being sent in pieces.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "staging"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Its fate is unknown (\"may have happened\"): ask its status.",
+          "type": "object",
+          "properties": {
+            "cause": {
+              "$ref": "#/$defs/UnknownCommandCause"
+            },
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cause"
+          ]
+        },
+        {
+          "description": "A status question is on the link.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "checkingStatus"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The Router cannot tell yet: ask again (R43).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cannotTellYet"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "No answer to the status question: shown as unknown (R43).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unreachable"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The gateway did not take the action; nothing was saved or sent.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notTaken"
+            },
+            "reason": {
+              "$ref": "#/$defs/CommandNotTakenReason"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "The gateway holds no command with this id.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknownCommand"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "SessionCommandResult": {
+      "description": "Where one command stands when its call answers.",
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "description": "The command's lasting id.",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/SessionCommandOutcome"
+        },
+        "returnedText": {
+          "description": "The prompt's text for the composer (R44), when it is refused, not admitted, cancelled\nor still unknown at the call bound.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routerReply": {
+          "description": "The Router's own answer, as it gave it, when it gave one."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "commandId",
+        "outcome"
+      ]
+    },
+    "SessionCommandStatusArguments": {
+      "description": "The arguments of `session_command_status`.",
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "description": "The command's lasting id, as its request named it.",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "commandId"
+      ]
+    },
     "SessionFocusArguments": {
       "description": "The arguments of the `session_focus` tool.",
       "type": "object",
@@ -3257,6 +3638,31 @@
             "kind",
             "reason"
           ]
+        }
+      ]
+    },
+    "UnknownCommandCause": {
+      "description": "Why a command's fate is unknown.",
+      "oneOf": [
+        {
+          "description": "The link dropped while it was on it.",
+          "type": "string",
+          "const": "linkDropped"
+        },
+        {
+          "description": "Its call passed the 10 second bound unanswered (A17).",
+          "type": "string",
+          "const": "callBoundPassed"
+        },
+        {
+          "description": "The daemon could not reach the Router.",
+          "type": "string",
+          "const": "routerUnavailable"
+        },
+        {
+          "description": "A prompt in pieces stopped before it was admitted.",
+          "type": "string",
+          "const": "stageAbandoned"
         }
       ]
     },

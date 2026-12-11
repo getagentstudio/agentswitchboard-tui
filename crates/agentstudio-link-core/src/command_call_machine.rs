@@ -16,7 +16,8 @@
 //! - A prompt over the inline bound goes in pieces through the stage
 //!   machine it owns (R50, D18).
 //!
-//! Answers are taken in the child module `command_answer_handling`.
+//! Answers are taken in the child module `command_answer_handling`, and
+//! status questions asked in `command_status_questions`.
 //!
 //! Memory is bounded: at most `MAX_LIVE_COMMANDS` commands not yet ended,
 //! each with a few calls queued and in flight (a send or piece, its cancel,
@@ -25,15 +26,16 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use agentstudio_link_wire::wire_limits::COMMAND_CALL_LIMIT;
+use agentstudio_link_wire::wire_limits::{COMMAND_CALL_LIMIT, COMMAND_INLINE_MAX_BYTES};
 use agentstudio_link_wire::wire_messages::MAX_SESSION_ID_BYTES;
-use agentstudio_link_wire::{MAX_STAGE_ID_BYTES, RequestId, SessionRef};
+use agentstudio_link_wire::{CommandPriority, MAX_STAGE_ID_BYTES, RequestId, SessionRef};
 
 use crate::command_call_types::{
     CallStep, CommandAction, CommandEffect, CommandId, CommandSettlement, CommandState,
-    ContentFingerprint, OutboundCall, StatusAskRefusal, SubmitRefusal, UnknownCause,
+    ContentFingerprint, OutboundCall, SubmitRefusal, UnknownCause,
 };
 use crate::link_instant::LinkInstant;
+use crate::stage_piece_plan::StagePiecePlan;
 use crate::stage_upload_machine::{StageCancelOutcome, StageRefusal, StageUploadMachine};
 use crate::upward_call_queue::{QueuedCall, UpwardCallQueue};
 
@@ -47,11 +49,23 @@ pub const MAX_SETTLED_HISTORY: usize = 256;
 /// question past this is refused, and none already sent is ever dropped.
 pub const MAX_STATUS_CALLS_PER_COMMAND: usize = 4;
 
+/// What the machine holds a command for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeldAction {
+    /// A person's action the machine took, with its request's digest.
+    Taken {
+        action: CommandAction,
+        fingerprint: ContentFingerprint,
+    },
+    /// A command the machine never took (its gateway restarted, or forgot it), held only to ask
+    /// its fate: nothing but the status question is ever sent for it (R42, R43).
+    StatusOnly,
+}
+
 #[derive(Clone, Debug)]
 struct CommandRecord {
     session: SessionRef,
-    action: CommandAction,
-    fingerprint: ContentFingerprint,
+    action: HeldAction,
     state: CommandState,
     /// When the screen's call must be answered (A17): the bound of the call
     /// last sent for this command.
@@ -130,6 +144,16 @@ impl CommandCallMachine {
         self.calls.len()
     }
 
+    /// The rank of the call `next_call` would take now, if any (R49): a
+    /// caller holding back its last upward slot for rank 1 reads it first.
+    pub fn next_call_priority(&self) -> Option<CommandPriority> {
+        if self.connected {
+            self.queue.next_priority()
+        } else {
+            None
+        }
+    }
+
     /// The memory the machine holds, stage records included; the stages'
     /// reserved body room is `stages().reserved_bytes()`.
     pub fn tracked_bytes(&self) -> usize {
@@ -149,10 +173,70 @@ impl CommandCallMachine {
         action: CommandAction,
         fingerprint: ContentFingerprint,
     ) -> Result<Vec<CommandEffect>, SubmitRefusal> {
+        let plan = match action {
+            CommandAction::Prompt { body_bytes } => Some(StagePiecePlan::Fixed { body_bytes }),
+            CommandAction::Interrupt | CommandAction::BodyRange => None,
+        };
+        let request_bytes = match action {
+            CommandAction::Prompt { body_bytes } => body_bytes,
+            CommandAction::Interrupt | CommandAction::BodyRange => 0,
+        };
+        self.take(
+            command_id,
+            session,
+            action,
+            fingerprint,
+            plan,
+            request_bytes,
+        )
+    }
+
+    /// A prompt sent in pieces cut as `plan` says (a text body on its
+    /// character boundaries, as the Router's append takes it). Whether a
+    /// prompt goes in pieces is decided by its encoded request,
+    /// `request_bytes` (A19), never by its text: a short text whose request
+    /// escapes past the inline bound is staged. Refused as `InlineSized`
+    /// when the request fits one call.
+    pub fn submit_staged(
+        &mut self,
+        command_id: CommandId,
+        session: SessionRef,
+        plan: StagePiecePlan,
+        request_bytes: usize,
+        fingerprint: ContentFingerprint,
+    ) -> Result<Vec<CommandEffect>, SubmitRefusal> {
+        let action = CommandAction::Prompt {
+            body_bytes: plan.body_bytes(),
+        };
+        if request_bytes <= COMMAND_INLINE_MAX_BYTES {
+            return Err(SubmitRefusal::InlineSized);
+        }
+        let plan = Some(plan);
+        self.take(
+            command_id,
+            session,
+            action,
+            fingerprint,
+            plan,
+            request_bytes,
+        )
+    }
+
+    fn take(
+        &mut self,
+        command_id: CommandId,
+        session: SessionRef,
+        action: CommandAction,
+        fingerprint: ContentFingerprint,
+        plan: Option<StagePiecePlan>,
+        request_bytes: usize,
+    ) -> Result<Vec<CommandEffect>, SubmitRefusal> {
+        let held = HeldAction::Taken {
+            action,
+            fingerprint,
+        };
         if let Some(record) = self.commands.get(&command_id) {
-            let same = record.fingerprint == fingerprint
-                && record.session == session
-                && record.action == action;
+            let same = record.session == session && record.action == held;
             return if same {
                 Ok(Vec::new())
             } else {
@@ -165,25 +249,28 @@ impl CommandCallMachine {
         if self.commands.len() >= MAX_LIVE_COMMANDS {
             return Err(SubmitRefusal::TooManyCommands);
         }
-        let step = match action {
-            CommandAction::Prompt { body_bytes: 0 } => return Err(SubmitRefusal::EmptyPrompt),
-            CommandAction::Prompt { body_bytes } => {
-                match self.stages.reserve(command_id, session.clone(), body_bytes) {
+        let step = match (action, plan) {
+            (CommandAction::Prompt { body_bytes: 0 }, _) => return Err(SubmitRefusal::EmptyPrompt),
+            (CommandAction::Prompt { body_bytes }, plan) => {
+                let plan = plan.unwrap_or(StagePiecePlan::Fixed { body_bytes });
+                match self
+                    .stages
+                    .reserve_planned(command_id, session.clone(), plan, request_bytes)
+                {
                     Ok(begin) => begin,
                     Err(StageRefusal::InlineSized) => CallStep::Submit,
                     Err(StageRefusal::TooManyStages) => return Err(SubmitRefusal::TooManyStages),
                     Err(StageRefusal::NoRoom) => return Err(SubmitRefusal::NoRoom),
                 }
             }
-            CommandAction::Interrupt => CallStep::Interrupt,
-            CommandAction::BodyRange => CallStep::BodyRange,
+            (CommandAction::Interrupt, _) => CallStep::Interrupt,
+            (CommandAction::BodyRange, _) => CallStep::BodyRange,
         };
         self.commands.insert(
             command_id,
             CommandRecord {
                 session: session.clone(),
-                action,
-                fingerprint,
+                action: held,
                 state: CommandState::PendingSend,
                 answer_by: None,
                 text_returned: false,
@@ -229,80 +316,6 @@ impl CommandCallMachine {
             }
         }
         effects
-    }
-
-    /// Asks what happened to a command whose fate is unknown. A question,
-    /// never a send; asking again is harmless.
-    pub fn ask_status(&mut self, command_id: CommandId) -> Result<(), StatusAskRefusal> {
-        let record = self
-            .commands
-            .get(&command_id)
-            .ok_or(StatusAskRefusal::UnknownCommand)?;
-        match record.state {
-            CommandState::Unknown { .. }
-            | CommandState::CannotTellYet
-            | CommandState::Unreachable => {}
-            CommandState::PendingSend
-            | CommandState::InFlight { .. }
-            | CommandState::Staging
-            | CommandState::CheckingStatus { .. } => return Err(StatusAskRefusal::NotUnknown),
-        }
-        if self.status_calls_on_link(command_id) >= MAX_STATUS_CALLS_PER_COMMAND {
-            return Err(StatusAskRefusal::TooManyStatusQuestions);
-        }
-        let session = record.session.clone();
-        self.queue_status(command_id, session);
-        Ok(())
-    }
-
-    /// The command's status questions sent on this connection and not yet
-    /// answered, past their bound or not: each can still settle it (R43).
-    fn status_calls_on_link(&self, command_id: CommandId) -> usize {
-        self.calls
-            .values()
-            .filter(|in_flight| {
-                in_flight.command_id == command_id && in_flight.step == CallStep::Status
-            })
-            .count()
-    }
-
-    /// Queues one status question, unless one is already queued or the
-    /// command already holds the cap on the link. A sent question is never
-    /// dropped to make room.
-    fn queue_status(&mut self, command_id: CommandId, session: SessionRef) {
-        if self.status_calls_on_link(command_id) < MAX_STATUS_CALLS_PER_COMMAND
-            && !self
-                .queue
-                .holds(command_id, |step| matches!(step, CallStep::Status))
-        {
-            self.queue.push(QueuedCall {
-                command_id,
-                session,
-                step: CallStep::Status,
-            });
-        }
-    }
-
-    /// The link is up: every command whose fate is unknown, those cut by
-    /// the last drop included, is asked about (R42). Asking is never a send.
-    pub fn connection_up(&mut self) {
-        self.connected = true;
-        let unknown: Vec<(CommandId, SessionRef)> = self
-            .commands
-            .iter()
-            .filter(|(_, record)| {
-                matches!(
-                    record.state,
-                    CommandState::Unknown { .. }
-                        | CommandState::CannotTellYet
-                        | CommandState::Unreachable
-                )
-            })
-            .map(|(command_id, record)| (*command_id, record.session.clone()))
-            .collect();
-        for (command_id, session) in unknown {
-            self.queue_status(command_id, session);
-        }
     }
 
     /// The link dropped: every call on it is gone, and every command with a
@@ -489,7 +502,7 @@ impl CommandCallMachine {
         }
         let mut effects = Vec::new();
         let gives_text_back = match &settlement {
-            CommandSettlement::OnRecord { state, .. } => state.proves_no_effect(),
+            CommandSettlement::OnRecord { state, .. } => state.gives_text_back(),
             CommandSettlement::NotAdmitted
             | CommandSettlement::Refused(_)
             | CommandSettlement::Cancelled => true,
@@ -505,12 +518,21 @@ impl CommandCallMachine {
     }
 }
 
-fn is_prompt(action: CommandAction) -> bool {
-    matches!(action, CommandAction::Prompt { .. })
+fn is_prompt(action: HeldAction) -> bool {
+    matches!(
+        action,
+        HeldAction::Taken {
+            action: CommandAction::Prompt { .. },
+            ..
+        }
+    )
 }
 
 #[path = "command_answer_handling.rs"]
 mod command_answer_handling;
+
+#[path = "command_status_questions.rs"]
+mod command_status_questions;
 
 #[cfg(test)]
 #[path = "command_call_machine_test.rs"]

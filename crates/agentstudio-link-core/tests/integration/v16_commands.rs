@@ -52,6 +52,9 @@ const V16_REACH: &[&str] = &[
     "R43: a question past the status cap was refused, none dropped",
     "R43: a recorded refusal on record gave the prompt's text back",
     "R43: a queued or ended receipt kept the prompt's text",
+    "R43: a pulled-back receipt gave the prompt's text back",
+    "R43: an expired receipt gave the prompt's text back",
+    "R43: a deleted entry's receipt kept the prompt's text",
     "R44: a prompt's text came back at the bound",
     "R44: a late receipt settled a command past its bound",
     "R49: an urgent call taken while other calls waited",
@@ -119,6 +122,7 @@ impl CommandDriver {
             }
             Err(StatusAskRefusal::NotUnknown) => {}
             Err(StatusAskRefusal::UnknownCommand) => panic!("a live command is unknown"),
+            Err(StatusAskRefusal::TooManyCommands) => panic!("a held command takes no more room"),
         }
     }
 

@@ -2,6 +2,7 @@ use std::{future::Future, pin::Pin};
 
 use agentstudio_gateway_contract::{
     observation_records::{RawRouterItem, SessionObservation},
+    session_command_wire::SessionCommandResult,
     session_contract::{
         EndpointRef, InspectArguments, InspectResult, ObserveArguments, SessionRef,
     },
@@ -12,6 +13,7 @@ use agentstudio_gateway_contract::{
     },
 };
 use futures_util::Stream;
+use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, thiserror::Error)]
@@ -97,6 +99,44 @@ pub struct SourceSearchResult {
     pub truncated: bool,
 }
 
+/// One call of the driving tools (M4), as the screen made it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DrivingCall {
+    /// `session_command_submit`: the Router's command request without what the daemon owns.
+    Submit {
+        target: SessionRef,
+        request: Map<String, Value>,
+    },
+    /// `session_command_interrupt`: a stop for the named turn, first in line (R49).
+    Interrupt {
+        target: SessionRef,
+        request: Map<String, Value>,
+    },
+    /// `session_command_status`: what happened to a command whose fate is unknown (R43).
+    Status {
+        target: SessionRef,
+        command_id: String,
+    },
+    /// `session_command_body_range`: a read of part of a large body.
+    BodyRange {
+        target: SessionRef,
+        command_id: String,
+        request: Map<String, Value>,
+    },
+}
+
+impl DrivingCall {
+    /// The session the call drives or reads.
+    pub fn target(&self) -> &SessionRef {
+        match self {
+            Self::Submit { target, .. }
+            | Self::Interrupt { target, .. }
+            | Self::Status { target, .. }
+            | Self::BodyRange { target, .. } => target,
+        }
+    }
+}
+
 pub trait SessionSource: Send + Sync {
     fn inspect(
         &self,
@@ -123,6 +163,14 @@ pub trait SessionSource: Send + Sync {
         _cancellation: CancellationToken,
     ) -> impl Future<Output = Result<SourceSearchResult, SourceReadError>> + Send {
         async { Err(SessionSourceError::Unavailable.into()) }
+    }
+    /// One driving call (M4): answers within the call bound with where the command stands. A
+    /// source that cannot drive sessions is unavailable for every driving call.
+    fn drive(
+        &self,
+        _call: DrivingCall,
+    ) -> impl Future<Output = Result<SessionCommandResult, SessionSourceError>> + Send {
+        async { Err(SessionSourceError::Unavailable) }
     }
     /// The screen now shows `target`; `switch_number` is the screen's switch count, 1 or more
     /// (R10). A source that ranks what it sends follows only a newer switch and answers a late

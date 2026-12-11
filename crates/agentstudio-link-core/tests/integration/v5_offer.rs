@@ -2,7 +2,9 @@
 //! first, then the session on the screen (its page gets a turn after at most
 //! A29's live offers), then everything else; one piece of history a turn at
 //! most 16 KiB; every byte offered once and in order; the applied switch
-//! number never goes down; a command changes nothing (R7, R9, R10, R13).
+//! number never goes down; a command stream's reply goes at rank 1 with
+//! control, and a command stream past the upward slots is refused with no
+//! state change (R7, R9, R10, R13, R49).
 //!
 //! Each case generates its own lane layout: one to three sessions, each with
 //! a live lane, a page lane or both, beside the control lane. The piece size
@@ -15,7 +17,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use agentstudio_link_core::OfferMachine;
-use agentstudio_link_wire::wire_limits::{LIVE_OFFERS_BEFORE_PAGE_TURN, OFFER_PIECE_BYTES};
+use agentstudio_link_wire::wire_limits::{
+    LIVE_OFFERS_BEFORE_PAGE_TURN, OFFER_PIECE_BYTES, UPWARD_STREAM_SLOTS,
+};
 use agentstudio_link_wire::{
     OfferClass, ScreenFocus, SessionRef, StreamKind, StreamRefusal, SwitchNumber,
 };
@@ -30,7 +34,9 @@ const SESSION_NAMES: [char; 3] = ['a', 'b', 'c'];
 const OFFER_REACH: &[&str] = &[
     "reach: late lower switch ignored",
     "reach: a stopped stream takes no more bytes",
-    "reach: command refused without mutation",
+    "reach: command stream past the slots refused without mutation",
+    "reach: a command reply offered at rank 1",
+    "reach: a command reply went before a ready screen lane",
     "reach: stopped stream handled first",
     "reach: the screen goes before a ready background lane",
     "reach: page waited four live offers",
@@ -42,6 +48,8 @@ const OFFER_REACH: &[&str] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LaneRole {
     Control,
+    /// A command stream's reply: rank 1 with control (R49).
+    Command,
     Live(char),
     Page(char),
 }
@@ -115,8 +123,13 @@ impl DaemonOffers {
                 .oracle
                 .applied
                 .is_some_and(|(_, applied)| applied == name),
-            LaneRole::Control => false,
+            LaneRole::Control | LaneRole::Command => false,
         }
+    }
+
+    /// Control and command replies: drained first every turn.
+    fn rank_one(role: LaneRole) -> bool {
+        matches!(role, LaneRole::Control | LaneRole::Command)
     }
 
     fn ready(&self, stream_id: u64, writable: &BTreeMap<u64, bool>) -> bool {
@@ -206,24 +219,39 @@ impl DaemonOffers {
 
     #[rule]
     fn command_stream_opened(&mut self, tc: TestCase) {
+        let open_commands = self
+            .lanes
+            .iter()
+            .filter(|(stream_id, role)| {
+                *role == LaneRole::Command && !self.oracle.closed.contains(stream_id)
+            })
+            .count();
+        let stream_id = 1000 + 4 * self.lanes.len() as u64;
+        if open_commands < UPWARD_STREAM_SLOTS {
+            assert_eq!(
+                self.machine.open_lane(stream_id, StreamKind::Command, None),
+                Ok(())
+            );
+            self.lanes.push((stream_id, LaneRole::Command));
+            return;
+        }
         let before = format!("{:?}", self.machine).replace(
             &format!("refused_commands: {}", self.machine.refused_commands()),
             "",
         );
         let refused_before = self.machine.refused_commands();
-        let result = self.machine.open_lane(
-            100 + tc.draw(gs::integers::<u64>().max_value(10)),
-            StreamKind::Command,
-            None,
-        );
-        assert_eq!(result, Err(StreamRefusal::CommandStreamReservedInM3));
+        let result = self.machine.open_lane(stream_id, StreamKind::Command, None);
+        assert_eq!(result, Err(StreamRefusal::CommandStreamsFull));
         assert_eq!(self.machine.refused_commands(), refused_before + 1);
         let after = format!("{:?}", self.machine).replace(
             &format!("refused_commands: {}", self.machine.refused_commands()),
             "",
         );
-        assert_eq!(before, after, "a command changed machine state");
-        self.reached(&tc, "reach: command refused without mutation");
+        assert_eq!(before, after, "a refused command changed machine state");
+        self.reached(
+            &tc,
+            "reach: command stream past the slots refused without mutation",
+        );
     }
 
     #[rule]
@@ -312,9 +340,13 @@ impl DaemonOffers {
             let unsent = self.oracle.unsent.get_mut(&write.stream_id).unwrap();
             let expected: Vec<u8> = unsent.drain(..write.bytes.len()).collect();
             assert_eq!(write.bytes, expected, "bytes offered out of order");
-            if role == LaneRole::Control {
+            if Self::rank_one(role) {
                 assert!(!seen_non_control, "control must go first");
                 assert_eq!(write.class, OfferClass::Control);
+                assert!(!write.history, "a command reply is never history");
+                if role == LaneRole::Command {
+                    self.reached(tc, "reach: a command reply offered at rank 1");
+                }
             } else {
                 assert!(!seen_non_control, "one non-control offer a turn");
                 seen_non_control = true;
@@ -328,12 +360,18 @@ impl DaemonOffers {
             history_writes <= 1,
             "never more than one piece of history a turn"
         );
-        if ready_before[&CONTROL] {
-            assert!(
-                self.oracle.unsent[&CONTROL].is_empty(),
-                "ready control is drained every turn"
-            );
+        for (stream_id, role) in &self.lanes {
+            if Self::rank_one(*role) && ready_before[stream_id] {
+                assert!(
+                    self.oracle.unsent[stream_id].is_empty(),
+                    "ready control and command replies are drained every turn"
+                );
+            }
         }
+        let command_written = plan
+            .writes
+            .iter()
+            .any(|write| self.role(write.stream_id) == LaneRole::Command);
 
         // The session on the screen comes before everything else.
         let on_screen_ready: Vec<u64> = self
@@ -343,12 +381,12 @@ impl DaemonOffers {
             .map(|(stream_id, _)| *stream_id)
             .collect();
         let background_ready = self.lanes.iter().any(|(stream_id, role)| {
-            *role != LaneRole::Control && !self.on_screen(*role) && ready_before[stream_id]
+            !Self::rank_one(*role) && !self.on_screen(*role) && ready_before[stream_id]
         });
         let non_control = plan
             .writes
             .iter()
-            .find(|write| self.role(write.stream_id) != LaneRole::Control);
+            .find(|write| !Self::rank_one(self.role(write.stream_id)));
         if on_screen_ready.is_empty() {
             assert_eq!(non_control.is_some(), background_ready);
         } else {
@@ -356,6 +394,9 @@ impl DaemonOffers {
             assert!(self.on_screen(self.role(write.stream_id)), "screen first");
             if background_ready {
                 self.reached(tc, "reach: the screen goes before a ready background lane");
+            }
+            if command_written {
+                self.reached(tc, "reach: a command reply went before a ready screen lane");
             }
         }
 
@@ -385,7 +426,7 @@ impl DaemonOffers {
 }
 
 #[test]
-fn v5_offer_machine_orders_offers_and_accepts_no_command() {
+fn v5_offer_machine_orders_offers_and_carries_commands_at_rank_one() {
     let reach = Rc::new(RefCell::new(ReachTracker::new(OFFER_REACH)));
     hegel::Hegel::new(|tc| {
         let lanes = drawn_lanes(&tc);
@@ -393,6 +434,7 @@ fn v5_offer_machine_orders_offers_and_accepts_no_command() {
         for (stream_id, role) in &lanes {
             let (kind, lane_session) = match role {
                 LaneRole::Control => (StreamKind::Control, None),
+                LaneRole::Command => (StreamKind::Command, None),
                 LaneRole::Live(name) => (StreamKind::LiveFollow, Some(session(*name))),
                 LaneRole::Page(name) => (StreamKind::Page, Some(session(*name))),
             };
@@ -402,7 +444,7 @@ fn v5_offer_machine_orders_offers_and_accepts_no_command() {
             .iter()
             .filter_map(|(_, role)| match role {
                 LaneRole::Live(name) | LaneRole::Page(name) => Some(*name),
-                LaneRole::Control => None,
+                LaneRole::Control | LaneRole::Command => None,
             })
             .collect();
         session_names.dedup();

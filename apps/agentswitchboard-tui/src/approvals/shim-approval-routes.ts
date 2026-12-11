@@ -11,10 +11,16 @@ import {
 /** What the launch hands the shim for Central's approvals (`R51`). */
 export interface ShimApprovalWiring {
   readonly gateway: ApprovalGatewayPort;
-  /** The launch's one clock, in milliseconds; each decision's operation id is minted on it. */
-  readonly now: () => number;
   /** Runs `tick` periodically; each tick re-reads Central's list for every session shown. */
   readonly scheduleSync: (tick: () => void) => void;
+}
+
+/** What the shim already holds: its stream, its trace and the screen's one clock. */
+export interface ShimApprovalContext {
+  readonly events: OpenCodeStream;
+  readonly trace: CompositionTrace;
+  /** Milliseconds on the screen's one clock: event times and each decision's operation id. */
+  readonly now: () => number;
 }
 
 /** Re-read Central's waiting lists every second on the launch's timer. */
@@ -25,24 +31,25 @@ export function syncEverySecond(tick: () => void): void {
 /** The shim's approval controller, wired to OpenCode's stream and the plugin's status line. */
 export function createShimApprovals(
   wiring: ShimApprovalWiring,
-  events: OpenCodeStream,
-  trace: CompositionTrace,
+  context: ShimApprovalContext,
   status: ShimStatusController,
 ): SessionApprovalController {
+  const { events, now } = context;
   const controller = createSessionApprovalController({
     gateway: wiring.gateway,
-    trace,
-    mintOperationId: (): string => mintOperationId(wiring.now()),
+    trace: context.trace,
+    mintOperationId: (): string => mintOperationId(now()),
     setApprovalState: (state): void => status.setApprovalState(state),
     events: {
-      permissionAsked: (request): void => events.emitPermissionAsked(request),
+      permissionAsked: (request): void => events.emitPermissionAsked(request, now()),
       permissionReplied: (sessionId, requestId, reply): void =>
-        events.emitPermissionReplied(sessionId, requestId, reply),
-      formCreated: (form): void => events.emitFormCreated(form),
+        events.emitPermissionReplied(sessionId, requestId, reply, now()),
+      formCreated: (form): void => events.emitFormCreated(form, now()),
       formReplied: (sessionId, formId, answer): void =>
-        events.emitFormReplied(sessionId, formId, answer),
-      formCancelled: (sessionId, formId): void => events.emitFormCancelled(sessionId, formId),
-      toast: (title, message, variant): void => events.showToast(title, message, variant),
+        events.emitFormReplied(sessionId, formId, answer, now()),
+      formCancelled: (sessionId, formId): void =>
+        events.emitFormCancelled(sessionId, formId, now()),
+      toast: (title, message, variant): void => events.showNotice({ title, message, variant }, now()),
     },
   });
   let ticking = false;

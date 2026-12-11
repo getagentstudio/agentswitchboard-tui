@@ -13,7 +13,7 @@ use agentstudio_link_wire::{
 
 use super::{CONTROL_READ_OUTPUT_BYTES, Decoded, GatewayLink, GatewayStream, LocalWakePageRead};
 use crate::link_transport::{BIDI_STREAM_STEP, LinkTransport, TransportError};
-use crate::shim_messages::{GatewayCommand, GatewayOutput};
+use crate::shim_messages::GatewayOutput;
 
 impl GatewayLink {
     /// Reads whatever the transport has. `packet_arrived` is false when a
@@ -121,6 +121,7 @@ impl GatewayLink {
             .and_then(|streams| streams.streams.get(&stream_id));
         let follow_stream = matches!(stream, Some(GatewayStream::Follow { .. }));
         let control_stream = matches!(stream, Some(GatewayStream::Control(_)));
+        let command_stream = matches!(stream, Some(GatewayStream::Command { .. }));
         loop {
             if let Some(request) = page_request
                 && self.paused_pages.contains(&request)
@@ -129,10 +130,11 @@ impl GatewayLink {
                 // window, not our memory, holds the sender back.
                 return;
             }
-            if follow_stream && !self.queue_has_room_for(MAX_LINK_BODY_BYTES) {
-                // The screen is not taking what is queued: live text stays in
-                // the transport, whose window holds the daemon back, until
-                // there is room for one more whole frame (R14).
+            if (follow_stream || command_stream) && !self.queue_has_room_for(MAX_LINK_BODY_BYTES) {
+                // The screen is not taking what is queued: live text and a
+                // command's reply stay in the transport, whose window holds
+                // the daemon back, until there is room for one more whole
+                // frame (R14).
                 return;
             }
             if control_stream && !self.queue_has_room_for(CONTROL_READ_OUTPUT_BYTES) {
@@ -181,6 +183,7 @@ impl GatewayLink {
         {
             Some(GatewayStream::Control(decoder)) => Decoded::Control(decoder.feed(bytes)),
             Some(GatewayStream::Follow { decoder, .. }) => Decoded::Follow(decoder.feed(bytes)),
+            Some(GatewayStream::Command { decoder, .. }) => Decoded::Command(decoder.feed(bytes)),
             Some(GatewayStream::Page { reader, .. }) => {
                 let had_ending = reader.has_ending();
                 let verdict = reader.on_bytes(bytes);
@@ -189,7 +192,9 @@ impl GatewayLink {
                 }
                 Decoded::Page(verdict, reader.take_stale_frames_dropped())
             }
-            Some(GatewayStream::Abandoned) | None => Decoded::Nothing,
+            Some(GatewayStream::Abandoned | GatewayStream::RetiredCommand) | None => {
+                Decoded::Nothing
+            }
         };
         let stream = StreamRef {
             connection: number,
@@ -234,6 +239,7 @@ impl GatewayLink {
                 self.emit(GatewayOutput::FrameRefused(error));
                 self.page_effects(number, effects);
             }
+            Decoded::Command(decoded) => self.command_frames(number, stream_id, decoded),
             Decoded::Control(Err(error)) | Decoded::Follow(Err(error)) => {
                 self.emit(GatewayOutput::FrameRefused(error));
             }
@@ -287,87 +293,7 @@ impl GatewayLink {
         true
     }
 
-    fn stream_reset(&mut self, number: ConnectionNumber, stream_id: u64) {
-        let removed = self
-            .connections
-            .get_mut(&number)
-            .and_then(|streams| streams.streams.remove(&stream_id));
-        let stream = StreamRef {
-            connection: number,
-            stream_id,
-        };
-        match removed {
-            Some(GatewayStream::Page { reader, .. }) => {
-                let now = self.now();
-                let effects = self
-                    .pages
-                    .stream_finished(stream, Err(reader.on_reset()), now);
-                self.page_effects(number, effects);
-            }
-            Some(GatewayStream::Abandoned) => {
-                self.pages.stream_gone(stream);
-            }
-            Some(GatewayStream::Follow { ended: false, .. }) => {
-                // A follow stream that closes with no ending is a lost
-                // connection, never a follow ending (R17).
-                self.push_command(GatewayCommand::AbandonConnection);
-            }
-            Some(GatewayStream::Follow { ended: true, .. })
-            | Some(GatewayStream::Control(_))
-            | None => {}
-        }
-    }
-
-    fn stream_finished(&mut self, number: ConnectionNumber, stream_id: u64) {
-        let removed = self
-            .connections
-            .get_mut(&number)
-            .and_then(|streams| streams.streams.remove(&stream_id));
-        let stream = StreamRef {
-            connection: number,
-            stream_id,
-        };
-        match removed {
-            Some(GatewayStream::Page { request, reader }) => {
-                let checked = reader.on_fin();
-                if self.connection.current() != Some(number) {
-                    // Only a build without the fence gets here: it publishes
-                    // the old connection's completion a second time.
-                    if let Ok(page) = checked {
-                        self.count_publication(request);
-                        self.emit(GatewayOutput::PagePublished {
-                            request,
-                            connection: number,
-                            page,
-                        });
-                    }
-                    return;
-                }
-                // The completion decision reads the clock: an answer that
-                // became readable at or after the deadline is never shown,
-                // even before this turn's tick (R18).
-                let now = self.now();
-                let effects = self.pages.stream_finished(stream, checked, now);
-                self.page_effects(number, effects);
-                if self.pages.checked_page_bytes(request).is_some() {
-                    self.awaiting_hand_over.push_back(request);
-                }
-                self.hand_over_waiting_pages(number);
-            }
-            Some(GatewayStream::Abandoned) => {
-                self.pages.stream_gone(stream);
-            }
-            Some(GatewayStream::Follow { ended: false, .. }) => {
-                // Finished with no ending: a lost connection (R17).
-                self.push_command(GatewayCommand::AbandonConnection);
-            }
-            Some(GatewayStream::Follow { ended: true, .. })
-            | Some(GatewayStream::Control(_))
-            | None => {}
-        }
-    }
-
-    fn allocate_stream(&mut self, number: ConnectionNumber) -> Option<u64> {
+    pub(super) fn allocate_stream(&mut self, number: ConnectionNumber) -> Option<u64> {
         let streams = self.connections.get_mut(&number)?;
         let stream_id = streams.next_stream;
         streams.next_stream += BIDI_STREAM_STEP;
@@ -543,20 +469,26 @@ impl GatewayLink {
                     .streams
                     .iter()
                     .filter(|(id, stream)| {
-                        matches!(stream, GatewayStream::Abandoned) && transport.stream_gone(**id)
+                        matches!(
+                            stream,
+                            GatewayStream::Abandoned | GatewayStream::RetiredCommand
+                        ) && transport.stream_gone(**id)
                     })
                     .map(|(id, _)| *id)
                     .collect()
             })
             .unwrap_or_default();
         for stream_id in gone {
-            if let Some(streams) = self.connections.get_mut(&number) {
-                streams.streams.remove(&stream_id);
+            let removed = self
+                .connections
+                .get_mut(&number)
+                .and_then(|streams| streams.streams.remove(&stream_id));
+            if matches!(removed, Some(GatewayStream::Abandoned)) {
+                self.pages.stream_gone(StreamRef {
+                    connection: number,
+                    stream_id,
+                });
             }
-            self.pages.stream_gone(StreamRef {
-                connection: number,
-                stream_id,
-            });
         }
     }
 

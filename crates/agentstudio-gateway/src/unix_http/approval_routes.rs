@@ -10,7 +10,7 @@ use agentstudio_gateway_contract::local_gateway_wire::{EnvelopeCode, RequestId};
 use tokio_util::sync::CancellationToken;
 
 use super::GatewayResponse;
-use super::unix_gateway_server::{encode_tool_response, refusal};
+use super::tool_response_encoding::{encode_tool_response, refusal};
 use crate::approvals::session_approval_source::{
     ApprovalDecision, ApprovalSourceError, SessionApprovalSource,
 };

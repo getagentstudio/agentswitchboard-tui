@@ -113,11 +113,8 @@ export async function composeScreen(
     onPluginRpcCall: () => {},
     ...(options.approvals
       ? {
-          approvals: {
-            gateway: approvalPort(gateway),
-            now: () => 1_796_691_000_000,
-            scheduleSync: () => {},
-          },
+          now: () => 1_796_691_000_000,
+          approvals: { gateway: approvalPort(gateway), scheduleSync: () => {} },
         }
       : {}),
   });

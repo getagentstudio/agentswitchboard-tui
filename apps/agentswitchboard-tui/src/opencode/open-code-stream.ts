@@ -5,8 +5,11 @@ import type {
   OpenCodeEvent,
   PermissionReply,
   PermissionRequest,
+  SessionInboxUser,
 } from "#opencode-client";
 import type { CompositionTrace } from "#app/launch/launch-transport";
+import type { EchoClaim, PromptEchoRows } from "#app/driving/prompt-echo-rows";
+import type { DrivingNotice } from "#app/driving/session-driving-controller";
 import type { TranscriptEvent } from "#app/session/session-attachment";
 
 interface StreamListener {
@@ -19,6 +22,8 @@ type AttachmentWarning = Extract<OpenCodeEvent, { type: "tui.toast.show" }>;
 export interface OpenCodeStreamOptions {
   readonly keepaliveIntervalMs?: number;
   readonly onReconnect?: () => void;
+  /** The TUI rows of prompts this screen sent, retracted when the Router's own row lands (R47). */
+  readonly echoRows?: PromptEchoRows;
 }
 
 export interface LiveTextBridge {
@@ -40,6 +45,7 @@ export class OpenCodeStream {
   private readonly encoder = new TextEncoder();
   private readonly keepaliveIntervalMs: number;
   private readonly onReconnect?: () => void;
+  private readonly echoRows?: PromptEchoRows;
 
   constructor(
     private readonly trace: CompositionTrace,
@@ -50,6 +56,7 @@ export class OpenCodeStream {
     this.seen = new Set(existingEntries.map((entry) => entry.id));
     this.keepaliveIntervalMs = options?.keepaliveIntervalMs ?? 15_000;
     this.onReconnect = options?.onReconnect;
+    this.echoRows = options?.echoRows;
   }
 
   listenerCount(): number {
@@ -340,6 +347,10 @@ export class OpenCodeStream {
         data: { sessionID: sessionId, text: entry.text, description: entry.text },
       });
     } else {
+      if (entry.kind === "user" && !alreadySeen) {
+        const claim = this.echoRows?.claim(sessionId, entry.text);
+        if (claim !== undefined) this.retractSentRow(sessionId, claim, created);
+      }
       const data = { sessionID: sessionId, inboxID: entry.id };
       const item =
         entry.kind === "user"
@@ -373,10 +384,10 @@ export class OpenCodeStream {
   }
 
   /** A Central approval waiting on `request.sessionID` reaches OpenCode's prompt (`R51`). */
-  emitPermissionAsked(request: PermissionRequest): void {
+  emitPermissionAsked(request: PermissionRequest, created: number): void {
     this.send({
       id: `evt_permission_${++this.sequence}`,
-      created: Date.now(),
+      created,
       type: "permission.asked",
       location: this.location,
       data: request,
@@ -385,10 +396,10 @@ export class OpenCodeStream {
   }
 
   /** The approval prompt goes: answered here or elsewhere. */
-  emitPermissionReplied(sessionId: string, requestId: string, reply: PermissionReply): void {
+  emitPermissionReplied(sessionId: string, requestId: string, reply: PermissionReply, created: number): void {
     this.send({
       id: `evt_permission_${++this.sequence}`,
-      created: Date.now(),
+      created,
       type: "permission.replied",
       location: this.location,
       data: { sessionID: sessionId, requestID: requestId, reply },
@@ -397,10 +408,10 @@ export class OpenCodeStream {
   }
 
   /** A Central question reaches OpenCode's form; OpenCode reads a form only with its location. */
-  emitFormCreated(form: FormInfo): void {
+  emitFormCreated(form: FormInfo, created: number): void {
     this.send({
       id: `evt_form_${++this.sequence}`,
-      created: Date.now(),
+      created,
       type: "form.created",
       location: this.location,
       data: { form },
@@ -408,10 +419,10 @@ export class OpenCodeStream {
     this.trace({ kind: "sse-form-created", sessionId: form.sessionID, formId: form.id });
   }
 
-  emitFormReplied(sessionId: string, formId: string, answer: FormAnswer): void {
+  emitFormReplied(sessionId: string, formId: string, answer: FormAnswer, created: number): void {
     this.send({
       id: `evt_form_${++this.sequence}`,
-      created: Date.now(),
+      created,
       type: "form.replied",
       location: this.location,
       data: { id: formId, sessionID: sessionId, answer },
@@ -419,10 +430,10 @@ export class OpenCodeStream {
     this.trace({ kind: "sse-form-replied", sessionId, formId });
   }
 
-  emitFormCancelled(sessionId: string, formId: string): void {
+  emitFormCancelled(sessionId: string, formId: string, created: number): void {
     this.send({
       id: `evt_form_${++this.sequence}`,
-      created: Date.now(),
+      created,
       type: "form.cancelled",
       location: this.location,
       data: { id: formId, sessionID: sessionId },
@@ -430,16 +441,72 @@ export class OpenCodeStream {
     this.trace({ kind: "sse-form-cancelled", sessionId, formId });
   }
 
-  /** A short notice on the screen, such as "Answered elsewhere". */
-  showToast(title: string, message: string, variant: "info" | "warning" | "error"): void {
+  /** Tells the screen a prompt it sent is on record, under the TUI's own row id (R47, P10.1b). */
+  publishQueuedPrompt(sessionId: string, row: SessionInboxUser): void {
+    const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;
     this.send({
-      id: `evt_toast_${++this.sequence}`,
-      created: Date.now(),
+      id: `evt_sent_${durable.seq}`,
+      created: row.time.created,
+      durable,
+      type: "session.inbox.enqueued",
+      data: {
+        sessionID: sessionId,
+        inboxID: row.id,
+        item: { type: "user", delivery: row.delivery, payload: row.payload },
+      },
+    });
+    this.trace({ kind: "sse-sent-prompt-queued", sessionId, rowId: row.id });
+  }
+
+  /** Tells the screen the Router's title for the session (R56). */
+  publishRenamed(sessionId: string, title: string, created: number): void {
+    const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;
+    this.send({
+      id: `evt_renamed_${durable.seq}`,
+      created,
+      durable,
+      type: "session.renamed",
+      data: { sessionID: sessionId, title },
+    });
+  }
+
+  /** A notice the TUI shows as a toast: why a write was refused, or what became of a command. */
+  showNotice(notice: DrivingNotice, created: number): void {
+    this.sendRaw({
+      id: `evt_notice_${++this.sequence}`,
+      created,
       type: "tui.toast.show",
       location: this.location,
-      data: { title, message, variant },
+      data: { title: notice.title, message: notice.message, variant: notice.variant },
     });
-    this.trace({ kind: "sse-toast", title, message, variant });
+    this.trace({ kind: "driving-notice", title: notice.title, message: notice.message });
+  }
+
+  /**
+   * The Router's row for a prompt this screen sent has landed: the TUI's optimistic row goes, so
+   * the transcript holds one row, the Router's. A row the screen was never told is queued is
+   * acknowledged first, so it leaves the TUI's outbox too.
+   */
+  private retractSentRow(sessionId: string, claim: EchoClaim, created: number): void {
+    if (!claim.queuedSent) {
+      this.publishQueuedPrompt(sessionId, {
+        id: claim.rowId,
+        sessionID: sessionId,
+        time: { created },
+        type: "user",
+        payload: { text: "" },
+        delivery: "steer",
+      });
+    }
+    const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;
+    this.send({
+      id: `evt_sent_retracted_${durable.seq}`,
+      created,
+      durable,
+      type: "session.inbox.cancelled",
+      data: { sessionID: sessionId, inboxID: claim.rowId },
+    });
+    this.trace({ kind: "sse-sent-prompt-retracted", sessionId, rowId: claim.rowId });
   }
 
   reportUnavailable(message: string): void {

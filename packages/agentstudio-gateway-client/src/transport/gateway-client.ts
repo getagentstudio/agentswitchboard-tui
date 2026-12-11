@@ -11,6 +11,7 @@ import {
   PageSelector,
   ReadPageReply,
   SearchReply,
+  SessionCommandResult,
   SessionFocusResult,
   SessionRef,
 } from "#gateway/contract/generated-contract";
@@ -22,6 +23,10 @@ import {
 } from "#gateway/transport/gateway-frames";
 
 const maxResponseBytes = 4 * 1024 * 1024;
+// `COMMAND_RESPONSE_BYTES` in `local_gateway_wire.rs`: a driving answer may give back a prompt of
+// up to the submit request bound (4 MiB + 64 KiB) and carry one 512 KiB Router reply, each as
+// structured content and again, escaped, in the content text.
+const maxDrivingResponseBytes = 3 * (4 * 1024 * 1024 + 64 * 1024 + 512 * 1024) + 64 * 1024;
 const origin = "http://agentstudio-gateway.invalid/mcp";
 
 export class GatewayCallError extends Error {
@@ -53,6 +58,17 @@ export interface ApprovalDecisionQuery {
   readonly operationId: string;
   readonly answer: GatewayApprovalAnswerValue;
 }
+
+export type GatewayCommandResult = typeof SessionCommandResult.Type;
+
+/**
+ * One Router command request without the `address` and `readVersion` the daemon owns (M4). Its
+ * `requestId` is a UUID the screen made once, before sending: the command's lasting id, so a
+ * repeat of the same request is harmless and never acts twice (`R42`).
+ */
+export type RouterCommandRequest = Readonly<Record<string, unknown>> & {
+  readonly requestId: string;
+};
 
 export interface SearchQuery {
   readonly words: string;
@@ -105,6 +121,35 @@ export interface GatewayClient {
     decision: ApprovalDecisionQuery,
     signal: AbortSignal,
   ): Effect.Effect<GatewayDecideReply, GatewayCallError>;
+  /**
+   * Send a prompt (start, steer, queue), a queue change, rename or fork (`R42`–`R44`, `R50`).
+   * Answers within the call bound with where the command stands; a prompt too large for one
+   * call is sent in pieces by the Gateway.
+   */
+  submitCommand(
+    target: GatewayTarget,
+    request: RouterCommandRequest,
+    signal: AbortSignal,
+  ): Effect.Effect<GatewayCommandResult, GatewayCallError>;
+  /** Stop the named turn: it goes first and cancels prompts still being sent in pieces (`R49`). */
+  interruptCommand(
+    target: GatewayTarget,
+    request: RouterCommandRequest,
+    signal: AbortSignal,
+  ): Effect.Effect<GatewayCommandResult, GatewayCallError>;
+  /** Ask what happened to a command whose fate is unknown (`R43`): a question, never a send. */
+  commandStatus(
+    target: GatewayTarget,
+    commandId: string,
+    signal: AbortSignal,
+  ): Effect.Effect<GatewayCommandResult, GatewayCallError>;
+  /** Read a bounded range of a large message body; `commandId` is a fresh UUID for this read. */
+  readBodyRange(
+    target: GatewayTarget,
+    commandId: string,
+    request: Readonly<Record<string, unknown>>,
+    signal: AbortSignal,
+  ): Effect.Effect<GatewayCommandResult, GatewayCallError>;
 }
 
 export type GatewayTool =
@@ -114,6 +159,10 @@ export type GatewayTool =
   | "session_search"
   | "session_focus"
   | "gateway_stats"
+  | "session_command_submit"
+  | "session_command_interrupt"
+  | "session_command_status"
+  | "session_command_body_range"
   | "session_approvals_list"
   | "approval_decide";
 
@@ -154,6 +203,10 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
       case "session_search":
       case "session_focus":
       case "gateway_stats":
+      case "session_command_submit":
+      case "session_command_interrupt":
+      case "session_command_status":
+      case "session_command_body_range":
       case "approval_decide":
         return extra;
       case "session_approvals_list":
@@ -215,6 +268,45 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
     }
     await requireContentType(response, observe ? "text/event-stream" : "application/json");
     return { response, requestId };
+  }
+
+  /** One driving call: refused before it is sent when its ids are not UUIDs or it names a field
+   * the daemon owns; its answer must name the same command. */
+  function drive(
+    tool:
+      | "session_command_submit"
+      | "session_command_interrupt"
+      | "session_command_status"
+      | "session_command_body_range",
+    target: GatewayTarget,
+    commandId: string,
+    toolArguments: unknown,
+    routerRequest: Readonly<Record<string, unknown>> | undefined,
+    signal: AbortSignal,
+  ): Effect.Effect<GatewayCommandResult, GatewayCallError> {
+    return Effect.tryPromise({
+      try: async (): Promise<GatewayCommandResult> => {
+        if (!uuidPattern.test(commandId)) {
+          throw new Error("A command id is a lowercase UUID");
+        }
+        for (const owned of ["address", "readVersion"]) {
+          if (routerRequest !== undefined && Object.hasOwn(routerRequest, owned)) {
+            throw new Error(`A command request never names ${owned}: the daemon owns it`);
+          }
+        }
+        const { response, requestId } = await send(tool, target, signal, toolArguments);
+        const result = decodeToolResult(
+          await readJson(response, maxDrivingResponseBytes),
+          requestId,
+          SessionCommandResult,
+        );
+        if (result.commandId !== commandId) {
+          throw new Error("Gateway answered for a different command");
+        }
+        return result;
+      },
+      catch: (error): GatewayCallError => new GatewayCallError(error),
+    });
   }
 
   return {
@@ -328,8 +420,26 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
         catch: (error): GatewayCallError => new GatewayCallError(error),
       });
     },
+    submitCommand(target, request, signal): Effect.Effect<GatewayCommandResult, GatewayCallError> {
+      const toolArguments = { target, request };
+      return drive("session_command_submit", target, request.requestId, toolArguments, request, signal);
+    },
+    interruptCommand(target, request, signal): Effect.Effect<GatewayCommandResult, GatewayCallError> {
+      const toolArguments = { target, request };
+      return drive("session_command_interrupt", target, request.requestId, toolArguments, request, signal);
+    },
+    commandStatus(target, commandId, signal): Effect.Effect<GatewayCommandResult, GatewayCallError> {
+      const toolArguments = { target, commandId };
+      return drive("session_command_status", target, commandId, toolArguments, undefined, signal);
+    },
+    readBodyRange(target, commandId, request, signal): Effect.Effect<GatewayCommandResult, GatewayCallError> {
+      const toolArguments = { target, commandId, request };
+      return drive("session_command_body_range", target, commandId, toolArguments, request, signal);
+    },
   };
 }
+
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 async function* traceDecodedFrames(
   frames: AsyncGenerator<GatewayFrame>,
@@ -360,7 +470,7 @@ async function requireContentType(response: Response, expected: string): Promise
   throw new Error(`Gateway response did not supply ${expected}`);
 }
 
-async function readJson(response: Response): Promise<unknown> {
+async function readJson(response: Response, maxBytes = maxResponseBytes): Promise<unknown> {
   if (!response.body) throw new Error("Gateway JSON response has no body");
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -371,7 +481,7 @@ async function readJson(response: Response): Promise<unknown> {
       const next = await reader.read();
       if (next.done) break;
       size += next.value.length;
-      if (size > maxResponseBytes) throw new Error("Gateway JSON response too large");
+      if (size > maxBytes) throw new Error("Gateway JSON response too large");
       text.push(decoder.decode(next.value, { stream: true }));
     }
     text.push(decoder.decode());
