@@ -4,6 +4,7 @@ use bytes::Bytes;
 use http_body_util::combinators::UnsyncBoxBody;
 use hyper::Response;
 
+mod approval_routes;
 mod driving_routes;
 mod observation_order;
 mod observation_response;

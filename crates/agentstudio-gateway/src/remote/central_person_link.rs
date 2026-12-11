@@ -18,7 +18,7 @@ use agentstudio_link_wire::WorkspaceTicketBytes;
 use central_link_protocol::person_link_rpc::{
     IssueMachineCapabilityTicket, IssueMachineCapabilityTicketRefusal,
     IssueMachineCapabilityTicketResult, IssueMachineCapabilityTicketRpc, ListPersonSessions,
-    ListPersonSessionsRpc, PersonSessionPage, PersonSessionPageLimit,
+    ListPersonSessionsRpc, PersonSessionCursor, PersonSessionPage, PersonSessionPageLimit,
 };
 use central_link_protocol::{
     CentralCall, CentralCallReply, CentralLinkRpc, CorrelationId, DataFrame, FrameDirection,
@@ -231,11 +231,20 @@ impl CentralPersonLinkClient {
         &self,
         title_contains: Option<SessionTitle>,
     ) -> Result<PersonSessionPage, PersonLinkError> {
+        self.list_person_sessions_after(title_contains, None).await
+    }
+
+    /// The page of the reader's sessions after `after` (the previous page's `next`), or the first.
+    pub async fn list_person_sessions_after(
+        &self,
+        title_contains: Option<SessionTitle>,
+        after: Option<PersonSessionCursor>,
+    ) -> Result<PersonSessionPage, PersonLinkError> {
         let request = ListPersonSessionsRpc::request(Envelope {
             target: self.settings.url.organization().clone(),
             body: ListPersonSessions {
                 title_contains,
-                after: None,
+                after,
                 limit: PersonSessionPageLimit::default(),
             },
         });
@@ -275,9 +284,17 @@ impl CentralPersonLinkClient {
         }
     }
 
+    /// The organization every call names as its target.
+    pub(crate) fn organization(&self) -> &fleet_identity_protocol::OrganizationId {
+        self.settings.url.organization()
+    }
+
     /// One call: on the open socket, or a new one; a socket that failed before any answer is
     /// replaced once, so a socket Central closed while idle costs no call.
-    async fn call(&self, request: CentralCall) -> Result<CentralCallReply, PersonLinkError> {
+    pub(crate) async fn call(
+        &self,
+        request: CentralCall,
+    ) -> Result<CentralCallReply, PersonLinkError> {
         let mut socket = self.socket.lock().await;
         let reused = socket.is_some();
         match self.call_on(&mut socket, request.clone()).await {

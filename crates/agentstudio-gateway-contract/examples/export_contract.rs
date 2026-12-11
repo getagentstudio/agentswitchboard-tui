@@ -1,6 +1,10 @@
 use std::io;
 
 use agentstudio_gateway_contract::{
+    local_approval_wire::{
+        ApprovalDecideArguments, ApprovalDecideReply, SessionApprovalsArguments,
+        SessionApprovalsReply,
+    },
     local_gateway_wire::{
         EndedFrame, EnvelopeRefusal, GapFrame, HeartbeatFrame, ItemFrame, LivePieceFrame,
         PluginApprovalState, PluginDrivingState, PluginInterruptRequest, PluginInterruptResponse,
@@ -79,6 +83,10 @@ struct LocalFrameSchemas {
     session_command_status_arguments: SessionCommandStatusArguments,
     session_body_range_arguments: SessionBodyRangeArguments,
     session_command_result: SessionCommandResult,
+    session_approvals_arguments: SessionApprovalsArguments,
+    session_approvals_reply: SessionApprovalsReply,
+    approval_decide_arguments: ApprovalDecideArguments,
+    approval_decide_reply: ApprovalDecideReply,
 }
 
 fn main() -> Result<(), serde_json::Error> {

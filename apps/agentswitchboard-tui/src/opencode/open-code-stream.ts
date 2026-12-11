@@ -1,4 +1,12 @@
-import type { LocationPublicRef, OpenCodeEvent, SessionInboxUser } from "#opencode-client";
+import type {
+  FormAnswer,
+  FormInfo,
+  LocationPublicRef,
+  OpenCodeEvent,
+  PermissionReply,
+  PermissionRequest,
+  SessionInboxUser,
+} from "#opencode-client";
 import type { CompositionTrace } from "#app/launch/launch-transport";
 import type { EchoClaim, PromptEchoRows } from "#app/driving/prompt-echo-rows";
 import type { DrivingNotice } from "#app/driving/session-driving-controller";
@@ -376,6 +384,64 @@ export class OpenCodeStream {
       sequence: cursor.sequence.toString(),
       listeners: this.listeners.size,
     });
+  }
+
+  /** A Central approval waiting on `request.sessionID` reaches OpenCode's prompt (`R51`). */
+  emitPermissionAsked(request: PermissionRequest, created: number): void {
+    this.send({
+      id: `evt_permission_${++this.sequence}`,
+      created,
+      type: "permission.asked",
+      location: this.location,
+      data: request,
+    });
+    this.trace({ kind: "sse-permission-asked", sessionId: request.sessionID, requestId: request.id });
+  }
+
+  /** The approval prompt goes: answered here or elsewhere. */
+  emitPermissionReplied(sessionId: string, requestId: string, reply: PermissionReply, created: number): void {
+    this.send({
+      id: `evt_permission_${++this.sequence}`,
+      created,
+      type: "permission.replied",
+      location: this.location,
+      data: { sessionID: sessionId, requestID: requestId, reply },
+    });
+    this.trace({ kind: "sse-permission-replied", sessionId, requestId, reply });
+  }
+
+  /** A Central question reaches OpenCode's form; OpenCode reads a form only with its location. */
+  emitFormCreated(form: FormInfo, created: number): void {
+    this.send({
+      id: `evt_form_${++this.sequence}`,
+      created,
+      type: "form.created",
+      location: this.location,
+      data: { form },
+    });
+    this.trace({ kind: "sse-form-created", sessionId: form.sessionID, formId: form.id });
+  }
+
+  emitFormReplied(sessionId: string, formId: string, answer: FormAnswer, created: number): void {
+    this.send({
+      id: `evt_form_${++this.sequence}`,
+      created,
+      type: "form.replied",
+      location: this.location,
+      data: { id: formId, sessionID: sessionId, answer },
+    });
+    this.trace({ kind: "sse-form-replied", sessionId, formId });
+  }
+
+  emitFormCancelled(sessionId: string, formId: string, created: number): void {
+    this.send({
+      id: `evt_form_${++this.sequence}`,
+      created,
+      type: "form.cancelled",
+      location: this.location,
+      data: { id: formId, sessionID: sessionId },
+    });
+    this.trace({ kind: "sse-form-cancelled", sessionId, formId });
   }
 
   /** Tells the screen a prompt it sent is on record, under the TUI's own row id (R47, P10.1b). */

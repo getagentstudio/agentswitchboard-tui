@@ -369,6 +369,13 @@ const generated = [
   "export const PluginFocusResponse = LocalPluginFocusResponse;",
   "export const SessionCommandOutcome = LocalSessionCommandOutcome;",
   "export const SessionCommandResult = LocalSessionCommandResult;",
+  "export const SessionApprovalsArguments = LocalSessionApprovalsArguments;",
+  "export const SessionApprovalsReply = LocalSessionApprovalsReply;",
+  "export const GatewayWaitingApproval = LocalGatewayWaitingApproval;",
+  "export const GatewayQuestionField = LocalGatewayQuestionField;",
+  "export const ApprovalDecideArguments = LocalApprovalDecideArguments;",
+  "export const GatewayApprovalAnswer = LocalGatewayApprovalAnswer;",
+  "export const ApprovalDecideReply = LocalApprovalDecideReply;",
 ].join("\n");
 
 // Generate effect-free plugin RPC/event contract from Rust local-frames.json (R25).

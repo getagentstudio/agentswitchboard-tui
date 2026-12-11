@@ -12,6 +12,11 @@ import type {
   SessionsResponse,
   VcsGetOutput,
 } from "#opencode-client";
+import {
+  answerApprovalWrite,
+  createShimApprovals,
+  type ShimApprovalWiring,
+} from "#app/approvals/shim-approval-routes";
 import type { CompositionTrace, InProcessFetch } from "#app/launch/launch-transport";
 import type { OpenCodeStream } from "#app/opencode/open-code-stream";
 import type { SessionPublicationGate } from "#app/opencode/publication-gate";
@@ -71,6 +76,8 @@ export interface ShimOptions {
   readonly now?: () => number;
   /** Opens a fork's new session (R57); absent, a recorded fork is answered as not opened. */
   readonly openForkedSession?: ForkedSessionOpener;
+  /** Central's approvals and questions through the Gateway (`R51`); absent, none are listed. */
+  readonly approvals?: ShimApprovalWiring;
 }
 
 const switchboardModel = { id: "switchboard", providerID: "switchboard" };
@@ -126,6 +133,8 @@ export interface OpenCodeShimHandle {
    * sessions it started with; answers the session's info.
    */
   readonly registerAttachedSession: (session: AttachedSession, gate: SessionPublicationGate) => SessionInfo;
+  /** Ends what the shim runs on its own: the approvals' periodic re-read and its reads in flight. */
+  dispose(): void;
 }
 
 /** Opens a session a fork made and registers it on the shim; undefined when it cannot. */
@@ -204,6 +213,10 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
   });
   // Without the screen's clock (read-only tests) the shim's own events carry time 0.
   const now = options.now ?? ((): number => 0);
+  const shimApprovals = options.approvals
+    ? createShimApprovals(options.approvals, { events: options.events, trace: options.trace, now }, statusController)
+    : undefined;
+  const approvals = shimApprovals?.controller;
   const drivingRoutes: DrivingRouteContext = {
     driving: options.driving,
     events: options.events,
@@ -284,6 +297,10 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
         return answerPluginRpc(pluginRpcRoutes, pathname.slice(rpcPrefix.length), request);
       }
 
+      // Answers to approvals and questions go to Central through the Gateway (R51).
+      const answered = approvals && (await answerApprovalWrite(approvals, sessionsById, request, pathname));
+      if (answered) return answered;
+
       // Every other write: driving through the Gateway, or refused with its reason (M4).
       if (request.method !== "GET") return answerScreenWrite(drivingRoutes, request, pathname);
 
@@ -323,6 +340,12 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
           gate?.notifyMessageReplaced(messageId);
           return Response.json({ data: found });
         }
+        if (approvals && subroute === "/permission") {
+          return approvals.permissions(sessionId, request.signal);
+        }
+        if (approvals && subroute === "/form") {
+          return approvals.forms(sessionId, request.signal);
+        }
         if (subroute === "/inbox") {
           // R48: the queue bar shows the prompts this screen queued that still wait at the Router.
           const waiting = (options.driving?.waitingPrompts(sessionId) ?? []).map(
@@ -339,7 +362,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
           return Response.json({ data: waiting });
         }
         if (subroute === "/form" || subroute === "/permission") {
-          // R28: Never list waiting approvals or forms to OpenCode's composer-blocking prompt in M3.
+          // Without Central's approvals behind the shim, nothing waits on the composer (R28).
           return Response.json({ data: [] });
         }
         return unavailable();
@@ -414,7 +437,12 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     }
   };
 
-  return { fetch: routeFetch, status: statusController, registerAttachedSession };
+  return {
+    fetch: routeFetch,
+    status: statusController,
+    registerAttachedSession,
+    dispose: (): void => shimApprovals?.dispose(),
+  };
 }
 
 export function createOpenCodeShim(options: ShimOptions): InProcessFetch {

@@ -12,6 +12,7 @@ mod link_serving_state;
 pub mod link_session_addresses;
 mod link_session_driving;
 pub mod link_session_source;
+pub mod person_link_approvals;
 pub mod person_link_session_list;
 pub mod person_link_settings;
 pub mod person_link_ticket_refresh;

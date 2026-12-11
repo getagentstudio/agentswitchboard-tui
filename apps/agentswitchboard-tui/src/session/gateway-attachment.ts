@@ -25,6 +25,12 @@ export function createGatewayAttachment(
   return {
     focus: (sessionId, switchNumber, signal) =>
       Effect.runPromise(client.focusSession({ endpoint, sessionId }, switchNumber, signal)),
+    approvals: {
+      list: (sessionId, signal) =>
+        Effect.runPromise(client.listWaitingApprovals({ endpoint, sessionId }, signal)),
+      decide: (sessionId, decision, signal) =>
+        Effect.runPromise(client.decideApproval({ endpoint, sessionId }, decision, signal)),
+    },
     driving: {
       submit: (sessionId, request, signal) =>
         Effect.runPromise(client.submitCommand({ endpoint, sessionId }, request, signal)),

@@ -1,3 +1,4 @@
+import type { ApprovalGatewayPort } from "#app/approvals/session-approval-controller";
 import { installLaunchTransport, syntheticOrigin } from "#app/launch/launch-transport";
 import { createOpenCodeShimWithController } from "#app/opencode/open-code-shim";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
@@ -19,6 +20,8 @@ export interface ScreenComposition {
   readonly stale: string[];
   readonly openEvents: PluginSearchOpenEvent[];
   readonly traces: Readonly<Record<string, string | number | boolean>>[];
+  /** The screen's SSE stream, as OpenCode opens it. */
+  readonly events: OpenCodeStream;
   /** GET a transcript page the way OpenCode's data layer does. */
   page(query: string, signal?: AbortSignal): Promise<Response>;
   /** POST one plugin RPC the way OpenCode's plugin client does. */
@@ -43,6 +46,8 @@ export async function composeScreen(
      * bounds are paged without one.
      */
     readonly attach?: boolean;
+    /** Central's approvals through the Gateway behind the shim (`R51`), synced only on request. */
+    readonly approvals?: boolean;
   } = {},
 ): Promise<ScreenComposition> {
   const attachment = options.attach === false ? pagesOnly(gateway) : await openAttachment(gateway);
@@ -106,6 +111,13 @@ export async function composeScreen(
     trace: (event) => traces.push(event),
     searchReader: () => attachment.searchReader,
     onPluginRpcCall: () => {},
+    ...(options.approvals
+      ? {
+          now: () => 1_796_691_000_000,
+          // Never scheduled: these journeys re-read Central's list through the screen's own GETs.
+          approvals: { gateway: approvalPort(gateway), scheduleSync: () => () => {} },
+        }
+      : {}),
   });
   const transport = installLaunchTransport(shim.fetch, () => {});
   return {
@@ -114,6 +126,7 @@ export async function composeScreen(
     stale,
     openEvents,
     traces,
+    events,
     page: (query, signal) =>
       fetch(`${syntheticOrigin}/api/session/ses_fixture/message?${query}`, signal ? { signal } : {}),
     rpc: async <Output>(method: string, input: unknown): Promise<Output> => {
@@ -133,6 +146,12 @@ export async function composeScreen(
       await pump;
     },
   };
+}
+
+function approvalPort(gateway: RunningGateway): ApprovalGatewayPort {
+  const approvals = createGatewayAttachment(gateway.client, gatewayTarget.endpoint).approvals;
+  if (!approvals) throw new Error("The Gateway attachment reads no approvals");
+  return approvals;
 }
 
 async function openAttachment(gateway: RunningGateway): Promise<SessionAttachment> {
