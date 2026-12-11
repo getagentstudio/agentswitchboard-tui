@@ -41,8 +41,10 @@ impl CommandCallMachine {
                 | CallStep::BodyRange
                 | CallStep::Status
                 | CallStep::StageFinalize { .. },
-                CallAnswer::OnRecord { receipt },
-            ) => effects = self.settle(command_id, CommandSettlement::OnRecord { receipt }),
+                CallAnswer::OnRecord { receipt, state },
+            ) => {
+                effects = self.settle(command_id, CommandSettlement::OnRecord { receipt, state });
+            }
             (CallStep::Status, CallAnswer::NotAdmitted) => {
                 effects = self.settle(command_id, CommandSettlement::NotAdmitted);
             }

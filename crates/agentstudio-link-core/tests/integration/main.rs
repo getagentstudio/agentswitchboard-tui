@@ -16,6 +16,7 @@
 
 mod v16_command_oracle;
 mod v16_commands;
+mod v16_router_world;
 mod v5_follow;
 mod v5_gateway_pages;
 mod v5_offer;

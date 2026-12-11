@@ -356,6 +356,13 @@ impl CommandCallMachine {
             // From here a stop or the stage's expiry leaves it to the Router.
             self.stages.finalize_sent(queued.command_id);
         }
+        if queued.step == CallStep::Status {
+            // The new question supersedes an earlier one past its bound, so
+            // a command holds at most one status call however often it asks.
+            self.calls.retain(|_, in_flight| {
+                !(in_flight.command_id == queued.command_id && in_flight.step == CallStep::Status)
+            });
+        }
         self.calls.insert(
             call,
             InFlightCall {
@@ -389,7 +396,8 @@ impl CommandCallMachine {
             };
             match state {
                 CommandState::CheckingStatus { call: asked, .. } if asked == call => {
-                    self.calls.remove(&call);
+                    // Kept on the link: a late definitive answer still
+                    // settles the command (R43, R44).
                     self.set_state(command_id, CommandState::Unreachable);
                 }
                 CommandState::InFlight { call: sent, .. } if sent == call => {
@@ -464,12 +472,12 @@ impl CommandCallMachine {
             self.settled.pop_front();
         }
         let mut effects = Vec::new();
-        let gives_text_back = matches!(
-            settlement,
+        let gives_text_back = match &settlement {
+            CommandSettlement::OnRecord { state, .. } => state.proves_no_effect(),
             CommandSettlement::NotAdmitted
-                | CommandSettlement::Refused(_)
-                | CommandSettlement::Cancelled
-        );
+            | CommandSettlement::Refused(_)
+            | CommandSettlement::Cancelled => true,
+        };
         if is_prompt(record.action) && gives_text_back && !record.text_returned {
             effects.push(CommandEffect::ReturnTextToComposer { command_id });
         }

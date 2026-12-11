@@ -8,8 +8,12 @@ use agentstudio_link_wire::{CommandRefusalReason, EventNumber};
 use uuid::Uuid;
 
 use super::*;
-use crate::command_call_types::{AnswerRefusal, CallAnswer};
+use crate::command_call_types::{AnswerRefusal, CallAnswer, RouterCommandState};
 use crate::stage_upload_machine::StagePhase;
+
+fn on_record(receipt: EventNumber, state: RouterCommandState) -> CallAnswer {
+    CallAnswer::OnRecord { receipt, state }
+}
 
 const MIB: usize = 1024 * 1024;
 
@@ -126,13 +130,122 @@ fn an_unanswered_call_at_the_bound_gives_the_text_back_and_a_late_receipt_still_
     let receipt = EventNumber(41);
     assert_eq!(
         machine
-            .on_answer(sent.call, CallAnswer::OnRecord { receipt }, at(20_001))
+            .on_answer(
+                sent.call,
+                on_record(receipt, RouterCommandState::Queued),
+                at(20_001)
+            )
             .unwrap(),
         vec![CommandEffect::Settled {
             command_id: command(1),
-            settlement: CommandSettlement::OnRecord { receipt }
+            settlement: CommandSettlement::OnRecord {
+                receipt,
+                state: RouterCommandState::Queued
+            }
         }]
     );
+}
+
+/// Reviewer finding F1 (d450497): a status question past its bound left the
+/// command unreachable, and its later definitive answer was discarded.
+#[test]
+fn a_late_status_answer_past_its_bound_still_settles_the_command() {
+    let mut machine = connected();
+    submit(&mut machine, 1, prompt(10));
+    machine.next_call(at(0)).unwrap();
+    machine.tick(at(10_000));
+    machine.ask_status(command(1)).unwrap();
+    let asked = machine.next_call(at(10_001)).unwrap();
+    assert_eq!(asked.step, CallStep::Status);
+    machine.tick(at(20_001));
+    assert_eq!(machine.state(command(1)), Some(CommandState::Unreachable));
+    let receipt = EventNumber(41);
+    assert_eq!(
+        machine
+            .on_answer(
+                asked.call,
+                on_record(receipt, RouterCommandState::Placed),
+                at(20_002)
+            )
+            .unwrap(),
+        vec![CommandEffect::Settled {
+            command_id: command(1),
+            settlement: CommandSettlement::OnRecord {
+                receipt,
+                state: RouterCommandState::Placed
+            }
+        }]
+    );
+    assert_eq!(machine.state(command(1)), None);
+    assert_eq!(machine.calls_in_flight(), 0, "nothing of it is kept");
+}
+
+/// A command asking again after its question passed the bound holds one
+/// status call: the newer question supersedes the older one.
+#[test]
+fn asking_again_supersedes_the_earlier_status_call_so_memory_stays_bounded() {
+    let mut machine = connected();
+    submit(&mut machine, 1, prompt(10));
+    machine.next_call(at(0)).unwrap();
+    machine.tick(at(10_000));
+    machine.ask_status(command(1)).unwrap();
+    let first = machine.next_call(at(10_001)).unwrap();
+    machine.tick(at(20_001));
+    machine.ask_status(command(1)).unwrap();
+    let second = machine.next_call(at(20_002)).unwrap();
+    // The inline call past its bound and the newest status call.
+    assert_eq!(machine.calls_in_flight(), 2);
+    assert_eq!(
+        machine.on_answer(first.call, CallAnswer::NotAdmitted, at(20_003)),
+        Err(AnswerRefusal::UnknownCall)
+    );
+    let effects = machine
+        .on_answer(second.call, CallAnswer::NotAdmitted, at(20_004))
+        .unwrap();
+    assert_eq!(
+        effects.last(),
+        Some(&CommandEffect::Settled {
+            command_id: command(1),
+            settlement: CommandSettlement::NotAdmitted
+        })
+    );
+}
+
+/// Reviewer finding F2 (d450497): a receipt keeps the Router's state, and a
+/// recorded refusal or a failure before any effect gives the text back
+/// while a queued, placed or ended receipt does not (R43, R44, R62).
+#[test]
+fn a_receipt_keeps_its_router_state_and_only_a_no_effect_state_gives_the_text_back() {
+    let refused = RouterCommandState::Refused {
+        reason: "the agent cannot take text mid-turn".to_owned(),
+    };
+    let cases = [
+        (RouterCommandState::Queued, false),
+        (RouterCommandState::Ended, false),
+        (RouterCommandState::MayHaveHappened, false),
+        (refused, true),
+        (RouterCommandState::FailedBeforeEffect, true),
+    ];
+    for (n, (state, text_back)) in (1u128..).zip(cases) {
+        let mut machine = connected();
+        submit(&mut machine, n, prompt(10));
+        let sent = machine.next_call(at(0)).unwrap();
+        let receipt = EventNumber(7);
+        let effects = machine
+            .on_answer(sent.call, on_record(receipt, state.clone()), at(1))
+            .unwrap();
+        let mut expected = Vec::new();
+        if text_back {
+            expected.push(CommandEffect::ReturnTextToComposer {
+                command_id: command(n),
+            });
+        }
+        expected.push(CommandEffect::Settled {
+            command_id: command(n),
+            settlement: CommandSettlement::OnRecord { receipt, state },
+        });
+        assert_eq!(effects, expected);
+    }
 }
 
 #[test]

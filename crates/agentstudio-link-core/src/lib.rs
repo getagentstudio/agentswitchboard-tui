@@ -24,8 +24,8 @@ pub mod upward_call_queue;
 pub use command_call_machine::{CommandCallMachine, MAX_LIVE_COMMANDS, MAX_SETTLED_HISTORY};
 pub use command_call_types::{
     AnswerRefusal, CallAnswer, CallStep, CommandAction, CommandEffect, CommandId,
-    CommandSettlement, CommandState, ContentFingerprint, OutboundCall, StatusAskRefusal,
-    SubmitRefusal, UnknownCause,
+    CommandSettlement, CommandState, ContentFingerprint, OutboundCall, RouterCommandState,
+    StatusAskRefusal, SubmitRefusal, UnknownCause,
 };
 pub use connection_grant::{
     AuthorityFeedEpoch, AuthorityFenceState, CapturedWorkspaceGrant, ConnectionGrant,

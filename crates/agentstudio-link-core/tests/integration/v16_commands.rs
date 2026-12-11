@@ -26,8 +26,8 @@ use agentstudio_link_core::stage_upload_machine::STAGE_RECORD_BYTES;
 use agentstudio_link_core::upward_call_queue::QUEUED_CALL_RECORD_BYTES;
 use agentstudio_link_core::{
     AnswerRefusal, CallAnswer, CallStep, CommandAction, CommandCallMachine, CommandEffect,
-    CommandId, CommandSettlement, CommandState, ContentFingerprint, LinkInstant, MAX_LIVE_COMMANDS,
-    MAX_SETTLED_HISTORY, StagePhase, StatusAskRefusal, SubmitRefusal,
+    CommandId, CommandState, ContentFingerprint, LinkInstant, MAX_LIVE_COMMANDS,
+    MAX_SETTLED_HISTORY, RouterCommandState, StagePhase, StatusAskRefusal, SubmitRefusal,
 };
 use agentstudio_link_wire::wire_limits::COMMAND_INLINE_MAX_BYTES;
 use agentstudio_link_wire::{CommandPriority, SessionRef};
@@ -36,7 +36,8 @@ use hegel::TestCase;
 use hegel::generators as gs;
 use uuid::Uuid;
 
-use crate::v16_command_oracle::{CommandOracle, RouterWorld, SeenCall, expected_settlement};
+use crate::v16_command_oracle::{CommandOracle, SeenCall};
+use crate::v16_router_world::RouterWorld;
 
 const V16_REACH: &[&str] = &[
     "R42: a duplicate submit with the same content sent nothing",
@@ -46,6 +47,9 @@ const V16_REACH: &[&str] = &[
     "R43: status answered not admitted",
     "R43: status answered cannot tell yet",
     "R43: status unreachable",
+    "R43: a late status answer settled a command past its bound",
+    "R43: a recorded refusal on record gave the prompt's text back",
+    "R43: a queued or ended receipt kept the prompt's text",
     "R44: a prompt's text came back at the bound",
     "R44: a late receipt settled a command past its bound",
     "R49: an urgent call taken while other calls waited",
@@ -113,8 +117,9 @@ impl CommandDriver {
         CommandId(Uuid::from_u128(self.next_id))
     }
 
-    /// Takes the next call, if any, through the oracle's checks.
-    fn take_one(&mut self, tc: &TestCase) -> Option<SeenCall> {
+    /// Takes the next call, if any, through the oracle's checks; false when
+    /// none was taken.
+    fn take_one(&mut self, tc: &TestCase) -> bool {
         let waiting_before = self.machine.queued_calls();
         let Some(out) = self.machine.next_call(self.now) else {
             assert!(
@@ -126,7 +131,7 @@ impl CommandDriver {
                 "an owed interrupt or status question was never queued: {:?}",
                 self.oracle.urgent_waiting
             );
-            return None;
+            return false;
         };
         let was_dropped = self.oracle.dropped_unasked.contains(&out.command_id);
         let expiry_owed =
@@ -150,51 +155,7 @@ impl CommandDriver {
         if out.step.is_stage_step() {
             self.ever_staged = true;
         }
-        Some(SeenCall {
-            command_id: out.command_id,
-            step: out.step,
-            deadline,
-            timed_out: false,
-        })
-    }
-
-    /// The command ends exactly as the answer says, read from the answer
-    /// alone: the same settlement (a receipt's own number included), and a
-    /// prompt's text comes back only for an ending that gives it back (R43,
-    /// R44). An answer that ends nothing settles nothing and gives no text.
-    fn check_settlement_matches_answer(
-        &self,
-        seen: &SeenCall,
-        answer: &CallAnswer,
-        effects: &[CommandEffect],
-        text_back_before: bool,
-    ) {
-        let command_id = seen.command_id;
-        let settled: Vec<CommandSettlement> = effects
-            .iter()
-            .filter_map(|effect| match effect {
-                CommandEffect::Settled {
-                    command_id: ended,
-                    settlement,
-                } if *ended == command_id => Some(*settlement),
-                _ => None,
-            })
-            .collect();
-        let text_back = effects.contains(&CommandEffect::ReturnTextToComposer { command_id });
-        let expected = expected_settlement(&seen.step, answer);
-        assert_eq!(
-            settled,
-            expected.into_iter().collect::<Vec<_>>(),
-            "{answer:?} to {:?} must end the command as the answer says",
-            seen.step
-        );
-        let gives_text = expected
-            .is_some_and(|settlement| !matches!(settlement, CommandSettlement::OnRecord { .. }));
-        assert_eq!(
-            text_back,
-            gives_text && self.oracle.is_prompt(command_id) && !text_back_before,
-            "text back must follow only a refusal, a retirement or a cancel"
-        );
+        true
     }
 
     /// Answers one call the oracle saw, and checks what the machine did.
@@ -205,74 +166,85 @@ impl CommandDriver {
         let answer = self.world.answer(tc, &seen, success);
         let command_id = seen.command_id;
         let text_back_before = self.oracle.text_returned.contains(&command_id);
-        match self.machine.on_answer(call, answer.clone(), self.now) {
-            Ok(effects) => {
-                self.check_settlement_matches_answer(&seen, &answer, &effects, text_back_before);
-                self.oracle.observe_effects(&effects, &self.world);
-                let settled = self.oracle.settled.contains_key(&command_id);
-                if let (CallStep::StageBegin { .. }, CallAnswer::Staging { expires_in, .. }) =
-                    (&seen.step, &answer)
-                {
-                    self.oracle
-                        .observe_stage_opened(command_id, *expires_in, self.now);
-                }
-                // No answer of these proves the command's fate: it is unknown.
-                let fate_unknown = matches!(
-                    (&seen.step, &answer),
-                    (
-                        CallStep::Submit
-                            | CallStep::Interrupt
-                            | CallStep::BodyRange
-                            | CallStep::StageBegin { .. },
-                        CallAnswer::Unavailable,
-                    ) | (
-                        CallStep::StagePiece { .. }
-                            | CallStep::StageFinalize { .. }
-                            | CallStep::StageCancel { .. },
-                        CallAnswer::Refused(_) | CallAnswer::Unavailable,
-                    )
+        let state_before = self.machine.state(command_id);
+        let effects = match self.machine.on_answer(call, answer.clone(), self.now) {
+            Ok(effects) => effects,
+            Err(AnswerRefusal::UnknownCall) => {
+                assert!(
+                    self.oracle.settled.contains_key(&command_id) || seen.superseded,
+                    "a live command's call was forgotten: {:?}",
+                    seen.step
                 );
-                if fate_unknown && !settled {
-                    self.oracle.unknown_ever.insert(command_id);
-                }
-                if seen.step == CallStep::Status && !settled {
-                    let expected = match answer {
-                        CallAnswer::CannotTellYet => CommandState::CannotTellYet,
-                        _ => CommandState::Unreachable,
-                    };
-                    assert_eq!(self.machine.state(command_id), Some(expected), "R43");
-                    self.reached(
-                        tc,
-                        match expected {
-                            CommandState::CannotTellYet => "R43: status answered cannot tell yet",
-                            _ => "R43: status unreachable",
-                        },
-                    );
-                }
-                if seen.step == CallStep::Status && settled {
-                    self.reached(
-                        tc,
-                        match answer {
-                            CallAnswer::NotAdmitted => "R43: status answered not admitted",
-                            _ => "R43: status answered on record",
-                        },
-                    );
-                }
-                if seen.timed_out && settled && matches!(answer, CallAnswer::OnRecord { .. }) {
-                    self.reached(tc, "R44: a late receipt settled a command past its bound");
-                }
-                if matches!(seen.step, CallStep::StageFinalize { .. })
-                    && matches!(answer, CallAnswer::OnRecord { .. })
-                    && settled
-                {
-                    self.reached(tc, "R50: a staged prompt finalized on record");
-                }
+                return;
             }
-            Err(AnswerRefusal::UnknownCall) => assert!(
-                self.oracle.settled.contains_key(&command_id),
-                "a live command's call was forgotten"
-            ),
             Err(AnswerRefusal::UnexpectedAnswer) => panic!("{answer:?} for {:?}", seen.step),
+        };
+        self.oracle
+            .check_answer_effects(&seen, &answer, &effects, text_back_before);
+        self.oracle.observe_effects(&effects, &self.world);
+        self.oracle.observe_answer(&seen, &answer, self.now);
+        let settled = self.oracle.settled.contains_key(&command_id);
+        let live = !seen.timed_out && !seen.superseded;
+        if seen.step == CallStep::Status && !settled {
+            // A live question's answer sets the state (R43); a late or
+            // superseded one that settles nothing leaves it as it was.
+            let expected = match (&answer, live) {
+                (CallAnswer::CannotTellYet, true) => Some(CommandState::CannotTellYet),
+                (_, true) => Some(CommandState::Unreachable),
+                (_, false) => state_before,
+            };
+            assert_eq!(self.machine.state(command_id), expected, "R43");
+            if live {
+                self.reached(
+                    tc,
+                    match answer {
+                        CallAnswer::CannotTellYet => "R43: status answered cannot tell yet",
+                        _ => "R43: status unreachable",
+                    },
+                );
+            }
+        }
+        if seen.step == CallStep::Status && settled {
+            self.reached(
+                tc,
+                match answer {
+                    CallAnswer::NotAdmitted => "R43: status answered not admitted",
+                    _ => "R43: status answered on record",
+                },
+            );
+            if seen.timed_out {
+                self.reached(
+                    tc,
+                    "R43: a late status answer settled a command past its bound",
+                );
+            }
+        }
+        if let CallAnswer::OnRecord { state, .. } = &answer
+            && settled
+            && self.oracle.is_prompt(command_id)
+            && !text_back_before
+        {
+            // check_answer_effects decided the text for this receipt state.
+            if matches!(state, RouterCommandState::Refused { .. }) {
+                self.reached(
+                    tc,
+                    "R43: a recorded refusal on record gave the prompt's text back",
+                );
+            } else if matches!(
+                state,
+                RouterCommandState::Queued | RouterCommandState::Ended
+            ) {
+                self.reached(tc, "R43: a queued or ended receipt kept the prompt's text");
+            }
+        }
+        if seen.timed_out && settled && matches!(answer, CallAnswer::OnRecord { .. }) {
+            self.reached(tc, "R44: a late receipt settled a command past its bound");
+        }
+        if matches!(seen.step, CallStep::StageFinalize { .. })
+            && matches!(answer, CallAnswer::OnRecord { .. })
+            && settled
+        {
+            self.reached(tc, "R50: a staged prompt finalized on record");
         }
     }
 }
@@ -421,13 +393,29 @@ impl CommandDriver {
         self.answer(&tc, call, false);
     }
 
+    /// A late answer: one to a call already past its bound, a status
+    /// question included (R43, R44).
+    #[rule]
+    fn answer_late_call(&mut self, tc: TestCase) {
+        let late: Vec<_> = self
+            .oracle
+            .in_flight
+            .iter()
+            .filter(|(_, seen)| seen.timed_out)
+            .map(|(call, _)| *call)
+            .collect();
+        tc.assume(!late.is_empty());
+        let call = tc.draw(gs::sampled_from(late));
+        self.answer(&tc, call, false);
+    }
+
     /// An upload that goes well: take and answer the next calls with the
     /// Router's success, so a staged prompt can reach its finalize.
     #[rule]
     fn pump_successes(&mut self, tc: TestCase) {
         let rounds = tc.draw(gs::integers::<usize>().min_value(1).max_value(40));
         for _ in 0..rounds {
-            if self.take_one(&tc).is_none() {
+            if !self.take_one(&tc) {
                 break;
             }
             let newest = self.oracle.in_flight.keys().next_back().copied();
@@ -445,7 +433,12 @@ impl CommandDriver {
             .oracle
             .in_flight
             .values()
-            .filter(|seen| seen.step == CallStep::Status && self.now.has_reached(seen.deadline))
+            .filter(|seen| {
+                seen.step == CallStep::Status
+                    && !seen.timed_out
+                    && !seen.superseded
+                    && self.now.has_reached(seen.deadline)
+            })
             .map(|seen| seen.command_id)
             .collect();
         self.oracle.observe_clock(self.now);

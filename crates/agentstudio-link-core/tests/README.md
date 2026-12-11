@@ -18,10 +18,13 @@ does not prove (V5 `unverified`): anything quiche does and all real timing
   (gw/DEL-05): the command machine and the stage machine it owns, driven by
   a Hegel state machine through prompts (inline and in pieces), interrupts,
   status questions, sends, answers (late ones included), drops, reconnects
-  and the clock, against a scripted Router and an independent oracle from
-  R42–R44, R49 and R50 (`v16_command_oracle.rs`). It checks that no step is
+  and the clock, against a scripted Router (`v16_router_world.rs`, whose
+  receipts name a state from session-stream R62's full list) and an
+  independent oracle from R42–R44, R49, R50 and R62
+  (`v16_command_oracle.rs`). It checks that no step is
   sent twice and the Router never saves a request twice, that an unknown
-  never becomes a send, every status answer, the per-call bound and the
+  never becomes a send, every status answer (late ones included), every
+  receipt's Router state and the text it gives back, the per-call bound and the
   text coming back, rank 1 first and a stop cancelling open stages, pieces
   of at most 16 KiB in order before finalize, and every reservation
   released. It does not prove sockets, the daemon, the Router, the TUI, two
