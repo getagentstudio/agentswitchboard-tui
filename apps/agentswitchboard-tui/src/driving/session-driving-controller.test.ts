@@ -228,7 +228,7 @@ describe("SessionDrivingController (R42-R46, R50, R56, R57)", () => {
     ]);
   });
 
-  test("rename sends the Router's title and refuses an empty one; fork names the message it cuts before (R56, R57)", async (): Promise<void> => {
+  test("rename sends the Router's title and refuses an empty one; fork names the message it cuts at (R56, R57)", async (): Promise<void> => {
     // Arrange
     const driving = scriptedDriving([
       { kind: "onRecord", receipt: 5n },
@@ -246,7 +246,7 @@ describe("SessionDrivingController (R42-R46, R50, R56, R57)", () => {
     expect(forked).toMatchObject({ kind: "recorded", receipt: 6n });
     expect(driving.calls.map((call) => call.request?.action)).toEqual([
       { kind: "renameSession", title: "New title" },
-      { kind: "forkSession", beforeItemId: "msg_7" },
+      { kind: "forkSession", cutItemId: "msg_7" },
     ]);
   });
 });

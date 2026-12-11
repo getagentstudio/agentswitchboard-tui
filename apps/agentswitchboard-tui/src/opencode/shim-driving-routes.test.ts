@@ -227,7 +227,7 @@ describe("the shim's driving routes (M4: R44, R46-R48, R56-R59)", () => {
       // Assert
       expect(failure).toContain("The Router has the fork on record (event 3)");
       expect(screen.requests.map((request) => request.action)).toEqual([
-        { kind: "forkSession", beforeItemId: "msg_1" },
+        { kind: "forkSession", cutItemId: "msg_1" },
       ]);
     } finally {
       screen.close();

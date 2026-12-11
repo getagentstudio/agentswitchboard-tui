@@ -15,8 +15,11 @@ export const COMMAND_INLINE_MAX_BYTES = 384 * 1024;
  */
 export const COMMAND_REQUEST_MAX_BYTES = 4 * 1024 * 1024;
 
-/** How long a prompt may wait for the Router before it is stale and refused there. */
-const PROMPT_LIFETIME_MS = 60_000;
+/**
+ * How long any command may wait for the Router before it is stale and refused there. The Router
+ * requires `expiresAtMs` on every command, and neither the Gateway nor the daemon adds it.
+ */
+const COMMAND_LIFETIME_MS = 60_000;
 
 /** Enter sends now (D20): the Router starts a turn or steers the running one. */
 export type PromptDelivery = "sendNow" | "queue";
@@ -49,7 +52,7 @@ export function promptRequest(input: PromptRequestInput): RouterCommandRequest {
   return {
     requestId: input.commandId,
     displayAlias: input.displayAlias,
-    expiresAtMs: input.nowMs + PROMPT_LIFETIME_MS,
+    expiresAtMs: input.nowMs + COMMAND_LIFETIME_MS,
     action: {
       kind: input.delivery === "queue" ? "queuePrompt" : "autoPrompt",
       parts: [{ kind: "text", text: input.text }],
@@ -59,25 +62,38 @@ export function promptRequest(input: PromptRequestInput): RouterCommandRequest {
 }
 
 /** A stop naming the Router's own id for the running turn (R46, R49). */
-export function interruptRequest(commandId: string, targetTurnId: string): RouterCommandRequest {
-  return { requestId: commandId, action: { kind: "interruptTurn", targetTurnId } };
+export function interruptRequest(commandId: string, targetTurnId: string, nowMs: number): RouterCommandRequest {
+  return {
+    requestId: commandId,
+    expiresAtMs: nowMs + COMMAND_LIFETIME_MS,
+    action: { kind: "interruptTurn", targetTurnId },
+  };
 }
 
 /** The Router's own title for the session (R56). */
-export function renameRequest(commandId: string, title: string): RouterCommandRequest {
-  return { requestId: commandId, action: { kind: "renameSession", title } };
+export function renameRequest(commandId: string, title: string, nowMs: number): RouterCommandRequest {
+  return {
+    requestId: commandId,
+    expiresAtMs: nowMs + COMMAND_LIFETIME_MS,
+    action: { kind: "renameSession", title },
+  };
 }
 
 /**
- * A fork of the whole session, or before one message (R57). The action's name is this screen's
- * reading of the Router contract; the Gateway passes it through unread.
+ * A fork of the whole session, or cut at one message (R57): the Router's `forkSession` with its
+ * optional `cutItemId`. The Gateway passes it through unread.
  */
-export function forkRequest(commandId: string, beforeMessageId: string | undefined): RouterCommandRequest {
+export function forkRequest(
+  commandId: string,
+  cutMessageId: string | undefined,
+  nowMs: number,
+): RouterCommandRequest {
   return {
     requestId: commandId,
-    action: beforeMessageId === undefined
+    expiresAtMs: nowMs + COMMAND_LIFETIME_MS,
+    action: cutMessageId === undefined
       ? { kind: "forkSession" }
-      : { kind: "forkSession", beforeItemId: beforeMessageId },
+      : { kind: "forkSession", cutItemId: cutMessageId },
   };
 }
 

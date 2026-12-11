@@ -209,11 +209,12 @@ export class SessionDrivingController {
         ? { kind: "stopping", turnId, reason: "A stop for this turn is already on record; no second stop was sent" }
         : { kind: "stopping", turnId, reason: "Stopping… (not confirmed); no second stop was sent" };
     }
-    const commandId = mintCommandId(this.options.clock.now(), this.options.randomBytes);
+    const nowMs = this.options.clock.now();
+    const commandId = mintCommandId(nowMs, this.options.randomBytes);
     const stop: PendingStop = { turnId, commandId, state: "sending" };
     this.pendingStops.set(sessionId, stop);
     this.track(commandId, sessionId, "stop", "sending");
-    const request = interruptRequest(commandId, turnId);
+    const request = interruptRequest(commandId, turnId, nowMs);
     const call = await this.callWithinBound(() => port.interrupt(sessionId, request, this.options.lifetime));
     const verdict = call.kind === "answered" ? call.verdict : undefined;
     if (verdict?.kind === "recorded") {
@@ -243,11 +244,11 @@ export class SessionDrivingController {
         reason: "An empty title is refused: the session's title is the Router's, and this screen does not generate one",
       };
     }
-    return this.sendCommand(sessionId, "rename", (commandId) => renameRequest(commandId, trimmed));
+    return this.sendCommand(sessionId, "rename", (commandId, nowMs) => renameRequest(commandId, trimmed, nowMs));
   }
 
-  async fork(sessionId: string, beforeMessageId: string | undefined): Promise<CommandAnswer> {
-    return this.sendCommand(sessionId, "fork", (commandId) => forkRequest(commandId, beforeMessageId));
+  async fork(sessionId: string, cutMessageId: string | undefined): Promise<CommandAnswer> {
+    return this.sendCommand(sessionId, "fork", (commandId, nowMs) => forkRequest(commandId, cutMessageId, nowMs));
   }
 
   /**
@@ -269,12 +270,13 @@ export class SessionDrivingController {
   private async sendCommand(
     sessionId: string,
     purpose: "rename" | "fork",
-    build: (commandId: string) => RouterCommandRequest,
+    build: (commandId: string, nowMs: number) => RouterCommandRequest,
   ): Promise<CommandAnswer> {
     const port = this.options.port;
     if (port === undefined) return { kind: "unavailable", reason: NO_GATEWAY };
-    const commandId = mintCommandId(this.options.clock.now(), this.options.randomBytes);
-    const request = build(commandId);
+    const nowMs = this.options.clock.now();
+    const commandId = mintCommandId(nowMs, this.options.randomBytes);
+    const request = build(commandId, nowMs);
     this.track(commandId, sessionId, purpose, "sending");
     const call = await this.callWithinBound(() => port.submit(sessionId, request, this.options.lifetime));
     if (call.kind === "boundPassed") {
