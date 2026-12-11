@@ -3,6 +3,12 @@
   "title": "LocalFrameSchemas",
   "type": "object",
   "properties": {
+    "approval_decide_arguments": {
+      "$ref": "#/$defs/ApprovalDecideArguments"
+    },
+    "approval_decide_reply": {
+      "$ref": "#/$defs/ApprovalDecideReply"
+    },
     "ended": {
       "$ref": "#/$defs/EndedFrame"
     },
@@ -105,6 +111,12 @@
     "search_reply": {
       "$ref": "#/$defs/SearchReply"
     },
+    "session_approvals_arguments": {
+      "$ref": "#/$defs/SessionApprovalsArguments"
+    },
+    "session_approvals_reply": {
+      "$ref": "#/$defs/SessionApprovalsReply"
+    },
     "session_focus_arguments": {
       "$ref": "#/$defs/SessionFocusArguments"
     },
@@ -152,9 +164,167 @@
     "session_focus_arguments",
     "session_focus_result",
     "plugin_focus_request",
-    "plugin_focus_response"
+    "plugin_focus_response",
+    "session_approvals_arguments",
+    "session_approvals_reply",
+    "approval_decide_arguments",
+    "approval_decide_reply"
   ],
   "$defs": {
+    "ApprovalDecideArguments": {
+      "description": "The arguments of the `approval_decide` tool: one answer, sent once per operation id. The\nsame operation id sent again returns Central's saved result (`approvals/R2`).",
+      "type": "object",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/GatewayApprovalAnswer"
+        },
+        "operationId": {
+          "description": "A lowercase UUIDv7 the screen mints per decision attempt and keeps on a retry.",
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The session the request waits on; it bounds the call to this gateway's scope.",
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "requestId",
+        "operationId",
+        "answer"
+      ]
+    },
+    "ApprovalDecideReply": {
+      "description": "Central's answer to one decision, with the reason the screen shows when it was not saved.",
+      "oneOf": [
+        {
+          "description": "This answer, or this operation sent before, is the one Central saved.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "savedDecision"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Someone else's answer stands.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "alreadyDecided"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "The request ended before this answer.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tooLate"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "Central found the answer does not fit the offer.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "invalid"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "The request is not one this person may see.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notVisible"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "This operation id was already used for a different answer.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "operationConflict"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "Central could not be asked.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unavailable"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
     "AssembledPage": {
       "description": "One page of whole messages, all read as of one pinned event.",
       "type": "object",
@@ -361,6 +531,102 @@
         "eventTooLarge"
       ]
     },
+    "GatewayApprovalAnswer": {
+      "description": "The answer to one request.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "approval"
+            },
+            "optionId": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "optionId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "$ref": "#/$defs/GatewayQuestionAnswer"
+            },
+            "kind": {
+              "type": "string",
+              "const": "question"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "answer"
+          ]
+        }
+      ]
+    },
+    "GatewayApprovalOption": {
+      "description": "One option of an approval.",
+      "type": "object",
+      "properties": {
+        "allowAlways": {
+          "description": "True only for an allow whose adapter states it is kept until changed and where it is\nkept; never for one that lasts this request or whose lifetime is not verified\n(`approvals/R20`, `R51` case 3).",
+          "type": "boolean"
+        },
+        "effect": {
+          "$ref": "#/$defs/GatewayOptionEffect"
+        },
+        "id": {
+          "description": "Central's option number within its offer (1 to 16).",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "label": {
+          "type": "string"
+        },
+        "lasts": {
+          "$ref": "#/$defs/GatewayOptionLifetime"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "effect",
+        "lasts",
+        "allowAlways"
+      ]
+    },
+    "GatewayChoiceOption": {
+      "description": "One choice of a single- or multi-choice question field.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "optionId": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "optionId",
+        "label"
+      ]
+    },
     "GatewayCounters": {
       "description": "Live Gateway counters for paging, search and the derived copy.",
       "type": "object",
@@ -430,10 +696,453 @@
         "sessionsCached"
       ]
     },
+    "GatewayFieldAnswer": {
+      "description": "The value given for one question field.",
+      "type": "object",
+      "properties": {
+        "fieldId": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "value": {
+          "$ref": "#/$defs/GatewayFieldValue"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fieldId",
+        "value"
+      ]
+    },
+    "GatewayFieldValue": {
+      "description": "A field value; a number travels as its exact decimal spelling.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "selectedOptions"
+            },
+            "selectedOptionIds": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "selectedOptionIds"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "number"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "boolean"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        }
+      ]
+    },
+    "GatewayOptionEffect": {
+      "description": "What choosing an option does.",
+      "type": "string",
+      "enum": [
+        "allow",
+        "decline",
+        "abort"
+      ]
+    },
+    "GatewayOptionLifetime": {
+      "description": "How long an option's effect lasts, as the agent's adapter states it (`approvals/R20`).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "thisRequest",
+            "thisTurn",
+            "thisSession",
+            "keptUntilChanged"
+          ]
+        },
+        {
+          "description": "The adapter could not establish how long it lasts or where it is kept.",
+          "type": "string",
+          "const": "notVerified"
+        }
+      ]
+    },
+    "GatewayQuestionAnswer": {
+      "description": "A question answered field by field, or declined.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "fields": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayFieldAnswer"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "answered"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fields"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "declined"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "GatewayQuestionField": {
+      "description": "One field of a question.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fieldId": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "label": {
+              "type": "string"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fieldId",
+            "label",
+            "required"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fieldId": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "number"
+            },
+            "label": {
+              "type": "string"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fieldId",
+            "label",
+            "required"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fieldId": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "boolean"
+            },
+            "label": {
+              "type": "string"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fieldId",
+            "label",
+            "required"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fieldId": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "singleChoice"
+            },
+            "label": {
+              "type": "string"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayChoiceOption"
+              }
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fieldId",
+            "label",
+            "required",
+            "options"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fieldId": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "multiChoice"
+            },
+            "label": {
+              "type": "string"
+            },
+            "max": {
+              "description": "The most choices an answer may hold.",
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "min": {
+              "description": "The fewest choices an answer may hold.",
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayChoiceOption"
+              }
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fieldId",
+            "label",
+            "required",
+            "options",
+            "min",
+            "max"
+          ]
+        }
+      ]
+    },
     "GatewayStatsArguments": {
       "description": "The arguments of the counter query: none.",
       "type": "object",
       "additionalProperties": false
+    },
+    "GatewayWaitingApproval": {
+      "description": "One request waiting on the session, as the screen shows it.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "providerApproval"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayApprovalOption"
+              }
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "subject": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "requestId",
+            "title",
+            "options"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fields": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayQuestionField"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "providerQuestion"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "requestId",
+            "prompt",
+            "fields"
+          ]
+        }
+      ]
     },
     "HeartbeatFrame": {
       "type": "object",
@@ -2010,6 +2719,62 @@
       "minLength": 1,
       "pattern": "^[^\\u0000]+$",
       "x-maxUtf8Bytes": 4096
+    },
+    "SessionApprovalsArguments": {
+      "description": "The arguments of the `session_approvals_list` tool.",
+      "type": "object",
+      "properties": {
+        "target": {
+          "description": "The session whose waiting requests are read.",
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target"
+      ]
+    },
+    "SessionApprovalsReply": {
+      "description": "Central's waiting requests for one session, or why they cannot be read. An unreadable list\nis never reported as an empty one (`approvals/R15`).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayWaitingApproval"
+              }
+            },
+            "status": {
+              "type": "string",
+              "const": "ready"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "const": "unavailable"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        }
+      ]
     },
     "SessionFocusArguments": {
       "description": "The arguments of the `session_focus` tool.",

@@ -275,9 +275,17 @@ impl CentralPersonLinkClient {
         }
     }
 
+    /// The organization every call names as its target.
+    pub(crate) fn organization(&self) -> &fleet_identity_protocol::OrganizationId {
+        self.settings.url.organization()
+    }
+
     /// One call: on the open socket, or a new one; a socket that failed before any answer is
     /// replaced once, so a socket Central closed while idle costs no call.
-    async fn call(&self, request: CentralCall) -> Result<CentralCallReply, PersonLinkError> {
+    pub(crate) async fn call(
+        &self,
+        request: CentralCall,
+    ) -> Result<CentralCallReply, PersonLinkError> {
         let mut socket = self.socket.lock().await;
         let reused = socket.is_some();
         match self.call_on(&mut socket, request.clone()).await {

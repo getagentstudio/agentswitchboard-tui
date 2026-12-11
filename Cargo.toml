@@ -100,6 +100,9 @@ workspace-ids = { git = "https://github.com/agent-collaboration/agent-collaborat
 # Machine-Link ticket authority feed and the gateway's Person-Link calls, at the
 # same revision as the ticket and session crates above.
 central-link-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
+# The approval request shapes the Person-Link's approval calls carry (`approvals/DEL-01`),
+# named by the gateway's approval source (daemon-gateway-tui `M16`).
+approval-request-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
 # The call envelope and the organization and title types those calls name.
 fleet-rpc = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }
 fleet-identity-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "43cb9f7dc3d73ea64dad5c0338fa5fe79a673bbe" }

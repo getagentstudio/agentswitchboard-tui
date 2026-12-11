@@ -32,6 +32,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::approvals::central_approval_source::CentralPersonLinkApprovalSource;
 use crate::remote::central_person_link::CentralPersonLinkClient;
 use crate::remote::central_session_list::CentralSessionListClient;
 use crate::remote::link_session_addresses::{LinkSessionAddresses as _, ReplaceableLinkSessions};
@@ -188,6 +189,12 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
     let (refresh_now, refresh_rings) = mpsc::unbounded_channel();
     let refreshing = match central {
         Some(reader) => {
+            // Approvals are listed and answered as the signed-in person over the same
+            // Person-Link, never over the link (R51).
+            server = server.with_approval_source(CentralPersonLinkApprovalSource::new(
+                reader.client.clone(),
+                central_machine_id.clone(),
+            ));
             let list = PersonLinkSessionList::new(
                 reader.client.clone(),
                 addresses,

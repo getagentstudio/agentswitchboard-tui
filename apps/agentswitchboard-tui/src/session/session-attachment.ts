@@ -1,3 +1,4 @@
+import type { ApprovalGatewayPort } from "#app/approvals/session-approval-controller";
 import type { GatewayPageReader } from "#app/opencode/publication-gate";
 import type { GatewaySearchReader } from "#app/opencode/shim-search-routes";
 
@@ -88,4 +89,10 @@ export interface SessionAttachmentPort {
     switchNumber: number,
     signal: AbortSignal,
   ) => Promise<ScreenFocusAnswer>;
+  /**
+   * Central's approvals and questions for this machine's sessions, read and answered as the
+   * signed-in person through the Gateway, never over the link (`R51`). Absent where no Gateway
+   * stands behind the port.
+   */
+  readonly approvals?: ApprovalGatewayPort;
 }

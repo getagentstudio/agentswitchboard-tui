@@ -1,6 +1,7 @@
 mod closed_kind;
 mod decimal_position;
 
+pub mod local_approval_wire;
 pub mod local_gateway_wire;
 pub mod observation_records;
 pub mod plugin_search_wire;

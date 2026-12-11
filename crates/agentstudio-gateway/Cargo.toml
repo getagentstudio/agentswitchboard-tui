@@ -13,6 +13,7 @@ agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
 agentstudio-link-core = { path = "../agentstudio-link-core" }
 agentstudio-link-quiche = { path = "../agentstudio-link-quiche" }
 agentstudio-link-wire = { path = "../agentstudio-link-wire" }
+approval-request-protocol.workspace = true
 base64.workspace = true
 bytes.workspace = true
 central-link-protocol.workspace = true

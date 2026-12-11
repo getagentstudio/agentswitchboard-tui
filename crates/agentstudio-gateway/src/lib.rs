@@ -1,3 +1,4 @@
+pub mod approvals;
 pub mod fixture;
 pub mod remote;
 /// The `--remote-link` process: it wires `remote`'s link source to `unix_http`'s server, so

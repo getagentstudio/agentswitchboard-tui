@@ -34,9 +34,11 @@ use agentstudio_gateway_contract::{
 
 use super::{
     GatewayResponse,
+    approval_routes::answer_approval_tool,
     observation_response::{ObservationLimits, encode_observation},
     observation_tap::tap_observation,
 };
+use crate::approvals::session_approval_source::SessionApprovalSource;
 use crate::remote::central_session_list::{CentralListError, CentralSessionListSource};
 use crate::session::{
     gateway_scope::GatewayScope,
@@ -62,9 +64,18 @@ pub struct GatewayServer<Source> {
     /// Where `session_list` reads Central's list; without it the route is
     /// outside this gateway's scope.
     session_list: Option<Arc<dyn CentralSessionListSource>>,
+    /// Where the approval tools list and answer; without it they answer `unavailable`.
+    approvals: Option<Arc<dyn SessionApprovalSource>>,
 }
 
 impl<Source: SessionSource + 'static> GatewayServer<Source> {
+    /// Lists and answers approvals through `approvals`, never over the link (R51).
+    #[must_use]
+    pub fn with_approval_source(mut self, approvals: impl SessionApprovalSource + 'static) -> Self {
+        self.approvals = Some(Arc::new(approvals));
+        self
+    }
+
     /// Answers `session_list` from Central's list, never over the link (R38).
     #[must_use]
     pub fn with_central_session_list(
@@ -166,6 +177,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
             source,
             scope,
             session_list: None,
+            approvals: None,
         })
     }
 
@@ -186,6 +198,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                     let pages = self.pages.clone();
                     let scope = self.scope.clone();
                     let session_list = self.session_list.clone();
+                    let approvals = self.approvals.clone();
                     let connection_stop = stop.child_token();
                     connections.spawn(async move {
                         let service_stop = connection_stop.clone();
@@ -196,6 +209,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                                 let pages = pages.clone();
                                 let scope = scope.clone();
                                 let session_list = session_list.clone();
+                                let approvals = approvals.clone();
                                 let request_stop = service_stop.child_token();
                                 async move {
                                     let routes = Routes {
@@ -203,6 +217,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                                         pages: &pages,
                                         scope: &scope,
                                         session_list: session_list.as_deref(),
+                                        approvals: approvals.as_deref(),
                                     };
                                     Ok::<_, Infallible>(dispatch(request, routes, allowed_peer, request_stop).await)
                                 }
@@ -248,6 +263,7 @@ struct Routes<'routes, Source> {
     pages: &'routes Arc<PageService<Source>>,
     scope: &'routes GatewayScope,
     session_list: Option<&'routes dyn CentralSessionListSource>,
+    approvals: Option<&'routes dyn SessionApprovalSource>,
 }
 
 async fn dispatch<Source: SessionSource + 'static>(
@@ -264,6 +280,7 @@ async fn dispatch<Source: SessionSource + 'static>(
         pages,
         scope,
         session_list,
+        approvals,
     } = routes;
     let (parts, body) = request.into_parts();
     if parts
@@ -456,6 +473,10 @@ async fn dispatch<Source: SessionSource + 'static>(
                 Err(_) => encode_source_error(id, SessionSourceError::Unavailable),
             }
         }
+        tool @ ("session_approvals_list" | "approval_decide") => {
+            let arguments = params.arguments.get();
+            answer_approval_tool(tool, arguments, scope, approvals, id, cancellation).await
+        }
         "gateway_stats" => {
             if serde_json::from_str::<GatewayStatsArguments>(params.arguments.get()).is_err() {
                 return refusal(EnvelopeCode::InvalidFrame);
@@ -491,7 +512,11 @@ fn encode_source_error(id: RequestId, error: impl Into<SourceReadError>) -> Gate
     )
 }
 
-fn encode_tool_response<T: Serialize>(id: RequestId, value: T, is_error: bool) -> GatewayResponse {
+pub(super) fn encode_tool_response<T: Serialize>(
+    id: RequestId,
+    value: T,
+    is_error: bool,
+) -> GatewayResponse {
     let Ok(text) = serde_json::to_string(&value) else {
         return refusal(EnvelopeCode::Unavailable);
     };
@@ -511,7 +536,7 @@ fn encode_tool_response<T: Serialize>(id: RequestId, value: T, is_error: bool) -
     }
 }
 
-fn refusal(code: EnvelopeCode) -> GatewayResponse {
+pub(super) fn refusal(code: EnvelopeCode) -> GatewayResponse {
     let (status, message) = match code {
         EnvelopeCode::IncompatibleVersion => (
             StatusCode::UPGRADE_REQUIRED,

@@ -1,6 +1,7 @@
 use std::{ffi::OsString, path::PathBuf, sync::Arc};
 
 use agentstudio_gateway::{
+    approvals::fixture_approval_source::FixtureApprovalSource,
     fixture::{
         fixture_session_source::{FixtureSessionSource, fixture_target},
         read_clock::ReadClock,
@@ -15,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 const USAGE: &str = "Usage: agentstudio-gateway --fixture-socket <absolute socket path> \
 [--recorded-turns | --oversized-fixture | --fixture-file <path>] \
 [--copy-session-bytes N] [--copy-global-bytes N] [--unloaded-changes N] [--unloaded-change-bytes N] \
-[--page-bytes N] [--endpoint-scope]\n       agentstudio-gateway --remote-link <absolute config path>";
+[--page-bytes N] [--endpoint-scope] [--approvals-fixture]\n       agentstudio-gateway --remote-link <absolute config path>";
 
 enum FixtureMode {
     Default,
@@ -30,6 +31,8 @@ struct LaunchOptions {
     read_limits: ReadLimits,
     /// Serve every session of the fixture endpoint (M11), not only the fixture session.
     endpoint_scope: bool,
+    /// Seed two approvals and a question on the fixture session (R51 checks).
+    approvals_fixture: bool,
 }
 
 fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error::Error>> {
@@ -38,6 +41,7 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
     let mut mode = FixtureMode::Default;
     let mut read_limits = ReadLimits::CANDIDATE;
     let mut endpoint_scope = false;
+    let mut approvals_fixture = false;
     let number = |value: Option<OsString>| -> Result<u64, Box<dyn std::error::Error>> {
         Ok(value
             .and_then(|value| value.into_string().ok())
@@ -61,6 +65,7 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
             // Lowers (never raises) the most item bytes one page assembles.
             "--page-bytes" => read_limits.page_bytes = number(args.next())?,
             "--endpoint-scope" => endpoint_scope = true,
+            "--approvals-fixture" => approvals_fixture = true,
             _ => return Err(USAGE.into()),
         }
     }
@@ -69,6 +74,7 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
         mode,
         read_limits,
         endpoint_scope,
+        approvals_fixture,
     })
 }
 
@@ -127,6 +133,13 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
         )
         .await?
     };
+    // Central's approvals are stood in for by the fixture's own (R51).
+    let approvals = if launch.approvals_fixture {
+        FixtureApprovalSource::seeded(fixture_target())?
+    } else {
+        FixtureApprovalSource::empty(fixture_target())
+    };
+    let server = server.with_approval_source(approvals);
     let serving = server.serve(stop.clone());
     tokio::pin!(serving);
 

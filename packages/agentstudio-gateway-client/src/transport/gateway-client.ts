@@ -1,8 +1,11 @@
 import { Effect, Schema } from "#gateway/effect-runtime";
 import { parseWireJson } from "#gateway/contract/exact-u64";
 import {
+  ApprovalDecideReply,
   BoundedObservation,
   EnvelopeRefusal,
+  GatewayApprovalAnswer,
+  SessionApprovalsReply,
   GatewayCounters,
   InspectSession,
   PageSelector,
@@ -40,6 +43,16 @@ export type GatewayPageReply = typeof ReadPageReply.Type;
 export type GatewaySearchReply = typeof SearchReply.Type;
 export type GatewayCounterSnapshot = typeof GatewayCounters.Type;
 export type GatewayFocusResult = typeof SessionFocusResult.Type;
+export type GatewayApprovalsReply = typeof SessionApprovalsReply.Type;
+export type GatewayApprovalAnswerValue = typeof GatewayApprovalAnswer.Type;
+export type GatewayDecideReply = typeof ApprovalDecideReply.Type;
+
+/** One answer to one waiting request (`R51`): the operation id is minted per decision and kept on a retry. */
+export interface ApprovalDecisionQuery {
+  readonly requestId: string;
+  readonly operationId: string;
+  readonly answer: GatewayApprovalAnswerValue;
+}
 
 export interface SearchQuery {
   readonly words: string;
@@ -81,6 +94,17 @@ export interface GatewayClient {
     switchNumber: number,
     signal: AbortSignal,
   ): Effect.Effect<GatewayFocusResult, GatewayCallError>;
+  /** Central's waiting approvals and questions for `target`, or why they cannot be read (never an empty list for that). */
+  listWaitingApprovals(
+    target: GatewayTarget,
+    signal: AbortSignal,
+  ): Effect.Effect<GatewayApprovalsReply, GatewayCallError>;
+  /** Sends one answer to Central as the signed-in person; never over the link. */
+  decideApproval(
+    target: GatewayTarget,
+    decision: ApprovalDecisionQuery,
+    signal: AbortSignal,
+  ): Effect.Effect<GatewayDecideReply, GatewayCallError>;
 }
 
 export type GatewayTool =
@@ -89,7 +113,9 @@ export type GatewayTool =
   | "session_read_page"
   | "session_search"
   | "session_focus"
-  | "gateway_stats";
+  | "gateway_stats"
+  | "session_approvals_list"
+  | "approval_decide";
 
 export type GatewayTraceEvent =
   | {
@@ -128,7 +154,10 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
       case "session_search":
       case "session_focus":
       case "gateway_stats":
+      case "approval_decide":
         return extra;
+      case "session_approvals_list":
+        return { target };
     }
   }
 
@@ -272,6 +301,29 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
             switchNumber,
           });
           return decodeToolResult(await readJson(response), requestId, SessionFocusResult);
+        },
+        catch: (error): GatewayCallError => new GatewayCallError(error),
+      });
+    },
+    listWaitingApprovals(target, signal): Effect.Effect<GatewayApprovalsReply, GatewayCallError> {
+      return Effect.tryPromise({
+        try: async (): Promise<GatewayApprovalsReply> => {
+          const { response, requestId } = await send("session_approvals_list", target, signal);
+          return decodeToolResult(await readJson(response), requestId, SessionApprovalsReply);
+        },
+        catch: (error): GatewayCallError => new GatewayCallError(error),
+      });
+    },
+    decideApproval(target, decision, signal): Effect.Effect<GatewayDecideReply, GatewayCallError> {
+      return Effect.tryPromise({
+        try: async (): Promise<GatewayDecideReply> => {
+          const { response, requestId } = await send("approval_decide", target, signal, {
+            target,
+            requestId: decision.requestId,
+            operationId: decision.operationId,
+            answer: decision.answer,
+          });
+          return decodeToolResult(await readJson(response), requestId, ApprovalDecideReply);
         },
         catch: (error): GatewayCallError => new GatewayCallError(error),
       });

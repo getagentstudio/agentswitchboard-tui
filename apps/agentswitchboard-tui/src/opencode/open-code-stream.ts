@@ -1,4 +1,11 @@
-import type { LocationPublicRef, OpenCodeEvent } from "#opencode-client";
+import type {
+  FormAnswer,
+  FormInfo,
+  LocationPublicRef,
+  OpenCodeEvent,
+  PermissionReply,
+  PermissionRequest,
+} from "#opencode-client";
 import type { CompositionTrace } from "#app/launch/launch-transport";
 import type { TranscriptEvent } from "#app/session/session-attachment";
 
@@ -363,6 +370,76 @@ export class OpenCodeStream {
       sequence: cursor.sequence.toString(),
       listeners: this.listeners.size,
     });
+  }
+
+  /** A Central approval waiting on `request.sessionID` reaches OpenCode's prompt (`R51`). */
+  emitPermissionAsked(request: PermissionRequest): void {
+    this.send({
+      id: `evt_permission_${++this.sequence}`,
+      created: Date.now(),
+      type: "permission.asked",
+      location: this.location,
+      data: request,
+    });
+    this.trace({ kind: "sse-permission-asked", sessionId: request.sessionID, requestId: request.id });
+  }
+
+  /** The approval prompt goes: answered here or elsewhere. */
+  emitPermissionReplied(sessionId: string, requestId: string, reply: PermissionReply): void {
+    this.send({
+      id: `evt_permission_${++this.sequence}`,
+      created: Date.now(),
+      type: "permission.replied",
+      location: this.location,
+      data: { sessionID: sessionId, requestID: requestId, reply },
+    });
+    this.trace({ kind: "sse-permission-replied", sessionId, requestId, reply });
+  }
+
+  /** A Central question reaches OpenCode's form; OpenCode reads a form only with its location. */
+  emitFormCreated(form: FormInfo): void {
+    this.send({
+      id: `evt_form_${++this.sequence}`,
+      created: Date.now(),
+      type: "form.created",
+      location: this.location,
+      data: { form },
+    });
+    this.trace({ kind: "sse-form-created", sessionId: form.sessionID, formId: form.id });
+  }
+
+  emitFormReplied(sessionId: string, formId: string, answer: FormAnswer): void {
+    this.send({
+      id: `evt_form_${++this.sequence}`,
+      created: Date.now(),
+      type: "form.replied",
+      location: this.location,
+      data: { id: formId, sessionID: sessionId, answer },
+    });
+    this.trace({ kind: "sse-form-replied", sessionId, formId });
+  }
+
+  emitFormCancelled(sessionId: string, formId: string): void {
+    this.send({
+      id: `evt_form_${++this.sequence}`,
+      created: Date.now(),
+      type: "form.cancelled",
+      location: this.location,
+      data: { id: formId, sessionID: sessionId },
+    });
+    this.trace({ kind: "sse-form-cancelled", sessionId, formId });
+  }
+
+  /** A short notice on the screen, such as "Answered elsewhere". */
+  showToast(title: string, message: string, variant: "info" | "warning" | "error"): void {
+    this.send({
+      id: `evt_toast_${++this.sequence}`,
+      created: Date.now(),
+      type: "tui.toast.show",
+      location: this.location,
+      data: { title, message, variant },
+    });
+    this.trace({ kind: "sse-toast", title, message, variant });
   }
 
   reportUnavailable(message: string): void {

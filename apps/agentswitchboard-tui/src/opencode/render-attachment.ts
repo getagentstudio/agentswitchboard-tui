@@ -34,6 +34,8 @@ import type {
   AttachedSession,
   SessionAttachmentPort,
 } from "#app/session/session-attachment";
+import { syncEverySecond } from "#app/approvals/shim-approval-routes";
+import { createLaunchArgs, createLaunchConfig } from "#app/launch/launch-config";
 import type { LaunchProfile } from "#app/launch/launch-profile";
 
 interface RenderOptions {
@@ -44,33 +46,6 @@ interface RenderOptions {
   readonly trace: CompositionTrace;
   readonly extraPlugins?: readonly PluginEntryDescriptor[];
   readonly initialApprovalState?: PluginApprovalState;
-}
-
-type LaunchConfigInfo = Awaited<ReturnType<TuiInput["config"]["get"]>>;
-
-function createLaunchConfig(): TuiInput["config"] {
-  let current: LaunchConfigInfo = {
-    plugins: [],
-    experimental: { "client-mcp": false },
-    attention: { sound: false, notifications: false },
-    prompt: { editor: false },
-  };
-  return {
-    get: async (): Promise<LaunchConfigInfo> => structuredClone(current),
-    update: async (mutate): Promise<LaunchConfigInfo> => {
-      const next = structuredClone(current);
-      mutate(next);
-      // Keep attach-only invariants locked while permitting in-memory display toggles (verbosity, grouping, diffwrap).
-      current = {
-        ...next,
-        plugins: [],
-        experimental: { "client-mcp": false },
-        attention: { sound: false, notifications: false },
-        prompt: { editor: false },
-      };
-      return structuredClone(current);
-    },
-  };
 }
 
 export async function renderAttachment(options: RenderOptions): Promise<void> {
@@ -92,7 +67,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
     const tuiInput: TuiInput = {
       app: { name: "AgentSwitchboard TUI", version: "0.1.0", channel: "composition" },
       server: { endpoint: { url: syntheticOrigin }, local: false },
-      args: { sessionID: options.sessionId },
+      args: createLaunchArgs(options.sessionId),
       config: createLaunchConfig(),
       packages: {
         prepare: async (): Promise<never> => {
@@ -304,6 +279,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         pluginDirectory,
         extraPlugins: options.extraPlugins,
         searchReader: () => activeAttachment.searchReader,
+        approvals: port.approvals && { gateway: port.approvals, now, scheduleSync: syncEverySecond },
         initialLinkState: { kind: "connected" },
         initialApprovalState: options.initialApprovalState ?? { kind: "none" },
         onPluginRpcCall: (method): void => {

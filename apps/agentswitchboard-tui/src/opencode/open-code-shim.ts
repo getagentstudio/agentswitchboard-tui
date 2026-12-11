@@ -11,6 +11,11 @@ import type {
   SessionsResponse,
   VcsGetOutput,
 } from "#opencode-client";
+import {
+  answerApprovalWrite,
+  createShimApprovals,
+  type ShimApprovalWiring,
+} from "#app/approvals/shim-approval-routes";
 import type { CompositionTrace, InProcessFetch } from "#app/launch/launch-transport";
 import type { OpenCodeStream } from "#app/opencode/open-code-stream";
 import type { SessionPublicationGate } from "#app/opencode/publication-gate";
@@ -57,6 +62,8 @@ export interface ShimOptions {
   readonly moveLiveFollow?: (sessionId: string) => Promise<void>;
   /** Test-only negative control (`V9` case 3); see `ShimStatusOptions`. */
   readonly markStaleOnBackgroundChange?: boolean;
+  /** Central's approvals and questions through the Gateway (`R51`); absent, none are listed. */
+  readonly approvals?: ShimApprovalWiring;
 }
 
 const switchboardModel = { id: "switchboard", providerID: "switchboard" };
@@ -172,6 +179,10 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     moveLiveFollow: options.moveLiveFollow,
     markStaleOnBackgroundChange: options.markStaleOnBackgroundChange,
   });
+  const approvals = options.approvals
+    ? createShimApprovals(options.approvals, options.events, options.trace, statusController)
+    : undefined;
+
   const pluginRpcRoutes = {
     status: statusController,
     gatesById,
@@ -226,6 +237,10 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
         return answerPluginRpc(pluginRpcRoutes, pathname.slice(rpcPrefix.length), request);
       }
 
+      // Answers to approvals and questions go to Central through the Gateway (R51).
+      const answered = approvals && (await answerApprovalWrite(approvals, sessionsById, request, pathname));
+      if (answered) return answered;
+
       // Refuse EVERY other non-GET write in M3 read-only mode (R28).
       if (request.method !== "GET") {
         refusedWriteCount += 1;
@@ -269,8 +284,14 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
           gate?.notifyMessageReplaced(messageId);
           return Response.json({ data: found });
         }
+        if (approvals && subroute === "/permission") {
+          return approvals.permissions(sessionId, request.signal);
+        }
+        if (approvals && subroute === "/form") {
+          return approvals.forms(sessionId, request.signal);
+        }
         if (subroute === "/inbox" || subroute === "/form" || subroute === "/permission") {
-          // R28: Never list waiting approvals or forms to OpenCode's composer-blocking prompt in M3.
+          // Without Central's approvals behind the shim, nothing waits on the composer (R28).
           return Response.json({ data: [] });
         }
         return unavailable();
