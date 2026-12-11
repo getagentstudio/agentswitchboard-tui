@@ -9,10 +9,23 @@ import type { GatewayCommandResult } from "#gateway/transport/gateway-client";
  * `unknown`: it may have been sent, is never resent by itself, and is asked about again by its id.
  */
 export type CommandVerdict =
-  | { readonly kind: "recorded"; readonly receipt: bigint }
+  | { readonly kind: "recorded"; readonly receipt: bigint; readonly effect: RecordedEffect }
   | { readonly kind: "notAdmitted" }
   | { readonly kind: "refused"; readonly reason: string }
   | { readonly kind: "unknown"; readonly reason: string };
+
+/**
+ * What a recorded command did, as the Router's ending names it (`command_reply.rs`
+ * `CommandEnding`): a queued prompt's entry version (R48), a queue change (R48), or the session
+ * a fork made (R57). Everything else the screen needs nothing more from.
+ */
+export type RecordedEffect =
+  | { readonly kind: "none" }
+  | { readonly kind: "queued"; readonly version: number }
+  | { readonly kind: "queueReleased" }
+  | { readonly kind: "queueDeleted" }
+  | { readonly kind: "queuePulledBack"; readonly text: string }
+  | { readonly kind: "forked"; readonly sessionId: string };
 
 type Outcome = GatewayCommandResult["outcome"];
 
@@ -20,7 +33,13 @@ export function readCommandVerdict(result: GatewayCommandResult): CommandVerdict
   const outcome = result.outcome;
   switch (outcome.kind) {
     case "onRecord":
-      return readRecordedReply(result.routerReply) ?? { kind: "recorded", receipt: outcome.receipt };
+      return (
+        readRecordedReply(result.routerReply) ?? {
+          kind: "recorded",
+          receipt: outcome.receipt,
+          effect: readRecordedEffect(result.routerReply),
+        }
+      );
     case "notAdmitted":
       return { kind: "notAdmitted" };
     case "refused":
@@ -84,6 +103,12 @@ function readRecordedReply(routerReply: unknown): CommandVerdict | undefined {
       return { kind: "refused", reason: routerRefusal(ending.reason, ending.next) };
     }
     if (ending.kind === "mayHaveHappened") return { kind: "unknown", reason: MAY_HAVE_HAPPENED };
+    if (ending.kind === "beingDelivered") {
+      return { kind: "refused", reason: "the queued prompt is already being delivered" };
+    }
+    if (ending.kind === "alreadyPlaced") {
+      return { kind: "refused", reason: "the queued prompt is already in the session's history" };
+    }
     return undefined;
   }
   const status = decodeOrUndefined(AnsweredStanding, routerReply);
@@ -107,6 +132,69 @@ function readRecordedReply(routerReply: unknown): CommandVerdict | undefined {
 }
 
 const MAY_HAVE_HAPPENED = "the Router handed it on but lost the agent's answer, so it may have happened";
+
+/** The endings that say more than "saved" (Router `CommandEnding`, `QueueChange`, `ForkedSession`). */
+const QueuedEnding = Schema.Struct({
+  kind: Schema.Literal("queued"),
+  version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+const QueueChangedEnding = Schema.Struct({
+  kind: Schema.Literal("queueChanged"),
+  change: Schema.Union([
+    Schema.Struct({ kind: Schema.Literals(["released", "deleted", "resumed"]) }),
+    Schema.Struct({
+      kind: Schema.Literal("pulledBack"),
+      parts: Schema.Array(
+        Schema.Union([
+          Schema.Struct({ kind: Schema.Literal("text"), text: Schema.String }),
+          Schema.Struct({ kind: Schema.Literal("byReference"), preview: Schema.String }),
+        ]),
+      ),
+    }),
+  ]),
+});
+const ForkedEnding = Schema.Struct({
+  kind: Schema.Literal("forked"),
+  child: Schema.Struct({ sessionId: Schema.String.check(Schema.isMinLength(1)) }),
+});
+const RecordedEnding = Schema.Struct({
+  kind: Schema.Literal("answered"),
+  ending: Schema.Union([QueuedEnding, QueueChangedEnding, ForkedEnding]),
+});
+
+/** What a recorded command did, from its Router reply; `none` when the reply names nothing more. */
+function readRecordedEffect(routerReply: unknown): RecordedEffect {
+  const reply = decodeOrUndefined(RecordedEnding, routerReply);
+  if (reply === undefined) return { kind: "none" };
+  const ending = reply.ending;
+  switch (ending.kind) {
+    case "queued":
+      return { kind: "queued", version: ending.version };
+    case "forked":
+      return { kind: "forked", sessionId: ending.child.sessionId };
+    case "queueChanged": {
+      const change = ending.change;
+      switch (change.kind) {
+        case "released":
+          return { kind: "queueReleased" };
+        case "deleted":
+          return { kind: "queueDeleted" };
+        case "resumed":
+          return { kind: "none" };
+        case "pulledBack":
+          // A body kept by reference returns as its preview; the whole body is a later read (R78).
+          return {
+            kind: "queuePulledBack",
+            text: change.parts.map((part) => (part.kind === "text" ? part.text : part.preview)).join(""),
+          };
+        default:
+          return assertNever(change);
+      }
+    }
+    default:
+      return assertNever(ending);
+  }
+}
 
 /** The Router's refusal code and next move, kept as the Router named them. */
 function routerRefusal(code: string | undefined, next: string | undefined): string {

@@ -89,6 +89,18 @@ function applyUsageReading(
   };
 }
 
+/**
+ * The row id a user item shows under (R47): the sending screen's row id, which the Router keeps
+ * as the message's display alias, so the row is the same on every screen and replay; else the
+ * id derived from the Router's item. The alias only names the row: every read, command and
+ * search hit still names the Router's item id (`routerItemId`).
+ */
+export function userRowId(item: RouterItem): string {
+  if (item.body.kind !== "user") return stableMessageId(item.id);
+  const alias = item.body.body.displayAlias;
+  return typeof alias === "string" && alias.length > 0 ? alias : stableMessageId(item.id);
+}
+
 interface ProjectedAssistantGroup {
   readonly id: string;
   readonly order: bigint;
@@ -129,7 +141,7 @@ export function projectRouterItemsToOpenCodeMessages(
     const body = item.body;
     switch (body.kind) {
       case "user": {
-        const id = stableMessageId(item.id);
+        const id = userRowId(item);
         const msg: SessionMessageInfo = {
           id,
           type: "user",

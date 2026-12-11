@@ -1,7 +1,9 @@
 import type {
   PluginApprovalState,
+  PluginDrivingState,
   PluginFocusResponse,
   PluginLinkState,
+  PluginSessionDriving,
   PluginStaleEvent,
   PluginStatusResponse,
   PluginWitnessBeginEvent,
@@ -50,12 +52,39 @@ function isPluginApprovalState(value: unknown): value is PluginApprovalState {
   }
 }
 
+function isPluginDrivingState(value: unknown): value is PluginDrivingState {
+  if (!isRecord(value) || typeof value.kind !== "string") return false;
+  switch (value.kind) {
+    case "idle":
+      return true;
+    case "sending":
+    case "queued":
+      return typeof value.count === "number";
+    case "mayHaveBeenSent":
+      return typeof value.count === "number" && typeof value.message === "string";
+    case "stopping":
+      return typeof value.message === "string";
+    default:
+      return false;
+  }
+}
+
+function isPluginSessionDriving(value: unknown): value is PluginSessionDriving {
+  return (
+    isRecord(value) &&
+    typeof value.sessionId === "string" &&
+    isPluginDrivingState(value.state) &&
+    (value.runningTurnId === undefined || value.runningTurnId === null || typeof value.runningTurnId === "string")
+  );
+}
+
 export function isPluginStatusResponse(value: unknown): value is PluginStatusResponse {
   return (
     isRecord(value) &&
     isPluginLinkState(value.link) &&
     isPluginApprovalState(value.approval) &&
-    isStringArray(value.staleSessionIds)
+    isStringArray(value.staleSessionIds) &&
+    (value.driving === undefined || value.driving === null || isPluginSessionDriving(value.driving))
   );
 }
 

@@ -39,6 +39,9 @@
     "plugin_approval_state": {
       "$ref": "#/$defs/PluginApprovalState"
     },
+    "plugin_driving_state": {
+      "$ref": "#/$defs/PluginDrivingState"
+    },
     "plugin_focus_request": {
       "$ref": "#/$defs/PluginFocusRequest"
     },
@@ -50,6 +53,12 @@
     },
     "plugin_hit_context_response": {
       "$ref": "#/$defs/PluginHitContextResponse"
+    },
+    "plugin_interrupt_request": {
+      "$ref": "#/$defs/PluginInterruptRequest"
+    },
+    "plugin_interrupt_response": {
+      "$ref": "#/$defs/PluginInterruptResponse"
     },
     "plugin_link_state": {
       "$ref": "#/$defs/PluginLinkState"
@@ -68,6 +77,9 @@
     },
     "plugin_search_response": {
       "$ref": "#/$defs/PluginSearchResponse"
+    },
+    "plugin_session_driving": {
+      "$ref": "#/$defs/PluginSessionDriving"
     },
     "plugin_stale_event": {
       "$ref": "#/$defs/PluginStaleEvent"
@@ -159,6 +171,10 @@
     "plugin_approval_state",
     "plugin_status_request",
     "plugin_status_response",
+    "plugin_session_driving",
+    "plugin_driving_state",
+    "plugin_interrupt_request",
+    "plugin_interrupt_response",
     "plugin_stale_event",
     "plugin_witness_begin_event",
     "plugin_witness_ack_request",
@@ -1582,6 +1598,106 @@
         "isHit"
       ]
     },
+    "PluginDrivingState": {
+      "description": "The screen's commands for one session, most pressing first (`R44`, `R46`, `R48`).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "idle"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Commands on their way to the Router, not yet answered.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "sending"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count"
+          ]
+        },
+        {
+          "description": "Commands whose fate is unknown: never resent by themselves, asked about by id.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "mayHaveBeenSent"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "message"
+          ]
+        },
+        {
+          "description": "A stop sent for the running turn and not confirmed stopped.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopping"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "message"
+          ]
+        },
+        {
+          "description": "Prompts in the session's waiting list.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "queued"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count"
+          ]
+        }
+      ]
+    },
     "PluginFocusRequest": {
       "description": "The plugin's `focus` call: the OpenCode screen now shows `session_id` (M13). The shim turns\nit into the next switch number and a `session_focus` call to the gateway.",
       "type": "object",
@@ -1702,6 +1818,77 @@
       "additionalProperties": false,
       "required": [
         "outcome"
+      ]
+    },
+    "PluginInterruptRequest": {
+      "description": "The plugin's stop for the turn it counted two presses against (`R46`): the shim refuses it\nunless that turn is still the one the Router named as running.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "turnId"
+      ]
+    },
+    "PluginInterruptResponse": {
+      "oneOf": [
+        {
+          "description": "The Router has the stop on record.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopRecorded"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "A stop for this turn is pending or its answer is unknown: no second stop was sent.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopping"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "message"
+          ]
+        },
+        {
+          "description": "No stop was sent, or the Router refused it; the message says why.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "refused"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "message"
+          ]
+        }
       ]
     },
     "PluginLinkState": {
@@ -2141,6 +2328,30 @@
         "outcome"
       ]
     },
+    "PluginSessionDriving": {
+      "description": "Where the screen's commands for one session stand, and the turn the Router named as\nrunning in it (`R46`, `R48`). The plugin shows the state in its status bar and counts\ninterrupt presses only against `running_turn_id`.",
+      "type": "object",
+      "properties": {
+        "runningTurnId": {
+          "description": "The Router's own id for the running turn; absent while none runs or none is named yet\n(after a reconnect, until the observation names it again).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PluginDrivingState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "state"
+      ]
+    },
     "PluginStaleEvent": {
       "type": "object",
       "properties": {
@@ -2178,6 +2389,17 @@
       "properties": {
         "approval": {
           "$ref": "#/$defs/PluginApprovalState"
+        },
+        "driving": {
+          "description": "The driving of the session on the screen (M4), once the screen shows one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginSessionDriving"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "link": {
           "$ref": "#/$defs/PluginLinkState"

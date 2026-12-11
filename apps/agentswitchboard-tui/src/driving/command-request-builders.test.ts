@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
+  deleteQueuedRequest,
   forkRequest,
   interruptRequest,
   mintCommandId,
   promptRequest,
+  pullBackQueuedRequest,
   renameRequest,
+  sendQueuedNowRequest,
 } from "#app/driving/command-request-builders";
 
 const NOW_MS = 1_765_000_000_000;
@@ -36,6 +39,28 @@ describe("the Router command requests this screen makes (Router command_call.rs)
     // Assert
     expect(cut.action).toEqual({ kind: "forkSession", cutItemId: "msg_7" });
     expect(whole.action).toEqual({ kind: "forkSession" });
+  });
+
+  test("send now, delete and pull back each name the waiting entry and its version, and expire a minute on (R48)", (): void => {
+    // Arrange
+    const target = "01936b2e-0000-7000-8000-000000000001";
+
+    // Act
+    const requests = [
+      sendQueuedNowRequest(ID, target, 2, NOW_MS),
+      deleteQueuedRequest(ID, target, 2, NOW_MS),
+      pullBackQueuedRequest(ID, target, 2, NOW_MS),
+    ];
+
+    // Assert
+    expect(requests).toEqual(
+      ["sendQueuedNow", "deleteQueued", "pullBackQueued"].map((kind) => ({
+        requestId: ID,
+        expiresAtMs: NOW_MS + 60_000,
+        action: { kind, targetRequestId: target, expectedVersion: 2 },
+      })),
+    );
+    expect(() => sendQueuedNowRequest(ID, target, 0, NOW_MS)).toThrow(RangeError);
   });
 
   test("a command id is a canonical lowercase UUIDv7 carrying the time it was made", (): void => {

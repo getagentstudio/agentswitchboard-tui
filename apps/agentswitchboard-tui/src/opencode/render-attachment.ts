@@ -14,6 +14,7 @@ import {
 import { PromptEchoRows } from "#app/driving/prompt-echo-rows";
 import { createScreenDriving } from "#app/driving/session-driving-controller";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
+import { openExtraSession } from "#app/opencode/extra-session-opening";
 import {
   SessionPublicationGate,
   type GatewayPageReader,
@@ -233,51 +234,53 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
 
       for (const extraSessionId of options.extraSessions ?? []) {
         if (extraSessionId === snapshot.session.id || additionalGates.has(extraSessionId)) continue;
-        const extraAdmission = await port.open(extraSessionId);
-        if (extraAdmission.kind === "denied") {
-          throw new Error(`Extra session ${extraSessionId} is unavailable`);
-        }
-        const extraAttachment = extraAdmission.attachment;
-        const extraReader = extraAttachment.observations.getReader();
-        const extraInitial = await extraReader.read();
-        if (extraInitial.done || extraInitial.value.kind !== "snapshot") {
-          extraAttachment.close();
-          await extraReader.cancel().catch((): void => {});
-          throw new Error(`Extra session ${extraSessionId} ended before its initial snapshot`);
-        }
-        const extraSnap = extraInitial.value.snapshot;
-        let currentExtraPageReader = extraAttachment.pageReader;
-        const extraPageReader: GatewayPageReader = {
-          readPage(query, signal) {
-            if (!currentExtraPageReader) {
-              return Promise.reject(new Error("Extra gateway page reader is unavailable"));
-            }
-            return currentExtraPageReader.readPage(query, signal);
-          },
-        };
-        const extraGate = createGateForSession(
-          extraSnap.session,
-          extraSnap.cursor.epoch,
-          extraPageReader,
-        );
-        additionalSessions.push(extraSnap.session);
-        additionalGates.set(extraSnap.session.id, extraGate);
-        extraAttachments.push({
-          sessionId: extraSnap.session.id,
-          attachment: extraAttachment,
-          reader: extraReader,
-          get pageReader() {
-            return currentExtraPageReader;
-          },
-          set pageReader(next) {
-            currentExtraPageReader = next;
-          },
-          projection: new SessionProjection(extraSnap),
-          gate: extraGate,
-        });
+        const extra = await openExtraSession(port, extraSessionId, createGateForSession);
+        additionalSessions.push(extra.session);
+        additionalGates.set(extra.session.id, extra.gate);
+        extraAttachments.push(extra.state);
       }
 
       const handoffs = new LiveFollowHandoffs();
+      const extraMonitoring: Promise<void>[] = [];
+      const monitorExtra = (extra: ExtraSessionState): Promise<void> =>
+        monitorExtraSession({
+          extra,
+          port,
+          status: shim.status,
+          trace: options.trace,
+          signal: renderer.signal,
+          isPluginWitnessActive: () => pluginWitnessActive,
+          handoffs,
+          driving,
+        });
+      /**
+       * Opens the session a fork made (R57) beside the others, with its own gate and live
+       * follow, and serves it on the shim; undefined when the Gateway does not open it.
+       */
+      const openForkedSession = async (forkedSessionId: string) => {
+        if (renderer.signal.aborted) return undefined;
+        const opened = await openExtraSession(port, forkedSessionId, createGateForSession).catch(
+          (error: unknown): undefined => {
+            options.trace({
+              kind: "fork-open-failed",
+              sessionId: forkedSessionId,
+              message: error instanceof Error ? error.message : String(error),
+            });
+            return undefined;
+          },
+        );
+        if (opened === undefined) return undefined;
+        if (renderer.signal.aborted) {
+          opened.state.attachment.close();
+          await opened.state.reader.cancel().catch((): void => {});
+          return undefined;
+        }
+        additionalGates.set(opened.session.id, opened.gate);
+        extraAttachments.push(opened.state);
+        const info = shim.registerAttachedSession(opened.session, opened.gate);
+        extraMonitoring.push(monitorExtra(opened.state));
+        return info;
+      };
       const shim = createOpenCodeShimWithController({
         attached: snapshot.session,
         additionalSessions,
@@ -292,6 +295,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         extraPlugins: options.extraPlugins,
         driving,
         now,
+        openForkedSession,
         searchReader: () => activeAttachment.searchReader,
         approvals: port.approvals && { gateway: port.approvals, scheduleSync: syncEverySecond },
         initialLinkState: { kind: "connected" },
@@ -520,18 +524,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       };
 
       const monitoring = monitorEvents();
-      const extraMonitoring = extraAttachments.map((extra) =>
-        monitorExtraSession({
-          extra,
-          port,
-          status: shim.status,
-          trace: options.trace,
-          signal: renderer.signal,
-          isPluginWitnessActive: () => pluginWitnessActive,
-          handoffs,
-          driving,
-        }),
-      );
+      for (const extra of extraAttachments) extraMonitoring.push(monitorExtra(extra));
       try {
         await Effect.runPromise(
           run(tuiInput).pipe(

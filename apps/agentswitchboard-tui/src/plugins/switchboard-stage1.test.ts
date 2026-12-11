@@ -7,19 +7,19 @@ import {
 import {
   attachStage1Plugin,
   attachStage1PluginWithHandle,
+} from "#app/plugins/switchboard-stage1/plugin-logic";
+import {
   formatApprovalStatusLine,
   formatLinkStatusLine,
-} from "#app/plugins/switchboard-stage1/plugin-logic";
+} from "#app/plugins/switchboard-stage1/status-line-format";
+import { stage1PluginSourceFiles } from "#app/plugins/plugin-materializer";
 
 describe("Step 5: Effect-free Stage 1 OpenCode plugin (R24-R28, R53)", () => {
   test("plugin sources contain zero imports of host `effect` or `@opencode/plugin` (R25)", (): void => {
-    for (const rel of [
-      "./generated-plugin-contract.ts",
-      "./canonical-projection.ts",
-      "./switchboard-stage1/plugin-logic.ts",
-      "./switchboard-stage1/tui.tsx",
-    ]) {
-      const source = readFileSync(new URL(rel, import.meta.url), "utf8");
+    // Every file the plugin loads, as the materializer and the compiled build ship it.
+    expect(stage1PluginSourceFiles).toContain("switchboard-stage1/interrupt-key-layer.ts");
+    for (const rel of stage1PluginSourceFiles) {
+      const source = readFileSync(new URL(`./${rel}`, import.meta.url), "utf8");
       expect(source).not.toMatch(/from\s+["']effect["']/);
       expect(source).not.toMatch(/from\s+["']@opencode\/plugin["']/);
     }

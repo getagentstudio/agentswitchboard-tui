@@ -215,6 +215,77 @@ pub struct PluginStatusResponse {
     pub link: PluginLinkState,
     pub approval: PluginApprovalState,
     pub stale_session_ids: Vec<String>,
+    /// The driving of the session on the screen (M4), once the screen shows one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driving: Option<PluginSessionDriving>,
+}
+
+/// Where the screen's commands for one session stand, and the turn the Router named as
+/// running in it (`R46`, `R48`). The plugin shows the state in its status bar and counts
+/// interrupt presses only against `running_turn_id`.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginSessionDriving {
+    pub session_id: String,
+    pub state: PluginDrivingState,
+    /// The Router's own id for the running turn; absent while none runs or none is named yet
+    /// (after a reconnect, until the observation names it again).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_turn_id: Option<String>,
+}
+
+/// The screen's commands for one session, most pressing first (`R44`, `R46`, `R48`).
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PluginDrivingState {
+    Idle,
+    /// Commands on their way to the Router, not yet answered.
+    Sending {
+        count: u32,
+    },
+    /// Commands whose fate is unknown: never resent by themselves, asked about by id.
+    MayHaveBeenSent {
+        count: u32,
+        message: String,
+    },
+    /// A stop sent for the running turn and not confirmed stopped.
+    Stopping {
+        message: String,
+    },
+    /// Prompts in the session's waiting list.
+    Queued {
+        count: u32,
+    },
+}
+
+/// The plugin's stop for the turn it counted two presses against (`R46`): the shim refuses it
+/// unless that turn is still the one the Router named as running.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginInterruptRequest {
+    pub session_id: String,
+    pub turn_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PluginInterruptResponse {
+    /// The Router has the stop on record.
+    StopRecorded,
+    /// A stop for this turn is pending or its answer is unknown: no second stop was sent.
+    Stopping { message: String },
+    /// No stop was sent, or the Router refused it; the message says why.
+    Refused { message: String },
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
