@@ -1280,6 +1280,13 @@
         {
           "additionalProperties": false,
           "properties": {
+            "displayAlias": {
+              "description": "The sending screen's own row id, shown on every screen and replay and never\nused to address the message (D44).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "message",
               "type": "string"

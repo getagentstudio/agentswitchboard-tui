@@ -3,6 +3,7 @@ import { parseWireJson } from "#gateway/contract/exact-u64";
 import {
   PluginFocusRequest,
   PluginHitContextRequest,
+  PluginInterruptRequest,
   PluginOpenHitRequest,
   PluginSearchRequest,
   PluginStatusRequest,
@@ -13,6 +14,7 @@ import type { CompositionTrace } from "#app/launch/launch-transport";
 import type { SessionPublicationGate } from "#app/opencode/publication-gate";
 import type { ShimSearchRoutes } from "#app/opencode/shim-search-routes";
 import type { ShimStatusController } from "#app/opencode/shim-status-controller";
+import type { PluginInterruptResponse } from "#app/plugins/generated-plugin-contract";
 
 export interface PluginRpcRoutes {
   readonly status: ShimStatusController;
@@ -21,6 +23,8 @@ export interface PluginRpcRoutes {
   readonly trace: CompositionTrace;
   readonly onPluginRpcCall?: (method: string, payload: unknown) => void;
   readonly onWitnessConfirmed?: (sessionId: string) => void;
+  /** Our plugin's stop for the turn it counted two presses against (R46). */
+  readonly interrupt?: (sessionId: string, turnId: string) => Promise<PluginInterruptResponse>;
 }
 
 const strict = { onExcessProperty: "error" } as const;
@@ -61,6 +65,15 @@ export async function answerPluginRpc(
       }
       routes.onPluginRpcCall?.("focus", decoded);
       return Response.json({ output: await status.focusSession(decoded.sessionId, request.signal) });
+    }
+    case "interrupt": {
+      const decoded = decodeOrUndefined(PluginInterruptRequest, raw);
+      if (!decoded) return refuse(400, "BadRequest", "Invalid interrupt payload");
+      routes.onPluginRpcCall?.("interrupt", decoded);
+      const output: PluginInterruptResponse = routes.interrupt
+        ? await routes.interrupt(decoded.sessionId, decoded.turnId)
+        : { kind: "refused", message: "Driving is off on this screen" };
+      return Response.json({ output });
     }
     case "witnessAck": {
       const decoded = decodeOrUndefined(PluginWitnessAckRequest, raw);

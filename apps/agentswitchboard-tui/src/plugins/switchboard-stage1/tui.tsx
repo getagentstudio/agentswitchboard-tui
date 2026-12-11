@@ -1,19 +1,71 @@
 /** @jsxImportSource @opentui/solid */
 import { createEffect, createRoot, createSignal, For, onCleanup, Show } from "solid-js";
-import type { PluginApprovalState, PluginLinkState } from "../generated-plugin-contract.ts";
+import type {
+  PluginApprovalState,
+  PluginLinkState,
+  PluginSessionDriving,
+} from "../generated-plugin-contract.ts";
 import {
   attachStage1PluginWithHandle,
-  formatApprovalStatusLine,
-  formatLinkStatusLine,
   type PluginHostContext,
   type Stage1PluginHandle,
 } from "./plugin-logic.ts";
+import {
+  formatApprovalStatusLine,
+  formatDrivingStatusLine,
+  formatLinkStatusLine,
+} from "./status-line-format.ts";
+import { isComposerEligible } from "./interrupt-key-layer.ts";
 import { hitDepthLabel, SearchController, startFreshFirstLoad, type HitView } from "../search-plugin.ts";
 import { switchboardPluginRpcContract } from "../generated-plugin-contract.ts";
+
+/** The renderer's focus event (`@opentui/core` `CliRenderEvents.FOCUSED_RENDERABLE`). */
+const FOCUSED_RENDERABLE_EVENT = "focused_renderable";
+
+/** The composer's eligibility from the host's live signals (R46); see `isComposerEligible`. */
+function composerEligible(context: PluginHostContext): boolean {
+  const renderer = context.renderer;
+  const route = context.ui.router.current?.();
+  return isComposerEligible({
+    ...(route === undefined ? {} : { routeType: route.type }),
+    ...(renderer !== undefined && "currentFocusedEditor" in renderer
+      ? { editorFocused: renderer.currentFocusedEditor !== null && renderer.currentFocusedEditor !== undefined }
+      : {}),
+    activeBindings: context.keymap.active?.() ?? [],
+  });
+}
+
+/**
+ * Calls `listener` at once on each focus change (a dialog opening takes focus), each change of
+ * the keymap's input mode and each change of the composer's eligibility (shell mode in or out),
+ * so the interrupt count restarts when any of them leaves and returns (R46).
+ */
+function watchInputTransitions(context: PluginHostContext, listener: () => void): () => void {
+  context.renderer?.on(FOCUSED_RENDERABLE_EVENT, listener);
+  const stopModeWatch = createRoot((dispose: () => void) => {
+    let first = true;
+    createEffect(() => {
+      context.keymap.mode?.current();
+      composerEligible(context);
+      if (first) {
+        first = false;
+        return;
+      }
+      listener();
+    });
+    return dispose;
+  });
+  return (): void => {
+    context.renderer?.off(FOCUSED_RENDERABLE_EVENT, listener);
+    stopModeWatch();
+  };
+}
 
 export default {
   id: "switchboard.stage1",
   setup(context: PluginHostContext): () => void {
+    // The plugin's one clock, made here and passed down (AGENTS.md, Time).
+    const pluginClock = { now: (): number => performance.now() };
     const [linkState, setLinkState] = createSignal<PluginLinkState>({ kind: "connected" });
     const [approvalState, setApprovalState] = createSignal<PluginApprovalState>({ kind: "none" });
     const [staleSessions, setStaleSessions] = createSignal<readonly string[]>([]);
@@ -21,6 +73,8 @@ export default {
     const [selected, setSelected] = createSignal(0);
     const [searchVisible, setSearchVisible] = createSignal(false);
     const [currentSession, setCurrentSession] = createSignal("");
+    const [driving, setDriving] = createSignal<PluginSessionDriving | undefined>(undefined);
+    const [pressHint, setPressHint] = createSignal<string | undefined>(undefined);
     let handle: Stage1PluginHandle | undefined;
 
     const search = new SearchController({
@@ -73,7 +127,12 @@ export default {
         setLinkState(response.link);
         setApprovalState(response.approval);
         setStaleSessions(response.staleSessionIds);
+        setDriving(response.driving ?? undefined);
       },
+      onPressHint: (message): void => void setPressHint(message),
+      now: pluginClock.now,
+      watchInputTransitions: (listener) => watchInputTransitions(context, listener),
+      composerEligible: () => composerEligible(context),
       onStaleAdded: (sessionId): void => {
         setStaleSessions((prev: readonly string[]) =>
           prev.includes(sessionId) ? prev : [...prev, sessionId],
@@ -101,8 +160,14 @@ export default {
         const linkText = formatLinkStatusLine(linkState());
         const approvalText = formatApprovalStatusLine(approvalState());
         const stale = input.sessionID ? staleSessions().includes(input.sessionID) : false;
+        const shownDriving = driving();
+        const drivingText = formatDrivingStatusLine(
+          shownDriving?.sessionId === input.sessionID ? shownDriving : undefined,
+          pressHint(),
+        );
         const pieces = [linkText];
         if (approvalText.length > 0) pieces.push(approvalText);
+        if (drivingText.length > 0) pieces.push(drivingText);
         if (stale) pieces.push("[stale]");
         return <text>{pieces.join(" | ")}</text>;
       },

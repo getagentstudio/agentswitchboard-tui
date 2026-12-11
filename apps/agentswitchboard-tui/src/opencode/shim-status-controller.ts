@@ -5,6 +5,7 @@ import {
   type PluginApprovalState,
   type PluginFocusResponse,
   type PluginLinkState,
+  type PluginSessionDriving,
   type PluginStatusResponse,
 } from "#app/plugins/generated-plugin-contract";
 import type { ScreenFocusAnswer } from "#app/session/session-attachment";
@@ -46,6 +47,8 @@ export interface ShimStatusController {
   switchesInFlight(): Promise<void> | undefined;
   getStatus(): PluginStatusResponse;
   getRefusedWriteCount(): number;
+  /** The driving of `sessionId` may have changed: the plugin is told when it is the screen's. */
+  drivingChanged(sessionId: string): void;
 }
 
 export interface ShimStatusOptions {
@@ -62,6 +65,8 @@ export interface ShimStatusOptions {
    * an off-screen session stale when it changes. Off-screen changes are never published either way.
    */
   readonly markStaleOnBackgroundChange?: boolean;
+  /** The screen's driving of a session (M4); absent where the screen drives nothing. */
+  readonly drivingFor?: (sessionId: string) => PluginSessionDriving | undefined;
 }
 
 export function createShimStatusController(options: ShimStatusOptions): ShimStatusController {
@@ -75,11 +80,17 @@ export function createShimStatusController(options: ShimStatusOptions): ShimStat
   let switchesInFlight: Promise<void> = Promise.resolve();
   let pendingSwitches = 0;
 
-  const statusPayload = (): PluginStatusResponse => ({
-    link: currentLink,
-    approval: currentApproval,
-    staleSessionIds: [...staleIds],
-  });
+  // The driving shown is the screen's session's (R46): its running turn is the only one a
+  // press may count against, so another session's turn never reaches the plugin.
+  const statusPayload = (): PluginStatusResponse => {
+    const driving = onScreen === undefined ? undefined : options.drivingFor?.(onScreen);
+    return {
+      link: currentLink,
+      approval: currentApproval,
+      staleSessionIds: [...staleIds],
+      ...(driving === undefined ? {} : { driving }),
+    };
+  };
   const broadcastStatus = (): void => {
     events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "statusChanged", statusPayload());
   };
@@ -145,6 +156,8 @@ export function createShimStatusController(options: ShimStatusOptions): ShimStat
       switchNumber += 1;
       const number = switchNumber;
       onScreen = sessionId;
+      // The plugin's count restarts on the new session's driving (R46).
+      if (options.drivingFor !== undefined) broadcastStatus();
       pendingSwitches += 1;
       const switching = tellGatewayAndMoveFollow(sessionId, number, signal).finally((): void => {
         pendingSwitches -= 1;
@@ -169,6 +182,9 @@ export function createShimStatusController(options: ShimStatusOptions): ShimStat
       pendingSwitches > 0 ? switchesInFlight : undefined,
     getStatus: statusPayload,
     getRefusedWriteCount: options.refusedWriteCount,
+    drivingChanged(sessionId): void {
+      if (sessionId === onScreen) broadcastStatus();
+    },
   };
   return controller;
 }
