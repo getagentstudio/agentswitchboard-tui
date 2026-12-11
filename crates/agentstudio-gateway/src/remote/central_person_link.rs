@@ -18,7 +18,7 @@ use agentstudio_link_wire::WorkspaceTicketBytes;
 use central_link_protocol::person_link_rpc::{
     IssueMachineCapabilityTicket, IssueMachineCapabilityTicketRefusal,
     IssueMachineCapabilityTicketResult, IssueMachineCapabilityTicketRpc, ListPersonSessions,
-    ListPersonSessionsRpc, PersonSessionPage, PersonSessionPageLimit,
+    ListPersonSessionsRpc, PersonSessionCursor, PersonSessionPage, PersonSessionPageLimit,
 };
 use central_link_protocol::{
     CentralCall, CentralCallReply, CentralLinkRpc, CorrelationId, DataFrame, FrameDirection,
@@ -231,11 +231,20 @@ impl CentralPersonLinkClient {
         &self,
         title_contains: Option<SessionTitle>,
     ) -> Result<PersonSessionPage, PersonLinkError> {
+        self.list_person_sessions_after(title_contains, None).await
+    }
+
+    /// The page of the reader's sessions after `after` (the previous page's `next`), or the first.
+    pub async fn list_person_sessions_after(
+        &self,
+        title_contains: Option<SessionTitle>,
+        after: Option<PersonSessionCursor>,
+    ) -> Result<PersonSessionPage, PersonLinkError> {
         let request = ListPersonSessionsRpc::request(Envelope {
             target: self.settings.url.organization().clone(),
             body: ListPersonSessions {
                 title_contains,
-                after: None,
+                after,
                 limit: PersonSessionPageLimit::default(),
             },
         });

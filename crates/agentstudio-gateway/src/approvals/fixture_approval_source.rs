@@ -190,10 +190,18 @@ impl SessionApprovalSource for FixtureApprovalSource {
 
     fn decide_approval<'call>(
         &'call self,
-        _session: &'call SessionRef,
+        session: &'call SessionRef,
         decision: ApprovalDecision,
     ) -> BoxFuture<'call, Result<ApprovalDecideReply, ApprovalSourceError>> {
-        let reply = self.decide_now(decision);
+        // Every seeded request was raised by the fixture session: a decision named for any other
+        // session is refused before it changes or replays anything.
+        let reply = if session == &self.session {
+            self.decide_now(decision)
+        } else {
+            Ok(ApprovalDecideReply::Invalid {
+                reason: "this approval belongs to another session".to_owned(),
+            })
+        };
         Box::pin(async move { reply })
     }
 }

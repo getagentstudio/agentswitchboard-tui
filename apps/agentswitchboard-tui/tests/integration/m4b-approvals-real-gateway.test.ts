@@ -100,7 +100,7 @@ function secondClient() {
 }
 
 describe("approvals and questions through Central over the real Gateway (R51, V17)", () => {
-  test("Allow once and Reject are sent as the person and Always is offered only where kept", async () => {
+  test("Allow once and Reject are sent as the person, and only those two are offered (no save, no Always)", async () => {
     // Arrange
     const { events } = await openScreen();
 

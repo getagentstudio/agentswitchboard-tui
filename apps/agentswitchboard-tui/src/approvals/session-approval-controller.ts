@@ -131,6 +131,8 @@ export function createSessionApprovalController(
     } catch (error) {
       reply = { status: "unavailable", reason: error instanceof Error ? error.message : String(error) };
     }
+    // A read whose owner ended (the renderer's cleanup, or the screen's request) tells nothing.
+    if (signal.aborted) return;
     if (reply.status === "unavailable") {
       options.trace({ kind: "approvals-unavailable", sessionId, reason: reply.reason });
       options.setApprovalState?.({ kind: "unavailable", reason: reply.reason });

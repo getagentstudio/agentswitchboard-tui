@@ -176,7 +176,7 @@ function fieldValue(field: QuestionField, value: FormAnswer[string]): FieldValue
       if (typeof value !== "number" || !Number.isFinite(value)) {
         throw new UnmappableFormAnswer(`${field.label} is not a finite number`);
       }
-      return { kind: "number", value: String(value) };
+      return { kind: "number", value: questionNumberSpelling(field.label, value) };
     case "boolean":
       if (typeof value !== "boolean") throw new UnmappableFormAnswer(`${field.label} is not yes or no`);
       return { kind: "boolean", value };
@@ -187,6 +187,44 @@ function fieldValue(field: QuestionField, value: FormAnswer[string]): FieldValue
       if (!Array.isArray(value)) throw new UnmappableFormAnswer(`${field.label} is not a list of choices`);
       return { kind: "selectedOptions", selectedOptionIds: value.map((item) => choiceId(field, item)) };
   }
+}
+
+/** The most characters Central's question number holds (`QuestionNumber`). */
+const QUESTION_NUMBER_MAX_LENGTH = 40;
+
+function questionNumberSpelling(label: string, value: number): string {
+  const spelling = formatDecimalNumber(value);
+  if (spelling.length > QUESTION_NUMBER_MAX_LENGTH) {
+    throw new UnmappableFormAnswer(
+      `${label} needs more than ${QUESTION_NUMBER_MAX_LENGTH} digits, which Central cannot hold`,
+    );
+  }
+  return spelling;
+}
+
+/**
+ * A finite number in the plain decimal spelling Central's `QuestionNumber` accepts: an optional
+ * `-`, whole digits without a leading zero, and an optional `.digits`; never an exponent and
+ * never `-0`. JavaScript spells very small and very large numbers with an exponent (`1e-7`,
+ * `1e+21`), which is expanded here digit for digit.
+ */
+export function formatDecimalNumber(value: number): string {
+  if (!Number.isFinite(value)) throw new UnmappableFormAnswer(`${value} is not a finite number`);
+  if (value === 0) return "0";
+  const text = String(value);
+  const exponent = /^(-?)(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
+  if (!exponent) return text;
+  const sign = exponent[1] ?? "";
+  const leading = exponent[2] ?? "";
+  const digits = `${leading}${exponent[3] ?? ""}`;
+  const point = leading.length + Number(exponent[4]);
+  const plain =
+    point <= 0
+      ? `0.${"0".repeat(-point)}${digits}`
+      : point >= digits.length
+        ? `${digits}${"0".repeat(point - digits.length)}`
+        : `${digits.slice(0, point)}.${digits.slice(point)}`;
+  return `${sign}${plain}`;
 }
 
 function choiceId(field: Extract<QuestionField, { readonly options: unknown }>, value: string): number {

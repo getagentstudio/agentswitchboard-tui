@@ -51,6 +51,35 @@ async fn the_seeded_requests_wait_only_on_the_fixture_session() {
 }
 
 #[tokio::test]
+async fn a_decision_named_for_another_session_is_refused_and_changes_nothing() {
+    // Arrange: another session of the same endpoint names the fixture session's request.
+    let source = FixtureApprovalSource::seeded(fixture_target()).unwrap();
+    let mut other = fixture_target();
+    other.session_id = "ses_other".to_owned();
+
+    // Act
+    let refused = source
+        .decide_approval(&other, decision(RUN_TESTS, OPERATION_A, 1))
+        .await
+        .unwrap();
+    // The same operation from the right session is then a first answer, not a replay.
+    let mine = source
+        .decide_approval(&fixture_target(), decision(RUN_TESTS, OPERATION_A, 1))
+        .await
+        .unwrap();
+
+    // Assert
+    assert_eq!(
+        refused,
+        ApprovalDecideReply::Invalid {
+            reason: "this approval belongs to another session".to_owned()
+        }
+    );
+    assert_eq!(mine, ApprovalDecideReply::SavedDecision {});
+    assert_eq!(waiting_ids(&source, &fixture_target()).await.len(), 2);
+}
+
+#[tokio::test]
 async fn the_first_answer_wins_and_its_operation_replays_its_result() {
     // Arrange
     let source = FixtureApprovalSource::seeded(fixture_target()).unwrap();

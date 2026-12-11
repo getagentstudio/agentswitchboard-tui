@@ -549,6 +549,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         if (!renderer.signal.aborted) throw error;
       } finally {
         renderer.abort();
+        shim.dispose();
         process.off("SIGUSR2", onResetScreenStream);
         activeAttachment.close();
         await activeReader.cancel().catch((): void => {});

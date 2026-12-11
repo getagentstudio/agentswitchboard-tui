@@ -11,9 +11,140 @@ use serde_json::json;
 use super::*;
 use crate::remote::central_person_link::tests::{MACHINE, bounded};
 use crate::remote::person_link_approvals::tests::{
-    CENTRAL_SESSION, KEPT_SETTING, ONCE_ONLY, OPERATION_A, OPERATION_B, person_client,
-    stand_in_central, two_waiting,
+    CENTRAL_SESSION, KEPT_SETTING, ONCE_ONLY, OPERATION_A, OPERATION_B, OTHER_CENTRAL_SESSION,
+    approval_view, person_client, stand_in_central, two_waiting,
 };
+
+/// A request raised by another session this person may also see, on the same far Mac.
+const OTHER_SESSIONS_REQUEST: &str = "01938a3e-7c2d-7a11-8b22-3344556678b9";
+
+fn source_for(
+    central: &crate::remote::central_person_link::tests::FakePersonCentral,
+) -> CentralPersonLinkApprovalSource {
+    CentralPersonLinkApprovalSource::new(Arc::new(person_client(central)), MACHINE.parse().unwrap())
+}
+
+#[tokio::test]
+async fn a_decision_for_a_request_another_session_raised_never_reaches_central() {
+    // Arrange: Central also holds a waiting request of another session.
+    let state = two_waiting();
+    let mut foreign = approval_view(OTHER_SESSIONS_REQUEST, json!({ "kind": "notVerified" }));
+    foreign["sessionId"] = json!(OTHER_CENTRAL_SESSION);
+    state.lock().unwrap().waiting.push(foreign);
+    let central = stand_in_central(state.clone()).await;
+    let source = source_for(&central);
+    let session = screen_session("s-forty");
+
+    // Act: the screen of `s-forty` answers the other session's request, and an unknown one.
+    let foreign_reply = bounded(
+        "foreign",
+        source.decide_approval(&session, allow(OTHER_SESSIONS_REQUEST, OPERATION_A, 1)),
+    )
+    .await
+    .unwrap();
+    let unknown_reply = bounded(
+        "unknown",
+        source.decide_approval(
+            &session,
+            allow("01938a3e-7c2d-7a11-8b22-3344556678ff", OPERATION_B, 1),
+        ),
+    )
+    .await
+    .unwrap();
+
+    // Assert: both refused here; Central was never asked to decide and the request still waits.
+    assert_eq!(
+        foreign_reply,
+        ApprovalDecideReply::Invalid {
+            reason: "this approval belongs to another session".to_owned()
+        }
+    );
+    assert_eq!(
+        unknown_reply,
+        ApprovalDecideReply::Invalid {
+            reason: "this approval is not visible for this session".to_owned()
+        }
+    );
+    let state = state.lock().unwrap();
+    assert_eq!(state.decide_calls, 0);
+    assert_eq!(state.waiting.len(), 3);
+}
+
+#[tokio::test]
+async fn a_replay_for_the_right_session_still_reaches_central_after_the_request_ended() {
+    // Arrange: this session's request is answered once.
+    let state = two_waiting();
+    let central = stand_in_central(state.clone()).await;
+    let source = source_for(&central);
+    let session = screen_session("s-forty");
+    let first = bounded(
+        "first",
+        source.decide_approval(&session, allow(ONCE_ONLY, OPERATION_A, 1)),
+    )
+    .await
+    .unwrap();
+
+    // Act: the same operation again, after the request ended.
+    let replay = bounded(
+        "replay",
+        source.decide_approval(&session, allow(ONCE_ONLY, OPERATION_A, 1)),
+    )
+    .await
+    .unwrap();
+
+    // Assert: Central was asked twice and decided once; the replay is its saved result.
+    assert_eq!(first, ApprovalDecideReply::SavedDecision {});
+    assert_eq!(replay, ApprovalDecideReply::SavedDecision {});
+    let state = state.lock().unwrap();
+    assert_eq!((state.decide_calls, state.applied_decisions), (2, 1));
+}
+
+#[tokio::test]
+async fn a_session_on_a_later_page_of_centrals_list_is_found_and_its_approvals_listed() {
+    // Arrange: two pages of other Macs' sessions come before `s-forty`'s.
+    let state = two_waiting();
+    state.lock().unwrap().session_pages_before = 2;
+    let central = stand_in_central(state.clone()).await;
+    let source = source_for(&central);
+
+    // Act
+    let listed = bounded(
+        "list",
+        source.list_waiting_approvals(&screen_session("s-forty")),
+    )
+    .await
+    .unwrap();
+
+    // Assert
+    assert_eq!(listed.len(), 2);
+    assert_eq!(
+        state.lock().unwrap().list_bodies,
+        vec![json!({ "filter": "waiting", "sessionId": CENTRAL_SESSION })]
+    );
+}
+
+#[tokio::test]
+async fn a_session_past_the_page_bound_is_unavailable_never_absent() {
+    // Arrange: more pages of other sessions than the source reads.
+    let state = two_waiting();
+    state.lock().unwrap().session_pages_before = super::MAX_SESSION_PAGES + 1;
+    let central = stand_in_central(state.clone()).await;
+    let source = source_for(&central);
+
+    // Act
+    let listed = bounded(
+        "bounded list",
+        source.list_waiting_approvals(&screen_session("s-forty")),
+    )
+    .await;
+
+    // Assert: the reason names the bound, not the session's absence; no approvals were read.
+    let Err(ApprovalSourceError::Unavailable { reason }) = listed else {
+        panic!("not unavailable: {listed:?}");
+    };
+    assert!(reason.contains("first 50 pages"), "{reason}");
+    assert!(state.lock().unwrap().list_bodies.is_empty());
+}
 
 fn screen_session(session_id: &str) -> SessionRef {
     SessionRef {

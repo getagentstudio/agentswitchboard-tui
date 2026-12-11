@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use agentstudio_link_quiche::ManualLinkClock;
 use approval_request_protocol::{ApprovalDecideReply, ApprovalListReply, ApprovalReadReply};
-use central_link_protocol::person_link_rpc::{ListPersonSessionsRpc, PersonSessionPage};
+use central_link_protocol::person_link_rpc::{
+    ListPersonSessionsRpc, PersonSessionCursor, PersonSessionPage,
+};
 use central_link_protocol::{CentralCall, LinkCallRefusal, TypedCallResult};
 use fleet_rpc::Envelope;
 use serde_json::{Value, json};
@@ -18,6 +20,9 @@ use crate::remote::central_person_link::LINK_SUBPROTOCOL;
 use crate::remote::central_person_link::tests::{AfterReply, FakePersonCentral, MACHINE, bounded};
 
 pub(crate) const CENTRAL_SESSION: &str = "01938a3e-7c2d-7a11-8b22-3344556677c1";
+/// Another session the same person may see, on the same far Mac.
+pub(crate) const OTHER_CENTRAL_SESSION: &str = "01938a3e-7c2d-7a11-8b22-3344556677c2";
+const OTHER_MACHINE: &str = "01938a3e-7c2d-7a11-8b22-334455667742";
 pub(crate) const PERSON: &str = "01938a3e-7c2d-7a11-8b22-334455667701";
 pub(crate) const OTHER_PERSON: &str = "01938a3e-7c2d-7a11-8b22-334455667702";
 pub(crate) const ONCE_ONLY: &str = "01938a3e-7c2d-7a11-8b22-3344556678a1";
@@ -29,27 +34,97 @@ pub(crate) const OPERATION_B: &str = "01938a3e-7c2d-7d11-8b22-3344556679a2";
 #[derive(Default)]
 pub(crate) struct CentralApprovals {
     pub waiting: Vec<Value>,
+    /// Ended requests, still readable by their destinations (`approvals/R16`). The stand-in keeps
+    /// the view it raised; only its session and offer are read back.
+    pub ended: Vec<Value>,
     pub decided: HashMap<String, &'static str>,
     /// Requests that reached their deadline unanswered.
     pub timed_out: Vec<String>,
     pub operations: HashMap<String, (String, Value, Value)>,
     pub applied_decisions: usize,
+    /// Every `decidePersonApproval` call that reached Central.
+    pub decide_calls: usize,
     pub list_bodies: Vec<Value>,
+    /// Pages of other machines' sessions listed before the page holding `s-forty`.
+    pub session_pages_before: usize,
 }
 
 impl CentralApprovals {
     /// Another person's client answers `request_id` first.
     pub(crate) fn settle_elsewhere(&mut self, request_id: &str) {
-        self.waiting.retain(|view| view["requestId"] != request_id);
+        self.end(request_id);
         self.decided.insert(request_id.to_owned(), OTHER_PERSON);
         self.applied_decisions += 1;
     }
 
     /// `request_id` reaches its deadline with no answer (`approvals/R3`).
     pub(crate) fn time_out(&mut self, request_id: &str) {
-        self.waiting.retain(|view| view["requestId"] != request_id);
+        self.end(request_id);
         self.timed_out.push(request_id.to_owned());
     }
+
+    /// Moves `request_id` from waiting to ended; false when it was not waiting.
+    fn end(&mut self, request_id: &str) -> bool {
+        let Some(position) = self
+            .waiting
+            .iter()
+            .position(|view| view["requestId"] == request_id)
+        else {
+            return false;
+        };
+        let view = self.waiting.remove(position);
+        self.ended.push(view);
+        true
+    }
+}
+
+/// A session of another Mac, filling page `page` of the person's session list.
+fn other_machine_session(page: usize) -> Value {
+    json!({
+        "centralSessionId": format!("01938a3e-7c2d-7a11-8b22-33445566{page:04x}"),
+        "readAddress": { "machineId": OTHER_MACHINE, "sessionId": format!("s-other-{page}") },
+        "attachmentGeneration": 1,
+        "workspaceId": "01938a3e-7c2d-7a11-8b22-334455667755",
+        "agentProgram": "codex",
+        "title": "elsewhere",
+        "sessionState": "active",
+        "registeredAt": "2026-12-10T00:00:00.000Z",
+        "settledAt": null,
+    })
+}
+
+/// Page `page` of the person's session list: other Macs' sessions until `s-forty`'s page.
+fn session_page(state: &CentralApprovals, page: usize) -> Value {
+    if page < state.session_pages_before {
+        let filler = other_machine_session(page);
+        let next = json!({
+            "registeredAt": filler["registeredAt"],
+            "centralSessionId": filler["centralSessionId"],
+        });
+        return json!({ "sessions": [filler], "next": next });
+    }
+    json!({
+        "sessions": [{
+            "centralSessionId": CENTRAL_SESSION,
+            "readAddress": { "machineId": MACHINE, "sessionId": "s-forty" },
+            "attachmentGeneration": 2,
+            "workspaceId": "01938a3e-7c2d-7a11-8b22-334455667755",
+            "agentProgram": "claude",
+            "title": "parser fix",
+            "sessionState": "active",
+            "registeredAt": "2026-12-10T00:00:00.000Z",
+            "settledAt": null,
+        }],
+        "next": null,
+    })
+}
+
+/// The page after the one whose last session the cursor names.
+fn page_after(after: Option<&PersonSessionCursor>) -> usize {
+    after.map_or(0, |cursor| {
+        let id = cursor.central_session_id.to_string();
+        usize::from_str_radix(id.get(id.len() - 4..).unwrap(), 16).unwrap() + 1
+    })
 }
 
 pub(crate) fn approval_view(request_id: &str, always_lasts: Value) -> Value {
@@ -91,9 +166,7 @@ fn decide_reply(state: &mut CentralApprovals, request_id: &str, answer: Value) -
     if state.timed_out.iter().any(|ended| ended == request_id) {
         return json!({ "kind": "tooLate" });
     }
-    let before = state.waiting.len();
-    state.waiting.retain(|view| view["requestId"] != request_id);
-    if state.waiting.len() == before {
+    if !state.end(request_id) {
         return json!({ "kind": "notVisible" });
     }
     state.decided.insert(request_id.to_owned(), PERSON);
@@ -109,21 +182,9 @@ pub(crate) fn central_answers(
         let mut state = state.lock().unwrap();
         let reply = match call {
             CentralCall::ListPersonSessions(envelope) => {
-                let page: PersonSessionPage = serde_json::from_value(json!({
-                    "sessions": [{
-                        "centralSessionId": CENTRAL_SESSION,
-                        "readAddress": { "machineId": MACHINE, "sessionId": "s-forty" },
-                        "attachmentGeneration": 2,
-                        "workspaceId": "01938a3e-7c2d-7a11-8b22-334455667755",
-                        "agentProgram": "claude",
-                        "title": "parser fix",
-                        "sessionState": "active",
-                        "registeredAt": "2026-12-10T00:00:00.000Z",
-                        "settledAt": null,
-                    }],
-                    "next": null,
-                }))
-                .unwrap();
+                let page_number = page_after(envelope.body.after.as_ref());
+                let page: PersonSessionPage =
+                    serde_json::from_value(session_page(&state, page_number)).unwrap();
                 ListPersonSessionsRpc::reply(Envelope {
                     target: envelope.target.clone(),
                     body: page,
@@ -161,6 +222,7 @@ pub(crate) fn central_answers(
                 let body: ApprovalReadReply = match state
                     .waiting
                     .iter()
+                    .chain(state.ended.iter())
                     .find(|view| view["requestId"] == wanted.as_str())
                 {
                     Some(view) => {
@@ -174,6 +236,7 @@ pub(crate) fn central_answers(
                 })
             }
             CentralCall::DecidePersonApproval(envelope) => {
+                state.decide_calls += 1;
                 let request_id = envelope.body.request_id.to_string();
                 let operation = envelope.body.operation_id.to_string();
                 let answer = serde_json::to_value(&envelope.body.answer).unwrap();
@@ -308,9 +371,10 @@ async fn a_replayed_operation_returns_its_saved_result_and_refusals_are_typed() 
     let late = bounded("late", decide(KEPT_SETTING, OPERATION_B, 1))
         .await
         .unwrap();
+    // A request this person was never a destination of.
     let hidden = bounded(
         "hidden",
-        client.read_person_approval(KEPT_SETTING.parse().unwrap()),
+        client.read_person_approval("01938a3e-7c2d-7a11-8b22-3344556678ff".parse().unwrap()),
     )
     .await
     .unwrap();

@@ -17,6 +17,7 @@ use approval_request_protocol::{
     ApprovalListFilter, ApprovalListReply, ApprovalReadReply, ApprovalRequestId,
     ApprovalSummaryState, CentralSessionId,
 };
+use central_link_protocol::person_link_rpc::PersonSessionSummary;
 use futures_util::future::BoxFuture;
 use workspace_ids::{MachineId, RequestId};
 
@@ -28,6 +29,8 @@ use crate::remote::central_person_link::{CentralPersonLinkClient, PersonLinkErro
 
 /// The most pages of one session's waiting list read for one screen read.
 const MAX_WAITING_PAGES: usize = 8;
+/// The most pages of Central's session list read to find one session (100 sessions a page).
+pub(crate) const MAX_SESSION_PAGES: usize = 50;
 
 /// Central's approvals for the sessions of the far Mac `machine_id`.
 pub struct CentralPersonLinkApprovalSource {
@@ -45,7 +48,9 @@ impl CentralPersonLinkApprovalSource {
         }
     }
 
-    /// Central's id for the session the screen names, from Central's session list.
+    /// Central's id for the session the screen names, from Central's session list, read page
+    /// by page until the session is found, the list ends, or `MAX_SESSION_PAGES` pages are read.
+    /// A list cut short by that bound is never taken as the session's absence.
     async fn central_session(
         &self,
         session: &SessionRef,
@@ -53,18 +58,44 @@ impl CentralPersonLinkApprovalSource {
         if let Some(known) = self.known_session(&session.session_id) {
             return Ok(known);
         }
-        let page = self
-            .client
-            .list_person_sessions(None)
-            .await
-            .map_err(unavailable)?;
+        let mut after = None;
+        for _ in 0..MAX_SESSION_PAGES {
+            let page = self
+                .client
+                .list_person_sessions_after(None, after)
+                .await
+                .map_err(unavailable)?;
+            self.remember_sessions(&page.sessions)?;
+            if let Some(found) = self.known_session(&session.session_id) {
+                return Ok(found);
+            }
+            after = page.next;
+            if after.is_none() {
+                return Err(ApprovalSourceError::Unavailable {
+                    reason: "Central does not list this session for you".to_owned(),
+                });
+            }
+        }
+        Err(ApprovalSourceError::Unavailable {
+            reason: format!(
+                "this session is not among the first {MAX_SESSION_PAGES} pages of Central's \
+                 session list"
+            ),
+        })
+    }
+
+    /// Keeps the Central id of every listed session on this gateway's far Mac.
+    fn remember_sessions(
+        &self,
+        sessions: &[PersonSessionSummary],
+    ) -> Result<(), ApprovalSourceError> {
         let mut known =
             self.central_sessions
                 .lock()
                 .map_err(|_| ApprovalSourceError::Unavailable {
                     reason: "the session table is unusable".to_owned(),
                 })?;
-        for summary in &page.sessions {
+        for summary in sessions {
             if summary.read_address.machine_id == self.machine_id {
                 known.insert(
                     summary.read_address.session_id.to_string(),
@@ -72,12 +103,7 @@ impl CentralPersonLinkApprovalSource {
                 );
             }
         }
-        known
-            .get(&session.session_id)
-            .cloned()
-            .ok_or_else(|| ApprovalSourceError::Unavailable {
-                reason: "Central does not list this session for you".to_owned(),
-            })
+        Ok(())
     }
 
     fn known_session(&self, session_id: &str) -> Option<CentralSessionId> {
@@ -131,8 +157,13 @@ impl CentralPersonLinkApprovalSource {
         Ok(waiting)
     }
 
+    /// Sends one decision, only for a request the named session raised: Central's decide call
+    /// names no session, so this gateway checks the request's own session first. A request that
+    /// has already ended is still read, so a replay for the right session reaches Central and
+    /// gets its saved result (`approvals/R2`).
     async fn decide(
         &self,
+        session: &SessionRef,
         decision: ApprovalDecision,
     ) -> Result<ApprovalDecideReply, ApprovalSourceError> {
         let invalid = |reason: String| Ok(ApprovalDecideReply::Invalid { reason });
@@ -146,6 +177,21 @@ impl CentralPersonLinkApprovalSource {
             Ok(answer) => answer,
             Err(error) => return invalid(error.to_string()),
         };
+        let expected_session = self.central_session(session).await?;
+        match self
+            .client
+            .read_person_approval(request_id.clone())
+            .await
+            .map_err(unavailable)?
+        {
+            ApprovalReadReply::Request { view } if view.session_id() == &expected_session => {}
+            ApprovalReadReply::Request { .. } => {
+                return invalid("this approval belongs to another session".to_owned());
+            }
+            ApprovalReadReply::NotVisible {} => {
+                return invalid("this approval is not visible for this session".to_owned());
+            }
+        }
         let reply = self
             .client
             .decide_person_approval(request_id, operation_id, answer)
@@ -171,10 +217,10 @@ impl SessionApprovalSource for CentralPersonLinkApprovalSource {
 
     fn decide_approval<'call>(
         &'call self,
-        _session: &'call SessionRef,
+        session: &'call SessionRef,
         decision: ApprovalDecision,
     ) -> BoxFuture<'call, Result<ApprovalDecideReply, ApprovalSourceError>> {
-        Box::pin(self.decide(decision))
+        Box::pin(self.decide(session, decision))
     }
 }
 

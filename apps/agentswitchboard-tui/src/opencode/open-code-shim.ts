@@ -120,6 +120,8 @@ const emptyLocationLists = new Set([
 export interface OpenCodeShimHandle {
   readonly fetch: InProcessFetch;
   readonly status: ShimStatusController;
+  /** Ends what the shim runs on its own: the approvals' periodic re-read and its reads in flight. */
+  dispose(): void;
 }
 
 /**
@@ -188,9 +190,10 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
   });
   // Without the screen's clock (read-only tests) the shim's own events carry time 0.
   const now = options.now ?? ((): number => 0);
-  const approvals = options.approvals
+  const shimApprovals = options.approvals
     ? createShimApprovals(options.approvals, { events: options.events, trace: options.trace, now }, statusController)
     : undefined;
+  const approvals = shimApprovals?.controller;
   const drivingRoutes: DrivingRouteContext = {
     driving: options.driving,
     events: options.events,
@@ -386,7 +389,11 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     }
   };
 
-  return { fetch: routeFetch, status: statusController };
+  return {
+    fetch: routeFetch,
+    status: statusController,
+    dispose: (): void => shimApprovals?.dispose(),
+  };
 }
 
 export function createOpenCodeShim(options: ShimOptions): InProcessFetch {

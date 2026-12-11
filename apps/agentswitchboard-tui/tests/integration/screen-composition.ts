@@ -114,7 +114,8 @@ export async function composeScreen(
     ...(options.approvals
       ? {
           now: () => 1_796_691_000_000,
-          approvals: { gateway: approvalPort(gateway), scheduleSync: () => {} },
+          // Never scheduled: these journeys re-read Central's list through the screen's own GETs.
+          approvals: { gateway: approvalPort(gateway), scheduleSync: () => () => {} },
         }
       : {}),
   });

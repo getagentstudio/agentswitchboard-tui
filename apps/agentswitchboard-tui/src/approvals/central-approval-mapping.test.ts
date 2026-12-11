@@ -177,6 +177,44 @@ describe("Central approvals as OpenCode prompts (R51, approvals/R20)", () => {
     expect(declinedQuestion).toEqual({ kind: "question", answer: { kind: "declined" } });
   });
 
+  test("a number answer keeps a plain decimal spelling Central accepts, across JavaScript's exponent thresholds", () => {
+    // Arrange: Central's `QuestionNumber` grammar (approval_values.rs): optional '-', whole digits
+    // with no leading zero, optional '.digits', never '-0', at most 40 characters.
+    const centralAccepts = (spelling: string): boolean =>
+      spelling !== "-0" && spelling.length <= 40 && /^-?(0|[1-9]\d*)(\.\d+)?$/.test(spelling);
+    const spelled = (value: number): string => {
+      const answer = toQuestionAnswer(question, { "field-2": value });
+      if (answer.kind !== "question" || answer.answer.kind !== "answered") throw new Error("not answered");
+      const field = answer.answer.fields[0];
+      if (field?.value.kind !== "number") throw new Error("not a number field");
+      return field.value.value;
+    };
+    const pins: readonly (readonly [number, string])[] = [
+      [42.5, "42.5"],
+      [-0, "0"],
+      [0.000001, "0.000001"],
+      [0.0000001, "0.0000001"],
+      [-0.0000001, "-0.0000001"],
+      [1.5e-10, "0.00000000015"],
+      [1e20, "100000000000000000000"],
+      [1e21, "1000000000000000000000"],
+      [-1.2345e22, "-12345000000000000000000"],
+      [123456789.125, "123456789.125"],
+    ];
+
+    // Act
+    const results = pins.map(([value]) => spelled(value));
+
+    // Assert
+    expect(results).toEqual(pins.map(([, spelling]) => spelling));
+    for (const spelling of results) expect(centralAccepts(spelling)).toBe(true);
+  });
+
+  test("a number whose plain spelling exceeds Central's 40 characters is refused before it is sent", () => {
+    expect(() => toQuestionAnswer(question, { "field-2": 1e40 })).toThrow(UnmappableFormAnswer);
+    expect(() => toQuestionAnswer(question, { "field-2": 1e-39 })).toThrow(UnmappableFormAnswer);
+  });
+
   test("a choice the question does not offer is refused before it is sent", () => {
     expect(() => toQuestionAnswer(question, { "field-4": "9" })).toThrow(UnmappableFormAnswer);
   });

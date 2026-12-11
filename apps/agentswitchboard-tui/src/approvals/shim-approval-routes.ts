@@ -11,8 +11,18 @@ import {
 /** What the launch hands the shim for Central's approvals (`R51`). */
 export interface ShimApprovalWiring {
   readonly gateway: ApprovalGatewayPort;
-  /** Runs `tick` periodically; each tick re-reads Central's list for every session shown. */
-  readonly scheduleSync: (tick: () => void) => void;
+  /**
+   * Runs `tick` periodically; each tick re-reads Central's list for every session shown. Returns
+   * the stop: after it, `tick` never runs again.
+   */
+  readonly scheduleSync: (tick: () => void) => () => void;
+}
+
+/** The shim's approvals and the end of their life, which the renderer's cleanup calls. */
+export interface ShimApprovals {
+  readonly controller: SessionApprovalController;
+  /** Stops the periodic re-read and aborts every read still in flight; nothing is published after. */
+  dispose(): void;
 }
 
 /** What the shim already holds: its stream, its trace and the screen's one clock. */
@@ -23,9 +33,11 @@ export interface ShimApprovalContext {
   readonly now: () => number;
 }
 
-/** Re-read Central's waiting lists every second on the launch's timer. */
-export function syncEverySecond(tick: () => void): void {
-  setInterval(tick, 1_000).unref?.();
+/** Re-read Central's waiting lists every second on the launch's timer, until stopped. */
+export function syncEverySecond(tick: () => void): () => void {
+  const timer = setInterval(tick, 1_000);
+  timer.unref?.();
+  return (): void => clearInterval(timer);
 }
 
 /** The shim's approval controller, wired to OpenCode's stream and the plugin's status line. */
@@ -33,8 +45,10 @@ export function createShimApprovals(
   wiring: ShimApprovalWiring,
   context: ShimApprovalContext,
   status: ShimStatusController,
-): SessionApprovalController {
+): ShimApprovals {
   const { events, now } = context;
+  // The one lifetime of every periodic read; aborting it ends the reads still in flight.
+  const lifetime = new AbortController();
   const controller = createSessionApprovalController({
     gateway: wiring.gateway,
     trace: context.trace,
@@ -53,18 +67,23 @@ export function createShimApprovals(
     },
   });
   let ticking = false;
-  wiring.scheduleSync((): void => {
+  const stopSchedule = wiring.scheduleSync((): void => {
     // A tick that finds the last one still reading skips; the next one reads fresh.
-    if (ticking) return;
+    if (ticking || lifetime.signal.aborted) return;
     ticking = true;
-    const signal = new AbortController().signal;
     void Promise.allSettled(
-      controller.watchedSessions().map((sessionId) => controller.sync(sessionId, signal)),
+      controller.watchedSessions().map((sessionId) => controller.sync(sessionId, lifetime.signal)),
     ).finally((): void => {
       ticking = false;
     });
   });
-  return controller;
+  return {
+    controller,
+    dispose(): void {
+      stopSchedule();
+      lifetime.abort();
+    },
+  };
 }
 
 const permissionReply = /^\/api\/session\/([^/]+)\/permission\/([^/]+)\/reply$/;
