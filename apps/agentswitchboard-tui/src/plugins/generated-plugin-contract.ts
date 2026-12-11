@@ -4,7 +4,11 @@
 export type PluginLinkState = ({ readonly "kind": "connected" } | { readonly "asOfMs": number; readonly "kind": "reconnecting" } | { readonly "asOfMs": number; readonly "kind": "catchingUp" } | { readonly "asOfMs": number; readonly "kind": "lost"; readonly "reason": string });
 export type PluginApprovalState = ({ readonly "kind": "none" } | { readonly "kind": "unavailable"; readonly "reason": string } | { readonly "count": number; readonly "kind": "waitingApproval"; readonly "message": string } | { readonly "count": number; readonly "kind": "waitingQuestion"; readonly "message": string });
 export type PluginStatusRequest = { readonly "sessionId": string };
-export type PluginStatusResponse = { readonly "approval": PluginApprovalState; readonly "link": PluginLinkState; readonly "staleSessionIds": readonly (string)[] };
+export type PluginStatusResponse = { readonly "approval": PluginApprovalState; readonly "driving"?: (PluginSessionDriving | null); readonly "link": PluginLinkState; readonly "staleSessionIds": readonly (string)[] };
+export type PluginDrivingState = ({ readonly "kind": "idle" } | { readonly "count": number; readonly "kind": "sending" } | { readonly "count": number; readonly "kind": "mayHaveBeenSent"; readonly "message": string } | { readonly "kind": "stopping"; readonly "message": string } | { readonly "count": number; readonly "kind": "queued" });
+export type PluginSessionDriving = { readonly "runningTurnId"?: (string | null); readonly "sessionId": string; readonly "state": PluginDrivingState };
+export type PluginInterruptRequest = { readonly "sessionId": string; readonly "turnId": string };
+export type PluginInterruptResponse = ({ readonly "kind": "stopRecorded" } | { readonly "kind": "stopping"; readonly "message": string } | { readonly "kind": "refused"; readonly "message": string });
 export type PluginStaleEvent = { readonly "reason": string; readonly "refreshNow": boolean; readonly "sessionId": string };
 export type PluginLoadKind = ("first" | "older");
 export type PluginWitnessBeginEvent = { readonly "attachmentId": string; readonly "consumerId": string; readonly "generation": number; readonly "groupId": string; readonly "historyId": string; readonly "kind": PluginLoadKind; readonly "linkId": string; readonly "machineId": string; readonly "sessionId": string };
@@ -288,6 +292,135 @@ export const pluginWireSchemas = {
           }
         ]
       },
+      "driving": {
+        "description": "The driving of the session on the screen (M4), once the screen shows one.",
+        "anyOf": [
+          {
+            "description": "Where the screen's commands for one session stand, and the turn the Router named as\nrunning in it (`R46`, `R48`). The plugin shows the state in its status bar and counts\ninterrupt presses only against `running_turn_id`.",
+            "type": "object",
+            "properties": {
+              "runningTurnId": {
+                "description": "The Router's own id for the running turn; absent while none runs or none is named yet\n(after a reconnect, until the observation names it again).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "state": {
+                "description": "The screen's commands for one session, most pressing first (`R44`, `R46`, `R48`).",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "idle"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "kind"
+                    ]
+                  },
+                  {
+                    "description": "Commands on their way to the Router, not yet answered.",
+                    "type": "object",
+                    "properties": {
+                      "count": {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      },
+                      "kind": {
+                        "type": "string",
+                        "const": "sending"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "count"
+                    ]
+                  },
+                  {
+                    "description": "Commands whose fate is unknown: never resent by themselves, asked about by id.",
+                    "type": "object",
+                    "properties": {
+                      "count": {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      },
+                      "kind": {
+                        "type": "string",
+                        "const": "mayHaveBeenSent"
+                      },
+                      "message": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "count",
+                      "message"
+                    ]
+                  },
+                  {
+                    "description": "A stop sent for the running turn and not confirmed stopped.",
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "stopping"
+                      },
+                      "message": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "message"
+                    ]
+                  },
+                  {
+                    "description": "Prompts in the session's waiting list.",
+                    "type": "object",
+                    "properties": {
+                      "count": {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      },
+                      "kind": {
+                        "type": "string",
+                        "const": "queued"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "count"
+                    ]
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "sessionId",
+              "state"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "link": {
         "oneOf": [
           {
@@ -378,6 +511,298 @@ export const pluginWireSchemas = {
       "link",
       "approval",
       "staleSessionIds"
+    ]
+  },
+  "PluginDrivingState": {
+    "description": "The screen's commands for one session, most pressing first (`R44`, `R46`, `R48`).",
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "idle"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ]
+      },
+      {
+        "description": "Commands on their way to the Router, not yet answered.",
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "const": "sending"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "count"
+        ]
+      },
+      {
+        "description": "Commands whose fate is unknown: never resent by themselves, asked about by id.",
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "const": "mayHaveBeenSent"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "count",
+          "message"
+        ]
+      },
+      {
+        "description": "A stop sent for the running turn and not confirmed stopped.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "stopping"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "message"
+        ]
+      },
+      {
+        "description": "Prompts in the session's waiting list.",
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "const": "queued"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "count"
+        ]
+      }
+    ]
+  },
+  "PluginSessionDriving": {
+    "description": "Where the screen's commands for one session stand, and the turn the Router named as\nrunning in it (`R46`, `R48`). The plugin shows the state in its status bar and counts\ninterrupt presses only against `running_turn_id`.",
+    "type": "object",
+    "properties": {
+      "runningTurnId": {
+        "description": "The Router's own id for the running turn; absent while none runs or none is named yet\n(after a reconnect, until the observation names it again).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "sessionId": {
+        "type": "string"
+      },
+      "state": {
+        "description": "The screen's commands for one session, most pressing first (`R44`, `R46`, `R48`).",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "idle"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ]
+          },
+          {
+            "description": "Commands on their way to the Router, not yet answered.",
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "const": "sending"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "count"
+            ]
+          },
+          {
+            "description": "Commands whose fate is unknown: never resent by themselves, asked about by id.",
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "const": "mayHaveBeenSent"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "count",
+              "message"
+            ]
+          },
+          {
+            "description": "A stop sent for the running turn and not confirmed stopped.",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "stopping"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "message"
+            ]
+          },
+          {
+            "description": "Prompts in the session's waiting list.",
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "const": "queued"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "count"
+            ]
+          }
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "sessionId",
+      "state"
+    ]
+  },
+  "PluginInterruptRequest": {
+    "description": "The plugin's stop for the turn it counted two presses against (`R46`): the shim refuses it\nunless that turn is still the one the Router named as running.",
+    "type": "object",
+    "properties": {
+      "sessionId": {
+        "type": "string"
+      },
+      "turnId": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "sessionId",
+      "turnId"
+    ]
+  },
+  "PluginInterruptResponse": {
+    "oneOf": [
+      {
+        "description": "The Router has the stop on record.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "stopRecorded"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ]
+      },
+      {
+        "description": "A stop for this turn is pending or its answer is unknown: no second stop was sent.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "stopping"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "message"
+        ]
+      },
+      {
+        "description": "No stop was sent, or the Router refused it; the message says why.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "refused"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "message"
+        ]
+      }
     ]
   },
   "PluginStaleEvent": {
@@ -1944,6 +2369,10 @@ export const switchboardPluginRpcContract = {
     focus: {
       input: pluginWireSchemas.PluginFocusRequest,
       output: pluginWireSchemas.PluginFocusResponse,
+    },
+    interrupt: {
+      input: pluginWireSchemas.PluginInterruptRequest,
+      output: pluginWireSchemas.PluginInterruptResponse,
     },
     search: {
       input: pluginWireSchemas.PluginSearchRequest,

@@ -33,7 +33,7 @@ use agentstudio_gateway_contract::{
     },
     session_read_wire::{DecimalPosition, SearchHit, SearchHitRef, SessionPosition},
 };
-use fixture_driving::FixtureCommands;
+use fixture_driving::{FixtureCommands, FixtureDrivingState};
 use serde_json::value::RawValue;
 
 pub const FIXTURE_SESSION_ID: &str = "ses_fixture";
@@ -44,6 +44,8 @@ const RECORDED_TURNS_JSON: &str = include_str!(
 );
 
 pub struct FixtureSessionSource {
+    /// The fixture endpoint's session this source holds: `ses_fixture`, or a fork's child.
+    session_id: String,
     state: Mutex<FixtureState>,
     live: broadcast::Sender<FixtureUpdate>,
     next_subscription: AtomicU64,
@@ -53,6 +55,8 @@ pub struct FixtureSessionSource {
     reads_cancelled: Arc<AtomicU64>,
     /// The driving tools' answers, by command id (`fixture_driving`).
     commands: FixtureCommands,
+    /// The waiting list and the sessions forks made (`fixture_driving`).
+    driving: FixtureDrivingState,
 }
 
 struct FixtureState {
@@ -150,6 +154,7 @@ impl FixtureSessionSource {
     pub fn from_records(epoch: u64, retained: Vec<OrderedRecord>) -> Self {
         let last_sequence = retained.last().map_or(0, |record| record.sequence);
         Self {
+            session_id: FIXTURE_SESSION_ID.into(),
             state: Mutex::new(FixtureState {
                 cursor: Cursor {
                     epoch,
@@ -164,6 +169,7 @@ impl FixtureSessionSource {
             reads_started: AtomicU64::new(0),
             reads_cancelled: Arc::new(AtomicU64::new(0)),
             commands: FixtureCommands::default(),
+            driving: FixtureDrivingState::default(),
         }
     }
 
@@ -324,9 +330,9 @@ impl SessionSource for Arc<FixtureSessionSource> {
         &self,
         request: InspectArguments,
     ) -> Result<InspectResult, SessionSourceError> {
-        require_fixture_target(&request.target)?;
-        let (cursor, _) = self.snapshot()?;
-        eprintln!("fixture-inspect session={FIXTURE_SESSION_ID}");
+        let this = self.session_named(&request.target)?;
+        let (cursor, _) = this.snapshot()?;
+        eprintln!("fixture-inspect session={}", this.session_id);
         Ok(InspectResult {
             target: request.target,
             readiness: SessionReadiness::Live {
@@ -343,18 +349,18 @@ impl SessionSource for Arc<FixtureSessionSource> {
         request: ObserveArguments,
         cancellation: CancellationToken,
     ) -> Result<ObservationStream, SessionSourceError> {
-        require_fixture_target(&request.target)?;
+        let this = self.session_named(&request.target)?;
         let deadline = tokio::time::Instant::now()
             .checked_add(Duration::from_secs(request.timeout_seconds))
             .ok_or(SessionSourceError::Unavailable)?;
         let (cursor, retained, receiver) = {
-            let state = self
+            let state = this
                 .state
                 .lock()
                 .map_err(|_| SessionSourceError::Unavailable)?;
-            (state.cursor, state.retained.clone(), self.live.subscribe())
+            (state.cursor, state.retained.clone(), this.live.subscribe())
         };
-        let id = self.next_subscription.fetch_add(1, Ordering::Relaxed);
+        let id = this.next_subscription.fetch_add(1, Ordering::Relaxed);
         eprintln!(
             "fixture-observe-open id={id} epoch={} sequence={}",
             cursor.epoch, cursor.sequence
@@ -421,11 +427,11 @@ impl SessionSource for Arc<FixtureSessionSource> {
         request: SourcePageRequest,
         cancellation: CancellationToken,
     ) -> Result<SourcePageOutcome, SourceReadError> {
-        require_fixture_target(&request.target)?;
-        let held = self
+        let this = self.session_named(&request.target)?;
+        let held = this
             .hold("page", ReadTiming::page_delay, &cancellation)
             .await?;
-        let (cursor, records) = self.snapshot()?;
+        let (cursor, records) = this.snapshot()?;
         let outcome = page_outcome(cursor, &records, &request);
         let summary = match &outcome {
             SourcePageOutcome::Page(page) => format!(
@@ -508,7 +514,7 @@ impl SessionSource for Arc<FixtureSessionSource> {
     }
 
     async fn drive(&self, call: DrivingCall) -> Result<SessionCommandResult, SessionSourceError> {
-        self.drive_fixture(call)
+        self.session_named(call.target())?.drive_fixture(call)
     }
 }
 
@@ -533,11 +539,11 @@ pub fn fixture_target() -> SessionRef {
     }
 }
 
-fn require_fixture_target(target: &SessionRef) -> Result<(), SessionSourceError> {
-    if *target == fixture_target() {
-        Ok(())
-    } else {
-        Err(SessionSourceError::Denied)
+/// The fixture endpoint's session `session_id` names.
+fn fixture_session(session_id: &str) -> SessionRef {
+    SessionRef {
+        session_id: session_id.into(),
+        ..fixture_target()
     }
 }
 

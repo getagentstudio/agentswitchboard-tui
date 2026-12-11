@@ -1,12 +1,13 @@
 import {
   switchboardPluginRpcContract,
-  type PluginApprovalState,
   type PluginFocusResponse,
-  type PluginLinkState,
+  type PluginInterruptResponse,
   type PluginSearchOpenEvent,
+  type PluginSessionDriving,
   type PluginStatusResponse,
   type PluginWitnessBeginEvent,
 } from "../generated-plugin-contract.ts";
+import { InterruptKeyLayer } from "./interrupt-key-layer.ts";
 import { isPluginSearchOpenEvent, type SearchRpc } from "../search-plugin.ts";
 import { readStoreOwnedProjection } from "../canonical-projection.ts";
 import {
@@ -26,38 +27,6 @@ export interface TrackedLoad {
   settled?: Promise<void>;
   preIds?: ReadonlySet<string>;
   preMore?: boolean;
-}
-
-function formatAsOf(asOfMs: number): string {
-  const date = new Date(asOfMs);
-  if (Number.isNaN(date.getTime())) return String(asOfMs);
-  return date.toISOString().slice(11, 19);
-}
-
-export function formatLinkStatusLine(link: PluginLinkState): string {
-  switch (link.kind) {
-    case "connected":
-      return "Link: connected";
-    case "reconnecting":
-      return `Link: reconnecting (as of ${formatAsOf(link.asOfMs)})`;
-    case "catchingUp":
-      return `Link: catching up (as of ${formatAsOf(link.asOfMs)})`;
-    case "lost":
-      return `Link: lost — ${link.reason} (as of ${formatAsOf(link.asOfMs)})`;
-  }
-}
-
-export function formatApprovalStatusLine(approval: PluginApprovalState): string {
-  switch (approval.kind) {
-    case "none":
-      return "";
-    case "unavailable":
-      return `Approvals: unavailable (${approval.reason})`;
-    case "waitingApproval":
-      return approval.message || "waiting for an approval; answer it in Central";
-    case "waitingQuestion":
-      return approval.message || "waiting for a question; answer it in Central";
-  }
 }
 
 export interface PluginHostData {
@@ -86,6 +55,11 @@ export interface PluginHostContext {
       readonly witnessAnswer: (input: Record<string, unknown>) => Promise<{ readonly accepted: boolean }>;
       /** The screen now shows `sessionId` (`M13`); absent on a host whose shim predates it. */
       readonly focus?: (input: { readonly sessionId: string }) => Promise<PluginFocusResponse>;
+      /** A stop for the turn two presses were counted against (`R46`); absent before M4. */
+      readonly interrupt?: (input: {
+        readonly sessionId: string;
+        readonly turnId: string;
+      }) => Promise<PluginInterruptResponse>;
     };
     readonly session?: {
       readonly list?: (input: { readonly limit?: number }) => Promise<{
@@ -96,6 +70,8 @@ export interface PluginHostContext {
   readonly data: PluginHostData;
   readonly keymap: {
     readonly layer: (factory: () => Record<string, unknown>) => (() => void) | void;
+    /** The keymap's input mode (`base` while the composer takes keys normally). */
+    readonly mode?: { readonly current: () => string };
   };
   readonly ui: {
     readonly slot: (claim: {
@@ -130,6 +106,10 @@ export interface Stage1PluginCallbacks {
   /** The search-open load token for this first-page begin, when it is the plugin's own load. */
   readonly loadTokenFor?: (begin: PluginWitnessBeginEvent) => string | undefined;
   readonly onSearchOpen?: (event: PluginSearchOpenEvent) => void;
+  /** The interrupt key's word for the last press (R46), or undefined to clear it. */
+  readonly onPressHint?: (message: string | undefined) => void;
+  /** The plugin's one clock, read for the interrupt key's double-press window (R46). */
+  readonly now?: () => number;
 }
 
 export interface Stage1PluginHandle {
@@ -142,6 +122,8 @@ export interface Stage1PluginHandle {
    * now (`R39`); the store's own sync for the tab joins that fetch.
    */
   readonly reportScreenSession: (sessionId: string) => Promise<PluginFocusResponse | undefined>;
+  /** Our interrupt key (R46); absent when the shim takes no plugin stop. */
+  readonly interruptKey: InterruptKeyLayer | undefined;
 }
 
 export function attachStage1Plugin(
@@ -171,9 +153,35 @@ export function attachStage1PluginWithHandle(
     if (typeof maybeDispose === "function") cleanups.push(maybeDispose);
   };
 
+  // The screen's session and its driving as the shim last told it, for the interrupt key (R46).
+  let screenSession: string | undefined;
+  let latestDriving: PluginSessionDriving | undefined;
+  const sendInterrupt = rpc.interrupt;
+  const interruptKey =
+    sendInterrupt === undefined
+      ? undefined
+      : new InterruptKeyLayer(
+          {
+            keymap: context.keymap,
+            sessionRunning: (sessionId) => context.data.session.status(sessionId) === "running",
+            sendInterrupt: (input) => sendInterrupt(input),
+          },
+          {
+            screenSession: () => screenSession,
+            driving: () => latestDriving,
+            showPressHint: (message) => callbacks.onPressHint?.(message),
+          },
+          { now: callbacks.now ?? ((): number => performance.now()) },
+        );
+  const takeStatus = (response: PluginStatusResponse): void => {
+    latestDriving = response.driving ?? undefined;
+    interruptKey?.observe();
+    callbacks.onStatus(response);
+  };
+
   void rpc
     .status({ sessionId: "" })
-    .then((response) => callbacks.onStatus(response))
+    .then(takeStatus)
     .catch((): void => {});
 
   if (context.client.session?.list && context.ui.tabs?.enabled?.() && context.ui.tabs.open) {
@@ -191,7 +199,7 @@ export function attachStage1PluginWithHandle(
   registerCleanup(
     context.data.on("rpc.switchboard.stage1.statusChanged", (event) => {
       if (!isPluginStatusResponse(event.data)) return;
-      callbacks.onStatus(event.data);
+      takeStatus(event.data);
     }),
   );
 
@@ -494,8 +502,10 @@ export function attachStage1PluginWithHandle(
       ],
     })),
   );
+  if (interruptKey !== undefined) registerCleanup(interruptKey.attach());
 
   return {
+    interruptKey,
     dispose: (): void => {
       for (const dispose of cleanups) {
         if (typeof dispose === "function") dispose();
@@ -515,6 +525,9 @@ export function attachStage1PluginWithHandle(
       );
     },
     reportScreenSession: async (sessionId): Promise<PluginFocusResponse | undefined> => {
+      // A switch of the screen's session restarts the interrupt count at once (R46).
+      screenSession = sessionId;
+      interruptKey?.observe();
       if (sessionId === reportedScreenSession || !rpc.focus) return undefined;
       reportedScreenSession = sessionId;
       const answer: unknown = await rpc.focus({ sessionId }).catch((): undefined => undefined);

@@ -97,6 +97,53 @@ export function forkRequest(
   };
 }
 
+/** Releases a waiting prompt to run now, naming the entry and the version the screen holds (R48). */
+export function sendQueuedNowRequest(
+  commandId: string,
+  targetRequestId: string,
+  expectedVersion: number,
+  nowMs: number,
+): RouterCommandRequest {
+  return queueChangeRequest("sendQueuedNow", commandId, targetRequestId, expectedVersion, nowMs);
+}
+
+/** Deletes a waiting prompt, naming the entry and its version (R48). */
+export function deleteQueuedRequest(
+  commandId: string,
+  targetRequestId: string,
+  expectedVersion: number,
+  nowMs: number,
+): RouterCommandRequest {
+  return queueChangeRequest("deleteQueued", commandId, targetRequestId, expectedVersion, nowMs);
+}
+
+/** Pulls a waiting prompt back to the composer, naming the entry and its version (R48). */
+export function pullBackQueuedRequest(
+  commandId: string,
+  targetRequestId: string,
+  expectedVersion: number,
+  nowMs: number,
+): RouterCommandRequest {
+  return queueChangeRequest("pullBackQueued", commandId, targetRequestId, expectedVersion, nowMs);
+}
+
+function queueChangeRequest(
+  kind: "sendQueuedNow" | "deleteQueued" | "pullBackQueued",
+  commandId: string,
+  targetRequestId: string,
+  expectedVersion: number,
+  nowMs: number,
+): RouterCommandRequest {
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+    throw new RangeError(`A waiting entry's version is a whole number from 1, not ${expectedVersion}`);
+  }
+  return {
+    requestId: commandId,
+    expiresAtMs: nowMs + COMMAND_LIFETIME_MS,
+    action: { kind, targetRequestId, expectedVersion },
+  };
+}
+
 /** The request's size as the Gateway measures it: its compact JSON in UTF-8 bytes. */
 export function encodedRequestBytes(request: RouterCommandRequest): number {
   return new TextEncoder().encode(JSON.stringify(request)).byteLength;

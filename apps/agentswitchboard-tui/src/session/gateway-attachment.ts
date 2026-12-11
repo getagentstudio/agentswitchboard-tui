@@ -5,7 +5,7 @@ import type { GatewayClient } from "#gateway/transport/gateway-client";
 import type { GatewayRecord, GatewayTarget } from "#gateway/transport/gateway-frames";
 import type { GatewayPageReader } from "#app/opencode/publication-gate";
 import type { GatewaySearchReader } from "#app/opencode/shim-search-routes";
-import { stableMessageId } from "#app/session/item-mapping";
+import { stableMessageId, userRowId } from "#app/session/item-mapping";
 import {
   type AttachmentAdmission,
   type AttachmentObservation,
@@ -219,8 +219,7 @@ function projectRecord(
     case "sessionItem": {
       const item = event.item;
       const body = item.body;
-      const id =
-        body.kind === "assistant" ? stableMessageId(body.group.id) : stableMessageId(item.id);
+      const id = body.kind === "assistant" ? stableMessageId(body.group.id) : userRowId(item);
       const kind: TranscriptEntry["kind"] =
         body.kind === "user" ? "user" : body.kind === "assistant" ? "assistant" : "notice";
       const text =

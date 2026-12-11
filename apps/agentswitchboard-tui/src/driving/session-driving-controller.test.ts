@@ -280,4 +280,124 @@ describe("SessionDrivingController (R42-R46, R50, R56, R57)", () => {
       { kind: "forkSession", cutItemId: "msg_7" },
     ]);
   });
+
+  test("a recorded fork's answer carries the session the Router made (R57)", async (): Promise<void> => {
+    // Arrange
+    const driving = scriptedDriving([
+      {
+        outcome: { kind: "onRecord", receipt: 6n },
+        routerReply: { kind: "answered", ending: { kind: "forked", eventNumber: 6, child: { sessionId: "ses_child" } } },
+      },
+    ]);
+
+    // Act
+    const forked = await driving.controller.fork("ses_a", undefined);
+
+    // Assert
+    expect(forked).toMatchObject({ kind: "recorded", effect: { kind: "forked", sessionId: "ses_child" } });
+  });
+
+  test("a queued prompt waits under the TUI's row id; send now names its request id and version, and it leaves only on record (R48)", async (): Promise<void> => {
+    // Arrange
+    const queuedReply = { kind: "answered", ending: { kind: "queued", eventNumber: 8, order: 1, version: 2 } };
+    const refusedReply = { kind: "answered", ending: { kind: "refused", reason: "versionMismatch", next: "refreshAndResend" } };
+    const releasedReply = { kind: "answered", ending: { kind: "queueChanged", eventNumber: 10, change: { kind: "released" } } };
+    const driving = scriptedDriving([
+      { outcome: { kind: "onRecord", receipt: 8n }, routerReply: queuedReply },
+      { outcome: { kind: "onRecord", receipt: 9n }, routerReply: refusedReply },
+      { outcome: { kind: "onRecord", receipt: 10n }, routerReply: releasedReply },
+    ]);
+    await driving.controller.sendPrompt({ sessionId: "ses_a", rowId: "msg_q", text: "later", delivery: "queue" });
+    const queueCommandId = driving.calls[0]?.commandId;
+
+    // Act
+    const waiting = driving.controller.waitingPrompts("ses_a");
+    const notHeld = await driving.controller.changeQueuedPrompt("ses_a", "msg_other", "sendNow");
+    const refused = await driving.controller.changeQueuedPrompt("ses_a", "msg_q", "sendNow");
+    const afterRefusal = driving.controller.waitingPrompts("ses_a").length;
+    const released = await driving.controller.changeQueuedPrompt("ses_a", "msg_q", "sendNow");
+
+    // Assert
+    expect(waiting).toEqual([
+      { inboxId: "msg_q", targetRequestId: queueCommandId, version: 2, text: "later", queuedAtMs: 1_765_000_000_000 },
+    ]);
+    expect(notHeld.kind).toBe("refused");
+    expect(refused).toMatchObject({ kind: "refused", reason: expect.stringContaining("versionMismatch") });
+    expect(afterRefusal).toBe(1);
+    expect(released).toMatchObject({ kind: "recorded", effect: { kind: "queueReleased" } });
+    expect(driving.controller.waitingPrompts("ses_a")).toEqual([]);
+    expect(driving.calls.slice(1).map((call) => call.request?.action)).toEqual([
+      { kind: "sendQueuedNow", targetRequestId: queueCommandId, expectedVersion: 2 },
+      { kind: "sendQueuedNow", targetRequestId: queueCommandId, expectedVersion: 2 },
+    ]);
+  });
+
+  test("a deleted queued prompt leaves the list and its TUI row; one whose Router row lands leaves the list too (R48)", async (): Promise<void> => {
+    // Arrange
+    const queued = (version: number): unknown => ({ kind: "answered", ending: { kind: "queued", eventNumber: 1, order: 1, version } });
+    const deletedReply = { kind: "answered", ending: { kind: "queueChanged", eventNumber: 3, change: { kind: "deleted" } } };
+    const driving = scriptedDriving([
+      { outcome: { kind: "onRecord", receipt: 1n }, routerReply: queued(1) },
+      { outcome: { kind: "onRecord", receipt: 2n }, routerReply: queued(1) },
+      { outcome: { kind: "onRecord", receipt: 3n }, routerReply: deletedReply },
+    ]);
+    await driving.controller.sendPrompt({ sessionId: "ses_a", rowId: "msg_d", text: "drop me", delivery: "queue" });
+    await driving.controller.sendPrompt({ sessionId: "ses_a", rowId: "msg_l", text: "land me", delivery: "queue" });
+
+    // Act
+    const deleted = await driving.controller.changeQueuedPrompt("ses_a", "msg_d", "delete");
+    driving.echoRows.claim("ses_a", "land me");
+
+    // Assert
+    expect(deleted.kind).toBe("recorded");
+    expect(driving.calls[2]?.request?.action).toMatchObject({ kind: "deleteQueued", expectedVersion: 1 });
+    expect(driving.controller.waitingPrompts("ses_a")).toEqual([]);
+    expect(driving.echoRows.waitingCount("ses_a")).toBe(0);
+  });
+
+  test("a stop for the turn the presses were counted against is refused once another turn runs (R46)", async (): Promise<void> => {
+    // Arrange
+    const driving = scriptedDriving([{ kind: "onRecord", receipt: 4n }]);
+    driving.controller.noteTurn("ses_a", "busy", "turn-1");
+    driving.controller.noteTurn("ses_a", "busy", "turn-2");
+
+    // Act
+    const stale = await driving.controller.stopRunningTurn("ses_a", "turn-1");
+    const current = await driving.controller.stopRunningTurn("ses_a", "turn-2");
+
+    // Assert
+    expect(stale).toEqual({ kind: "refused", reason: "The running turn changed between the presses; no stop was sent" });
+    expect(current).toMatchObject({ kind: "stopRecorded", turnId: "turn-2" });
+    expect(driving.calls.map((call) => call.request?.action)).toEqual([{ kind: "interruptTurn", targetTurnId: "turn-2" }]);
+  });
+
+  test("the status bar's driving names the running turn and shows the most pressing state, told on each change", async (): Promise<void> => {
+    // Arrange
+    const queuedReply = { kind: "answered", ending: { kind: "queued", eventNumber: 1, order: 1, version: 1 } };
+    const driving = scriptedDriving([{ outcome: { kind: "onRecord", receipt: 1n }, routerReply: queuedReply }, "hold"]);
+    const told: string[] = [];
+    driving.controller.onDrivingChange((sessionId) => told.push(sessionId));
+
+    // Act
+    const idle = driving.controller.drivingState("ses_a");
+    await driving.controller.sendPrompt({ sessionId: "ses_a", rowId: "msg_q", text: "later", delivery: "queue" });
+    const queued = driving.controller.drivingState("ses_a");
+    driving.controller.noteTurn("ses_a", "busy", "turn-1");
+    const stop = driving.controller.stopRunningTurn("ses_a");
+    await settle();
+    driving.passCallBound();
+    await stop;
+    const stopping = driving.controller.drivingState("ses_a");
+
+    // Assert
+    expect(idle).toEqual({ sessionId: "ses_a", state: { kind: "idle" } });
+    expect(queued).toEqual({ sessionId: "ses_a", state: { kind: "queued", count: 1 } });
+    expect(stopping).toEqual({
+      sessionId: "ses_a",
+      state: { kind: "stopping", message: "Stopping… (not confirmed)" },
+      runningTurnId: "turn-1",
+    });
+    expect(told.length).toBeGreaterThan(0);
+    expect(new Set(told)).toEqual(new Set(["ses_a"]));
+  });
 });

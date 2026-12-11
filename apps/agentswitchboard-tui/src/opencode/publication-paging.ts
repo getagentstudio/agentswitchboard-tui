@@ -8,7 +8,11 @@ import {
   type ReadPageQuery,
 } from "#gateway/transport/gateway-client";
 import type { GatewayRecord } from "#gateway/transport/gateway-frames";
-import { projectRouterItemsToOpenCodeMessages, stableMessageId } from "#app/session/item-mapping";
+import {
+  projectRouterItemsToOpenCodeMessages,
+  stableMessageId,
+  userRowId,
+} from "#app/session/item-mapping";
 
 /** Reads one page of whole messages from the local Gateway (`M14`). */
 export interface GatewayPageReader {
@@ -50,12 +54,13 @@ export interface WholeMessagePage {
 
 /** The OpenCode message an unchanged Router item lands in (assistant items join their group). */
 export function messageIdForItem(item: RouterItem): string {
-  return item.body.kind === "assistant" ? stableMessageId(item.body.group.id) : stableMessageId(item.id);
+  return item.body.kind === "assistant" ? stableMessageId(item.body.group.id) : userRowId(item);
 }
 
 /**
  * The Router item behind each user row, by the row's OpenCode id. The row id is derived
- * (`stableMessageId`) and cannot be turned back into the item id, so it is kept as read.
+ * (`stableMessageId`) or the sender's display alias (`userRowId`, R47), and neither can be turned
+ * back into the item id, so it is kept as read.
  */
 export function userRowRouterItemIds(items: readonly RouterItem[]): ReadonlyMap<string, string> {
   return new Map(

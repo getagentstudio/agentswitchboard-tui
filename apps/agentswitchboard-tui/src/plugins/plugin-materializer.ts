@@ -11,6 +11,9 @@ export const stage1PluginSourceFiles = [
   "search-plugin.ts",
   "switchboard-stage1/plugin-logic.ts",
   "switchboard-stage1/plugin-wire-guards.ts",
+  "switchboard-stage1/interrupt-press-guard.ts",
+  "switchboard-stage1/interrupt-key-layer.ts",
+  "switchboard-stage1/status-line-format.ts",
   "switchboard-stage1/tui.tsx",
 ] as const;
 

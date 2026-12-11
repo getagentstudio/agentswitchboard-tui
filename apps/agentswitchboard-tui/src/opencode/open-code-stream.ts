@@ -340,7 +340,10 @@ export class OpenCodeStream {
       });
     } else {
       if (entry.kind === "user" && !alreadySeen) {
-        const claim = this.echoRows?.claim(sessionId, entry.text);
+        // A row under the sender's alias is the TUI's own row landing (R47); otherwise the
+        // Router's row takes the place of the TUI's optimistic one.
+        const landedUnderAlias = this.echoRows?.claimByAlias(sessionId, entry.id) ?? false;
+        const claim = landedUnderAlias ? undefined : this.echoRows?.claim(sessionId, entry.text);
         if (claim !== undefined) this.retractSentRow(sessionId, claim, created);
       }
       const data = { sessionID: sessionId, inboxID: entry.id };
@@ -390,6 +393,19 @@ export class OpenCodeStream {
       },
     });
     this.trace({ kind: "sse-sent-prompt-queued", sessionId, rowId: row.id });
+  }
+
+  /** Tells the screen a queued prompt left the waiting list without running (R48). */
+  publishQueuedPromptCancelled(sessionId: string, inboxId: string, created: number): void {
+    const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;
+    this.send({
+      id: `evt_queue_cancelled_${durable.seq}`,
+      created,
+      durable,
+      type: "session.inbox.cancelled",
+      data: { sessionID: sessionId, inboxID: inboxId },
+    });
+    this.trace({ kind: "sse-queued-prompt-cancelled", sessionId, rowId: inboxId });
   }
 
   /** Tells the screen the Router's title for the session (R56). */

@@ -1,13 +1,20 @@
 /** @jsxImportSource @opentui/solid */
 import { createEffect, createRoot, createSignal, For, onCleanup, Show } from "solid-js";
-import type { PluginApprovalState, PluginLinkState } from "../generated-plugin-contract.ts";
+import type {
+  PluginApprovalState,
+  PluginLinkState,
+  PluginSessionDriving,
+} from "../generated-plugin-contract.ts";
 import {
   attachStage1PluginWithHandle,
-  formatApprovalStatusLine,
-  formatLinkStatusLine,
   type PluginHostContext,
   type Stage1PluginHandle,
 } from "./plugin-logic.ts";
+import {
+  formatApprovalStatusLine,
+  formatDrivingStatusLine,
+  formatLinkStatusLine,
+} from "./status-line-format.ts";
 import { hitDepthLabel, SearchController, startFreshFirstLoad, type HitView } from "../search-plugin.ts";
 import { switchboardPluginRpcContract } from "../generated-plugin-contract.ts";
 
@@ -21,6 +28,8 @@ export default {
     const [selected, setSelected] = createSignal(0);
     const [searchVisible, setSearchVisible] = createSignal(false);
     const [currentSession, setCurrentSession] = createSignal("");
+    const [driving, setDriving] = createSignal<PluginSessionDriving | undefined>(undefined);
+    const [pressHint, setPressHint] = createSignal<string | undefined>(undefined);
     let handle: Stage1PluginHandle | undefined;
 
     const search = new SearchController({
@@ -73,7 +82,10 @@ export default {
         setLinkState(response.link);
         setApprovalState(response.approval);
         setStaleSessions(response.staleSessionIds);
+        setDriving(response.driving ?? undefined);
       },
+      onPressHint: (message): void => void setPressHint(message),
+      now: (): number => performance.now(),
       onStaleAdded: (sessionId): void => {
         setStaleSessions((prev: readonly string[]) =>
           prev.includes(sessionId) ? prev : [...prev, sessionId],
@@ -101,8 +113,14 @@ export default {
         const linkText = formatLinkStatusLine(linkState());
         const approvalText = formatApprovalStatusLine(approvalState());
         const stale = input.sessionID ? staleSessions().includes(input.sessionID) : false;
+        const shownDriving = driving();
+        const drivingText = formatDrivingStatusLine(
+          shownDriving?.sessionId === input.sessionID ? shownDriving : undefined,
+          pressHint(),
+        );
         const pieces = [linkText];
         if (approvalText.length > 0) pieces.push(approvalText);
+        if (drivingText.length > 0) pieces.push(drivingText);
         if (stale) pieces.push("[stale]");
         return <text>{pieces.join(" | ")}</text>;
       },

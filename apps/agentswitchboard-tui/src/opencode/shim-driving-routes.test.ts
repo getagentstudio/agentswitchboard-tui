@@ -12,7 +12,7 @@ import {
 } from "#app/driving/session-driving-controller";
 import { installLaunchTransport, syntheticOrigin } from "#app/launch/launch-transport";
 import { fakeGatewayPages } from "#app/opencode/fake-gateway-pages";
-import { createOpenCodeShimWithController } from "#app/opencode/open-code-shim";
+import { createOpenCodeShimWithController, type ForkedSessionOpener } from "#app/opencode/open-code-shim";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
 import { SessionPublicationGate } from "#app/opencode/publication-gate";
 import { fixtureDirectory, fixtureSession, fixtureSessionId } from "#app/session/fixture-display";
@@ -31,6 +31,7 @@ type ScriptedAnswer = Outcome | { readonly outcome: Outcome; readonly routerRepl
 async function drivenScreen(
   answers: ScriptedAnswer[],
   pageRecords: readonly GatewayRecord[] = [],
+  openForkedSession?: ForkedSessionOpener,
 ): Promise<{
   readonly api: ReturnType<typeof OpenCode.make>;
   readonly requests: RouterCommandRequest[];
@@ -90,6 +91,7 @@ async function drivenScreen(
     trace: (): void => {},
     driving,
     now: () => 1_765_000_000_000,
+    ...(openForkedSession === undefined ? {} : { openForkedSession }),
   });
   const transport = installLaunchTransport(shim.fetch, (): void => {});
   const stream = new AbortController();
@@ -261,6 +263,116 @@ describe("the shim's driving routes (M4: R44, R46-R48, R56-R59)", () => {
       expect(failure).toContain("The Router has the fork on record (event 3)");
       expect(screen.requests.map((request) => request.action)).toEqual([
         { kind: "forkSession", cutItemId: routerItemId },
+      ]);
+    } finally {
+      screen.close();
+    }
+  });
+
+  test("a fork whose new session opens is answered with that session; one that cannot open is refused (R57)", async (): Promise<void> => {
+    // Arrange
+    const forked = (sessionId: string) =>
+      ({
+        outcome: { kind: "onRecord", receipt: 5n },
+        routerReply: { kind: "answered", ending: { kind: "forked", eventNumber: 5, child: { sessionId } } },
+      }) as const;
+    const opened: string[] = [];
+    const screen = await drivenScreen([forked("ses_child"), forked("ses_unopenable")], [], async (sessionId) => {
+      opened.push(sessionId);
+      // The opened session as the shim would serve it: the parent's info under the child's id.
+      const parent = await screen.api.session.get({ sessionID: fixtureSessionId });
+      return sessionId === "ses_child" ? { ...parent, id: sessionId } : undefined;
+    });
+    try {
+      // Act
+      const child = await screen.api.session.fork({ sessionID: fixtureSessionId });
+      const unopenable = await screen.api.session.fork({ sessionID: fixtureSessionId }).then(
+        () => "answered with a session",
+        (error: unknown) => String(error),
+      );
+
+      // Assert
+      expect(child.id).toBe("ses_child");
+      expect(unopenable).toContain("could not open the new session ses_unopenable");
+      expect(opened).toEqual(["ses_child", "ses_unopenable"]);
+    } finally {
+      screen.close();
+    }
+  });
+
+  test("the queue bar lists this screen's waiting prompt; steer sends it now and delete deletes it, each naming its entry and version (R48)", async (): Promise<void> => {
+    // Arrange
+    const queued = (version: number) =>
+      ({
+        outcome: { kind: "onRecord", receipt: 1n },
+        routerReply: { kind: "answered", ending: { kind: "queued", eventNumber: 1, order: 1, version } },
+      }) as const;
+    const changed = (kind: "released" | "deleted") =>
+      ({
+        outcome: { kind: "onRecord", receipt: 2n },
+        routerReply: { kind: "answered", ending: { kind: "queueChanged", eventNumber: 2, change: { kind } } },
+      }) as const;
+    const refusedChange = {
+      outcome: { kind: "onRecord", receipt: 3n },
+      routerReply: { kind: "answered", ending: { kind: "refused", reason: "versionMismatch", next: "refreshAndResend" } },
+    } as const;
+    const screen = await drivenScreen([queued(1), queued(4), refusedChange, changed("released"), changed("deleted")]);
+    const sessionID = fixtureSessionId;
+    try {
+      await screen.api.session.prompt(prompt("first", "msg_q1", "queue"));
+      await screen.api.session.prompt(prompt("second", "msg_q2", "queue"));
+      const [steerTarget, deleteTarget] = screen.requests.map((request) => request.requestId);
+
+      // Act
+      const listed = await screen.api.session.inbox.list({ sessionID });
+      const refused = await screen.api.session.inbox.update({ sessionID, inboxID: "msg_q1", delivery: "steer" }).then(
+        () => "answered",
+        (error: unknown) => String(error),
+      );
+      await screen.api.session.inbox.update({ sessionID, inboxID: "msg_q1", delivery: "steer" });
+      await screen.api.session.inbox.cancel({ sessionID, inboxID: "msg_q2" });
+      const listedAfter = await screen.api.session.inbox.list({ sessionID });
+      const streamed = await screen.streamed();
+
+      // Assert
+      expect(listed.map((entry) => [entry.id, entry.type === "user" ? entry.payload.text : ""])).toEqual([
+        ["msg_q1", "first"],
+        ["msg_q2", "second"],
+      ]);
+      expect(refused).toContain("versionMismatch");
+      expect(screen.requests.slice(2).map((request) => request.action)).toEqual([
+        { kind: "sendQueuedNow", targetRequestId: steerTarget, expectedVersion: 1 },
+        { kind: "sendQueuedNow", targetRequestId: steerTarget, expectedVersion: 1 },
+        { kind: "deleteQueued", targetRequestId: deleteTarget, expectedVersion: 4 },
+      ]);
+      expect(listedAfter).toEqual([]);
+      expect(streamed.filter((event) => event.type === "session.inbox.cancelled").map((event) => event.data.inboxID)).toEqual([
+        "msg_q2",
+      ]);
+    } finally {
+      screen.close();
+    }
+  });
+
+  test("a Router row carrying the sender's alias is the TUI's own row landing: nothing is retracted (R47)", async (): Promise<void> => {
+    // Arrange
+    const screen = await drivenScreen([{ kind: "onRecord", receipt: 11n }]);
+    try {
+      await screen.api.session.prompt(prompt("hello alias", "msg_tui_row"));
+
+      // Act: the Router's row arrives shown under its display alias, the TUI's row id.
+      screen.events.publish(fixtureSessionId, {
+        kind: "entry",
+        entry: { id: "msg_tui_row", kind: "user", created: 1, text: "hello alias", routerItemId: "router-item-1" },
+        cursor: { epoch: 1n, sequence: 11n },
+      });
+      const streamed = await screen.streamed();
+
+      // Assert
+      expect(streamed.map((event) => [event.type, event.data.inboxID])).toEqual([
+        ["session.inbox.enqueued", "msg_tui_row"],
+        ["session.inbox.enqueued", "msg_tui_row"],
+        ["session.inbox.delivered", "msg_tui_row"],
       ]);
     } finally {
       screen.close();
