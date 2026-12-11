@@ -4,8 +4,12 @@
 //! A body is one envelope (at most 4 KiB, including its own 2-byte length)
 //! followed by at most one Router frame (at most 512 KiB), so a body is at
 //! most 516 KiB. The message tags written here are the ones
-//! `wire_frame_decoder` reads.
+//! `wire_frame_decoder` reads. A command call carries its Router arguments,
+//! and a piece its body bytes, after the envelope like a Router frame.
 
+use crate::command_messages::{
+    CommandWireOutcome, MAX_STAGE_ID_BYTES, command_call_kind_code, command_refusal_code,
+};
 use crate::read_endings::{
     ControlRefusal, FollowEnd, PageEnd, PageFailureReason, PageRefusalReason, StreamRefusal,
     TicketRefusalReason,
@@ -42,6 +46,9 @@ pub(crate) const TAG_PRESENT_WORKSPACE_TICKET: u8 = 13;
 pub(crate) const TAG_WORKSPACE_TICKET_ACCEPTED: u8 = 14;
 pub(crate) const TAG_WORKSPACE_TICKET_REFUSED: u8 = 15;
 pub(crate) const TAG_FOLLOW_PIECE: u8 = 16;
+pub(crate) const TAG_COMMAND_CALL: u8 = 17;
+pub(crate) const TAG_COMMAND_PIECE: u8 = 18;
+pub(crate) const TAG_COMMAND_REPLY: u8 = 19;
 
 /// The wire code of each Router read tool; `wire_frame_decoder` reads it back.
 pub(crate) fn router_tool_code(tool: RouterReadTool) -> u8 {
@@ -291,6 +298,36 @@ fn encode_message<'message>(
         LinkMessage::WorkspaceTicketRefused(reason) => {
             envelope.put_u8(TAG_WORKSPACE_TICKET_REFUSED);
             envelope.put_u8(ticket_refusal_code(*reason));
+        }
+        LinkMessage::CommandCall(call) => {
+            envelope.put_u8(TAG_COMMAND_CALL);
+            envelope.put_u64(call.request_id.0);
+            envelope.put_session(&call.session)?;
+            envelope.put_u8(command_call_kind_code(call.kind));
+            return Ok(Some(call.arguments.as_bytes()));
+        }
+        LinkMessage::CommandPiece(piece) => {
+            envelope.put_u8(TAG_COMMAND_PIECE);
+            envelope.put_u64(piece.request_id.0);
+            envelope.put_session(&piece.session)?;
+            envelope.put_text(&piece.stage_id, MAX_STAGE_ID_BYTES, "stage id")?;
+            envelope.put_u32(piece.stage_seq);
+            return Ok(Some(piece.payload.as_bytes()));
+        }
+        LinkMessage::CommandReply(reply) => {
+            envelope.put_u8(TAG_COMMAND_REPLY);
+            envelope.put_u64(reply.request_id.0);
+            match &reply.outcome {
+                CommandWireOutcome::Answered(router_reply) => {
+                    envelope.put_u8(1);
+                    return Ok(Some(router_reply.as_bytes()));
+                }
+                CommandWireOutcome::Refused(reason) => {
+                    envelope.put_u8(2);
+                    envelope.put_u8(command_refusal_code(*reason));
+                }
+                CommandWireOutcome::Unavailable => envelope.put_u8(3),
+            }
         }
     }
     Ok(None)

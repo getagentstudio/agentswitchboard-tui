@@ -14,6 +14,22 @@ V5 needs no socket, screen or configuration; the clock is passed in. What it
 does not prove (V5 `unverified`): anything quiche does and all real timing
 (V6, V8), the wiring to sockets (V6, V8, V2), the real plugin (V12).
 
+- `tests/integration/v16_commands.rs` is V16's pure-machine part
+  (gw/DEL-05): the command machine and the stage machine it owns, driven by
+  a Hegel state machine through prompts (inline and in pieces), interrupts,
+  status questions, sends, answers (late ones included), drops, reconnects
+  and the clock, against a scripted Router (`v16_router_world.rs`, whose
+  receipts name a state from session-stream R62's full list) and an
+  independent oracle from R42–R44, R49, R50 and R62
+  (`v16_command_oracle.rs`). It checks that no step is
+  sent twice and the Router never saves a request twice, that an unknown
+  never becomes a send, every status answer (late ones included), every
+  receipt's Router state and the text it gives back, the per-call bound and the
+  text coming back, rank 1 first and a stop cancelling open stages, pieces
+  of at most 16 KiB in order before finalize, and every reservation
+  released. It does not prove sockets, the daemon, the Router, the TUI, two
+  screens or the measured sizes (V16 `unverified`, A33–A35).
+
 Run (signed by the workspace runner):
 
 ```

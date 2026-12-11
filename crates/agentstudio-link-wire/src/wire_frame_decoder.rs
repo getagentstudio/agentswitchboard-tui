@@ -12,10 +12,11 @@ use crate::read_endings::{
     TicketRefusalReason,
 };
 use crate::wire_frame_encoder::{
-    ENVELOPE_LENGTH_BYTES, TAG_CONTROL_REFUSED, TAG_FOLLOW_END, TAG_FOLLOW_EVENT, TAG_FOLLOW_PIECE,
-    TAG_FOLLOW_REQUEST, TAG_HELLO, TAG_HELLO_ACCEPTED, TAG_PAGE_END, TAG_PAGE_ITEM,
-    TAG_PAGE_REQUEST, TAG_PRESENT_WORKSPACE_TICKET, TAG_STREAM_OPEN, TAG_STREAM_REFUSED,
-    TAG_SWITCH, TAG_WORKSPACE_TICKET_ACCEPTED, TAG_WORKSPACE_TICKET_REFUSED, follow_end_from_code,
+    ENVELOPE_LENGTH_BYTES, TAG_COMMAND_CALL, TAG_COMMAND_PIECE, TAG_COMMAND_REPLY,
+    TAG_CONTROL_REFUSED, TAG_FOLLOW_END, TAG_FOLLOW_EVENT, TAG_FOLLOW_PIECE, TAG_FOLLOW_REQUEST,
+    TAG_HELLO, TAG_HELLO_ACCEPTED, TAG_PAGE_END, TAG_PAGE_ITEM, TAG_PAGE_REQUEST,
+    TAG_PRESENT_WORKSPACE_TICKET, TAG_STREAM_OPEN, TAG_STREAM_REFUSED, TAG_SWITCH,
+    TAG_WORKSPACE_TICKET_ACCEPTED, TAG_WORKSPACE_TICKET_REFUSED, follow_end_from_code,
     router_tool_from_code, ticket_refusal_code,
 };
 use crate::wire_limits::{
@@ -60,6 +61,10 @@ pub enum FramingError {
     ItemCountMismatch { declared: u32, received: usize },
     #[error("workspace ticket of {len} bytes exceeds the 16 KiB limit")]
     OversizedWorkspaceTicket { len: usize },
+    #[error("command arguments of {len} bytes exceed the 384 KiB inline bound")]
+    OversizedCommand { len: usize },
+    #[error("stage piece of {len} bytes exceeds the 16 KiB piece size")]
+    OversizedStagePiece { len: usize },
 }
 
 /// The ticket refusal a wire code names, written by `ticket_refusal_code`.
@@ -356,6 +361,9 @@ fn decode_message(
             | TAG_FOLLOW_EVENT
             | TAG_FOLLOW_PIECE
             | TAG_PRESENT_WORKSPACE_TICKET
+            | TAG_COMMAND_CALL
+            | TAG_COMMAND_PIECE
+            | TAG_COMMAND_REPLY
     );
     if !carries_payload && !router_bytes.is_empty() {
         return Err(FramingError::MalformedEnvelope(
@@ -531,6 +539,9 @@ fn decode_message(
             ticket_refusal_from_code(envelope.u8()?)
                 .ok_or(FramingError::MalformedEnvelope("unknown ticket refusal"))?,
         ),
+        TAG_COMMAND_CALL | TAG_COMMAND_PIECE | TAG_COMMAND_REPLY => {
+            wire_command_decoding::decode_command_message(tag, envelope, router_bytes)?
+        }
         other => return Err(FramingError::UnknownMessageTag(other)),
     })
 }
@@ -547,6 +558,9 @@ fn page_end_with_payload(router_bytes: &[u8], end: PageEnd) -> Result<PageEnd, F
 
 #[path = "wire_envelope_reader.rs"]
 mod wire_envelope_reader;
+
+#[path = "wire_command_decoding.rs"]
+mod wire_command_decoding;
 
 #[cfg(test)]
 #[path = "wire_frame_decoder_test.rs"]

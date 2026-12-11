@@ -3,7 +3,8 @@
 //! unchanged. The input domain is the whole contract: any number of frames,
 //! any number of cuts anywhere in the stream, every message kind and every
 //! named variant inside it, varied text up to each field's byte limit and
-//! varied payload bytes up to the 512 KiB Router frame. A campaign-owned
+//! varied payload bytes up to the 512 KiB Router frame, and the M4 command
+//! messages up to their own bounds (`wire_command_generators`). A campaign-owned
 //! `ReachTracker` fails the run unless each kind, variant and limit was
 //! round-tripped.
 
@@ -12,6 +13,9 @@ use hegel::generators as gs;
 
 use super::*;
 use crate::read_endings::{RouterReply, TicketRefusalReason};
+use crate::wire_command_generators::{
+    COMMAND_CODEC_REACH, command_frame_labels, drawn_command_message,
+};
 use crate::wire_frame_decoder::LinkFrameDecoder;
 use crate::wire_limits::{MAX_ROUTER_FRAME_BYTES, MAX_WORKSPACE_TICKET_BYTES};
 use crate::wire_messages::{
@@ -253,7 +257,8 @@ fn router_call_arguments(tc: &TestCase) -> RouterCallArguments {
 
 #[hegel::composite]
 fn link_messages(tc: &TestCase) -> LinkMessage {
-    match tc.draw(gs::integers::<u8>().max_value(15)) {
+    match tc.draw(gs::integers::<u8>().max_value(18)) {
+        16..=18 => drawn_command_message(tc, tc.draw(session_refs())),
         15 => LinkMessage::FollowPiece(FollowPiece {
             frame_count: tc.draw(gs::integers::<u64>()),
             frame: tc.draw(router_frames()),
@@ -460,6 +465,17 @@ fn frame_labels(frame: &LinkFrame) -> Vec<&'static str> {
             FollowEnd::Stop => "follow end: stop",
             FollowEnd::NotAdmitted => "follow end: not admitted",
         }],
+        LinkMessage::CommandCall(call) => {
+            let mut labels = command_frame_labels(&frame.message);
+            labels.extend(session_labels(&call.session));
+            labels
+        }
+        LinkMessage::CommandPiece(piece) => {
+            let mut labels = command_frame_labels(&frame.message);
+            labels.extend(session_labels(&piece.session));
+            labels
+        }
+        LinkMessage::CommandReply(_) => command_frame_labels(&frame.message),
     }
 }
 
@@ -491,7 +507,12 @@ fn page_end_label(end: &PageEnd) -> &'static str {
 /// campaign fails unless every kind, variant and limit was round-tripped.
 #[test]
 fn frames_round_trip_across_any_split_of_the_stream() {
-    let mut reach = ReachTracker::new(CODEC_REACH);
+    let required: Vec<&'static str> = CODEC_REACH
+        .iter()
+        .chain(COMMAND_CODEC_REACH)
+        .copied()
+        .collect();
+    let mut reach = ReachTracker::new(&required);
     hegel::Hegel::new(|tc| frames_round_trip(&tc, &mut reach))
         .settings(campaign_settings("wire codec round trip", 1000))
         .run();

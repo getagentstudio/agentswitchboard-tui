@@ -113,6 +113,28 @@ pub const PAGE_NO_PROGRESS_LIMIT: Duration = PAGE_DEADLINE;
 /// daemon (R14 case "a reader that stops for a minute").
 pub const STALLED_FOLLOW_CUTOFF: Duration = Duration::from_secs(30);
 
+/// The bound on each upward command call: an inline command, a stage's
+/// begin, each piece, its finalize and a status question (A17, R44). It
+/// bounds one call, never a whole upload.
+pub const COMMAND_CALL_LIMIT: Duration = Duration::from_secs(10);
+/// The largest command that goes up inline in one frame; a larger prompt
+/// goes in pieces (A19, R50, D18). Matches the Router's item limit.
+pub const COMMAND_INLINE_MAX_BYTES: usize = MAX_ITEM_BYTES;
+/// The largest piece of a staged prompt (R50, D18): the same size as a piece
+/// of history, so an upload never holds rank 1 back by more than one piece.
+pub const STAGE_PIECE_MAX_BYTES: usize = OFFER_PIECE_BYTES;
+/// The ceiling on a stage's expiry (A36, a candidate): the Router sets each
+/// stage's expiry at begin, and the gateway never waits past this.
+pub const STAGE_EXPIRY_LIMIT: Duration = Duration::from_secs(300);
+/// The waiting list's entry cap per session (A18, session-stream A20).
+pub const COMMAND_QUEUE_MAX_ENTRIES: usize = 32;
+/// The waiting list's byte cap per session (A18, session-stream A20).
+pub const COMMAND_QUEUE_MAX_BYTES: usize = 4 * MIB;
+
+// An inline command and a stage piece each travel as one link body.
+const _: () = assert!(COMMAND_INLINE_MAX_BYTES <= MAX_ROUTER_FRAME_BYTES);
+const _: () = assert!(STAGE_PIECE_MAX_BYTES <= COMMAND_INLINE_MAX_BYTES);
+
 #[cfg(test)]
 #[path = "wire_limits_test.rs"]
 mod wire_limits_test;

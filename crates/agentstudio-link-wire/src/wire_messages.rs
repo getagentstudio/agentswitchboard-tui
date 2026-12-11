@@ -2,6 +2,9 @@
 //! Router's frame bytes, which this crate never opens (R5). No message grants,
 //! spends or repays an allowance (R19, D4).
 
+use crate::command_messages::{
+    CommandArguments, CommandCallKind, CommandWireOutcome, StagePieceBytes,
+};
 use crate::read_endings::{ControlRefusal, FollowEnd, PageEnd, StreamRefusal, TicketRefusalReason};
 use crate::wire_limits::{MAX_ROUTER_FRAME_BYTES, MAX_WORKSPACE_TICKET_BYTES};
 
@@ -54,8 +57,8 @@ pub enum ApplicationTag {
     Sessions,
 }
 
-/// The stream kinds. Command is reserved: a command stream opened in M3 is
-/// refused (R17).
+/// The stream kinds. Command carries the M4 command messages; until the
+/// daemon serves them, a command stream is refused (R17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StreamKind {
     Control,
@@ -283,6 +286,35 @@ pub struct FollowPiece {
     pub frame: RouterFrame,
 }
 
+/// Gateway to daemon: one command call (M4). The request id is the link's
+/// own number for this call; the action's lasting request id travels inside
+/// the Router arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandCall {
+    pub request_id: RequestId,
+    pub session: SessionRef,
+    pub kind: CommandCallKind,
+    pub arguments: CommandArguments,
+}
+
+/// Gateway to daemon: one piece of an open stage, numbered from 0 with no
+/// gap (R50, D18).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandPiece {
+    pub request_id: RequestId,
+    pub session: SessionRef,
+    pub stage_id: String,
+    pub stage_seq: u32,
+    pub payload: StagePieceBytes,
+}
+
+/// Daemon to gateway: the one ending of a command call or a piece.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandReply {
+    pub request_id: RequestId,
+    pub outcome: CommandWireOutcome,
+}
+
 /// Every message on the link. The list has no grant, credit, debit or
 /// repayment message (R19).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,6 +347,12 @@ pub enum LinkMessage {
     },
     /// Daemon to gateway: the ticket was refused, with the reason.
     WorkspaceTicketRefused(TicketRefusalReason),
+    /// Gateway to daemon on a command stream (M4): one command call.
+    CommandCall(CommandCall),
+    /// Gateway to daemon on a command stream: one piece of a staged prompt.
+    CommandPiece(CommandPiece),
+    /// Daemon to gateway on a command stream: the call's one ending.
+    CommandReply(CommandReply),
 }
 
 /// One frame on the link: every message names its wire version and
