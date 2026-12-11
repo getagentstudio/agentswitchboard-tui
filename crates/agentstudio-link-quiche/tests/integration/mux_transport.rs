@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub const KIND_DATA: u8 = 1;
 pub const KIND_FIN: u8 = 2;
 pub const KIND_STOP: u8 = 3;
-const KIND_RESET: u8 = 4;
+pub const KIND_RESET: u8 = 4;
 const KIND_CREDIT: u8 = 5;
 
 /// Bytes a stream may have unread at the far end (the stream window).

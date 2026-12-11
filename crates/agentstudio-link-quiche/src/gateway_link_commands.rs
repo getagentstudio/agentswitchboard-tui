@@ -219,14 +219,7 @@ impl GatewayLink {
             return;
         }
         self.run_commands(number);
-        if self.connection.current() != Some(number) {
-            // A command in this turn retired the connection: nothing more
-            // starts on it (M5), and what it had already delivered is
-            // dropped and counted before the binding closes it (R33).
-            if !self.controls.without_reconnect_fence {
-                self.drop_stale(transport);
-            }
-            self.update_tracked();
+        if self.settle_if_retired(number, transport) {
             return;
         }
         if local_wake && !self.controls.without_local_wake {
@@ -235,6 +228,14 @@ impl GatewayLink {
         // Deadlines first: a waiting page whose deadline has come ends here
         // and is never handed on below (R18).
         self.tick(number);
+        // The read and the tick may have asked to abandon the connection (a
+        // follow stream reset or finished with no ending, a stuck page, a
+        // silent follow attempt): it is let go in this turn, not left for a
+        // wake that may never come.
+        self.run_commands(number);
+        if self.settle_if_retired(number, transport) {
+            return;
+        }
         self.hand_over_waiting_pages(number);
         self.start_pages(number, transport);
         self.open_follow(number, transport);
@@ -242,6 +243,24 @@ impl GatewayLink {
         self.release_gone_streams(number, transport);
         self.flush(number, transport);
         self.update_tracked();
+    }
+
+    /// When a command in this turn retired `number`, settles it and returns
+    /// true: nothing more starts on it (M5), and what it had already
+    /// delivered is dropped and counted before the binding closes it (R33).
+    fn settle_if_retired(
+        &mut self,
+        number: ConnectionNumber,
+        transport: &mut dyn LinkTransport,
+    ) -> bool {
+        if self.connection.current() == Some(number) {
+            return false;
+        }
+        if !self.controls.without_reconnect_fence {
+            self.drop_stale(transport);
+        }
+        self.update_tracked();
+        true
     }
 
     /// Takes one page ask, or hands it back when it is at the floor and the
