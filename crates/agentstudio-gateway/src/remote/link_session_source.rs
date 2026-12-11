@@ -15,10 +15,11 @@
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use agentstudio_gateway_contract::{
     observation_records::{EndReason, GapReason, SessionObservation},
+    session_command_wire::SessionCommandResult,
     session_contract::{InspectArguments, InspectResult, ObserveArguments, SessionRef},
     session_focus_wire::SessionFocusResult,
     session_read_wire::ORDINARY_PAGE_MESSAGE_LIMIT,
@@ -34,6 +35,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::link_command_owner::LinkCommandOwner;
 use super::link_follow_observations::{
     FollowStep, ObservationCursor, follow_step, history_observations,
 };
@@ -42,8 +44,9 @@ use super::link_page_calls::{page_ending, page_outcome, page_query};
 use super::link_serving_state::LinkServing;
 use super::link_session_addresses::LinkSessionAddresses;
 use crate::session::session_source::{
-    ObservationStream, SessionSource, SessionSourceError, SourcePageOutcome, SourcePageRequest,
-    SourcePageSelector, SourceReadError, SourceSearchRequest, SourceSearchResult,
+    DrivingCall, ObservationStream, SessionSource, SessionSourceError, SourcePageOutcome,
+    SourcePageRequest, SourcePageSelector, SourceReadError, SourceSearchRequest,
+    SourceSearchResult,
 };
 
 /// How the source tells the link what to do (in production, `GatewayHandle::send`).
@@ -163,8 +166,10 @@ fn unavailable() -> SourceReadError {
 
 /// The source behind the gateway when its sessions live on another Mac.
 pub struct LinkSessionSource {
-    commands: LinkCommands,
-    addresses: Arc<dyn LinkSessionAddresses>,
+    pub(super) commands: LinkCommands,
+    pub(super) addresses: Arc<dyn LinkSessionAddresses>,
+    /// The one command owner, once the source drives sessions (`link_session_driving`).
+    pub(super) driving: Arc<OnceLock<Arc<LinkCommandOwner>>>,
     routes: Arc<Mutex<OutputRoutes>>,
     next_request: AtomicU64,
     /// The screen's newest switch, once it made one. Only `switch_focus` moves it; every page
@@ -189,14 +194,17 @@ impl LinkSessionSource {
         addresses: Arc<dyn LinkSessionAddresses>,
     ) -> Self {
         let routes = Arc::new(Mutex::new(OutputRoutes::default()));
+        let driving = Arc::new(OnceLock::new());
         let output_reader = tokio::spawn(read_outputs(
             Box::pin(outputs),
             routes.clone(),
             commands.clone(),
+            Arc::clone(&driving),
         ));
         Self {
             commands,
             addresses,
+            driving,
             routes,
             next_request: AtomicU64::new(1),
             current_focus: Mutex::new(None),
@@ -296,8 +304,12 @@ async fn read_outputs(
     mut outputs: Pin<Box<dyn Stream<Item = GatewayOutput> + Send>>,
     routes: Arc<Mutex<OutputRoutes>>,
     commands: LinkCommands,
+    driving: Arc<OnceLock<Arc<LinkCommandOwner>>>,
 ) {
     while let Some(output) = outputs.next().await {
+        if let Some(owner) = driving.get() {
+            owner.on_output(&output);
+        }
         let let_go = lock(&routes).route(output);
         for request in let_go {
             commands(GatewayCommand::CancelPage(request));
@@ -496,6 +508,10 @@ impl SessionSource for LinkSessionSource {
             PageAnswer::Ended(end) => Err(page_ending(end)),
             PageAnswer::NotTaken | PageAnswer::LinkLost => Err(unavailable()),
         }
+    }
+
+    async fn drive(&self, call: DrivingCall) -> Result<SessionCommandResult, SessionSourceError> {
+        self.drive_on_link(call).await
     }
 
     /// Takes the screen's switch when it is newer than the newest one taken, and tells the

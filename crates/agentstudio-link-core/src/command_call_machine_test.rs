@@ -11,38 +11,42 @@ use super::*;
 use crate::command_call_types::{AnswerRefusal, CallAnswer, RouterCommandState};
 use crate::stage_upload_machine::StagePhase;
 
-fn on_record(receipt: EventNumber, state: RouterCommandState) -> CallAnswer {
+pub(super) fn on_record(receipt: EventNumber, state: RouterCommandState) -> CallAnswer {
     CallAnswer::OnRecord { receipt, state }
 }
 
 const MIB: usize = 1024 * 1024;
 
-fn command(n: u128) -> CommandId {
+pub(super) fn command(n: u128) -> CommandId {
     CommandId(Uuid::from_u128(n))
 }
 
-fn session() -> SessionRef {
+pub(super) fn session() -> SessionRef {
     SessionRef {
         session_id: "a".to_owned(),
         history: 1,
     }
 }
 
-fn at(millis: u64) -> LinkInstant {
+pub(super) fn at(millis: u64) -> LinkInstant {
     LinkInstant::from_millis(millis)
 }
 
-fn prompt(body_bytes: usize) -> CommandAction {
+pub(super) fn prompt(body_bytes: usize) -> CommandAction {
     CommandAction::Prompt { body_bytes }
 }
 
-fn connected() -> CommandCallMachine {
+pub(super) fn connected() -> CommandCallMachine {
     let mut machine = CommandCallMachine::new(64 * MIB);
     machine.connection_up();
     machine
 }
 
-fn submit(machine: &mut CommandCallMachine, n: u128, action: CommandAction) -> Vec<CommandEffect> {
+pub(super) fn submit(
+    machine: &mut CommandCallMachine,
+    n: u128,
+    action: CommandAction,
+) -> Vec<CommandEffect> {
     machine
         .submit(
             command(n),
@@ -146,126 +150,6 @@ fn an_unanswered_call_at_the_bound_gives_the_text_back_and_a_late_receipt_still_
     );
 }
 
-/// Reviewer finding F1 (d450497): a status question past its bound left the
-/// command unreachable, and its later definitive answer was discarded.
-#[test]
-fn a_late_status_answer_past_its_bound_still_settles_the_command() {
-    let mut machine = connected();
-    submit(&mut machine, 1, prompt(10));
-    machine.next_call(at(0)).unwrap();
-    machine.tick(at(10_000));
-    machine.ask_status(command(1)).unwrap();
-    let asked = machine.next_call(at(10_001)).unwrap();
-    assert_eq!(asked.step, CallStep::Status);
-    machine.tick(at(20_001));
-    assert_eq!(machine.state(command(1)), Some(CommandState::Unreachable));
-    let receipt = EventNumber(41);
-    assert_eq!(
-        machine
-            .on_answer(
-                asked.call,
-                on_record(receipt, RouterCommandState::Placed),
-                at(20_002)
-            )
-            .unwrap(),
-        vec![CommandEffect::Settled {
-            command_id: command(1),
-            settlement: CommandSettlement::OnRecord {
-                receipt,
-                state: RouterCommandState::Placed
-            }
-        }]
-    );
-    assert_eq!(machine.state(command(1)), None);
-    assert_eq!(machine.calls_in_flight(), 0, "nothing of it is kept");
-}
-
-/// Reviewer finding F4 (a603669): asking again must not throw away the
-/// earlier question; its late definitive answer still settles the command,
-/// and the newer question's later "cannot tell yet" changes nothing.
-#[test]
-fn an_earlier_status_questions_late_answer_settles_after_a_newer_question_was_sent() {
-    let mut machine = connected();
-    submit(&mut machine, 1, prompt(10));
-    machine.next_call(at(0)).unwrap();
-    machine.tick(at(10_000));
-    machine.ask_status(command(1)).unwrap();
-    let first = machine.next_call(at(10_001)).unwrap();
-    machine.tick(at(20_001));
-    machine.ask_status(command(1)).unwrap();
-    let second = machine.next_call(at(20_002)).unwrap();
-    assert_eq!(second.step, CallStep::Status);
-    let receipt = EventNumber(41);
-    assert_eq!(
-        machine
-            .on_answer(
-                first.call,
-                on_record(receipt, RouterCommandState::Placed),
-                at(20_003)
-            )
-            .unwrap(),
-        vec![CommandEffect::Settled {
-            command_id: command(1),
-            settlement: CommandSettlement::OnRecord {
-                receipt,
-                state: RouterCommandState::Placed
-            }
-        }]
-    );
-    assert_eq!(
-        machine.on_answer(second.call, CallAnswer::CannotTellYet, at(20_004)),
-        Err(AnswerRefusal::UnknownCall),
-        "the command already ended"
-    );
-    assert_eq!(machine.state(command(1)), None);
-    assert_eq!(machine.calls_in_flight(), 0);
-}
-
-/// Reviewer review R4 (13e610d): a command holds at most
-/// `MAX_STATUS_CALLS_PER_COMMAND` status questions, and the cap is kept by
-/// refusing a further question, never by dropping one already sent: the
-/// first question's late definitive answer still settles the command.
-#[test]
-fn asking_past_the_status_cap_refuses_without_evicting_earlier_questions() {
-    let mut machine = connected();
-    submit(&mut machine, 1, prompt(10));
-    machine.next_call(at(0)).unwrap();
-    let mut now = 10_000;
-    machine.tick(at(now));
-    let mut asked = Vec::new();
-    for _ in 0..MAX_STATUS_CALLS_PER_COMMAND {
-        machine.ask_status(command(1)).unwrap();
-        asked.push(machine.next_call(at(now + 1)).unwrap());
-        now += 10_001;
-        machine.tick(at(now));
-    }
-    assert_eq!(
-        machine.ask_status(command(1)),
-        Err(StatusAskRefusal::TooManyStatusQuestions)
-    );
-    assert_eq!(machine.next_call(at(now)), None, "no fifth question queued");
-    // The late inline call plus every status question sent, all kept.
-    assert_eq!(machine.calls_in_flight(), 1 + MAX_STATUS_CALLS_PER_COMMAND);
-    let receipt = EventNumber(41);
-    assert_eq!(
-        machine
-            .on_answer(
-                asked[0].call,
-                on_record(receipt, RouterCommandState::Placed),
-                at(now + 1)
-            )
-            .unwrap(),
-        vec![CommandEffect::Settled {
-            command_id: command(1),
-            settlement: CommandSettlement::OnRecord {
-                receipt,
-                state: RouterCommandState::Placed
-            }
-        }]
-    );
-    assert_eq!(machine.calls_in_flight(), 0);
-}
-
 /// Reviewer finding F2 (d450497): a receipt keeps the Router's state, and a
 /// recorded refusal or a failure before any effect gives the text back
 /// while a queued, placed or ended receipt does not (R43, R44, R62).
@@ -280,6 +164,9 @@ fn a_receipt_keeps_its_router_state_and_only_a_no_effect_state_gives_the_text_ba
         (RouterCommandState::MayHaveHappened, false),
         (refused, true),
         (RouterCommandState::FailedBeforeEffect, true),
+        (RouterCommandState::Cancelled, false),
+        (RouterCommandState::PulledBack, true),
+        (RouterCommandState::Expired, true),
     ];
     for (n, (state, text_back)) in (1u128..).zip(cases) {
         let mut machine = connected();
@@ -459,25 +346,6 @@ fn the_same_id_with_other_content_is_refused_and_with_the_same_content_sends_not
 }
 
 #[test]
-fn the_status_question_answers_cannot_tell_yet_and_unreachable_without_concluding() {
-    let mut machine = connected();
-    submit(&mut machine, 1, prompt(10));
-    machine.next_call(at(0)).unwrap();
-    machine.tick(at(10_000));
-    machine.ask_status(command(1)).unwrap();
-    let asked = machine.next_call(at(10_001)).unwrap();
-    machine
-        .on_answer(asked.call, CallAnswer::CannotTellYet, at(10_002))
-        .unwrap();
-    assert_eq!(machine.state(command(1)), Some(CommandState::CannotTellYet));
-    machine.ask_status(command(1)).unwrap();
-    machine.next_call(at(10_003)).unwrap();
-    machine.tick(at(20_003));
-    assert_eq!(machine.state(command(1)), Some(CommandState::Unreachable));
-    assert_eq!(machine.queued_calls(), 0, "nothing is resent by itself");
-}
-
-#[test]
 fn a_refusal_before_the_router_settles_and_gives_the_text_back() {
     let mut machine = connected();
     submit(&mut machine, 1, prompt(10));
@@ -516,4 +384,74 @@ fn an_answer_that_does_not_fit_its_step_changes_nothing() {
         machine.on_answer(RequestId(999), CallAnswer::PieceTaken, at(1)),
         Err(AnswerRefusal::UnknownCall)
     );
+}
+
+#[test]
+fn a_staged_text_prompt_goes_in_pieces_cut_on_its_characters_and_an_inline_one_is_refused() {
+    let mut machine = connected();
+    assert_eq!(
+        machine.submit_staged(
+            command(1),
+            session(),
+            StagePiecePlan::for_text("short"),
+            COMMAND_INLINE_MAX_BYTES,
+            ContentFingerprint(1),
+        ),
+        Err(SubmitRefusal::InlineSized)
+    );
+    assert_eq!(machine.live_commands(), 0, "nothing was taken");
+    let text = "é".repeat(COMMAND_INLINE_MAX_BYTES);
+    machine
+        .submit_staged(
+            command(2),
+            session(),
+            StagePiecePlan::for_text(&text),
+            text.len() + 100,
+            ContentFingerprint(2),
+        )
+        .unwrap();
+    let begin = machine.next_call(at(0)).unwrap();
+    assert_eq!(
+        begin.step,
+        CallStep::StageBegin {
+            body_bytes: text.len()
+        }
+    );
+    let staging = CallAnswer::Staging {
+        stage_id: "stage-1".to_owned(),
+        expires_in: Duration::from_secs(60),
+    };
+    machine.on_answer(begin.call, staging, at(1)).unwrap();
+    let first = machine.next_call(at(2)).unwrap();
+    // 16 KiB is even, so two-byte characters fill it exactly.
+    assert!(matches!(
+        first.step,
+        CallStep::StagePiece { offset: 0, len, .. } if len == 16 * 1024
+    ));
+}
+
+/// A19: the encoded request decides, not the text. A text well within the inline bound whose
+/// request escapes past it goes in pieces, all of its text in whole-character pieces.
+#[test]
+fn a_short_text_whose_request_escapes_past_the_inline_bound_goes_in_pieces() {
+    let mut machine = connected();
+    let text = "\"".repeat(256_000);
+
+    let taken = machine.submit_staged(
+        command(1),
+        session(),
+        StagePiecePlan::for_text(&text),
+        2 * text.len() + 100,
+        ContentFingerprint(1),
+    );
+    let begin = machine.next_call(at(0)).unwrap();
+
+    assert_eq!(taken, Ok(Vec::new()));
+    assert_eq!(
+        begin.step,
+        CallStep::StageBegin {
+            body_bytes: text.len()
+        }
+    );
+    assert_eq!(machine.stages().reserved_bytes(), text.len());
 }

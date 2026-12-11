@@ -13,8 +13,8 @@ use agentstudio_link_core::{
 };
 use agentstudio_link_wire::wire_limits::IDENTITY_NOT_CURRENT_CLOSE_CODE;
 use agentstudio_link_wire::{
-    FollowEnd, LinkMessage, PageEnd, PageRefusalReason, SessionRef, StreamRefusal,
-    WorkspaceTicketBytes,
+    CommandRefusalReason, FollowEnd, LinkMessage, PageEnd, PageRefusalReason, SessionRef,
+    StreamRefusal, WorkspaceTicketBytes,
 };
 
 use super::{DaemonLink, DaemonStream, ScriptedSource};
@@ -174,6 +174,40 @@ impl DaemonLink {
                 Err(admission_refusal(refusal))
             }
         }
+    }
+
+    /// Admits a command call or piece on `session` (M4): the ticket must
+    /// grant the session's workspace now, as for a read. Nothing is kept: a
+    /// command's reply carries no session content, and the Router checks the
+    /// caller may drive the session itself (R70, D43). A refusal says
+    /// nothing about the session, and the source is never asked.
+    pub(super) fn admit_command(
+        &mut self,
+        session: &SessionRef,
+        source: &dyn ScriptedSource,
+    ) -> Result<(), CommandRefusalReason> {
+        let trusting = self.controls.trust_gateway_claimed_identity;
+        let Some(gate) = self.ticket_gate.as_ref() else {
+            return Ok(());
+        };
+        if trusting {
+            return Ok(());
+        }
+        let fence = gate.authority.fence();
+        if fence.daemon_identity_generation != gate.serving_generation {
+            return Err(CommandRefusalReason::IdentityNotCurrent);
+        }
+        let now = gate.authority.now_unix_ms();
+        let admitted = match source.session_workspace(session) {
+            Some(workspace) => admit_read(gate.grant.as_ref(), &workspace, &fence, now).map(|_| ()),
+            None if gate.grant.is_none() => Err(ReadAdmissionRefusal::TicketRequired),
+            None => Err(ReadAdmissionRefusal::NotAdmitted),
+        };
+        admitted.map_err(|refusal| match refusal {
+            ReadAdmissionRefusal::TicketRequired => CommandRefusalReason::TicketRequired,
+            ReadAdmissionRefusal::IdentityNotCurrent => CommandRefusalReason::IdentityNotCurrent,
+            ReadAdmissionRefusal::NotAdmitted => CommandRefusalReason::NotAdmitted,
+        })
     }
 
     /// Ends a follow refused at admission: its stream says the reader is not

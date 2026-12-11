@@ -142,7 +142,7 @@ const REFUSALS: [CommandRefusalReason; 3] = [
 /// Any state a receipt may hold a request in, from session-stream R62's
 /// full list, a recorded refusal with a drawn reason included.
 fn drawn_router_state(tc: &TestCase) -> RouterCommandState {
-    match tc.draw(gs::integers::<u8>().max_value(9)) {
+    match tc.draw(gs::integers::<u8>().max_value(12)) {
         0 => RouterCommandState::Received,
         1 => RouterCommandState::Queued,
         2 => RouterCommandState::Paused,
@@ -152,6 +152,9 @@ fn drawn_router_state(tc: &TestCase) -> RouterCommandState {
         6 => RouterCommandState::Ended,
         7 => RouterCommandState::FailedBeforeEffect,
         8 => RouterCommandState::MayHaveHappened,
+        9 => RouterCommandState::Cancelled,
+        10 => RouterCommandState::PulledBack,
+        11 => RouterCommandState::Expired,
         _ => RouterCommandState::Refused {
             reason: tc.draw(gs::text().max_size(64)),
         },

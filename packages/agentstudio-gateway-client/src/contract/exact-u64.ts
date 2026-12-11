@@ -67,6 +67,10 @@ const wireU64Paths: readonly (readonly PathSegment[])[] = [
   // The switch number a `session_focus` answer says the Gateway follows.
   ["currentSwitchNumber"],
   ["result", "structuredContent", "currentSwitchNumber"],
+  // A driving tool's receipt: the event number the Router saved the command at (M4). The
+  // Router's own reply beside it stays as the Router wrote it.
+  ["outcome", "receipt"],
+  ["result", "structuredContent", "outcome", "receipt"],
 ];
 
 function isWireU64Path(path: readonly (string | number)[]): boolean {

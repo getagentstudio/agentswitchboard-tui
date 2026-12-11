@@ -11,13 +11,32 @@
 //! upstream read keeps running for a stream that is gone (R9, M10).
 
 use agentstudio_link_wire::{
-    EventNumber, PageEnd, PageRequest, RequestId, RouterFrame, SessionRef, WorkspaceTicketBytes,
+    CommandCall, CommandPiece, CommandWireOutcome, EventNumber, PageEnd, PageRequest, RequestId,
+    RouterFrame, SessionRef, WorkspaceTicketBytes,
 };
 use workspace_capability_ticket::WorkspaceId;
 
 /// The daemon's own number for one accepted connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LinkSerial(pub u64);
+
+/// One command call or stage piece (M4): the connection it is on and the
+/// link's number for it, which never outlives that connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CommandKey {
+    pub link: LinkSerial,
+    pub request: RequestId,
+}
+
+/// How the source answers a command call or piece the daemon admitted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandAnswer {
+    /// The ending, now.
+    Now(CommandWireOutcome),
+    /// Later, with `DaemonCommand::AnswerCommand` (the Router bridge, whose
+    /// calls are network calls).
+    Later,
+}
 
 /// One page-kind read: the connection it is on and its request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -100,6 +119,27 @@ pub trait ScriptedSource: Send + 'static {
     /// The connection `link` closed, after every cancel it was owed: the
     /// source lets go of anything it kept for that connection.
     fn connection_closed_on(&mut self, _link: LinkSerial) {}
+    /// One command call the daemon admitted (M4), with the workspace ticket
+    /// that admitted it. Made at most once: nothing on the link ever sends
+    /// it again (R42). A source with no Router behind it cannot reach one.
+    fn call_command_on(
+        &mut self,
+        _command: CommandKey,
+        _call: &CommandCall,
+        _ticket: Option<&WorkspaceTicketBytes>,
+    ) -> CommandAnswer {
+        CommandAnswer::Now(CommandWireOutcome::Unavailable)
+    }
+    /// One piece of an open stage the daemon admitted (R50), as
+    /// `call_command_on`.
+    fn append_stage_piece_on(
+        &mut self,
+        _command: CommandKey,
+        _piece: &CommandPiece,
+        _ticket: Option<&WorkspaceTicketBytes>,
+    ) -> CommandAnswer {
+        CommandAnswer::Now(CommandWireOutcome::Unavailable)
+    }
 }
 
 /// One page as the source answers it.

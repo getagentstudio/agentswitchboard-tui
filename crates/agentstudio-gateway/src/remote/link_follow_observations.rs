@@ -123,7 +123,9 @@ pub fn follow_step(output: GatewayOutput, cursor: &mut ObservationCursor) -> Fol
         | GatewayOutput::FrameRefused(_)
         | GatewayOutput::PeerProved { .. }
         | GatewayOutput::IntroductionRefused { .. }
-        | GatewayOutput::WorkspaceTicketAccepted { .. } => FollowStep::Nothing,
+        | GatewayOutput::WorkspaceTicketAccepted { .. }
+        | GatewayOutput::CommandReply { .. }
+        | GatewayOutput::CommandStreamFailed { .. } => FollowStep::Nothing,
     }
 }
 

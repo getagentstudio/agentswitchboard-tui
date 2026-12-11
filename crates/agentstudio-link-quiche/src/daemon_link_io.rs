@@ -46,7 +46,8 @@ impl DaemonLink {
             DaemonStream::Opening(decoder)
             | DaemonStream::Control(decoder)
             | DaemonStream::AwaitingPageRequest(decoder)
-            | DaemonStream::AwaitingFollowRequest(decoder) => match decoder.feed(bytes) {
+            | DaemonStream::AwaitingFollowRequest(decoder)
+            | DaemonStream::AwaitingCommand(decoder) => match decoder.feed(bytes) {
                 Ok(frames) => frames,
                 Err(error) => {
                     self.stats.frames_refused += 1;
@@ -192,8 +193,10 @@ impl DaemonLink {
                     stream,
                     DaemonStream::ServingPage(_)
                         | DaemonStream::ServingFollow
+                        | DaemonStream::ServingCommand(_)
                         | DaemonStream::Refused
                 ) && !self.offers.has_lane(**stream_id)
+                    && !self.awaiting_command.contains(stream_id)
                     && !self.finish_after_drain.contains(stream_id)
                     && !self.direct_writes.contains_key(stream_id)
                     && !self
@@ -213,6 +216,9 @@ impl DaemonLink {
 
     fn command(&mut self, command: DaemonCommand, transport: &mut dyn LinkTransport) {
         match command {
+            DaemonCommand::AnswerCommand { command, outcome } => {
+                self.answer_command(command, outcome);
+            }
             DaemonCommand::AnswerPage { read, page } => self.answer_page(read, page),
             DaemonCommand::LiveOn { follow, event } => self.live_on(&follow, event),
             DaemonCommand::PieceOn { follow, frame } => self.piece_on(&follow, frame),

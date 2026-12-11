@@ -19,11 +19,12 @@ use agentstudio_link_core::{
     PeerIdentityRecord, admit_read,
 };
 use agentstudio_link_quiche::{
-    LinkClock, ScriptedSource, SourceEvent, SourcePage, verify_ml_dsa_65_ticket,
+    CommandAnswer, CommandKey, LinkClock, ScriptedSource, SourceEvent, SourcePage,
+    verify_ml_dsa_65_ticket,
 };
 use agentstudio_link_wire::{
-    EventNumber, PageEnd, PageRefusalReason, PageRequest, RequestId, RouterFrame, SessionRef,
-    WorkspaceTicketBytes,
+    CommandCall, CommandWireOutcome, EventNumber, PageEnd, PageRefusalReason, PageRequest,
+    RequestId, RouterFrame, RouterReply, SessionRef, WorkspaceTicketBytes,
 };
 use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use uuid::Uuid;
@@ -270,6 +271,8 @@ pub struct V15Router {
     pub admitted_reads: u64,
     pub page_reads: Vec<RequestId>,
     pub follow_reads: u64,
+    /// The sessions of the command calls the daemon admitted and asked for, in order.
+    pub command_calls: Vec<String>,
 }
 
 impl V15Router {
@@ -285,6 +288,7 @@ impl V15Router {
             admitted_reads: 0,
             page_reads: Vec::new(),
             follow_reads: 0,
+            command_calls: Vec::new(),
         }
     }
 
@@ -384,5 +388,17 @@ impl ScriptedSource for V15Router {
 
     fn session_workspace(&self, session: &SessionRef) -> Option<WorkspaceId> {
         self.session_workspaces.get(&session.session_id).copied()
+    }
+
+    /// Records the call the daemon admitted and answers it at once.
+    fn call_command_on(
+        &mut self,
+        _command: CommandKey,
+        call: &CommandCall,
+        _ticket: Option<&WorkspaceTicketBytes>,
+    ) -> CommandAnswer {
+        self.command_calls.push(call.session.session_id.clone());
+        let reply = RouterReply::new(b"{\"kind\":\"answered\"}".to_vec()).unwrap();
+        CommandAnswer::Now(CommandWireOutcome::Answered(reply))
     }
 }

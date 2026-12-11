@@ -18,7 +18,7 @@ use agentstudio_link_wire::{
 
 use super::{
     ConnectionStreams, GatewayFollow, GatewayLink, GatewayStream, HELD_FLOOR_REFUSALS_MAX,
-    HeldPageCommand, HelloState,
+    HeldPageCommand, HelloState, UpwardSend,
 };
 use crate::link_transport::{BIDI_STREAM_STEP, LinkTransport, first_local_bidi_stream};
 use crate::shim_messages::{GatewayCommand, GatewayOutput};
@@ -61,6 +61,7 @@ impl GatewayLink {
             streams: BTreeMap::new(),
             outbound: BTreeMap::new(),
             shutdowns: Vec::new(),
+            waiting_commands: std::collections::VecDeque::new(),
         };
         streams
             .streams
@@ -237,6 +238,7 @@ impl GatewayLink {
             return;
         }
         self.hand_over_waiting_pages(number);
+        self.open_command_streams(number, transport);
         self.start_pages(number, transport);
         self.open_follow(number, transport);
         self.apply_shutdowns(number, transport);
@@ -467,6 +469,16 @@ impl GatewayLink {
                 GatewayCommand::RefreshWorkspaceTicket(ticket) => {
                     self.refresh_ticket(number, ticket);
                 }
+                GatewayCommand::SendCommandCall { connection, call } => {
+                    self.hold_command_send(number, connection, UpwardSend::Call(call));
+                }
+                GatewayCommand::SendCommandPiece { connection, piece } => {
+                    self.hold_command_send(number, connection, UpwardSend::Piece(piece));
+                }
+                GatewayCommand::RetireCommandCall {
+                    connection,
+                    request,
+                } => self.retire_command_call(number, connection, request),
             }
         }
     }

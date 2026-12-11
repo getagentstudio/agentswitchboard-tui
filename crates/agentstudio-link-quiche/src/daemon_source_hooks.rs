@@ -15,6 +15,9 @@ impl DaemonLink {
     /// one.
     pub(super) fn cancel_upstream_read(&mut self, stream_id: u64) {
         self.awaiting_answer.remove(&stream_id);
+        // A command already handed to the source is not called back: it was
+        // sent once and its answer, if it comes, has nowhere to go (R42).
+        self.awaiting_command.remove(&stream_id);
         if let Some(DaemonStream::ServingPage(request)) = self.streams.get(&stream_id) {
             self.upstream_cancels.push(UpstreamCancel::Read(ReadKey {
                 link: self.serial,
@@ -129,6 +132,9 @@ impl DaemonLink {
         for (session, (stream_id, _)) in std::mem::take(&mut self.follow_lanes) {
             self.cancel_upstream_follow(session, stream_id);
         }
+        // Commands with the source stay with it: the source lets go of them
+        // in `connection_closed_on`, and nothing is sent again (R42).
+        self.awaiting_command.clear();
         self.deliver_upstream_cancels(source);
         source.connection_closed_on(self.serial);
     }

@@ -10,8 +10,9 @@
 //!
 //! This module holds the link's state, what it hands the screen and how it
 //! holds what it owes it; `gateway_link_commands` acts on what the link is
-//! told each turn, and `gateway_link_io` reads from and writes to the
-//! transport.
+//! told each turn, `gateway_link_io` reads from and writes to the transport,
+//! `gateway_stream_endings` handles each stream's end, and
+//! `gateway_command_streams` carries command calls up (M4).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -24,6 +25,8 @@ use agentstudio_link_wire::{
     LinkMessage, PageQuery, PageRequest, PageStreamReader, RequestId, ScreenFocus, SessionRef,
     WireVersion, WorkspaceTicketBytes, encode_link_frame,
 };
+pub use gateway_command_streams::{COMMAND_SENDS_HELD_MAX, command_stream_urgency};
+use gateway_command_streams::{UpwardSend, owed_output_bytes};
 use gateway_link_control::TicketPresentation;
 
 use agentstudio_link_core::ended_ids::FORGOTTEN_ID_RANGES_MAX_BYTES;
@@ -82,6 +85,8 @@ pub struct GatewayStats {
     pub first_local_wake_page_read: Option<LocalWakePageRead>,
     /// Introduced dials started: each passed the directory check first.
     pub introduced_dials: u64,
+    /// Open command streams let go because the shim waits for them no more.
+    pub command_calls_retired: u64,
 }
 
 /// A read of page bytes that the link's own wake made, not a packet.
@@ -104,7 +109,19 @@ enum GatewayStream {
         /// The follow's named ending arrived; a finish after it is clean.
         ended: bool,
     },
+    /// One command call's or piece's stream (M4): its slot is held until
+    /// the stream ends, its reply handed on once.
+    Command {
+        request: RequestId,
+        decoder: LinkFrameDecoder,
+        answered: bool,
+    },
     Abandoned,
+    /// A command stream the shim waits no longer for, shut for reading: it
+    /// keeps its slot until the daemon has let go of it too (the stream is
+    /// gone), so the next command stream never meets a lane the daemon
+    /// still holds. Nothing of it is handed on.
+    RetiredCommand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +141,9 @@ struct ConnectionStreams {
     streams: BTreeMap<u64, GatewayStream>,
     outbound: BTreeMap<u64, (VecDeque<u8>, bool)>,
     shutdowns: Vec<u64>,
+    /// Command calls and pieces waiting for a free upward slot, sent most
+    /// urgent first (R49); at most `COMMAND_SENDS_HELD_MAX`.
+    waiting_commands: VecDeque<UpwardSend>,
 }
 
 #[derive(Debug)]
@@ -140,6 +160,7 @@ struct GatewayFollow {
 enum Decoded {
     Control(Result<Vec<LinkFrame>, FramingError>),
     Follow(Result<Vec<LinkFrame>, FramingError>),
+    Command(Result<Vec<LinkFrame>, FramingError>),
     /// The page reader's verdict and the frames it dropped for naming
     /// another connection.
     Page(Result<(), FramingError>, u64),
@@ -170,9 +191,10 @@ enum HeldPageCommand {
 
 /// The most owed outputs held at once: one ending per ask in flight (an ask
 /// counts as in flight until its ending is in the queue), the floor
-/// refusals held, and one lost connection, since a newer loss replaces an
-/// older one still held.
-pub const OWED_OUTPUTS_MAX: usize = GATEWAY_PAGE_ASKS_IN_FLIGHT + HELD_FLOOR_REFUSALS_MAX + 1;
+/// refusals held, one ending per command send the link holds, and one lost
+/// connection, since a newer loss replaces an older one still held.
+pub const OWED_OUTPUTS_MAX: usize =
+    GATEWAY_PAGE_ASKS_IN_FLIGHT + HELD_FLOOR_REFUSALS_MAX + COMMAND_SENDS_HELD_MAX + 1;
 
 // Every owed output held at once fits the queue's reserve once the screen
 // reads again, and in A6's 3 MiB beside the page rooms, one live frame and a
@@ -242,6 +264,8 @@ fn is_owed(output: &GatewayOutput) -> bool {
                 ..
             }
             | GatewayOutput::ConnectionLost { .. }
+            | GatewayOutput::CommandReply { .. }
+            | GatewayOutput::CommandStreamFailed { .. }
     )
 }
 
@@ -509,11 +533,11 @@ impl GatewayLink {
         for streams in self.connections.values() {
             for stream in streams.streams.values() {
                 tracked += match stream {
-                    GatewayStream::Control(decoder) | GatewayStream::Follow { decoder, .. } => {
-                        decoder.tracked_bytes()
-                    }
+                    GatewayStream::Control(decoder)
+                    | GatewayStream::Follow { decoder, .. }
+                    | GatewayStream::Command { decoder, .. } => decoder.tracked_bytes(),
                     GatewayStream::Page { reader, .. } => reader.tracked_bytes(),
-                    GatewayStream::Abandoned => 0,
+                    GatewayStream::Abandoned | GatewayStream::RetiredCommand => 0,
                 };
             }
             tracked += streams
@@ -524,7 +548,11 @@ impl GatewayLink {
         }
         tracked += self.pages.handing_over_bytes();
         tracked += self.outputs.queued_bytes();
-        tracked += self.owed_outputs.len() * std::mem::size_of::<GatewayOutput>();
+        tracked += self
+            .owed_outputs
+            .iter()
+            .map(owed_output_bytes)
+            .sum::<usize>();
         // What is kept about requests: the page machine's records, the open
         // requests' bodies and the publication counters.
         tracked += self.pages.tracked_bytes();
@@ -553,3 +581,9 @@ mod gateway_link_commands;
 
 #[path = "gateway_link_control.rs"]
 mod gateway_link_control;
+
+#[path = "gateway_stream_endings.rs"]
+mod gateway_stream_endings;
+
+#[path = "gateway_command_streams.rs"]
+mod gateway_command_streams;

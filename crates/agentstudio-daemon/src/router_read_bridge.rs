@@ -7,18 +7,22 @@
 //! Every read carries the ticket the link admitted it under, so the Router
 //! verifies it again (R2), and one reader id per connection, so the Router's
 //! page pins outlive one request.
+//!
+//! Command calls and stage pieces (M4) are bridged the same way; their logic
+//! lives in `router_command_bridge`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use agentstudio_link_quiche::{
-    DaemonCommand, DaemonHandle, FollowKey, LinkSerial, ReadKey, ScriptedSource, SourceEvent,
-    SourcePage,
+    CommandAnswer, CommandKey, DaemonCommand, DaemonHandle, FollowKey, LinkSerial, ReadKey,
+    ScriptedSource, SourceEvent, SourcePage,
 };
 use agentstudio_link_wire::{
-    EventNumber, FollowEnd, PageEnd, PageFailureReason, PageQuery, PageRefusalReason, PageRequest,
-    RequestId, RouterFrame, RouterReadTool, SessionRef, WorkspaceTicketBytes,
+    CommandCall, CommandPiece, EventNumber, FollowEnd, PageEnd, PageFailureReason, PageQuery,
+    PageRefusalReason, PageRequest, RequestId, RouterFrame, RouterReadTool, SessionRef,
+    WorkspaceTicketBytes,
 };
 use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
@@ -33,15 +37,19 @@ use crate::router_http_client::{
     RouterHttpClient,
 };
 use crate::session_workspace_directory::SessionWorkspaceDirectory;
+use router_command_bridge::CommandCalls;
 
-/// What the bridge has done, for checks: every Router read it started, and
-/// every one it cancelled because the link stopped its stream.
+/// What the bridge has done, for checks: every Router read and command call
+/// it started, and every one it cancelled or aborted because the link stopped
+/// its stream or its connection closed.
 #[derive(Debug, Default)]
 pub struct BridgeCounters {
     pub page_reads_started: AtomicU64,
     pub page_reads_cancelled: AtomicU64,
     pub follows_started: AtomicU64,
     pub follows_cancelled: AtomicU64,
+    pub command_calls_started: AtomicU64,
+    pub command_calls_aborted: AtomicU64,
 }
 
 impl BridgeCounters {
@@ -58,15 +66,16 @@ pub type DaemonSlot = Arc<OnceLock<DaemonHandle>>;
 
 /// The source behind the daemon link in production.
 pub struct RouterReadBridge {
-    runtime: Handle,
-    client: RouterHttpClient,
-    machine_id: String,
+    pub(crate) runtime: Handle,
+    pub(crate) client: RouterHttpClient,
+    pub(crate) machine_id: String,
     directory: Arc<dyn SessionWorkspaceDirectory>,
     daemon: DaemonSlot,
     reads: HashMap<ReadKey, AbortHandle>,
     follows: HashMap<FollowKey, AbortHandle>,
     places: Places,
-    counters: Arc<BridgeCounters>,
+    pub(crate) commands: CommandCalls,
+    pub(crate) counters: Arc<BridgeCounters>,
 }
 
 impl RouterReadBridge {
@@ -82,6 +91,7 @@ impl RouterReadBridge {
             client,
             machine_id,
             directory,
+            commands: CommandCalls::new(daemon.clone()),
             daemon,
             reads: HashMap::new(),
             follows: HashMap::new(),
@@ -95,7 +105,7 @@ impl RouterReadBridge {
     }
 
     /// The reader id the Router keys this connection's pins by.
-    fn reader(link: LinkSerial) -> Option<ReaderSessionId> {
+    pub(crate) fn reader(link: LinkSerial) -> Option<ReaderSessionId> {
         ReaderSessionId::new(format!("agentstudio-daemon-link-{}", link.0))
     }
 
@@ -105,10 +115,12 @@ impl RouterReadBridge {
         }
     }
 
-    /// Lets go of finished reads' handles so the maps stay near what is open.
-    fn forget_finished(&mut self) {
+    /// Lets go of finished reads' and calls' handles so the maps stay near
+    /// what is open.
+    pub(crate) fn forget_finished(&mut self) {
         self.reads.retain(|_, task| !task.is_finished());
         self.follows.retain(|_, task| !task.is_finished());
+        self.commands.forget_finished();
     }
 
     fn start_read(
@@ -368,12 +380,36 @@ impl ScriptedSource for RouterReadBridge {
     }
 
     /// A closed connection's follow places go with it: a new connection
-    /// starts from a new baseline, and the map stays near what is open.
+    /// starts from a new baseline, and the map stays near what is open. Its
+    /// command calls still in flight are aborted, never resent, and its
+    /// stages' cursors go.
     fn connection_closed_on(&mut self, link: LinkSerial) {
         lock(&self.places).retain(|(place_link, _), _| *place_link != link);
+        self.close_commands_on(link);
         self.forget_finished();
     }
+
+    fn call_command_on(
+        &mut self,
+        command: CommandKey,
+        call: &CommandCall,
+        ticket: Option<&WorkspaceTicketBytes>,
+    ) -> CommandAnswer {
+        self.start_command(command, call, ticket)
+    }
+
+    fn append_stage_piece_on(
+        &mut self,
+        command: CommandKey,
+        piece: &CommandPiece,
+        ticket: Option<&WorkspaceTicketBytes>,
+    ) -> CommandAnswer {
+        self.start_piece(command, piece, ticket)
+    }
 }
+
+#[path = "router_command_bridge.rs"]
+mod router_command_bridge;
 
 #[cfg(test)]
 #[path = "router_read_bridge_test.rs"]
