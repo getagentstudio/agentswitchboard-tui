@@ -25,9 +25,9 @@ use agentstudio_link_core::command_call_machine::{
 use agentstudio_link_core::stage_upload_machine::STAGE_RECORD_BYTES;
 use agentstudio_link_core::upward_call_queue::QUEUED_CALL_RECORD_BYTES;
 use agentstudio_link_core::{
-    AnswerRefusal, CallAnswer, CallStep, CommandAction, CommandCallMachine, CommandEffect,
-    CommandId, CommandState, ContentFingerprint, LinkInstant, MAX_LIVE_COMMANDS,
-    MAX_SETTLED_HISTORY, RouterCommandState, StagePhase, StatusAskRefusal, SubmitRefusal,
+    CallStep, CommandAction, CommandCallMachine, CommandEffect, CommandId, CommandState,
+    ContentFingerprint, LinkInstant, MAX_LIVE_COMMANDS, MAX_SETTLED_HISTORY,
+    MAX_STATUS_CALLS_PER_COMMAND, StagePhase, StatusAskRefusal, SubmitRefusal,
 };
 use agentstudio_link_wire::wire_limits::COMMAND_INLINE_MAX_BYTES;
 use agentstudio_link_wire::{CommandPriority, SessionRef};
@@ -48,6 +48,7 @@ const V16_REACH: &[&str] = &[
     "R43: status answered cannot tell yet",
     "R43: status unreachable",
     "R43: a late status answer settled a command past its bound",
+    "R43: an earlier question's answer settled after a newer one was asked",
     "R43: a recorded refusal on record gave the prompt's text back",
     "R43: a queued or ended receipt kept the prompt's text",
     "R44: a prompt's text came back at the bound",
@@ -60,11 +61,12 @@ const V16_REACH: &[&str] = &[
     "R50: every stage released once the machine was idle",
 ];
 
-/// The most a machine at its caps may track: every live command with up to
-/// three calls in flight and two queued, its stage, and every ended id.
+/// The most a machine at its caps may track: every live command with a send
+/// or piece and its cancel plus its capped status questions in flight, two
+/// calls queued, its stage, and every ended id.
 const TRACKED_BYTES_BOUND: usize = MAX_LIVE_COMMANDS
     * (COMMAND_RECORD_BYTES
-        + 3 * CALL_RECORD_BYTES
+        + (2 + MAX_STATUS_CALLS_PER_COMMAND) * CALL_RECORD_BYTES
         + 2 * QUEUED_CALL_RECORD_BYTES
         + STAGE_RECORD_BYTES)
     + MAX_SETTLED_HISTORY * SETTLED_ID_BYTES;
@@ -157,97 +159,10 @@ impl CommandDriver {
         }
         true
     }
-
-    /// Answers one call the oracle saw, and checks what the machine did.
-    fn answer(&mut self, tc: &TestCase, call: agentstudio_link_wire::RequestId, success: bool) {
-        let Some(seen) = self.oracle.in_flight.remove(&call) else {
-            return;
-        };
-        let answer = self.world.answer(tc, &seen, success);
-        let command_id = seen.command_id;
-        let text_back_before = self.oracle.text_returned.contains(&command_id);
-        let state_before = self.machine.state(command_id);
-        let effects = match self.machine.on_answer(call, answer.clone(), self.now) {
-            Ok(effects) => effects,
-            Err(AnswerRefusal::UnknownCall) => {
-                assert!(
-                    self.oracle.settled.contains_key(&command_id) || seen.superseded,
-                    "a live command's call was forgotten: {:?}",
-                    seen.step
-                );
-                return;
-            }
-            Err(AnswerRefusal::UnexpectedAnswer) => panic!("{answer:?} for {:?}", seen.step),
-        };
-        self.oracle
-            .check_answer_effects(&seen, &answer, &effects, text_back_before);
-        self.oracle.observe_effects(&effects, &self.world);
-        self.oracle.observe_answer(&seen, &answer, self.now);
-        let settled = self.oracle.settled.contains_key(&command_id);
-        let live = !seen.timed_out && !seen.superseded;
-        if seen.step == CallStep::Status && !settled {
-            // A live question's answer sets the state (R43); a late or
-            // superseded one that settles nothing leaves it as it was.
-            let expected = match (&answer, live) {
-                (CallAnswer::CannotTellYet, true) => Some(CommandState::CannotTellYet),
-                (_, true) => Some(CommandState::Unreachable),
-                (_, false) => state_before,
-            };
-            assert_eq!(self.machine.state(command_id), expected, "R43");
-            if live {
-                self.reached(
-                    tc,
-                    match answer {
-                        CallAnswer::CannotTellYet => "R43: status answered cannot tell yet",
-                        _ => "R43: status unreachable",
-                    },
-                );
-            }
-        }
-        if seen.step == CallStep::Status && settled {
-            self.reached(
-                tc,
-                match answer {
-                    CallAnswer::NotAdmitted => "R43: status answered not admitted",
-                    _ => "R43: status answered on record",
-                },
-            );
-            if seen.timed_out {
-                self.reached(
-                    tc,
-                    "R43: a late status answer settled a command past its bound",
-                );
-            }
-        }
-        if let CallAnswer::OnRecord { state, .. } = &answer
-            && settled
-            && self.oracle.is_prompt(command_id)
-            && !text_back_before
-        {
-            // check_answer_effects decided the text for this receipt state.
-            if matches!(state, RouterCommandState::Refused { .. }) {
-                self.reached(
-                    tc,
-                    "R43: a recorded refusal on record gave the prompt's text back",
-                );
-            } else if matches!(
-                state,
-                RouterCommandState::Queued | RouterCommandState::Ended
-            ) {
-                self.reached(tc, "R43: a queued or ended receipt kept the prompt's text");
-            }
-        }
-        if seen.timed_out && settled && matches!(answer, CallAnswer::OnRecord { .. }) {
-            self.reached(tc, "R44: a late receipt settled a command past its bound");
-        }
-        if matches!(seen.step, CallStep::StageFinalize { .. })
-            && matches!(answer, CallAnswer::OnRecord { .. })
-            && settled
-        {
-            self.reached(tc, "R50: a staged prompt finalized on record");
-        }
-    }
 }
+
+#[path = "v16_answer_checks.rs"]
+mod v16_answer_checks;
 
 #[hegel::state_machine]
 impl CommandDriver {
@@ -393,6 +308,32 @@ impl CommandDriver {
         self.answer(&tc, call, false);
     }
 
+    /// Asking again after a status question passed its bound, then the
+    /// earlier question's answer arriving while the newer one may still be
+    /// on the link (R43; reviewer finding F4).
+    #[rule]
+    fn ask_again_then_answer_the_earlier_question(&mut self, tc: TestCase) {
+        let earlier: Vec<_> = self
+            .oracle
+            .in_flight
+            .iter()
+            .filter(|(_, seen)| seen.step == CallStep::Status && seen.timed_out && !seen.evicted)
+            .map(|(call, _)| *call)
+            .collect();
+        tc.assume(!earlier.is_empty() && self.machine.is_connected());
+        let call = tc.draw(gs::sampled_from(earlier));
+        let command_id = self.oracle.in_flight[&call].command_id;
+        if self.machine.ask_status(command_id).is_ok() {
+            self.oracle.urgent_waiting.insert(command_id);
+        }
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(4)) {
+            if !self.take_one(&tc) {
+                break;
+            }
+        }
+        self.answer(&tc, call, false);
+    }
+
     /// A late answer: one to a call already past its bound, a status
     /// question included (R43, R44).
     #[rule]
@@ -436,7 +377,7 @@ impl CommandDriver {
             .filter(|seen| {
                 seen.step == CallStep::Status
                     && !seen.timed_out
-                    && !seen.superseded
+                    && !seen.evicted
                     && self.now.has_reached(seen.deadline)
             })
             .map(|seen| seen.command_id)

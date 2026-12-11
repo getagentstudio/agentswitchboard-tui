@@ -19,9 +19,9 @@
 //! Answers are taken in the child module `command_answer_handling`.
 //!
 //! Memory is bounded: at most `MAX_LIVE_COMMANDS` commands not yet ended,
-//! each with a few calls queued and in flight (a piece, its cancel and a
-//! status question at most), and the last `MAX_SETTLED_HISTORY` ended ids,
-//! so a replay of one is refused.
+//! each with a few calls queued and in flight (a send or piece, its cancel,
+//! and at most `MAX_STATUS_CALLS_PER_COMMAND` status questions), and the
+//! last `MAX_SETTLED_HISTORY` ended ids, so a replay of one is refused.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -41,6 +41,10 @@ use crate::upward_call_queue::{QueuedCall, UpwardCallQueue};
 pub const MAX_LIVE_COMMANDS: usize = 64;
 /// Ended command ids kept so a replay of one is refused.
 pub const MAX_SETTLED_HISTORY: usize = 256;
+/// Status questions kept on the link per command, so a late definitive
+/// answer to an earlier one still settles it (R43); asking past this evicts
+/// only the oldest.
+pub const MAX_STATUS_CALLS_PER_COMMAND: usize = 4;
 
 #[derive(Clone, Debug)]
 struct CommandRecord {
@@ -357,11 +361,22 @@ impl CommandCallMachine {
             self.stages.finalize_sent(queued.command_id);
         }
         if queued.step == CallStep::Status {
-            // The new question supersedes an earlier one past its bound, so
-            // a command holds at most one status call however often it asks.
-            self.calls.retain(|_, in_flight| {
-                !(in_flight.command_id == queued.command_id && in_flight.step == CallStep::Status)
-            });
+            // Earlier questions stay on the link, so a late definitive answer
+            // to any of them still settles the command (R43). Only once the
+            // command holds the cap is its oldest question evicted.
+            let asked: Vec<RequestId> = self
+                .calls
+                .iter()
+                .filter(|(_, in_flight)| {
+                    in_flight.command_id == queued.command_id && in_flight.step == CallStep::Status
+                })
+                .map(|(asked, _)| *asked)
+                .collect();
+            if asked.len() >= MAX_STATUS_CALLS_PER_COMMAND
+                && let Some(oldest) = asked.first()
+            {
+                self.calls.remove(oldest);
+            }
         }
         self.calls.insert(
             call,

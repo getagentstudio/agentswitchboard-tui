@@ -180,10 +180,11 @@ fn a_late_status_answer_past_its_bound_still_settles_the_command() {
     assert_eq!(machine.calls_in_flight(), 0, "nothing of it is kept");
 }
 
-/// A command asking again after its question passed the bound holds one
-/// status call: the newer question supersedes the older one.
+/// Reviewer finding F4 (a603669): asking again must not throw away the
+/// earlier question; its late definitive answer still settles the command,
+/// and the newer question's later "cannot tell yet" changes nothing.
 #[test]
-fn asking_again_supersedes_the_earlier_status_call_so_memory_stays_bounded() {
+fn an_earlier_status_questions_late_answer_settles_after_a_newer_question_was_sent() {
     let mut machine = connected();
     submit(&mut machine, 1, prompt(10));
     machine.next_call(at(0)).unwrap();
@@ -193,14 +194,58 @@ fn asking_again_supersedes_the_earlier_status_call_so_memory_stays_bounded() {
     machine.tick(at(20_001));
     machine.ask_status(command(1)).unwrap();
     let second = machine.next_call(at(20_002)).unwrap();
-    // The inline call past its bound and the newest status call.
-    assert_eq!(machine.calls_in_flight(), 2);
+    assert_eq!(second.step, CallStep::Status);
+    let receipt = EventNumber(41);
     assert_eq!(
-        machine.on_answer(first.call, CallAnswer::NotAdmitted, at(20_003)),
-        Err(AnswerRefusal::UnknownCall)
+        machine
+            .on_answer(
+                first.call,
+                on_record(receipt, RouterCommandState::Placed),
+                at(20_003)
+            )
+            .unwrap(),
+        vec![CommandEffect::Settled {
+            command_id: command(1),
+            settlement: CommandSettlement::OnRecord {
+                receipt,
+                state: RouterCommandState::Placed
+            }
+        }]
+    );
+    assert_eq!(
+        machine.on_answer(second.call, CallAnswer::CannotTellYet, at(20_004)),
+        Err(AnswerRefusal::UnknownCall),
+        "the command already ended"
+    );
+    assert_eq!(machine.state(command(1)), None);
+    assert_eq!(machine.calls_in_flight(), 0);
+}
+
+/// A command keeps at most `MAX_STATUS_CALLS_PER_COMMAND` status calls:
+/// asking past that evicts only the oldest, whose answer is then unknown.
+#[test]
+fn asking_past_the_status_cap_evicts_only_the_oldest_question() {
+    let mut machine = connected();
+    submit(&mut machine, 1, prompt(10));
+    machine.next_call(at(0)).unwrap();
+    let mut now = 10_000;
+    machine.tick(at(now));
+    let mut asked = Vec::new();
+    for _ in 0..=MAX_STATUS_CALLS_PER_COMMAND {
+        machine.ask_status(command(1)).unwrap();
+        asked.push(machine.next_call(at(now + 1)).unwrap());
+        now += 10_001;
+        machine.tick(at(now));
+    }
+    // The late inline call plus the capped status calls.
+    assert_eq!(machine.calls_in_flight(), 1 + MAX_STATUS_CALLS_PER_COMMAND);
+    assert_eq!(
+        machine.on_answer(asked[0].call, CallAnswer::NotAdmitted, at(now)),
+        Err(AnswerRefusal::UnknownCall),
+        "the oldest question was evicted"
     );
     let effects = machine
-        .on_answer(second.call, CallAnswer::NotAdmitted, at(20_004))
+        .on_answer(asked[1].call, CallAnswer::NotAdmitted, at(now + 1))
         .unwrap();
     assert_eq!(
         effects.last(),

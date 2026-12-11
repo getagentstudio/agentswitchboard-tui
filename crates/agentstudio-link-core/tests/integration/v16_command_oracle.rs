@@ -5,11 +5,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use agentstudio_link_core::LinkInstant;
 use agentstudio_link_core::{
     CallAnswer, CallStep, CommandAction, CommandEffect, CommandId, CommandSettlement,
     RouterCommandState,
 };
+use agentstudio_link_core::{LinkInstant, MAX_STATUS_CALLS_PER_COMMAND};
 use agentstudio_link_wire::wire_limits::{
     COMMAND_INLINE_MAX_BYTES, STAGE_EXPIRY_LIMIT, STAGE_PIECE_MAX_BYTES,
 };
@@ -70,9 +70,11 @@ pub struct SeenCall {
     pub step: CallStep,
     pub deadline: LinkInstant,
     pub timed_out: bool,
-    /// A status question a newer one for the same command replaced: its
-    /// answer may be refused as an unknown call.
-    pub superseded: bool,
+    /// A status question evicted because its command already held
+    /// `MAX_STATUS_CALLS_PER_COMMAND` of them when a newer one was asked:
+    /// only then may its answer be refused as an unknown call. Asking again
+    /// alone never discards an earlier question (R43).
+    pub evicted: bool,
 }
 
 /// Which send a step is: a status question may repeat, nothing else may.
@@ -283,10 +285,22 @@ impl CommandOracle {
             | CallStep::StageCancel { .. } => {}
         }
         if *step == CallStep::Status {
-            for older in self.in_flight.values_mut() {
-                if older.command_id == command_id && older.step == CallStep::Status {
-                    older.superseded = true;
-                }
+            // Earlier questions stay answerable; only past the cap is the
+            // oldest one kept evicted.
+            let kept: Vec<RequestId> = self
+                .in_flight
+                .iter()
+                .filter(|(_, older)| {
+                    older.command_id == command_id
+                        && older.step == CallStep::Status
+                        && !older.evicted
+                })
+                .map(|(asked, _)| *asked)
+                .collect();
+            if kept.len() >= MAX_STATUS_CALLS_PER_COMMAND
+                && let Some(oldest) = kept.first().and_then(|asked| self.in_flight.get_mut(asked))
+            {
+                oldest.evicted = true;
             }
         }
         self.in_flight.insert(
@@ -296,7 +310,7 @@ impl CommandOracle {
                 step: step.clone(),
                 deadline,
                 timed_out: false,
-                superseded: false,
+                evicted: false,
             },
         );
     }
