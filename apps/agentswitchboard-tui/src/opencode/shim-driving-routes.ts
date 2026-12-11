@@ -168,10 +168,9 @@ async function answerInboxDelete(context: DrivingRouteContext, sessionId: string
   const driving = context.driving;
   if (driving === undefined) return refused(context, 400, "Driving is off on this screen", true);
   const answer = await driving.changeQueuedPrompt(sessionId, inboxId, "delete");
-  if (answer.kind === "recorded") {
-    context.events.publishQueuedPromptCancelled(sessionId, inboxId, context.now());
-    return new Response(null, { status: 204 });
-  }
+  // The screen is told the entry left when the change is on record (`open-code-shim.ts`,
+  // `onQueueEntryRemoved`), the same way for an answer now, a late one, or one asked about.
+  if (answer.kind === "recorded") return new Response(null, { status: 204 });
   if (answer.kind === "mayHaveBeenSent") {
     notify(context, { title: "The queued prompt may have been deleted", message: answer.reason, variant: "warning" });
     return refuse(400, "MayHaveBeenSent", answer.reason);

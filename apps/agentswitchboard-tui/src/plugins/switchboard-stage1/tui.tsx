@@ -15,15 +15,30 @@ import {
   formatDrivingStatusLine,
   formatLinkStatusLine,
 } from "./status-line-format.ts";
+import { isComposerEligible } from "./interrupt-key-layer.ts";
 import { hitDepthLabel, SearchController, startFreshFirstLoad, type HitView } from "../search-plugin.ts";
 import { switchboardPluginRpcContract } from "../generated-plugin-contract.ts";
 
 /** The renderer's focus event (`@opentui/core` `CliRenderEvents.FOCUSED_RENDERABLE`). */
 const FOCUSED_RENDERABLE_EVENT = "focused_renderable";
 
+/** The composer's eligibility from the host's live signals (R46); see `isComposerEligible`. */
+function composerEligible(context: PluginHostContext): boolean {
+  const renderer = context.renderer;
+  const route = context.ui.router.current?.();
+  return isComposerEligible({
+    ...(route === undefined ? {} : { routeType: route.type }),
+    ...(renderer !== undefined && "currentFocusedEditor" in renderer
+      ? { editorFocused: renderer.currentFocusedEditor !== null && renderer.currentFocusedEditor !== undefined }
+      : {}),
+    activeBindings: context.keymap.active?.() ?? [],
+  });
+}
+
 /**
- * Calls `listener` at once on each focus change (a dialog opening takes focus) and each change of
- * the keymap's input mode, so the interrupt count restarts when either leaves and returns (R46).
+ * Calls `listener` at once on each focus change (a dialog opening takes focus), each change of
+ * the keymap's input mode and each change of the composer's eligibility (shell mode in or out),
+ * so the interrupt count restarts when any of them leaves and returns (R46).
  */
 function watchInputTransitions(context: PluginHostContext, listener: () => void): () => void {
   context.renderer?.on(FOCUSED_RENDERABLE_EVENT, listener);
@@ -31,6 +46,7 @@ function watchInputTransitions(context: PluginHostContext, listener: () => void)
     let first = true;
     createEffect(() => {
       context.keymap.mode?.current();
+      composerEligible(context);
       if (first) {
         first = false;
         return;
@@ -116,6 +132,7 @@ export default {
       onPressHint: (message): void => void setPressHint(message),
       now: pluginClock.now,
       watchInputTransitions: (listener) => watchInputTransitions(context, listener),
+      composerEligible: () => composerEligible(context),
       onStaleAdded: (sessionId): void => {
         setStaleSessions((prev: readonly string[]) =>
           prev.includes(sessionId) ? prev : [...prev, sessionId],

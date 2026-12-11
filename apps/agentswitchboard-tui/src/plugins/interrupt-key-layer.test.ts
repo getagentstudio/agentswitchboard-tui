@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { createTestKeymap } from "../../../../vendors/opencode/packages/tui/node_modules/@opentui/keymap/src/testing/index.js";
-import { InterruptKeyLayer } from "#app/plugins/switchboard-stage1/interrupt-key-layer";
+import {
+  registerEnabledFields,
+  registerMetadataFields,
+} from "../../../../vendors/opencode/packages/tui/node_modules/@opentui/keymap/src/addons/index.js";
+import {
+  InterruptKeyLayer,
+  isComposerEligible,
+  SHELL_MODE_EXIT_DESCRIPTION,
+} from "#app/plugins/switchboard-stage1/interrupt-key-layer";
 import type { PluginSessionDriving, PluginStatusResponse } from "#app/plugins/generated-plugin-contract";
 import { INTERRUPT_COMMAND_ID } from "#app/plugins/switchboard-stage1/interrupt-key-layer";
 import { attachStage1PluginWithHandle } from "#app/plugins/switchboard-stage1/plugin-logic";
@@ -137,10 +145,37 @@ function compiledAsOpenCode(layer: Record<string, unknown>, configured: readonly
  * registers it) and our interrupt layer, both bound from the person's `session.interrupt`
  * setting; the session on the screen runs turn-1 when `running`.
  */
-function keymapScreen(configured: readonly string[], running: boolean) {
+function keymapScreen(configured: readonly string[], running: boolean, startInShellMode = false) {
+  // The addons the TUI's own keymap registers (`@opentui/keymap/opentui` createDefaultOpenTuiKeymap).
   const harness = createTestKeymap({ defaultKeys: true });
+  registerEnabledFields(harness.keymap);
+  registerMetadataFields(harness.keymap);
   const interrupts: { readonly sessionId: string; readonly turnId: string }[] = [];
   let tuiRuns = 0;
+  // The composer holds focus. In shell mode it adds its priority-1 Escape to leave shell mode,
+  // targeted at itself (OpenCode `component/prompt/index.tsx:985-1001`).
+  const composer = harness.root.append(harness.host.createTarget("composer"));
+  harness.host.focus(composer);
+  let inShellMode = false;
+  let leaveShellLayer: (() => void) | undefined;
+  const enterShellMode = (): void => {
+    inShellMode = true;
+    leaveShellLayer = harness.keymap.registerLayer({
+      priority: 1,
+      target: composer,
+      bindings: [
+        {
+          key: "escape",
+          desc: SHELL_MODE_EXIT_DESCRIPTION,
+          cmd: () => {
+            inShellMode = false;
+            leaveShellLayer?.();
+          },
+        },
+      ],
+    });
+  };
+  if (startInShellMode) enterShellMode();
   harness.keymap.registerLayer(
     compiledAsOpenCode(
       { commands: [{ id: "session.interrupt", run: () => void (tuiRuns += 1) }] },
@@ -152,6 +187,13 @@ function keymapScreen(configured: readonly string[], running: boolean) {
       keymap: {
         layer: (factory) => harness.keymap.registerLayer(compiledAsOpenCode(factory(), configured)),
       },
+      // Read from the real keymap's reachable bindings, as the plugin reads `keymap.active()`.
+      composerEligible: () =>
+        isComposerEligible({
+          activeBindings: harness.keymap
+            .getActiveKeys({ includeMetadata: true })
+            .map((key) => ({ description: typeof key.bindingAttrs?.desc === "string" ? key.bindingAttrs.desc : undefined })),
+        }),
       sessionRunning: () => running,
       sendInterrupt: async (input) => {
         interrupts.push(input);
@@ -168,6 +210,7 @@ function keymapScreen(configured: readonly string[], running: boolean) {
   const detach = layer.attach();
   return {
     interrupts,
+    inShellMode: (): boolean => inShellMode,
     tuiInterruptRuns: (): number => tuiRuns,
     press: (key: string, ctrl: boolean): void => void harness.host.press(key, { ctrl }),
     cleanup: (): void => {
@@ -303,6 +346,38 @@ describe("our interrupt key (R46): the plugin counts the presses and names the t
       screen.cleanup();
     },
   );
+
+  test("through the real keymap, Escape in shell mode leaves shell mode and sends no stop; the next Escape only arms", async (): Promise<void> => {
+    // Arrange: a turn runs, the composer is focused and in shell mode.
+    const screen = keymapScreen(["escape"], true, true);
+
+    // Act
+    screen.press("escape", false);
+    const shellModeAfterFirst = screen.inShellMode();
+    screen.press("escape", false);
+    await Promise.resolve();
+
+    // Assert
+    expect(shellModeAfterFirst).toBe(false);
+    expect(screen.interrupts).toEqual([]);
+    expect(screen.tuiInterruptRuns()).toBe(0);
+    screen.cleanup();
+  });
+
+  test("through the real keymap, a rebound interrupt key in shell mode is never counted and goes on to the TUI", async (): Promise<void> => {
+    // Arrange: the person's interrupt key is ctrl+x; shell mode does not bind it.
+    const screen = keymapScreen(["ctrl+x"], true, true);
+
+    // Act
+    screen.press("x", true);
+    screen.press("x", true);
+    await Promise.resolve();
+
+    // Assert: zero stops; both presses reached the TUI's own interrupt (which leaves shell mode).
+    expect(screen.interrupts).toEqual([]);
+    expect(screen.tuiInterruptRuns()).toBe(2);
+    screen.cleanup();
+  });
 
   test("through the real keymap, a press the plugin does not count (no running session) goes on to the TUI's own interrupt", (): void => {
     // Arrange

@@ -131,6 +131,9 @@ export class SessionDrivingController {
   private readonly largeSendAsks = new Map<string, { readonly textDigest: string; readonly holdsUntilMs: number }>();
   private readonly waiting = new QueuedPromptList();
   private readonly changeListeners: ((sessionId: string) => void)[] = [];
+  /** Each queue change not yet settled, by its command id: the entry it names and what it asks. */
+  private readonly queueChanges = new Map<string, PendingQueueChange>();
+  private readonly queueRemovedListeners: QueueEntryRemovedListener[] = [];
 
   constructor(private readonly options: SessionDrivingOptions) {
     // A queued prompt whose Router row landed is no longer waiting (R48).
@@ -226,7 +229,10 @@ export class SessionDrivingController {
     }
     const verdict = call.verdict;
     if (verdict.kind === "recorded") {
-      if (input.delivery === "queue" && verdict.effect.kind === "queued") {
+      // False when the Router's row for it already landed before this answer: it is no longer
+      // waiting anywhere, so it never joins the waiting list (R47, R48).
+      const showQueuedRow = this.options.echoRows.markRecorded(input.sessionId, input.rowId);
+      if (showQueuedRow && input.delivery === "queue" && verdict.effect.kind === "queued") {
         this.waiting.add(input.sessionId, {
           inboxId: input.rowId,
           targetRequestId: commandId,
@@ -236,7 +242,6 @@ export class SessionDrivingController {
         });
       }
       this.track(commandId, input.sessionId, "prompt", "recorded");
-      const showQueuedRow = this.options.echoRows.markRecorded(input.sessionId, input.rowId);
       return { kind: "recorded", commandId, receipt: verdict.receipt, showQueuedRow };
     }
     // The TUI rolls its own row back on any failure; a later Router row shows as itself.
@@ -333,17 +338,19 @@ export class SessionDrivingController {
       };
     }
     const build = QUEUE_CHANGE_REQUESTS[change];
-    const answer = await this.sendCommand(sessionId, "queueChange", (commandId, nowMs) =>
-      build(commandId, entry.targetRequestId, entry.version, nowMs),
+    // The change's effect is applied when it is on record, whether that answer comes at once,
+    // after the call bound, or from a status question after a reconnect (R43).
+    return this.sendCommand(
+      sessionId,
+      "queueChange",
+      (commandId, nowMs) => build(commandId, entry.targetRequestId, entry.version, nowMs),
+      { inboxId, change },
     );
-    if (answer.kind === "recorded") {
-      this.waiting.remove(sessionId, inboxId);
-      // A prompt sent now lands as the Router's row and settles the TUI's row then; one that was
-      // deleted or pulled back never lands, so the TUI's row is forgotten here.
-      if (change !== "sendNow") this.options.echoRows.forget(sessionId, inboxId);
-      this.changed(sessionId);
-    }
-    return answer;
+  }
+
+  /** Tells `listener` each time a recorded queue change took an entry off the waiting list. */
+  onQueueEntryRemoved(listener: QueueEntryRemovedListener): void {
+    this.queueRemovedListeners.push(listener);
   }
 
   /**
@@ -366,12 +373,14 @@ export class SessionDrivingController {
     sessionId: string,
     purpose: "rename" | "fork" | "queueChange",
     build: (commandId: string, nowMs: number) => RouterCommandRequest,
+    queueChange?: PendingQueueChange,
   ): Promise<CommandAnswer> {
     const port = this.options.port;
     if (port === undefined) return { kind: "unavailable", reason: NO_GATEWAY };
     const nowMs = this.options.clock.now();
     const commandId = mintCommandId(nowMs, this.options.randomBytes);
     const request = build(commandId, nowMs);
+    if (queueChange !== undefined) this.queueChanges.set(commandId, queueChange);
     this.track(commandId, sessionId, purpose, "sending");
     const call = await this.callWithinBound(() => port.submit(sessionId, request, this.options.lifetime));
     if (call.kind === "boundPassed") {
@@ -383,11 +392,14 @@ export class SessionDrivingController {
     switch (verdict.kind) {
       case "recorded":
         this.track(commandId, sessionId, purpose, "recorded");
+        this.applyRecordedQueueChange(commandId, sessionId);
         return { kind: "recorded", commandId, receipt: verdict.receipt, effect: verdict.effect };
       case "notAdmitted":
+        this.queueChanges.delete(commandId);
         this.track(commandId, sessionId, purpose, "notAdmitted");
         return { kind: "refused", reason: `Not done: the Router did not admit the ${purposeNoun(purpose)}` };
       case "refused":
+        this.queueChanges.delete(commandId);
         this.track(commandId, sessionId, purpose, "refused");
         return { kind: "refused", reason: `The ${purposeNoun(purpose)} was refused: ${verdict.reason}` };
       case "unknown":
@@ -432,6 +444,7 @@ export class SessionDrivingController {
       case "recorded":
         if (isPendingStop && stop !== undefined) stop.state = "recorded";
         this.track(commandId, sessionId, purpose, "recorded");
+        this.applyRecordedQueueChange(commandId, sessionId);
         this.options.notify({
           title: `${label} reached the Router`,
           message: `It is on record (event ${verdict.receipt.toString()}); it was not sent again.`,
@@ -441,6 +454,7 @@ export class SessionDrivingController {
       case "notAdmitted":
       case "refused":
         if (isPendingStop) this.pendingStops.delete(sessionId);
+        this.queueChanges.delete(commandId);
         this.track(commandId, sessionId, purpose, verdict.kind);
         this.options.notify({
           title: `${label} was not sent`,
@@ -475,7 +489,30 @@ export class SessionDrivingController {
   private changed(sessionId: string): void {
     for (const listener of this.changeListeners) listener(sessionId);
   }
+
+  /**
+   * The one place a recorded queue change takes effect (R48), however its answer arrived: the
+   * entry leaves the waiting list once, and a deleted or pulled-back prompt's TUI row is forgotten
+   * (a prompt sent now lands as the Router's row and settles the TUI's row then).
+   */
+  private applyRecordedQueueChange(commandId: string, sessionId: string): void {
+    const pending = this.queueChanges.get(commandId);
+    if (pending === undefined) return;
+    this.queueChanges.delete(commandId);
+    if (pending.change !== "sendNow") this.options.echoRows.forget(sessionId, pending.inboxId);
+    if (!this.waiting.remove(sessionId, pending.inboxId)) return;
+    this.changed(sessionId);
+    for (const listener of this.queueRemovedListeners) listener(sessionId, pending.inboxId, pending.change);
+  }
 }
+
+interface PendingQueueChange {
+  readonly inboxId: string;
+  readonly change: QueueChangeKind;
+}
+
+/** A recorded change took `inboxId` off the session's waiting list. */
+export type QueueEntryRemovedListener = (sessionId: string, inboxId: string, change: QueueChangeKind) => void;
 
 const QUEUE_CHANGE_REQUESTS: Readonly<
   Record<QueueChangeKind, (commandId: string, target: string, version: number, nowMs: number) => RouterCommandRequest>

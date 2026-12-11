@@ -52,6 +52,8 @@ export interface PluginHostContext {
   readonly renderer?: {
     readonly on: (event: string, listener: () => void) => unknown;
     readonly off: (event: string, listener: () => void) => unknown;
+    /** The focused text editor, if any (the composer when it has focus). */
+    readonly currentFocusedEditor?: unknown;
   };
   readonly client: {
     readonly rpc: (contract: typeof switchboardPluginRpcContract) => SearchRpc & {
@@ -77,6 +79,8 @@ export interface PluginHostContext {
     readonly layer: (factory: () => Record<string, unknown>) => (() => void) | void;
     /** The keymap's input mode (`base` while the composer takes keys normally). */
     readonly mode?: { readonly current: () => string };
+    /** The bindings reachable now, with their descriptions; reactive in a Solid computation. */
+    readonly active?: () => readonly { readonly description?: string }[];
   };
   readonly ui: {
     readonly slot: (claim: {
@@ -90,6 +94,8 @@ export interface PluginHostContext {
           | { readonly type: "plugin"; readonly name: string }
           | { readonly type: "session"; readonly sessionID: string },
       ) => void;
+      /** The screen's route; reactive in a Solid computation. */
+      readonly current?: () => { readonly type: string };
     };
     readonly tabs?: {
       readonly enabled?: () => boolean;
@@ -120,6 +126,8 @@ export interface Stage1PluginCallbacks {
   readonly now?: () => number;
   /** Focus and input-mode changes, for the interrupt key's count (R46); see `InterruptKeyHost`. */
   readonly watchInputTransitions?: (listener: () => void) => (() => void) | void;
+  /** Whether the composer is focused in its normal state (R46); see `InterruptKeyHost`. */
+  readonly composerEligible?: () => boolean;
 }
 
 export interface Stage1PluginHandle {
@@ -179,6 +187,7 @@ export function attachStage1PluginWithHandle(
             ...(callbacks.watchInputTransitions === undefined
               ? {}
               : { watchInputTransitions: callbacks.watchInputTransitions }),
+            ...(callbacks.composerEligible === undefined ? {} : { composerEligible: callbacks.composerEligible }),
           },
           {
             screenSession: () => screenSession,

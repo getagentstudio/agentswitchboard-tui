@@ -18,6 +18,8 @@ export interface InterruptPressContext {
   readonly sessionId: string | undefined;
   /** The keymap's input mode; the count runs only in the base mode. */
   readonly mode: string;
+  /** Whether the composer is focused in its normal state (not shell mode, no dialog). */
+  readonly composerEligible: boolean;
   /** Whether the TUI shows the session as running. */
   readonly sessionRunning: boolean;
   /** The Router's id for the session's running turn, as the shim named it. */
@@ -25,7 +27,7 @@ export interface InterruptPressContext {
 }
 
 export type InterruptPressOutcome =
-  /** Not ours to count: Escape is left to the TUI (no running session, another mode). */
+  /** Not ours to count: left to the TUI (no running session, another mode, shell mode, a dialog). */
   | { readonly kind: "leaveToTui" }
   /** Counted and refused: a turn runs but the shim has not named it (after a reconnect). */
   | { readonly kind: "refused"; readonly message: string }
@@ -68,6 +70,7 @@ export class DoublePressInterruptGuard {
       context.sessionId !== armed.sessionId ||
       context.runningTurnId !== armed.turnId ||
       context.mode !== armed.mode ||
+      !context.composerEligible ||
       !context.sessionRunning
     ) {
       this.armedPress = undefined;
@@ -82,7 +85,12 @@ export class DoublePressInterruptGuard {
   press(context: InterruptPressContext): InterruptPressOutcome {
     this.observe(context);
     const sessionId = context.sessionId;
-    if (sessionId === undefined || context.mode !== BASE_MODE || !context.sessionRunning) {
+    if (
+      sessionId === undefined ||
+      context.mode !== BASE_MODE ||
+      !context.composerEligible ||
+      !context.sessionRunning
+    ) {
       this.armedPress = undefined;
       return { kind: "leaveToTui" };
     }

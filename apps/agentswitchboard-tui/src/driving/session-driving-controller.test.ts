@@ -32,7 +32,7 @@ function scriptedDriving(outcomes: (Outcome | "hold" | { readonly outcome: Outco
   readonly notices: DrivingNotice[];
   readonly echoRows: PromptEchoRows;
   passCallBound(): void;
-  releaseHeld(outcome: Outcome): void;
+  releaseHeld(outcome: Outcome, routerReply?: unknown): void;
 } {
   const calls: PortCall[] = [];
   const notices: DrivingNotice[] = [];
@@ -75,11 +75,11 @@ function scriptedDriving(outcomes: (Outcome | "hold" | { readonly outcome: Outco
     passCallBound: (): void => {
       for (const pass of bounds.splice(0)) pass();
     },
-    releaseHeld: (outcome): void => {
+    releaseHeld: (outcome, routerReply): void => {
       const resolve = held.shift();
       const last = calls.at(-1);
       if (resolve === undefined || last === undefined) throw new Error("no held call");
-      resolve({ commandId: last.commandId, outcome });
+      resolve({ commandId: last.commandId, outcome, ...(routerReply === undefined ? {} : { routerReply }) });
     },
   };
 }
@@ -353,6 +353,86 @@ describe("SessionDrivingController (R42-R46, R50, R56, R57)", () => {
     expect(driving.calls[2]?.request?.action).toMatchObject({ kind: "deleteQueued", expectedVersion: 1 });
     expect(driving.controller.waitingPrompts("ses_a")).toEqual([]);
     expect(driving.echoRows.waitingCount("ses_a")).toBe(0);
+  });
+
+  test("a delete whose answer was lost takes effect when the status question finds it on record, once, with nothing resent (R43, R48)", async (): Promise<void> => {
+    // Arrange
+    const queuedReply = { kind: "answered", ending: { kind: "queued", eventNumber: 1, order: 1, version: 1 } };
+    const deletedStanding = {
+      kind: "answered",
+      ending: { kind: "queueChanged", eventNumber: 2, change: { kind: "deleted" } },
+    };
+    const driving = scriptedDriving([
+      { outcome: { kind: "onRecord", receipt: 1n }, routerReply: queuedReply },
+      { kind: "unreachable" },
+      { outcome: { kind: "onRecord", receipt: 2n }, routerReply: deletedStanding },
+    ]);
+    const removed: string[] = [];
+    driving.controller.onQueueEntryRemoved((sessionId, inboxId, change) => removed.push(`${sessionId}/${inboxId}/${change}`));
+    await driving.controller.sendPrompt({ sessionId: "ses_a", rowId: "msg_q", text: "later", delivery: "queue" });
+
+    // Act
+    const lost = await driving.controller.changeQueuedPrompt("ses_a", "msg_q", "delete");
+    const waitingWhileUnknown = driving.controller.waitingPrompts("ses_a").length;
+    await driving.controller.recheckUnknownCommands();
+    await driving.controller.recheckUnknownCommands();
+
+    // Assert
+    expect(lost.kind).toBe("mayHaveBeenSent");
+    expect(waitingWhileUnknown).toBe(1);
+    expect(driving.controller.waitingPrompts("ses_a")).toEqual([]);
+    expect(driving.echoRows.waitingCount("ses_a")).toBe(0);
+    expect(removed).toEqual(["ses_a/msg_q/delete"]);
+    expect(driving.calls.map((call) => call.tool)).toEqual(["submit", "submit", "status"]);
+  });
+
+  test("a delete answered only after the call bound takes effect when its late answer arrives, never resent (R44, R48)", async (): Promise<void> => {
+    // Arrange
+    const queuedReply = { kind: "answered", ending: { kind: "queued", eventNumber: 1, order: 1, version: 1 } };
+    const driving = scriptedDriving([{ outcome: { kind: "onRecord", receipt: 1n }, routerReply: queuedReply }, "hold"]);
+    const removed: string[] = [];
+    driving.controller.onQueueEntryRemoved((_sessionId, inboxId) => removed.push(inboxId));
+    await driving.controller.sendPrompt({ sessionId: "ses_a", rowId: "msg_q", text: "later", delivery: "queue" });
+
+    // Act
+    const pending = driving.controller.changeQueuedPrompt("ses_a", "msg_q", "delete");
+    await settle();
+    driving.passCallBound();
+    const answer = await pending;
+    const waitingAtBound = driving.controller.waitingPrompts("ses_a").length;
+    driving.releaseHeld(
+      { kind: "onRecord", receipt: 2n },
+      { kind: "answered", ending: { kind: "queueChanged", eventNumber: 2, change: { kind: "deleted" } } },
+    );
+    await settle();
+
+    // Assert
+    expect(answer.kind).toBe("mayHaveBeenSent");
+    expect(waitingAtBound).toBe(1);
+    expect(driving.controller.waitingPrompts("ses_a")).toEqual([]);
+    expect(driving.echoRows.waitingCount("ses_a")).toBe(0);
+    expect(removed).toEqual(["msg_q"]);
+    expect(driving.calls.map((call) => call.tool)).toEqual(["submit", "submit"]);
+  });
+
+  test("a queued prompt whose Router row lands before its queue answer never joins the waiting list (R47, R48)", async (): Promise<void> => {
+    // Arrange
+    const driving = scriptedDriving(["hold"]);
+
+    // Act: the row lands under its alias while the queue answer is still on its way.
+    const pending = driving.controller.sendPrompt({ sessionId: "ses_a", rowId: "msg_q", text: "fast", delivery: "queue" });
+    await settle();
+    driving.echoRows.claimByAlias("ses_a", "msg_q");
+    driving.releaseHeld(
+      { kind: "onRecord", receipt: 1n },
+      { kind: "answered", ending: { kind: "queued", eventNumber: 1, order: 1, version: 1 } },
+    );
+    const answer = await pending;
+
+    // Assert
+    expect(answer).toMatchObject({ kind: "recorded", showQueuedRow: false });
+    expect(driving.echoRows.waitingCount("ses_a")).toBe(0);
+    expect(driving.controller.waitingPrompts("ses_a")).toEqual([]);
   });
 
   test("a stop for the turn the presses were counted against is refused once another turn runs (R46)", async (): Promise<void> => {

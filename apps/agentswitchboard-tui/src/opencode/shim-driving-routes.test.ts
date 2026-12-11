@@ -54,7 +54,8 @@ async function drivenScreen(
   const port: SessionDrivingPort = {
     submit: (_sessionId, request) => answer(request),
     interrupt: (_sessionId, request) => answer(request),
-    status: () => Promise.reject(new Error("no status in these cases")),
+    // A status question takes the next scripted answer too; it is recorded under the id it asks about.
+    status: (_sessionId, commandId) => answer({ requestId: commandId, statusQuestion: true }),
   };
   const echoRows = new PromptEchoRows();
   let draws = 0;
@@ -348,6 +349,50 @@ describe("the shim's driving routes (M4: R44, R46-R48, R56-R59)", () => {
       expect(listedAfter).toEqual([]);
       expect(streamed.filter((event) => event.type === "session.inbox.cancelled").map((event) => event.data.inboxID)).toEqual([
         "msg_q2",
+      ]);
+    } finally {
+      screen.close();
+    }
+  });
+
+  test("a delete whose answer was lost leaves the queue bar once the status question finds it on record (R43, R48)", async (): Promise<void> => {
+    // Arrange
+    const screen = await drivenScreen([
+      {
+        outcome: { kind: "onRecord", receipt: 1n },
+        routerReply: { kind: "answered", ending: { kind: "queued", eventNumber: 1, order: 1, version: 1 } },
+      },
+      { kind: "unreachable" },
+      {
+        outcome: { kind: "onRecord", receipt: 2n },
+        routerReply: { kind: "answered", ending: { kind: "queueChanged", eventNumber: 2, change: { kind: "deleted" } } },
+      },
+    ]);
+    const sessionID = fixtureSessionId;
+    try {
+      await screen.api.session.prompt(prompt("drop me", "msg_q", "queue"));
+
+      // Act
+      const lost = await screen.api.session.inbox.cancel({ sessionID, inboxID: "msg_q" }).then(
+        () => "answered",
+        (error: unknown) => String(error),
+      );
+      const listedWhileUnknown = await screen.api.session.inbox.list({ sessionID });
+      await screen.driving.recheckUnknownCommands();
+      const listedAfter = await screen.api.session.inbox.list({ sessionID });
+      const streamed = await screen.streamed();
+
+      // Assert
+      expect(lost).toContain("May have been sent");
+      expect(listedWhileUnknown.map((entry) => entry.id)).toEqual(["msg_q"]);
+      expect(listedAfter).toEqual([]);
+      expect(streamed.filter((event) => event.type === "session.inbox.cancelled").map((event) => event.data.inboxID)).toEqual([
+        "msg_q",
+      ]);
+      expect(screen.requests.map((request) => (request.statusQuestion === true ? "status" : request.action))).toEqual([
+        expect.objectContaining({ kind: "queuePrompt" }),
+        expect.objectContaining({ kind: "deleteQueued" }),
+        "status",
       ]);
     } finally {
       screen.close();

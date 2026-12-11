@@ -197,6 +197,11 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     drivingFor: options.driving === undefined ? undefined : (sessionId) => options.driving?.drivingState(sessionId),
   });
   options.driving?.onDrivingChange((sessionId) => statusController.drivingChanged(sessionId));
+  // A deleted or pulled-back prompt leaves the TUI's queue bar once its change is on record
+  // (R48); a prompt sent now leaves it when its Router row lands.
+  options.driving?.onQueueEntryRemoved((sessionId, inboxId, change) => {
+    if (change !== "sendNow") options.events.publishQueuedPromptCancelled(sessionId, inboxId, now());
+  });
   // Without the screen's clock (read-only tests) the shim's own events carry time 0.
   const now = options.now ?? ((): number => 0);
   const drivingRoutes: DrivingRouteContext = {

@@ -15,8 +15,37 @@ import {
  */
 export const INTERRUPT_COMMAND_ID = "session.interrupt";
 
-/** Takes keys ahead of the TUI's own composer layer. */
-const INTERRUPT_LAYER_PRIORITY = 100;
+/**
+ * Above the TUI's own `session.interrupt` (priority 0), below the composer's priority-1 layers
+ * (shell-mode exit, the queue key; OpenCode `component/prompt/index.tsx:652, 988`): Escape in
+ * shell mode leaves shell mode and never reaches our count (R46).
+ */
+const INTERRUPT_LAYER_PRIORITY = 0.5;
+
+/** The description of the composer's shell-mode exit keys (OpenCode `component/prompt/index.tsx:990`). */
+export const SHELL_MODE_EXIT_DESCRIPTION = "Exit shell mode";
+
+/** What the TUI shows about its composer, read where the press count needs it. */
+export interface ComposerSignals {
+  /** The screen's route type; absent where the host does not tell it. */
+  readonly routeType?: string;
+  /** Whether a text editor holds focus; absent where the host does not tell it. */
+  readonly editorFocused?: boolean;
+  /** The bindings reachable now, with their descriptions. */
+  readonly activeBindings: readonly { readonly description?: string }[];
+}
+
+/**
+ * Whether the composer is focused in its normal state (R46): on the session screen, an editor
+ * holding focus, and not in shell mode. Shell mode is the composer's own state, not a keymap
+ * mode: it shows as its exit keys being reachable. Dialogs and autocomplete push keymap modes of
+ * their own, which the press count already leaves to the TUI.
+ */
+export function isComposerEligible(signals: ComposerSignals): boolean {
+  if (signals.routeType !== undefined && signals.routeType !== "session") return false;
+  if (signals.editorFocused === false) return false;
+  return !signals.activeBindings.some((binding) => binding.description === SHELL_MODE_EXIT_DESCRIPTION);
+}
 
 export interface InterruptKeyHost {
   readonly keymap: {
@@ -33,6 +62,12 @@ export interface InterruptKeyHost {
    * focus); answers how to stop. Absent, only status and session changes restart the count.
    */
   readonly watchInputTransitions?: (listener: () => void) => (() => void) | void;
+  /**
+   * Whether the composer is focused in its normal state (R46): not in shell mode, no dialog, on
+   * the session screen. A press while it is not is left to the TUI and never counted. Absent,
+   * the composer is taken as eligible.
+   */
+  readonly composerEligible?: () => boolean;
 }
 
 export interface InterruptKeyState {
@@ -132,6 +167,7 @@ export class InterruptKeyLayer {
       driving !== undefined && driving.sessionId === sessionId ? (driving.runningTurnId ?? undefined) : undefined;
     return {
       sessionId,
+      composerEligible: this.host.composerEligible?.() ?? true,
       mode: this.host.keymap.mode?.current() ?? BASE_MODE,
       sessionRunning: sessionId !== undefined && this.host.sessionRunning(sessionId),
       runningTurnId,

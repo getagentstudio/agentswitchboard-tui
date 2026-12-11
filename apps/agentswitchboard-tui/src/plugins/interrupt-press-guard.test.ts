@@ -20,6 +20,7 @@ function manualClock(): { readonly now: () => number; advance(ms: number): void 
 const running = (fields: Partial<InterruptPressContext> = {}): InterruptPressContext => ({
   sessionId: "ses_a",
   mode: "base",
+  composerEligible: true,
   sessionRunning: true,
   runningTurnId: "turn-1",
   ...fields,
@@ -109,8 +110,11 @@ describe("DoublePressInterruptGuard (R46): two presses against one Router-named 
     const unnamed = [guard.press(running({ runningTurnId: undefined })), guard.press(running({ runningTurnId: undefined }))];
     const idle = guard.press(running({ sessionRunning: false }));
     const shell = guard.press(running({ mode: "shell" }));
+    guard.press(running());
+    const composerShellMode = guard.press(running({ composerEligible: false }));
 
     // Assert
+    expect(composerShellMode).toEqual({ kind: "leaveToTui" });
     expect(unnamed).toEqual([
       { kind: "refused", message: TURN_NOT_KNOWN_MESSAGE },
       { kind: "refused", message: TURN_NOT_KNOWN_MESSAGE },
