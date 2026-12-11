@@ -377,7 +377,8 @@ struct Retained {
 }
 
 /// Serves pages `from..=to` one after another, then waits until the daemon
-/// let go of every finished page stream, and reads what each end keeps.
+/// let go of every finished page stream and the gateway counted its memory
+/// once more, and reads what each end keeps.
 async fn serve_in_a_row(pair: &mut LinkPair, from: u64, to: u64) -> Retained {
     let screen = focus(1, "a");
     for id in from..=to {
@@ -386,6 +387,15 @@ async fn serve_in_a_row(pair: &mut LinkPair, from: u64, to: u64) -> Retained {
     }
     pair.wait_until("the daemon holds only its control stream", |pair| {
         pair.daemon.stats().streams_held == 1
+    })
+    .await;
+    // The gateway's tracked bytes are counted at the end of its turns; taking
+    // the last page off the queue to the screen does not count them again.
+    // A local-wake read starts a whole turn, counted under the link's lock,
+    // so one that starts after this point counts the queue the shim emptied.
+    let local_reads = pair.gateway.stats().local_wake_reads;
+    pair.wait_until("the gateway counted again", |pair| {
+        pair.gateway.stats().local_wake_reads > local_reads
     })
     .await;
     let daemon = pair.daemon.stats();

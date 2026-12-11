@@ -27,8 +27,9 @@ use workspace_capability_ticket::WorkspaceId;
 use crate::hand_over_interposer::{HandOverInterposer, start_interposed_daemon};
 use crate::v15_harness::{Central, UTC_START_MS, V15Router, live_frame, workspace};
 
-/// The longest one expected outcome may take on loopback.
-const OUTCOME_LIMIT: Duration = Duration::from_secs(10);
+/// The longest one expected outcome may take on loopback. A reset that ends
+/// the connection takes just over 10 s here, so the guard sits well past it.
+const OUTCOME_LIMIT: Duration = Duration::from_secs(20);
 const CONDITION_POLL: Duration = Duration::from_millis(10);
 
 pub fn session(name: &str) -> SessionRef {

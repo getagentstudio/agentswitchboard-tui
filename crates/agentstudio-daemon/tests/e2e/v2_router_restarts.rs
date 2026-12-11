@@ -50,6 +50,14 @@ async fn restart_while_following(name: &str, faults: RouterFaults) -> RestartRun
     let (shown, _) = scene.next_live_event().await;
     assert_eq!(shown, as_of + 1);
     scene.witness(shown);
+    // The gateway runs its commands in the order sent, so a call answered
+    // after the witness proves the follow holds it before the Router cuts.
+    // An inspect, not a newest page: a newest page would become the
+    // daemon's new place to follow after.
+    scene
+        .raw_call(2, name, RouterReadTool::Inspect, "{}")
+        .await
+        .reply();
 
     scene.router.restart().await;
     let first_end = scene
