@@ -5,9 +5,9 @@
 
 use agentstudio_link_core::{FollowEffect, PageAskRefusal, PeerIdentityNotCurrent, WitnessAnswer};
 use agentstudio_link_wire::{
-    CheckedPage, ConnectionNumber, ControlRefusal, EventNumber, FollowEnd, FramingError, PageEnd,
-    PageRequest, RequestId, RouterFrame, ScreenFocus, SessionRef, TicketRefusalReason,
-    WorkspaceTicketBytes,
+    CheckedPage, CommandCall, CommandPiece, CommandReply, ConnectionNumber, ControlRefusal,
+    EventNumber, FollowEnd, FramingError, PageEnd, PageRequest, RequestId, RouterFrame,
+    ScreenFocus, SessionRef, StreamRefusal, TicketRefusalReason, WorkspaceTicketBytes,
 };
 
 use crate::tls_pin_hook::{HandshakeProof, PresentationRefusal};
@@ -45,6 +45,32 @@ pub enum GatewayCommand {
     /// Present a refreshed workspace ticket on the current connection.
     /// Reads already admitted keep the grant they were admitted under.
     RefreshWorkspaceTicket(WorkspaceTicketBytes),
+    /// Send one command call up on its own command stream, on `connection`
+    /// only (M4). Sent at most once: a send for a connection that is not the
+    /// current one admitting reads is never made, and nothing is sent again
+    /// on a later connection (R42).
+    SendCommandCall {
+        connection: ConnectionNumber,
+        call: CommandCall,
+    },
+    /// As `SendCommandCall`, for one piece of an open stage (R50).
+    SendCommandPiece {
+        connection: ConnectionNumber,
+        piece: CommandPiece,
+    },
+}
+
+/// Why a command call or piece has no reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandStreamFailure {
+    /// Never sent: the connection it named is not the current one admitting
+    /// reads, or the link already holds the most sends. Nothing left.
+    NotSent,
+    /// Refused at its stream's header: the call never reached the daemon.
+    Refused(StreamRefusal),
+    /// The stream ended with no reply (reset, finished early, or a frame
+    /// that failed its check): the call may have reached the daemon.
+    Cut,
 }
 
 /// What the link hands back to the shim.
@@ -113,5 +139,17 @@ pub enum GatewayOutput {
     PeerIdentityNotCurrent {
         connection: ConnectionNumber,
         reason: PeerIdentityNotCurrent,
+    },
+    /// A command call's or piece's one reply, from the connection it was
+    /// sent on (M4).
+    CommandReply {
+        connection: ConnectionNumber,
+        reply: CommandReply,
+    },
+    /// A command call or piece that has no reply, and why.
+    CommandStreamFailed {
+        connection: ConnectionNumber,
+        request: RequestId,
+        failure: CommandStreamFailure,
     },
 }

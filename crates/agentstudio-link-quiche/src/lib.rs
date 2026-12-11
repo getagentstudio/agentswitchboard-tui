@@ -33,6 +33,8 @@ pub use daemon_link::{
     ScriptedSource, SourceEvent, SourcePage,
 };
 pub use daemon_link_stats::{DaemonStats, HistoryWrite, PageFinish};
+pub use daemon_source::{CommandAnswer, CommandKey};
+pub use gateway_link::{COMMAND_SENDS_HELD_MAX, command_stream_urgency};
 pub use gateway_link::{GatewayLink, GatewayStats, HELD_FLOOR_REFUSALS_MAX, LocalWakePageRead};
 pub use introduced_dial::{IntroducedDial, connect_gateway_introduced};
 pub use link_clock::{
@@ -50,7 +52,7 @@ pub use quiche_peers::{
     DaemonHandle, DaemonServer, DaemonSide, GatewayHandle, GatewaySide, connect_gateway,
     start_daemon,
 };
-pub use shim_messages::{GatewayCommand, GatewayOutput};
+pub use shim_messages::{CommandStreamFailure, GatewayCommand, GatewayOutput};
 pub use tls_identity_files::{TlsIdentityFiles, write_tls_identity};
 pub use tls_pin_hook::{
     HandshakeProof, IntroductionGate, KeyDigest, PinVerdict, PinVerifierHook, PresentationRefusal,

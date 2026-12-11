@@ -366,6 +366,8 @@ const generated = [
   "export const SessionFocusResult = LocalSessionFocusResult;",
   "export const PluginFocusRequest = LocalPluginFocusRequest;",
   "export const PluginFocusResponse = LocalPluginFocusResponse;",
+  "export const SessionCommandOutcome = LocalSessionCommandOutcome;",
+  "export const SessionCommandResult = LocalSessionCommandResult;",
 ].join("\n");
 
 // Generate effect-free plugin RPC/event contract from Rust local-frames.json (R25).

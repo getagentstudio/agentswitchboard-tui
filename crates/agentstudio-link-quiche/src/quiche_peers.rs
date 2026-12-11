@@ -353,6 +353,14 @@ impl DaemonSide {
         stats.peak_tracked_bytes = stats.peak_tracked_bytes.max(current.peak_tracked_bytes);
         stats.refused_versions = stats.refused_versions.max(current.refused_versions);
         stats.refused_commands = stats.refused_commands.max(current.refused_commands);
+        stats.command_calls_taken = stats.command_calls_taken.max(current.command_calls_taken);
+        stats.command_pieces_taken = stats.command_pieces_taken.max(current.command_pieces_taken);
+        stats.commands_refused_at_admission = stats
+            .commands_refused_at_admission
+            .max(current.commands_refused_at_admission);
+        stats.command_replies_written = stats
+            .command_replies_written
+            .max(current.command_replies_written);
         stats.stale_frames_dropped = stats.stale_frames_dropped.max(current.stale_frames_dropped);
         stats.follows_cut_off = stats.follows_cut_off.max(current.follows_cut_off);
         stats.follows_opened = stats.follows_opened.max(current.follows_opened);

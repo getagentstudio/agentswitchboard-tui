@@ -1,3 +1,4 @@
+use agentstudio_link_wire::wire_limits::STAGE_PIECE_MAX_BYTES;
 use uuid::Uuid;
 
 use super::*;
@@ -76,6 +77,44 @@ fn pieces_cover_the_body_in_order_at_most_16_kib_then_finalize() {
         }
     );
     assert_eq!(machine.piece_taken(command(1)), None);
+}
+
+#[test]
+fn a_text_stage_hands_out_its_pieces_on_character_boundaries() {
+    // A three-byte character straddles the first 16 KiB cut.
+    let mut text = "a".repeat(STAGE_PIECE_MAX_BYTES - 2);
+    text.push('€');
+    text.push_str(&"b".repeat(COMMAND_INLINE_MAX_BYTES));
+    let mut machine = StageUploadMachine::new(64 * MIB);
+    machine
+        .reserve_planned(command(1), session("a"), StagePiecePlan::for_text(&text))
+        .unwrap();
+    assert_eq!(machine.reserved_bytes(), text.len());
+    let mut step = machine
+        .begun(
+            command(1),
+            "stage-1".to_owned(),
+            Duration::from_secs(60),
+            LinkInstant::from_millis(0),
+        )
+        .unwrap();
+    let mut pieces = Vec::new();
+    while let CallStep::StagePiece { offset, len, .. } = step {
+        pieces.push((offset, len));
+        step = machine.piece_taken(command(1)).unwrap();
+    }
+    assert_eq!(
+        pieces[0],
+        (0, STAGE_PIECE_MAX_BYTES - 2),
+        "stepped back off '€'"
+    );
+    assert_eq!(pieces[1].0, STAGE_PIECE_MAX_BYTES - 2);
+    for (offset, len) in &pieces {
+        assert!(text.get(*offset..offset + len).is_some(), "whole text");
+    }
+    let (last_offset, last_len) = pieces[pieces.len() - 1];
+    assert_eq!(last_offset + last_len, text.len());
+    assert!(matches!(step, CallStep::StageFinalize { .. }));
 }
 
 #[test]

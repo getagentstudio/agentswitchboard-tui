@@ -20,8 +20,9 @@ use tokio_util::sync::CancellationToken;
 
 use agentstudio_gateway_contract::{
     local_gateway_wire::{
-        EnvelopeCode, EnvelopeError, EnvelopeRefusal, REQUEST_BYTES, RESPONSE_BYTES, RequestId,
-        TextContent, ToolRequest, ToolResponse, ToolResult, VERSION_HEADER, WIRE_VERSION,
+        COMMAND_REQUEST_BYTES, EnvelopeCode, EnvelopeError, EnvelopeRefusal, REQUEST_BYTES,
+        RESPONSE_BYTES, RequestId, TextContent, ToolRequest, ToolResponse, ToolResult,
+        VERSION_HEADER, WIRE_VERSION,
     },
     session_contract::{EndpointRef, InspectArguments, ObserveArguments, SessionRef},
     session_focus_wire::SessionFocusArguments,
@@ -34,6 +35,7 @@ use agentstudio_gateway_contract::{
 
 use super::{
     GatewayResponse,
+    driving_routes::{SUBMIT_TOOL, driving_call},
     observation_response::{ObservationLimits, encode_observation},
     observation_tap::tap_observation,
 };
@@ -280,18 +282,20 @@ async fn dispatch<Source: SessionSource + 'static>(
     if parts.method != Method::POST || parts.uri.path() != "/mcp" {
         return refusal(EnvelopeCode::InvalidFrame);
     }
+    // Only `session_command_submit` may pass `REQUEST_BYTES` (a prompt of up to 4 MiB, M4);
+    // every other request, and anything unreadable, stays refused past it.
     if parts
         .headers
         .get(hyper::header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
-        .is_some_and(|length| length > REQUEST_BYTES as u64)
+        .is_some_and(|length| length > COMMAND_REQUEST_BYTES as u64)
     {
         return refusal(EnvelopeCode::FrameTooLarge);
     }
     let collected = match time::timeout(
         Duration::from_secs(5),
-        Limited::new(body, REQUEST_BYTES).collect(),
+        Limited::new(body, COMMAND_REQUEST_BYTES).collect(),
     )
     .await
     {
@@ -301,7 +305,15 @@ async fn dispatch<Source: SessionSource + 'static>(
         }
         _ => return refusal(EnvelopeCode::InvalidFrame),
     };
-    let Ok(request) = serde_json::from_slice::<ToolRequest<Box<RawValue>>>(&collected) else {
+    let parsed = serde_json::from_slice::<ToolRequest<Box<RawValue>>>(&collected);
+    if collected.len() > REQUEST_BYTES
+        && !parsed
+            .as_ref()
+            .is_ok_and(|request| request.params.name == SUBMIT_TOOL)
+    {
+        return refusal(EnvelopeCode::FrameTooLarge);
+    }
+    let Ok(request) = parsed else {
         return refusal(EnvelopeCode::InvalidFrame);
     };
     if request.jsonrpc != "2.0" || request.method != "tools/call" {
@@ -462,7 +474,17 @@ async fn dispatch<Source: SessionSource + 'static>(
             }
             encode_tool_response(id, pages.counters(), false)
         }
-        _ => refusal(EnvelopeCode::ScopeDenied),
+        name => match driving_call(name, &params.arguments, scope) {
+            Some(Ok(call)) => {
+                eprintln!("gateway-dispatch tool={name} request={id:?}");
+                match source.drive(call).await {
+                    Ok(result) => encode_tool_response(id, result, false),
+                    Err(error) => encode_source_error(id, error),
+                }
+            }
+            Some(Err(code)) => refusal(code),
+            None => refusal(EnvelopeCode::ScopeDenied),
+        },
     }
 }
 

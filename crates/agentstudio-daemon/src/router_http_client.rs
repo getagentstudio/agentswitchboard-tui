@@ -4,7 +4,8 @@
 //! Router sees its reader go (M10). Every call carries the gateway's
 //! workspace ticket as `Authorization: SwitchboardTicket <token>`, so the
 //! Router verifies it again itself (R2), and the link connection's reader id
-//! as `mcp-session-id`, so the Router's page pins outlive one request.
+//! as `mcp-session-id`, so the Router's page pins outlive one request. The
+//! session command tools (M4) go over the same transport, each called once.
 //!
 //! Replies are kept as the Router's own bytes: a unary call's structured
 //! content and each follow frame are handed on as received, never re-encoded
@@ -55,6 +56,33 @@ impl RouterReadTool {
             Self::Search => "session_read_search",
             Self::WaitingApprovals => "session_read_waiting_approvals",
             Self::Follow => "session_read_follow",
+        }
+    }
+}
+
+/// The session command tools the daemon calls (M4, gw/DEL-05): one call
+/// each, never sent again, so a command acts at most once (R42).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouterCommandTool {
+    Submit,
+    StageBegin,
+    StageAppend,
+    StageFinalize,
+    StageCancel,
+    Status,
+    BodyRange,
+}
+
+impl RouterCommandTool {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Submit => "session_command_submit",
+            Self::StageBegin => "session_command_stage_begin",
+            Self::StageAppend => "session_command_stage_append",
+            Self::StageFinalize => "session_command_stage_finalize",
+            Self::StageCancel => "session_command_stage_cancel",
+            Self::Status => "session_command_status",
+            Self::BodyRange => "session_command_body_range",
         }
     }
 }
@@ -262,7 +290,29 @@ impl RouterHttpClient {
         credential: &RouterCredential,
         reader: &ReaderSessionId,
     ) -> Result<ToolReply, RouterCallError> {
-        let (response, _driver) = self.send(tool, arguments, credential, reader).await?;
+        self.unary(tool.name(), arguments, credential, reader).await
+    }
+
+    /// Calls a command tool once with `arguments` (the Router's request
+    /// object), on the same transport as a unary read: nothing retries it.
+    pub async fn call_command(
+        &self,
+        tool: RouterCommandTool,
+        arguments: &serde_json::Value,
+        credential: &RouterCredential,
+        reader: &ReaderSessionId,
+    ) -> Result<ToolReply, RouterCallError> {
+        self.unary(tool.name(), arguments, credential, reader).await
+    }
+
+    async fn unary(
+        &self,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+        credential: &RouterCredential,
+        reader: &ReaderSessionId,
+    ) -> Result<ToolReply, RouterCallError> {
+        let (response, _driver) = self.send(tool_name, arguments, credential, reader).await?;
         let body = Limited::new(response.into_body(), MAX_UNARY_REPLY_BYTES)
             .collect()
             .await
@@ -279,7 +329,7 @@ impl RouterHttpClient {
         reader: &ReaderSessionId,
     ) -> Result<FollowReply, RouterCallError> {
         let (response, driver) = self
-            .send(RouterReadTool::Follow, arguments, credential, reader)
+            .send(RouterReadTool::Follow.name(), arguments, credential, reader)
             .await?;
         let event_stream = response
             .headers()
@@ -304,7 +354,7 @@ impl RouterHttpClient {
 
     async fn send(
         &self,
-        tool: RouterReadTool,
+        tool_name: &str,
         arguments: &serde_json::Value,
         credential: &RouterCredential,
         reader: &ReaderSessionId,
@@ -322,7 +372,7 @@ impl RouterHttpClient {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": { "name": tool.name(), "arguments": arguments },
+            "params": { "name": tool_name, "arguments": arguments },
         });
         let request = Request::post(ROUTER_SESSION_PATH)
             .header(header::HOST, self.address.to_string())

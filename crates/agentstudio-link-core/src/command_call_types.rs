@@ -218,6 +218,8 @@ pub enum SubmitRefusal {
     TooManyStages,
     #[error("no room reserved for this stage")]
     NoRoom,
+    #[error("a prompt within the inline bound goes inline, not in pieces")]
+    InlineSized,
 }
 
 /// Why a status question is not asked.

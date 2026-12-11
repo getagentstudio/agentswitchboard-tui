@@ -349,3 +349,45 @@ fn an_answer_that_does_not_fit_its_step_changes_nothing() {
         Err(AnswerRefusal::UnknownCall)
     );
 }
+
+#[test]
+fn a_staged_text_prompt_goes_in_pieces_cut_on_its_characters_and_an_inline_one_is_refused() {
+    let mut machine = connected();
+    assert_eq!(
+        machine.submit_staged(
+            command(1),
+            session(),
+            StagePiecePlan::for_text("short"),
+            ContentFingerprint(1),
+        ),
+        Err(SubmitRefusal::InlineSized)
+    );
+    assert_eq!(machine.live_commands(), 0, "nothing was taken");
+    let text = "é".repeat(COMMAND_INLINE_MAX_BYTES);
+    machine
+        .submit_staged(
+            command(2),
+            session(),
+            StagePiecePlan::for_text(&text),
+            ContentFingerprint(2),
+        )
+        .unwrap();
+    let begin = machine.next_call(at(0)).unwrap();
+    assert_eq!(
+        begin.step,
+        CallStep::StageBegin {
+            body_bytes: text.len()
+        }
+    );
+    let staging = CallAnswer::Staging {
+        stage_id: "stage-1".to_owned(),
+        expires_in: Duration::from_secs(60),
+    };
+    machine.on_answer(begin.call, staging, at(1)).unwrap();
+    let first = machine.next_call(at(2)).unwrap();
+    // 16 KiB is even, so two-byte characters fill it exactly.
+    assert!(matches!(
+        first.step,
+        CallStep::StagePiece { offset: 0, len, .. } if len == 16 * 1024
+    ));
+}

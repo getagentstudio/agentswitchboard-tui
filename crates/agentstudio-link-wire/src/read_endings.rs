@@ -135,8 +135,10 @@ pub enum ControlRefusal {
 /// Refusals of a whole stream at its opening header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamRefusal {
-    /// The command stream kind is reserved; M3 accepts no command (R17).
-    CommandStreamReservedInM3,
+    /// Every upward command slot is taken (`UPWARD_STREAM_SLOTS`): the
+    /// command on this stream never reached the daemon (M4; the code M3 sent
+    /// for every command stream).
+    CommandStreamsFull,
     /// The stream names an application this link does not carry.
     UnknownApplication,
     /// The stream opened before the control hello was accepted.

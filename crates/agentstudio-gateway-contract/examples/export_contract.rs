@@ -12,6 +12,10 @@ use agentstudio_gateway_contract::{
         PluginHitContextRequest, PluginHitContextResponse, PluginOpenHitRequest,
         PluginOpenHitResponse, PluginSearchOpenEvent, PluginSearchRequest, PluginSearchResponse,
     },
+    session_command_wire::{
+        SessionBodyRangeArguments, SessionCommandArguments, SessionCommandResult,
+        SessionCommandStatusArguments,
+    },
     session_contract::InspectResult,
     session_focus_wire::{
         PluginFocusRequest, PluginFocusResponse, SessionFocusArguments, SessionFocusResult,
@@ -66,6 +70,10 @@ struct LocalFrameSchemas {
     session_focus_result: SessionFocusResult,
     plugin_focus_request: PluginFocusRequest,
     plugin_focus_response: PluginFocusResponse,
+    session_command_arguments: SessionCommandArguments,
+    session_command_status_arguments: SessionCommandStatusArguments,
+    session_body_range_arguments: SessionBodyRangeArguments,
+    session_command_result: SessionCommandResult,
 }
 
 fn main() -> Result<(), serde_json::Error> {

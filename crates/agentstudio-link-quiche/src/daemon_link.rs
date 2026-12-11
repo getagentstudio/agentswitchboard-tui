@@ -1,7 +1,7 @@
 //! The daemon side of the link (M9 with M8): it accepts the gateway's
-//! streams, refuses a wire version it does not serve before any read, refuses
-//! every command stream (M3), and lets the offer machine be the only code
-//! that chooses what to write.
+//! streams, refuses a wire version it does not serve before any read, serves
+//! each command stream's one call (M4, `daemon_command_streams`), and lets the
+//! offer machine be the only code that chooses what to write.
 //!
 //! A scripted source stands in for the Router: it answers pages, gives a
 //! follow's backlog and counts every read it starts and every read cancelled.
@@ -34,8 +34,13 @@ enum DaemonStream {
     Control(LinkFrameDecoder),
     AwaitingPageRequest(LinkFrameDecoder),
     AwaitingFollowRequest(LinkFrameDecoder),
+    /// A command stream before its one call or piece arrived (M4).
+    AwaitingCommand(LinkFrameDecoder),
     ServingPage(RequestId),
     ServingFollow,
+    /// A command stream whose call is with the source or whose reply is
+    /// being written.
+    ServingCommand(RequestId),
     Refused,
 }
 
@@ -77,6 +82,8 @@ pub struct DaemonLink {
     awaiting_answer: BTreeSet<u64>,
     /// Reads and follows stopped since the source was last told.
     upstream_cancels: Vec<UpstreamCancel>,
+    /// Command streams whose source answers later, by `AnswerCommand`.
+    awaiting_command: BTreeSet<u64>,
 }
 
 impl DaemonLink {
@@ -113,6 +120,7 @@ impl DaemonLink {
             serial: LinkSerial(0),
             awaiting_answer: BTreeSet::new(),
             upstream_cancels: Vec::new(),
+            awaiting_command: BTreeSet::new(),
         }
     }
 
@@ -144,7 +152,8 @@ impl DaemonLink {
                 DaemonStream::Opening(decoder)
                 | DaemonStream::Control(decoder)
                 | DaemonStream::AwaitingPageRequest(decoder)
-                | DaemonStream::AwaitingFollowRequest(decoder) => decoder.tracked_bytes(),
+                | DaemonStream::AwaitingFollowRequest(decoder)
+                | DaemonStream::AwaitingCommand(decoder) => decoder.tracked_bytes(),
                 _ => 0,
             })
             .sum();
@@ -165,6 +174,7 @@ impl DaemonLink {
         };
         self.streams.len() * map_entry_bytes::<u64, DaemonStream>()
             + self.finish_after_drain.len() * map_entry_bytes::<u64, ()>()
+            + self.awaiting_command.len() * map_entry_bytes::<u64, ()>()
             + self.page_sessions.len() * map_entry_bytes::<u64, SessionRef>()
             + sessions(&mut self.page_sessions.values())
             + self.follow_lanes.len() * map_entry_bytes::<SessionRef, (u64, u64)>()
@@ -241,6 +251,12 @@ impl DaemonLink {
             (DaemonStream::AwaitingFollowRequest(_), LinkMessage::FollowRequest(request)) => {
                 self.follow_request(stream_id, request, transport, source);
             }
+            (DaemonStream::AwaitingCommand(_), LinkMessage::CommandCall(call)) => {
+                self.command_call(stream_id, call, source);
+            }
+            (DaemonStream::AwaitingCommand(_), LinkMessage::CommandPiece(piece)) => {
+                self.command_piece(stream_id, piece, source);
+            }
             (state, _) => {
                 self.streams.insert(stream_id, state);
             }
@@ -258,14 +274,7 @@ impl DaemonLink {
         let ApplicationTag::Sessions = header.application;
         match header.kind {
             StreamKind::Command => {
-                // M3 accepts no command: refused, counted, nothing changes.
-                let _ = self.offers.open_lane(stream_id, StreamKind::Command, None);
-                self.stats.refused_commands = self.offers.refused_commands();
-                self.refuse_stream(
-                    stream_id,
-                    StreamRefusal::CommandStreamReservedInM3,
-                    transport,
-                );
+                self.command_stream_opened(stream_id, decoder, hello_done, transport);
             }
             StreamKind::Control => {
                 self.streams
@@ -518,3 +527,6 @@ mod daemon_ticket_gate;
 
 #[path = "daemon_source_hooks.rs"]
 mod daemon_source_hooks;
+
+#[path = "daemon_command_streams.rs"]
+mod daemon_command_streams;

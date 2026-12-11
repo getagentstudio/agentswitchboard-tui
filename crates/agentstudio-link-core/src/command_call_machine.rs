@@ -25,15 +25,16 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use agentstudio_link_wire::wire_limits::COMMAND_CALL_LIMIT;
+use agentstudio_link_wire::wire_limits::{COMMAND_CALL_LIMIT, COMMAND_INLINE_MAX_BYTES};
 use agentstudio_link_wire::wire_messages::MAX_SESSION_ID_BYTES;
-use agentstudio_link_wire::{MAX_STAGE_ID_BYTES, RequestId, SessionRef};
+use agentstudio_link_wire::{CommandPriority, MAX_STAGE_ID_BYTES, RequestId, SessionRef};
 
 use crate::command_call_types::{
     CallStep, CommandAction, CommandEffect, CommandId, CommandSettlement, CommandState,
     ContentFingerprint, OutboundCall, StatusAskRefusal, SubmitRefusal, UnknownCause,
 };
 use crate::link_instant::LinkInstant;
+use crate::stage_piece_plan::StagePiecePlan;
 use crate::stage_upload_machine::{StageCancelOutcome, StageRefusal, StageUploadMachine};
 use crate::upward_call_queue::{QueuedCall, UpwardCallQueue};
 
@@ -125,6 +126,16 @@ impl CommandCallMachine {
         self.calls.len()
     }
 
+    /// The rank of the call `next_call` would take now, if any (R49): a
+    /// caller holding back its last upward slot for rank 1 reads it first.
+    pub fn next_call_priority(&self) -> Option<CommandPriority> {
+        if self.connected {
+            self.queue.next_priority()
+        } else {
+            None
+        }
+    }
+
     /// The memory the machine holds, stage records included; the stages'
     /// reserved body room is `stages().reserved_bytes()`.
     pub fn tracked_bytes(&self) -> usize {
@@ -144,6 +155,40 @@ impl CommandCallMachine {
         action: CommandAction,
         fingerprint: ContentFingerprint,
     ) -> Result<Vec<CommandEffect>, SubmitRefusal> {
+        let plan = match action {
+            CommandAction::Prompt { body_bytes } => Some(StagePiecePlan::Fixed { body_bytes }),
+            CommandAction::Interrupt | CommandAction::BodyRange => None,
+        };
+        self.take(command_id, session, action, fingerprint, plan)
+    }
+
+    /// A prompt sent in pieces cut as `plan` says (a text body on its
+    /// character boundaries, as the Router's append takes it). Refused as
+    /// `InlineSized` when the body fits inline.
+    pub fn submit_staged(
+        &mut self,
+        command_id: CommandId,
+        session: SessionRef,
+        plan: StagePiecePlan,
+        fingerprint: ContentFingerprint,
+    ) -> Result<Vec<CommandEffect>, SubmitRefusal> {
+        let action = CommandAction::Prompt {
+            body_bytes: plan.body_bytes(),
+        };
+        if plan.body_bytes() <= COMMAND_INLINE_MAX_BYTES {
+            return Err(SubmitRefusal::InlineSized);
+        }
+        self.take(command_id, session, action, fingerprint, Some(plan))
+    }
+
+    fn take(
+        &mut self,
+        command_id: CommandId,
+        session: SessionRef,
+        action: CommandAction,
+        fingerprint: ContentFingerprint,
+        plan: Option<StagePiecePlan>,
+    ) -> Result<Vec<CommandEffect>, SubmitRefusal> {
         if let Some(record) = self.commands.get(&command_id) {
             let same = record.fingerprint == fingerprint
                 && record.session == session
@@ -160,18 +205,22 @@ impl CommandCallMachine {
         if self.commands.len() >= MAX_LIVE_COMMANDS {
             return Err(SubmitRefusal::TooManyCommands);
         }
-        let step = match action {
-            CommandAction::Prompt { body_bytes: 0 } => return Err(SubmitRefusal::EmptyPrompt),
-            CommandAction::Prompt { body_bytes } => {
-                match self.stages.reserve(command_id, session.clone(), body_bytes) {
+        let step = match (action, plan) {
+            (CommandAction::Prompt { body_bytes: 0 }, _) => return Err(SubmitRefusal::EmptyPrompt),
+            (CommandAction::Prompt { body_bytes }, plan) => {
+                let plan = plan.unwrap_or(StagePiecePlan::Fixed { body_bytes });
+                match self
+                    .stages
+                    .reserve_planned(command_id, session.clone(), plan)
+                {
                     Ok(begin) => begin,
                     Err(StageRefusal::InlineSized) => CallStep::Submit,
                     Err(StageRefusal::TooManyStages) => return Err(SubmitRefusal::TooManyStages),
                     Err(StageRefusal::NoRoom) => return Err(SubmitRefusal::NoRoom),
                 }
             }
-            CommandAction::Interrupt => CallStep::Interrupt,
-            CommandAction::BodyRange => CallStep::BodyRange,
+            (CommandAction::Interrupt, _) => CallStep::Interrupt,
+            (CommandAction::BodyRange, _) => CallStep::BodyRange,
         };
         self.commands.insert(
             command_id,

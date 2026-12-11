@@ -8,6 +8,10 @@ use crate::observation_records::{
 pub const VERSION_HEADER: &str = "agentstudio-wire-version";
 pub const WIRE_VERSION: &str = "1";
 pub const REQUEST_BYTES: usize = 256 * 1024;
+/// The larger request bound of `session_command_submit` alone (M4): a prompt of up to 4 MiB of
+/// text, the waiting list's per-session size (A18), with room for its JSON. A candidate until
+/// A34 measures each side's reservation; every other tool keeps `REQUEST_BYTES`.
+pub const COMMAND_REQUEST_BYTES: usize = 4 * 1024 * 1024 + 64 * 1024;
 pub const RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_ITEM_FRAME_BYTES: usize = 512 * 1024;
 pub const SSE_DATA_BYTES: usize = MAX_ITEM_FRAME_BYTES;

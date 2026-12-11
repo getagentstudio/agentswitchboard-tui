@@ -80,6 +80,7 @@ dependencies = [
  "agentstudio-link-quiche",
  "agentstudio-link-wire",
  "agentstudio-test-support",
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
  "central-link-protocol",

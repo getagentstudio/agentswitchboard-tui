@@ -287,7 +287,7 @@ fn link_messages(tc: &TestCase) -> LinkMessage {
         }),
         4 => LinkMessage::Switch(tc.draw(screen_focuses())),
         5 => LinkMessage::StreamRefused(tc.draw(gs::sampled_from(vec![
-            StreamRefusal::CommandStreamReservedInM3,
+            StreamRefusal::CommandStreamsFull,
             StreamRefusal::UnknownApplication,
             StreamRefusal::BeforeHello,
             StreamRefusal::TicketRequired,
@@ -376,9 +376,7 @@ fn frame_labels(frame: &LinkFrame) -> Vec<&'static str> {
             labels
         }
         LinkMessage::StreamRefused(refusal) => vec![match refusal {
-            StreamRefusal::CommandStreamReservedInM3 => {
-                "stream refused: command stream reserved in M3"
-            }
+            StreamRefusal::CommandStreamsFull => "stream refused: command stream reserved in M3",
             StreamRefusal::UnknownApplication => "stream refused: unknown application",
             StreamRefusal::BeforeHello => "stream refused: before hello",
             StreamRefusal::TicketRequired => "stream refused: ticket required",

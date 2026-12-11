@@ -18,9 +18,10 @@ use super::{
     read_clock::ReadClock,
 };
 use crate::session::session_source::{
-    ObservationStream, SessionSource, SessionSourceError, SourcePageOutcome, SourcePageRequest,
-    SourceReadError, SourceSearchRequest, SourceSearchResult,
+    DrivingCall, ObservationStream, SessionSource, SessionSourceError, SourcePageOutcome,
+    SourcePageRequest, SourceReadError, SourceSearchRequest, SourceSearchResult,
 };
+use agentstudio_gateway_contract::session_command_wire::SessionCommandResult;
 use agentstudio_gateway_contract::{
     observation_records::{
         Cursor, EndReason, GapReason, OrderedRecord, RawRouterItem, ResultReason,
@@ -32,6 +33,7 @@ use agentstudio_gateway_contract::{
     },
     session_read_wire::{DecimalPosition, SearchHit, SearchHitRef, SessionPosition},
 };
+use fixture_driving::FixtureCommands;
 use serde_json::value::RawValue;
 
 pub const FIXTURE_SESSION_ID: &str = "ses_fixture";
@@ -49,6 +51,8 @@ pub struct FixtureSessionSource {
     live_script: Mutex<VecDeque<Vec<Box<RawValue>>>>,
     reads_started: AtomicU64,
     reads_cancelled: Arc<AtomicU64>,
+    /// The driving tools' answers, by command id (`fixture_driving`).
+    commands: FixtureCommands,
 }
 
 struct FixtureState {
@@ -159,6 +163,7 @@ impl FixtureSessionSource {
             live_script: Mutex::new(VecDeque::new()),
             reads_started: AtomicU64::new(0),
             reads_cancelled: Arc::new(AtomicU64::new(0)),
+            commands: FixtureCommands::default(),
         }
     }
 
@@ -208,29 +213,8 @@ impl FixtureSessionSource {
     }
 
     pub fn append_notice(&self, text: String) -> Result<(), SessionSourceError> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| SessionSourceError::Unavailable)?;
-        state.cursor.sequence = state
-            .cursor
-            .sequence
-            .checked_add(1)
-            .ok_or(SessionSourceError::Unavailable)?;
-        let cursor = state.cursor;
-        let record = record(
-            cursor.sequence,
-            &format!("msg_fixture_{}_{}", cursor.epoch, cursor.sequence),
-            TranscriptItemKind::Notice,
-            &text,
-        );
-        state.retained.push(record.clone());
-        let _ = self.live.send(FixtureUpdate::Item { cursor, record });
-        eprintln!(
-            "fixture-published epoch={} sequence={}",
-            cursor.epoch, cursor.sequence
-        );
-        Ok(())
+        self.append_message(TranscriptItemKind::Notice, &text)
+            .map(|_| ())
     }
 
     /// Publish the next scripted live batch. Returns `false` when the script is spent.
@@ -522,6 +506,10 @@ impl SessionSource for Arc<FixtureSessionSource> {
             truncated: matched > request.limit,
         })
     }
+
+    async fn drive(&self, call: DrivingCall) -> Result<SessionCommandResult, SessionSourceError> {
+        self.drive_fixture(call)
+    }
 }
 
 struct FixtureSubscription {
@@ -565,6 +553,9 @@ fn record(sequence: u64, item_id: &str, kind: TranscriptItemKind, text: &str) ->
         },
     }
 }
+
+#[path = "fixture_driving.rs"]
+mod fixture_driving;
 
 #[cfg(test)]
 #[path = "fixture_session_source_test.rs"]

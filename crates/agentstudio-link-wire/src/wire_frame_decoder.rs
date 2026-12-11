@@ -400,7 +400,7 @@ fn decode_message(
         },
         TAG_SWITCH => LinkMessage::Switch(envelope.focus()?),
         TAG_STREAM_REFUSED => LinkMessage::StreamRefused(match envelope.u8()? {
-            1 => StreamRefusal::CommandStreamReservedInM3,
+            1 => StreamRefusal::CommandStreamsFull,
             2 => StreamRefusal::UnknownApplication,
             3 => StreamRefusal::BeforeHello,
             4 => StreamRefusal::TicketRequired,
