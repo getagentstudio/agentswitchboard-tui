@@ -80,12 +80,49 @@ pub enum CommandState {
     Unreachable,
 }
 
+/// The state of a request the Router holds a receipt for, exactly as
+/// session-stream R62 lists it; the gateway keeps no shorter list (R43).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RouterCommandState {
+    Received,
+    Queued,
+    Paused,
+    /// The Router holds an exclusive saved claim; the agent may not have it.
+    Claimed,
+    /// Placed in the history; never reported as "ran".
+    Placed,
+    /// The agent's first output carrying the request is saved.
+    SeenAtAgent,
+    Ended,
+    /// It failed before any effect.
+    FailedBeforeEffect,
+    /// An unresolved claim: no proof either way, never "done" or "not sent".
+    MayHaveHappened,
+    /// The Router refused it and recorded the refusal: a receipt, never "not
+    /// admitted", with the Router's reason.
+    Refused {
+        reason: String,
+    },
+}
+
+impl RouterCommandState {
+    /// True when the receipt proves the request had no effect, so a prompt's
+    /// text goes back to the composer (R44): a recorded refusal, or a
+    /// failure before any effect.
+    pub fn proves_no_effect(&self) -> bool {
+        matches!(self, Self::Refused { .. } | Self::FailedBeforeEffect)
+    }
+}
+
 /// How a command ends. Each is final.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandSettlement {
-    /// The Router saved it: the receipt's event number (a recorded refusal
-    /// is a receipt too, R43).
-    OnRecord { receipt: EventNumber },
+    /// The Router saved it: the receipt's event number and the state it
+    /// holds the request in, a recorded refusal included (R43, R62).
+    OnRecord {
+        receipt: EventNumber,
+        state: RouterCommandState,
+    },
     /// The Router read its log to the end, found no receipt and retired the
     /// request: never admitted afterwards (R43).
     NotAdmitted,
@@ -165,8 +202,12 @@ pub struct OutboundCall {
 /// by the caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallAnswer {
-    /// The Router saved it (inline, finalize, or a status answer).
-    OnRecord { receipt: EventNumber },
+    /// The Router holds a receipt (inline, finalize, or a status answer):
+    /// its event number and the request's state (R43, R62).
+    OnRecord {
+        receipt: EventNumber,
+        state: RouterCommandState,
+    },
     /// Begin answered "staging", never "accepted" (R44): the stage's id and
     /// the expiry the Router set (A36).
     Staging {
@@ -227,6 +268,10 @@ pub enum SubmitRefusal {
 pub enum StatusAskRefusal {
     #[error("no such command")]
     UnknownCommand,
+    /// The command already has `MAX_STATUS_CALLS_PER_COMMAND` questions on
+    /// the link, each still able to settle it; none is dropped to make room.
+    #[error("the command already has the most status questions on the link")]
+    TooManyStatusQuestions,
     #[error("the command's fate is not unknown, or it already ended")]
     NotUnknown,
     #[error("too many commands are held to ask about one more")]

@@ -8,37 +8,45 @@ use agentstudio_link_wire::{CommandRefusalReason, EventNumber};
 use uuid::Uuid;
 
 use super::*;
-use crate::command_call_types::{AnswerRefusal, CallAnswer, StatusAskRefusal};
+use crate::command_call_types::{AnswerRefusal, CallAnswer, RouterCommandState};
 use crate::stage_upload_machine::StagePhase;
+
+pub(super) fn on_record(receipt: EventNumber, state: RouterCommandState) -> CallAnswer {
+    CallAnswer::OnRecord { receipt, state }
+}
 
 const MIB: usize = 1024 * 1024;
 
-fn command(n: u128) -> CommandId {
+pub(super) fn command(n: u128) -> CommandId {
     CommandId(Uuid::from_u128(n))
 }
 
-fn session() -> SessionRef {
+pub(super) fn session() -> SessionRef {
     SessionRef {
         session_id: "a".to_owned(),
         history: 1,
     }
 }
 
-fn at(millis: u64) -> LinkInstant {
+pub(super) fn at(millis: u64) -> LinkInstant {
     LinkInstant::from_millis(millis)
 }
 
-fn prompt(body_bytes: usize) -> CommandAction {
+pub(super) fn prompt(body_bytes: usize) -> CommandAction {
     CommandAction::Prompt { body_bytes }
 }
 
-fn connected() -> CommandCallMachine {
+pub(super) fn connected() -> CommandCallMachine {
     let mut machine = CommandCallMachine::new(64 * MIB);
     machine.connection_up();
     machine
 }
 
-fn submit(machine: &mut CommandCallMachine, n: u128, action: CommandAction) -> Vec<CommandEffect> {
+pub(super) fn submit(
+    machine: &mut CommandCallMachine,
+    n: u128,
+    action: CommandAction,
+) -> Vec<CommandEffect> {
     machine
         .submit(
             command(n),
@@ -126,13 +134,57 @@ fn an_unanswered_call_at_the_bound_gives_the_text_back_and_a_late_receipt_still_
     let receipt = EventNumber(41);
     assert_eq!(
         machine
-            .on_answer(sent.call, CallAnswer::OnRecord { receipt }, at(20_001))
+            .on_answer(
+                sent.call,
+                on_record(receipt, RouterCommandState::Queued),
+                at(20_001)
+            )
             .unwrap(),
         vec![CommandEffect::Settled {
             command_id: command(1),
-            settlement: CommandSettlement::OnRecord { receipt }
+            settlement: CommandSettlement::OnRecord {
+                receipt,
+                state: RouterCommandState::Queued
+            }
         }]
     );
+}
+
+/// Reviewer finding F2 (d450497): a receipt keeps the Router's state, and a
+/// recorded refusal or a failure before any effect gives the text back
+/// while a queued, placed or ended receipt does not (R43, R44, R62).
+#[test]
+fn a_receipt_keeps_its_router_state_and_only_a_no_effect_state_gives_the_text_back() {
+    let refused = RouterCommandState::Refused {
+        reason: "the agent cannot take text mid-turn".to_owned(),
+    };
+    let cases = [
+        (RouterCommandState::Queued, false),
+        (RouterCommandState::Ended, false),
+        (RouterCommandState::MayHaveHappened, false),
+        (refused, true),
+        (RouterCommandState::FailedBeforeEffect, true),
+    ];
+    for (n, (state, text_back)) in (1u128..).zip(cases) {
+        let mut machine = connected();
+        submit(&mut machine, n, prompt(10));
+        let sent = machine.next_call(at(0)).unwrap();
+        let receipt = EventNumber(7);
+        let effects = machine
+            .on_answer(sent.call, on_record(receipt, state.clone()), at(1))
+            .unwrap();
+        let mut expected = Vec::new();
+        if text_back {
+            expected.push(CommandEffect::ReturnTextToComposer {
+                command_id: command(n),
+            });
+        }
+        expected.push(CommandEffect::Settled {
+            command_id: command(n),
+            settlement: CommandSettlement::OnRecord { receipt, state },
+        });
+        assert_eq!(effects, expected);
+    }
 }
 
 #[test]
@@ -291,25 +343,6 @@ fn the_same_id_with_other_content_is_refused_and_with_the_same_content_sends_not
 }
 
 #[test]
-fn the_status_question_answers_cannot_tell_yet_and_unreachable_without_concluding() {
-    let mut machine = connected();
-    submit(&mut machine, 1, prompt(10));
-    machine.next_call(at(0)).unwrap();
-    machine.tick(at(10_000));
-    machine.ask_status(command(1)).unwrap();
-    let asked = machine.next_call(at(10_001)).unwrap();
-    machine
-        .on_answer(asked.call, CallAnswer::CannotTellYet, at(10_002))
-        .unwrap();
-    assert_eq!(machine.state(command(1)), Some(CommandState::CannotTellYet));
-    machine.ask_status(command(1)).unwrap();
-    machine.next_call(at(10_003)).unwrap();
-    machine.tick(at(20_003));
-    assert_eq!(machine.state(command(1)), Some(CommandState::Unreachable));
-    assert_eq!(machine.queued_calls(), 0, "nothing is resent by itself");
-}
-
-#[test]
 fn a_refusal_before_the_router_settles_and_gives_the_text_back() {
     let mut machine = connected();
     submit(&mut machine, 1, prompt(10));
@@ -418,44 +451,4 @@ fn a_short_text_whose_request_escapes_past_the_inline_bound_goes_in_pieces() {
         }
     );
     assert_eq!(machine.stages().reserved_bytes(), text.len());
-}
-
-/// R42, R43: a command the machine never took is asked about once its fate is asked, and only
-/// asked: its one call is the status question, and the answer settles it.
-#[test]
-fn a_command_never_taken_here_is_only_asked_about_and_its_answer_settles_it() {
-    let mut machine = connected();
-
-    machine.ask_status_of(command(7), session()).unwrap();
-    let asked = machine.next_call(at(0)).unwrap();
-    let again = machine.ask_status_of(command(7), session());
-    let effects = machine
-        .on_answer(
-            asked.call,
-            CallAnswer::OnRecord {
-                receipt: EventNumber(42),
-            },
-            at(1),
-        )
-        .unwrap();
-
-    assert_eq!(asked.step, CallStep::Status);
-    assert_eq!(asked.command_id, command(7));
-    assert_eq!(again, Err(StatusAskRefusal::NotUnknown), "already asking");
-    assert!(machine.next_call(at(1)).is_none(), "nothing else goes up");
-    assert_eq!(
-        effects,
-        vec![CommandEffect::Settled {
-            command_id: command(7),
-            settlement: CommandSettlement::OnRecord {
-                receipt: EventNumber(42)
-            },
-        }],
-        "no text comes back for a command whose text is not held"
-    );
-    assert_eq!(
-        machine.ask_status_of(command(7), session()),
-        Err(StatusAskRefusal::NotUnknown),
-        "it ended here"
-    );
 }

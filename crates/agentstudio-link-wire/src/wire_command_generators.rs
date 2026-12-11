@@ -32,6 +32,7 @@ pub(crate) const COMMAND_CODEC_REACH: &[&str] = &[
     "command piece",
     "stage piece of varied bytes at the 16 KiB piece size",
     "stage id of varied characters at its byte limit",
+    "stage id with multi-byte UTF-8 characters",
     "command reply: answered",
     "command reply: answered with a reply at the 512 KiB limit",
     "command reply: refused, not admitted",
@@ -51,13 +52,43 @@ fn drawn_nonempty_length(tc: &TestCase, max: usize) -> usize {
     }
 }
 
-/// A stage id of printable ASCII up to its byte limit, the limit drawn
-/// outright from a seed so it varies by position.
+/// Characters of one to four UTF-8 bytes each, for multi-byte stage ids.
+const MIXED_WIDTH_CHARACTERS: [char; 6] = ['a', 'é', 'ß', '中', '🦀', '€'];
+
+/// A stage id over the bounded text field's whole domain: printable ASCII
+/// up to the byte limit (the limit drawn outright from a seed so it varies
+/// by position), any Unicode text cut back to the byte limit on a
+/// character boundary, or characters of mixed UTF-8 widths filled to as
+/// close to the limit as a whole character allows.
 fn drawn_stage_id(tc: &TestCase) -> String {
-    let len = drawn_length(tc, MAX_STAGE_ID_BYTES);
-    seeded_bytes(tc.draw(gs::integers::<u64>()), len)
-        .into_iter()
-        .map(|byte| char::from(b'!' + byte % 94))
+    match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => {
+            let len = drawn_length(tc, MAX_STAGE_ID_BYTES);
+            seeded_bytes(tc.draw(gs::integers::<u64>()), len)
+                .into_iter()
+                .map(|byte| char::from(b'!' + byte % 94))
+                .collect()
+        }
+        1 => within_stage_id_bytes(tc.draw(gs::text().max_size(MAX_STAGE_ID_BYTES))),
+        _ => within_stage_id_bytes(
+            seeded_bytes(tc.draw(gs::integers::<u64>()), MAX_STAGE_ID_BYTES)
+                .into_iter()
+                .map(|byte| {
+                    MIXED_WIDTH_CHARACTERS[usize::from(byte) % MIXED_WIDTH_CHARACTERS.len()]
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// The longest prefix of `text` whose UTF-8 fits the stage id's byte limit.
+fn within_stage_id_bytes(text: String) -> String {
+    let mut used = 0;
+    text.chars()
+        .take_while(|character| {
+            used += character.len_utf8();
+            used <= MAX_STAGE_ID_BYTES
+        })
         .collect()
 }
 
@@ -136,6 +167,9 @@ pub(crate) fn command_frame_labels(message: &LinkMessage) -> Vec<&'static str> {
             }
             if piece.stage_id.len() == MAX_STAGE_ID_BYTES && is_varied(piece.stage_id.as_bytes()) {
                 labels.push("stage id of varied characters at its byte limit");
+            }
+            if !piece.stage_id.is_ascii() {
+                labels.push("stage id with multi-byte UTF-8 characters");
             }
             labels
         }

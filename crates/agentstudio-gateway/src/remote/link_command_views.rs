@@ -102,7 +102,8 @@ pub(crate) fn settled_outcome(
 ) -> SessionCommandOutcome {
     match (settlement, tool) {
         (CommandSettlement::OnRecord { .. }, DrivingTool::BodyRange) => SessionCommandOutcome::Read,
-        (CommandSettlement::OnRecord { receipt }, DrivingTool::Command) => {
+        // The Router's state for the receipt reaches the screen in its reply, as written.
+        (CommandSettlement::OnRecord { receipt, .. }, DrivingTool::Command) => {
             SessionCommandOutcome::OnRecord { receipt: receipt.0 }
         }
         (CommandSettlement::NotAdmitted, _) => SessionCommandOutcome::NotAdmitted,

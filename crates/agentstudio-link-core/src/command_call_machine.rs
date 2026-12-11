@@ -20,9 +20,9 @@
 //! status questions asked in `command_status_questions`.
 //!
 //! Memory is bounded: at most `MAX_LIVE_COMMANDS` commands not yet ended,
-//! each with a few calls queued and in flight (a piece, its cancel and a
-//! status question at most), and the last `MAX_SETTLED_HISTORY` ended ids,
-//! so a replay of one is refused.
+//! each with a few calls queued and in flight (a send or piece, its cancel,
+//! and at most `MAX_STATUS_CALLS_PER_COMMAND` status questions), and the
+//! last `MAX_SETTLED_HISTORY` ended ids, so a replay of one is refused.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -43,6 +43,11 @@ use crate::upward_call_queue::{QueuedCall, UpwardCallQueue};
 pub const MAX_LIVE_COMMANDS: usize = 64;
 /// Ended command ids kept so a replay of one is refused.
 pub const MAX_SETTLED_HISTORY: usize = 256;
+/// Status questions a command may have on the link at once. Every question
+/// sent is kept until it is answered, the command ends or the link drops,
+/// so a late definitive answer to any of them settles it (R43); a further
+/// question past this is refused, and none already sent is ever dropped.
+pub const MAX_STATUS_CALLS_PER_COMMAND: usize = 4;
 
 /// What the machine holds a command for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,7 +425,8 @@ impl CommandCallMachine {
             };
             match state {
                 CommandState::CheckingStatus { call: asked, .. } if asked == call => {
-                    self.calls.remove(&call);
+                    // Kept on the link: a late definitive answer still
+                    // settles the command (R43, R44).
                     self.set_state(command_id, CommandState::Unreachable);
                 }
                 CommandState::InFlight { call: sent, .. } if sent == call => {
@@ -495,12 +501,12 @@ impl CommandCallMachine {
             self.settled.pop_front();
         }
         let mut effects = Vec::new();
-        let gives_text_back = matches!(
-            settlement,
+        let gives_text_back = match &settlement {
+            CommandSettlement::OnRecord { state, .. } => state.proves_no_effect(),
             CommandSettlement::NotAdmitted
-                | CommandSettlement::Refused(_)
-                | CommandSettlement::Cancelled
-        );
+            | CommandSettlement::Refused(_)
+            | CommandSettlement::Cancelled => true,
+        };
         if is_prompt(record.action) && gives_text_back && !record.text_returned {
             effects.push(CommandEffect::ReturnTextToComposer { command_id });
         }

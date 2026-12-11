@@ -1,143 +1,37 @@
-//! V16's independent side: a scripted Router that stays consistent with
-//! itself (it admits a request at most once, never admits one it retired
-//! or cancelled, and answers status from what it holds), and an oracle
-//! written from the rules (R42–R44, R49, R50), not from the machine's code.
-//! The oracle sees only what crossed the link, the effects and the clock.
+//! V16's oracle, written from the rules (R42–R44, R49, R50, R62), not from
+//! the machine's code. It sees only what crossed the link, the effects, the
+//! clock and what the scripted Router (`v16_router_world.rs`) said.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use agentstudio_link_core::LinkInstant;
 use agentstudio_link_core::{
     CallAnswer, CallStep, CommandAction, CommandEffect, CommandId, CommandSettlement,
+    RouterCommandState,
 };
+use agentstudio_link_core::{LinkInstant, MAX_STATUS_CALLS_PER_COMMAND};
 use agentstudio_link_wire::wire_limits::{
     COMMAND_INLINE_MAX_BYTES, STAGE_EXPIRY_LIMIT, STAGE_PIECE_MAX_BYTES,
 };
-use agentstudio_link_wire::{
-    CommandPriority, CommandRefusalReason, EventNumber, RequestId, SessionRef,
-};
-use hegel::TestCase;
-use hegel::generators as gs;
+use agentstudio_link_wire::{CommandPriority, RequestId, SessionRef};
 
-/// The scripted Router: what it saved, retired and cancelled.
-#[derive(Debug, Default)]
-pub struct RouterWorld {
-    admissions: BTreeMap<CommandId, (u32, EventNumber)>,
-    retired: BTreeSet<CommandId>,
-    cancelled: BTreeSet<CommandId>,
-    next_receipt: u64,
-}
+use crate::v16_router_world::RouterWorld;
 
-impl RouterWorld {
-    /// A request reached the Router: saved once, unless retired or
-    /// cancelled. Every arrival is counted, so a resend shows as a second.
-    pub fn arrive(&mut self, command_id: CommandId) -> Option<EventNumber> {
-        if self.retired.contains(&command_id) || self.cancelled.contains(&command_id) {
-            return None;
-        }
-        self.next_receipt += 1;
-        let receipt = EventNumber(self.next_receipt);
-        let entry = self.admissions.entry(command_id).or_insert((0, receipt));
-        entry.0 += 1;
-        Some(entry.1)
-    }
-
-    pub fn receipt(&self, command_id: CommandId) -> Option<EventNumber> {
-        self.admissions
-            .get(&command_id)
-            .map(|(_, receipt)| *receipt)
-    }
-
-    pub fn retire(&mut self, command_id: CommandId) {
-        self.retired.insert(command_id);
-    }
-
-    pub fn cancel(&mut self, command_id: CommandId) {
-        self.cancelled.insert(command_id);
-    }
-
-    pub fn was_cancelled(&self, command_id: CommandId) -> bool {
-        self.cancelled.contains(&command_id)
-    }
-
-    /// The most times any one request was saved: never more than one.
-    pub fn most_admissions(&self) -> u32 {
-        self.admissions
-            .values()
-            .map(|(count, _)| *count)
-            .max()
-            .unwrap_or(0)
-    }
-
-    /// The Router's answer to one call: the success, or any answer it could
-    /// truthfully give from what it holds.
-    pub fn answer(&mut self, tc: &TestCase, seen: &SeenCall, success: bool) -> CallAnswer {
-        let command_id = seen.command_id;
-        let choice = if success {
-            0
-        } else {
-            tc.draw(gs::integers::<u8>().max_value(3))
-        };
-        let refused = || CallAnswer::Refused(tc.draw(gs::sampled_from(REFUSALS.to_vec())));
-        match &seen.step {
-            CallStep::Submit
-            | CallStep::Interrupt
-            | CallStep::BodyRange
-            | CallStep::StageFinalize { .. } => match choice {
-                0 => self.arrive(command_id).map_or(
-                    CallAnswer::Refused(CommandRefusalReason::BadRequest),
-                    |receipt| CallAnswer::OnRecord { receipt },
-                ),
-                1 => refused(),
-                _ => {
-                    if tc.draw(gs::booleans()) {
-                        self.arrive(command_id);
-                    }
-                    CallAnswer::Unavailable
-                }
-            },
-            CallStep::Status => match (self.receipt(command_id), choice) {
-                (Some(receipt), 0 | 1) => CallAnswer::OnRecord { receipt },
-                (None, 0 | 1) => {
-                    self.retire(command_id);
-                    CallAnswer::NotAdmitted
-                }
-                (_, 2) => CallAnswer::CannotTellYet,
-                _ => CallAnswer::Unavailable,
-            },
-            CallStep::StageBegin { .. } => match choice {
-                0 | 1 => CallAnswer::Staging {
-                    stage_id: format!("stage-{}", command_id.0.as_u128()),
-                    expires_in: Duration::from_secs(
-                        tc.draw(gs::integers::<u64>().min_value(1).max_value(400)),
-                    ),
-                },
-                2 => refused(),
-                _ => CallAnswer::Unavailable,
-            },
-            CallStep::StagePiece { .. } => match choice {
-                0 | 1 => CallAnswer::PieceTaken,
-                2 => refused(),
-                _ => CallAnswer::Unavailable,
-            },
-            CallStep::StageCancel { .. } => match choice {
-                0 | 1 => {
-                    self.cancel(command_id);
-                    CallAnswer::StageCancelled
-                }
-                2 => refused(),
-                _ => CallAnswer::Unavailable,
-            },
-        }
+/// True when the rules give a prompt's text back for this ending: refused,
+/// not admitted, cancelled, or a receipt proving no effect (a recorded
+/// refusal, or a failure before any effect). Written from R43, R44 and
+/// R62, apart from the machine's own rule.
+pub fn ending_gives_text_back(settlement: &CommandSettlement) -> bool {
+    match settlement {
+        CommandSettlement::OnRecord { state, .. } => matches!(
+            state,
+            RouterCommandState::Refused { .. } | RouterCommandState::FailedBeforeEffect
+        ),
+        CommandSettlement::NotAdmitted
+        | CommandSettlement::Refused(_)
+        | CommandSettlement::Cancelled => true,
     }
 }
-
-const REFUSALS: [CommandRefusalReason; 3] = [
-    CommandRefusalReason::NotAdmitted,
-    CommandRefusalReason::BadRequest,
-    CommandRefusalReason::NoRoom,
-];
 
 /// How the rules say an answer ends its call's command, read from the
 /// answer alone (R43, R44, R49): `None` when the answer ends nothing.
@@ -149,8 +43,11 @@ pub fn expected_settlement(step: &CallStep, answer: &CallAnswer) -> Option<Comma
             | CallStep::BodyRange
             | CallStep::Status
             | CallStep::StageFinalize { .. },
-            CallAnswer::OnRecord { receipt },
-        ) => Some(CommandSettlement::OnRecord { receipt: *receipt }),
+            CallAnswer::OnRecord { receipt, state },
+        ) => Some(CommandSettlement::OnRecord {
+            receipt: *receipt,
+            state: state.clone(),
+        }),
         (CallStep::Status, CallAnswer::NotAdmitted) => Some(CommandSettlement::NotAdmitted),
         (CallStep::StageCancel { .. }, CallAnswer::StageCancelled) => {
             Some(CommandSettlement::Cancelled)
@@ -225,6 +122,15 @@ pub struct CommandOracle {
 }
 
 impl CommandOracle {
+    /// The command's status questions seen on this connection and not yet
+    /// answered: each can still settle it.
+    pub fn status_questions_on_link(&self, command_id: CommandId) -> usize {
+        self.in_flight
+            .values()
+            .filter(|seen| seen.command_id == command_id && seen.step == CallStep::Status)
+            .count()
+    }
+
     pub fn sent_any(&self, command_id: CommandId) -> bool {
         self.sent.iter().any(|(sent, _)| *sent == command_id)
     }
@@ -382,6 +288,14 @@ impl CommandOracle {
             | CallStep::Status
             | CallStep::StageCancel { .. } => {}
         }
+        if *step == CallStep::Status {
+            // Every earlier question stays answerable; the cap is kept by
+            // refusing to ask, so a question past it is never sent.
+            assert!(
+                self.status_questions_on_link(command_id) < MAX_STATUS_CALLS_PER_COMMAND,
+                "a status question was sent past the cap"
+            );
+        }
         self.in_flight.insert(
             call,
             SeenCall {
@@ -424,21 +338,84 @@ impl CommandOracle {
     }
 
     /// The clock reached `now`: sends past their bound leave their command
-    /// unknown; a status question past its bound is gone.
+    /// unknown. Every call past its bound, a status question included, stays
+    /// on the link, so its late answer is still delivered (R43, R44).
     pub fn observe_clock(&mut self, now: LinkInstant) {
-        let mut timed_out_status = Vec::new();
-        for (call, seen) in &mut self.in_flight {
+        for seen in self.in_flight.values_mut() {
             if !seen.timed_out && now.has_reached(seen.deadline) {
                 seen.timed_out = true;
-                if seen.step == CallStep::Status {
-                    timed_out_status.push(*call);
-                } else {
+                if seen.step != CallStep::Status {
                     self.unknown_ever.insert(seen.command_id);
                 }
             }
         }
-        for call in timed_out_status {
-            self.in_flight.remove(&call);
+    }
+
+    /// The command ends exactly as the answer says, read from the answer
+    /// alone: the same settlement (a receipt's number and Router state
+    /// included), and a prompt's text comes back only for an ending that
+    /// gives it back (R43, R44, R62). An answer that ends nothing settles
+    /// nothing and gives no text.
+    pub fn check_answer_effects(
+        &self,
+        seen: &SeenCall,
+        answer: &CallAnswer,
+        effects: &[CommandEffect],
+        text_back_before: bool,
+    ) {
+        let command_id = seen.command_id;
+        let settled: Vec<&CommandSettlement> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                CommandEffect::Settled {
+                    command_id: ended,
+                    settlement,
+                } if *ended == command_id => Some(settlement),
+                _ => None,
+            })
+            .collect();
+        let expected = expected_settlement(&seen.step, answer);
+        assert_eq!(
+            settled,
+            expected.iter().collect::<Vec<_>>(),
+            "{answer:?} to {:?} must end the command as the answer says",
+            seen.step
+        );
+        let text_back = effects.contains(&CommandEffect::ReturnTextToComposer { command_id });
+        let gives_text = expected.as_ref().is_some_and(ending_gives_text_back);
+        assert_eq!(
+            text_back,
+            gives_text && self.is_prompt(command_id) && !text_back_before,
+            "text back must follow only a refusal, a retirement, a cancel or a no-effect receipt"
+        );
+    }
+
+    /// What an answer leaves known: a stage opened by "staging", or a fate
+    /// made unknown by an answer that proves nothing.
+    pub fn observe_answer(&mut self, seen: &SeenCall, answer: &CallAnswer, now: LinkInstant) {
+        let command_id = seen.command_id;
+        if let (CallStep::StageBegin { .. }, CallAnswer::Staging { expires_in, .. }) =
+            (&seen.step, answer)
+        {
+            self.observe_stage_opened(command_id, *expires_in, now);
+        }
+        let fate_unknown = matches!(
+            (&seen.step, answer),
+            (
+                CallStep::Submit
+                    | CallStep::Interrupt
+                    | CallStep::BodyRange
+                    | CallStep::StageBegin { .. },
+                CallAnswer::Unavailable,
+            ) | (
+                CallStep::StagePiece { .. }
+                    | CallStep::StageFinalize { .. }
+                    | CallStep::StageCancel { .. },
+                CallAnswer::Refused(_) | CallAnswer::Unavailable,
+            )
+        );
+        if fate_unknown && !self.settled.contains_key(&command_id) {
+            self.unknown_ever.insert(command_id);
         }
     }
 
@@ -459,7 +436,7 @@ impl CommandOracle {
                     settlement,
                 } => {
                     match settlement {
-                        CommandSettlement::OnRecord { receipt } => {
+                        CommandSettlement::OnRecord { receipt, .. } => {
                             assert_eq!(world.receipt(*command_id), Some(*receipt), "on record");
                         }
                         CommandSettlement::NotAdmitted => {
@@ -471,15 +448,16 @@ impl CommandOracle {
                         ),
                         CommandSettlement::Refused(_) => {}
                     }
-                    let gives_text = !matches!(settlement, CommandSettlement::OnRecord { .. });
-                    if gives_text && self.is_prompt(*command_id) {
+                    if ending_gives_text_back(settlement) && self.is_prompt(*command_id) {
                         assert!(
                             self.text_returned.contains(command_id),
                             "a refused, retired or cancelled prompt's text stayed away"
                         );
                     }
                     assert!(
-                        self.settled.insert(*command_id, *settlement).is_none(),
+                        self.settled
+                            .insert(*command_id, settlement.clone())
+                            .is_none(),
                         "settled twice"
                     );
                     self.urgent_waiting.remove(command_id);

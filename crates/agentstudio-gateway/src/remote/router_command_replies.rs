@@ -1,8 +1,8 @@
 //! Reading the daemon's reply to one command call into the command machine's answer (M4,
 //! R43, R44, R50). The Router's reply is read only for what the machine acts on: a receipt's
-//! event number, "staging" with the stage's id and expiry, a piece taken, a cancelled stage,
-//! and the status question's four answers. The reply itself goes back to the screen as the
-//! Router wrote it.
+//! event number and the state the Router holds the request in (R62), "staging" with the
+//! stage's id and expiry, a piece taken, a cancelled stage, and the status question's four
+//! answers. The reply itself goes back to the screen as the Router wrote it.
 //!
 //! An answer with no receipt to settle on is read as the nearest honest one: a refusal the
 //! Router did not record, or an answer about another request (a queued entry being delivered
@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use agentstudio_link_core::{CallAnswer, CallStep};
+use agentstudio_link_core::{CallAnswer, CallStep, RouterCommandState};
 use agentstudio_link_quiche::CommandStreamFailure;
 use agentstudio_link_wire::{CommandRefusalReason, CommandWireOutcome, EventNumber};
 use serde_json::Value;
@@ -90,17 +90,63 @@ fn command_answer(reply: &Value) -> CallAnswer {
             let receipt = ending
                 .and_then(|ending| ending.get("eventNumber"))
                 .and_then(Value::as_u64);
-            match (receipt, ending.and_then(kind)) {
-                (Some(receipt), _) => CallAnswer::OnRecord {
+            match (receipt, ending.and_then(ending_state)) {
+                (Some(receipt), Some(state)) => CallAnswer::OnRecord {
                     receipt: EventNumber(receipt),
+                    state,
                 },
-                (None, Some("stopRequestedRecordingUnavailable")) => CallAnswer::Unavailable,
+                (None, _) if ending.and_then(kind) == Some("stopRequestedRecordingUnavailable") => {
+                    CallAnswer::Unavailable
+                }
+                // An ending with a receipt the gateway cannot place leaves the fate open.
+                (Some(_), None) => CallAnswer::Unavailable,
                 (None, _) => CallAnswer::Refused(CommandRefusalReason::NotAdmitted),
             }
         }
         Some("refused") => CallAnswer::Refused(CommandRefusalReason::NotAdmitted),
         _ => CallAnswer::Unavailable,
     }
+}
+
+/// The state the Router records a decided command's receipt in (`CommandEnding`, R62): a stop,
+/// a rename, a fork and a queue change are received and ended at once; a started or steered
+/// prompt is placed, never "ran"; a recorded refusal keeps its reason.
+fn ending_state(ending: &Value) -> Option<RouterCommandState> {
+    Some(match kind(ending)? {
+        "received" => RouterCommandState::Received,
+        "queued" => RouterCommandState::Queued,
+        "started" | "steered" => RouterCommandState::Placed,
+        "mayHaveHappened" => RouterCommandState::MayHaveHappened,
+        "stopRequested" | "queueChanged" | "renamed" | "forked" => RouterCommandState::Ended,
+        "refused" => RouterCommandState::Refused {
+            reason: ending.get("reason")?.as_str()?.to_owned(),
+        },
+        _ => return None,
+    })
+}
+
+/// How the Router says a request on record stands (`RequestStanding`, R62). `cancelled`,
+/// `pulledBack` and `expired` have no state in the command machine's list: their fate is left
+/// open, never read as another state.
+fn standing_state(outcome: &Value) -> Option<RouterCommandState> {
+    Some(match outcome.get("standing")?.as_str()? {
+        "received" => RouterCommandState::Received,
+        "queued" => RouterCommandState::Queued,
+        "paused" => RouterCommandState::Paused,
+        "mayHaveHappened" => RouterCommandState::MayHaveHappened,
+        "placed" => RouterCommandState::Placed,
+        "seenAtAgent" => RouterCommandState::SeenAtAgent,
+        "ended" => RouterCommandState::Ended,
+        "failedBeforeEffect" => RouterCommandState::FailedBeforeEffect,
+        "refused" => RouterCommandState::Refused {
+            reason: outcome
+                .get("refusal")
+                .and_then(Value::as_str)
+                .unwrap_or("refused")
+                .to_owned(),
+        },
+        _ => return None,
+    })
 }
 
 /// A stage step's reply (`StageResponse`).
@@ -135,12 +181,18 @@ fn status_answer(reply: &Value) -> CallAnswer {
         Some("answered") => {
             let outcome = reply.get("outcome");
             match outcome.and_then(kind) {
-                Some("onRecord") => outcome
-                    .and_then(|outcome| outcome.get("eventNumber"))
-                    .and_then(Value::as_u64)
-                    .map_or(CallAnswer::Unavailable, |receipt| CallAnswer::OnRecord {
-                        receipt: EventNumber(receipt),
-                    }),
+                Some("onRecord") => {
+                    let receipt = outcome
+                        .and_then(|outcome| outcome.get("eventNumber"))
+                        .and_then(Value::as_u64);
+                    match (receipt, outcome.and_then(standing_state)) {
+                        (Some(receipt), Some(state)) => CallAnswer::OnRecord {
+                            receipt: EventNumber(receipt),
+                            state,
+                        },
+                        _ => CallAnswer::Unavailable,
+                    }
+                }
                 Some("notAdmitted") => CallAnswer::NotAdmitted,
                 Some("cannotTellYet") => CallAnswer::CannotTellYet,
                 _ => CallAnswer::Unavailable,
@@ -152,11 +204,12 @@ fn status_answer(reply: &Value) -> CallAnswer {
 }
 
 /// A body range read's reply: answered when the Router read it, a refusal for its one
-/// refusal. It has no receipt; the read settles on record at event 0.
+/// refusal. It has no receipt; the read settles on record at event 0, ended.
 fn body_range_answer(reply: &Value) -> CallAnswer {
     match kind(reply) {
         Some("ok") => CallAnswer::OnRecord {
             receipt: EventNumber(0),
+            state: RouterCommandState::Ended,
         },
         Some("ending") if reply.get("ending").and_then(kind) == Some("refused") => {
             CallAnswer::Refused(CommandRefusalReason::NotAdmitted)

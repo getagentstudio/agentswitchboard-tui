@@ -44,7 +44,8 @@ fn a_command_with_a_receipt_is_on_record_and_one_without_is_not_admitted_or_unkn
         assert_eq!(
             answer(&step, on_record.clone()),
             CallAnswer::OnRecord {
-                receipt: EventNumber(42)
+                receipt: EventNumber(42),
+                state: RouterCommandState::Queued,
             },
             "{step:?}"
         );
@@ -52,7 +53,10 @@ fn a_command_with_a_receipt_is_on_record_and_one_without_is_not_admitted_or_unkn
     assert_eq!(
         answer(&CallStep::Submit, recorded_refusal),
         CallAnswer::OnRecord {
-            receipt: EventNumber(43)
+            receipt: EventNumber(43),
+            state: RouterCommandState::Refused {
+                reason: "busy".to_owned()
+            },
         }
     );
     assert_eq!(
@@ -76,6 +80,84 @@ fn a_command_with_a_receipt_is_on_record_and_one_without_is_not_admitted_or_unkn
             &CallStep::Submit,
             json!({ "kind": "unavailable", "reason": "authorityUnavailable" })
         ),
+        CallAnswer::Unavailable
+    );
+}
+
+/// R62: every ending a decided command has (`CommandEnding`) and every standing a status answer
+/// names (`RequestStanding`) is read as the Router's own state; a standing the command machine has
+/// no state for, or an onRecord with no standing, leaves the fate open.
+#[test]
+fn each_router_ending_and_standing_is_read_as_its_own_state() {
+    let ended = |ending: Value| {
+        answer(
+            &CallStep::Submit,
+            json!({ "kind": "answered", "ending": ending }),
+        )
+    };
+    let stood = |outcome: Value| {
+        answer(
+            &CallStep::Status,
+            json!({ "kind": "answered", "outcome": outcome }),
+        )
+    };
+    let on = |state: RouterCommandState| CallAnswer::OnRecord {
+        receipt: EventNumber(7),
+        state,
+    };
+
+    let endings = [
+        ("received", RouterCommandState::Received),
+        ("queued", RouterCommandState::Queued),
+        ("started", RouterCommandState::Placed),
+        ("steered", RouterCommandState::Placed),
+        ("mayHaveHappened", RouterCommandState::MayHaveHappened),
+        ("stopRequested", RouterCommandState::Ended),
+        ("queueChanged", RouterCommandState::Ended),
+        ("renamed", RouterCommandState::Ended),
+        ("forked", RouterCommandState::Ended),
+    ];
+    for (ending, state) in endings {
+        assert_eq!(
+            ended(json!({ "kind": ending, "eventNumber": 7 })),
+            on(state),
+            "{ending}"
+        );
+    }
+    let standings = [
+        ("received", RouterCommandState::Received),
+        ("queued", RouterCommandState::Queued),
+        ("paused", RouterCommandState::Paused),
+        ("mayHaveHappened", RouterCommandState::MayHaveHappened),
+        ("placed", RouterCommandState::Placed),
+        ("seenAtAgent", RouterCommandState::SeenAtAgent),
+        ("ended", RouterCommandState::Ended),
+        ("failedBeforeEffect", RouterCommandState::FailedBeforeEffect),
+    ];
+    for (standing, state) in standings {
+        assert_eq!(
+            stood(json!({ "kind": "onRecord", "eventNumber": 7, "standing": standing })),
+            on(state),
+            "{standing}"
+        );
+    }
+    assert_eq!(
+        stood(
+            json!({ "kind": "onRecord", "eventNumber": 7, "standing": "refused", "refusal": "busy" })
+        ),
+        on(RouterCommandState::Refused {
+            reason: "busy".to_owned()
+        })
+    );
+    for open in ["cancelled", "pulledBack", "expired"] {
+        assert_eq!(
+            stood(json!({ "kind": "onRecord", "eventNumber": 7, "standing": open })),
+            CallAnswer::Unavailable,
+            "{open}"
+        );
+    }
+    assert_eq!(
+        stood(json!({ "kind": "onRecord", "eventNumber": 7 })),
         CallAnswer::Unavailable
     );
 }
@@ -150,7 +232,8 @@ fn the_status_question_answers_one_of_the_four() {
     assert_eq!(
         asked(json!({ "kind": "onRecord", "eventNumber": 12, "standing": "ended" })),
         CallAnswer::OnRecord {
-            receipt: EventNumber(12)
+            receipt: EventNumber(12),
+            state: RouterCommandState::Ended,
         }
     );
     assert_eq!(
@@ -177,7 +260,8 @@ fn a_body_range_is_read_or_refused_and_a_reply_unread_or_never_sent_has_its_mean
             json!({ "kind": "ok", "body": { "kind": "notFound" } })
         ),
         CallAnswer::OnRecord {
-            receipt: EventNumber(0)
+            receipt: EventNumber(0),
+            state: RouterCommandState::Ended,
         }
     );
     assert_eq!(

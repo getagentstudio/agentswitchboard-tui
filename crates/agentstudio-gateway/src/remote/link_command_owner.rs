@@ -289,7 +289,7 @@ impl LinkCommandOwner {
         }
         match state.machine.ask_status_of(command_id, session.clone()) {
             Ok(()) => {}
-            Err(StatusAskRefusal::TooManyCommands) => {
+            Err(StatusAskRefusal::TooManyCommands | StatusAskRefusal::TooManyStatusQuestions) => {
                 return watch::channel(CommandView::not_taken(CommandNotTakenReason::NoRoom)).1;
             }
             Err(StatusAskRefusal::UnknownCommand | StatusAskRefusal::NotUnknown) => {

@@ -6,7 +6,9 @@
 
 use agentstudio_link_wire::SessionRef;
 
-use super::{CommandCallMachine, CommandRecord, HeldAction, MAX_LIVE_COMMANDS};
+use super::{
+    CommandCallMachine, CommandRecord, HeldAction, MAX_LIVE_COMMANDS, MAX_STATUS_CALLS_PER_COMMAND,
+};
 use crate::command_call_types::{CallStep, CommandId, CommandState, StatusAskRefusal};
 use crate::upward_call_queue::QueuedCall;
 
@@ -27,9 +29,23 @@ impl CommandCallMachine {
             | CommandState::Staging
             | CommandState::CheckingStatus { .. } => return Err(StatusAskRefusal::NotUnknown),
         }
+        if self.status_calls_on_link(command_id) >= MAX_STATUS_CALLS_PER_COMMAND {
+            return Err(StatusAskRefusal::TooManyStatusQuestions);
+        }
         let session = record.session.clone();
         self.queue_status(command_id, session);
         Ok(())
+    }
+
+    /// The command's status questions sent on this connection and not yet
+    /// answered, past their bound or not: each can still settle it (R43).
+    fn status_calls_on_link(&self, command_id: CommandId) -> usize {
+        self.calls
+            .values()
+            .filter(|in_flight| {
+                in_flight.command_id == command_id && in_flight.step == CallStep::Status
+            })
+            .count()
     }
 
     /// Asks the fate of `command_id` on `session`, held here or not (R42,
@@ -66,10 +82,14 @@ impl CommandCallMachine {
         Ok(())
     }
 
+    /// Queues one status question, unless one is already queued or the
+    /// command already holds the cap on the link. A sent question is never
+    /// dropped to make room.
     pub(super) fn queue_status(&mut self, command_id: CommandId, session: SessionRef) {
-        if !self
-            .queue
-            .holds(command_id, |step| matches!(step, CallStep::Status))
+        if self.status_calls_on_link(command_id) < MAX_STATUS_CALLS_PER_COMMAND
+            && !self
+                .queue
+                .holds(command_id, |step| matches!(step, CallStep::Status))
         {
             self.queue.push(QueuedCall {
                 command_id,
@@ -101,3 +121,7 @@ impl CommandCallMachine {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "command_status_questions_test.rs"]
+mod tests;
