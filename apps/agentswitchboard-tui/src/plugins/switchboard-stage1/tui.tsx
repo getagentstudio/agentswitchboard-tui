@@ -18,9 +18,38 @@ import {
 import { hitDepthLabel, SearchController, startFreshFirstLoad, type HitView } from "../search-plugin.ts";
 import { switchboardPluginRpcContract } from "../generated-plugin-contract.ts";
 
+/** The renderer's focus event (`@opentui/core` `CliRenderEvents.FOCUSED_RENDERABLE`). */
+const FOCUSED_RENDERABLE_EVENT = "focused_renderable";
+
+/**
+ * Calls `listener` at once on each focus change (a dialog opening takes focus) and each change of
+ * the keymap's input mode, so the interrupt count restarts when either leaves and returns (R46).
+ */
+function watchInputTransitions(context: PluginHostContext, listener: () => void): () => void {
+  context.renderer?.on(FOCUSED_RENDERABLE_EVENT, listener);
+  const stopModeWatch = createRoot((dispose: () => void) => {
+    let first = true;
+    createEffect(() => {
+      context.keymap.mode?.current();
+      if (first) {
+        first = false;
+        return;
+      }
+      listener();
+    });
+    return dispose;
+  });
+  return (): void => {
+    context.renderer?.off(FOCUSED_RENDERABLE_EVENT, listener);
+    stopModeWatch();
+  };
+}
+
 export default {
   id: "switchboard.stage1",
   setup(context: PluginHostContext): () => void {
+    // The plugin's one clock, made here and passed down (AGENTS.md, Time).
+    const pluginClock = { now: (): number => performance.now() };
     const [linkState, setLinkState] = createSignal<PluginLinkState>({ kind: "connected" });
     const [approvalState, setApprovalState] = createSignal<PluginApprovalState>({ kind: "none" });
     const [staleSessions, setStaleSessions] = createSignal<readonly string[]>([]);
@@ -85,7 +114,8 @@ export default {
         setDriving(response.driving ?? undefined);
       },
       onPressHint: (message): void => void setPressHint(message),
-      now: (): number => performance.now(),
+      now: pluginClock.now,
+      watchInputTransitions: (listener) => watchInputTransitions(context, listener),
       onStaleAdded: (sessionId): void => {
         setStaleSessions((prev: readonly string[]) =>
           prev.includes(sessionId) ? prev : [...prev, sessionId],

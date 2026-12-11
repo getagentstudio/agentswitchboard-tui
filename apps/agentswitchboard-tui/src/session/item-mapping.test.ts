@@ -8,7 +8,7 @@ import { userRowRouterItemIds } from "#app/opencode/publication-paging";
 import { createGatewayAttachment } from "#app/session/gateway-attachment";
 import { projectRouterItemsToOpenCodeMessages, stableMessageId, userRowId } from "#app/session/item-mapping";
 
-function userItem(id: string, place: number, displayAlias?: string): RouterItem {
+function userItem(id: string, place: number, displayAlias?: string | null): RouterItem {
   return {
     id,
     turn: `t_${id}`,
@@ -41,14 +41,16 @@ describe("a user row's id on every screen and replay (R47)", () => {
     expect(routerItemIds.get(stableMessageId("router-item-2"))).toBe("router-item-2");
   });
 
-  test("an empty or null alias falls back to the id derived from the Router's item", (): void => {
+  test("an empty, null or absent alias falls back to the id derived from the Router's item", (): void => {
     // Act
     const empty = userRowId(userItem("router-item-3", 3, ""));
     const absent = userRowId(userItem("router-item-4", 4));
+    const nullAlias = userRowId(userItem("router-item-5", 5, null));
 
     // Assert
     expect(empty).toBe(stableMessageId("router-item-3"));
     expect(absent).toBe(stableMessageId("router-item-4"));
+    expect(nullAlias).toBe(stableMessageId("router-item-5"));
   });
 
   test("a live and a snapshot user item arrive under the alias with the Router's item behind them", async (): Promise<void> => {

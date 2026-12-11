@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { createTestKeymap } from "../../../../vendors/opencode/packages/tui/node_modules/@opentui/keymap/src/testing/index.js";
+import { InterruptKeyLayer } from "#app/plugins/switchboard-stage1/interrupt-key-layer";
 import type { PluginSessionDriving, PluginStatusResponse } from "#app/plugins/generated-plugin-contract";
 import { INTERRUPT_COMMAND_ID } from "#app/plugins/switchboard-stage1/interrupt-key-layer";
 import { attachStage1PluginWithHandle } from "#app/plugins/switchboard-stage1/plugin-logic";
@@ -19,6 +21,7 @@ function attachedPlugin(sessionStatus: "idle" | "running" = "running") {
   const layers: Record<string, unknown>[] = [];
   const interrupts: { readonly sessionId: string; readonly turnId: string }[] = [];
   const hints: (string | undefined)[] = [];
+  const transitionListeners: (() => void)[] = [];
   let nowMs = 0;
   const handle = attachStage1PluginWithHandle(
     {
@@ -65,6 +68,10 @@ function attachedPlugin(sessionStatus: "idle" | "running" = "running") {
       renderSearchPage: () => null,
       onPressHint: (message) => hints.push(message),
       now: () => nowMs,
+      watchInputTransitions: (listener) => {
+        transitionListeners.push(listener);
+        return () => {};
+      },
     },
   );
   const command = layers
@@ -86,8 +93,86 @@ function attachedPlugin(sessionStatus: "idle" | "running" = "running") {
     interrupts,
     hints,
     status,
+    /** Focus or the input mode changed, as the TUI tells the plugin. */
+    inputTransition: (): void => {
+      for (const listener of transitionListeners) listener();
+    },
     advance: (ms: number): void => {
       nowMs += ms;
+    },
+  };
+}
+
+interface OpenCodeLayerCommand {
+  readonly id?: string;
+  readonly bind?: string | false;
+  readonly run: () => unknown;
+}
+
+/**
+ * A layer as OpenCode's `createLayer` compiles it for `@opentui/keymap` (vendors/opencode
+ * packages/tui/src/context/keymap.tsx:215-262): each named command is bound to the person's
+ * configured keys for its id, else to its own `bind`, else to nothing.
+ */
+function compiledAsOpenCode(layer: Record<string, unknown>, configured: readonly string[]) {
+  const commands = ((layer.commands ?? []) as readonly OpenCodeLayerCommand[]).flatMap((command) =>
+    command.id === undefined ? [] : [{ ...command, id: command.id }],
+  );
+  const keysFor = (command: OpenCodeLayerCommand & { readonly id: string }): readonly string[] => {
+    if (command.bind === false) return [];
+    // The test configures only the interrupt command; any other id has no setting.
+    const setting = command.id === "session.interrupt" ? configured : [];
+    if (setting.length > 0) return setting;
+    return typeof command.bind === "string" ? [command.bind] : [];
+  };
+  return {
+    priority: typeof layer.priority === "number" ? layer.priority : 0,
+    commands: commands.map((command) => ({ name: command.id, run: () => command.run() })),
+    bindings: commands.flatMap((command) => keysFor(command).map((key) => ({ key, cmd: command.id }))),
+  };
+}
+
+/**
+ * The real `@opentui/keymap` with the TUI's own composer interrupt (priority 0, as the prompt
+ * registers it) and our interrupt layer, both bound from the person's `session.interrupt`
+ * setting; the session on the screen runs turn-1 when `running`.
+ */
+function keymapScreen(configured: readonly string[], running: boolean) {
+  const harness = createTestKeymap({ defaultKeys: true });
+  const interrupts: { readonly sessionId: string; readonly turnId: string }[] = [];
+  let tuiRuns = 0;
+  harness.keymap.registerLayer(
+    compiledAsOpenCode(
+      { commands: [{ id: "session.interrupt", run: () => void (tuiRuns += 1) }] },
+      configured,
+    ),
+  );
+  const layer = new InterruptKeyLayer(
+    {
+      keymap: {
+        layer: (factory) => harness.keymap.registerLayer(compiledAsOpenCode(factory(), configured)),
+      },
+      sessionRunning: () => running,
+      sendInterrupt: async (input) => {
+        interrupts.push(input);
+        return { kind: "stopRecorded" };
+      },
+    },
+    {
+      screenSession: () => "ses_a",
+      driving: () => runningTurn("turn-1"),
+      showPressHint: () => {},
+    },
+    { now: () => 0 },
+  );
+  const detach = layer.attach();
+  return {
+    interrupts,
+    tuiInterruptRuns: (): number => tuiRuns,
+    press: (key: string, ctrl: boolean): void => void harness.host.press(key, { ctrl }),
+    cleanup: (): void => {
+      detach();
+      harness.cleanup();
     },
   };
 }
@@ -112,8 +197,9 @@ describe("our interrupt key (R46): the plugin counts the presses and names the t
     const second = plugin.command.run();
     await Promise.resolve();
 
-    // Assert
-    expect(plugin.command.bind).toBe("escape");
+    // Assert: the TUI's own command id, with no key of its own (the person's setting decides).
+    expect(plugin.command.id).toBe("session.interrupt");
+    expect(plugin.command.bind).toBeUndefined();
     expect([first, second]).toEqual([undefined, undefined]);
     expect(afterFirst).toBe(0);
     expect(plugin.hints[0]).toBe("Press Esc again to interrupt");
@@ -170,6 +256,65 @@ describe("our interrupt key (R46): the plugin counts the presses and names the t
     expect(plugin.interrupts).toEqual([]);
     expect(plugin.hints.at(-1)).toBe("Running turn not known yet; no stop sent");
     expect(leftToTui).toBe(false);
+  });
+
+  test("focus or the input mode leaving and returning between the presses sends no stop, with no status in between", async (): Promise<void> => {
+    // Arrange
+    const plugin = attachedPlugin();
+    await plugin.handle.reportScreenSession("ses_a");
+    plugin.status(runningTurn("turn-1"));
+
+    // Act: a dialog takes focus and gives it back between the presses; no status arrives.
+    plugin.command.run();
+    plugin.inputTransition();
+    plugin.inputTransition();
+    const returning = plugin.command.run();
+    await Promise.resolve();
+    const stopsAfterReturning = plugin.interrupts.length;
+    const third = plugin.command.run();
+    await Promise.resolve();
+
+    // Assert: the returning press only arms; the next one, with nothing in between, stops.
+    expect(returning).toBeUndefined();
+    expect(stopsAfterReturning).toBe(0);
+    expect(plugin.hints).toEqual(["Press Esc again to interrupt", undefined, "Press Esc again to interrupt", "Stopping…", undefined]);
+    expect(third).toBeUndefined();
+    expect(plugin.interrupts).toEqual([{ sessionId: "ses_a", turnId: "turn-1" }]);
+  });
+
+  test.each([
+    { setting: "the default", configured: ["escape"], pressed: [["escape"], ["escape"]], stops: 1 },
+    { setting: "rebound to ctrl+x, pressing Escape", configured: ["ctrl+x"], pressed: [["escape"], ["escape"]], stops: 0 },
+    { setting: "rebound to ctrl+x, pressing it", configured: ["ctrl+x"], pressed: [["x", true], ["x", true]], stops: 1 },
+    { setting: "disabled", configured: [], pressed: [["escape"], ["escape"]], stops: 0 },
+  ] as const)(
+    "through the real keymap, the person's interrupt key setting decides: $setting gives $stops stop(s), and the TUI's own interrupt never runs",
+    async ({ configured, pressed, stops }): Promise<void> => {
+      // Arrange
+      const screen = keymapScreen(configured, true);
+
+      // Act
+      for (const [key, ctrl] of pressed) screen.press(key, ctrl === true);
+      await Promise.resolve();
+
+      // Assert
+      expect(screen.interrupts).toHaveLength(stops);
+      expect(screen.tuiInterruptRuns()).toBe(0);
+      screen.cleanup();
+    },
+  );
+
+  test("through the real keymap, a press the plugin does not count (no running session) goes on to the TUI's own interrupt", (): void => {
+    // Arrange
+    const screen = keymapScreen(["escape"], false);
+
+    // Act
+    screen.press("escape", false);
+
+    // Assert
+    expect(screen.interrupts).toEqual([]);
+    expect(screen.tuiInterruptRuns()).toBe(1);
+    screen.cleanup();
   });
 
   test("the status line shows the session's driving and the press hint", (): void => {

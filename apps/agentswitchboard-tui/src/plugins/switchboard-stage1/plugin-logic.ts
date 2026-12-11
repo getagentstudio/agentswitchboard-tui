@@ -48,6 +48,11 @@ export interface PluginHostData {
 }
 
 export interface PluginHostContext {
+  /** The TUI's renderer; its focus events restart the interrupt count (R46). */
+  readonly renderer?: {
+    readonly on: (event: string, listener: () => void) => unknown;
+    readonly off: (event: string, listener: () => void) => unknown;
+  };
   readonly client: {
     readonly rpc: (contract: typeof switchboardPluginRpcContract) => SearchRpc & {
       readonly status: (input: { readonly sessionId: string }) => Promise<PluginStatusResponse>;
@@ -108,8 +113,13 @@ export interface Stage1PluginCallbacks {
   readonly onSearchOpen?: (event: PluginSearchOpenEvent) => void;
   /** The interrupt key's word for the last press (R46), or undefined to clear it. */
   readonly onPressHint?: (message: string | undefined) => void;
-  /** The plugin's one clock, read for the interrupt key's double-press window (R46). */
+  /**
+   * The plugin's one clock, made where the plugin is set up, read for the interrupt key's
+   * double-press window (R46). Absent, the plugin takes no interrupt key.
+   */
   readonly now?: () => number;
+  /** Focus and input-mode changes, for the interrupt key's count (R46); see `InterruptKeyHost`. */
+  readonly watchInputTransitions?: (listener: () => void) => (() => void) | void;
 }
 
 export interface Stage1PluginHandle {
@@ -157,21 +167,25 @@ export function attachStage1PluginWithHandle(
   let screenSession: string | undefined;
   let latestDriving: PluginSessionDriving | undefined;
   const sendInterrupt = rpc.interrupt;
+  const pluginClock = callbacks.now;
   const interruptKey =
-    sendInterrupt === undefined
+    sendInterrupt === undefined || pluginClock === undefined
       ? undefined
       : new InterruptKeyLayer(
           {
             keymap: context.keymap,
             sessionRunning: (sessionId) => context.data.session.status(sessionId) === "running",
             sendInterrupt: (input) => sendInterrupt(input),
+            ...(callbacks.watchInputTransitions === undefined
+              ? {}
+              : { watchInputTransitions: callbacks.watchInputTransitions }),
           },
           {
             screenSession: () => screenSession,
             driving: () => latestDriving,
             showPressHint: (message) => callbacks.onPressHint?.(message),
           },
-          { now: callbacks.now ?? ((): number => performance.now()) },
+          { now: pluginClock },
         );
   const takeStatus = (response: PluginStatusResponse): void => {
     latestDriving = response.driving ?? undefined;

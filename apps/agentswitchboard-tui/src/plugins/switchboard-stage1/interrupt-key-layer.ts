@@ -5,11 +5,15 @@ import {
   type InterruptPressContext,
 } from "./interrupt-press-guard.ts";
 
-/** The command id of our interrupt key; the person may rebind it in their key settings. */
-export const INTERRUPT_COMMAND_ID = "switchboard.stage1.interrupt";
-
-/** The interrupt key's default binding: the TUI's own default for its interrupt. */
-const DEFAULT_INTERRUPT_KEY = "escape";
+/**
+ * Our interrupt command takes the TUI's own command id. The keymap binds a named command to the
+ * person's configured keys for its id (OpenCode `context/keymap.tsx` createLayer), so the key is
+ * exactly the person's interrupt key: rebound, it follows; set to "none", nothing is bound and
+ * there is no Escape fallback (R46). The keymap runs every command of one name as a chain, highest
+ * layer priority first, until one does not answer `false` (`@opentui/keymap` executeCommandChain):
+ * ours runs first, and a press we do not count continues to the TUI's own interrupt.
+ */
+export const INTERRUPT_COMMAND_ID = "session.interrupt";
 
 /** Takes keys ahead of the TUI's own composer layer. */
 const INTERRUPT_LAYER_PRIORITY = 100;
@@ -24,6 +28,11 @@ export interface InterruptKeyHost {
     readonly sessionId: string;
     readonly turnId: string;
   }) => Promise<PluginInterruptResponse>;
+  /**
+   * Calls `listener` at once on each focus change and input-mode change (a dialog opening takes
+   * focus); answers how to stop. Absent, only status and session changes restart the count.
+   */
+  readonly watchInputTransitions?: (listener: () => void) => (() => void) | void;
 }
 
 export interface InterruptKeyState {
@@ -52,8 +61,17 @@ export class InterruptKeyLayer {
     this.guard = new DoublePressInterruptGuard(clock);
   }
 
-  /** Registers the layer; answers its cleanup. */
-  attach(): (() => void) | void {
+  /** Registers the layer and follows input transitions; answers its cleanup. */
+  attach(): () => void {
+    const stopWatching = this.host.watchInputTransitions?.(() => this.noteInputTransition());
+    const removeLayer = this.registerLayer();
+    return (): void => {
+      if (typeof stopWatching === "function") stopWatching();
+      if (typeof removeLayer === "function") removeLayer();
+    };
+  }
+
+  private registerLayer(): (() => void) | void {
     return this.host.keymap.layer(() => ({
       priority: INTERRUPT_LAYER_PRIORITY,
       commands: [
@@ -61,11 +79,20 @@ export class InterruptKeyLayer {
           id: INTERRUPT_COMMAND_ID,
           title: "Switchboard: interrupt the running turn (press twice)",
           group: "Switchboard",
-          bind: DEFAULT_INTERRUPT_KEY,
           run: (): false | undefined => (this.press() ? undefined : false),
         },
       ],
     }));
+  }
+
+  /**
+   * Focus moved or the input mode changed (R46): an armed press is forgotten at once, so a
+   * press after focus or mode leaves and returns only arms, even with no status in between.
+   */
+  noteInputTransition(): void {
+    if (!this.guard.armed) return;
+    this.guard.reset();
+    this.state.showPressHint(undefined);
   }
 
   /** The screen changed (status, session, mode): a stale first press is forgotten at once. */
