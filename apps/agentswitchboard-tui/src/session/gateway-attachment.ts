@@ -25,6 +25,14 @@ export function createGatewayAttachment(
   return {
     focus: (sessionId, switchNumber, signal) =>
       Effect.runPromise(client.focusSession({ endpoint, sessionId }, switchNumber, signal)),
+    driving: {
+      submit: (sessionId, request, signal) =>
+        Effect.runPromise(client.submitCommand({ endpoint, sessionId }, request, signal)),
+      interrupt: (sessionId, request, signal) =>
+        Effect.runPromise(client.interruptCommand({ endpoint, sessionId }, request, signal)),
+      status: (sessionId, commandId, signal) =>
+        Effect.runPromise(client.commandStatus({ endpoint, sessionId }, commandId, signal)),
+    },
     async open(sessionId): Promise<AttachmentAdmission> {
       const target: GatewayTarget = { endpoint, sessionId };
       // The attachment's lifetime ends only at `close()` (or a failed open): its page reads and
@@ -204,9 +212,9 @@ function projectRecord(
       return { kind: "entry", entry };
     }
     case "turnStarted":
-      return { kind: "turn", status: "busy" };
+      return { kind: "turn", status: "busy", turnId: event.turnId };
     case "turnEnded":
-      return { kind: "turn", status: "idle" };
+      return { kind: "turn", status: "idle", turnId: event.turnId };
     case "sessionItem": {
       const item = event.item;
       const body = item.body;

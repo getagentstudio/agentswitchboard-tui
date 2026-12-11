@@ -53,7 +53,7 @@ const defaultBinding = {
 };
 
 describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () => {
-  test("R20/R28: pages through gateway (zero shim history store), allowlists plugin RPCs, refuses M3 writes, filters titles", async (): Promise<void> => {
+  test("R20/R28: pages through gateway (zero shim history store), allowlists plugin RPCs, refuses writes on a screen without driving, filters titles", async (): Promise<void> => {
     const trace: CompositionTrace = (): void => {};
     const records = makeRecords(4);
     const { reader, calls } = makeGatewayPageReader(records);
@@ -119,7 +119,8 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
       );
       expect(staleRes.status).toBe(409);
 
-      // R28: Plugin RPC write is allowlisted; non-plugin writes are refused with 0 gateway calls.
+      // R28: Plugin RPC write is allowlisted; on a screen built without driving (M4) every other
+      // write is refused with its reason and 0 gateway calls.
       const rpcRes = await fetch(`${syntheticOrigin}/api/rpc/${SWITCHBOARD_PLUGIN_RPC_ID}/status`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -129,10 +130,12 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
       const rpcJson = (await rpcRes.json()) as { readonly output: { readonly link: { readonly kind: string } } };
       expect(rpcJson.output.link.kind).toBe("connected");
 
+      const callsBeforeWrite = calls.length;
       await expect(
         api.session.update({ sessionID: fixtureSessionId, title: "Forbidden" }),
-      ).rejects.toThrow("M3 read-only mode");
+      ).rejects.toThrow("Driving is off on this screen");
       expect(shim.status.getRefusedWriteCount()).toBe(1);
+      expect(calls).toHaveLength(callsBeforeWrite);
 
       // R28: Permission & form routes always return empty in M3 so composer is never blocked.
       const permRes = await fetch(`${syntheticOrigin}/api/session/${fixtureSessionId}/permission`);

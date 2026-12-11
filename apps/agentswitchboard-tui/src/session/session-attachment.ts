@@ -1,3 +1,4 @@
+import type { SessionDrivingPort } from "#app/driving/session-driving-controller";
 import type { GatewayPageReader } from "#app/opencode/publication-gate";
 import type { GatewaySearchReader } from "#app/opencode/shim-search-routes";
 
@@ -38,7 +39,12 @@ export interface SessionSnapshot {
 export type TranscriptChange =
   | { readonly kind: "entry"; readonly entry: TranscriptEntry }
   | { readonly kind: "progress" }
-  | { readonly kind: "turn"; readonly status: "busy" | "idle" };
+  | {
+      readonly kind: "turn";
+      readonly status: "busy" | "idle";
+      /** The Router's own id for the turn, which a stop names (R46); absent where none is given. */
+      readonly turnId?: string;
+    };
 
 export type TranscriptEvent = TranscriptChange & { readonly cursor: AttachmentCursor };
 
@@ -88,4 +94,6 @@ export interface SessionAttachmentPort {
     switchNumber: number,
     signal: AbortSignal,
   ) => Promise<ScreenFocusAnswer>;
+  /** The Gateway's driving calls (M4). Absent where no Gateway stands behind the port. */
+  readonly driving?: SessionDrivingPort;
 }

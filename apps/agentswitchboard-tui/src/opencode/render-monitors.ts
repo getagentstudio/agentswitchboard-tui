@@ -1,3 +1,4 @@
+import type { SessionDrivingController } from "#app/driving/session-driving-controller";
 import type { CompositionTrace } from "#app/launch/launch-transport";
 import type { GatewayPageReader, SessionPublicationGate } from "#app/opencode/publication-gate";
 import type { ShimStatusController } from "#app/opencode/shim-status-controller";
@@ -16,6 +17,9 @@ export interface ExtraSessionState {
   projection: SessionProjection;
   readonly gate: SessionPublicationGate;
 }
+
+/** The part of the screen's driving a tab's monitor feeds: which turn is running (R46). */
+export type SessionTurnFollower = Pick<SessionDrivingController, "noteTurn" | "forgetRunningTurn">;
 
 /** The stale reason for a tab whose live follow moved to the session now on the screen (Gap C). */
 export const LIVE_FOLLOW_MOVED = "live-follow-moved";
@@ -94,6 +98,8 @@ export async function monitorExtraSession(params: {
   readonly signal: AbortSignal;
   readonly isPluginWitnessActive: () => boolean;
   readonly handoffs: LiveFollowHandoffs;
+  /** Follows the tab's running turn, so a stop names it (R46). */
+  readonly driving?: SessionTurnFollower;
 }): Promise<void> {
   const { extra, port, status, trace, signal, isPluginWitnessActive } = params;
   while (!signal.aborted) {
@@ -139,6 +145,9 @@ export async function monitorExtraSession(params: {
           return;
         }
         const applied = extra.projection.apply(next.value.event);
+        if (applied.kind === "accepted" && applied.event.kind === "turn") {
+          params.driving?.noteTurn(extra.sessionId, applied.event.status, applied.event.turnId);
+        }
         if (applied.kind === "invalidated") {
           status.markSessionStale(extra.sessionId, "cursor-invalidated", false);
           return;
@@ -211,6 +220,7 @@ export async function monitorExtraSession(params: {
       extra.pageReader = reopened.attachment.pageReader;
       extra.projection = new SessionProjection(nextInitial.value.snapshot);
       extra.gate.markTextUnsafeForDelta();
+      params.driving?.forgetRunningTurn(extra.sessionId);
       status.markSessionStale(extra.sessionId, "gateway-catching-up", true);
     } catch {
       status.markSessionStale(extra.sessionId, "gateway-reconnect-failed", false);

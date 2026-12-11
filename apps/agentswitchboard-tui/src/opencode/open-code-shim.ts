@@ -14,6 +14,8 @@ import type {
 import type { CompositionTrace, InProcessFetch } from "#app/launch/launch-transport";
 import type { OpenCodeStream } from "#app/opencode/open-code-stream";
 import type { SessionPublicationGate } from "#app/opencode/publication-gate";
+import type { SessionDrivingController } from "#app/driving/session-driving-controller";
+import { answerScreenWrite, type DrivingRouteContext } from "#app/opencode/shim-driving-routes";
 import { answerPluginRpc, refuse } from "#app/opencode/shim-plugin-rpc";
 import { ShimSearchRoutes, type GatewaySearchReader } from "#app/opencode/shim-search-routes";
 import {
@@ -57,6 +59,10 @@ export interface ShimOptions {
   readonly moveLiveFollow?: (sessionId: string) => Promise<void>;
   /** Test-only negative control (`V9` case 3); see `ShimStatusOptions`. */
   readonly markStaleOnBackgroundChange?: boolean;
+  /** The screen's driving (M4); absent, every write is refused as in M3. */
+  readonly driving?: SessionDrivingController;
+  /** The screen's one clock; read for the times of events the shim makes itself. */
+  readonly now?: () => number;
 }
 
 const switchboardModel = { id: "switchboard", providerID: "switchboard" };
@@ -114,8 +120,9 @@ export interface OpenCodeShimHandle {
  * - Keeps NO session history store of its own; every `/api/session/:id/message`
  *   request flows through `SessionPublicationGate` backed by the real local gateway.
  * - Lists our effect-free local plugins via `GET /api/plugin`.
- * - Allowlists ONLY our plugin's typed RPC routes (`POST /api/rpc/switchboard.stage1/*`)
- *   and refuses every other M3 write with zero gateway forwarding.
+ * - Takes our plugin's typed RPC routes (`POST /api/rpc/switchboard.stage1/*`), and every other
+ *   write through `answerScreenWrite`: the prompt, stop, rename and fork go to the Gateway (M4),
+ *   everything else is refused with its reason and nothing forwarded.
  */
 export function createOpenCodeShimWithController(options: ShimOptions): OpenCodeShimHandle {
   const { attached } = options;
@@ -172,6 +179,23 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     moveLiveFollow: options.moveLiveFollow,
     markStaleOnBackgroundChange: options.markStaleOnBackgroundChange,
   });
+  // Without the screen's clock (read-only tests) the shim's own events carry time 0.
+  const now = options.now ?? ((): number => 0);
+  const drivingRoutes: DrivingRouteContext = {
+    driving: options.driving,
+    events: options.events,
+    trace: options.trace,
+    now,
+    sessionAttached: (sessionId) => sessionsById.has(sessionId),
+    applyRenamed: (sessionId, title): void => {
+      const info = sessionsById.get(sessionId);
+      if (info !== undefined) sessionsById.set(sessionId, { ...info, title });
+      options.events.publishRenamed(sessionId, title, now());
+    },
+    countRefusal: (): void => {
+      refusedWriteCount += 1;
+    },
+  };
   const pluginRpcRoutes = {
     status: statusController,
     gatesById,
@@ -226,12 +250,8 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
         return answerPluginRpc(pluginRpcRoutes, pathname.slice(rpcPrefix.length), request);
       }
 
-      // Refuse EVERY other non-GET write in M3 read-only mode (R28).
-      if (request.method !== "GET") {
-        refusedWriteCount += 1;
-        options.trace({ kind: "m3-write-refused", method: request.method, path: pathname });
-        return refuse(400, "BadRequest", "Session mutations are disabled in M3 read-only mode");
-      }
+      // Every other write: driving through the Gateway, or refused with its reason (M4).
+      if (request.method !== "GET") return answerScreenWrite(drivingRoutes, request, pathname);
 
       const sessionMatch = /^\/api\/session\/([^/]+)(\/.*)?$/.exec(pathname);
       if (sessionMatch && pathname !== "/api/session/active") {
