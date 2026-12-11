@@ -55,6 +55,8 @@ const FOLLOW_REACH: &[&str] = &[
     "reach: a baseline nobody awaits is refused",
     "reach: follow opening failed across attempts",
     "reach: silent attempt noticed",
+    "reach: a quiet attempt heard from is open without a frame",
+    "reach: hearing the far end outside an opening changes nothing",
 ];
 
 /// The rules' view of one follow, kept apart from the machine's fields.
@@ -71,6 +73,8 @@ struct Oracle {
     now: u64,
     open_started: Option<u64>,
     attempt_started: u64,
+    /// The far end was heard since the current attempt was asked for.
+    attempt_heard: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +117,7 @@ impl FollowLink {
         self.oracle.phase = Phase::Attempt;
         self.oracle.next_frame = 1;
         self.oracle.attempt_started = self.oracle.now;
+        self.oracle.attempt_heard = false;
         if self.oracle.open_started.is_none() {
             self.oracle.open_started = Some(self.oracle.now);
         }
@@ -228,6 +233,7 @@ impl FollowLink {
         self.oracle.phase = Phase::Attempt;
         self.oracle.next_frame = 1;
         self.oracle.attempt_started = self.oracle.now;
+        self.oracle.attempt_heard = false;
         // The re-read starts at the last handed event: its first frames
         // repeat what was handed on and must be dropped, never shown twice.
         let repeat = self
@@ -399,6 +405,33 @@ impl FollowLink {
         self.reached(&tc, "reach: new witnessed baseline");
     }
 
+    /// The link carried something from the far end after the attempt's ask:
+    /// an attempt still waiting for its first frame is open from here (a
+    /// quiet session's follow sends nothing), so neither limit ends it.
+    #[rule]
+    fn far_end_heard(&mut self, tc: TestCase) {
+        let opening = self.oracle.phase == Phase::Attempt
+            && self.oracle.next_frame == 1
+            && !self.oracle.attempt_heard;
+        let confirmed = self.machine.on_attempt_heard();
+        assert_eq!(confirmed, opening);
+        if opening {
+            self.oracle.attempt_heard = true;
+            self.oracle.open_started = None;
+            assert_eq!(self.machine.state(), FollowState::Live);
+            assert_eq!(self.machine.next_deadline(), None);
+            self.reached(
+                &tc,
+                "reach: a quiet attempt heard from is open without a frame",
+            );
+        } else {
+            self.reached(
+                &tc,
+                "reach: hearing the far end outside an opening changes nothing",
+            );
+        }
+    }
+
     #[rule]
     fn advance_clock(&mut self, tc: TestCase) {
         let step = tc.draw(gs::integers::<u64>().max_value(8_000));
@@ -423,6 +456,7 @@ impl FollowLink {
         }
         if self.oracle.phase == Phase::Attempt
             && self.oracle.next_frame == 1
+            && !self.oracle.attempt_heard
             && self.oracle.now >= self.oracle.attempt_started + attempt_limit
         {
             assert_eq!(effect, Some(FollowEffect::AttemptSilent));
@@ -476,6 +510,7 @@ fn v5_follow_machine_resumes_only_under_certified_continuation() {
                 now: 0,
                 open_started: None,
                 attempt_started: 0,
+                attempt_heard: false,
             },
             reach: Rc::clone(&reach),
         };

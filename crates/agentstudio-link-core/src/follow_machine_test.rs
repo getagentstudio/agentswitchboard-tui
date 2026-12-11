@@ -109,3 +109,42 @@ fn an_opening_with_no_first_frame_goes_silent_then_fails_at_its_total_limit() {
         Some(FollowEffect::Ended(FollowTerminal::OpeningFailed))
     );
 }
+
+#[test]
+fn an_attempt_heard_from_with_no_frame_stays_open_past_both_limits_and_takes_the_next_event() {
+    // Arrange: an attempt after event 1 on a quiet session; the far end is heard.
+    let (mut machine, _) = FollowMachine::after_baseline(HISTORY, EventNumber(1), at(0));
+    let confirmed = machine.on_attempt_heard();
+
+    // Act: quiet past the first-frame limit and the whole opening limit, then an event.
+    let at_attempt_limit = machine.on_tick(at(5_000));
+    let at_open_limit = machine.on_tick(at(30_000));
+    let event = machine.on_event(EventNumber(2), 1);
+
+    // Assert
+    assert!(confirmed);
+    assert_eq!(at_attempt_limit, None);
+    assert_eq!(at_open_limit, None);
+    assert_eq!(machine.next_deadline(), None);
+    assert_eq!(event, FollowEffect::HandOn(EventNumber(2)));
+}
+
+#[test]
+fn hearing_the_far_end_confirms_only_an_opening_attempt() {
+    // Arrange: a live follow, and one lost and waiting.
+    let (mut live, _) = FollowMachine::after_baseline(HISTORY, EventNumber(1), at(0));
+    live.on_event(EventNumber(2), 1);
+    let (mut waiting, _) = FollowMachine::after_baseline(HISTORY, EventNumber(1), at(0));
+    waiting.on_link_lost();
+
+    // Act
+    let live_confirmed = live.on_attempt_heard();
+    let waiting_confirmed = waiting.on_attempt_heard();
+
+    // Assert: nothing changes outside an opening attempt, and nothing is counted refused.
+    assert!(!live_confirmed);
+    assert!(!waiting_confirmed);
+    assert_eq!(live.state(), FollowState::Live);
+    assert_eq!(waiting.state(), FollowState::Waiting);
+    assert_eq!(live.refused_events() + waiting.refused_events(), 0);
+}

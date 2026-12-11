@@ -14,7 +14,10 @@
   replays exactly with `LINK_TURMOIL_SEED=<n>`.
   The gateway's queue to the screen is driven turn by turn without a network
   through `gateway_harness` (`gateway_queue`, `remembered_requests`,
-  `floor_refusal_delivery`).
+  `floor_refusal_delivery`). `follow_attempt_confirmation` drives the same
+  harness for A20: an attempt is confirmed by the far end being heard only
+  after its ask has left; attempts ended `continue` keep the opening limit,
+  and a packet while the next ask is deferred confirms nothing.
   `turmoil_source_hooks` (gw/DEL-02, M10) runs the same harness with a source
   that answers every read later, as the daemon's Router bridge does: an
   answer is written once on the stream still waiting for it and never on

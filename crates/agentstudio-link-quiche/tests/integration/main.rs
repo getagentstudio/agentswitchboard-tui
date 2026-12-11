@@ -12,6 +12,7 @@
 )]
 
 mod floor_refusal_delivery;
+mod follow_attempt_confirmation;
 mod gateway_harness;
 mod gateway_queue;
 mod mux_transport;

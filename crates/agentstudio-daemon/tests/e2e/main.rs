@@ -25,6 +25,7 @@ mod live_link_scene;
 mod paired_link_timing;
 mod row_oracles;
 mod v2_addendum_cases;
+mod v2_idle_link;
 mod v2_live_link;
 mod v2_reconnect_baselines;
 mod v2_router_restarts;

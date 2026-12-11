@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use agentstudio_daemon::daemon_bridge_server::{DaemonBridgeConfig, DaemonBridgeServer};
@@ -40,7 +41,7 @@ use agentstudio_link_wire::{
 };
 use futures_util::StreamExt;
 use switchboard_session_payloads::Item;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 use crate::central_ticket_fixture::{Central, UTC_START_MS, workspace};
 use crate::fake_router_sessions::{FakeSession, SessionKeeping, sized_item};
@@ -171,6 +172,18 @@ impl RawAnswer {
     }
 }
 
+/// How far the teed outputs have gone: numbered as the fan-out hands each on
+/// (1, 2, 3, ...), and the number of the last one the run's
+/// `LinkSessionSource` finished routing. The tap and the source see the same
+/// outputs in the same order, but the source routes them in its own task, so
+/// an output seen on the tap may not have reached the source yet.
+#[derive(Default)]
+struct SourceProgress {
+    forwarded: AtomicU64,
+    routed: AtomicU64,
+    routed_moved: Notify,
+}
+
 /// One run.
 pub struct LiveLinkScene {
     pub central: Central,
@@ -183,7 +196,8 @@ pub struct LiveLinkScene {
     pub gateway: GatewayHandle,
     pub directory: PeerDirectory,
     pub tap: mpsc::UnboundedReceiver<GatewayOutput>,
-    source_outputs: Option<mpsc::UnboundedReceiver<GatewayOutput>>,
+    source_outputs: Option<mpsc::UnboundedReceiver<(u64, GatewayOutput)>>,
+    source_progress: Arc<SourceProgress>,
     _identity: MlDsa65DaemonIdentity,
     _identity_dir: tempfile::TempDir,
 }
@@ -248,10 +262,17 @@ impl LiveLinkScene {
             .unwrap();
         let (tap_sender, tap) = mpsc::unbounded_channel();
         let (source_sender, source_outputs) = mpsc::unbounded_channel();
+        let source_progress = Arc::new(SourceProgress::default());
+        let forwarding = source_progress.clone();
         tokio::spawn(async move {
+            let mut number = 0;
             while let Some(output) = outputs.recv().await {
+                number += 1;
+                // Counted before the tap sees it, so a case that matched this
+                // output on the tap reads a count at least this far.
+                forwarding.forwarded.store(number, Ordering::Release);
                 let _ = tap_sender.send(output.clone());
-                let _ = source_sender.send(output);
+                let _ = source_sender.send((number, output));
             }
         });
         Self {
@@ -266,6 +287,7 @@ impl LiveLinkScene {
             directory,
             tap,
             source_outputs: Some(source_outputs),
+            source_progress,
             _identity: identity,
             _identity_dir: identity_dir,
         }
@@ -273,6 +295,14 @@ impl LiveLinkScene {
 
     pub async fn start_default() -> Self {
         Self::start(RouterFaults::default(), SceneClock::Manual).await
+    }
+
+    /// Moves the run's manual clock on by `by`; a Tokio-clock run has none.
+    pub fn advance(&self, by: Duration) {
+        self.manual
+            .as_ref()
+            .expect("a manual-clock run")
+            .advance(by);
     }
 
     /// A ticket for workspace 0, issued now (each one its own id).
@@ -299,6 +329,8 @@ impl LiveLinkScene {
             matches!(output, GatewayOutput::WorkspaceTicketAccepted { .. }).then_some(())
         })
         .await;
+        let accepted = self.source_progress.forwarded.load(Ordering::Acquire);
+        self.wait_source_processed(accepted).await;
     }
 
     /// The gateway gives up its connection, as on a silent link.
@@ -308,6 +340,34 @@ impl LiveLinkScene {
             matches!(output, GatewayOutput::ConnectionLost { .. }).then_some(())
         })
         .await;
+        let lost = self.source_progress.forwarded.load(Ordering::Acquire);
+        self.wait_source_processed(lost).await;
+    }
+
+    /// Waits until the run's source has finished routing output `seq` (so a
+    /// read right after a reconnect sees the newer connection); returns at
+    /// once while no source was made. A hang past the guard fails.
+    pub async fn wait_source_processed(&self, seq: u64) {
+        if self.source_outputs.is_some() {
+            return;
+        }
+        let progress = &self.source_progress;
+        let mut guard = self
+            .guard
+            .sleep_until(self.guard.now().after(OUTCOME_LIMIT));
+        loop {
+            // Registered before the check, so a move between the two still wakes it.
+            let moved = progress.routed_moved.notified();
+            tokio::pin!(moved);
+            moved.as_mut().enable();
+            if progress.routed.load(Ordering::Acquire) >= seq {
+                return;
+            }
+            tokio::select! {
+                () = &mut moved => {}
+                () = &mut guard => panic!("the source never routed output {seq}"),
+            }
+        }
     }
 
     /// The gateway's session source over this run's link. Once per run.
@@ -318,9 +378,20 @@ impl LiveLinkScene {
     /// As `source`, owned, for a gateway server that holds it. Once per run.
     pub fn link_source(&mut self) -> LinkSessionSource {
         let outputs = self.source_outputs.take().expect("one source per run");
-        let outputs = futures_util::stream::unfold(outputs, |mut outputs| async move {
-            outputs.recv().await.map(|output| (output, outputs))
-        });
+        let progress = self.source_progress.clone();
+        // The source routes each output before it asks for the next one, so
+        // the ask for the next one marks the last one routed.
+        let outputs = futures_util::stream::unfold(
+            (outputs, None, progress),
+            |(mut outputs, handed, progress): (_, Option<u64>, Arc<SourceProgress>)| async move {
+                if let Some(seq) = handed {
+                    progress.routed.store(seq, Ordering::Release);
+                    progress.routed_moved.notify_waiters();
+                }
+                let (seq, output) = outputs.recv().await?;
+                Some((output, (outputs, Some(seq), progress)))
+            },
+        );
         let addresses = FixedLinkSessions::new(
             [
                 FORTY,
