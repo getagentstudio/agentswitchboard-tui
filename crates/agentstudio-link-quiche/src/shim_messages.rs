@@ -58,6 +58,15 @@ pub enum GatewayCommand {
         connection: ConnectionNumber,
         piece: CommandPiece,
     },
+    /// The shim waits no longer for this call on `connection` (its command
+    /// ended another way, say by a status answer): a send still waiting is
+    /// never made, and an open stream lets go now, freeing its slot. The
+    /// daemon is not called back and nothing is sent again (R42); nothing
+    /// more of the call is handed on, a late reply included.
+    RetireCommandCall {
+        connection: ConnectionNumber,
+        request: RequestId,
+    },
 }
 
 /// Why a command call or piece has no reply.

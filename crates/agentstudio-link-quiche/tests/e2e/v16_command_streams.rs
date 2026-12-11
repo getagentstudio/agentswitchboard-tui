@@ -245,6 +245,62 @@ async fn v16_a_stop_takes_the_next_free_slot_ahead_of_a_waiting_prompt_and_piece
     }
 }
 
+/// R49 with R42: a call the gateway waits no longer for (its command ended another way) lets go
+/// of its stream. A retired call still waiting is never sent; a retired open call frees its slot
+/// for the next waiting one; and its late answer reaches nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v16_a_retired_call_frees_its_slot_and_its_late_answer_reaches_nothing() {
+    let mut pair = command_pair(true).await;
+    let connection = pair.gateway.current_connection().unwrap();
+    for request in 1..=UPWARD_STREAM_SLOTS as u64 {
+        send_call(
+            &pair,
+            connection,
+            call(request, CommandCallKind::Submit, b"{\"held\":1}".to_vec()),
+        );
+    }
+    wait_for_commands(&pair, UPWARD_STREAM_SLOTS).await;
+    for request in [5, 6] {
+        send_call(
+            &pair,
+            connection,
+            call(request, CommandCallKind::Submit, b"{\"waits\":1}".to_vec()),
+        );
+    }
+
+    pair.send(GatewayCommand::RetireCommandCall {
+        connection,
+        request: RequestId(6),
+    });
+    pair.send(GatewayCommand::RetireCommandCall {
+        connection,
+        request: RequestId(1),
+    });
+    wait_for_commands(&pair, UPWARD_STREAM_SLOTS + 1).await;
+    for request in [1, 5] {
+        let key = key_of(&pair, request);
+        pair.daemon.send(DaemonCommand::AnswerCommand {
+            command: key,
+            outcome: answered(key.request),
+        });
+    }
+    let first_handed_on = pair
+        .expect(|output| match output {
+            GatewayOutput::CommandReply { reply, .. } => Some(reply.request_id),
+            GatewayOutput::CommandStreamFailed { request, .. } => Some(*request),
+            _ => None,
+        })
+        .await;
+
+    assert_eq!(received_requests(&pair), vec![1, 2, 3, 4, 5]);
+    assert_eq!(
+        first_handed_on,
+        Some(RequestId(5)),
+        "the retired call's answer is never handed on"
+    );
+    assert_eq!(pair.gateway.stats().command_calls_retired, 1);
+}
+
 /// R42, R43: a call with the Router when the connection is lost is never
 /// sent again; its late answer reaches nothing; a send still naming the old
 /// connection is never made; and on the next connection a status question

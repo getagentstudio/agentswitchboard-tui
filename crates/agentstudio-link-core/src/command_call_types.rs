@@ -218,7 +218,7 @@ pub enum SubmitRefusal {
     TooManyStages,
     #[error("no room reserved for this stage")]
     NoRoom,
-    #[error("a prompt within the inline bound goes inline, not in pieces")]
+    #[error("a request within the inline bound goes inline, not in pieces")]
     InlineSized,
 }
 
@@ -227,8 +227,10 @@ pub enum SubmitRefusal {
 pub enum StatusAskRefusal {
     #[error("no such command")]
     UnknownCommand,
-    #[error("the command's fate is not unknown")]
+    #[error("the command's fate is not unknown, or it already ended")]
     NotUnknown,
+    #[error("too many commands are held to ask about one more")]
+    TooManyCommands,
 }
 
 /// Why an answer changed nothing.

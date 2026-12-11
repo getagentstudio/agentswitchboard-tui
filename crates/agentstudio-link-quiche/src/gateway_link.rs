@@ -85,6 +85,8 @@ pub struct GatewayStats {
     pub first_local_wake_page_read: Option<LocalWakePageRead>,
     /// Introduced dials started: each passed the directory check first.
     pub introduced_dials: u64,
+    /// Open command streams let go because the shim waits for them no more.
+    pub command_calls_retired: u64,
 }
 
 /// A read of page bytes that the link's own wake made, not a packet.
@@ -115,6 +117,11 @@ enum GatewayStream {
         answered: bool,
     },
     Abandoned,
+    /// A command stream the shim waits no longer for, shut for reading: it
+    /// keeps its slot until the daemon has let go of it too (the stream is
+    /// gone), so the next command stream never meets a lane the daemon
+    /// still holds. Nothing of it is handed on.
+    RetiredCommand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -530,7 +537,7 @@ impl GatewayLink {
                     | GatewayStream::Follow { decoder, .. }
                     | GatewayStream::Command { decoder, .. } => decoder.tracked_bytes(),
                     GatewayStream::Page { reader, .. } => reader.tracked_bytes(),
-                    GatewayStream::Abandoned => 0,
+                    GatewayStream::Abandoned | GatewayStream::RetiredCommand => 0,
                 };
             }
             tracked += streams

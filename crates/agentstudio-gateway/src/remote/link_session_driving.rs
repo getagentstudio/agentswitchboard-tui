@@ -104,10 +104,8 @@ impl LinkSessionSource {
                 let Some(parsed) = parse_command_id(&command_id) else {
                     return Ok(not_taken(&command_id, CommandNotTakenReason::BadRequest));
                 };
-                match owner.ask_status(parsed) {
-                    Ok(waiting) => (parsed, waiting, AnswerWhen::Asked),
-                    Err(_) => return Ok(CommandView::unknown_command().result(parsed)),
-                }
+                let waiting = owner.ask_status(session, parsed);
+                (parsed, waiting, AnswerWhen::Asked)
             }
         };
         Ok(answer_within_bound(owner, command_id, waiting, when).await)

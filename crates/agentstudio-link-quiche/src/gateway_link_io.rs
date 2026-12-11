@@ -192,7 +192,9 @@ impl GatewayLink {
                 }
                 Decoded::Page(verdict, reader.take_stale_frames_dropped())
             }
-            Some(GatewayStream::Abandoned) | None => Decoded::Nothing,
+            Some(GatewayStream::Abandoned | GatewayStream::RetiredCommand) | None => {
+                Decoded::Nothing
+            }
         };
         let stream = StreamRef {
             connection: number,
@@ -467,20 +469,26 @@ impl GatewayLink {
                     .streams
                     .iter()
                     .filter(|(id, stream)| {
-                        matches!(stream, GatewayStream::Abandoned) && transport.stream_gone(**id)
+                        matches!(
+                            stream,
+                            GatewayStream::Abandoned | GatewayStream::RetiredCommand
+                        ) && transport.stream_gone(**id)
                     })
                     .map(|(id, _)| *id)
                     .collect()
             })
             .unwrap_or_default();
         for stream_id in gone {
-            if let Some(streams) = self.connections.get_mut(&number) {
-                streams.streams.remove(&stream_id);
+            let removed = self
+                .connections
+                .get_mut(&number)
+                .and_then(|streams| streams.streams.remove(&stream_id));
+            if matches!(removed, Some(GatewayStream::Abandoned)) {
+                self.pages.stream_gone(StreamRef {
+                    connection: number,
+                    stream_id,
+                });
             }
-            self.pages.stream_gone(StreamRef {
-                connection: number,
-                stream_id,
-            });
         }
     }
 

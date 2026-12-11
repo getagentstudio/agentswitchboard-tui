@@ -297,6 +297,20 @@ impl LinkRig {
         }
     }
 
+    /// The next call the gateway let go of on the link: its connection and number.
+    async fn next_retired(&mut self) -> (ConnectionNumber, agentstudio_link_wire::RequestId) {
+        match time::timeout(FAILURE_DEADLINE, self.sent.recv())
+            .await
+            .unwrap()
+        {
+            Some(GatewayCommand::RetireCommandCall {
+                connection,
+                request,
+            }) => (connection, request),
+            other => panic!("a retired call, not {other:?}"),
+        }
+    }
+
     fn answer(&self, connection: ConnectionNumber, call: &CommandCall, reply: Value) {
         self.answer_request(connection, call.request_id, reply);
     }

@@ -475,6 +475,10 @@ impl GatewayLink {
                 GatewayCommand::SendCommandPiece { connection, piece } => {
                     self.hold_command_send(number, connection, UpwardSend::Piece(piece));
                 }
+                GatewayCommand::RetireCommandCall {
+                    connection,
+                    request,
+                } => self.retire_command_call(number, connection, request),
             }
         }
     }

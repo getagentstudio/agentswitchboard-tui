@@ -155,20 +155,24 @@ impl StageUploadMachine {
         session: SessionRef,
         body_bytes: usize,
     ) -> Result<CallStep, StageRefusal> {
-        self.reserve_planned(command_id, session, StagePiecePlan::Fixed { body_bytes })
+        let plan = StagePiecePlan::Fixed { body_bytes };
+        self.reserve_planned(command_id, session, plan, body_bytes)
     }
 
     /// Reserves room for a prompt cut as `plan` says (a text body on its
     /// character boundaries) and returns its begin, or refuses before
-    /// anything is reserved.
+    /// anything is reserved. Its encoded request, `request_bytes`, alone
+    /// decides that it goes in pieces (A19): a request within the inline
+    /// bound is refused as `InlineSized`, however long its body.
     pub fn reserve_planned(
         &mut self,
         command_id: CommandId,
         session: SessionRef,
         plan: StagePiecePlan,
+        request_bytes: usize,
     ) -> Result<CallStep, StageRefusal> {
         let body_bytes = plan.body_bytes();
-        if body_bytes <= COMMAND_INLINE_MAX_BYTES {
+        if request_bytes <= COMMAND_INLINE_MAX_BYTES {
             return Err(StageRefusal::InlineSized);
         }
         if self.stages_of(&session).len() >= COMMAND_QUEUE_MAX_ENTRIES {

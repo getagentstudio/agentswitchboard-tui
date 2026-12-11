@@ -8,7 +8,7 @@ use agentstudio_link_wire::{CommandRefusalReason, EventNumber};
 use uuid::Uuid;
 
 use super::*;
-use crate::command_call_types::{AnswerRefusal, CallAnswer};
+use crate::command_call_types::{AnswerRefusal, CallAnswer, StatusAskRefusal};
 use crate::stage_upload_machine::StagePhase;
 
 const MIB: usize = 1024 * 1024;
@@ -358,6 +358,7 @@ fn a_staged_text_prompt_goes_in_pieces_cut_on_its_characters_and_an_inline_one_i
             command(1),
             session(),
             StagePiecePlan::for_text("short"),
+            COMMAND_INLINE_MAX_BYTES,
             ContentFingerprint(1),
         ),
         Err(SubmitRefusal::InlineSized)
@@ -369,6 +370,7 @@ fn a_staged_text_prompt_goes_in_pieces_cut_on_its_characters_and_an_inline_one_i
             command(2),
             session(),
             StagePiecePlan::for_text(&text),
+            text.len() + 100,
             ContentFingerprint(2),
         )
         .unwrap();
@@ -390,4 +392,70 @@ fn a_staged_text_prompt_goes_in_pieces_cut_on_its_characters_and_an_inline_one_i
         first.step,
         CallStep::StagePiece { offset: 0, len, .. } if len == 16 * 1024
     ));
+}
+
+/// A19: the encoded request decides, not the text. A text well within the inline bound whose
+/// request escapes past it goes in pieces, all of its text in whole-character pieces.
+#[test]
+fn a_short_text_whose_request_escapes_past_the_inline_bound_goes_in_pieces() {
+    let mut machine = connected();
+    let text = "\"".repeat(256_000);
+
+    let taken = machine.submit_staged(
+        command(1),
+        session(),
+        StagePiecePlan::for_text(&text),
+        2 * text.len() + 100,
+        ContentFingerprint(1),
+    );
+    let begin = machine.next_call(at(0)).unwrap();
+
+    assert_eq!(taken, Ok(Vec::new()));
+    assert_eq!(
+        begin.step,
+        CallStep::StageBegin {
+            body_bytes: text.len()
+        }
+    );
+    assert_eq!(machine.stages().reserved_bytes(), text.len());
+}
+
+/// R42, R43: a command the machine never took is asked about once its fate is asked, and only
+/// asked: its one call is the status question, and the answer settles it.
+#[test]
+fn a_command_never_taken_here_is_only_asked_about_and_its_answer_settles_it() {
+    let mut machine = connected();
+
+    machine.ask_status_of(command(7), session()).unwrap();
+    let asked = machine.next_call(at(0)).unwrap();
+    let again = machine.ask_status_of(command(7), session());
+    let effects = machine
+        .on_answer(
+            asked.call,
+            CallAnswer::OnRecord {
+                receipt: EventNumber(42),
+            },
+            at(1),
+        )
+        .unwrap();
+
+    assert_eq!(asked.step, CallStep::Status);
+    assert_eq!(asked.command_id, command(7));
+    assert_eq!(again, Err(StatusAskRefusal::NotUnknown), "already asking");
+    assert!(machine.next_call(at(1)).is_none(), "nothing else goes up");
+    assert_eq!(
+        effects,
+        vec![CommandEffect::Settled {
+            command_id: command(7),
+            settlement: CommandSettlement::OnRecord {
+                receipt: EventNumber(42)
+            },
+        }],
+        "no text comes back for a command whose text is not held"
+    );
+    assert_eq!(
+        machine.ask_status_of(command(7), session()),
+        Err(StatusAskRefusal::NotUnknown),
+        "it ended here"
+    );
 }

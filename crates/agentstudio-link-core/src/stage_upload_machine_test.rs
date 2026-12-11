@@ -87,7 +87,12 @@ fn a_text_stage_hands_out_its_pieces_on_character_boundaries() {
     text.push_str(&"b".repeat(COMMAND_INLINE_MAX_BYTES));
     let mut machine = StageUploadMachine::new(64 * MIB);
     machine
-        .reserve_planned(command(1), session("a"), StagePiecePlan::for_text(&text))
+        .reserve_planned(
+            command(1),
+            session("a"),
+            StagePiecePlan::for_text(&text),
+            text.len(),
+        )
         .unwrap();
     assert_eq!(machine.reserved_bytes(), text.len());
     let mut step = machine

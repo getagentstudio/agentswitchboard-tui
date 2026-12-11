@@ -40,7 +40,7 @@ impl GatewayLink {
                 request, answered, ..
             }) => self.command_stream_ended(number, request, answered),
             Some(GatewayStream::Follow { ended: true, .. })
-            | Some(GatewayStream::Control(_))
+            | Some(GatewayStream::Control(_) | GatewayStream::RetiredCommand)
             | None => {}
         }
     }
@@ -92,7 +92,7 @@ impl GatewayLink {
                 request, answered, ..
             }) => self.command_stream_ended(number, request, answered),
             Some(GatewayStream::Follow { ended: true, .. })
-            | Some(GatewayStream::Control(_))
+            | Some(GatewayStream::Control(_) | GatewayStream::RetiredCommand)
             | None => {}
         }
     }

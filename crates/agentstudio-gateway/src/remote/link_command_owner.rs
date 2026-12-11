@@ -22,7 +22,7 @@ use std::time::Duration;
 use agentstudio_gateway_contract::session_command_wire::CommandNotTakenReason;
 use agentstudio_link_core::{
     CallStep, CommandAction, CommandCallMachine, CommandEffect, CommandId, ContentFingerprint,
-    MAX_SETTLED_HISTORY, OutboundCall, StagePiecePlan,
+    MAX_SETTLED_HISTORY, OutboundCall, StagePiecePlan, StatusAskRefusal,
 };
 use agentstudio_link_quiche::{GatewayCommand, GatewayOutput, LinkClock};
 use agentstudio_link_wire::wire_limits::{COMMAND_INLINE_MAX_BYTES, UPWARD_STREAM_SLOTS};
@@ -57,8 +57,10 @@ const TICK: Duration = Duration::from_millis(250);
 struct HeldCommand {
     session: LinkSessionRef,
     tool: DrivingTool,
-    /// The request's digest: a repeat with another request is refused (R42).
-    fingerprint: ContentFingerprint,
+    /// The request's digest: a repeat with another request is refused (R42). `None` for a
+    /// command only asked about here, whose request this gateway never held: any request
+    /// repeating its id is refused.
+    fingerprint: Option<ContentFingerprint>,
     inline_arguments: Vec<u8>,
     /// The begin manifest and the body, for a prompt sent in pieces.
     staged: Option<(Vec<u8>, Arc<str>)>,
@@ -90,7 +92,7 @@ struct OwnerState {
     /// Calls on the link now, by the link's number for each.
     calls: BTreeMap<RequestId, (CommandId, CallStep)>,
     /// Ended commands, newest last: a repeat of one answers its ending again.
-    settled: VecDeque<(CommandId, ContentFingerprint, CommandView)>,
+    settled: VecDeque<(CommandId, Option<ContentFingerprint>, CommandView)>,
 }
 
 pub(crate) struct LinkCommandOwner {
@@ -99,9 +101,6 @@ pub(crate) struct LinkCommandOwner {
     send: LinkCommands,
     live: Notify,
 }
-
-/// Why a status question cannot be asked here.
-pub(crate) struct NoSuchCommand;
 
 impl LinkCommandOwner {
     /// An owner sending on `send`, ticked on `clock`; `connection` is the connection admitting
@@ -157,7 +156,7 @@ impl LinkCommandOwner {
             .iter()
             .find(|(settled, _, _)| *settled == command_id)
         {
-            let view = if *settled_print == fingerprint {
+            let view = if *settled_print == Some(fingerprint) {
                 view.clone()
             } else {
                 CommandView::not_taken(CommandNotTakenReason::ConflictingContent)
@@ -166,7 +165,7 @@ impl LinkCommandOwner {
         }
         if let Some(held) = state.held.get(&command_id) {
             // The same id: harmless with the same request, which sends nothing more.
-            return if held.fingerprint == fingerprint {
+            return if held.fingerprint == Some(fingerprint) {
                 held.view.subscribe()
             } else {
                 watch::channel(CommandView::not_taken(
@@ -179,7 +178,9 @@ impl LinkCommandOwner {
             DrivingKind::Prompt(prompt) => Some(prompt.clone()),
             DrivingKind::Interrupt | DrivingKind::Other => None,
         };
-        let inline = request.inline_arguments.len() <= COMMAND_INLINE_MAX_BYTES;
+        // The encoded request alone decides whether it goes in pieces (A19).
+        let request_bytes = request.inline_arguments.len();
+        let inline = request_bytes <= COMMAND_INLINE_MAX_BYTES;
         let staged_text = prompt
             .as_ref()
             .and_then(|prompt| prompt.text.clone())
@@ -199,7 +200,7 @@ impl LinkCommandOwner {
         let held = HeldCommand {
             session: session.clone(),
             tool,
-            fingerprint,
+            fingerprint: Some(fingerprint),
             inline_arguments,
             staged,
             prompt_text: prompt
@@ -239,6 +240,7 @@ impl LinkCommandOwner {
                     command_id,
                     session,
                     StagePiecePlan::for_text(text),
+                    request_bytes,
                     fingerprint,
                 )
             }
@@ -260,12 +262,15 @@ impl LinkCommandOwner {
         waiting
     }
 
-    /// Asks what happened to a command whose fate is unknown, and returns the view its call
-    /// waits on; a command that ended answers its ending.
+    /// Asks what happened to a command on `session` whose fate is unknown, and returns the view
+    /// its call waits on; a command that ended here answers its ending. A command this gateway
+    /// does not hold (it restarted, or forgot the ending) is asked about all the same: its one
+    /// call is the status question, and nothing of its action is ever sent (R42, R43).
     pub(crate) fn ask_status(
         &self,
+        session: LinkSessionRef,
         command_id: Uuid,
-    ) -> Result<watch::Receiver<CommandView>, NoSuchCommand> {
+    ) -> watch::Receiver<CommandView> {
         let mut state = self.lock();
         let command_id = CommandId(command_id);
         if let Some((_, _, view)) = state
@@ -273,17 +278,40 @@ impl LinkCommandOwner {
             .iter()
             .find(|(settled, _, _)| *settled == command_id)
         {
-            return Ok(watch::channel(view.clone()).1);
+            return watch::channel(view.clone()).1;
         }
-        let waiting = state
-            .held
-            .get(&command_id)
-            .map(|held| held.view.subscribe())
-            .ok_or(NoSuchCommand)?;
-        // A command not unknown is already on its way: asking changes nothing.
-        let _ = state.machine.ask_status(command_id);
+        if let Some(held) = state.held.get(&command_id) {
+            let waiting = held.view.subscribe();
+            // A command not unknown is already on its way: asking changes nothing.
+            let _ = state.machine.ask_status(command_id);
+            self.after_change(&mut state, Vec::new());
+            return waiting;
+        }
+        match state.machine.ask_status_of(command_id, session.clone()) {
+            Ok(()) => {}
+            Err(StatusAskRefusal::TooManyCommands) => {
+                return watch::channel(CommandView::not_taken(CommandNotTakenReason::NoRoom)).1;
+            }
+            Err(StatusAskRefusal::UnknownCommand | StatusAskRefusal::NotUnknown) => {
+                return watch::channel(CommandView::unknown_command()).1;
+            }
+        }
+        let held = HeldCommand {
+            session,
+            tool: DrivingTool::Command,
+            fingerprint: None,
+            inline_arguments: Vec::new(),
+            staged: None,
+            prompt_text: None,
+            text_returned: false,
+            router_reply: None,
+            view: watch::channel(CommandView::waiting()).0,
+        };
+        let waiting = held.view.subscribe();
+        state.held.insert(command_id, held);
         self.after_change(&mut state, Vec::new());
-        Ok(waiting)
+        self.live.notify_one();
+        waiting
     }
 
     /// One output of the link: a connection coming up or lost, or a call's reply or failure.
@@ -391,6 +419,7 @@ impl LinkCommandOwner {
                     command_id,
                     settlement,
                 } => {
+                    self.retire_calls_of(state, command_id);
                     let Some(held) = state.held.remove(&command_id) else {
                         continue;
                     };
@@ -413,6 +442,27 @@ impl LinkCommandOwner {
                     }
                 }
                 CommandEffect::CancelOpenStages { .. } => {}
+            }
+        }
+    }
+
+    /// An ended command's calls still on the link (one past its bound, answered by a status
+    /// question instead) are let go there, as the machine let go of them: their slots come back
+    /// and a late answer finds nothing. Nothing is sent again (R42, R49).
+    fn retire_calls_of(&self, state: &mut OwnerState, command_id: CommandId) {
+        let retired: Vec<RequestId> = state
+            .calls
+            .iter()
+            .filter(|(_, (owner, _))| *owner == command_id)
+            .map(|(request, _)| *request)
+            .collect();
+        for request in retired {
+            state.calls.remove(&request);
+            if let Some(connection) = state.connection {
+                (self.send)(GatewayCommand::RetireCommandCall {
+                    connection,
+                    request,
+                });
             }
         }
     }

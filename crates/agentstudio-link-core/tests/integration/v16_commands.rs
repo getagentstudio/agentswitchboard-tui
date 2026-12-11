@@ -405,6 +405,7 @@ impl CommandDriver {
             }
             Err(StatusAskRefusal::NotUnknown) => {}
             Err(StatusAskRefusal::UnknownCommand) => panic!("a live command is unknown"),
+            Err(StatusAskRefusal::TooManyCommands) => panic!("a held command takes no more room"),
         }
     }
 

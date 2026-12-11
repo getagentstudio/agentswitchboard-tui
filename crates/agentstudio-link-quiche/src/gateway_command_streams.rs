@@ -83,13 +83,19 @@ pub(super) fn owed_output_bytes(output: &GatewayOutput) -> usize {
 }
 
 impl GatewayLink {
-    /// Command streams open on `number` now.
+    /// Command streams holding a slot on `number` now: open ones, and
+    /// retired ones not yet gone.
     fn open_command_streams_on(&self, number: ConnectionNumber) -> usize {
         self.connections.get(&number).map_or(0, |streams| {
             streams
                 .streams
                 .values()
-                .filter(|stream| matches!(stream, GatewayStream::Command { .. }))
+                .filter(|stream| {
+                    matches!(
+                        stream,
+                        GatewayStream::Command { .. } | GatewayStream::RetiredCommand
+                    )
+                })
                 .count()
         })
     }
@@ -130,6 +136,39 @@ impl GatewayLink {
             return;
         }
         streams.waiting_commands.push_back(send);
+    }
+
+    /// The shim waits no longer for `request` on `connection`: a waiting
+    /// send is dropped unsent, and an open stream is shut for reading, so
+    /// the daemon lets go of its lane and nothing of it is handed on. Its
+    /// slot is free once the stream is gone, when the daemon's lane is too.
+    /// A lost connection's calls are already gone.
+    pub(super) fn retire_command_call(
+        &mut self,
+        number: ConnectionNumber,
+        connection: ConnectionNumber,
+        request: RequestId,
+    ) {
+        if connection != number {
+            return;
+        }
+        let Some(streams) = self.connections.get_mut(&number) else {
+            return;
+        };
+        streams
+            .waiting_commands
+            .retain(|send| send.request() != request);
+        let open = streams.streams.iter().find_map(|(stream_id, stream)| {
+            matches!(stream, GatewayStream::Command { request: on, .. } if *on == request)
+                .then_some(*stream_id)
+        });
+        if let Some(stream_id) = open {
+            streams
+                .streams
+                .insert(stream_id, GatewayStream::RetiredCommand);
+            streams.shutdowns.push(stream_id);
+            self.stats.command_calls_retired += 1;
+        }
     }
 
     /// Opens a command stream for each waiting send while a slot is free,
