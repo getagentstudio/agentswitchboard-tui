@@ -11,6 +11,8 @@ import {
   createOpenCodeShimWithController,
   type PluginEntryDescriptor,
 } from "#app/opencode/open-code-shim";
+import { PromptEchoRows } from "#app/driving/prompt-echo-rows";
+import { createScreenDriving } from "#app/driving/session-driving-controller";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
 import {
   SessionPublicationGate,
@@ -147,6 +149,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       const additionalGates = new Map<string, SessionPublicationGate>();
       const extraAttachments: ExtraSessionState[] = [];
 
+      const echoRows = new PromptEchoRows();
       const events = new OpenCodeStream(
         options.trace,
         { directory: snapshot.session.workspace.directory },
@@ -158,8 +161,17 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
               extraGate.onScreenStreamReconnect();
             }
           },
+          echoRows,
         },
       );
+      const driving = createScreenDriving({
+        port: port.driving,
+        now,
+        echoRows,
+        showNotice: (notice, created): void => events.showNotice(notice, created),
+        trace: options.trace,
+        lifetime: renderer.signal,
+      });
 
       const createGateForSession = (
         sessionInfo: AttachedSession,
@@ -303,6 +315,8 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         trace: options.trace,
         pluginDirectory,
         extraPlugins: options.extraPlugins,
+        driving,
+        now,
         searchReader: () => activeAttachment.searchReader,
         initialLinkState: { kind: "connected" },
         initialApprovalState: options.initialApprovalState ?? { kind: "none" },
@@ -375,6 +389,9 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
             activePageReader = nextAdmission.attachment.pageReader;
             projection = new SessionProjection(nextInitial.value.snapshot);
             gate.markTextUnsafeForDelta();
+            // R46: a stop waits for the running turn to be named again; R43: ask, never resend.
+            driving.forgetRunningTurn(snapshot.session.id);
+            void driving.recheckUnknownCommands();
             if (pluginWitnessActive) {
               awaitingCatchUpConfirm = true;
               shim.status.markSessionStale(snapshot.session.id, "gateway-catching-up", true);
@@ -418,6 +435,8 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         activePageReader = reopened.attachment.pageReader;
         projection = new SessionProjection(nextInitial.value.snapshot);
         gate.markTextUnsafeForDelta();
+        driving.forgetRunningTurn(snapshot.session.id);
+        void driving.recheckUnknownCommands();
         shim.status.markSessionStale(snapshot.session.id, "gateway-catching-up", true);
         return true;
       };
@@ -469,6 +488,10 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
                 return;
               }
               const applied = projection.apply(next.value.event);
+              if (applied.kind === "accepted" && applied.event.kind === "turn") {
+                const turn = applied.event;
+                driving.noteTurn(snapshot.session.id, turn.status, turn.turnId);
+              }
               if (applied.kind === "invalidated") {
                 setLink({
                   kind: "lost",
@@ -530,6 +553,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
           signal: renderer.signal,
           isPluginWitnessActive: () => pluginWitnessActive,
           handoffs,
+          driving,
         }),
       );
       try {

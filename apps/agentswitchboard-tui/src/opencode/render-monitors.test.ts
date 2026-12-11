@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
 import { SessionPublicationGate } from "#app/opencode/publication-gate";
+import type { GatewayCommandResult } from "#gateway/transport/gateway-client";
+import { PromptEchoRows } from "#app/driving/prompt-echo-rows";
+import { SessionDrivingController } from "#app/driving/session-driving-controller";
 import {
   LIVE_FOLLOW_MOVED,
   LiveFollowHandoffs,
   monitorExtraSession,
+  type SessionTurnFollower,
 } from "#app/opencode/render-monitors";
 import { createShimStatusController } from "#app/opencode/shim-status-controller";
 import type {
@@ -55,7 +59,10 @@ function observation(...observations: readonly AttachmentObservation[]): {
  * Tab B's monitor whose first observation ends with `reason`; records re-opens, stale marks and
  * closes of the first attachment. With `endingHeld`, the ending waits for `deliverEnding()`.
  */
-function monitorEndingWith(reason: "closed" | "lost", options: { readonly endingHeld?: boolean } = {}) {
+function monitorEndingWith(
+  reason: "closed" | "lost",
+  options: { readonly endingHeld?: boolean; readonly driving?: SessionTurnFollower } = {},
+) {
   const traces: Readonly<Record<string, unknown>>[] = [];
   const stale: string[] = [];
   const opened: string[] = [];
@@ -116,6 +123,7 @@ function monitorEndingWith(reason: "closed" | "lost", options: { readonly ending
     signal: lifetime.signal,
     isPluginWitnessActive: () => false,
     handoffs,
+    ...(options.driving ? { driving: options.driving } : {}),
   });
   return {
     status,
@@ -210,6 +218,43 @@ test("a quick B → A → B whose return comes before B's monitor reads the hand
   expect(tab.handedOff()).toBe(true);
   expect(tab.opened).toEqual(["ses_b"]);
   expect(tab.stale).toEqual([LIVE_FOLLOW_MOVED, "gateway-catching-up"]);
+  await tab.close();
+});
+
+test("when an extra tab's observation is back, a command on it whose fate is unknown is asked about once and never resent (R43)", async (): Promise<void> => {
+  // Arrange: a prompt on tab B was cut with the link; its fate is unknown.
+  const calls: string[] = [];
+  const answer = (tool: string, commandId: string, outcome: GatewayCommandResult["outcome"]) => {
+    calls.push(tool);
+    return Promise.resolve({ commandId, outcome });
+  };
+  const driving = new SessionDrivingController({
+    port: {
+      submit: (_sessionId, request) => answer("submit", request.requestId, { kind: "unknown", cause: "linkDropped" }),
+      interrupt: (_sessionId, request) => answer("interrupt", request.requestId, { kind: "unreachable" }),
+      status: (_sessionId, commandId) => answer("status", commandId, { kind: "onRecord", receipt: 6n }),
+    },
+    clock: { now: () => 1_765_000_000_000, callBoundPassed: () => new Promise((): void => {}) },
+    randomBytes: (count) => new Uint8Array(count).fill(3),
+    echoRows: new PromptEchoRows(),
+    notify: (): void => {},
+    trace: (): void => {},
+    lifetime: new AbortController().signal,
+  });
+  await driving.sendPrompt({ sessionId: "ses_b", rowId: "msg_b", text: "cut", delivery: "sendNow" });
+  const tab = monitorEndingWith("closed", { driving });
+  await loopTurns(20);
+  const callsWhileAway = [...calls];
+
+  // Act: the screen returns to B and B's observation opens again.
+  tab.handoffs.returned("ses_b");
+  await tab.reopened;
+  await loopTurns(10);
+
+  // Assert
+  expect(callsWhileAway).toEqual(["submit"]);
+  expect(calls).toEqual(["submit", "status"]);
+  expect(driving.commandStates().map((command) => command.state)).toEqual(["recorded"]);
   await tab.close();
 });
 

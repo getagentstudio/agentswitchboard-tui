@@ -49,6 +49,8 @@ export abstract class PublicationGateCore {
   protected readonly messageReplacements = new MessageReplacementTracker();
   protected readonly witness: WitnessTracker;
   protected readonly loadedMessageIds = new Set<string>();
+  /** The Router item behind each loaded user row, by its OpenCode id (a fork's cut). */
+  protected readonly loadedRouterItemIds = new Map<string, string>();
   protected currentScreenMessagesAsc: SessionMessageInfo[] = [];
   protected currentScreenMore = false;
   protected currentScreenStatus: unknown = "idle";
@@ -90,6 +92,12 @@ export abstract class PublicationGateCore {
   getLoadedMessage(messageId: string): SessionMessageInfo | undefined {
     if (!this.loadedMessageIds.has(messageId)) return undefined;
     return this.currentScreenMessagesAsc.find((msg) => msg.id === messageId);
+  }
+
+  /** The Router item behind a loaded user row, or nothing when the screen has not loaded it. */
+  routerItemIdFor(messageId: string): string | undefined {
+    if (!this.loadedMessageIds.has(messageId)) return undefined;
+    return this.loadedRouterItemIds.get(messageId);
   }
 
   waitForMessageReplacement(messageId: string, timeoutMs?: number): Promise<boolean> {
@@ -243,6 +251,9 @@ export abstract class PublicationGateCore {
         return;
       }
       this.loadedMessageIds.add(event.entry.id);
+      if (event.entry.kind === "user" && event.entry.routerItemId !== undefined) {
+        this.loadedRouterItemIds.set(event.entry.id, event.entry.routerItemId);
+      }
       if (event.entry.kind === "assistant" && event.entry.isLastTextPart === false) {
         this.liveBarrier.markTextUnsafeForDelta(event.entry.id);
       }

@@ -201,7 +201,12 @@ export class SessionPublicationGate extends PublicationGateCore {
         this.currentScreenMessagesAsc = [...messagesAsc];
         this.currentScreenMore = hasMore;
         this.loadedMessageIds.clear();
-        for (const msg of messagesAsc) this.loadedMessageIds.add(msg.id);
+        this.loadedRouterItemIds.clear();
+        for (const msg of messagesAsc) {
+          this.loadedMessageIds.add(msg.id);
+          const routerItemId = fetched.routerItemIds.get(msg.id);
+          if (routerItemId !== undefined) this.loadedRouterItemIds.set(msg.id, routerItemId);
+        }
         this.liveBarrier.markTextUnsafeForDelta();
         this.liveBarrier.seedLoadedTextBaselines(messagesAsc);
         const data = order === "desc" ? [...messagesAsc].reverse() : [...messagesAsc];
@@ -324,6 +329,8 @@ export class SessionPublicationGate extends PublicationGateCore {
     for (const msg of accumulated) {
       group.seenMessageIds.add(msg.id);
       this.loadedMessageIds.add(msg.id);
+      const routerItemId = stepResult.routerItemIds.get(msg.id);
+      if (routerItemId !== undefined) this.loadedRouterItemIds.set(msg.id, routerItemId);
     }
     group.emittedMessagesAsc.unshift(...accumulated);
     this.currentScreenMessagesAsc = [...accumulated, ...this.currentScreenMessagesAsc];
