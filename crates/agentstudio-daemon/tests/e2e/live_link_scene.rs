@@ -275,6 +275,14 @@ impl LiveLinkScene {
         Self::start(RouterFaults::default(), SceneClock::Manual).await
     }
 
+    /// Moves the run's manual clock on by `by`; a Tokio-clock run has none.
+    pub fn advance(&self, by: Duration) {
+        self.manual
+            .as_ref()
+            .expect("a manual-clock run")
+            .advance(by);
+    }
+
     /// A ticket for workspace 0, issued now (each one its own id).
     pub fn ticket(&self) -> WorkspaceTicketBytes {
         if let Some(manual) = &self.manual {

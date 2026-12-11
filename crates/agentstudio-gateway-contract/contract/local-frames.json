@@ -1152,6 +1152,10 @@
         "matchedField": {
           "$ref": "#/$defs/SearchMatchedField"
         },
+        "sessionId": {
+          "description": "The session the hit belongs to, which may differ from the session the search was\nasked from (a search over the link spans every readable session); its context and its\nopen are asked for in this session.",
+          "type": "string"
+        },
         "snippet": {
           "description": "Empty when the source sent no snippet for this hit.",
           "type": "string"
@@ -1159,6 +1163,7 @@
       },
       "additionalProperties": false,
       "required": [
+        "sessionId",
         "hit",
         "matchedField",
         "snippet"

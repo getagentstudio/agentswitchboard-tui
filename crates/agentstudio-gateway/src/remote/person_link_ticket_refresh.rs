@@ -35,6 +35,19 @@ pub fn refresh_due_unix_ms(now_unix_ms: u64, expires_at_ms: u64) -> u64 {
     expires_at_ms.saturating_sub(lead)
 }
 
+/// When to ask again after Central issued a ticket that expires at `expires_at_ms`: its
+/// refresh due time, or `RETRY_AFTER` from now when that is not in the future (a ticket that
+/// expires at once, or this clock ahead of Central's), so an already-due ticket never makes
+/// a hot loop.
+pub(crate) fn next_refresh_due_unix_ms(now_unix_ms: u64, expires_at_ms: u64) -> u64 {
+    let due_unix_ms = refresh_due_unix_ms(now_unix_ms, expires_at_ms);
+    if due_unix_ms <= now_unix_ms {
+        now_unix_ms.saturating_add(millis(RETRY_AFTER))
+    } else {
+        due_unix_ms
+    }
+}
+
 /// What the gateway asks Central for each time: a ticket for this machine, for these
 /// workspaces or, absent, every workspace the reader may read there.
 #[derive(Clone, Debug)]
@@ -75,13 +88,7 @@ pub async fn keep_ticket_fresh(
                 // Printed before the send, so the daemon's answer never precedes it.
                 eprintln!("gateway-ticket-refresh-sent");
                 present(issued.ticket);
-                let now_unix_ms = clock.now_unix_ms();
-                due_unix_ms = refresh_due_unix_ms(now_unix_ms, issued.expires_at_ms);
-                if due_unix_ms <= now_unix_ms {
-                    // A ticket already due (this clock ahead of Central's, or a ticket that
-                    // expires at once) waits like a failed ask, never a hot loop.
-                    due_unix_ms = now_unix_ms.saturating_add(millis(RETRY_AFTER));
-                }
+                due_unix_ms = next_refresh_due_unix_ms(clock.now_unix_ms(), issued.expires_at_ms);
             }
             Err(error) => {
                 eprintln!("gateway-ticket-refresh-refused reason={error}");

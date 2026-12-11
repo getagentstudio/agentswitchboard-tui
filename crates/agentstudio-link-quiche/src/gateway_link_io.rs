@@ -36,10 +36,28 @@ impl GatewayLink {
             self.drop_stale(transport);
             return;
         }
+        if packet_arrived && current {
+            self.far_end_heard(number);
+        }
         for stream_id in transport.readable() {
             self.read_stream(number, stream_id, transport);
         }
         self.update_tracked();
+    }
+
+    /// A packet from the far end arrived on `number`. When the follow's
+    /// attempt was asked for on this connection in an earlier turn, the far
+    /// end is alive after the ask, so the attempt is open even before its
+    /// first frame: a follow after a page carries nothing while its session
+    /// is quiet, and an idle watch is never taken for a silent link.
+    fn far_end_heard(&mut self, number: ConnectionNumber) {
+        if let Some(follow) = self.follow.as_mut()
+            && follow
+                .stream
+                .is_some_and(|(stream_number, _)| stream_number == number)
+        {
+            follow.machine.on_attempt_heard();
+        }
     }
 
     /// The fence: nothing from an old connection is shown (R33).

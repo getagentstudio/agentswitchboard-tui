@@ -138,6 +138,8 @@ impl ServerTasks {
 /// The fake Router on loopback.
 pub struct FakeSessionRouter {
     pub address: SocketAddr,
+    /// The one listening socket, kept across restarts (see `restart`).
+    listener: Arc<TcpListener>,
     shared: Arc<Shared>,
     server: Mutex<Option<ServerTasks>>,
     guard: TokioLinkClock,
@@ -180,11 +182,12 @@ impl FakeSessionRouter {
             hold: watch::channel(false).0,
             hold_search: watch::channel(false).0,
         });
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
         let address = listener.local_addr().unwrap();
-        let server = serve(listener, shared.clone());
+        let server = serve(listener.clone(), shared.clone());
         Self {
             address,
+            listener,
             shared,
             server: Mutex::new(Some(server)),
             guard,
@@ -283,12 +286,19 @@ impl FakeSessionRouter {
     }
 
     /// Stops the Router, dropping every connection and in-memory state, and
-    /// starts it again on the same port.
+    /// starts it again on the same listening socket.
+    ///
+    /// The socket stays open across the restart, so a call dialled while the
+    /// Router is down waits in the backlog and is answered by the restarted
+    /// Router, never refused. Letting the socket go and binding the port again
+    /// left a window in which the follow the link reopens at once was refused,
+    /// the daemon ended it `continue` (Router unreachable), and that extra
+    /// ending was read as the restarted Router's answer.
     pub async fn restart(&self) {
         let server = self.server.lock().unwrap().take();
         if let Some(server) = server {
             server.stop();
-            // The listener is let go once its aborted task is gone.
+            // No connection is accepted until the restarted state is in place.
             let _ = server.accept.await;
         }
         self.shared.with(|state| {
@@ -300,12 +310,11 @@ impl FakeSessionRouter {
             state.pins.clear();
             state.follows.clear();
         });
-        let listener = TcpListener::bind(self.address).await.unwrap();
-        *self.server.lock().unwrap() = Some(serve(listener, self.shared.clone()));
+        *self.server.lock().unwrap() = Some(serve(self.listener.clone(), self.shared.clone()));
     }
 }
 
-fn serve(listener: TcpListener, shared: Arc<Shared>) -> ServerTasks {
+fn serve(listener: Arc<TcpListener>, shared: Arc<Shared>) -> ServerTasks {
     let connections: Arc<Mutex<Vec<AbortHandle>>> = Arc::default();
     let accept = tokio::spawn({
         let connections = connections.clone();

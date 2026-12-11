@@ -22,6 +22,10 @@ pub struct PluginSearchRequest {
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginSearchHit {
+    /// The session the hit belongs to, which may differ from the session the search was
+    /// asked from (a search over the link spans every readable session); its context and its
+    /// open are asked for in this session.
+    pub session_id: String,
     pub hit: SearchHitRef,
     pub matched_field: SearchMatchedField,
     /// Empty when the source sent no snippet for this hit.

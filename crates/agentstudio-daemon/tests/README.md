@@ -46,8 +46,9 @@ for `sessions/DEL-22`).
   authority fences and the Router's own copy of them; the session list with its call counter.
 - `fake_router_sessions`, `fake_session_router` — the fake Router: sessions kept saved or by one
   in-memory run, replies built with the Router's published types, reader-scoped pins, held
-  pages, live events and unsaved text pushed to open follows, a restart on the same port, and
-  two wrong builds (whole-history pages, every restart starting again).
+  pages, live events and unsaved text pushed to open follows, a restart on the same listening
+  socket (a call dialled mid-restart waits for the restarted Router, never refused), and two
+  wrong builds (whole-history pages, every restart starting again).
 - `live_link_scene`, `row_oracles` — one run and the oracles rows are checked with.
 - `v2_live_link` — the session list with nothing on the link; newest 20 then the live turn;
   384 KiB on a page and live, and past 512 KiB refused, never cut (R16); not admitted with no
@@ -57,6 +58,9 @@ for `sessions/DEL-22`).
 - `v2_router_restarts` — a saved history resumes, an in-memory run starts again, and the
   every-restart-starts-again wrong build fails the resume oracle.
 - `v2_addendum_cases` — R2, R7, and the whole-history and Router-only-revocation wrong builds.
+- `v2_idle_link` — a follow on a quiet session kept past the first-frame limit and its later
+  event shown; a lost link failing the waiting read and every later read, inspect and search
+  at once as unavailable.
 - `paired_link_timing` — the R41 estimator run across the real link: estimator only, on
   loopback, timed in whole milliseconds; it closes no part of R41's bar.
 - `v9_switching` — V9 (gw/DEL-04): one gateway bound for the far Mac's endpoint

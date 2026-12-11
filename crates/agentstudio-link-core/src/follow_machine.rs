@@ -55,11 +55,14 @@ pub enum FollowTerminal {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FollowState {
-    /// One attempt is open and waiting for its first frame.
+    /// One attempt was asked for and nothing has confirmed it yet: neither a
+    /// first frame nor the far end heard on the link after the ask.
     Opening {
         attempt_deadline: LinkInstant,
     },
-    /// Events arrive in order.
+    /// The attempt is open: it got a frame, or the far end was heard after
+    /// the ask (a follow after a page sends nothing until the session
+    /// changes). Events arrive in order.
     Live,
     /// A stretch is missing; the gateway reads it again after `after`.
     Repairing {
@@ -92,7 +95,8 @@ pub enum FollowEffect {
     Accepted,
     /// Ask the shim for a new witnessed baseline at the newest cut.
     NeedBaseline,
-    /// The attempt got no first frame in time; treat the connection as lost.
+    /// The attempt was confirmed neither by a first frame nor by the far end
+    /// being heard in time; treat the connection as lost.
     AttemptSilent,
     Ended(FollowTerminal),
     /// A duplicate or old-attempt event, dropped and counted.
@@ -282,6 +286,22 @@ impl FollowMachine {
                 FollowEffect::Accepted
             }
             _ => self.refuse(),
+        }
+    }
+
+    /// The far end was heard on the link after this attempt's ask left. The
+    /// ask reached a live far end, which ends an attempt it cannot serve
+    /// with a named ending, so an opening attempt is now open even with no
+    /// frame yet: a quiet session's follow sends nothing until it changes,
+    /// and it is never taken for a silent link. Returns whether this
+    /// confirmed an opening attempt; in any other state nothing changes.
+    pub fn on_attempt_heard(&mut self) -> bool {
+        if matches!(self.state, FollowState::Opening { .. }) {
+            self.state = FollowState::Live;
+            self.open_deadline = None;
+            true
+        } else {
+            false
         }
     }
 

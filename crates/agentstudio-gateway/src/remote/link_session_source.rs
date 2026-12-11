@@ -8,7 +8,9 @@
 //!
 //! Inspect and search are each one Router call on the link too (`link_inspect_search`). Dialling
 //! again after a lost link belongs to whoever holds Central's introduction and the workspace
-//! ticket; this source tells the screen `lost` and leaves the dial to them.
+//! ticket; this source tells the screen `lost` and leaves the dial to them. Until a newer
+//! connection admits reads, every read, inspect and search fails at once as unavailable
+//! (`link_serving_state`).
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -37,6 +39,7 @@ use super::link_follow_observations::{
 };
 use super::link_inspect_search::{inspect_outcome, inspect_query, search_outcome, search_query};
 use super::link_page_calls::{page_ending, page_outcome, page_query};
+use super::link_serving_state::LinkServing;
 use super::link_session_addresses::LinkSessionAddresses;
 use crate::session::session_source::{
     ObservationStream, SessionSource, SessionSourceError, SourcePageOutcome, SourcePageRequest,
@@ -75,12 +78,14 @@ struct FollowRoute {
 struct OutputRoutes {
     pages: HashMap<RequestId, oneshot::Sender<PageAnswer>>,
     follow: Option<FollowRoute>,
+    serving: LinkServing,
 }
 
 impl OutputRoutes {
     /// Hands one output to whoever waits for it. Returns the page asks a lost connection let
     /// go of, for the link to cancel.
     fn route(&mut self, output: GatewayOutput) -> Vec<RequestId> {
+        self.serving = self.serving.after(&output);
         match output {
             GatewayOutput::PagePublished { request, page, .. } => {
                 self.answer(request, PageAnswer::Published(page));
@@ -234,7 +239,15 @@ impl LinkSessionSource {
     ) -> Result<PageAnswer, SourceReadError> {
         let request = RequestId(self.next_request.fetch_add(1, Ordering::SeqCst));
         let (answer, answered) = oneshot::channel();
-        lock(&self.routes).pages.insert(request, answer);
+        {
+            // Checked and registered under one lock, so a loss either finds this ask waiting
+            // and answers it, or came first and the ask is never sent.
+            let mut routes = lock(&self.routes);
+            if routes.serving != LinkServing::Serving {
+                return Ok(PageAnswer::LinkLost);
+            }
+            routes.pages.insert(request, answer);
+        }
         let ask = PageAsk {
             request,
             routes: self.routes.clone(),
@@ -290,9 +303,10 @@ async fn read_outputs(
             commands(GatewayCommand::CancelPage(request));
         }
     }
-    // The link is gone: every page waiting hears it, and the follow's sink closes, which
-    // ends its observation as lost.
+    // The link is gone: every page waiting hears it, every later ask fails at once, and the
+    // follow's sink closes, which ends its observation as lost.
     let mut routes = lock(&routes);
+    routes.serving = LinkServing::Gone;
     for (_, waiting) in routes.pages.drain() {
         let _ = waiting.send(PageAnswer::LinkLost);
     }
@@ -560,3 +574,7 @@ mod focus_tests;
 #[cfg(test)]
 #[path = "link_session_inspect_search_test.rs"]
 mod inspect_search_tests;
+
+#[cfg(test)]
+#[path = "link_session_lost_test.rs"]
+mod lost_tests;

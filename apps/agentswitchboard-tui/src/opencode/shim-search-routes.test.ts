@@ -7,17 +7,20 @@ const target = {
   sessionId: "ses_remote",
 };
 
+const otherTarget = { ...target, sessionId: "ses_other" };
+
 const hitRef = (place: string) => ({ historyId: "history-1", itemId: `item-${place}`, place, revision: place });
 
 test("a Router hit without snippet, depth or cut reaches the plugin with an empty snippet and no depth; a measured hit keeps its own", async (): Promise<void> => {
-  // Arrange: one hit as a Router search over the link sends it, one as the local Gateway measures it.
+  // Arrange: one hit as a Router search over the link sends it, one as the local Gateway
+  // measures it; the second belongs to another readable session than the one searched from.
   const reply: GatewaySearchReply = {
     kind: "ok",
     truncated: false,
     hits: [
       { target, hit: hitRef("7"), matchedField: "assistantText" },
       {
-        target,
+        target: otherTarget,
         hit: hitRef("9"),
         matchedField: "userMessage",
         snippet: "the build failed",
@@ -35,15 +38,17 @@ test("a Router hit without snippet, depth or cut reaches the plugin with an empt
   // Act
   const answer = await routes.search({ sessionId: "ses_remote", generation: 1n, words: "build" });
 
-  // Assert: strict, so a field present as undefined is a failure, not an absent field.
+  // Assert: strict, so a field present as undefined is a failure, not an absent field. Each
+  // hit keeps its own session, never the session the search was asked from.
   expect(answer).toStrictEqual({
     generation: 1,
     outcome: {
       kind: "hits",
       truncated: false,
       hits: [
-        { hit: hitRef("7"), matchedField: "assistantText", snippet: "" },
+        { sessionId: "ses_remote", hit: hitRef("7"), matchedField: "assistantText", snippet: "" },
         {
+          sessionId: "ses_other",
           hit: hitRef("9"),
           matchedField: "userMessage",
           snippet: "the build failed",

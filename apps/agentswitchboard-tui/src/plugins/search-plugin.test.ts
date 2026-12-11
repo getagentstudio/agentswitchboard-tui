@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type {
+  PluginHitContextRequest,
   PluginOpenHitRequest,
   PluginSearchHit,
   PluginSearchRequest,
@@ -14,8 +15,9 @@ import {
   type SearchRpc,
 } from "./search-plugin.ts";
 
-function hit(itemId: string, depth: number): PluginSearchHit {
+function hit(itemId: string, depth: number, sessionId = "ses_search"): PluginSearchHit {
   return {
+    sessionId,
     hit: { historyId: "history-1", itemId, place: "1", revision: "1" },
     matchedField: "userMessage",
     snippet: `snippet for ${itemId}`,
@@ -42,6 +44,7 @@ interface ScriptedRpc {
   readonly rpc: SearchRpc;
   readonly searches: PluginSearchRequest[];
   readonly opens: PluginOpenHitRequest[];
+  readonly contexts: PluginHitContextRequest[];
   readonly answer: (generation: number, response: PluginSearchResponse) => void;
 }
 
@@ -49,17 +52,22 @@ interface ScriptedRpc {
 function scriptedRpc(): ScriptedRpc {
   const searches: PluginSearchRequest[] = [];
   const opens: PluginOpenHitRequest[] = [];
+  const contexts: PluginHitContextRequest[] = [];
   const pending = new Map<number, (response: PluginSearchResponse) => void>();
   return {
     searches,
     opens,
+    contexts,
     answer: (generation, response) => pending.get(generation)?.(response),
     rpc: {
       search: (input) => {
         searches.push(input);
         return new Promise((resolve) => pending.set(input.generation, resolve));
       },
-      hitContext: async () => ({ outcome: { kind: "expired" } }),
+      hitContext: async (input) => {
+        contexts.push(input);
+        return { outcome: { kind: "expired" } };
+      },
       openHit: async (input) => {
         opens.push(input);
         return { outcome: { kind: "armed", loadToken: "token-1", messageId: `msg_${input.hit.itemId}` } };
@@ -139,6 +147,7 @@ describe("Effect-free search plugin (M13, R37)", () => {
     const scripted = scriptedRpc();
     const { search } = controller(scripted.rpc);
     const remote: PluginSearchHit = {
+      sessionId: "ses_search",
       hit: { historyId: "history-1", itemId: "u_remote", place: "7", revision: "7" },
       matchedField: "assistantText",
       snippet: "",
@@ -158,6 +167,40 @@ describe("Effect-free search plugin (M13, R37)", () => {
     expect(hitDepthLabel(hit("u_local", 12))).toBe("12 deep");
     expect(scripted.opens).toEqual([{ sessionId: "ses_search", hit: remote.hit }]);
     expect(search.open).toEqual({ kind: "opening", loadToken: "token-1", messageId: "msg_u_remote" });
+  });
+
+  test("a hit from another session asks for its context and its open in that session, and shows and loads that session", async (): Promise<void> => {
+    // Arrange: the search page was opened from ses_search; the hit belongs to ses_other.
+    const scripted = scriptedRpc();
+    const loaded: string[] = [];
+    const shown: string[] = [];
+    const search = new SearchController({
+      rpc: scripted.rpc,
+      sessionId: () => "ses_search",
+      onChange: () => {},
+      showSession: (sessionId) => shown.push(sessionId),
+      startNativeLoad: async (sessionId, beforeLoad) => {
+        loaded.push(sessionId);
+        beforeLoad();
+      },
+    });
+    const query = search.query("deploy");
+    scripted.answer(1, { generation: 1, outcome: { kind: "hits", hits: [hit("u_other", 4, "ses_other")], truncated: false } });
+    await query;
+    if (search.results.kind !== "results") throw new Error("expected results");
+    const [view] = search.results.hits;
+
+    // Act
+    await search.showContext(view!.hit);
+    await search.openInTranscript(view!.hit);
+
+    // Assert
+    expect(view?.hit.sessionId).toBe("ses_other");
+    expect(scripted.searches.map((request) => request.sessionId)).toEqual(["ses_search"]);
+    expect(scripted.contexts.map((request) => request.sessionId)).toEqual(["ses_other"]);
+    expect(scripted.opens.map((request) => request.sessionId)).toEqual(["ses_other"]);
+    expect(shown).toEqual(["ses_other"]);
+    expect(loaded).toEqual(["ses_other"]);
   });
 
   test("only a first-page begin seen after the plugin's own load starts gets the load token, once", async (): Promise<void> => {

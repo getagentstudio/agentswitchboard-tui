@@ -79,7 +79,9 @@ export class ShimSearchRoutes {
         truncated: result.truncated,
         // A Router search over the link measures no depth or cut and may send no snippet;
         // the hit then carries neither, and opening it lets the Gateway measure at a fresh cut.
+        // Each hit names its own session: a search over the link spans every readable session.
         hits: result.hits.map((hit) => ({
+          sessionId: hit.target.sessionId,
           hit: hit.hit,
           matchedField: hit.matchedField,
           snippet: hit.snippet ?? "",

@@ -151,7 +151,7 @@ export class SearchController {
     this.context = { kind: "loading", itemId };
     this.host.onChange();
     const response = await this.host.rpc
-      .hitContext({ sessionId: this.host.sessionId(), hit: hit.hit })
+      .hitContext({ sessionId: hit.sessionId, hit: hit.hit })
       .catch((error: unknown): PluginHitContextResponse => ({
         outcome: { kind: "failed", reason: String(error) },
       }));
@@ -177,7 +177,8 @@ export class SearchController {
       this.host.onChange();
       return;
     }
-    const sessionId = this.host.sessionId();
+    // The hit's own session, which may not be the one the search page was opened from.
+    const sessionId = hit.sessionId;
     const response = await this.host.rpc
       .openHit({
         sessionId,

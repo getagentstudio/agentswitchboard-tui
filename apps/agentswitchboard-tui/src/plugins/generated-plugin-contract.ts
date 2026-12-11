@@ -21,7 +21,7 @@ export type SearchHitRef = { readonly "historyId": string; readonly "itemId": st
 export type SearchMatchedField = ("userMessage" | "assistantText" | "toolRequest");
 export type HitMatch = ("unchanged" | "changed");
 export type PluginSearchRequest = { readonly "generation": number; readonly "sessionId": string; readonly "words": string };
-export type PluginSearchHit = { readonly "cut"?: (SessionPosition | null); readonly "depthAtCut"?: (number | null); readonly "hit": SearchHitRef; readonly "matchedField": SearchMatchedField; readonly "snippet": string };
+export type PluginSearchHit = { readonly "cut"?: (SessionPosition | null); readonly "depthAtCut"?: (number | null); readonly "hit": SearchHitRef; readonly "matchedField": SearchMatchedField; readonly "sessionId": string; readonly "snippet": string };
 export type PluginSearchOutcome = ({ readonly "hits": readonly (PluginSearchHit)[]; readonly "kind": "hits"; readonly "truncated": boolean } | { readonly "kind": "superseded" } | { readonly "kind": "failed"; readonly "reason": string });
 export type PluginSearchResponse = { readonly "generation": number; readonly "outcome": PluginSearchOutcome };
 export type PluginHitContextRequest = { readonly "hit": SearchHitRef; readonly "sessionId": string };
@@ -946,6 +946,10 @@ export const pluginWireSchemas = {
           "toolRequest"
         ]
       },
+      "sessionId": {
+        "description": "The session the hit belongs to, which may differ from the session the search was\nasked from (a search over the link spans every readable session); its context and its\nopen are asked for in this session.",
+        "type": "string"
+      },
       "snippet": {
         "description": "Empty when the source sent no snippet for this hit.",
         "type": "string"
@@ -953,6 +957,7 @@ export const pluginWireSchemas = {
     },
     "additionalProperties": false,
     "required": [
+      "sessionId",
       "hit",
       "matchedField",
       "snippet"
@@ -1077,6 +1082,10 @@ export const pluginWireSchemas = {
                     "toolRequest"
                   ]
                 },
+                "sessionId": {
+                  "description": "The session the hit belongs to, which may differ from the session the search was\nasked from (a search over the link spans every readable session); its context and its\nopen are asked for in this session.",
+                  "type": "string"
+                },
                 "snippet": {
                   "description": "Empty when the source sent no snippet for this hit.",
                   "type": "string"
@@ -1084,6 +1093,7 @@ export const pluginWireSchemas = {
               },
               "additionalProperties": false,
               "required": [
+                "sessionId",
                 "hit",
                 "matchedField",
                 "snippet"
@@ -1265,6 +1275,10 @@ export const pluginWireSchemas = {
                         "toolRequest"
                       ]
                     },
+                    "sessionId": {
+                      "description": "The session the hit belongs to, which may differ from the session the search was\nasked from (a search over the link spans every readable session); its context and its\nopen are asked for in this session.",
+                      "type": "string"
+                    },
                     "snippet": {
                       "description": "Empty when the source sent no snippet for this hit.",
                       "type": "string"
@@ -1272,6 +1286,7 @@ export const pluginWireSchemas = {
                   },
                   "additionalProperties": false,
                   "required": [
+                    "sessionId",
                     "hit",
                     "matchedField",
                     "snippet"

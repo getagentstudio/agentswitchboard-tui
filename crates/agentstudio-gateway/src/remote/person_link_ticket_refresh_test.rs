@@ -19,6 +19,56 @@ fn the_refresh_is_due_a_quarter_of_what_is_left_before_expiry_but_never_more_tha
     assert_eq!(refresh_due_unix_ms(900, 500), 500);
 }
 
+const RETRY_AFTER_MS: u64 = 5_000;
+
+#[test]
+fn after_a_normal_ticket_the_next_ask_is_due_thirty_seconds_before_its_expiry() {
+    // Arrange: a five-minute ticket.
+    let expires_at_ms = START_MS + 300_000;
+
+    // Act
+    let due = next_refresh_due_unix_ms(START_MS, expires_at_ms);
+
+    // Assert
+    assert_eq!(due, START_MS + 270_000);
+}
+
+#[test]
+fn after_a_short_ticket_the_next_ask_is_due_a_quarter_of_what_is_left_before_its_expiry() {
+    // Arrange: a 40 s ticket (lead 10 s) and a 4 ms ticket (lead 1 ms).
+    let forty_seconds = START_MS + 40_000;
+    let four_millis = START_MS + 4;
+
+    // Act
+    let due_forty_seconds = next_refresh_due_unix_ms(START_MS, forty_seconds);
+    let due_four_millis = next_refresh_due_unix_ms(START_MS, four_millis);
+
+    // Assert
+    assert_eq!(due_forty_seconds, START_MS + 30_000);
+    assert_eq!(due_four_millis, START_MS + 3);
+}
+
+#[test]
+fn a_ticket_that_expires_exactly_now_waits_the_retry_delay() {
+    // Act
+    let due = next_refresh_due_unix_ms(START_MS, START_MS);
+
+    // Assert: never `START_MS` itself, which would ask again at once.
+    assert_eq!(due, START_MS + RETRY_AFTER_MS);
+}
+
+#[test]
+fn a_ticket_already_expired_on_this_clock_waits_the_retry_delay() {
+    // Arrange: this Mac's clock a minute ahead of Central's.
+    let expires_at_ms = START_MS - 60_000;
+
+    // Act
+    let due = next_refresh_due_unix_ms(START_MS, expires_at_ms);
+
+    // Assert: never the past expiry, which would ask again at once.
+    assert_eq!(due, START_MS + RETRY_AFTER_MS);
+}
+
 #[tokio::test]
 async fn a_fresh_ticket_is_presented_when_its_refresh_comes_due_and_again_when_asked_for() {
     // Arrange: the first ticket expires 300 s from the start, so its refresh is due at 270 s.
