@@ -25,13 +25,16 @@ impl CommandDriver {
         let command_id = seen.command_id;
         let text_back_before = self.oracle.text_returned.contains(&command_id);
         let state_before = self.machine.state(command_id);
-        // A newer status question for this command is still on the link.
+        // A status question for this command asked after this one (a higher
+        // call number) is still kept on the link: this is the earlier
+        // question's answer. An older question still pending does not count.
         let newer_asked = seen.step == CallStep::Status
-            && self
-                .oracle
-                .in_flight
-                .values()
-                .any(|other| other.command_id == command_id && other.step == CallStep::Status);
+            && self.oracle.in_flight.iter().any(|(other_call, other)| {
+                *other_call > call
+                    && !other.evicted
+                    && other.command_id == command_id
+                    && matches!(other.step, CallStep::Status)
+            });
         let effects = match self.machine.on_answer(call, answer.clone(), self.now) {
             Ok(effects) => effects,
             Err(AnswerRefusal::UnknownCall) => {
