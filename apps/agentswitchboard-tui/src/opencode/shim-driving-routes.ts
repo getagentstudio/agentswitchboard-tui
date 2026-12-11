@@ -21,6 +21,8 @@ export interface DrivingRouteContext {
   readonly events: OpenCodeStream;
   readonly trace: CompositionTrace;
   readonly sessionAttached: (sessionId: string) => boolean;
+  /** The Router item behind a user row the screen loaded for the session, if it loaded it. */
+  readonly routerItemIdFor: (sessionId: string, messageId: string) => string | undefined;
   /** Takes the Router's new title into the shim's session list and tells the screen (R56). */
   readonly applyRenamed: (sessionId: string, title: string) => void;
   readonly countRefusal: () => void;
@@ -206,7 +208,18 @@ async function answerFork(context: DrivingRouteContext, sessionId: string, reque
   if (body === undefined) return refused(context, 400, "The fork could not be read", false);
   const driving = context.driving;
   if (driving === undefined) return refused(context, 400, "Driving is off on this screen", false);
-  const answer = await driving.fork(sessionId, body.before ?? undefined);
+  // The TUI names its own row; the Router cuts at its own item, which only the loaded page knows.
+  const selectedRow = body.before ?? undefined;
+  const cutItemId = selectedRow === undefined ? undefined : context.routerItemIdFor(sessionId, selectedRow);
+  if (selectedRow !== undefined && cutItemId === undefined) {
+    return refused(
+      context,
+      400,
+      "The selected message is not one this screen loaded from the Router; nothing was sent. Reload the session or fork it whole",
+      false,
+    );
+  }
+  const answer = await driving.fork(sessionId, cutItemId);
   if (answer.kind === "recorded") {
     // R57: the TUI opens the session a fork answers with. This screen cannot open a session the
     // Router made after it attached, so it never answers success with a session it cannot show.

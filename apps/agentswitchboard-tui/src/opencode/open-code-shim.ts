@@ -187,6 +187,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     trace: options.trace,
     now,
     sessionAttached: (sessionId) => sessionsById.has(sessionId),
+    routerItemIdFor: (sessionId, messageId) => gatesById.get(sessionId)?.routerItemIdFor(messageId),
     applyRenamed: (sessionId, title): void => {
       const info = sessionsById.get(sessionId);
       if (info !== undefined) sessionsById.set(sessionId, { ...info, title });

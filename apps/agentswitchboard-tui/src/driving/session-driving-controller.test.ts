@@ -26,7 +26,7 @@ const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
  * A scripted Gateway: each call takes the next outcome, or waits on a held answer the test
  * releases. A call bound the test passes by hand stands in for the 10 s clock.
  */
-function scriptedDriving(outcomes: (Outcome | "hold")[]): {
+function scriptedDriving(outcomes: (Outcome | "hold" | { readonly outcome: Outcome; readonly routerReply: unknown })[]): {
   readonly controller: SessionDrivingController;
   readonly calls: PortCall[];
   readonly notices: DrivingNotice[];
@@ -42,6 +42,9 @@ function scriptedDriving(outcomes: (Outcome | "hold")[]): {
     calls.push(call);
     const next = outcomes.shift() ?? { kind: "unreachable" };
     if (next === "hold") return new Promise((resolve) => held.push(resolve));
+    if ("outcome" in next) {
+      return Promise.resolve({ commandId: call.commandId, outcome: next.outcome, routerReply: next.routerReply });
+    }
     return Promise.resolve({ commandId: call.commandId, outcome: next });
   };
   const port: SessionDrivingPort = {
@@ -174,6 +177,34 @@ describe("SessionDrivingController (R42-R46, R50, R56, R57)", () => {
     expect(new Set(driving.calls.map((call) => call.commandId)).size).toBe(1);
     expect(driving.notices).toEqual([expect.objectContaining({ title: "Your earlier prompt was not sent" })]);
     expect(driving.controller.commandStates()[0]?.state).toBe("notAdmitted");
+  });
+
+  test("a recheck whose status answer is a recorded refusal settles the command as refused, not sent (R43)", async (): Promise<void> => {
+    // Arrange: the Gateway answers "on record"; the Router's standing beneath it is "refused".
+    const driving = scriptedDriving([
+      { kind: "unknown", cause: "linkDropped" },
+      {
+        outcome: { kind: "onRecord", receipt: 77n },
+        routerReply: {
+          kind: "answered",
+          outcome: { kind: "onRecord", eventNumber: 77, standing: "refused", refusal: "turnEnded" },
+        },
+      },
+    ]);
+    await driving.controller.sendPrompt({ sessionId: "ses_a", rowId: "r1", text: "late", delivery: "sendNow" });
+
+    // Act
+    await driving.controller.recheckUnknownCommands();
+
+    // Assert
+    expect(driving.calls.map((call) => call.tool)).toEqual(["submit", "status"]);
+    expect(driving.controller.commandStates()[0]?.state).toBe("refused");
+    expect(driving.notices).toEqual([
+      expect.objectContaining({
+        title: "Your earlier prompt was not sent",
+        message: "the Router refused it (turnEnded)",
+      }),
+    ]);
   });
 
   test("a prompt over 384 KiB is asked about first; the same text again sends it once (R50)", async (): Promise<void> => {

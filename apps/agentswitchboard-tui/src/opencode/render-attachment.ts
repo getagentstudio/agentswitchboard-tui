@@ -436,6 +436,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         projection = new SessionProjection(nextInitial.value.snapshot);
         gate.markTextUnsafeForDelta();
         driving.forgetRunningTurn(snapshot.session.id);
+        void driving.recheckUnknownCommands();
         shim.status.markSessionStale(snapshot.session.id, "gateway-catching-up", true);
         return true;
       };

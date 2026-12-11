@@ -1,10 +1,12 @@
+import { Schema } from "#gateway/effect-runtime";
 import type { GatewayCommandResult } from "#gateway/transport/gateway-client";
 
 /**
  * What one Gateway answer means for the person (R43, R44). Only `recorded` is success: the Router
- * saved the request. `notAdmitted` is final and proves nothing was sent. `refused` proves no effect
- * and carries the reason. Everything else is `unknown`: it may have been sent, is never resent by
- * itself, and is asked about again by its id.
+ * saved the request and did not refuse it. `notAdmitted` is final and proves nothing was sent.
+ * `refused` proves no effect and carries the reason, including a refusal the Router recorded (a
+ * recorded refusal is a receipt, so the Gateway answers it "on record"). Everything else is
+ * `unknown`: it may have been sent, is never resent by itself, and is asked about again by its id.
  */
 export type CommandVerdict =
   | { readonly kind: "recorded"; readonly receipt: bigint }
@@ -18,7 +20,7 @@ export function readCommandVerdict(result: GatewayCommandResult): CommandVerdict
   const outcome = result.outcome;
   switch (outcome.kind) {
     case "onRecord":
-      return { kind: "recorded", receipt: outcome.receipt };
+      return readRecordedReply(result.routerReply) ?? { kind: "recorded", receipt: outcome.receipt };
     case "notAdmitted":
       return { kind: "notAdmitted" };
     case "refused":
@@ -45,6 +47,95 @@ export function readCommandVerdict(result: GatewayCommandResult): CommandVerdict
       return { kind: "refused", reason: "the Gateway answered with a read, not a command" };
     default:
       return assertNever(outcome);
+  }
+}
+
+/** A command's reply, `CommandResponse::Answered` (Router `command_reply.rs`). */
+const AnsweredCommand = Schema.Struct({
+  kind: Schema.Literal("answered"),
+  ending: Schema.Struct({
+    kind: Schema.String,
+    reason: Schema.optionalKey(Schema.String),
+    next: Schema.optionalKey(Schema.String),
+  }),
+});
+
+/** A status question's reply on record, `RequestStatusOutcome::OnRecord` (Router `command_reply.rs`). */
+const AnsweredStanding = Schema.Struct({
+  kind: Schema.Literal("answered"),
+  outcome: Schema.Struct({
+    kind: Schema.Literal("onRecord"),
+    standing: Schema.String,
+    refusal: Schema.optionalKey(Schema.String),
+  }),
+});
+
+/**
+ * What the Router's own reply says beneath an "on record" answer, when it says anything other than
+ * success: a refusal it recorded, a request that expired, was cancelled, failed before it took
+ * effect or was pulled back, or a claim whose answer was lost ("may have happened"). `undefined`
+ * leaves the Gateway's "on record" standing as success.
+ */
+function readRecordedReply(routerReply: unknown): CommandVerdict | undefined {
+  const command = decodeOrUndefined(AnsweredCommand, routerReply);
+  if (command !== undefined) {
+    const ending = command.ending;
+    if (ending.kind === "refused") {
+      return { kind: "refused", reason: routerRefusal(ending.reason, ending.next) };
+    }
+    if (ending.kind === "mayHaveHappened") return { kind: "unknown", reason: MAY_HAVE_HAPPENED };
+    return undefined;
+  }
+  const status = decodeOrUndefined(AnsweredStanding, routerReply);
+  if (status === undefined) return undefined;
+  switch (status.outcome.standing) {
+    case "refused":
+      return { kind: "refused", reason: routerRefusal(status.outcome.refusal, undefined) };
+    case "expired":
+      return { kind: "refused", reason: "it expired before the Router ran it" };
+    case "cancelled":
+      return { kind: "refused", reason: "it was cancelled before it ran" };
+    case "failedBeforeEffect":
+      return { kind: "refused", reason: "it failed before it took effect" };
+    case "pulledBack":
+      return { kind: "refused", reason: "it was pulled back from the queue" };
+    case "mayHaveHappened":
+      return { kind: "unknown", reason: MAY_HAVE_HAPPENED };
+    default:
+      return undefined;
+  }
+}
+
+const MAY_HAVE_HAPPENED = "the Router handed it on but lost the agent's answer, so it may have happened";
+
+/** The Router's refusal code and next move, kept as the Router named them. */
+function routerRefusal(code: string | undefined, next: string | undefined): string {
+  const refused = `the Router refused it (${code ?? "no reason given"})`;
+  const move = next === undefined ? undefined : NEXT_MOVES[next] ?? next;
+  return move === undefined ? refused : `${refused}; ${move}`;
+}
+
+/** The Router's `CommandNextMove`, in the person's words. */
+const NEXT_MOVES: Readonly<Record<string, string>> = {
+  refreshAndResend: "read the session again and send again",
+  steerOrQueue: "a turn is running: steer it or queue",
+  sendNewPrompt: "no turn is running: send a new prompt",
+  queuePrompt: "queue the prompt instead",
+  askAgainLater: "ask what happened again later",
+  sendInPieces: "send the prompt in pieces",
+  newRequestId: "send it again as a new request",
+  sendMissingFirst: "send the missing prompt first",
+  nothing: "nothing you can do changes this",
+};
+
+function decodeOrUndefined<S extends Schema.ConstraintDecoder<unknown>>(
+  schema: S,
+  raw: unknown,
+): S["Type"] | undefined {
+  try {
+    return Schema.decodeUnknownSync(schema)(raw);
+  } catch {
+    return undefined;
   }
 }
 

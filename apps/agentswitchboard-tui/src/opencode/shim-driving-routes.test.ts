@@ -4,6 +4,7 @@ import type {
   GatewayCommandResult,
   RouterCommandRequest,
 } from "#gateway/transport/gateway-client";
+import type { GatewayRecord } from "#gateway/transport/gateway-frames";
 import { PromptEchoRows } from "#app/driving/prompt-echo-rows";
 import {
   SessionDrivingController,
@@ -23,8 +24,14 @@ interface StreamEvent {
   readonly data: Record<string, unknown>;
 }
 
+/** One scripted Gateway answer: an outcome alone, or with the Router's own reply beneath it. */
+type ScriptedAnswer = Outcome | { readonly outcome: Outcome; readonly routerReply: unknown };
+
 /** The shim with real driving over a scripted Gateway port, read through OpenCode's own client. */
-async function drivenScreen(outcomes: Outcome[]): Promise<{
+async function drivenScreen(
+  answers: ScriptedAnswer[],
+  pageRecords: readonly GatewayRecord[] = [],
+): Promise<{
   readonly api: ReturnType<typeof OpenCode.make>;
   readonly requests: RouterCommandRequest[];
   readonly events: OpenCodeStream;
@@ -36,7 +43,12 @@ async function drivenScreen(outcomes: Outcome[]): Promise<{
   const requests: RouterCommandRequest[] = [];
   const answer = (request: RouterCommandRequest): Promise<GatewayCommandResult> => {
     requests.push(request);
-    return Promise.resolve({ commandId: request.requestId, outcome: outcomes.shift() ?? { kind: "unreachable" } });
+    const next = answers.shift() ?? { kind: "unreachable" };
+    return Promise.resolve(
+      "outcome" in next
+        ? { commandId: request.requestId, outcome: next.outcome, routerReply: next.routerReply }
+        : { commandId: request.requestId, outcome: next },
+    );
   };
   const port: SessionDrivingPort = {
     submit: (_sessionId, request) => answer(request),
@@ -44,11 +56,12 @@ async function drivenScreen(outcomes: Outcome[]): Promise<{
     status: () => Promise.reject(new Error("no status in these cases")),
   };
   const echoRows = new PromptEchoRows();
+  let draws = 0;
   const events = new OpenCodeStream((): void => {}, { directory: fixtureDirectory }, [], { echoRows });
   const driving = new SessionDrivingController({
     port,
     clock: { now: () => 1_765_000_000_000, callBoundPassed: () => new Promise((): void => {}) },
-    randomBytes: (count) => new Uint8Array(count).fill(7),
+    randomBytes: (count) => new Uint8Array(count).fill((draws += 1)),
     echoRows,
     notify: (notice) => events.showNotice(notice, 0),
     trace: (): void => {},
@@ -59,7 +72,7 @@ async function drivenScreen(outcomes: Outcome[]): Promise<{
     sessionId: fixtureSessionId,
     sessionTitle: fixtureSession.title,
     binding: { machineId: "m", consumerId: "c", linkId: "l", attachmentId: "a", historyId: "h" },
-    pageReader: fakeGatewayPages([]).reader,
+    pageReader: fakeGatewayPages(pageRecords).reader,
     channel: {
       enabled: () => false,
       emitBegin: () => {},
@@ -214,21 +227,76 @@ describe("the shim's driving routes (M4: R44, R46-R48, R56-R59)", () => {
     }
   });
 
-  test("a fork on record is never answered with a session this screen cannot open (R57)", async (): Promise<void> => {
-    // Arrange
-    const screen = await drivenScreen([{ kind: "onRecord", receipt: 3n }]);
+  test("a fork cuts at the Router item behind the selected row, never the row's own id, and is never answered with a session this screen cannot open (R57)", async (): Promise<void> => {
+    // Arrange: the Router's item id has no `msg_` prefix, so the row the TUI shows is derived.
+    const routerItemId = "01936b2e-1a2b-7c3d-8e4f-5a6b7c8d9e0f";
+    const screen = await drivenScreen(
+      [{ kind: "onRecord", receipt: 3n }],
+      [
+        {
+          sequence: 1n,
+          event: { kind: "itemStarted", item: { itemId: routerItemId, kind: { kind: "userMessage" }, text: "fork here" } },
+        },
+      ],
+    );
     try {
+      const page = await screen.api.message.list({ sessionID: fixtureSessionId, order: "desc", limit: 10 });
+      const shownRow = page.data.find((message) => message.type === "user")?.id;
+
       // Act
-      const failure = await screen.api.session.fork({ sessionID: fixtureSessionId, before: "msg_1" }).then(
+      const unloaded = await screen.api.session.fork({ sessionID: fixtureSessionId, before: "msg_never_loaded" }).then(
+        () => "answered with a session",
+        (error: unknown) => String(error),
+      );
+      const requestsAfterUnloaded = screen.requests.length;
+      const failure = await screen.api.session.fork({ sessionID: fixtureSessionId, before: shownRow }).then(
         () => "answered with a session",
         (error: unknown) => String(error),
       );
 
       // Assert
+      expect(shownRow).toBe(`msg_${routerItemId}`);
+      expect(unloaded).toContain("The selected message is not one this screen loaded from the Router; nothing was sent");
+      expect(requestsAfterUnloaded).toBe(0);
       expect(failure).toContain("The Router has the fork on record (event 3)");
       expect(screen.requests.map((request) => request.action)).toEqual([
-        { kind: "forkSession", cutItemId: "msg_1" },
+        { kind: "forkSession", cutItemId: routerItemId },
       ]);
+    } finally {
+      screen.close();
+    }
+  });
+
+  test("a refusal the Router recorded is a refusal: the prompt fails with its reason and the rename changes nothing (R43, R44, R56)", async (): Promise<void> => {
+    // Arrange: the Gateway answers "on record" for a recorded refusal, the Router's reply says why.
+    const recordedRefusal = (eventNumber: number) => ({
+      outcome: { kind: "onRecord", receipt: BigInt(eventNumber) },
+      routerReply: {
+        kind: "answered",
+        requestId: "ignored",
+        ending: { kind: "refused", reason: "requestExpired", next: "newRequestId", eventNumber },
+      },
+    }) as const;
+    const screen = await drivenScreen([recordedRefusal(42), recordedRefusal(43)]);
+    try {
+      // Act
+      const prompted = await screen.api.session.prompt(prompt("too late", "msg_late")).then(
+        () => "answered",
+        (error: unknown) => String(error),
+      );
+      const renamed = await screen.api.session.update({ sessionID: fixtureSessionId, title: "refused rename" }).then(
+        () => "answered",
+        (error: unknown) => String(error),
+      );
+      const info = await screen.api.session.get({ sessionID: fixtureSessionId });
+      const streamed = await screen.streamed();
+
+      // Assert
+      expect(prompted).toContain("Not sent: the Router refused it (requestExpired); send it again as a new request");
+      expect(renamed).toContain("The rename was refused: the Router refused it (requestExpired)");
+      expect(info.title).toBe(fixtureSession.title);
+      expect(streamed.map((event) => event.type)).toEqual([]);
+      expect(screen.driving.commandStates().map((command) => command.state)).toEqual(["refused", "refused"]);
     } finally {
       screen.close();
     }

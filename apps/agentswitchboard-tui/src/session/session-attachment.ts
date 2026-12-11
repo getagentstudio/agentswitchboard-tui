@@ -17,6 +17,8 @@ export interface TranscriptEntry {
   readonly isNewPart?: boolean;
   readonly isLastTextPart?: boolean;
   readonly isUpdate?: boolean;
+  /** A user row's Router item id, which `id` is derived from and cannot be turned back into. */
+  readonly routerItemId?: string;
 }
 
 export interface AttachedSession {

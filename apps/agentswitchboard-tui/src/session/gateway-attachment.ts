@@ -200,6 +200,7 @@ function projectRecord(
         created: previous?.created ?? created,
         ...(previous?.completed ? { completed: true } : {}),
         ...(event.kind === "itemUpdated" ? { isUpdate: true } : {}),
+        ...(kind === "user" ? { routerItemId: item.itemId } : {}),
       } satisfies TranscriptEntry;
       entries.set(entry.id, entry);
       return { kind: "entry", entry };
@@ -291,6 +292,7 @@ function projectRecord(
         ...(partOrdinal !== undefined ? { partOrdinal } : {}),
         ...(isNewPart !== undefined ? { isNewPart } : {}),
         ...(isLastTextPart !== undefined ? { isLastTextPart } : {}),
+        ...(body.kind === "user" ? { routerItemId: item.id } : {}),
       } satisfies TranscriptEntry;
       entries.set(entry.id, entry);
       return { kind: "entry", entry };
