@@ -17,28 +17,38 @@ export type WaitingQuestion = Extract<WaitingRequest, { readonly kind: "provider
 type ApprovalOption = WaitingApproval["options"][number];
 type QuestionField = WaitingQuestion["fields"][number];
 
-/** The OpenCode prompt action our approvals use; it renders the request's message and resources. */
-export const CENTRAL_APPROVAL_ACTION = "central_approval";
-
 /**
- * Central's approval as OpenCode's permission prompt (`R51` case 1). `save` is set only when an
- * option may be offered as "Always" (`approvals/R20`, `R51` case 3): without it OpenCode offers
- * only "Allow once" and "Reject".
+ * Central's approval as OpenCode's permission prompt (`R51` case 1).
+ *
+ * OpenCode's prompt draws an unknown action as "Call tool <action>" / "Tool: <action>" and never
+ * reads `message` (`permission.tsx` passes only action, resources and metadata to
+ * `permissionPresentation`), so the action itself carries what is asked: the title, the subject
+ * and the description.
+ *
+ * `save` is never set. With it OpenCode would offer "Always allow" and explain it as "always
+ * allow the following patterns for this project", which is not what any provider's kept option
+ * grants (`approvals/R20`). Without it OpenCode offers only "Allow once" and "Reject" (`R51` case 3).
  */
 export function toPermissionRequest(sessionId: string, approval: WaitingApproval): PermissionRequest {
-  const resource = approval.subject ?? approval.title;
-  const message = [approval.title, approval.description, approval.subject]
-    .filter((line): line is string => typeof line === "string" && line.length > 0)
-    .join("\n");
+  const summary = [approval.title, approval.subject, approval.description]
+    .filter((part): part is string => typeof part === "string" && part.length > 0)
+    .join(" — ");
   return {
     id: approval.requestId,
     sessionID: sessionId,
-    action: CENTRAL_APPROVAL_ACTION,
-    resources: [resource],
-    message,
-    ...(alwaysOption(approval) ? { save: [resource] } : {}),
+    action: presentedAction(summary || "Approval"),
+    resources: approval.subject ? [approval.subject] : [],
+    message: summary,
     metadata: { centralRequestId: approval.requestId, title: approval.title },
   };
+}
+
+/**
+ * A summary that is a single lowercase word could be one of OpenCode's own tool names ("edit",
+ * "shell", "bash"…) and be drawn as that tool; it is marked as an approval instead.
+ */
+function presentedAction(summary: string): string {
+  return /^[a-z_]+$/.test(summary) ? `${summary} (approval)` : summary;
 }
 
 /** The option an OpenCode reply chooses, or why the approval offers none for it. */
@@ -47,27 +57,23 @@ export type ChosenOption =
   | { readonly kind: "notOffered"; readonly reason: string };
 
 /**
- * The Central option behind OpenCode's reply. "Allow once" is an allow that lasts this request,
- * "Always" one Central marks as kept until changed, and "Reject" a decline (else an abort) that
- * lasts no longer than the session. An option whose lifetime the adapter could not verify is
- * never chosen by a fixed label.
+ * The Central option behind OpenCode's reply. "Allow once" is an allow that lasts this request
+ * and "Reject" a decline (else an abort) that lasts no longer than the session. "Always" is never
+ * offered on this screen (see `toPermissionRequest`), so a reply naming it is refused. An option
+ * whose lifetime the adapter could not verify is never chosen by a fixed label.
  */
 export function chooseOption(approval: WaitingApproval, reply: PermissionReply): ChosenOption {
   const option =
     reply === "once"
       ? approval.options.find((item) => item.effect === "allow" && item.lasts === "thisRequest")
       : reply === "always"
-        ? alwaysOption(approval)
+        ? undefined
         : (approval.options.find((item) => item.effect === "decline" && shortLived(item)) ??
           approval.options.find((item) => item.effect === "abort" && shortLived(item)));
   if (!option) {
     return { kind: "notOffered", reason: `This approval offers no "${replyLabel(reply)}" choice` };
   }
   return { kind: "chosen", answer: { kind: "approval", optionId: option.id } };
-}
-
-function alwaysOption(approval: WaitingApproval): ApprovalOption | undefined {
-  return approval.options.find((item) => item.effect === "allow" && item.allowAlways);
 }
 
 function shortLived(option: ApprovalOption): boolean {

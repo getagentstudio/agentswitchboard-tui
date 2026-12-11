@@ -111,9 +111,14 @@ describe("approvals and questions through Central over the real Gateway (R51, V1
     const left = await listOf("permission");
 
     // Assert
+    // Neither offers "Always" on this screen, and each names what it asks.
     expect(shown.map((request) => [request.id, request.save !== undefined])).toEqual([
       [NOT_VERIFIED, false],
-      [KEPT_SETTING, true],
+      [KEPT_SETTING, false],
+    ]);
+    expect(shown.map((request) => request.action)).toEqual([
+      "Run the test suite — crates/agentstudio-gateway — cargo nextest run --workspace",
+      "Edit the agent settings — .claude/settings.json",
     ]);
     expect([allowed.status, rejected.status]).toEqual([204, 204]);
     expect(left).toEqual([]);
@@ -204,6 +209,44 @@ describe("approvals and questions through Central over the real Gateway (R51, V1
     ).toEqual([NOT_VERIFIED, KEPT_SETTING]);
     const log = await gateway!.log();
     expect(countLines(log, "outcome=savedDecision")).toBe(2);
+    expect(countLines(log, "outcome=alreadyDecided")).toBe(1);
+  });
+
+  test("a question a second client answers first leaves the form, and a late answer is told why", async () => {
+    // Arrange
+    const { events } = await openScreen();
+    await listOf("form");
+    const other = secondClient();
+
+    // Act: the second client answers the question; the screen answers it too, before re-reading.
+    const secondFirst = await Effect.runPromise(
+      other.decideApproval(
+        gatewayTarget,
+        {
+          requestId: QUESTION,
+          operationId: SECOND_CLIENT_OPERATION,
+          answer: { kind: "question", answer: { kind: "declined" } },
+        },
+        AbortSignal.timeout(5_000),
+      ),
+    );
+    const late = await post(`form/${QUESTION}/reply`, {
+      answer: { "field-1": "v2.0", "field-4": "1" },
+    });
+    const afterLate = await listOf("form");
+
+    // Assert: the form goes, the person is told, and Central decided once.
+    expect(secondFirst).toEqual({ kind: "savedDecision" });
+    expect(late.status).toBe(204);
+    expect(afterLate).toEqual([]);
+    const cancelled = await until("the question's form cancelled", () =>
+      events.some((event) => event.type === "form.cancelled" && event.data.id === QUESTION) ? true : undefined,
+    );
+    expect(cancelled).toBe(true);
+    const notice = events.find((event) => event.type === "tui.toast.show");
+    expect(notice?.data.title).toBe("Answered elsewhere");
+    const log = await gateway!.log();
+    expect(countLines(log, "outcome=savedDecision")).toBe(1);
     expect(countLines(log, "outcome=alreadyDecided")).toBe(1);
   });
 

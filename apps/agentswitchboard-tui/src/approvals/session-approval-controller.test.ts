@@ -158,34 +158,106 @@ describe("the session approval controller (R51)", () => {
     expect(central.decisions.map((decision) => decision.operationId)).toEqual(["op-1", "op-1"]);
   });
 
-  test("a question answered is gone from Central's list before the shim answers (R51 case 5)", async () => {
-    // Arrange
-    const central = new FakeCentral([releaseQuestion]);
-    const { controller } = compose(central);
-    await controller.forms(SESSION, signal);
+  /**
+   * Sends one question reply while Central's list read after the decision is held open, and says
+   * whether the shim answered before that read finished (`R51` case 5).
+   */
+  async function replyWhileListHeld(
+    central: FakeCentral,
+    send: () => Promise<Response>,
+  ): Promise<{ readonly answeredBeforeRead: boolean; readonly response: Response }> {
     let release!: () => void;
     central.listGate = new Promise((resolve) => (release = resolve));
     let answered = false;
-
-    // Act
-    const pending = controller
-      .replyForm(SESSION, "req-q", reply(`/api/session/${SESSION}/form/req-q/reply`, { answer: { "field-1": "v2" } }))
-      .then((response) => {
-        answered = true;
-        return response;
-      });
+    const pending = send().then((response) => {
+      answered = true;
+      return response;
+    });
     while (central.log.at(-1) !== "list-start") await Promise.resolve();
     for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
     const answeredBeforeRead = answered;
     release();
     const response = await pending;
+    central.listGate = undefined;
+    return { answeredBeforeRead, response };
+  }
+
+  test("a question answered is gone from Central's list before the shim answers (R51 case 5)", async () => {
+    // Arrange
+    const central = new FakeCentral([releaseQuestion]);
+    const { controller } = compose(central);
+    await controller.forms(SESSION, signal);
+
+    // Act
+    const { answeredBeforeRead, response } = await replyWhileListHeld(central, () =>
+      controller.replyForm(SESSION, "req-q", reply(`/api/session/${SESSION}/form/req-q/reply`, { answer: { "field-1": "v2" } })),
+    );
 
     // Assert: the reply waited for the list read that followed the decision.
     expect(answeredBeforeRead).toBe(false);
     expect(response.status).toBe(204);
     expect(central.log.slice(-3)).toEqual(["decide", "list-start", "list-end"]);
-    central.listGate = undefined;
     expect(await listed(await controller.forms(SESSION, signal))).toHaveLength(0);
+  });
+
+  test("a question declined is gone from Central's list before the shim answers (R51 case 5)", async () => {
+    // Arrange
+    const central = new FakeCentral([releaseQuestion]);
+    const { controller, recorded } = compose(central);
+    await controller.forms(SESSION, signal);
+
+    // Act
+    const { answeredBeforeRead, response } = await replyWhileListHeld(central, () =>
+      controller.cancelForm(SESSION, "req-q", signal),
+    );
+
+    // Assert
+    expect(answeredBeforeRead).toBe(false);
+    expect(response.status).toBe(204);
+    expect(central.decisions.at(-1)?.answer).toEqual({ kind: "question", answer: { kind: "declined" } });
+    expect(central.log.slice(-3)).toEqual(["decide", "list-start", "list-end"]);
+    expect(recorded.events.at(-1)).toBe("form-cancelled req-q");
+    expect(await listed(await controller.forms(SESSION, signal))).toHaveLength(0);
+  });
+
+  test("a question reply Central refuses is answered 409 only after Central's list was read again (R51 case 5)", async () => {
+    // Arrange
+    const central = new FakeCentral([releaseQuestion]);
+    const { controller, recorded } = compose(central);
+    await controller.forms(SESSION, signal);
+    central.refuseWith = { kind: "invalid", reason: "Central refused the answer: a required field is missing" };
+
+    // Act
+    const { answeredBeforeRead, response } = await replyWhileListHeld(central, () =>
+      controller.replyForm(SESSION, "req-q", reply(`/api/session/${SESSION}/form/req-q/reply`, { answer: {} })),
+    );
+
+    // Assert: refused, still waiting, and the person told why.
+    expect(answeredBeforeRead).toBe(false);
+    expect(response.status).toBe(409);
+    expect(central.log.slice(-3)).toEqual(["decide", "list-start", "list-end"]);
+    expect(recorded.toasts.at(-1)?.message).toBe("Central refused the answer: a required field is missing");
+    expect(await listed(await controller.forms(SESSION, signal))).toHaveLength(1);
+  });
+
+  test("an answer after the deadline clears the prompt and says it was too late (approvals/R3)", async () => {
+    // Arrange
+    const central = new FakeCentral([runTests]);
+    const { controller, recorded } = compose(central);
+    await controller.permissions(SESSION, signal);
+    central.refuseWith = { kind: "tooLate", reason: "Too late: the request ended before this answer" };
+
+    // Act
+    const response = await controller.replyPermission(
+      SESSION,
+      "req-a",
+      reply(`/api/session/${SESSION}/permission/req-a/reply`, { decision: "once" }),
+    );
+
+    // Assert
+    expect(response.status).toBe(204);
+    expect(recorded.events.at(-1)).toBe("replied req-a once");
+    expect(recorded.toasts.at(-1)?.message).toBe("Too late: the request ended before this answer");
   });
 
   test("a second client answering first clears the prompt and says so (R51 case 4)", async () => {

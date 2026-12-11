@@ -19,7 +19,8 @@ const OPERATION_TUI: &str = "01938a3e-7c2d-7d11-8b22-3344556679a1";
 const OPERATION_SECOND: &str = "01938a3e-7c2d-7d11-8b22-3344556679a2";
 
 fn private_socket() -> (tempfile::TempDir, PathBuf) {
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    // The process's own temporary directory (`TMPDIR`), as the driving route tests use.
+    let directory = tempfile::tempdir().unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = directory.path().join("gateway.sock");
     (directory, socket)

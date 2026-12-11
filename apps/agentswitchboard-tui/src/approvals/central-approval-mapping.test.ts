@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { permissionPresentation } from "../../../../vendors/opencode/packages/tui/src/util/permission.ts";
 import {
   chooseOption,
   declinedQuestion,
@@ -61,31 +62,64 @@ const question: WaitingQuestion = {
   ],
 };
 
+/** What OpenCode's permission prompt tells the person, from the exact fields it passes (`permission.tsx`). */
+function presented(request: ReturnType<typeof toPermissionRequest>): string {
+  const shown = permissionPresentation({
+    action: request.action,
+    resources: request.resources,
+    metadata: request.metadata,
+  });
+  return [shown.title, ...shown.lines].join("\n");
+}
+
 describe("Central approvals as OpenCode prompts (R51, approvals/R20)", () => {
-  test("an option whose lasting effect is not verified offers only Allow once and Reject", () => {
+  test("the prompt OpenCode draws names the title, subject and description of what is asked (R51 case 1)", () => {
     // Arrange
+    const request = toPermissionRequest("ses_1", approval("notVerified", false));
+
+    // Act
+    const shown = presented(request);
+
+    // Assert
+    expect(shown).toContain("Run the tests");
+    expect(shown).toContain("crates/gateway");
+    expect(shown).toContain("cargo nextest run");
+    expect(request).toMatchObject({ id: "req-1", sessionID: "ses_1", resources: ["crates/gateway"] });
+  });
+
+  test("a one-word title is never drawn as one of OpenCode's own tools", () => {
+    // Arrange: a bare "edit" or "bash" action would be drawn as that tool, without the request.
+    const bare = (title: string): WaitingApproval => ({
+      ...approval("notVerified", false),
+      title,
+      description: null,
+      subject: null,
+    });
+
+    // Act
+    const shown = ["edit", "bash", "shell"].map((title) => presented(toPermissionRequest("ses_1", bare(title))));
+
+    // Assert
+    expect(shown).toEqual([
+      "Call tool edit (approval)\nTool: edit (approval)",
+      "Call tool bash (approval)\nTool: bash (approval)",
+      "Call tool shell (approval)\nTool: shell (approval)",
+    ]);
+  });
+
+  test("Always is never offered, so OpenCode's 'for this project' copy is never shown (R51 case 3)", () => {
+    // Arrange: even an allow whose adapter states it is kept until changed.
+    const kept = approval("keptUntilChanged", true);
     const notVerified = approval("notVerified", false);
 
     // Act
-    const request = toPermissionRequest("ses_1", notVerified);
-    const always = chooseOption(notVerified, "always");
+    const requests = [toPermissionRequest("ses_1", kept), toPermissionRequest("ses_1", notVerified)];
 
-    // Assert: no `save`, so OpenCode renders only "Allow once" and "Reject"; "always" is refused.
-    expect(request.save).toBeUndefined();
-    expect(request).toMatchObject({ id: "req-1", sessionID: "ses_1", resources: ["crates/gateway"] });
-    expect(always.kind).toBe("notOffered");
-  });
-
-  test("an allow kept until changed is the only one offered as Always", () => {
-    // Arrange
-    const kept = approval("keptUntilChanged", true);
-
-    // Act
-    const request = toPermissionRequest("ses_1", kept);
-
-    // Assert
-    expect(request.save).toEqual(["crates/gateway"]);
-    expect(chooseOption(kept, "always")).toEqual({ kind: "chosen", answer: { kind: "approval", optionId: 2 } });
+    // Assert: without `save`, OpenCode's options are only "Allow once" and "Reject"; a forged
+    // "always" reply is refused.
+    for (const request of requests) expect(request.save).toBeUndefined();
+    expect(chooseOption(kept, "always").kind).toBe("notOffered");
+    expect(chooseOption(notVerified, "always").kind).toBe("notOffered");
   });
 
   test("Allow once is the this-request allow and Reject the decline", () => {

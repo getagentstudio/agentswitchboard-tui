@@ -30,6 +30,8 @@ pub(crate) const OPERATION_B: &str = "01938a3e-7c2d-7d11-8b22-3344556679a2";
 pub(crate) struct CentralApprovals {
     pub waiting: Vec<Value>,
     pub decided: HashMap<String, &'static str>,
+    /// Requests that reached their deadline unanswered.
+    pub timed_out: Vec<String>,
     pub operations: HashMap<String, (String, Value, Value)>,
     pub applied_decisions: usize,
     pub list_bodies: Vec<Value>,
@@ -41,6 +43,12 @@ impl CentralApprovals {
         self.waiting.retain(|view| view["requestId"] != request_id);
         self.decided.insert(request_id.to_owned(), OTHER_PERSON);
         self.applied_decisions += 1;
+    }
+
+    /// `request_id` reaches its deadline with no answer (`approvals/R3`).
+    pub(crate) fn time_out(&mut self, request_id: &str) {
+        self.waiting.retain(|view| view["requestId"] != request_id);
+        self.timed_out.push(request_id.to_owned());
     }
 }
 
@@ -79,6 +87,9 @@ pub(crate) fn two_waiting() -> Arc<StdMutex<CentralApprovals>> {
 fn decide_reply(state: &mut CentralApprovals, request_id: &str, answer: Value) -> Value {
     if let Some(by) = state.decided.get(request_id) {
         return json!({ "kind": "alreadyDecided", "by": { "kind": "person", "personId": by }, "at": "2026-12-11T10:05:00Z" });
+    }
+    if state.timed_out.iter().any(|ended| ended == request_id) {
+        return json!({ "kind": "tooLate" });
     }
     let before = state.waiting.len();
     state.waiting.retain(|view| view["requestId"] != request_id);
@@ -313,6 +324,38 @@ async fn a_replayed_operation_returns_its_saved_result_and_refusals_are_typed() 
     assert!(matches!(late, ApprovalDecideReply::AlreadyDecided { .. }));
     assert!(matches!(hidden, ApprovalReadReply::NotVisible {}));
     assert_eq!(state.lock().unwrap().applied_decisions, 2);
+}
+
+#[tokio::test]
+async fn an_answer_after_the_deadline_is_too_late_and_decides_nothing() {
+    // Arrange: one request times out before this person answers it.
+    let state = two_waiting();
+    let central = stand_in_central(state.clone()).await;
+    let client = person_client(&central);
+    state.lock().unwrap().time_out(ONCE_ONLY);
+
+    // Act
+    let late = bounded(
+        "too late",
+        client.decide_person_approval(
+            ONCE_ONLY.parse().unwrap(),
+            OPERATION_A.parse().unwrap(),
+            Answer::Approval {
+                option_id: approval_request_protocol::OfferedOptionId::new(1).unwrap(),
+            },
+        ),
+    )
+    .await
+    .unwrap();
+
+    // Assert: Central's own TooLate reaches the gateway typed, and the screen's reason says so.
+    assert_eq!(late, ApprovalDecideReply::TooLate {});
+    assert!(matches!(
+        crate::approvals::approval_wire_mapping::screen_decide_reply(&late),
+        agentstudio_gateway_contract::local_approval_wire::ApprovalDecideReply::TooLate { ref reason }
+            if reason.starts_with("Too late")
+    ));
+    assert_eq!(state.lock().unwrap().applied_decisions, 0);
 }
 
 #[tokio::test]
