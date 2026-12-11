@@ -164,6 +164,9 @@ fn a_receipt_keeps_its_router_state_and_only_a_no_effect_state_gives_the_text_ba
         (RouterCommandState::MayHaveHappened, false),
         (refused, true),
         (RouterCommandState::FailedBeforeEffect, true),
+        (RouterCommandState::Cancelled, false),
+        (RouterCommandState::PulledBack, true),
+        (RouterCommandState::Expired, true),
     ];
     for (n, (state, text_back)) in (1u128..).zip(cases) {
         let mut machine = connected();

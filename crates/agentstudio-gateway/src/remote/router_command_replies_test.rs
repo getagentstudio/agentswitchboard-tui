@@ -85,8 +85,8 @@ fn a_command_with_a_receipt_is_on_record_and_one_without_is_not_admitted_or_unkn
 }
 
 /// R62: every ending a decided command has (`CommandEnding`) and every standing a status answer
-/// names (`RequestStanding`) is read as the Router's own state; a standing the command machine has
-/// no state for, or an onRecord with no standing, leaves the fate open.
+/// names (`RequestStanding`, all twelve, Review R2 B4) is read as the Router's own state; only a
+/// standing outside the Router's contract, or an onRecord with no standing, leaves the fate open.
 #[test]
 fn each_router_ending_and_standing_is_read_as_its_own_state() {
     let ended = |ending: Value| {
@@ -133,6 +133,9 @@ fn each_router_ending_and_standing_is_read_as_its_own_state() {
         ("seenAtAgent", RouterCommandState::SeenAtAgent),
         ("ended", RouterCommandState::Ended),
         ("failedBeforeEffect", RouterCommandState::FailedBeforeEffect),
+        ("cancelled", RouterCommandState::Cancelled),
+        ("pulledBack", RouterCommandState::PulledBack),
+        ("expired", RouterCommandState::Expired),
     ];
     for (standing, state) in standings {
         assert_eq!(
@@ -149,13 +152,10 @@ fn each_router_ending_and_standing_is_read_as_its_own_state() {
             reason: "busy".to_owned()
         })
     );
-    for open in ["cancelled", "pulledBack", "expired"] {
-        assert_eq!(
-            stood(json!({ "kind": "onRecord", "eventNumber": 7, "standing": open })),
-            CallAnswer::Unavailable,
-            "{open}"
-        );
-    }
+    assert_eq!(
+        stood(json!({ "kind": "onRecord", "eventNumber": 7, "standing": "notAStanding" })),
+        CallAnswer::Unavailable
+    );
     assert_eq!(
         stood(json!({ "kind": "onRecord", "eventNumber": 7 })),
         CallAnswer::Unavailable

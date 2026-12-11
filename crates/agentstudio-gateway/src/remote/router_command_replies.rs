@@ -125,8 +125,8 @@ fn ending_state(ending: &Value) -> Option<RouterCommandState> {
     })
 }
 
-/// How the Router says a request on record stands (`RequestStanding`, R62). `cancelled`,
-/// `pulledBack` and `expired` have no state in the command machine's list: their fate is left
+/// How the Router says a request on record stands (`RequestStanding`, R62): all twelve
+/// standings, each its own state. Only a standing outside the Router's contract leaves the fate
 /// open, never read as another state.
 fn standing_state(outcome: &Value) -> Option<RouterCommandState> {
     Some(match outcome.get("standing")?.as_str()? {
@@ -138,6 +138,9 @@ fn standing_state(outcome: &Value) -> Option<RouterCommandState> {
         "seenAtAgent" => RouterCommandState::SeenAtAgent,
         "ended" => RouterCommandState::Ended,
         "failedBeforeEffect" => RouterCommandState::FailedBeforeEffect,
+        "cancelled" => RouterCommandState::Cancelled,
+        "pulledBack" => RouterCommandState::PulledBack,
+        "expired" => RouterCommandState::Expired,
         "refused" => RouterCommandState::Refused {
             reason: outcome
                 .get("refusal")

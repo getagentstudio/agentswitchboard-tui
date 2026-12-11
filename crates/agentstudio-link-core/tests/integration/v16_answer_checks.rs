@@ -110,6 +110,16 @@ impl CommandDriver {
                 RouterCommandState::Queued | RouterCommandState::Ended
             ) {
                 self.reached(tc, "R43: a queued or ended receipt kept the prompt's text");
+            } else if matches!(
+                state,
+                RouterCommandState::PulledBack | RouterCommandState::Expired
+            ) {
+                self.reached(
+                    tc,
+                    "R43: a pulled-back or expired receipt gave the prompt's text back",
+                );
+            } else if matches!(state, RouterCommandState::Cancelled) {
+                self.reached(tc, "R43: a deleted entry's receipt kept the prompt's text");
             }
         }
         if seen.timed_out && settled && matches!(answer, CallAnswer::OnRecord { .. }) {

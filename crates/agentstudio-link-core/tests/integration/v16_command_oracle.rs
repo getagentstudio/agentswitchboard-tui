@@ -19,13 +19,17 @@ use crate::v16_router_world::RouterWorld;
 
 /// True when the rules give a prompt's text back for this ending: refused,
 /// not admitted, cancelled, or a receipt proving no effect (a recorded
-/// refusal, or a failure before any effect). Written from R43, R44 and
-/// R62, apart from the machine's own rule.
+/// refusal, a failure before any effect, or a waiting entry pulled back or
+/// expired before delivery; never one the person deleted). Written from
+/// R43, R44 and R62, apart from the machine's own rule.
 pub fn ending_gives_text_back(settlement: &CommandSettlement) -> bool {
     match settlement {
         CommandSettlement::OnRecord { state, .. } => matches!(
             state,
-            RouterCommandState::Refused { .. } | RouterCommandState::FailedBeforeEffect
+            RouterCommandState::Refused { .. }
+                | RouterCommandState::FailedBeforeEffect
+                | RouterCommandState::PulledBack
+                | RouterCommandState::Expired
         ),
         CommandSettlement::NotAdmitted
         | CommandSettlement::Refused(_)

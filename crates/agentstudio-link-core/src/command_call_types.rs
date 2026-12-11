@@ -103,14 +103,49 @@ pub enum RouterCommandState {
     Refused {
         reason: String,
     },
+    /// Deleted from the waiting list before it was delivered: the person
+    /// removed it, so its text is not handed back.
+    Cancelled,
+    /// Pulled back to the composer from the waiting list before it was
+    /// delivered.
+    PulledBack,
+    /// Its waiting entry expired before it was delivered.
+    Expired,
 }
 
 impl RouterCommandState {
-    /// True when the receipt proves the request had no effect, so a prompt's
-    /// text goes back to the composer (R44): a recorded refusal, or a
-    /// failure before any effect.
+    /// True when the receipt proves the request had no effect: a recorded
+    /// refusal, a failure before any effect, or a waiting entry deleted,
+    /// pulled back or expired before delivery.
     pub fn proves_no_effect(&self) -> bool {
-        matches!(self, Self::Refused { .. } | Self::FailedBeforeEffect)
+        matches!(
+            self,
+            Self::Refused { .. }
+                | Self::FailedBeforeEffect
+                | Self::Cancelled
+                | Self::PulledBack
+                | Self::Expired
+        )
+    }
+
+    /// True when a prompt's text goes back to the composer for this receipt
+    /// (R44): every no-effect state but a deletion, whose text the person
+    /// threw away.
+    pub fn gives_text_back(&self) -> bool {
+        match self {
+            Self::Refused { .. } | Self::FailedBeforeEffect | Self::PulledBack | Self::Expired => {
+                true
+            }
+            Self::Received
+            | Self::Queued
+            | Self::Paused
+            | Self::Claimed
+            | Self::Placed
+            | Self::SeenAtAgent
+            | Self::Ended
+            | Self::MayHaveHappened
+            | Self::Cancelled => false,
+        }
     }
 }
 

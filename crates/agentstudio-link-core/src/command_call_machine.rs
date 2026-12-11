@@ -502,7 +502,7 @@ impl CommandCallMachine {
         }
         let mut effects = Vec::new();
         let gives_text_back = match &settlement {
-            CommandSettlement::OnRecord { state, .. } => state.proves_no_effect(),
+            CommandSettlement::OnRecord { state, .. } => state.gives_text_back(),
             CommandSettlement::NotAdmitted
             | CommandSettlement::Refused(_)
             | CommandSettlement::Cancelled => true,

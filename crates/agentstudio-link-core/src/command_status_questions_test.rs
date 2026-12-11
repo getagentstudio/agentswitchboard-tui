@@ -192,3 +192,44 @@ fn a_command_never_taken_here_is_only_asked_about_and_its_answer_settles_it() {
         "it ended here"
     );
 }
+
+/// Review R2 B4 (R43, R44): a status answer that a prompt's waiting entry was deleted, pulled
+/// back or expired is a receipt on record and settles it, never leaving it unreachable; the
+/// text comes back for a pulled-back or expired entry, never for one the person deleted.
+#[test]
+fn a_cancelled_pulled_back_or_expired_entry_on_record_settles_with_its_text_rule() {
+    let cases = [
+        (RouterCommandState::Cancelled, false),
+        (RouterCommandState::PulledBack, true),
+        (RouterCommandState::Expired, true),
+    ];
+    for (n, (state, text_back)) in (1u128..).zip(cases) {
+        let mut machine = connected();
+        submit(&mut machine, n, prompt(10));
+        machine.next_call(at(0)).unwrap();
+        machine.connection_lost();
+        machine.connection_up();
+        let asked = machine.next_call(at(1)).unwrap();
+
+        let effects = machine
+            .on_answer(asked.call, on_record(EventNumber(7), state.clone()), at(2))
+            .unwrap();
+
+        assert_eq!(asked.step, CallStep::Status, "{state:?}");
+        let mut expected = Vec::new();
+        if text_back {
+            expected.push(CommandEffect::ReturnTextToComposer {
+                command_id: command(n),
+            });
+        }
+        expected.push(CommandEffect::Settled {
+            command_id: command(n),
+            settlement: CommandSettlement::OnRecord {
+                receipt: EventNumber(7),
+                state: state.clone(),
+            },
+        });
+        assert_eq!(effects, expected, "{state:?}");
+        assert_eq!(machine.state(command(n)), None, "{state:?} settled it");
+    }
+}

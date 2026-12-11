@@ -422,3 +422,56 @@ async fn a_fresh_gateway_asks_the_router_about_a_command_it_never_held() {
     );
     rig.running.shut().await;
 }
+
+/// R43, R44 (Review R2 B4): a prompt cut by a lost connection is asked about on the next one;
+/// a status answer that its waiting entry was deleted, pulled back or expired is a receipt on
+/// record and settles it, never leaving it unreachable. The text comes back for a pulled-back
+/// or expired entry, never for one the person deleted.
+#[tokio::test]
+async fn a_cancelled_pulled_back_or_expired_entry_on_record_settles_the_prompt() {
+    for (standing, gives_text_back) in [
+        ("cancelled", false),
+        ("pulledBack", true),
+        ("expired", true),
+    ] {
+        let mut rig = link_rig().await;
+        let submitting = tokio::spawn(call(
+            rig.running.socket.clone(),
+            "session_command_submit",
+            submit(prompt(1, "queuePrompt", "held back")),
+        ));
+        let (first, _) = rig.next_call().await;
+        rig.outputs
+            .send(GatewayOutput::ConnectionLost { connection: first })
+            .unwrap();
+        rig.outputs
+            .send(GatewayOutput::WorkspaceTicketAccepted {
+                connection: ConnectionNumber(2),
+                grant_generation: 1,
+            })
+            .unwrap();
+
+        let (second, question) = rig.next_call().await;
+        rig.answer(
+            second,
+            &question,
+            json!({ "kind": "answered", "outcome": { "kind": "onRecord", "eventNumber": 7, "standing": standing } }),
+        );
+        let (status, submitted) = submitting.await.unwrap();
+
+        assert!(status.starts_with("HTTP/1.1 200"), "{standing}: {status}");
+        assert_eq!(question.kind, CommandCallKind::Status, "{standing}");
+        assert_eq!(
+            submitted["outcome"],
+            json!({ "kind": "onRecord", "receipt": 7 }),
+            "{standing}"
+        );
+        let returned = if gives_text_back {
+            json!("held back")
+        } else {
+            Value::Null
+        };
+        assert_eq!(submitted["returnedText"], returned, "{standing}");
+        rig.running.shut().await;
+    }
+}
