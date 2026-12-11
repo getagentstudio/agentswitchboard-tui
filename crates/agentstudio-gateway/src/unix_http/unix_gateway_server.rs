@@ -7,22 +7,17 @@ use std::{
     time::Duration,
 };
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::{
-    Method, Request, Response, StatusCode, body::Incoming, server::conn::http1, service::service_fn,
-};
+use http_body_util::{BodyExt, Limited};
+use hyper::{Method, Request, body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use serde::Serialize;
 use serde_json::value::RawValue;
 use tokio::{net::UnixListener, task::JoinSet, time};
 use tokio_util::sync::CancellationToken;
 
 use agentstudio_gateway_contract::{
     local_gateway_wire::{
-        COMMAND_REQUEST_BYTES, EnvelopeCode, EnvelopeError, EnvelopeRefusal, REQUEST_BYTES,
-        RESPONSE_BYTES, RequestId, TextContent, ToolRequest, ToolResponse, ToolResult,
-        VERSION_HEADER, WIRE_VERSION,
+        COMMAND_REQUEST_BYTES, COMMAND_RESPONSE_BYTES, EnvelopeCode, REQUEST_BYTES, RESPONSE_BYTES,
+        ToolRequest, VERSION_HEADER, WIRE_VERSION,
     },
     session_contract::{EndpointRef, InspectArguments, ObserveArguments, SessionRef},
     session_focus_wire::SessionFocusArguments,
@@ -38,6 +33,7 @@ use super::{
     driving_routes::{SUBMIT_TOOL, driving_call},
     observation_response::{ObservationLimits, encode_observation},
     observation_tap::tap_observation,
+    tool_response_encoding::{encode_source_error, encode_tool_response, encode_within, refusal},
 };
 use crate::remote::central_session_list::{CentralListError, CentralSessionListSource};
 use crate::session::{
@@ -478,7 +474,7 @@ async fn dispatch<Source: SessionSource + 'static>(
             Some(Ok(call)) => {
                 eprintln!("gateway-dispatch tool={name} request={id:?}");
                 match source.drive(call).await {
-                    Ok(result) => encode_tool_response(id, result, false),
+                    Ok(result) => encode_within(id, result, false, COMMAND_RESPONSE_BYTES),
                     Err(error) => encode_source_error(id, error),
                 }
             }
@@ -486,94 +482,6 @@ async fn dispatch<Source: SessionSource + 'static>(
             None => refusal(EnvelopeCode::ScopeDenied),
         },
     }
-}
-
-fn encode_source_error(id: RequestId, error: impl Into<SourceReadError>) -> GatewayResponse {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct ToolFailure<'message> {
-        mcp_result: &'static str,
-        kind: &'static str,
-        message: &'message str,
-    }
-    let error = error.into();
-    let kind = match error {
-        SourceReadError::Source(SessionSourceError::Denied) => "notFound",
-        SourceReadError::Source(SessionSourceError::Unavailable) => "unavailable",
-        SourceReadError::Cancelled => "cancelled",
-    };
-    encode_tool_response(
-        id,
-        ToolFailure {
-            mcp_result: "error",
-            kind,
-            message: &error.to_string(),
-        },
-        true,
-    )
-}
-
-fn encode_tool_response<T: Serialize>(id: RequestId, value: T, is_error: bool) -> GatewayResponse {
-    let Ok(text) = serde_json::to_string(&value) else {
-        return refusal(EnvelopeCode::Unavailable);
-    };
-    let response = ToolResponse {
-        jsonrpc: "2.0",
-        id,
-        result: ToolResult {
-            content: [TextContent { kind: "text", text }],
-            structured_content: value,
-            is_error,
-        },
-    };
-    match serde_json::to_vec(&response) {
-        Ok(body) if body.len() <= RESPONSE_BYTES => json_body(StatusCode::OK, body),
-        Ok(_) => refusal(EnvelopeCode::FrameTooLarge),
-        Err(_) => refusal(EnvelopeCode::Unavailable),
-    }
-}
-
-fn refusal(code: EnvelopeCode) -> GatewayResponse {
-    let (status, message) = match code {
-        EnvelopeCode::IncompatibleVersion => (
-            StatusCode::UPGRADE_REQUIRED,
-            "Unsupported AgentStudio-Wire-Version",
-        ),
-        EnvelopeCode::InvalidFrame => (StatusCode::BAD_REQUEST, "Invalid Gateway request frame"),
-        EnvelopeCode::ScopeDenied => (
-            StatusCode::FORBIDDEN,
-            "Gateway request is outside attachment scope",
-        ),
-        EnvelopeCode::FrameTooLarge => (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Gateway frame exceeds its byte limit",
-        ),
-        EnvelopeCode::ProtocolError => (
-            StatusCode::BAD_GATEWAY,
-            "Gateway source violated the 512 KiB item frame protocol limit",
-        ),
-        EnvelopeCode::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "Gateway is unavailable"),
-    };
-    let supported_versions =
-        matches!(code, EnvelopeCode::IncompatibleVersion).then_some([WIRE_VERSION]);
-    let content = EnvelopeRefusal {
-        envelope_error: EnvelopeError {
-            code,
-            message,
-            supported_versions,
-        },
-    };
-    json_body(status, serde_json::to_vec(&content).unwrap_or_default())
-}
-
-fn json_body(status: StatusCode, body: Vec<u8>) -> GatewayResponse {
-    let mut response = Response::new(Full::new(Bytes::from(body)).boxed_unsync());
-    *response.status_mut() = status;
-    response.headers_mut().insert(
-        hyper::header::CONTENT_TYPE,
-        hyper::header::HeaderValue::from_static("application/json"),
-    );
-    response
 }
 
 #[cfg(test)]

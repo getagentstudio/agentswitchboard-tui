@@ -149,6 +149,33 @@ test("a submitted prompt goes up as session_command_submit and its receipt above
   ]);
 });
 
+test("a 3 MiB prompt of quotes given back at the call bound is read whole past the read tools' 4 MiB answer bound", async (): Promise<void> => {
+  // Arrange: an eighth of the text is quotes, escaped once in structured content and twice in
+  // the content text, so the answer is well over 4 MiB.
+  const text = Array.from({ length: 3 * 1024 * 1024 }, (_, index) => (index % 8 === 0 ? '"' : "q")).join("");
+  const gateway = drivingGateway(
+    JSON.stringify({
+      commandId,
+      outcome: { kind: "unknown", cause: "callBoundPassed" },
+      returnedText: text,
+    }),
+  );
+  const request = {
+    requestId: commandId,
+    expiresAtMs: 1_800_000_000_000,
+    action: { kind: "queuePrompt", parts: [{ kind: "text", text }], settings: {} },
+  };
+
+  // Act
+  const answer = await Effect.runPromise(
+    gateway.client.submitCommand(focusTarget, request, new AbortController().signal),
+  );
+
+  // Assert
+  expect(answer.outcome).toEqual({ kind: "unknown", cause: "callBoundPassed" });
+  expect(answer.returnedText).toBe(text);
+});
+
 test("a command naming a field the daemon owns, or with an id that is not a UUID, is refused before it reaches the Gateway", async (): Promise<void> => {
   // Arrange
   const gateway = drivingGateway(`{"commandId":"${commandId}","outcome":{"kind":"waiting"}}`);

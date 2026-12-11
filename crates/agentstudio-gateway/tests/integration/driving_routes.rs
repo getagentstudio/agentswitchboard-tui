@@ -48,7 +48,7 @@ impl Running {
 }
 
 async fn serve<Source: SessionSource + 'static>(source: Source) -> Running {
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let directory = tempfile::tempdir().unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = directory.path().join("gateway.sock");
     let stop = CancellationToken::new();
@@ -115,13 +115,24 @@ fn submit(request: Value) -> Value {
 async fn the_fixture_drives_prompt_stop_status_and_body_range_and_answers_a_repeat_once() {
     let running = serve(Arc::new(FixtureSessionSource::default())).await;
     let socket = || running.socket.clone();
+    let saved_head = || async {
+        let (_, inspected) = call(
+            socket(),
+            "provider_session_inspect",
+            json!({ "target": fixture_target() }),
+        )
+        .await;
+        inspected["readiness"]["savedHead"].clone()
+    };
 
+    let head_before = saved_head().await;
     let (status, queued) = call(
         socket(),
         "session_command_submit",
         submit(prompt(1, "queuePrompt", "hi")),
     )
     .await;
+    let head_after_prompt = saved_head().await;
     let (_, repeated) = call(
         socket(),
         "session_command_submit",
@@ -134,6 +145,7 @@ async fn the_fixture_drives_prompt_stop_status_and_body_range_and_answers_a_repe
         submit(prompt(1, "queuePrompt", "other")),
     )
     .await;
+    let head_after_repeats = saved_head().await;
     let (_, stopped) = call(socket(), "session_command_interrupt", submit(stop(2))).await;
     let (_, not_a_stop) = call(
         socket(),
@@ -167,6 +179,10 @@ async fn the_fixture_drives_prompt_stop_status_and_body_range_and_answers_a_repe
         json!({ "kind": "onRecord", "receipt": 9_007_199_254_740_993_u64 })
     );
     assert_eq!(queued["commandId"], command_id(1));
+    // The prompt joined the history once; neither repeat added an entry.
+    assert_eq!(head_before, json!("9007199254740992"));
+    assert_eq!(head_after_prompt, json!("9007199254740993"));
+    assert_eq!(head_after_repeats, head_after_prompt);
     assert_eq!(repeated, queued);
     assert_eq!(
         conflicting["outcome"],

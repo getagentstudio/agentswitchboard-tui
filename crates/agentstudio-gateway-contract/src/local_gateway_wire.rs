@@ -14,6 +14,13 @@ pub const REQUEST_BYTES: usize = 256 * 1024;
 pub const COMMAND_REQUEST_BYTES: usize = 4 * 1024 * 1024 + 64 * 1024;
 pub const RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_ITEM_FRAME_BYTES: usize = 512 * 1024;
+/// The response bound of the driving tools (M4). An answer may carry a submit's prompt text
+/// back (R44), never more than its request's `COMMAND_REQUEST_BYTES`, and one Router reply of
+/// at most `MAX_ITEM_FRAME_BYTES`. Both appear once as structured content and again inside that
+/// content's JSON text, whose escaping can double every byte: three times both, plus room for
+/// the envelope, so a prompt the gateway accepted always fits the answer that returns it.
+pub const COMMAND_RESPONSE_BYTES: usize =
+    3 * (COMMAND_REQUEST_BYTES + MAX_ITEM_FRAME_BYTES) + 64 * 1024;
 pub const SSE_DATA_BYTES: usize = MAX_ITEM_FRAME_BYTES;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

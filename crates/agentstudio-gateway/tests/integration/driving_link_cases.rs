@@ -176,6 +176,35 @@ async fn the_call_bound_gives_the_text_back_and_the_status_question_settles_the_
     rig.running.shut().await;
 }
 
+/// A 3 MiB prompt, an eighth of it quotes the answer escapes twice, still comes back whole at
+/// the call bound (A17, R44): the answer carries the text as content and as that content's JSON
+/// text, and the driving tools' response bound holds both.
+#[tokio::test]
+async fn a_3_mib_prompt_of_quotes_comes_back_whole_at_the_call_bound() {
+    let mut rig = link_rig().await;
+    let text: String = (0..3 * 1024 * 1024)
+        .map(|index| if index % 8 == 0 { '"' } else { 'q' })
+        .collect();
+    let submitting = tokio::spawn(call(
+        rig.running.socket.clone(),
+        "session_command_submit",
+        submit(prompt(1, "queuePrompt", &text)),
+    ));
+    let (_, begin) = rig.next_call().await;
+
+    rig.clock.advance(Duration::from_secs(10));
+    let (status, at_bound) = submitting.await.unwrap();
+
+    assert_eq!(begin.kind, CommandCallKind::StageBegin);
+    assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+    assert_eq!(
+        at_bound["outcome"],
+        json!({ "kind": "unknown", "cause": "callBoundPassed" })
+    );
+    assert_eq!(at_bound["returnedText"].as_str(), Some(text.as_str()));
+    rig.running.shut().await;
+}
+
 /// A command whose connection is lost before its answer is never sent again: the next
 /// connection admitting reads asks what happened, and that answer settles the waiting call.
 #[tokio::test]

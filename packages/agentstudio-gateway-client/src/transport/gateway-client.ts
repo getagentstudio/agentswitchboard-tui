@@ -20,6 +20,10 @@ import {
 } from "#gateway/transport/gateway-frames";
 
 const maxResponseBytes = 4 * 1024 * 1024;
+// `COMMAND_RESPONSE_BYTES` in `local_gateway_wire.rs`: a driving answer may give back a prompt of
+// up to the submit request bound (4 MiB + 64 KiB) and carry one 512 KiB Router reply, each as
+// structured content and again, escaped, in the content text.
+const maxDrivingResponseBytes = 3 * (4 * 1024 * 1024 + 64 * 1024 + 512 * 1024) + 64 * 1024;
 const origin = "http://agentstudio-gateway.invalid/mcp";
 
 export class GatewayCallError extends Error {
@@ -261,7 +265,11 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
           }
         }
         const { response, requestId } = await send(tool, target, signal, toolArguments);
-        const result = decodeToolResult(await readJson(response), requestId, SessionCommandResult);
+        const result = decodeToolResult(
+          await readJson(response, maxDrivingResponseBytes),
+          requestId,
+          SessionCommandResult,
+        );
         if (result.commandId !== commandId) {
           throw new Error("Gateway answered for a different command");
         }
@@ -409,7 +417,7 @@ async function requireContentType(response: Response, expected: string): Promise
   throw new Error(`Gateway response did not supply ${expected}`);
 }
 
-async function readJson(response: Response): Promise<unknown> {
+async function readJson(response: Response, maxBytes = maxResponseBytes): Promise<unknown> {
   if (!response.body) throw new Error("Gateway JSON response has no body");
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -420,7 +428,7 @@ async function readJson(response: Response): Promise<unknown> {
       const next = await reader.read();
       if (next.done) break;
       size += next.value.length;
-      if (size > maxResponseBytes) throw new Error("Gateway JSON response too large");
+      if (size > maxBytes) throw new Error("Gateway JSON response too large");
       text.push(decoder.decode(next.value, { stream: true }));
     }
     text.push(decoder.decode());

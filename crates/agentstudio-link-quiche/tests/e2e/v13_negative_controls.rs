@@ -138,15 +138,22 @@ async fn late_old_completion(gateway_controls: NegativeControls) -> ReconnectOut
     // The item crosses the slowed path and the gateway reads the packets
     // that carried it (the page's consumer is paused, so it stays in the
     // transport); then the old path blacks out.
-    pair.wait_until(
-        "the item crossed the relay and the gateway read it in",
-        |pair| {
-            pair.relay.as_ref().unwrap().bytes_toward_gateway() - relay_before_item
-                >= item_frame_len
-                && pair.gateway.stats().packet_reads > reads_before_item
-        },
-    )
+    pair.wait_until("the item crossed the relay", |pair| {
+        pair.relay.as_ref().unwrap().bytes_toward_gateway() - relay_before_item >= item_frame_len
+    })
     .await;
+    // A packet read alone can be one that came before the item. A probe page
+    // asked now is answered only after the item was written, and the relay
+    // keeps order, so once the probe is shown the item's packets were read.
+    pair.send(GatewayCommand::RequestPage(newest_page(
+        2,
+        "probe",
+        &focus(1, "raw"),
+    )));
+    pair.published(2)
+        .await
+        .expect("the probe page is shown on the old connection");
+    assert!(pair.gateway.stats().packet_reads > reads_before_item);
     pair.relay.as_ref().unwrap().black_out();
     let before_abandon = pair.gateway.stats().stale_frames_dropped;
     pair.send(GatewayCommand::AbandonConnection);
