@@ -70,11 +70,6 @@ pub struct SeenCall {
     pub step: CallStep,
     pub deadline: LinkInstant,
     pub timed_out: bool,
-    /// A status question evicted because its command already held
-    /// `MAX_STATUS_CALLS_PER_COMMAND` of them when a newer one was asked:
-    /// only then may its answer be refused as an unknown call. Asking again
-    /// alone never discards an earlier question (R43).
-    pub evicted: bool,
 }
 
 /// Which send a step is: a status question may repeat, nothing else may.
@@ -127,6 +122,15 @@ pub struct CommandOracle {
 }
 
 impl CommandOracle {
+    /// The command's status questions seen on this connection and not yet
+    /// answered: each can still settle it.
+    pub fn status_questions_on_link(&self, command_id: CommandId) -> usize {
+        self.in_flight
+            .values()
+            .filter(|seen| seen.command_id == command_id && seen.step == CallStep::Status)
+            .count()
+    }
+
     pub fn sent_any(&self, command_id: CommandId) -> bool {
         self.sent.iter().any(|(sent, _)| *sent == command_id)
     }
@@ -285,23 +289,12 @@ impl CommandOracle {
             | CallStep::StageCancel { .. } => {}
         }
         if *step == CallStep::Status {
-            // Earlier questions stay answerable; only past the cap is the
-            // oldest one kept evicted.
-            let kept: Vec<RequestId> = self
-                .in_flight
-                .iter()
-                .filter(|(_, older)| {
-                    older.command_id == command_id
-                        && older.step == CallStep::Status
-                        && !older.evicted
-                })
-                .map(|(asked, _)| *asked)
-                .collect();
-            if kept.len() >= MAX_STATUS_CALLS_PER_COMMAND
-                && let Some(oldest) = kept.first().and_then(|asked| self.in_flight.get_mut(asked))
-            {
-                oldest.evicted = true;
-            }
+            // Every earlier question stays answerable; the cap is kept by
+            // refusing to ask, so a question past it is never sent.
+            assert!(
+                self.status_questions_on_link(command_id) < MAX_STATUS_CALLS_PER_COMMAND,
+                "a status question was sent past the cap"
+            );
         }
         self.in_flight.insert(
             call,
@@ -310,7 +303,6 @@ impl CommandOracle {
                 step: step.clone(),
                 deadline,
                 timed_out: false,
-                evicted: false,
             },
         );
     }

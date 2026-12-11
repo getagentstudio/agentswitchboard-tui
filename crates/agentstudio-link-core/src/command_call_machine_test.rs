@@ -221,39 +221,49 @@ fn an_earlier_status_questions_late_answer_settles_after_a_newer_question_was_se
     assert_eq!(machine.calls_in_flight(), 0);
 }
 
-/// A command keeps at most `MAX_STATUS_CALLS_PER_COMMAND` status calls:
-/// asking past that evicts only the oldest, whose answer is then unknown.
+/// Reviewer review R4 (13e610d): a command holds at most
+/// `MAX_STATUS_CALLS_PER_COMMAND` status questions, and the cap is kept by
+/// refusing a further question, never by dropping one already sent: the
+/// first question's late definitive answer still settles the command.
 #[test]
-fn asking_past_the_status_cap_evicts_only_the_oldest_question() {
+fn asking_past_the_status_cap_refuses_without_evicting_earlier_questions() {
     let mut machine = connected();
     submit(&mut machine, 1, prompt(10));
     machine.next_call(at(0)).unwrap();
     let mut now = 10_000;
     machine.tick(at(now));
     let mut asked = Vec::new();
-    for _ in 0..=MAX_STATUS_CALLS_PER_COMMAND {
+    for _ in 0..MAX_STATUS_CALLS_PER_COMMAND {
         machine.ask_status(command(1)).unwrap();
         asked.push(machine.next_call(at(now + 1)).unwrap());
         now += 10_001;
         machine.tick(at(now));
     }
-    // The late inline call plus the capped status calls.
+    assert_eq!(
+        machine.ask_status(command(1)),
+        Err(StatusAskRefusal::TooManyStatusQuestions)
+    );
+    assert_eq!(machine.next_call(at(now)), None, "no fifth question queued");
+    // The late inline call plus every status question sent, all kept.
     assert_eq!(machine.calls_in_flight(), 1 + MAX_STATUS_CALLS_PER_COMMAND);
+    let receipt = EventNumber(41);
     assert_eq!(
-        machine.on_answer(asked[0].call, CallAnswer::NotAdmitted, at(now)),
-        Err(AnswerRefusal::UnknownCall),
-        "the oldest question was evicted"
-    );
-    let effects = machine
-        .on_answer(asked[1].call, CallAnswer::NotAdmitted, at(now + 1))
-        .unwrap();
-    assert_eq!(
-        effects.last(),
-        Some(&CommandEffect::Settled {
+        machine
+            .on_answer(
+                asked[0].call,
+                on_record(receipt, RouterCommandState::Placed),
+                at(now + 1)
+            )
+            .unwrap(),
+        vec![CommandEffect::Settled {
             command_id: command(1),
-            settlement: CommandSettlement::NotAdmitted
-        })
+            settlement: CommandSettlement::OnRecord {
+                receipt,
+                state: RouterCommandState::Placed
+            }
+        }]
     );
+    assert_eq!(machine.calls_in_flight(), 0);
 }
 
 /// Reviewer finding F2 (d450497): a receipt keeps the Router's state, and a

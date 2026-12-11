@@ -41,9 +41,10 @@ use crate::upward_call_queue::{QueuedCall, UpwardCallQueue};
 pub const MAX_LIVE_COMMANDS: usize = 64;
 /// Ended command ids kept so a replay of one is refused.
 pub const MAX_SETTLED_HISTORY: usize = 256;
-/// Status questions kept on the link per command, so a late definitive
-/// answer to an earlier one still settles it (R43); asking past this evicts
-/// only the oldest.
+/// Status questions a command may have on the link at once. Every question
+/// sent is kept until it is answered, the command ends or the link drops,
+/// so a late definitive answer to any of them settles it (R43); a further
+/// question past this is refused, and none already sent is ever dropped.
 pub const MAX_STATUS_CALLS_PER_COMMAND: usize = 4;
 
 #[derive(Clone, Debug)]
@@ -246,15 +247,33 @@ impl CommandCallMachine {
             | CommandState::Staging
             | CommandState::CheckingStatus { .. } => return Err(StatusAskRefusal::NotUnknown),
         }
+        if self.status_calls_on_link(command_id) >= MAX_STATUS_CALLS_PER_COMMAND {
+            return Err(StatusAskRefusal::TooManyStatusQuestions);
+        }
         let session = record.session.clone();
         self.queue_status(command_id, session);
         Ok(())
     }
 
+    /// The command's status questions sent on this connection and not yet
+    /// answered, past their bound or not: each can still settle it (R43).
+    fn status_calls_on_link(&self, command_id: CommandId) -> usize {
+        self.calls
+            .values()
+            .filter(|in_flight| {
+                in_flight.command_id == command_id && in_flight.step == CallStep::Status
+            })
+            .count()
+    }
+
+    /// Queues one status question, unless one is already queued or the
+    /// command already holds the cap on the link. A sent question is never
+    /// dropped to make room.
     fn queue_status(&mut self, command_id: CommandId, session: SessionRef) {
-        if !self
-            .queue
-            .holds(command_id, |step| matches!(step, CallStep::Status))
+        if self.status_calls_on_link(command_id) < MAX_STATUS_CALLS_PER_COMMAND
+            && !self
+                .queue
+                .holds(command_id, |step| matches!(step, CallStep::Status))
         {
             self.queue.push(QueuedCall {
                 command_id,
@@ -359,24 +378,6 @@ impl CommandCallMachine {
         if matches!(queued.step, CallStep::StageFinalize { .. }) {
             // From here a stop or the stage's expiry leaves it to the Router.
             self.stages.finalize_sent(queued.command_id);
-        }
-        if queued.step == CallStep::Status {
-            // Earlier questions stay on the link, so a late definitive answer
-            // to any of them still settles the command (R43). Only once the
-            // command holds the cap is its oldest question evicted.
-            let asked: Vec<RequestId> = self
-                .calls
-                .iter()
-                .filter(|(_, in_flight)| {
-                    in_flight.command_id == queued.command_id && in_flight.step == CallStep::Status
-                })
-                .map(|(asked, _)| *asked)
-                .collect();
-            if asked.len() >= MAX_STATUS_CALLS_PER_COMMAND
-                && let Some(oldest) = asked.first()
-            {
-                self.calls.remove(oldest);
-            }
         }
         self.calls.insert(
             call,

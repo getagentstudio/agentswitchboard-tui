@@ -266,6 +266,10 @@ pub enum SubmitRefusal {
 pub enum StatusAskRefusal {
     #[error("no such command")]
     UnknownCommand,
+    /// The command already has `MAX_STATUS_CALLS_PER_COMMAND` questions on
+    /// the link, each still able to settle it; none is dropped to make room.
+    #[error("the command already has the most status questions on the link")]
+    TooManyStatusQuestions,
     #[error("the command's fate is not unknown")]
     NotUnknown,
 }

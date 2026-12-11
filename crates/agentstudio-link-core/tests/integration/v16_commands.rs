@@ -49,6 +49,7 @@ const V16_REACH: &[&str] = &[
     "R43: status unreachable",
     "R43: a late status answer settled a command past its bound",
     "R43: an earlier question's answer settled after a newer one was asked",
+    "R43: a question past the status cap was refused, none dropped",
     "R43: a recorded refusal on record gave the prompt's text back",
     "R43: a queued or ended receipt kept the prompt's text",
     "R44: a prompt's text came back at the bound",
@@ -95,6 +96,30 @@ impl CommandDriver {
     fn reached(&self, tc: &TestCase, label: &'static str) {
         tc.event(label);
         self.reach.borrow_mut().mark(label);
+    }
+
+    /// Asks about a live command. A question is owed a turn when taken; one
+    /// past the cap is refused only when the command already holds the cap
+    /// of unanswered questions on the link, every one still answerable (R43).
+    fn ask_about(&mut self, tc: &TestCase, command_id: CommandId) {
+        match self.machine.ask_status(command_id) {
+            Ok(()) => {
+                self.oracle.urgent_waiting.insert(command_id);
+            }
+            Err(StatusAskRefusal::TooManyStatusQuestions) => {
+                assert_eq!(
+                    self.oracle.status_questions_on_link(command_id),
+                    MAX_STATUS_CALLS_PER_COMMAND,
+                    "a status question refused below the cap"
+                );
+                self.reached(
+                    tc,
+                    "R43: a question past the status cap was refused, none dropped",
+                );
+            }
+            Err(StatusAskRefusal::NotUnknown) => {}
+            Err(StatusAskRefusal::UnknownCommand) => panic!("a live command is unknown"),
+        }
     }
 
     fn drawn_session(tc: &TestCase) -> SessionRef {
@@ -158,6 +183,52 @@ impl CommandDriver {
             self.ever_staged = true;
         }
         true
+    }
+
+    /// Moves the clock by `millis` and checks what the bound, the stages'
+    /// expiry and the text-back rule did (A17, A36, R43, R44).
+    fn advance_by(&mut self, tc: &TestCase, millis: u64) {
+        self.now = LinkInstant::from_millis(self.now.as_millis() + millis);
+        let status_in_flight: Vec<CommandId> = self
+            .oracle
+            .in_flight
+            .values()
+            .filter(|seen| {
+                seen.step == CallStep::Status
+                    && !seen.timed_out
+                    && self.now.has_reached(seen.deadline)
+            })
+            .map(|seen| seen.command_id)
+            .collect();
+        self.oracle.observe_clock(self.now);
+        let expired = self.oracle.observe_stage_expiry(self.now);
+        let effects = self.machine.tick(self.now);
+        for command_id in expired {
+            // A36: the stage stopped and its room was released; the status
+            // question it is owed is checked when it is taken.
+            assert_eq!(
+                self.machine.stages().phase(command_id),
+                None,
+                "expired stage kept"
+            );
+        }
+        self.oracle.observe_effects(&effects, &self.world);
+        self.oracle.assert_text_due_came_back(self.now);
+        if effects
+            .iter()
+            .any(|effect| matches!(effect, CommandEffect::ReturnTextToComposer { .. }))
+        {
+            self.reached(tc, "R44: a prompt's text came back at the bound");
+        }
+        for command_id in status_in_flight {
+            if !self.oracle.settled.contains_key(&command_id) {
+                assert_eq!(
+                    self.machine.state(command_id),
+                    Some(CommandState::Unreachable)
+                );
+                self.reached(tc, "R43: status unreachable");
+            }
+        }
     }
 }
 
@@ -286,13 +357,7 @@ impl CommandDriver {
             .collect();
         tc.assume(!live.is_empty());
         let command_id = tc.draw(gs::sampled_from(live));
-        match self.machine.ask_status(command_id) {
-            Ok(()) => {
-                self.oracle.urgent_waiting.insert(command_id);
-            }
-            Err(StatusAskRefusal::NotUnknown) => {}
-            Err(StatusAskRefusal::UnknownCommand) => panic!("a live command is unknown"),
-        }
+        self.ask_about(&tc, command_id);
     }
 
     #[rule]
@@ -317,15 +382,13 @@ impl CommandDriver {
             .oracle
             .in_flight
             .iter()
-            .filter(|(_, seen)| seen.step == CallStep::Status && seen.timed_out && !seen.evicted)
+            .filter(|(_, seen)| seen.step == CallStep::Status && seen.timed_out)
             .map(|(call, _)| *call)
             .collect();
         tc.assume(!earlier.is_empty() && self.machine.is_connected());
         let call = tc.draw(gs::sampled_from(earlier));
         let command_id = self.oracle.in_flight[&call].command_id;
-        if self.machine.ask_status(command_id).is_ok() {
-            self.oracle.urgent_waiting.insert(command_id);
-        }
+        self.ask_about(&tc, command_id);
         for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(4)) {
             if !self.take_one(&tc) {
                 break;
@@ -369,47 +432,35 @@ impl CommandDriver {
     #[rule]
     fn advance_clock(&mut self, tc: TestCase) {
         let step = tc.draw(gs::sampled_from(vec![1u64, 2_000, 10_000, 60_000, 300_000]));
-        self.now = LinkInstant::from_millis(self.now.as_millis() + step);
-        let status_in_flight: Vec<CommandId> = self
+        self.advance_by(&tc, step);
+    }
+
+    /// Asking about one command again and again, each question left
+    /// unanswered past its bound, until the cap refuses a further one; every
+    /// earlier question stays on the link and answerable (R43).
+    #[rule]
+    fn keep_asking_past_each_bound(&mut self, tc: TestCase) {
+        let live: Vec<CommandId> = self
             .oracle
-            .in_flight
-            .values()
-            .filter(|seen| {
-                seen.step == CallStep::Status
-                    && !seen.timed_out
-                    && !seen.evicted
-                    && self.now.has_reached(seen.deadline)
-            })
-            .map(|seen| seen.command_id)
+            .actions
+            .keys()
+            .filter(|command_id| !self.oracle.settled.contains_key(command_id))
+            .copied()
             .collect();
-        self.oracle.observe_clock(self.now);
-        let expired = self.oracle.observe_stage_expiry(self.now);
-        let effects = self.machine.tick(self.now);
-        for command_id in expired {
-            // A36: the stage stopped and its room was released; the status
-            // question it is owed is checked when it is taken.
-            assert_eq!(
-                self.machine.stages().phase(command_id),
-                None,
-                "expired stage kept"
-            );
-        }
-        self.oracle.observe_effects(&effects, &self.world);
-        self.oracle.assert_text_due_came_back(self.now);
-        if effects
-            .iter()
-            .any(|effect| matches!(effect, CommandEffect::ReturnTextToComposer { .. }))
-        {
-            self.reached(&tc, "R44: a prompt's text came back at the bound");
-        }
-        for command_id in status_in_flight {
-            if !self.oracle.settled.contains_key(&command_id) {
-                assert_eq!(
-                    self.machine.state(command_id),
-                    Some(CommandState::Unreachable)
-                );
-                self.reached(&tc, "R43: status unreachable");
+        tc.assume(!live.is_empty() && self.machine.is_connected());
+        let command_id = tc.draw(gs::sampled_from(live));
+        let rounds = tc.draw(
+            gs::integers::<usize>()
+                .min_value(1)
+                .max_value(MAX_STATUS_CALLS_PER_COMMAND + 2),
+        );
+        for _ in 0..rounds {
+            if self.oracle.settled.contains_key(&command_id) {
+                break;
             }
+            self.ask_about(&tc, command_id);
+            while self.take_one(&tc) {}
+            self.advance_by(&tc, 10_000);
         }
     }
 

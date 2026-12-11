@@ -31,15 +31,16 @@ impl CommandDriver {
         let newer_asked = seen.step == CallStep::Status
             && self.oracle.in_flight.iter().any(|(other_call, other)| {
                 *other_call > call
-                    && !other.evicted
                     && other.command_id == command_id
                     && matches!(other.step, CallStep::Status)
             });
         let effects = match self.machine.on_answer(call, answer.clone(), self.now) {
             Ok(effects) => effects,
             Err(AnswerRefusal::UnknownCall) => {
+                // No call of a live command is ever dropped (R43): only an
+                // ended command's call is unknown.
                 assert!(
-                    self.oracle.settled.contains_key(&command_id) || seen.evicted,
+                    self.oracle.settled.contains_key(&command_id),
                     "a live command's call was forgotten: {:?}",
                     seen.step
                 );
@@ -52,7 +53,7 @@ impl CommandDriver {
         self.oracle.observe_effects(&effects, &self.world);
         self.oracle.observe_answer(&seen, &answer, self.now);
         let settled = self.oracle.settled.contains_key(&command_id);
-        let live = !seen.timed_out && !seen.evicted;
+        let live = !seen.timed_out;
         if seen.step == CallStep::Status && !settled {
             // A live question's answer sets the state (R43); a late one that
             // settles nothing leaves it as it was.
