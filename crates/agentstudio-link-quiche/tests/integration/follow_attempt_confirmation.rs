@@ -11,6 +11,7 @@ use agentstudio_link_wire::{
 };
 
 use crate::gateway_harness::{Connection, HandSetClock, connect, drain, encoded, step};
+use crate::mux_transport::{KIND_RESET, MuxFrame};
 
 const ATTEMPT_LIMIT_MS: u64 = FOLLOW_FIRST_FRAME_LIMIT.as_secs() * 1_000;
 const OPEN_LIMIT_MS: u64 = FOLLOW_OPEN_LIMIT.as_secs() * 1_000;
@@ -132,6 +133,44 @@ fn a_packet_while_the_next_attempt_waits_to_be_asked_does_not_confirm_it() {
     assert!(!attempt_silent(&just_short), "{just_short:?}");
     assert!(attempt_silent(&at_the_limit), "{at_the_limit:?}");
     assert!(connection_lost(&at_the_limit), "{at_the_limit:?}");
+}
+
+#[test]
+fn a_reset_read_on_the_wake_that_resumes_the_follow_loses_the_connection_in_that_turn() {
+    // Arrange: a certified follow asked at 0 ms; the screen stops reading it,
+    // and the daemon resets its stream with no ending, which a packet brings
+    // while the follow is not being read. The clock stays at 0 ms throughout.
+    let (mut gateway, mut outputs) =
+        GatewayLink::new(HandSetClock::starting_at_zero(), NegativeControls::none());
+    let mut connection = connect(&mut gateway);
+    follow_after_three(&mut gateway, &mut connection);
+    gateway.push_command(GatewayCommand::PauseFollowReading);
+    gateway.turn(connection.number, &mut connection.transport, false);
+    let follow_stream = *connection.follow_asks().last().expect("a follow was asked");
+    connection.transport.deliver(MuxFrame {
+        stream_id: follow_stream,
+        kind: KIND_RESET,
+        bytes: Vec::new(),
+    });
+    bare_packet(&mut gateway, &mut connection);
+    let while_paused = drain(&mut outputs);
+
+    // Act: the screen reads again; its wake's turn reads the reset. No other
+    // turn runs.
+    gateway.push_command(GatewayCommand::ResumeFollowReading);
+    gateway.turn(connection.number, &mut connection.transport, true);
+    let after_the_wake = drain(&mut outputs);
+
+    // Assert: unread while paused; the one woken turn let the connection go.
+    assert!(!connection_lost(&while_paused), "{while_paused:?}");
+    assert!(
+        after_the_wake.contains(&GatewayOutput::ConnectionLost {
+            connection: connection.number
+        }),
+        "{after_the_wake:?}"
+    );
+    assert_eq!(gateway.current_connection(), None);
+    assert!(!gateway.has_commands_waiting());
 }
 
 #[test]
