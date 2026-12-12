@@ -1,4 +1,4 @@
 {"examples":[
 {"name":"event-without-cause","value":{"encoding":"plainJson","formatVersion":1,"payload":{"item":{"body":{"body":{"kind":"message","sender":"","text":{"cut":false,"text":"Hello"}},"kind":"user"},"firstSeenAtMs":1700000000000,"id":"fixture-item","order":"0","turn":"fixture-turn"},"kind":"item"},"requestId":""}},
 {"name":"event-with-made-up-cause","value":{"encoding":"plainJson","formatVersion":1,"payload":{"item":{"body":{"body":{"kind":"message","sender":"","text":{"cut":false,"text":"Hello"}},"kind":"user"},"firstSeenAtMs":1700000000000,"id":"fixture-item","order":"0","turn":"fixture-turn"},"kind":"item"},"requestId":"01890f2e-7b4c-7cc0-98c4-0000000000aa"}}
-],"revision":"session-read-contract-v1-r4"}
+],"revision":"session-read-contract-v1-r5"}

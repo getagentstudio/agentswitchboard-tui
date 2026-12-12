@@ -98,6 +98,11 @@
         }
       ]
     },
+    "BodyBlobId": {
+      "description": "The Router's UUIDv7 for one body kept by reference in the log's file store (R78).",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
     "BoundedText": {
       "additionalProperties": false,
       "description": "Text as reported, or its kept part with the full UTF-8 size when the producer cut it.",
@@ -136,6 +141,199 @@
         ]
       },
       "type": "object"
+    },
+    "CommandReceiptState": {
+      "description": "Where a command stands, as its newest receipt event says (R62).",
+      "enum": [
+        "received",
+        "queued",
+        "paused",
+        "resumed",
+        "claimed",
+        "placed",
+        "seenAtAgent",
+        "ended",
+        "failedBeforeEffect",
+        "refused",
+        "cancelled",
+        "pulledBack",
+        "expired",
+        "retired"
+      ],
+      "type": "string"
+    },
+    "CommandReceiptStatus": {
+      "additionalProperties": false,
+      "description": "What a reader who may drive the session is told of one receipt event (R71): its\nstate, the turn it named and, for a refusal, why. Never the prompt itself.",
+      "properties": {
+        "refusal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandRefusalCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/CommandReceiptState"
+        },
+        "turnId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "CommandRefusalCode": {
+      "description": "Why the Router refused a command it recorded, or would refuse it. A refusal for a\ncaller who may not drive or may not see the session is never one of these: it is the\none generic refusal and nothing is written (R70, D43).",
+      "oneOf": [
+        {
+          "const": "requestIdConflict",
+          "description": "The request id was used before for other content, target, order or sender (R60).",
+          "type": "string"
+        },
+        {
+          "const": "requestRetired",
+          "description": "The request id is on record as retired, not admitted (R62).",
+          "type": "string"
+        },
+        {
+          "const": "requestExpired",
+          "description": "The request's own time ran out before it was admitted (R60).",
+          "type": "string"
+        },
+        {
+          "const": "outOfOrder",
+          "description": "A prompt from this sender arrived ahead of an earlier one (R69).",
+          "type": "string"
+        },
+        {
+          "const": "stateExpired",
+          "description": "The idle state the request named is older than A21 (R64).",
+          "type": "string"
+        },
+        {
+          "const": "sessionStateChanged",
+          "description": "The session changed since the state the request named (R64).",
+          "type": "string"
+        },
+        {
+          "const": "turnRunning",
+          "description": "A turn is running; steer or queue instead (R64).",
+          "type": "string"
+        },
+        {
+          "const": "noRunningTurn",
+          "description": "No turn is running; send a new prompt (R65).",
+          "type": "string"
+        },
+        {
+          "const": "turnEnded",
+          "description": "The named turn ended; send a new prompt (R65).",
+          "type": "string"
+        },
+        {
+          "const": "steerUnsupported",
+          "description": "The agent cannot take text mid-turn; queue it instead (R65, R73, R74).",
+          "type": "string"
+        },
+        {
+          "const": "queueFull",
+          "description": "The waiting list is at its bound (A20).",
+          "type": "string"
+        },
+        {
+          "const": "versionMismatch",
+          "description": "The named entry's version is not the current one (R67).",
+          "type": "string"
+        },
+        {
+          "const": "turnAlreadyEnded",
+          "description": "The named turn already ended; the newer turn is untouched (R68).",
+          "type": "string"
+        },
+        {
+          "const": "recordingBehind",
+          "description": "Recording is behind; no new work is admitted for this session (D41).",
+          "type": "string"
+        },
+        {
+          "const": "stopNotSettled",
+          "description": "A stop is not yet settled; no next turn starts (R68).",
+          "type": "string"
+        },
+        {
+          "const": "permissionWithdrawn",
+          "description": "The sender may no longer drive the session (R70).",
+          "type": "string"
+        },
+        {
+          "const": "forkUnsupported",
+          "description": "The agent cannot fork (R76).",
+          "type": "string"
+        },
+        {
+          "const": "rewindUnsupported",
+          "description": "No agent can rewind in M4 (R77).",
+          "type": "string"
+        },
+        {
+          "const": "emptyTitle",
+          "description": "An empty title would be made up automatically; name it (R75).",
+          "type": "string"
+        },
+        {
+          "const": "agentRenameUnsupported",
+          "description": "Only the Router's own title is set; the agent's own rename is not (R73, R75).",
+          "type": "string"
+        },
+        {
+          "const": "contentUnsupported",
+          "description": "The prompt carries content or a setting the agent does not take (R73).",
+          "type": "string"
+        },
+        {
+          "const": "promptTooLarge",
+          "description": "The prompt is larger than one call carries; send it in pieces (A22).",
+          "type": "string"
+        },
+        {
+          "const": "stageRetired",
+          "description": "The stage was retired by a stop, a cancel, its expiry, a status question or a\nrestart, or its pieces do not add up (R61).",
+          "type": "string"
+        },
+        {
+          "const": "stageMismatch",
+          "description": "The pieces' length or hash differ from the manifest (R60).",
+          "type": "string"
+        },
+        {
+          "const": "historyNotRestored",
+          "description": "The exact history could not be restored for the prompt (R64).",
+          "type": "string"
+        },
+        {
+          "const": "bodyHashMismatch",
+          "description": "A body kept by reference does not match its hash; nothing was delivered (R79).",
+          "type": "string"
+        },
+        {
+          "const": "unknownEntry",
+          "description": "The named queued entry does not exist.",
+          "type": "string"
+        }
+      ]
     },
     "DecimalCount": {
       "description": "A nonnegative integer represented on the wire by its exact decimal digits.",
@@ -451,6 +649,42 @@
       "$ref": "#/$defs/DecimalCount",
       "description": "An item's or group's fixed place, written as exact decimal text."
     },
+    "LargeBodyRef": {
+      "additionalProperties": false,
+      "description": "Where the full body of a large user message is kept (R78): its blob, type, name, size,\nhash and its order among the message's parts. A reader verifies the whole body against\nthe hash before using it (R79).",
+      "properties": {
+        "blobId": {
+          "$ref": "#/$defs/BodyBlobId"
+        },
+        "fullBytes": {
+          "$ref": "#/$defs/DecimalCount"
+        },
+        "mediaType": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "partOrder": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sha256Hex": {
+          "$ref": "#/$defs/Sha256Hex"
+        }
+      },
+      "required": [
+        "blobId",
+        "mediaType",
+        "name",
+        "fullBytes",
+        "sha256Hex",
+        "partOrder"
+      ],
+      "type": "object"
+    },
     "LineRange": {
       "additionalProperties": false,
       "description": "A nonempty range starting at a one-based line number.",
@@ -704,7 +938,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "An item's whole body at this event.",
+          "description": "An item's whole body at this event. Boxed so a receipt step does not carry an\nitem's size.",
           "properties": {
             "item": {
               "$ref": "#/$defs/Item"
@@ -717,6 +951,56 @@
           "required": [
             "kind",
             "item"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A command's receipt event, as a reader who may only read sees it: a numbered step\nwith no content, so the numbers stay continuous (R80).",
+          "properties": {
+            "kind": {
+              "const": "receiptStep",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A command's receipt event, as a reader who may drive the session sees it (R71).",
+          "properties": {
+            "kind": {
+              "const": "receiptStatus",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/CommandReceiptStatus"
+            }
+          },
+          "required": [
+            "kind",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The Router's own title for the session changed (R75).",
+          "properties": {
+            "kind": {
+              "const": "titleChanged",
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "title"
           ],
           "type": "object"
         }
@@ -746,6 +1030,11 @@
         "sessionId"
       ],
       "type": "object"
+    },
+    "Sha256Hex": {
+      "description": "A whole body's SHA-256, as 64 lower-case hex digits.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
     },
     "ToolAction": {
       "oneOf": [
@@ -1345,12 +1634,30 @@
         {
           "additionalProperties": false,
           "properties": {
+            "bodyRef": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LargeBodyRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The full body, when the message is kept by reference (R78); `text` is then\nits small preview."
+            },
+            "displayAlias": {
+              "description": "The sending screen's own row id, shown on every screen and replay and never\nused to address the message (D44).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "message",
               "type": "string"
             },
             "sender": {
-              "description": "Who sent the message. Always present; empty until senders are recorded (M4).",
+              "description": "Who sent the message. Always present; empty when no command placed it.",
               "type": "string"
             },
             "text": {
@@ -1386,7 +1693,7 @@
       "$ref": "#/$defs/SessionEventPayload"
     },
     "requestId": {
-      "description": "The request id of the command that caused this event. Always present; empty\nwhen no reader command caused it, which is every event in M3.",
+      "description": "The request id of the command that caused this event. Always present; empty\nwhen no command caused it.",
       "type": "string"
     }
   },

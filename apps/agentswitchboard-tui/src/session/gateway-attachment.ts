@@ -13,7 +13,8 @@ import {
   type TranscriptChange,
   type TranscriptEntry,
 } from "#app/session/session-attachment";
-import { fixtureSession } from "#app/session/fixture-display";
+import { extractSessionInfoTitle, isHiddenSessionMetadataItem } from "#app/session/session-metadata-filter";
+import { fixtureSession, fixtureSessionId } from "#app/session/fixture-display";
 
 /** The machine whose sessions this attachment serves (`M11`): every target names it. */
 export type GatewayEndpoint = GatewayTarget["endpoint"];
@@ -62,6 +63,9 @@ export function createGatewayAttachment(
         let entries = new Map<string, TranscriptEntry>();
         let routerGroups = new Map<string, Map<string, RouterItem>>();
         let created = fixtureSession.created;
+        let firstSeenAtMs: number | undefined;
+        let sessionTitle: string | undefined;
+        const { sessionId: inspectedId, endpoint: inspectedEndpoint } = inspect.target;
         const observations = new ReadableStream<AttachmentObservation>({
           async pull(controller): Promise<void> {
             try {
@@ -74,6 +78,11 @@ export function createGatewayAttachment(
                 const frame = next.value;
                 switch (frame.kind) {
                   case "history":
+                    if (frame.record.event.kind === "sessionItem") {
+                      const { item } = frame.record.event;
+                      firstSeenAtMs ??= item.firstSeenAtMs;
+                      sessionTitle = extractSessionInfoTitle(item.body) ?? sessionTitle;
+                    }
                     projectRecord(frame.record, entries, routerGroups, created++);
                     continue;
                   case "snapshotEnd":
@@ -81,7 +90,18 @@ export function createGatewayAttachment(
                     controller.enqueue({
                       kind: "snapshot",
                       snapshot: {
-                        session: { ...fixtureSession, id: inspect.target.sessionId },
+                        session: inspectedId === fixtureSessionId
+                          ? { ...fixtureSession, id: inspect.target.sessionId }
+                          : {
+                              id: inspectedId,
+                              title: sessionTitle ?? `Session ${inspectedId.slice(0, 8)}`,
+                              created: firstSeenAtMs ?? fixtureSession.created,
+                              workspace: {
+                                directory: `/${inspectedEndpoint.endpointId}`,
+                                projectId: inspectedEndpoint.serviceId,
+                                name: inspectedEndpoint.endpointId,
+                              },
+                            },
                         cursor: frame.cursor,
                         entries: [...entries.values()],
                       },
@@ -225,6 +245,7 @@ function projectRecord(
     case "sessionItem": {
       const item = event.item;
       const body = item.body;
+      if (isHiddenSessionMetadataItem(body)) return { kind: "progress" };
       const id = body.kind === "assistant" ? stableMessageId(body.group.id) : userRowId(item);
       const kind: TranscriptEntry["kind"] =
         body.kind === "user" ? "user" : body.kind === "assistant" ? "assistant" : "notice";

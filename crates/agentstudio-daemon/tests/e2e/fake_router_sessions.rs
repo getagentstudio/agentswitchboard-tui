@@ -121,6 +121,8 @@ pub fn message_item(order: u64, text: &str) -> Item {
             body: UserBody::Message {
                 text: BoundedText::whole(text),
                 sender: String::new(),
+                display_alias: None,
+                body_ref: None,
             },
         },
     }
@@ -443,7 +445,9 @@ pub fn event_frame(ordinal_number: u64, session: &FakeSession, item: &Item) -> S
             format_version: 1,
             encoding: SessionEventEncoding::PlainJson,
             request_id: String::new(),
-            payload: SessionEventPayload::Item { item: item.clone() },
+            payload: SessionEventPayload::Item {
+                item: Box::new(item.clone()),
+            },
         },
     };
     serde_json::to_string(&frame).unwrap()

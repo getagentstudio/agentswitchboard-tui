@@ -5,4 +5,4 @@
 {"name":"hit-expired","value":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"error":{"kind":"hitExpired"},"kind":"targetError"}},
 {"name":"pin-expired","value":{"ending":{"ending":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"kind":"startAgain","reason":"pinExpired"},"kind":"authorized"},"kind":"ending"}},
 {"name":"refused","value":{"ending":{"kind":"refused"},"kind":"ending"}}
-],"revision":"session-read-contract-v1-r4"}
+],"revision":"session-read-contract-v1-r5"}

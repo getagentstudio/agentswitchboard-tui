@@ -209,7 +209,7 @@
       "rule": "empty-page-edges-exhausted"
     }
   ],
-  "revision": "session-read-contract-v1-r4",
+  "revision": "session-read-contract-v1-r5",
   "rootOwners": {
     "switchboard-session-calls": [
       "InspectRequest",

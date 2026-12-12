@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Schema } from "#gateway/effect-runtime";
 import { decodeDecimalCursor, parseWireJson } from "#gateway/contract/exact-u64";
-import { OrderedRecord } from "#gateway/contract/generated-contract";
+import { OrderedRecord, RouterFollowFrame, RouterPageResponse } from "#gateway/contract/generated-contract";
 import {
   receiveGatewayFrames,
   type GatewayFrame,
@@ -337,4 +337,47 @@ test("F3 (R4): preserves raw nested integer literals beyond MAX_SAFE_INTEGER los
       expect(value.safeMax).toBe(9007199254740991);
     }
   }
+});
+
+test("page and saved follow event retain the sender alias and large message reference", () => {
+  // Arrange
+  const fields = {
+    displayAlias: "msg_sender",
+    bodyRef: {
+      blobId: "01890f2e-7b4c-7cc0-98c4-000000000006",
+      fullBytes: "8192",
+      mediaType: "text/plain",
+      name: "prompt.txt",
+      partOrder: 0,
+      sha256Hex: "a".repeat(64),
+    },
+  };
+  const directory = new URL(
+    "../../../../crates/agentstudio-gateway-contract/contract/router-read-contract/",
+    import.meta.url,
+  );
+  function drivenExample(file: string, name: string): unknown {
+    const raw = readFileSync(new URL(file, directory), "utf8");
+    const examples = Schema.decodeUnknownSync(
+      Schema.Struct({ examples: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.Unknown })) }),
+    )(JSON.parse(raw)).examples;
+    const example = examples.find((entry) => entry.name === name);
+    if (!example) throw new Error(`Missing Router example ${name}`);
+    return JSON.parse(JSON.stringify(example.value), (key, value) =>
+      key === "body" && value?.kind === "message" ? { ...value, ...fields } : value,
+    );
+  }
+
+  // Act
+  const page = Schema.decodeUnknownSync(RouterPageResponse, { onExcessProperty: "error" })(
+    drivenExample("PageResponse.fixtures.json", "newest-page"),
+  );
+  const follow = Schema.decodeUnknownSync(RouterFollowFrame, { onExcessProperty: "error" })(
+    drivenExample("FollowFrame.fixtures.json", "saved-event"),
+  );
+
+  // Assert
+  const item = { body: { kind: "user", body: fields } };
+  expect(page).toMatchObject({ kind: "ok", body: { items: [item] } });
+  expect(follow).toMatchObject({ kind: "event", record: { payload: { item } } });
 });
