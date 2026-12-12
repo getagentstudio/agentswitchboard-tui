@@ -319,6 +319,54 @@ describe("the session approval controller (R51)", () => {
     expect(recorded.toasts).toEqual([{ title: "Answer not saved", message: "This decision's id was already used" }]);
   });
 
+  test("the prompts OpenCode's store holds follow what the screen was told, in the order it was told (R53)", async () => {
+    // Arrange: OpenCode's store takes the served list, appends each asked request, and drops
+    // each replied or cancelled one (`data.ts` permission.asked, form.created, removePermission).
+    const deployCheck: WaitingRequest = { ...runTests, requestId: "req-b", title: "Deploy" };
+    const central = new FakeCentral([runTests, releaseQuestion]);
+    const { controller } = compose(central);
+    const shown = (): readonly string[][] => [
+      controller.shownPermissions(SESSION).map((request) => request.id),
+      controller.shownForms(SESSION).map((form) => form.id),
+    ];
+    const answer = (requestId: string, decision: "once" | "reject") =>
+      controller.replyPermission(
+        SESSION,
+        requestId,
+        reply(`/api/session/${SESSION}/permission/${requestId}/reply`, { decision }),
+      );
+
+    // Act
+    const beforeRead = shown();
+    const served = await listed(await controller.permissions(SESSION, signal));
+    const heldAfterServing = controller.shownPermissions(SESSION);
+    await controller.forms(SESSION, signal);
+    const afterRead = shown();
+    central.waiting = [deployCheck, ...central.waiting];
+    await controller.sync(SESSION, signal);
+    const afterAsked = shown();
+    central.refuseWith = { kind: "operationConflict", reason: "This decision's id was already used" };
+    await answer("req-a", "once");
+    const afterRefused = shown();
+    central.refuseWith = undefined;
+    await answer("req-a", "reject");
+    const afterAnswered = shown();
+    central.settle("req-q");
+    await controller.sync(SESSION, signal);
+    const afterElsewhere = shown();
+
+    // Assert
+    expect(beforeRead).toEqual([[], []]);
+    // OpenCode's store holds exactly the list it was served.
+    expect(heldAfterServing).toEqual(served as never);
+    expect(afterRead).toEqual([["req-a"], ["req-q"]]);
+    // A request asked after the list was read is appended, not put in Central's order.
+    expect(afterAsked).toEqual([["req-a", "req-b"], ["req-q"]]);
+    expect(afterRefused).toEqual([["req-a", "req-b"], ["req-q"]]);
+    expect(afterAnswered).toEqual([["req-b"], ["req-q"]]);
+    expect(afterElsewhere).toEqual([["req-b"], []]);
+  });
+
   test("a waiting approval is never answered without a person's reply (R51 case 8)", async () => {
     // Arrange
     const central = new FakeCentral([runTests]);

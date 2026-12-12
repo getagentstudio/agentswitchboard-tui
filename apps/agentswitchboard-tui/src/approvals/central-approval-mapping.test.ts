@@ -177,6 +177,31 @@ describe("Central approvals as OpenCode prompts (R51, approvals/R20)", () => {
     expect(declinedQuestion).toEqual({ kind: "question", answer: { kind: "declined" } });
   });
 
+  test("a field's description carries its label, since a narrow form shows the description in the label's place", () => {
+    // Arrange: at 80 columns OpenCode's form draws `field.description ?? formLabel(field)` alone
+    // (`form.tsx`), so a description without its label hides which field is asked.
+    const colours = question.fields[4];
+    if (colours?.kind !== "multiChoice") throw new Error("the Colours field");
+    const described = (description: string | null | undefined): WaitingQuestion => {
+      const { description: _omitted, ...withoutDescription } = colours;
+      return {
+        ...question,
+        fields: [description === undefined ? withoutDescription : { ...withoutDescription, description }],
+      };
+    };
+
+    // Act
+    const [shown] = toFormInfo("ses_1", described("  Pick one or two ")).fields;
+    const blank = [undefined, null, "", "   "].map((description) => toFormInfo("ses_1", described(description)).fields[0]);
+
+    // Assert
+    expect(shown).toMatchObject({ title: "Colours", description: "Colours — Pick one or two" });
+    for (const field of blank) {
+      expect(field?.title).toBe("Colours");
+      expect(field !== undefined && "description" in field).toBe(false);
+    }
+  });
+
   test("a number answer keeps a plain decimal spelling Central accepts, across JavaScript's exponent thresholds", () => {
     // Arrange: Central's `QuestionNumber` grammar (approval_values.rs): optional '-', whole digits
     // with no leading zero, optional '.digits', never '-0', at most 40 characters.

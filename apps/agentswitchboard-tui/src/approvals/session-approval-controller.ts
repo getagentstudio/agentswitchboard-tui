@@ -67,6 +67,20 @@ export interface SessionApprovalController {
   sync(sessionId: string, signal: AbortSignal): Promise<void>;
   /** The sessions whose prompts the screen has read, for the periodic sync. */
   watchedSessions(): readonly string[];
+  /**
+   * The approval prompts OpenCode's store holds for `sessionId`, in its order: the last list it
+   * was served, each request asked after it appended, each one replied or cleared removed. The
+   * screen's expected projection carries them (`R53`).
+   */
+  shownPermissions(sessionId: string): readonly PermissionRequest[];
+  /** The question forms OpenCode's store holds for `sessionId`, kept as `shownPermissions` is. */
+  shownForms(sessionId: string): readonly FormInfo[];
+}
+
+/** What OpenCode's store was told for one session, in the order it holds it. */
+interface StoreHeldPrompts {
+  permissions: readonly PermissionRequest[];
+  forms: readonly FormInfo[];
 }
 
 /** One session's view of Central's list. */
@@ -81,6 +95,8 @@ interface SessionPrompts {
   readonly deciding: Set<string>;
   /** Sync calls run one after another, each reading Central after the one before ended. */
   syncing: Promise<void>;
+  /** The prompts OpenCode's store holds, as this controller told it. */
+  readonly storeHeld: StoreHeldPrompts;
 }
 
 /** Why the screen was told nothing: the reason the plugin shows when OpenCode only sees 409. */
@@ -102,24 +118,62 @@ export function createSessionApprovalController(
       settledHere: new Set(),
       deciding: new Set(),
       syncing: Promise.resolve(),
+      storeHeld: { permissions: [], forms: [] },
     };
     sessions.set(sessionId, created);
     return created;
   };
 
+  /** OpenCode's store drops a prompt when it is told one ended, or when its own answer was taken. */
+  const forgetHeld = (sessionId: string, requestId: string): void => {
+    const held = promptsOf(sessionId).storeHeld;
+    held.permissions = held.permissions.filter((request) => request.id !== requestId);
+    held.forms = held.forms.filter((form) => form.id !== requestId);
+  };
+
+  /**
+   * Tells OpenCode's store, keeping what it then holds as its handlers do (`data.ts`): an asked
+   * request it does not hold yet is appended, an ended one removed.
+   */
+  const told: ApprovalPromptEvents = {
+    permissionAsked: (request) => {
+      const held = promptsOf(request.sessionID).storeHeld;
+      if (!held.permissions.some((item) => item.id === request.id)) held.permissions = [...held.permissions, request];
+      options.events.permissionAsked(request);
+    },
+    permissionReplied: (sessionId, requestId, reply) => {
+      forgetHeld(sessionId, requestId);
+      options.events.permissionReplied(sessionId, requestId, reply);
+    },
+    formCreated: (form) => {
+      const held = promptsOf(form.sessionID).storeHeld;
+      if (!held.forms.some((item) => item.id === form.id)) held.forms = [...held.forms, form];
+      options.events.formCreated(form);
+    },
+    formReplied: (sessionId, formId, answer) => {
+      forgetHeld(sessionId, formId);
+      options.events.formReplied(sessionId, formId, answer);
+    },
+    formCancelled: (sessionId, formId) => {
+      forgetHeld(sessionId, formId);
+      options.events.formCancelled(sessionId, formId);
+    },
+    toast: (title, message, variant) => options.events.toast(title, message, variant),
+  };
+
   const showRequest = (sessionId: string, item: WaitingRequest): void => {
     if (item.kind === "providerApproval") {
-      options.events.permissionAsked(toPermissionRequest(sessionId, item));
+      told.permissionAsked(toPermissionRequest(sessionId, item));
     } else {
-      options.events.formCreated(toFormInfo(sessionId, item));
+      told.formCreated(toFormInfo(sessionId, item));
     }
   };
 
   const clearRequest = (sessionId: string, item: WaitingRequest, reply: PermissionReply): void => {
     if (item.kind === "providerApproval") {
-      options.events.permissionReplied(sessionId, item.requestId, reply);
+      told.permissionReplied(sessionId, item.requestId, reply);
     } else {
-      options.events.formCancelled(sessionId, item.requestId);
+      told.formCancelled(sessionId, item.requestId);
     }
   };
 
@@ -250,15 +304,17 @@ export function createSessionApprovalController(
   return {
     async permissions(sessionId, signal): Promise<Response> {
       await sync(sessionId, signal);
-      return Response.json({
-        data: waitingOf(sessionId, "providerApproval").map((item) => toPermissionRequest(sessionId, item)),
-      });
+      const served = waitingOf(sessionId, "providerApproval").map((item) => toPermissionRequest(sessionId, item));
+      // OpenCode's store takes the served list whole (`data.ts` permission.sync).
+      promptsOf(sessionId).storeHeld.permissions = served;
+      return Response.json({ data: served });
     },
     async forms(sessionId, signal): Promise<Response> {
       await sync(sessionId, signal);
-      return Response.json({
-        data: waitingOf(sessionId, "providerQuestion").map((item) => toFormInfo(sessionId, item)),
-      });
+      const served = waitingOf(sessionId, "providerQuestion").map((item) => toFormInfo(sessionId, item));
+      // OpenCode's store takes the served list whole (`data.ts` form.sync).
+      promptsOf(sessionId).storeHeld.forms = served;
+      return Response.json({ data: served });
     },
     async replyPermission(sessionId, requestId, request): Promise<Response> {
       const decision = await readDecision(request);
@@ -271,7 +327,7 @@ export function createSessionApprovalController(
         return refused(409, chosen.reason);
       }
       const reply = await decide(sessionId, item, chosen.answer, request.signal);
-      return settle(reply, () => options.events.permissionReplied(sessionId, requestId, decision));
+      return settle(reply, () => told.permissionReplied(sessionId, requestId, decision));
     },
     async replyForm(sessionId, formId, request): Promise<Response> {
       const answer = await readFormAnswer(request);
@@ -289,19 +345,25 @@ export function createSessionApprovalController(
       const reply = await decide(sessionId, item, mapped, request.signal);
       return settle(reply, () =>
         reply.kind === "savedDecision"
-          ? options.events.formReplied(sessionId, formId, answer)
-          : options.events.formCancelled(sessionId, formId),
+          ? told.formReplied(sessionId, formId, answer)
+          : told.formCancelled(sessionId, formId),
       );
     },
     async cancelForm(sessionId, formId, signal): Promise<Response> {
       const item = await findWaiting(sessionId, formId, signal);
       if (item?.kind !== "providerQuestion") return gone(sessionId, formId);
       const reply = await decide(sessionId, item, declinedQuestion, signal);
-      return settle(reply, () => options.events.formCancelled(sessionId, formId));
+      return settle(reply, () => told.formCancelled(sessionId, formId));
     },
     sync,
     watchedSessions(): readonly string[] {
       return [...sessions.keys()];
+    },
+    shownPermissions(sessionId): readonly PermissionRequest[] {
+      return sessions.get(sessionId)?.storeHeld.permissions ?? [];
+    },
+    shownForms(sessionId): readonly FormInfo[] {
+      return sessions.get(sessionId)?.storeHeld.forms ?? [];
     },
   };
 
@@ -315,6 +377,8 @@ export function createSessionApprovalController(
     if (!prompts.settledHere.has(requestId) && !prompts.shown.has(requestId)) {
       return refused(404, "The request is not waiting on this session");
     }
+    // OpenCode drops the prompt itself once its answer is taken (`data.ts` reply, settleForm).
+    forgetHeld(sessionId, requestId);
     return new Response(null, { status: 204 });
   }
 }

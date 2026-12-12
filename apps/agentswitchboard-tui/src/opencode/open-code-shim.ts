@@ -244,10 +244,34 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     interrupt: (sessionId: string, turnId: string): Promise<PluginInterruptResponse> =>
       answerPluginInterrupt(drivingRoutes, sessionId, turnId),
   };
+  /** R48: the queue bar's prompts, the ones this screen queued that still wait at the Router. */
+  const waitingPromptRows = (sessionId: string): SessionInboxUser[] =>
+    (options.driving?.waitingPrompts(sessionId) ?? []).map(
+      (entry) =>
+        ({
+          id: entry.inboxId,
+          sessionID: sessionId,
+          time: { created: entry.queuedAtMs },
+          type: "user",
+          payload: { text: entry.text },
+          delivery: "queue",
+        }) satisfies SessionInboxUser,
+    );
+  /** Each gate expects what the shim shows beside its session's transcript (R53). */
+  const readOwnedOverlayOf = (sessionId: string, gate: SessionPublicationGate): void => {
+    gate.setOwnedOverlayReader(() => ({
+      permissions: approvals?.shownPermissions(sessionId) ?? [],
+      forms: approvals?.shownForms(sessionId) ?? [],
+      pending: waitingPromptRows(sessionId),
+      sessionTitle: sessionsById.get(sessionId)?.title,
+    }));
+  };
+  for (const [sessionId, gate] of gatesById) readOwnedOverlayOf(sessionId, gate);
   const registerAttachedSession = (session: AttachedSession, gate: SessionPublicationGate): SessionInfo => {
     const info = toSessionInfo(session);
     sessionsById.set(session.id, info);
     gatesById.set(session.id, gate);
+    readOwnedOverlayOf(session.id, gate);
     options.trace({ kind: "session-registered", sessionId: session.id });
     return info;
   };
@@ -347,19 +371,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
           return approvals.forms(sessionId, request.signal);
         }
         if (subroute === "/inbox") {
-          // R48: the queue bar shows the prompts this screen queued that still wait at the Router.
-          const waiting = (options.driving?.waitingPrompts(sessionId) ?? []).map(
-            (entry) =>
-              ({
-                id: entry.inboxId,
-                sessionID: sessionId,
-                time: { created: entry.queuedAtMs },
-                type: "user",
-                payload: { text: entry.text },
-                delivery: "queue",
-              }) satisfies SessionInboxUser,
-          );
-          return Response.json({ data: waiting });
+          return Response.json({ data: waitingPromptRows(sessionId) });
         }
         if (subroute === "/form" || subroute === "/permission") {
           // Without Central's approvals behind the shim, nothing waits on the composer (R28).

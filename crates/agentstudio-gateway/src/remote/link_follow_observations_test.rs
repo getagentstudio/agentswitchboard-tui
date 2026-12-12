@@ -261,3 +261,93 @@ fn a_saved_event_the_gateway_cannot_read_starts_the_screen_again() {
     assert!(matches!(step, FollowStep::End(EndReason::StartAgain)));
     assert_eq!(cursor, ObservationCursor::new(2));
 }
+
+/// The saved-event fixture with its record's payload replaced by `payload`, as the Router's
+/// bytes.
+fn saved_event_with_payload(payload: &str) -> String {
+    let mut event: serde_json::Value = serde_json::from_str(&fixture("saved-event")).unwrap();
+    event["record"]["payload"] = serde_json::from_str(payload).unwrap();
+    serde_json::to_string(&event).unwrap()
+}
+
+fn live_event(text: &str) -> GatewayOutput {
+    GatewayOutput::LiveEvent {
+        event: EventNumber(42),
+        frame: frame(text),
+    }
+}
+
+#[test]
+fn router_session_notices_show_nothing_and_the_next_item_still_arrives_first() {
+    // Arrange: every saved event codex-router writes beside an item, as one live follow
+    // carries them after a command is sent.
+    let notices = [
+        r#"{"kind":"receiptStep"}"#,
+        r#"{"kind":"receiptStatus","status":{"state":"received"}}"#,
+        r#"{"kind":"receiptStatus","status":{"state":"claimed"}}"#,
+        r#"{"kind":"receiptStatus","status":{"state":"placed"}}"#,
+        r#"{"kind":"receiptStatus","status":{"state":"seenAtAgent"}}"#,
+        r#"{"kind":"titleChanged","title":"Deploy fix"}"#,
+    ];
+    let item_event = fixture("saved-event");
+    let mut cursor = ObservationCursor::new(2);
+
+    // Act
+    let notice_steps: Vec<FollowStep> = notices
+        .iter()
+        .map(|payload| follow_step(live_event(&saved_event_with_payload(payload)), &mut cursor))
+        .collect();
+    let cursor_after_notices = cursor;
+    let item_step = follow_step(live_event(&item_event), &mut cursor);
+
+    // Assert
+    for (payload, step) in notices.iter().zip(&notice_steps) {
+        assert!(
+            matches!(step, FollowStep::Nothing),
+            "{payload} gave {step:?}"
+        );
+    }
+    assert_eq!(cursor_after_notices, ObservationCursor::new(2));
+    let FollowStep::Show(SessionObservation::Live { cursor: at, record }) = item_step else {
+        panic!("a live record, got {item_step:?}");
+    };
+    assert_eq!((at.epoch, at.sequence, record.sequence), (2, 1, 1));
+    let TranscriptEvent::SessionItem { item } = record.event else {
+        panic!("the saved item");
+    };
+    assert_eq!(item.as_str(), item_in(&item_event));
+}
+
+#[test]
+fn a_saved_event_without_what_its_kind_needs_starts_the_screen_again() {
+    // Arrange: unknown kinds, kinds missing their required field, a field of the wrong
+    // shape, and bytes that are not JSON.
+    let mut unreadable: Vec<String> = [
+        r#"{"kind":"note"}"#,
+        r#"{"title":"no kind"}"#,
+        r#"{"kind":"item"}"#,
+        r#"{"kind":"item","item":null}"#,
+        r#"{"kind":"titleChanged"}"#,
+        r#"{"kind":"titleChanged","title":7}"#,
+        r#"{"kind":"receiptStatus"}"#,
+        r#"{"kind":"receiptStatus","status":"placed"}"#,
+    ]
+    .iter()
+    .map(|payload| saved_event_with_payload(payload))
+    .collect();
+    unreadable.push(r#"{"kind":"event","record":{"payload":"#.to_owned());
+
+    for text in unreadable {
+        let mut cursor = ObservationCursor::new(2);
+
+        // Act
+        let step = follow_step(live_event(&text), &mut cursor);
+
+        // Assert
+        assert!(
+            matches!(step, FollowStep::End(EndReason::StartAgain)),
+            "{text} gave {step:?}"
+        );
+        assert_eq!(cursor, ObservationCursor::new(2), "{text} moved the cursor");
+    }
+}

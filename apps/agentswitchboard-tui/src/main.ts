@@ -7,7 +7,7 @@ import { createGatewayAttachment } from "#app/session/gateway-attachment";
 import { launchEndpoint } from "#app/launch/launch-endpoint";
 import { isolateLaunchProfile } from "#app/launch/launch-profile";
 import type { CompositionTrace } from "#app/launch/launch-transport";
-import type { PluginApprovalState } from "#app/plugins/generated-plugin-contract";
+import { parseInitialApprovalState } from "#app/approvals/shim-approval-routes";
 
 const absolutePath = Schema.String.check(Schema.makeFilter(isAbsolute));
 const launchArguments = Schema.Struct({
@@ -31,29 +31,6 @@ const launchArguments = Schema.Struct({
     Schema.Literals(["none", "unavailable", "waitingApproval", "waitingQuestion"]),
   ),
 });
-
-function parseInitialApprovalState(
-  mode: "none" | "unavailable" | "waitingApproval" | "waitingQuestion" | undefined,
-): PluginApprovalState {
-  switch (mode) {
-    case "unavailable":
-      return { kind: "unavailable", reason: "Central authority unavailable in Stage 1" };
-    case "waitingApproval":
-      return {
-        kind: "waitingApproval",
-        count: 1,
-        message: "waiting for an approval; answer it in Central",
-      };
-    case "waitingQuestion":
-      return {
-        kind: "waitingQuestion",
-        count: 1,
-        message: "waiting for a question; answer it in Central",
-      };
-    default:
-      return { kind: "none" };
-  }
-}
 
 async function main(): Promise<void> {
   const parsed = parseArgs({

@@ -110,12 +110,22 @@ export function toFormInfo(sessionId: string, question: WaitingQuestion): FormIn
   };
 }
 
+/**
+ * A narrow OpenCode form shows `description ?? label` alone in place of the field's label
+ * (`form.tsx`), so a description carries the label in front of it. A blank description is left
+ * out, and the narrow form shows the label itself.
+ */
+function fieldDescription(field: QuestionField): { readonly description?: string } {
+  const description = typeof field.description === "string" ? field.description.trim() : "";
+  return description.length > 0 ? { description: `${field.label} — ${description}` } : {};
+}
+
 function toFormField(field: QuestionField): FormField {
   const common = {
     key: fieldKey(field.fieldId),
     title: field.label,
     required: field.required,
-    ...(typeof field.description === "string" ? { description: field.description } : {}),
+    ...fieldDescription(field),
   };
   switch (field.kind) {
     case "text":

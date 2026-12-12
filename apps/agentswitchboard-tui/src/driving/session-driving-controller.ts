@@ -70,7 +70,14 @@ export interface TrackedCommand {
 }
 
 export type PromptAnswer =
-  | { readonly kind: "recorded"; readonly commandId: string; readonly receipt: bigint; readonly showQueuedRow: boolean }
+  | {
+      readonly kind: "recorded";
+      readonly commandId: string;
+      readonly receipt: bigint;
+      readonly showQueuedRow: boolean;
+      /** When the screen sent the prompt: its row's one time, wherever the row is shown. */
+      readonly queuedAtMs: number;
+    }
   | { readonly kind: "askBeforeLargeSend"; readonly encodedBytes: number }
   | { readonly kind: "refused"; readonly reason: string }
   | { readonly kind: "mayHaveBeenSent"; readonly commandId: string; readonly reason: string }
@@ -242,7 +249,7 @@ export class SessionDrivingController {
         });
       }
       this.track(commandId, input.sessionId, "prompt", "recorded");
-      return { kind: "recorded", commandId, receipt: verdict.receipt, showQueuedRow };
+      return { kind: "recorded", commandId, receipt: verdict.receipt, showQueuedRow, queuedAtMs: nowMs };
     }
     // The TUI rolls its own row back on any failure; a later Router row shows as itself.
     this.options.echoRows.forget(input.sessionId, input.rowId);
