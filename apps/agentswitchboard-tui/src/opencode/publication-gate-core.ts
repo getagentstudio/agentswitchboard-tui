@@ -1,4 +1,9 @@
-import type { SessionMessageInfo } from "#opencode-client";
+import type {
+  FormInfo,
+  PermissionRequest,
+  SessionInboxUser,
+  SessionMessageInfo,
+} from "#opencode-client";
 import {
   computeOwnedProjection,
   type OwnedSessionSnapshot,
@@ -36,6 +41,37 @@ export interface PublicationGateOptions {
 }
 
 /**
+ * What the shim shows beside the transcript, read when the screen's projection is expected
+ * (R53): Central's waiting approvals and questions, the queue bar's prompts and the session's
+ * title, each as OpenCode's store holds it. OpenCode's TUI never sets a session's status (only
+ * its desktop app does, `composer/submit.ts`), so the screen's status stays the gate's own.
+ */
+export interface ScreenOwnedOverlay {
+  readonly permissions: readonly PermissionRequest[];
+  readonly forms: readonly FormInfo[];
+  readonly pending: readonly SessionInboxUser[];
+  /** The session's title now; absent, the title the gate was opened with. */
+  readonly sessionTitle?: string;
+}
+
+const noOverlay: ScreenOwnedOverlay = { permissions: [], forms: [], pending: [] };
+
+/**
+ * The messages OpenCode's store holds: the loaded transcript, then each queued prompt not in
+ * it as the user row OpenCode admits for it (`data.ts` admitLocal, kept by message.sync).
+ */
+function withAdmittedPromptRows(
+  messages: readonly SessionMessageInfo[],
+  pending: readonly SessionInboxUser[],
+): readonly unknown[] {
+  const loaded = new Set(messages.map((message) => message.id));
+  const admitted = pending
+    .filter((item) => !loaded.has(item.id))
+    .map((item) => ({ id: item.id, type: "user", ...item.payload, time: { created: item.time.created } }));
+  return admitted.length === 0 ? messages : [...messages, ...admitted];
+}
+
+/**
  * The publication barrier shared by every page load (R23, R24, R52, R53): the witness
  * handshake and markers, the confirmed position, the screen's expected projection, and the
  * live events held while any unwitnessed page body is in flight.
@@ -54,6 +90,7 @@ export abstract class PublicationGateCore {
   protected currentScreenMessagesAsc: SessionMessageInfo[] = [];
   protected currentScreenMore = false;
   protected currentScreenStatus: unknown = "idle";
+  private readOwnedOverlay: () => ScreenOwnedOverlay = () => noOverlay;
 
   // Serialize body release so at most one unwitnessed page body is in flight at once (R52).
   private bodyGate: Promise<void> = Promise.resolve();
@@ -132,19 +169,25 @@ export abstract class PublicationGateCore {
     this.deliverLiveEvent(event);
   }
 
+  /** Reads what the shim shows beside the transcript; unset, the screen shows nothing there. */
+  setOwnedOverlayReader(reader: () => ScreenOwnedOverlay): void {
+    this.readOwnedOverlay = reader;
+  }
+
   currentExpectedSnapshot(): OwnedSessionSnapshot {
+    const overlay = this.readOwnedOverlay();
     return {
-      messages: this.currentScreenMessagesAsc,
+      messages: withAdmittedPromptRows(this.currentScreenMessagesAsc, overlay.pending),
       more: this.currentScreenMore,
       status: this.currentScreenStatus,
-      pending: [],
+      pending: overlay.pending,
       sessionInfo: {
         id: this.options.sessionId,
-        title: this.options.sessionTitle,
+        title: overlay.sessionTitle ?? this.options.sessionTitle,
         revert: null,
       },
-      permissions: [],
-      forms: [],
+      permissions: overlay.permissions,
+      forms: overlay.forms,
     };
   }
 
