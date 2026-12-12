@@ -49,7 +49,7 @@ export interface SessionApprovalControllerOptions {
   /** Mints one canonical lowercase UUIDv7 per decision attempt. */
   readonly mintOperationId: () => string;
   /** Shows the plugin's approval status line: waiting, none, or unavailable (`approvals/R15`). */
-  readonly setApprovalState?: (state: PluginApprovalState) => void;
+  readonly setApprovalState?: (state: PluginApprovalState, sessionId: string) => void;
 }
 
 export interface SessionApprovalController {
@@ -87,6 +87,9 @@ interface StoreHeldPrompts {
 interface SessionPrompts {
   /** Central's waiting requests at the last readable list. */
   waiting: Map<string, WaitingRequest>;
+  /** A lost decision reply needs a replay even when the next list omits the request. */
+  readonly unconfirmed: Map<string, WaitingRequest>;
+  lastSyncStatus: "ok" | "unavailable";
   /** Requests the screen has ever been shown; an ended request never waits again. */
   readonly shown: Set<string>;
   /** Requests whose ending this screen caused or was told: never "answered elsewhere". */
@@ -114,6 +117,8 @@ export function createSessionApprovalController(
     if (known) return known;
     const created: SessionPrompts = {
       waiting: new Map(),
+      unconfirmed: new Map(),
+      lastSyncStatus: "ok",
       shown: new Set(),
       settledHere: new Set(),
       deciding: new Set(),
@@ -177,6 +182,11 @@ export function createSessionApprovalController(
     }
   };
 
+  const visibleRequests = (prompts: SessionPrompts): WaitingRequest[] =>
+    [...new Map([...prompts.waiting, ...prompts.unconfirmed]).values()].filter(
+      (item) => !prompts.settledHere.has(item.requestId),
+    );
+
   const readCentral = async (sessionId: string, signal: AbortSignal): Promise<void> => {
     const prompts = promptsOf(sessionId);
     let reply: GatewayApprovalsReply;
@@ -188,25 +198,28 @@ export function createSessionApprovalController(
     // A read whose owner ended (the renderer's cleanup, or the screen's request) tells nothing.
     if (signal.aborted) return;
     if (reply.status === "unavailable") {
+      prompts.lastSyncStatus = "unavailable";
       options.trace({ kind: "approvals-unavailable", sessionId, reason: reply.reason });
-      options.setApprovalState?.({ kind: "unavailable", reason: reply.reason });
+      options.setApprovalState?.({ kind: "unavailable", reason: reply.reason }, sessionId);
       return;
     }
+    prompts.lastSyncStatus = "ok";
     const next = new Map(reply.items.map((item) => [item.requestId, item]));
     for (const [requestId, item] of prompts.waiting) {
       if (next.has(requestId) || !prompts.shown.has(requestId)) continue;
-      if (prompts.settledHere.has(requestId) || prompts.deciding.has(requestId)) continue;
+      if (prompts.settledHere.has(requestId) || prompts.deciding.has(requestId) || prompts.unconfirmed.has(requestId)) continue;
       clearRequest(sessionId, item, "reject");
       options.events.toast(ANSWERED_ELSEWHERE, `${titleOf(item)} was answered by another client`, "info");
       options.trace({ kind: "approval-answered-elsewhere", sessionId, requestId });
     }
     for (const [requestId, item] of next) {
+      prompts.unconfirmed.delete(requestId);
       if (prompts.shown.has(requestId) || prompts.settledHere.has(requestId)) continue;
       prompts.shown.add(requestId);
       showRequest(sessionId, item);
     }
     prompts.waiting = next;
-    options.setApprovalState?.(statusOf([...next.values()]));
+    options.setApprovalState?.(statusOf(visibleRequests(prompts)), sessionId);
     options.trace({ kind: "approvals-read", sessionId, waiting: next.size });
   };
 
@@ -222,9 +235,9 @@ export function createSessionApprovalController(
     kind: Kind,
   ): Extract<WaitingRequest, { readonly kind: Kind }>[] => {
     const prompts = promptsOf(sessionId);
-    return [...prompts.waiting.values()].filter(
+    return visibleRequests(prompts).filter(
       (item): item is Extract<WaitingRequest, { readonly kind: Kind }> =>
-        item.kind === kind && !prompts.settledHere.has(item.requestId),
+        item.kind === kind,
     );
   };
 
@@ -235,8 +248,11 @@ export function createSessionApprovalController(
     signal: AbortSignal,
   ): Promise<WaitingRequest | undefined> => {
     const prompts = promptsOf(sessionId);
-    if (!prompts.waiting.has(requestId)) await sync(sessionId, signal);
-    return prompts.waiting.get(requestId);
+    const lookup = () => prompts.waiting.get(requestId) ?? prompts.unconfirmed.get(requestId);
+    const known = lookup();
+    if (known) return known;
+    await sync(sessionId, signal);
+    return lookup();
   };
 
   /**
@@ -268,6 +284,9 @@ export function createSessionApprovalController(
       options.trace({ kind: "approval-decided", sessionId, requestId: item.requestId, operationId, outcome: reply.kind });
       if (reply.kind === "savedDecision" || reply.kind === "alreadyDecided" || reply.kind === "tooLate") {
         prompts.settledHere.add(item.requestId);
+        prompts.unconfirmed.delete(item.requestId);
+      } else if (reply.kind === "unavailable") {
+        prompts.unconfirmed.set(item.requestId, item);
       }
       await sync(sessionId, signal);
       return reply;
@@ -376,6 +395,11 @@ export function createSessionApprovalController(
     const prompts = promptsOf(sessionId);
     if (!prompts.settledHere.has(requestId) && !prompts.shown.has(requestId)) {
       return refused(404, "The request is not waiting on this session");
+    }
+    if (!prompts.settledHere.has(requestId) && prompts.lastSyncStatus === "unavailable") {
+      const reason = "Approvals service is unavailable";
+      options.events.toast("Answer not saved", reason, "error");
+      return refused(409, reason);
     }
     // OpenCode drops the prompt itself once its answer is taken (`data.ts` reply, settleForm).
     forgetHeld(sessionId, requestId);

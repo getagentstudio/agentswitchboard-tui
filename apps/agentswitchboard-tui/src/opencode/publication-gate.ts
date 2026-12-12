@@ -207,6 +207,9 @@ export class SessionPublicationGate extends PublicationGateCore {
           const routerItemId = fetched.routerItemIds.get(msg.id);
           if (routerItemId !== undefined) this.loadedRouterItemIds.set(msg.id, routerItemId);
         }
+        for (const item of this.readOwnedOverlay().pending) {
+          if (!this.loadedMessageIds.has(item.id)) this.admitQueuedPrompt(item);
+        }
         this.liveBarrier.markTextUnsafeForDelta();
         this.liveBarrier.seedLoadedTextBaselines(messagesAsc);
         const data = order === "desc" ? [...messagesAsc].reverse() : [...messagesAsc];

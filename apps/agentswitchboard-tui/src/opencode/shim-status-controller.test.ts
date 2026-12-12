@@ -5,6 +5,7 @@ import type { GatewayRecord } from "#gateway/transport/gateway-frames";
 import { syntheticOrigin } from "#app/launch/launch-transport";
 import { fakeGatewayPages } from "#app/opencode/fake-gateway-pages";
 import { createOpenCodeShimWithController } from "#app/opencode/open-code-shim";
+import { createShimStatusController } from "#app/opencode/shim-status-controller";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
 import { SessionPublicationGate } from "#app/opencode/publication-gate";
 import {
@@ -490,4 +491,26 @@ describe("telling the Gateway which tab is on the screen (M11, R10)", () => {
     expect(screen.pages.ses_b.calls).toHaveLength(1);
     await screen.close();
   });
+});
+
+test("only the focused session publishes its approval status", async () => {
+  const events = new OpenCodeStream(() => {}, { directory });
+  const changes: unknown[] = [];
+  events.emitRpcEvent = (_, name, data) => {
+    if (name === "statusChanged") changes.push(data);
+  };
+  const status = createShimStatusController({
+    events, initialSessionId: "a", trace: () => {}, refusedWriteCount: () => 0,
+  });
+  const signal = new AbortController().signal;
+  const waiting = { kind: "waitingApproval", count: 1, message: "Review" } as const;
+  status.setApprovalState(waiting, "a");
+  status.setApprovalState({ kind: "none" }, "b");
+  expect(status.getStatus().approval).toEqual(waiting);
+  expect(changes).toEqual([expect.objectContaining({ approval: waiting })]);
+  await status.focusSession("b", signal);
+  await status.focusSession("a", signal);
+  status.setApprovalState({ kind: "unavailable", reason: "offline" }, "b");
+  expect(status.getStatus().approval).toEqual(waiting);
+  expect(changes).toEqual([waiting, { kind: "none" }, waiting].map((approval) => expect.objectContaining({ approval })));
 });

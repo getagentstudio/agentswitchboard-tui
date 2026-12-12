@@ -7,6 +7,9 @@ use agentstudio_link_wire::{ConnectionNumber, FollowEnd, RouterFrame};
 use super::*;
 use crate::remote::link_page_calls::tests::{carried, fixture, target};
 use crate::remote::link_session_addresses::FixedLinkSessions;
+use agentstudio_link_core::FollowEffect;
+use agentstudio_link_wire::FollowStart;
+use tokio::sync::mpsc;
 
 const FOLLOW_FIXTURES: &str = include_str!(
     "../../../agentstudio-gateway-contract/contract/router-read-contract/FollowFrame.fixtures.json"
@@ -32,26 +35,30 @@ pub(super) fn link_session() -> LinkSessionRef {
 
 pub(super) struct ScriptedLink {
     pub(super) source: Arc<LinkSessionSource>,
-    commands: mpsc::UnboundedReceiver<GatewayCommand>,
-    outputs: mpsc::UnboundedSender<GatewayOutput>,
+    commands: mpsc::Receiver<GatewayCommand>,
+    outputs: mpsc::Sender<GatewayOutput>,
 }
 
 impl ScriptedLink {
     pub(super) fn new() -> Self {
-        let (sent, commands) = mpsc::unbounded_channel();
-        let (outputs, handed_on) = mpsc::unbounded_channel();
+        Self::with_limits(FollowQueueLimits::default())
+    }
+
+    fn with_limits(limits: FollowQueueLimits) -> Self {
+        let (sent, commands) = mpsc::channel(64);
+        let (outputs, handed_on) = mpsc::channel(64);
         let handed_on = stream::unfold(handed_on, |mut handed_on| async move {
             handed_on.recv().await.map(|output| (output, handed_on))
         });
         let source = LinkSessionSource::new(
             Arc::new(move |command| {
-                let _ = sent.send(command);
+                let _ = sent.try_send(command);
             }),
             handed_on,
             Arc::new(FixedLinkSessions::new([(target(), link_session())])),
         );
         Self {
-            source: Arc::new(source),
+            source: Arc::new(source.with_follow_queue_limits(limits)),
             commands,
             outputs,
         }
@@ -69,7 +76,7 @@ impl ScriptedLink {
     }
 
     pub(super) fn hand_on(&self, output: GatewayOutput) {
-        self.outputs.send(output).unwrap();
+        self.outputs.try_send(output).unwrap();
     }
 
     pub(super) fn sent_since(&mut self) -> Vec<GatewayCommand> {
@@ -435,4 +442,142 @@ async fn dropping_a_replaced_observation_leaves_the_newer_follow_open() {
         "the replaced one closes nothing"
     );
     assert_eq!(closes_follow(&after_second), 1);
+}
+
+fn live_piece() -> GatewayOutput {
+    GatewayOutput::LivePiece {
+        frame: follow_fixture("text-addition"),
+    }
+}
+
+async fn stalled_follow(limits: FollowQueueLimits) {
+    use agentstudio_gateway_contract::session_command_wire::SessionCommandOutcome;
+    use agentstudio_link_quiche::ManualLinkClock;
+    use agentstudio_link_wire::{CommandReply, CommandWireOutcome, RouterReply};
+    use serde_json::json;
+
+    let mut link = ScriptedLink::with_limits(limits);
+    let source = Arc::into_inner(link.source).unwrap();
+    link.source = Arc::new(source.with_command_driving(
+        Arc::new(ManualLinkClock::at_unix_ms(1_700_000_000_000)),
+        Some(ConnectionNumber(1)),
+    ));
+    let (mut stream, after) = observing(&mut link).await;
+    let cut = loop {
+        if let SessionObservation::SnapshotEnd(cursor) = stream.next().await.unwrap() {
+            break cursor;
+        }
+    };
+    let source = link.source.clone();
+    let read =
+        tokio::spawn(async move { source.read_page(newest(20), CancellationToken::new()).await });
+    let page = link.page_asked().await;
+    let source = link.source.clone();
+    let driving = tokio::spawn(async move {
+        source
+            .drive(DrivingCall::Interrupt {
+                target: target(),
+                request: json!({"requestId": "01936b2e-1a2b-7c3d-8e4f-000000000002",
+                "action":{"kind":"interruptTurn","targetTurnId":"turn-1"}})
+                .as_object()
+                .unwrap()
+                .clone(),
+            })
+            .await
+    });
+    let GatewayCommand::SendCommandCall { connection, call } = link.next_command().await else {
+        panic!("expected a command");
+    };
+    link.hand_on(opened(after));
+    link.hand_on(live_piece());
+    link.hand_on(live_piece());
+    link.hand_on(GatewayOutput::PagePublished {
+        request: page.request_id,
+        connection,
+        page: carried(&fixture("newest-page")),
+    });
+    let reply = json!({"kind":"answered","ending":{"kind":"stopRequested","eventNumber":43,"turnId":"turn-1"}});
+    link.hand_on(GatewayOutput::CommandReply {
+        connection,
+        reply: CommandReply {
+            request_id: call.request_id,
+            outcome: CommandWireOutcome::Answered(
+                RouterReply::new(serde_json::to_vec(&reply).unwrap()).unwrap(),
+            ),
+        },
+    });
+    assert!(matches!(
+        read.await.unwrap().unwrap(),
+        SourcePageOutcome::Page(_)
+    ));
+    assert_eq!(
+        driving.await.unwrap().unwrap().outcome,
+        SessionCommandOutcome::OnRecord { receipt: 43 }
+    );
+    assert_eq!(closes_follow(&link.sent_since()), 1);
+    assert!(
+        matches!(stream.next().await, Some(SessionObservation::Gap {cursor, reason:GapReason::Lag}) if cursor == cut)
+    );
+    assert!(stream.next().await.is_none());
+    assert!(link.sent_since().is_empty());
+}
+
+#[tokio::test]
+async fn item_overflow_closes_only_the_follow() {
+    stalled_follow(FollowQueueLimits {
+        max_items: 1,
+        ..Default::default()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn byte_overflow_closes_only_the_follow() {
+    stalled_follow(FollowQueueLimits {
+        max_bytes: size_of::<GatewayOutput>() + follow_fixture("text-addition").len(),
+        ..Default::default()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_full_follow_reports_loss_or_replacement_before_backlog() {
+    for lost in [false, true] {
+        let mut link = ScriptedLink::with_limits(FollowQueueLimits {
+            max_items: 1,
+            ..Default::default()
+        });
+        let (mut stream, after) = observing(&mut link).await;
+        while !matches!(
+            stream.next().await.unwrap(),
+            SessionObservation::SnapshotEnd(_)
+        ) {}
+        link.hand_on(opened(after));
+        link.hand_on(live_piece());
+        let expected = if lost {
+            let source = link.source.clone();
+            let reading = tokio::spawn(async move {
+                source.read_page(newest(20), CancellationToken::new()).await
+            });
+            let asked = link.page_asked().await;
+            link.hand_on(GatewayOutput::ConnectionLost {
+                connection: ConnectionNumber(1),
+            });
+            assert!(
+                matches!(link.next_command().await, GatewayCommand::CancelPage(id) if id == asked.request_id)
+            );
+            assert!(matches!(
+                reading.await.unwrap(),
+                Err(SourceReadError::Source(SessionSourceError::Unavailable))
+            ));
+            EndReason::Lost
+        } else {
+            drop(observing(&mut link).await);
+            EndReason::Closed
+        };
+        assert!(
+            matches!(stream.next().await,Some(SessionObservation::Ended(reason)) if reason == expected)
+        );
+        assert!(stream.next().await.is_none());
+    }
 }

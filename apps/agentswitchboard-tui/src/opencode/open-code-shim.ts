@@ -199,6 +199,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     trace: options.trace,
     initialLinkState: options.initialLinkState,
     initialApprovalState: options.initialApprovalState,
+    initialSessionId: attached.id,
     refusedWriteCount: (): number => refusedWriteCount,
     focusGateway: options.focusGateway,
     moveLiveFollow: options.moveLiveFollow,
@@ -208,8 +209,13 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
   options.driving?.onDrivingChange((sessionId) => statusController.drivingChanged(sessionId));
   // A deleted or pulled-back prompt leaves the TUI's queue bar once its change is on record
   // (R48); a prompt sent now leaves it when its Router row lands.
+  // When the Router uses a different id, the stream retracts the local echo (R47).
+  options.events.onPromptLanded((sessionId, rowId) => gatesById.get(sessionId)?.retractQueuedPrompt(rowId));
   options.driving?.onQueueEntryRemoved((sessionId, inboxId, change) => {
-    if (change !== "sendNow") options.events.publishQueuedPromptCancelled(sessionId, inboxId, now());
+    if (change !== "sendNow") {
+      gatesById.get(sessionId)?.retractQueuedPrompt(inboxId);
+      options.events.publishQueuedPromptCancelled(sessionId, inboxId, now());
+    }
   });
   // Without the screen's clock (read-only tests) the shim's own events carry time 0.
   const now = options.now ?? ((): number => 0);
@@ -218,6 +224,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     : undefined;
   const approvals = shimApprovals?.controller;
   const drivingRoutes: DrivingRouteContext = {
+    onQueuedPromptShown: (sessionId, row) => gatesById.get(sessionId)?.admitQueuedPrompt(row),
     driving: options.driving,
     events: options.events,
     trace: options.trace,

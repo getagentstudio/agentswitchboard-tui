@@ -24,14 +24,18 @@ use agentstudio_gateway_contract::{
     session_focus_wire::SessionFocusResult,
     session_read_wire::ORDINARY_PAGE_MESSAGE_LIMIT,
 };
-use agentstudio_link_core::FollowEffect;
 use agentstudio_link_quiche::{GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs};
 use agentstudio_link_wire::{
-    CheckedPage, EventNumber, FollowStart, PageEnd, PageQuery, PageRequest, RequestId, ScreenFocus,
+    CheckedPage, EventNumber, PageEnd, PageQuery, PageRequest, RequestId, ScreenFocus,
     SessionRef as LinkSessionRef, SwitchNumber,
 };
 use futures_util::{Stream, StreamExt, stream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
+
+pub use super::follow_output_queue::FollowQueueLimits;
+use super::follow_output_queue::{
+    FollowDelivery, FollowQueueReceiver, FollowRoute, FollowStop, follow_queue,
+};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -62,21 +66,6 @@ enum PageAnswer {
     LinkLost,
 }
 
-/// What reaches the observation following a session.
-enum FollowFeed {
-    Output(GatewayOutput),
-    /// A newer observation took the link's one live follow: this one is closed.
-    Replaced,
-}
-
-/// The observation following a session: where its outputs go, and, until the link opened
-/// this follow, the cut it opens after. Outputs before that belong to the follow it replaced.
-struct FollowRoute {
-    id: u64,
-    opening_after: Option<EventNumber>,
-    sink: mpsc::UnboundedSender<FollowFeed>,
-}
-
 #[derive(Default)]
 struct OutputRoutes {
     pages: HashMap<RequestId, oneshot::Sender<PageAnswer>>,
@@ -87,7 +76,7 @@ struct OutputRoutes {
 impl OutputRoutes {
     /// Hands one output to whoever waits for it. Returns the page asks a lost connection let
     /// go of, for the link to cancel.
-    fn route(&mut self, output: GatewayOutput) -> Vec<RequestId> {
+    fn route(&mut self, output: GatewayOutput, commands: &LinkCommands) -> Vec<RequestId> {
         self.serving = self.serving.after(&output);
         match output {
             GatewayOutput::PagePublished { request, page, .. } => {
@@ -99,15 +88,20 @@ impl OutputRoutes {
             GatewayOutput::PageAskRefused { request, .. } => {
                 self.answer(request, PageAnswer::NotTaken);
             }
-            lost @ GatewayOutput::ConnectionLost { .. } => {
+            GatewayOutput::ConnectionLost { .. } => {
                 let let_go = self.pages.keys().copied().collect();
                 for (_, waiting) in self.pages.drain() {
                     let _ = waiting.send(PageAnswer::LinkLost);
                 }
-                self.follow_output(lost);
+                self.stop_follow(FollowStop::Lost);
                 return let_go;
             }
-            other => self.follow_output(other),
+            GatewayOutput::PeerIdentityNotCurrent { .. } => self.stop_follow(FollowStop::Lost),
+            GatewayOutput::WorkspaceTicketRefused { .. } => {
+                self.stop_follow(FollowStop::NotAdmitted)
+            }
+            GatewayOutput::CommandReply { .. } | GatewayOutput::CommandStreamFailed { .. } => {}
+            other => self.follow_output(other, commands),
         }
         Vec::new()
     }
@@ -118,40 +112,27 @@ impl OutputRoutes {
         }
     }
 
-    fn follow_output(&mut self, output: GatewayOutput) {
+    fn stop_follow(&mut self, reason: FollowStop) {
+        if let Some(route) = self.follow.take() {
+            route.sink.stop(reason);
+        }
+    }
+
+    fn follow_output(&mut self, output: GatewayOutput, commands: &LinkCommands) {
         let Some(route) = self.follow.as_mut() else {
             return;
         };
-        if let Some(after) = route.opening_after {
-            let opened = matches!(
-                output,
-                GatewayOutput::Follow(FollowEffect::OpenAttempt(FollowStart::After { position }))
-                    if position == after
-            );
-            if opened {
-                route.opening_after = None;
-                return;
-            }
-            // Until this follow opens, only what ends the whole link reaches it.
-            let whole_link = matches!(
-                output,
-                GatewayOutput::ConnectionLost { .. }
-                    | GatewayOutput::PeerIdentityNotCurrent { .. }
-                    | GatewayOutput::WorkspaceTicketRefused { .. }
-            );
-            if !whole_link {
-                return;
-            }
+        if let Err(reason) = route.forward(output) {
+            self.stop_follow(reason);
+            // Order the close before any replacement open under the same routes lock.
+            commands(GatewayCommand::CloseFollow);
         }
-        // An observation no longer read keeps its route until its lease lets go of it, so
-        // the lease, not this, closes the follow on the link (R6).
-        let _ = route.sink.send(FollowFeed::Output(output));
     }
 
     /// Makes `route` the one observation following; the one it replaces is told so.
     fn follow_with(&mut self, route: FollowRoute) {
         if let Some(replaced) = self.follow.replace(route) {
-            let _ = replaced.sink.send(FollowFeed::Replaced);
+            replaced.sink.stop(FollowStop::Replaced);
         }
     }
 }
@@ -176,6 +157,7 @@ pub struct LinkSessionSource {
     /// ask and follow carries it, so a read of another tab never takes the screen (R10).
     current_focus: Mutex<Option<ScreenFocus>>,
     next_follow: AtomicU64,
+    follow_limits: FollowQueueLimits,
     output_reader: JoinHandle<()>,
 }
 
@@ -209,8 +191,15 @@ impl LinkSessionSource {
             next_request: AtomicU64::new(1),
             current_focus: Mutex::new(None),
             next_follow: AtomicU64::new(1),
+            follow_limits: FollowQueueLimits::default(),
             output_reader,
         }
+    }
+
+    #[must_use]
+    pub fn with_follow_queue_limits(mut self, limits: FollowQueueLimits) -> Self {
+        self.follow_limits = limits;
+        self
     }
 
     /// A source over the gateway end of the link and the queue to the screen it hands on.
@@ -310,7 +299,7 @@ async fn read_outputs(
         if let Some(owner) = driving.get() {
             owner.on_output(&output);
         }
-        let let_go = lock(&routes).route(output);
+        let let_go = lock(&routes).route(output, &commands);
         for request in let_go {
             commands(GatewayCommand::CancelPage(request));
         }
@@ -350,7 +339,7 @@ impl Drop for FollowRouteLease {
 }
 
 struct LiveFollow {
-    outputs: mpsc::UnboundedReceiver<FollowFeed>,
+    outputs: FollowQueueReceiver,
     cursor: ObservationCursor,
     cancellation: CancellationToken,
     _lease: FollowRouteLease,
@@ -368,12 +357,13 @@ fn live_observations(follow: LiveFollow) -> impl Stream<Item = SessionObservatio
                 output = follow.outputs.recv() => output,
             };
             let output = match output {
-                Some(FollowFeed::Output(output)) => output,
-                Some(FollowFeed::Replaced) => {
-                    return Some((SessionObservation::Ended(EndReason::Closed), None));
+                FollowDelivery::Output(output) => output,
+                FollowDelivery::Stopped(reason) => {
+                    return Some((reason.observation(follow.cursor.current()), None));
                 }
-                // The task reading the link is gone: nothing more will come.
-                None => return Some((SessionObservation::Ended(EndReason::Lost), None)),
+                FollowDelivery::Closed => {
+                    return Some((SessionObservation::Ended(EndReason::Lost), None));
+                }
             };
             match follow_step(output, &mut follow.cursor) {
                 FollowStep::Show(observation) => return Some((observation, Some(follow))),
@@ -455,7 +445,7 @@ impl SessionSource for LinkSessionSource {
         };
         let after = EventNumber(page.as_of.event().0);
         let history = history_observations(page.items, &mut cursor);
-        let (sink, outputs) = mpsc::unbounded_channel();
+        let (sink, outputs) = follow_queue(self.follow_limits);
         let id = self.next_follow.fetch_add(1, Ordering::SeqCst);
         // The follow after the cut, carrying the screen's switch as it stands: observing a
         // session never switches the screen to it (`switch_focus` does). The open is sent under

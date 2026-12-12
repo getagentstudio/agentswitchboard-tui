@@ -57,21 +57,6 @@ export interface ScreenOwnedOverlay {
 const noOverlay: ScreenOwnedOverlay = { permissions: [], forms: [], pending: [] };
 
 /**
- * The messages OpenCode's store holds: the loaded transcript, then each queued prompt not in
- * it as the user row OpenCode admits for it (`data.ts` admitLocal, kept by message.sync).
- */
-function withAdmittedPromptRows(
-  messages: readonly SessionMessageInfo[],
-  pending: readonly SessionInboxUser[],
-): readonly unknown[] {
-  const loaded = new Set(messages.map((message) => message.id));
-  const admitted = pending
-    .filter((item) => !loaded.has(item.id))
-    .map((item) => ({ id: item.id, type: "user", ...item.payload, time: { created: item.time.created } }));
-  return admitted.length === 0 ? messages : [...messages, ...admitted];
-}
-
-/**
  * The publication barrier shared by every page load (R23, R24, R52, R53): the witness
  * handshake and markers, the confirmed position, the screen's expected projection, and the
  * live events held while any unwitnessed page body is in flight.
@@ -90,7 +75,7 @@ export abstract class PublicationGateCore {
   protected currentScreenMessagesAsc: SessionMessageInfo[] = [];
   protected currentScreenMore = false;
   protected currentScreenStatus: unknown = "idle";
-  private readOwnedOverlay: () => ScreenOwnedOverlay = () => noOverlay;
+  protected readOwnedOverlay: () => ScreenOwnedOverlay = () => noOverlay;
 
   // Serialize body release so at most one unwitnessed page body is in flight at once (R52).
   private bodyGate: Promise<void> = Promise.resolve();
@@ -174,10 +159,26 @@ export abstract class PublicationGateCore {
     this.readOwnedOverlay = reader;
   }
 
+  /** Mirror inbox admission without granting Router-loaded status to a local row. */
+  admitQueuedPrompt(row: SessionInboxUser): void {
+    const message: SessionMessageInfo = {
+      id: row.id, type: "user", ...row.payload, time: { created: row.time.created },
+    };
+    const index = this.currentScreenMessagesAsc.findIndex((item) => item.id === row.id);
+    if (index < 0) this.currentScreenMessagesAsc.push(message);
+    else this.currentScreenMessagesAsc[index] = message;
+  }
+
+  retractQueuedPrompt(inboxId: string): void {
+    if (this.loadedMessageIds.has(inboxId)) return;
+    const index = this.currentScreenMessagesAsc.findIndex((item) => item.id === inboxId);
+    if (index >= 0) this.currentScreenMessagesAsc.splice(index, 1);
+  }
+
   currentExpectedSnapshot(): OwnedSessionSnapshot {
     const overlay = this.readOwnedOverlay();
     return {
-      messages: withAdmittedPromptRows(this.currentScreenMessagesAsc, overlay.pending),
+      messages: [...this.currentScreenMessagesAsc],
       more: this.currentScreenMore,
       status: this.currentScreenStatus,
       pending: overlay.pending,

@@ -63,7 +63,7 @@ pub async fn keep_ticket_fresh(
     clock: Arc<dyn LinkClock>,
     scope: TicketScope,
     first_expires_at_ms: u64,
-    mut refresh_now: mpsc::UnboundedReceiver<()>,
+    mut refresh_now: mpsc::Receiver<()>,
     present: impl Fn(WorkspaceTicketBytes) + Send + 'static,
 ) {
     let mut due_unix_ms = refresh_due_unix_ms(clock.now_unix_ms(), first_expires_at_ms);
