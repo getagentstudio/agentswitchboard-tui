@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { WaitingRequest } from "#app/approvals/central-approval-mapping";
-import { createShimApprovals, shimApprovalWiring } from "#app/approvals/shim-approval-routes";
+import {
+  createShimApprovals,
+  parseInitialApprovalState,
+  shimApprovalWiring,
+} from "#app/approvals/shim-approval-routes";
 import type { ApprovalGatewayPort } from "#app/approvals/session-approval-controller";
 import { syntheticOrigin } from "#app/launch/launch-transport";
 import { fakeGatewayPages } from "#app/opencode/fake-gateway-pages";
@@ -95,7 +99,12 @@ const waitingApproval: WaitingRequest = {
 async function statusAfterTheScreenReads(
   centralWaiting: readonly WaitingRequest[],
   namedStatus: PluginApprovalState | undefined,
-): Promise<{ readonly approval: PluginApprovalState; readonly centralReads: number }> {
+): Promise<{
+  readonly approval: PluginApprovalState;
+  readonly centralReads: number;
+  /** The approval prompts the screen's `/permission` read was served. */
+  readonly served: readonly unknown[];
+}> {
   const scheduler = controlledScheduler();
   let centralReads = 0;
   const central: ApprovalGatewayPort = {
@@ -133,10 +142,11 @@ async function statusAfterTheScreenReads(
     new Request(`${syntheticOrigin}/api/session/${encodeURIComponent(fixtureSessionId)}/permission`),
   );
   expect(permissions.status).toBe(200);
+  const served = ((await permissions.json()) as { readonly data: readonly unknown[] }).data;
   scheduler.tick?.();
   for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
   shim.dispose();
-  return { approval: shim.status.getStatus().approval, centralReads };
+  return { approval: shim.status.getStatus().approval, centralReads, served };
 }
 
 describe("a launch that names the approval status (--approval-status, review R2)", () => {
@@ -162,5 +172,36 @@ describe("a launch that names the approval status (--approval-status, review R2)
     // Assert
     expect(shown.approval).toEqual({ kind: "waitingApproval", count: 1, message: "Waiting for 1 approval(s)" });
     expect(shown.centralReads).toBeGreaterThan(0);
+  });
+});
+
+describe("the --approval-status flag as the CLI reads it (main.ts, verifier V-R2-1)", () => {
+  test("a launch without the flag loads Central's waiting approvals", async () => {
+    // Act: what `main.ts` hands the renderer when the flag is absent.
+    const shown = await statusAfterTheScreenReads([waitingApproval], parseInitialApprovalState(undefined));
+
+    // Assert
+    expect(shown.centralReads).toBeGreaterThan(0);
+    expect(shown.served).toHaveLength(1);
+    expect(shown.approval).toEqual({ kind: "waitingApproval", count: 1, message: "Waiting for 1 approval(s)" });
+  });
+
+  test("each named flag is shown as given and Central is not read", async () => {
+    // Arrange: Central has an approval waiting, which a named status must not show.
+    const flags = ["none", "waitingApproval", "unavailable"] as const;
+
+    // Act
+    const shown = await Promise.all(
+      flags.map((flag) => statusAfterTheScreenReads([waitingApproval], parseInitialApprovalState(flag))),
+    );
+
+    // Assert
+    expect(shown.map((result) => result.approval)).toEqual([
+      { kind: "none" },
+      { kind: "waitingApproval", count: 1, message: "waiting for an approval; answer it in Central" },
+      { kind: "unavailable", reason: "Central authority unavailable in Stage 1" },
+    ]);
+    expect(shown.map((result) => result.centralReads)).toEqual([0, 0, 0]);
+    expect(shown.map((result) => result.served.length)).toEqual([0, 0, 0]);
   });
 });

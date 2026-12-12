@@ -41,6 +41,36 @@ export function syncEverySecond(tick: () => void): () => void {
   return (): void => clearInterval(timer);
 }
 
+/** The approval status a launch may name with `--approval-status`. */
+export type ApprovalStatusFlag = "none" | "unavailable" | "waitingApproval" | "waitingQuestion";
+
+/**
+ * The status a launch names with `--approval-status`, as the plugin shows it. A launch without
+ * the flag names none: Central's list drives the status line (`shimApprovalWiring`).
+ */
+export function parseInitialApprovalState(mode: ApprovalStatusFlag | undefined): PluginApprovalState | undefined {
+  switch (mode) {
+    case undefined:
+      return undefined;
+    case "none":
+      return { kind: "none" };
+    case "unavailable":
+      return { kind: "unavailable", reason: "Central authority unavailable in Stage 1" };
+    case "waitingApproval":
+      return {
+        kind: "waitingApproval",
+        count: 1,
+        message: "waiting for an approval; answer it in Central",
+      };
+    case "waitingQuestion":
+      return {
+        kind: "waitingQuestion",
+        count: 1,
+        message: "waiting for a question; answer it in Central",
+      };
+  }
+}
+
 /**
  * Central's approvals behind the shim, read through `gateway`. A launch that names the approval
  * status itself (`--approval-status`) shows that status as given: Central's list is not read,
