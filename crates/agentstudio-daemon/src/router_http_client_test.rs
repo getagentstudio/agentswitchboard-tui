@@ -20,6 +20,8 @@ use super::*;
 /// What the stub saw of one request.
 #[derive(Debug)]
 struct SeenRequest {
+    method: hyper::Method,
+    path: String,
     authorization: Option<String>,
     reader: Option<String>,
     accept: Option<String>,
@@ -58,16 +60,24 @@ async fn stub_router(
             let seen_tx = seen_tx.lock().unwrap().take();
             let answer = answer.lock().unwrap().take();
             async move {
+                let method = request.method().clone();
+                let path = request.uri().path().to_owned();
                 let authorization = header(&request, "authorization");
                 let reader = header(&request, "mcp-session-id");
                 let accept = header(&request, "accept");
                 let bytes = request.into_body().collect().await.unwrap().to_bytes();
                 if let Some(seen_tx) = seen_tx {
                     let _ = seen_tx.send(SeenRequest {
+                        method,
+                        path,
                         authorization,
                         reader,
                         accept,
-                        body: serde_json::from_slice(&bytes).unwrap(),
+                        body: if bytes.is_empty() {
+                            serde_json::Value::Null
+                        } else {
+                            serde_json::from_slice(&bytes).unwrap()
+                        },
                     });
                 }
                 let mut response = Response::new(answer.unwrap());
@@ -215,4 +225,29 @@ fn a_credential_is_visible_ascii_within_the_routers_cap() {
     assert!(RouterCredential::from_ticket_bytes(b"has space").is_none());
     assert!(RouterCredential::from_ticket_bytes(&vec![b'a'; MAX_CREDENTIAL_BYTES]).is_some());
     assert!(RouterCredential::from_ticket_bytes(&vec![b'a'; MAX_CREDENTIAL_BYTES + 1]).is_none());
+}
+
+#[tokio::test]
+async fn closing_a_reader_deletes_only_that_session_with_its_ticket() {
+    let (address, seen, _closed) =
+        stub_router(Full::new(Bytes::new()).boxed(), "application/json").await;
+
+    RouterHttpClient::new(address)
+        .close_reader(&credential(), &reader())
+        .await
+        .unwrap();
+
+    let request = seen.await.unwrap();
+    assert_eq!(request.method, hyper::Method::DELETE);
+    assert_eq!(request.path, "/mcp/session");
+    assert_eq!(request.reader.as_deref(), Some("link-7"));
+    assert_eq!(
+        request.authorization.as_deref(),
+        Some("SwitchboardTicket swt1.ticket-token")
+    );
+    assert_eq!(
+        request.accept.as_deref(),
+        Some("application/json, text/event-stream")
+    );
+    assert!(request.body.is_null());
 }

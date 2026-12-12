@@ -5,8 +5,8 @@
 //! connection, so nothing keeps reading for a stream that is gone (R9, R6).
 //!
 //! Every read carries the ticket the link admitted it under, so the Router
-//! verifies it again (R2), and one reader id per connection, so the Router's
-//! page pins outlive one request.
+//! verifies it again (R2), and a reader id. Each new page pin has its own reader
+//! until it is superseded or the link closes.
 //!
 //! Command calls and stage pieces (M4) are bridged the same way; their logic
 //! lives in `router_command_bridge`.
@@ -38,6 +38,7 @@ use crate::router_http_client::{
 };
 use crate::session_workspace_directory::SessionWorkspaceDirectory;
 use router_command_bridge::CommandCalls;
+use router_pin_readers::RouterPinReaders;
 
 /// What the bridge has done, for checks: every Router read and command call
 /// it started, and every one it cancelled or aborted because the link stopped
@@ -74,6 +75,7 @@ pub struct RouterReadBridge {
     reads: HashMap<ReadKey, AbortHandle>,
     follows: HashMap<FollowKey, AbortHandle>,
     places: Places,
+    pin_readers: RouterPinReaders,
     pub(crate) commands: CommandCalls,
     pub(crate) counters: Arc<BridgeCounters>,
 }
@@ -96,6 +98,7 @@ impl RouterReadBridge {
             reads: HashMap::new(),
             follows: HashMap::new(),
             places: Arc::default(),
+            pin_readers: RouterPinReaders::default(),
             counters: Arc::default(),
         }
     }
@@ -104,7 +107,7 @@ impl RouterReadBridge {
         self.counters.clone()
     }
 
-    /// The reader id the Router keys this connection's pins by.
+    /// The link reader for calls that do not own a page pin.
     pub(crate) fn reader(link: LinkSerial) -> Option<ReaderSessionId> {
         ReaderSessionId::new(format!("agentstudio-daemon-link-{}", link.0))
     }
@@ -152,6 +155,33 @@ impl RouterReadBridge {
         // after; an older or around page read while following keeps the
         // follow's own place.
         let baseline = *tool == RouterReadTool::Page && asks_newest(arguments.as_bytes());
+        let mut pending = None;
+        let reader = if *tool == RouterReadTool::Page {
+            match body
+                .pointer("/selector/kind")
+                .and_then(serde_json::Value::as_str)
+            {
+                Some("newest" | "around") => {
+                    let Some(pin) =
+                        self.pin_readers
+                            .begin(read.link, &client, &self.runtime, &credential)
+                    else {
+                        return refused(PageRefusalReason::NotAdmitted);
+                    };
+                    let id = pin.reader().clone();
+                    pending = Some(pin);
+                    id
+                }
+                Some("olderThan") => body
+                    .pointer("/selector/pinId")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|pin| self.pin_readers.lookup(read.link, &request.session, pin))
+                    .unwrap_or(reader),
+                _ => reader,
+            }
+        } else {
+            reader
+        };
         let tool = *tool;
         let session = request.session.clone();
         let task = self.runtime.spawn(async move {
@@ -172,6 +202,9 @@ impl RouterReadBridge {
                     failed(PageFailureReason::BadFrame)
                 }
             };
+            if let (Some(pin), PageEnd::Answered { reply, .. }) = (pending, &page.end) {
+                pin.register(session, reply.as_bytes());
+            }
             Self::send(&daemon, DaemonCommand::AnswerPage { read, page });
         });
         self.reads.insert(read, task.abort_handle());
@@ -385,6 +418,7 @@ impl ScriptedSource for RouterReadBridge {
     /// stages' cursors go.
     fn connection_closed_on(&mut self, link: LinkSerial) {
         lock(&self.places).retain(|(place_link, _), _| *place_link != link);
+        self.pin_readers.close_link(link);
         self.close_commands_on(link);
         self.forget_finished();
     }
@@ -407,6 +441,9 @@ impl ScriptedSource for RouterReadBridge {
         self.start_piece(command, piece, ticket)
     }
 }
+
+#[path = "router_pin_readers.rs"]
+mod router_pin_readers;
 
 #[path = "router_command_bridge.rs"]
 mod router_command_bridge;

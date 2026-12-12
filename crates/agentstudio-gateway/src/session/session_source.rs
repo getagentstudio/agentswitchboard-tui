@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionSourceError {
-    #[error("Fixture session is outside the Gateway scope")]
+    #[error("Session is outside the Gateway scope")]
     Denied,
     #[error("Session source is unavailable")]
     Unavailable,

@@ -75,3 +75,145 @@ async fn a_closed_connection_lets_go_of_its_places_and_no_other() {
     let kept: Vec<LinkSerial> = lock(&bridge.places).keys().map(|(link, _)| *link).collect();
     assert_eq!(kept, vec![LinkSerial(2)]);
 }
+
+use std::convert::Infallible;
+
+use agentstudio_link_wire::{RouterCallArguments, ScreenFocus, SwitchNumber};
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response};
+use hyper_util::rt::TokioIo;
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+
+fn pin_id(number: u64) -> String {
+    format!("01890f2e-7b4c-7cc0-98c4-{number:012}")
+}
+
+async fn page_router() -> (RouterHttpClient, mpsc::UnboundedReceiver<(Method, String)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = RouterHttpClient::new(listener.local_addr().unwrap());
+    let (sent, seen) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let number = AtomicU64::new(1);
+        while let Ok((stream, _)) = listener.accept().await {
+            let service = service_fn(|request: Request<Incoming>| {
+                let sent = &sent;
+                let number = &number;
+                async move {
+                    let reader = request.headers()["mcp-session-id"]
+                        .to_str()
+                        .unwrap()
+                        .to_owned();
+                    let method = request.method().clone();
+                    let bytes = request.into_body().collect().await.unwrap().to_bytes();
+                    sent.send((method.clone(), reader)).unwrap();
+                    let response = if method == Method::DELETE {
+                        Response::builder()
+                            .status(204)
+                            .body(Full::new(Bytes::new()))
+                            .unwrap()
+                    } else {
+                        let call: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                        let selector = &call["params"]["arguments"]["selector"];
+                        let pin = if let Some(id) = selector["pinId"].as_str() {
+                            id.to_owned()
+                        } else {
+                            pin_id(number.fetch_add(1, Ordering::Relaxed))
+                        };
+                        let answer = serde_json::json!({
+                            "result": {"structuredContent": {"kind": "ok", "body": {
+                                "items": [], "historyId": "history-page", "pinId": pin
+                            }}}
+                        });
+                        Response::new(Full::new(Bytes::from(answer.to_string())))
+                    };
+                    Ok::<_, Infallible>(response)
+                }
+            });
+            hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(stream), service)
+                .await
+                .unwrap();
+        }
+    });
+    (client, seen)
+}
+
+async fn read_page(bridge: &mut RouterReadBridge, number: u64, selector: serde_json::Value) {
+    let read = ReadKey {
+        link: LinkSerial(7),
+        request: RequestId(number),
+    };
+    let arguments = serde_json::json!({"selector": selector, "limit": 20, "maxBytes": 10000});
+    let request = PageRequest {
+        request_id: read.request,
+        session: session("session-a"),
+        focus: ScreenFocus {
+            session: session("session-a"),
+            switch_number: SwitchNumber(1),
+        },
+        query: PageQuery::RouterCall {
+            tool: RouterReadTool::Page,
+            arguments: RouterCallArguments::new(arguments.to_string().into_bytes()).unwrap(),
+        },
+    };
+    let ticket = WorkspaceTicketBytes::new(b"swt1.ticket-token".to_vec()).unwrap();
+    assert!(
+        bridge
+            .read_page_on(read, &request, Some(&ticket))
+            .raw_bytes_follow
+    );
+    while !bridge.reads[&read].is_finished() {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn ten_newest_pages_release_superseded_readers_and_continue_on_the_original_reader() {
+    // Arrange
+    let (client, mut seen) = page_router().await;
+    let mut bridge = bridge();
+    bridge.client = client;
+    bridge.machine_id = "01890f2e-7b4c-7cc0-98c4-000000000001".to_owned();
+    let reader = |number: u64| format!("agentstudio-daemon-link-7-p-{number}");
+
+    // Act and assert each eviction before requesting the next page.
+    for number in 1..=10 {
+        read_page(&mut bridge, number, serde_json::json!({"kind": "newest"})).await;
+        assert_eq!(seen.recv().await.unwrap(), (Method::POST, reader(number)));
+        if number > 2 {
+            assert_eq!(
+                seen.recv().await.unwrap(),
+                (Method::DELETE, reader(number - 2))
+            );
+        }
+    }
+    for pin in [10, 9, 8] {
+        read_page(
+            &mut bridge,
+            21 - pin,
+            serde_json::json!({
+                "kind": "olderThan", "pinId": pin_id(pin), "before": "42",
+            }),
+        )
+        .await;
+        let expected = if pin == 8 {
+            "agentstudio-daemon-link-7".to_owned()
+        } else {
+            reader(pin)
+        };
+        assert_eq!(seen.recv().await.unwrap(), (Method::POST, expected));
+    }
+
+    bridge.connection_closed_on(LinkSerial(7));
+    let mut closed = [seen.recv().await.unwrap(), seen.recv().await.unwrap()];
+    closed.sort_by(|left, right| left.1.cmp(&right.1));
+    assert_eq!(
+        closed,
+        [(Method::DELETE, reader(10)), (Method::DELETE, reader(9))]
+    );
+}

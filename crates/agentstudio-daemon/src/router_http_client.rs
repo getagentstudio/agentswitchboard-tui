@@ -3,7 +3,7 @@
 //! its own connection, so dropping the call closes the connection and the
 //! Router sees its reader go (M10). Every call carries the gateway's
 //! workspace ticket as `Authorization: SwitchboardTicket <token>`, so the
-//! Router verifies it again itself (R2), and the link connection's reader id
+//! Router verifies it again itself (R2), and the selected reader id
 //! as `mcp-session-id`, so the Router's page pins outlive one request. The
 //! session command tools (M4) go over the same transport, each called once.
 //!
@@ -116,7 +116,7 @@ impl std::fmt::Debug for RouterCredential {
     }
 }
 
-/// The reader id the daemon names one link connection's reads with.
+/// The Router reader for a link or a single page pin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReaderSessionId(String);
 
@@ -359,6 +359,44 @@ impl RouterHttpClient {
         credential: &RouterCredential,
         reader: &ReaderSessionId,
     ) -> Result<(hyper::Response<Incoming>, ConnectionDriver), RouterCallError> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": tool_name, "arguments": arguments },
+        });
+        self.exchange(
+            Request::post(ROUTER_SESSION_PATH).header(header::CONTENT_TYPE, "application/json"),
+            Bytes::from(serde_json::to_vec(&body).unwrap_or_default()),
+            credential,
+            reader,
+        )
+        .await
+    }
+
+    /// Releases the pins held by one page reader without retrying a failed close.
+    pub async fn close_reader(
+        &self,
+        credential: &RouterCredential,
+        reader: &ReaderSessionId,
+    ) -> Result<(), RouterCallError> {
+        self.exchange(
+            Request::delete(ROUTER_SESSION_PATH),
+            Bytes::new(),
+            credential,
+            reader,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn exchange(
+        &self,
+        request: hyper::http::request::Builder,
+        body: Bytes,
+        credential: &RouterCredential,
+        reader: &ReaderSessionId,
+    ) -> Result<(hyper::Response<Incoming>, ConnectionDriver), RouterCallError> {
         let stream = TcpStream::connect(self.address)
             .await
             .map_err(|error| RouterCallError::Unreachable(error.to_string()))?;
@@ -368,21 +406,12 @@ impl RouterHttpClient {
         let driver = ConnectionDriver(tokio::spawn(async move {
             let _closed = connection.await;
         }));
-        let body = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": tool_name, "arguments": arguments },
-        });
-        let request = Request::post(ROUTER_SESSION_PATH)
+        let request = request
             .header(header::HOST, self.address.to_string())
             .header(header::ACCEPT, "application/json, text/event-stream")
-            .header(header::CONTENT_TYPE, "application/json")
             .header(header::AUTHORIZATION, credential.header_value())
             .header("mcp-session-id", reader.as_str())
-            .body(Full::new(Bytes::from(
-                serde_json::to_vec(&body).unwrap_or_default(),
-            )))
+            .body(Full::new(body))
             .map_err(|_| RouterCallError::MalformedReply("the request could not be built"))?;
         let response = sender
             .send_request(request)
