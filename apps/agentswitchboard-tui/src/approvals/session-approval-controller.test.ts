@@ -35,6 +35,7 @@ class FakeCentral implements ApprovalGatewayPort {
   readonly log: string[] = [];
   readonly decisions: ApprovalDecisionQuery[] = [];
   private readonly saved = new Map<string, GatewayDecideReply>();
+  loseReply = false;
   failNextDecide = false;
   refuseWith?: GatewayDecideReply;
   /** While set, every list read waits for it. */
@@ -67,6 +68,7 @@ class FakeCentral implements ApprovalGatewayPort {
         : { kind: "alreadyDecided", reason: "Answered elsewhere: a person answered this request" });
     if (reply.kind === "savedDecision") this.settle(decision.requestId);
     this.saved.set(decision.operationId, reply);
+    if (this.loseReply) throw new Error("reply lost after settlement");
     return reply;
   }
 
@@ -91,14 +93,16 @@ function compose(central: FakeCentral) {
     formCancelled: (_sessionId, formId) => recorded.events.push(`form-cancelled ${formId}`),
     toast: (title, message) => recorded.toasts.push({ title, message }),
   };
+  const indicators: string[] = [];
   let minted = 0;
   const controller = createSessionApprovalController({
     gateway: central,
+    setApprovalState: (state) => indicators.push(state.kind),
     events,
     trace: () => {},
     mintOperationId: () => `op-${++minted}`,
   });
-  return { controller, recorded };
+  return { controller, recorded, indicators };
 }
 
 const signal = new AbortController().signal;
@@ -380,4 +384,72 @@ describe("the session approval controller (R51)", () => {
     expect(central.decisions).toEqual([]);
     expect(central.waiting).toHaveLength(1);
   });
+});
+
+for (const item of [runTests, releaseQuestion]) {
+  for (const elsewhere of [false, true]) {
+    test(`lost ${item.kind} reply replays the original operation after list removal (elsewhere=${elsewhere})`, async () => {
+      const central = new FakeCentral([item]);
+      const { controller, recorded, indicators } = compose(central);
+      const permission = item.kind === "providerApproval";
+      const refresh = () => permission ? controller.permissions(SESSION, signal) : controller.forms(SESSION, signal);
+      const shown = () => permission ? controller.shownPermissions(SESSION) : controller.shownForms(SESSION);
+      const answer = () => permission
+        ? controller.replyPermission(SESSION, item.requestId, reply("/", { decision: "once" }))
+        : controller.cancelForm(SESSION, item.requestId, signal);
+      await refresh();
+      if (elsewhere) central.settle(item.requestId);
+      central.loseReply = true;
+
+      expect((await answer()).status).toBe(409);
+      expect(central.waiting).toHaveLength(0);
+      expect(shown()).toHaveLength(1);
+      expect(await listed(await refresh())).toHaveLength(1);
+      expect(shown()).toHaveLength(1);
+      expect(indicators.at(-1)).toBe(permission ? "waitingApproval" : "waitingQuestion");
+
+      expect((await answer()).status).toBe(204);
+      expect(central.decisions.map((decision) => decision.operationId)).toEqual(["op-1", "op-1"]);
+      expect(shown()).toHaveLength(0);
+      expect(indicators.at(-1)).toBe("none");
+      expect(recorded.toasts.some((toast) => toast.title === "Answered elsewhere")).toBe(elsewhere);
+    });
+  }
+}
+
+test("a missing previously shown request cannot be acknowledged on an unreadable list", async () => {
+  const central = new FakeCentral([runTests]);
+  const { controller, recorded } = compose(central);
+  await controller.permissions(SESSION, signal);
+  central.settle(runTests.requestId);
+  await controller.sync(SESSION, signal);
+  central.list = async () => { throw new Error("offline"); };
+  const response = await controller.replyPermission(SESSION, runTests.requestId, reply("/", { decision: "once" }));
+  expect(response.status).toBe(409);
+  expect(recorded.toasts.at(-1)).toEqual({ title: "Answer not saved", message: "Approvals service is unavailable" });
+  expect(central.decisions).toHaveLength(0);
+});
+
+test("an unreadable retry list keeps the prompt held while the original reply is in flight", async () => {
+  const central = new FakeCentral([runTests]);
+  const { controller } = compose(central);
+  const admitted = Promise.withResolvers<void>();
+  const outcome = Promise.withResolvers<GatewayDecideReply>();
+  central.decide = async () => {
+    central.settle(runTests.requestId);
+    admitted.resolve();
+    return outcome.promise;
+  };
+  await controller.permissions(SESSION, signal);
+  const send = () => controller.replyPermission(SESSION, runTests.requestId, reply("/", { decision: "once" }));
+  const first = send();
+  await admitted.promise;
+  await controller.sync(SESSION, signal);
+  central.list = async () => { throw new Error("offline"); };
+
+  expect((await send()).status).toBe(409);
+  expect(controller.shownPermissions(SESSION).map((item) => item.id)).toEqual([runTests.requestId]);
+  outcome.resolve({ kind: "savedDecision" });
+  expect((await first).status).toBe(204);
+  expect(controller.shownPermissions(SESSION)).toEqual([]);
 });

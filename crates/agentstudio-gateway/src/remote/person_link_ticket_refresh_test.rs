@@ -83,8 +83,8 @@ async fn a_fresh_ticket_is_presented_when_its_refresh_comes_due_and_again_when_a
         central.settings(),
         Arc::new(clock.clone()),
     ));
-    let (ask, asked) = mpsc::unbounded_channel();
-    let (presented, mut seen) = mpsc::unbounded_channel();
+    let (ask, asked) = mpsc::channel(1);
+    let (presented, mut seen) = mpsc::channel(64);
     let refreshing = tokio::spawn(keep_ticket_fresh(
         client,
         Arc::new(clock.clone()),
@@ -95,7 +95,7 @@ async fn a_fresh_ticket_is_presented_when_its_refresh_comes_due_and_again_when_a
         START_MS + 300_000,
         asked,
         move |ticket: WorkspaceTicketBytes| {
-            let _ = presented.send(ticket);
+            let _ = presented.try_send(ticket);
         },
     ));
     tokio::task::yield_now().await;
@@ -108,7 +108,7 @@ async fn a_fresh_ticket_is_presented_when_its_refresh_comes_due_and_again_when_a
     let on_time = bounded("the due refresh", seen.recv()).await.unwrap();
 
     // Act 2: an asked-for refresh, with the clock standing still.
-    ask.send(()).unwrap();
+    ask.try_send(()).unwrap();
     let asked_for = bounded("the asked-for refresh", seen.recv()).await.unwrap();
     refreshing.abort();
 
@@ -134,8 +134,8 @@ async fn a_ticket_that_is_already_due_waits_the_retry_delay_instead_of_asking_ag
         central.settings(),
         Arc::new(clock.clone()),
     ));
-    let (_ask, asked) = mpsc::unbounded_channel();
-    let (presented, mut seen) = mpsc::unbounded_channel();
+    let (_ask, asked) = mpsc::channel(1);
+    let (presented, mut seen) = mpsc::channel(64);
     let refreshing = tokio::spawn(keep_ticket_fresh(
         client,
         Arc::new(clock.clone()),
@@ -146,7 +146,7 @@ async fn a_ticket_that_is_already_due_waits_the_retry_delay_instead_of_asking_ag
         START_MS - 1,
         asked,
         move |ticket: WorkspaceTicketBytes| {
-            let _ = presented.send(ticket);
+            let _ = presented.try_send(ticket);
         },
     ));
 

@@ -16,13 +16,13 @@ use agentstudio_gateway_contract::session_list_wire::ListedSession;
 /// What the stand-in Central saw: each request's path and query, and each
 /// request whose connection went before it was answered.
 struct CentralSeen {
-    paths: mpsc::UnboundedReceiver<String>,
-    unanswered: mpsc::UnboundedReceiver<()>,
+    paths: mpsc::Receiver<String>,
+    unanswered: mpsc::Receiver<()>,
 }
 
 /// Reports its request as unanswered if dropped before it answered: hyper
 /// drops a held request's handler when its connection closes.
-struct UnansweredRequest(Option<mpsc::UnboundedSender<()>>);
+struct UnansweredRequest(Option<mpsc::Sender<()>>);
 
 impl UnansweredRequest {
     fn answered(&mut self) {
@@ -33,7 +33,7 @@ impl UnansweredRequest {
 impl Drop for UnansweredRequest {
     fn drop(&mut self) {
         if let Some(unanswered) = self.0.take() {
-            let _ = unanswered.send(());
+            let _ = unanswered.try_send(());
         }
     }
 }
@@ -47,8 +47,8 @@ async fn stand_in_central(
 ) -> (SocketAddr, CentralSeen) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let (paths_tx, paths) = mpsc::unbounded_channel();
-    let (unanswered_tx, unanswered) = mpsc::unbounded_channel();
+    let (paths_tx, paths) = mpsc::channel(64);
+    let (unanswered_tx, unanswered) = mpsc::channel(64);
     let release = std::sync::Arc::new(tokio::sync::Mutex::new(release));
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
@@ -62,7 +62,7 @@ async fn stand_in_central(
                     .path_and_query()
                     .map(ToString::to_string)
                     .unwrap_or_default();
-                let _ = paths_tx.send(path);
+                let _ = paths_tx.try_send(path);
                 if let Some(release) = release.lock().await.take() {
                     let _ = release.await;
                 }

@@ -97,7 +97,7 @@ export function createShimApprovals(
     gateway: wiring.gateway,
     trace: context.trace,
     mintOperationId: (): string => mintOperationId(now()),
-    setApprovalState: (state): void => status.setApprovalState(state),
+    setApprovalState: (state, sessionId): void => status.setApprovalState(state, sessionId),
     events: {
       permissionAsked: (request): void => events.emitPermissionAsked(request, now()),
       permissionReplied: (sessionId, requestId, reply): void =>

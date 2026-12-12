@@ -444,6 +444,10 @@ export class OpenCodeStream {
     this.trace({ kind: "sse-form-cancelled", sessionId, formId });
   }
 
+  onPromptLanded(listener: (sessionId: string, rowId: string) => void): void {
+    this.echoRows?.onRowLanded(listener);
+  }
+
   /** Tells the screen a prompt it sent is on record, under the TUI's own row id (R47, P10.1b). */
   publishQueuedPrompt(sessionId: string, row: SessionInboxUser): void {
     const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;

@@ -352,3 +352,58 @@ describe("the screen's expected projection beside the transcript (R53, F3)", () 
     screen.close();
   });
 });
+
+for (const path of ["alias", "refresh", "different id", "cancel"]) {
+  test(`queued prompt and live assistant stay in OpenCode store order through ${path}`, async () => {
+    const screen = await overlayScreen();
+    const { gate, data, api } = screen;
+    const ids = () => data.session.message.list(SESSION).map((message) => message?.id);
+    const checkStore = () => {
+      expect(screen.storeDigest()).not.toBe("unreadable");
+      expect(screen.expectedDigest()).toBe(screen.storeDigest());
+      expect(screen.stale).toEqual([]);
+    };
+    try {
+      await data.session.sync(SESSION);
+      await data.session.pending.sync(SESSION);
+      await screen.loadAndWitness();
+      const initial = ids();
+      expect(initial).toHaveLength(1);
+      await api.session.prompt({ sessionID: SESSION, id: "msg_q1", text: "after this", delivery: "queue" });
+      await until("queue admission", () => ids().includes("msg_q1"));
+      if (path === "refresh") {
+        data.session.message.invalidate(SESSION);
+        await screen.loadAndWitness();
+        expect(screen.pageReads()).toBe(2);
+      }
+      expect(gate.hasLoadedMessage("msg_q1")).toBe(false);
+      gate.onLiveEvent({
+        kind: "entry", cursor: { epoch: 1n, sequence: 2n },
+        entry: { kind: "assistant", id: "msg_a2", created: NOW + 1, text: "still busy", completed: true },
+      });
+      await until("live assistant", () => ids().includes("msg_a2"));
+      expect(ids()).toEqual([...initial, "msg_q1", "msg_a2"]);
+      checkStore();
+
+      if (path === "cancel") {
+        await api.session.inbox.cancel({ sessionID: SESSION, inboxID: "msg_q1" });
+        await until("cancelled row", () => !ids().includes("msg_q1"));
+        expect(ids()).toEqual([...initial, "msg_a2"]);
+      } else {
+        const id = path === "different id" ? "msg_router_q" : "msg_q1";
+        gate.onLiveEvent({
+          kind: "entry", cursor: { epoch: 1n, sequence: 3n },
+          entry: { kind: "user", id, routerItemId: "router-q", created: NOW + 2, text: "after this" },
+        });
+        await until("Router delivery", () => ids().at(-1) === id && data.session.pending.list(SESSION).length === 0);
+        expect(ids()).toEqual([...initial, "msg_a2", id]);
+        expect(data.session.message.list(SESSION).at(-1)?.time.created).toBe(NOW + 2);
+        expect(gate.routerItemIdFor(id)).toBe("router-q");
+      }
+      expect(gate.currentExpectedSnapshot().pending).toEqual([]);
+      checkStore();
+    } finally {
+      screen.close();
+    }
+  });
+}

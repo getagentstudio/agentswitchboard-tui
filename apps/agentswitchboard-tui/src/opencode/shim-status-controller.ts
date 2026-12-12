@@ -22,7 +22,7 @@ export type ScreenFocusGateway = (
 
 export interface ShimStatusController {
   setLinkState(link: PluginLinkState): void;
-  setApprovalState(approval: PluginApprovalState): void;
+  setApprovalState(approval: PluginApprovalState, sessionId?: string): void;
   markSessionStale(sessionId: string, reason: string, refreshNow?: boolean): void;
   clearSessionStale(sessionId: string): void;
   /**
@@ -55,6 +55,7 @@ export interface ShimStatusOptions {
   readonly events: OpenCodeStream;
   readonly trace: CompositionTrace;
   readonly initialLinkState?: PluginLinkState;
+  readonly initialSessionId?: string;
   readonly initialApprovalState?: PluginApprovalState;
   readonly refusedWriteCount: () => number;
   readonly focusGateway?: ScreenFocusGateway;
@@ -72,10 +73,12 @@ export interface ShimStatusOptions {
 export function createShimStatusController(options: ShimStatusOptions): ShimStatusController {
   const { events, trace } = options;
   let currentLink: PluginLinkState = options.initialLinkState ?? { kind: "connected" };
-  let currentApproval: PluginApprovalState = options.initialApprovalState ?? { kind: "none" };
+  const approvalsBySession = new Map<string, PluginApprovalState>();
+  let defaultApproval: PluginApprovalState = options.initialApprovalState ?? { kind: "none" };
   const staleIds = new Set<string>();
   const markStaleOnBackgroundChange = options.markStaleOnBackgroundChange ?? true;
   let onScreen: string | undefined;
+  const activeSession = () => onScreen ?? options.initialSessionId;
   let switchNumber = 0;
   let switchesInFlight: Promise<void> = Promise.resolve();
   let pendingSwitches = 0;
@@ -83,10 +86,11 @@ export function createShimStatusController(options: ShimStatusOptions): ShimStat
   // The driving shown is the screen's session's (R46): its running turn is the only one a
   // press may count against, so another session's turn never reaches the plugin.
   const statusPayload = (): PluginStatusResponse => {
+    const focused = activeSession();
     const driving = onScreen === undefined ? undefined : options.drivingFor?.(onScreen);
     return {
       link: currentLink,
-      approval: currentApproval,
+      approval: focused === undefined ? defaultApproval : (approvalsBySession.get(focused) ?? defaultApproval),
       staleSessionIds: [...staleIds],
       ...(driving === undefined ? {} : { driving }),
     };
@@ -135,8 +139,14 @@ export function createShimStatusController(options: ShimStatusOptions): ShimStat
       currentLink = link;
       broadcastStatus();
     },
-    setApprovalState(approval): void {
-      currentApproval = approval;
+    setApprovalState(approval, sessionId): void {
+      if (sessionId === undefined) {
+        defaultApproval = approval;
+      } else {
+        approvalsBySession.set(sessionId, approval);
+        const focused = activeSession();
+        if (focused !== undefined && focused !== sessionId) return;
+      }
       broadcastStatus();
     },
     markSessionStale(sessionId, reason, refreshNow = false): void {
@@ -157,7 +167,7 @@ export function createShimStatusController(options: ShimStatusOptions): ShimStat
       const number = switchNumber;
       onScreen = sessionId;
       // The plugin's count restarts on the new session's driving (R46).
-      if (options.drivingFor !== undefined) broadcastStatus();
+      if (options.drivingFor !== undefined || approvalsBySession.size > 0) broadcastStatus();
       pendingSwitches += 1;
       const switching = tellGatewayAndMoveFollow(sessionId, number, signal).finally((): void => {
         pendingSwitches -= 1;

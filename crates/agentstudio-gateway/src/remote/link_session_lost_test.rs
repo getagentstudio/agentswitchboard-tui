@@ -13,6 +13,7 @@ use super::tests::{ScriptedLink, link_session};
 use super::*;
 use crate::remote::link_page_calls::tests::{carried, fixture, target};
 use crate::remote::link_session_addresses::FixedLinkSessions;
+use tokio::sync::mpsc;
 
 fn newest() -> SourcePageRequest {
     SourcePageRequest {
@@ -171,14 +172,14 @@ async fn only_a_newer_connections_accepted_ticket_puts_asks_on_the_link_again() 
 #[tokio::test]
 async fn once_the_links_outputs_end_every_later_ask_fails_at_once_with_nothing_asked() {
     // Arrange: a link whose outputs end before anything is asked.
-    let (sent, mut commands) = mpsc::unbounded_channel();
-    let (outputs, handed_on) = mpsc::unbounded_channel::<GatewayOutput>();
+    let (sent, mut commands) = mpsc::channel(64);
+    let (outputs, handed_on) = mpsc::channel::<GatewayOutput>(64);
     let handed_on = stream::unfold(handed_on, |mut handed_on| async move {
         handed_on.recv().await.map(|output| (output, handed_on))
     });
     let source = LinkSessionSource::new(
         Arc::new(move |command| {
-            let _ = sent.send(command);
+            let _ = sent.try_send(command);
         }),
         handed_on,
         Arc::new(FixedLinkSessions::new([(target(), link_session())])),
@@ -259,14 +260,14 @@ async fn a_loss_right_after_the_newest_page_ends_the_observation_unavailable_wit
 async fn outputs_ending_right_after_the_newest_page_end_the_observation_unavailable() {
     // Arrange: a link whose outputs the test can end, and an observation waiting on its
     // newest page.
-    let (sent, mut commands) = mpsc::unbounded_channel();
-    let (outputs, handed_on) = mpsc::unbounded_channel::<GatewayOutput>();
+    let (sent, mut commands) = mpsc::channel(64);
+    let (outputs, handed_on) = mpsc::channel::<GatewayOutput>(64);
     let handed_on = stream::unfold(handed_on, |mut handed_on| async move {
         handed_on.recv().await.map(|output| (output, handed_on))
     });
     let source = Arc::new(LinkSessionSource::new(
         Arc::new(move |command| {
-            let _ = sent.send(command);
+            let _ = sent.try_send(command);
         }),
         handed_on,
         Arc::new(FixedLinkSessions::new([(target(), link_session())])),
@@ -283,7 +284,7 @@ async fn outputs_ending_right_after_the_newest_page_end_the_observation_unavaila
 
     // Act: the page is answered, then the link's outputs end.
     outputs
-        .send(GatewayOutput::PagePublished {
+        .try_send(GatewayOutput::PagePublished {
             request: asked.request_id,
             connection: ConnectionNumber(1),
             page: carried(&fixture("newest-page")),

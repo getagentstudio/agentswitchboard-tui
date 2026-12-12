@@ -20,6 +20,7 @@ export interface DrivingRouteContext {
   /** Absent where the screen is built without driving (read-only tests). */
   readonly driving: SessionDrivingController | undefined;
   readonly events: OpenCodeStream;
+  readonly onQueuedPromptShown?: (sessionId: string, row: SessionInboxUser) => void;
   readonly trace: CompositionTrace;
   readonly sessionAttached: (sessionId: string) => boolean;
   /** The Router item behind a user row the screen loaded for the session, if it loaded it. */
@@ -208,7 +209,10 @@ async function answerPrompt(context: DrivingRouteContext, sessionId: string, req
       } satisfies SessionInboxUser;
       // "Queued" under the TUI's own id, so its outbox settles (P10.1b), unless the Router's row
       // already took the place of the TUI's row.
-      if (answer.showQueuedRow) context.events.publishQueuedPrompt(sessionId, row);
+      if (answer.showQueuedRow) {
+        context.onQueuedPromptShown?.(sessionId, row);
+        context.events.publishQueuedPrompt(sessionId, row);
+      }
       return Response.json({ data: row });
     }
     case "askBeforeLargeSend":

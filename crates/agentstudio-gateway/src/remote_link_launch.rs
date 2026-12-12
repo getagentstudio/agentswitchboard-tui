@@ -131,7 +131,8 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
 
     let (gateway, outputs) = GatewayHandle::new(clock.clone(), NegativeControls::none());
     let (first_answer, answered) = oneshot::channel();
-    let (to_source, source_outputs) = mpsc::unbounded_channel();
+    const HANDOFF_QUEUE_CAPACITY: usize = 64;
+    let (to_source, source_outputs) = mpsc::channel(HANDOFF_QUEUE_CAPACITY);
     tokio::spawn(hand_on_outputs(outputs, to_source, first_answer));
     let directory = PeerDirectory::new();
     directory
@@ -189,7 +190,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         ReadLimits::CANDIDATE,
     )
     .await?;
-    let (refresh_now, refresh_rings) = mpsc::unbounded_channel();
+    let (refresh_now, refresh_rings) = mpsc::channel(1);
     let refreshing = match central {
         Some(reader) => {
             // Approvals are listed and answered as the signed-in person over the same
@@ -240,7 +241,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             _ = hangup.recv() => {
                 if on_central {
                     // The refresh task asks Central and prints before it presents.
-                    let _ = refresh_now.send(());
+                    let _ = refresh_now.try_send(());
                     continue;
                 }
                 match read_remote_link_config(config_path).map(|next| next.ticket_source) {
@@ -269,7 +270,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
 /// the session source.
 async fn hand_on_outputs(
     mut outputs: GatewayOutputs,
-    to_source: mpsc::UnboundedSender<GatewayOutput>,
+    to_source: mpsc::Sender<GatewayOutput>,
     first_answer: oneshot::Sender<TicketAnswer>,
 ) {
     let mut first_answer = Some(first_answer);
@@ -306,7 +307,7 @@ async fn hand_on_outputs(
         {
             let _ = waiting.send(answer);
         }
-        if to_source.send(output).is_err() {
+        if to_source.send(output).await.is_err() {
             return;
         }
     }

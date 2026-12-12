@@ -8,6 +8,7 @@ use agentstudio_link_wire::ConnectionNumber;
 use super::*;
 use crate::remote::link_page_calls::tests::{carried, fixture};
 use crate::remote::link_session_addresses::FixedLinkSessions;
+use tokio::sync::mpsc;
 
 fn target(session_id: &str) -> SessionRef {
     SessionRef {
@@ -36,21 +37,21 @@ fn focus(switch_number: u64, session_id: &str) -> ScreenFocus {
 /// A link source over two sessions, `s-a` and `s-b`, whose commands the test reads.
 struct TwoSessionLink {
     source: Arc<LinkSessionSource>,
-    commands: mpsc::UnboundedReceiver<GatewayCommand>,
-    outputs: mpsc::UnboundedSender<GatewayOutput>,
+    commands: mpsc::Receiver<GatewayCommand>,
+    outputs: mpsc::Sender<GatewayOutput>,
 }
 
 impl TwoSessionLink {
     fn new() -> Self {
-        let (sent, commands) = mpsc::unbounded_channel();
-        let (outputs, handed_on) = mpsc::unbounded_channel();
+        let (sent, commands) = mpsc::channel(64);
+        let (outputs, handed_on) = mpsc::channel(64);
         let handed_on = stream::unfold(handed_on, |mut handed_on| async move {
             handed_on.recv().await.map(|output| (output, handed_on))
         });
         let sessions = ["s-a", "s-b"].map(|name| (target(name), on_link(name)));
         let source = LinkSessionSource::new(
             Arc::new(move |command| {
-                let _ = sent.send(command);
+                let _ = sent.try_send(command);
             }),
             handed_on,
             Arc::new(FixedLinkSessions::new(sessions)),
@@ -88,7 +89,7 @@ impl TwoSessionLink {
             panic!("a page ask");
         };
         self.outputs
-            .send(GatewayOutput::PagePublished {
+            .try_send(GatewayOutput::PagePublished {
                 request: asked.request_id,
                 connection: ConnectionNumber(1),
                 page: carried(&fixture("newest-page")),
@@ -177,7 +178,7 @@ async fn reading_or_observing_another_tab_carries_the_screens_switch_and_never_t
         panic!("the observation's newest page");
     };
     link.outputs
-        .send(GatewayOutput::PagePublished {
+        .try_send(GatewayOutput::PagePublished {
             request: asked.request_id,
             connection: ConnectionNumber(1),
             page: carried(&fixture("newest-page")),

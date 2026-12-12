@@ -184,8 +184,9 @@ export function applyLiveEntryToScreenMessages(
           text: entry.text,
           description: entry.text,
         };
-  if (idx >= 0) messages[idx] = updated;
-  else messages.push(updated);
+  // OpenCode moves a delivered inbox row to its position in the live transcript.
+  if (idx >= 0) messages.splice(idx, 1);
+  messages.push(updated);
 }
 
 /**

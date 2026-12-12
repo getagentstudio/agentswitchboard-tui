@@ -205,3 +205,31 @@ describe("the --approval-status flag as the CLI reads it (main.ts, verifier V-R2
     expect(shown.map((result) => result.served.length)).toEqual([0, 0, 0]);
   });
 });
+
+test("background list results cannot clear the focused session's approval", async () => {
+  const events = new OpenCodeStream(() => {}, { directory: "/tmp/approvals" });
+  const status = createShimStatusController({ events, trace: () => {}, refusedWriteCount: () => 0 });
+  const signal = new AbortController().signal;
+  await status.focusSession(SESSION, signal);
+  const approvals = createShimApprovals({
+    gateway: {
+      list: async (id) => id === "offline"
+        ? { status: "unavailable", reason: "offline" }
+        : { status: "ready", items: id === SESSION ? [waitingApproval] : [] },
+      decide: async () => { throw new Error("unexpected decision"); },
+    },
+    scheduleSync: controlledScheduler().schedule,
+  }, { events, trace: () => {}, now: () => 0 }, status);
+  try {
+    for (const id of [SESSION, "empty", "offline"]) {
+      await approvals.controller.sync(id, signal);
+      expect(status.getStatus().approval.kind).toBe("waitingApproval");
+    }
+    await status.focusSession("empty", signal);
+    expect(status.getStatus().approval.kind).toBe("none");
+    await status.focusSession("offline", signal);
+    expect(status.getStatus().approval.kind).toBe("unavailable");
+  } finally {
+    approvals.dispose();
+  }
+});

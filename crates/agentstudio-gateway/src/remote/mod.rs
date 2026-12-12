@@ -3,6 +3,7 @@
 
 pub mod central_person_link;
 pub mod central_session_list;
+mod follow_output_queue;
 mod link_command_owner;
 mod link_command_views;
 pub mod link_follow_observations;

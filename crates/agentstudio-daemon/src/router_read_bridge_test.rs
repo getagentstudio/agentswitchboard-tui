@@ -88,6 +88,13 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+async fn next_seen(seen: &mut mpsc::UnboundedReceiver<(Method, String)>) -> (Method, String) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), seen.recv())
+        .await
+        .expect("timed out waiting for router request")
+        .expect("router request channel closed")
+}
+
 fn pin_id(number: u64) -> String {
     format!("01890f2e-7b4c-7cc0-98c4-{number:012}")
 }
@@ -184,10 +191,10 @@ async fn ten_newest_pages_release_superseded_readers_and_continue_on_the_origina
     // Act and assert each eviction before requesting the next page.
     for number in 1..=10 {
         read_page(&mut bridge, number, serde_json::json!({"kind": "newest"})).await;
-        assert_eq!(seen.recv().await.unwrap(), (Method::POST, reader(number)));
+        assert_eq!(next_seen(&mut seen).await, (Method::POST, reader(number)));
         if number > 2 {
             assert_eq!(
-                seen.recv().await.unwrap(),
+                next_seen(&mut seen).await,
                 (Method::DELETE, reader(number - 2))
             );
         }
@@ -206,11 +213,11 @@ async fn ten_newest_pages_release_superseded_readers_and_continue_on_the_origina
         } else {
             reader(pin)
         };
-        assert_eq!(seen.recv().await.unwrap(), (Method::POST, expected));
+        assert_eq!(next_seen(&mut seen).await, (Method::POST, expected));
     }
 
     bridge.connection_closed_on(LinkSerial(7));
-    let mut closed = [seen.recv().await.unwrap(), seen.recv().await.unwrap()];
+    let mut closed = [next_seen(&mut seen).await, next_seen(&mut seen).await];
     closed.sort_by(|left, right| left.1.cmp(&right.1));
     assert_eq!(
         closed,

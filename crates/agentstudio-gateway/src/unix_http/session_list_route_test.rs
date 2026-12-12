@@ -17,16 +17,16 @@ use crate::remote::central_session_list::CentralSessionListClient;
 
 /// A stand-in Central that answers every list read with two sessions and
 /// reports each path it was asked for.
-async fn stand_in_central() -> (SocketAddr, mpsc::UnboundedReceiver<String>) {
+async fn stand_in_central() -> (SocketAddr, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let (paths_tx, paths_rx) = mpsc::unbounded_channel();
+    let (paths_tx, paths_rx) = mpsc::channel(64);
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let paths_tx = paths_tx.clone();
             tokio::spawn(async move {
                 let service = service_fn(move |request: Request<Incoming>| {
-                    let _ = paths_tx.send(
+                    let _ = paths_tx.try_send(
                         request
                             .uri()
                             .path_and_query()
