@@ -37,7 +37,7 @@ import type {
   AttachedSession,
   SessionAttachmentPort,
 } from "#app/session/session-attachment";
-import { syncEverySecond } from "#app/approvals/shim-approval-routes";
+import { shimApprovalWiring } from "#app/approvals/shim-approval-routes";
 import { createLaunchArgs, createLaunchConfig } from "#app/launch/launch-config";
 import type { LaunchProfile } from "#app/launch/launch-profile";
 
@@ -297,7 +297,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         now,
         openForkedSession,
         searchReader: () => activeAttachment.searchReader,
-        approvals: port.approvals && { gateway: port.approvals, scheduleSync: syncEverySecond },
+        approvals: shimApprovalWiring(port.approvals, options.initialApprovalState),
         initialLinkState: { kind: "connected" },
         initialApprovalState: options.initialApprovalState ?? { kind: "none" },
         onPluginRpcCall: (method): void => {

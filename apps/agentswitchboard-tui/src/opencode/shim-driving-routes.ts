@@ -195,7 +195,9 @@ async function answerPrompt(context: DrivingRouteContext, sessionId: string, req
   const answer = await driving.sendPrompt({ sessionId, rowId, text: body.text, delivery });
   switch (answer.kind) {
     case "recorded": {
-      const created = context.now();
+      // The time the screen sent it, not after the Gateway answered: the queue bar (`/inbox`)
+      // and the screen's expected projection carry the same time (review R1, R53).
+      const created = answer.queuedAtMs;
       const row = {
         id: rowId,
         sessionID: sessionId,

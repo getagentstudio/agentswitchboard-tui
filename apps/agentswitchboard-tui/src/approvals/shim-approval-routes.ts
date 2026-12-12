@@ -1,4 +1,5 @@
 import type { CompositionTrace } from "#app/launch/launch-transport";
+import type { PluginApprovalState } from "#app/plugins/generated-plugin-contract";
 import type { OpenCodeStream } from "#app/opencode/open-code-stream";
 import type { ShimStatusController } from "#app/opencode/shim-status-controller";
 import { mintOperationId } from "#app/approvals/operation-id-minting";
@@ -38,6 +39,19 @@ export function syncEverySecond(tick: () => void): () => void {
   const timer = setInterval(tick, 1_000);
   timer.unref?.();
   return (): void => clearInterval(timer);
+}
+
+/**
+ * Central's approvals behind the shim, read through `gateway`. A launch that names the approval
+ * status itself (`--approval-status`) shows that status as given: Central's list is not read,
+ * so it never overwrites it (review R2).
+ */
+export function shimApprovalWiring(
+  gateway: ApprovalGatewayPort | undefined,
+  namedStatus: PluginApprovalState | undefined,
+  scheduleSync: ShimApprovalWiring["scheduleSync"] = syncEverySecond,
+): ShimApprovalWiring | undefined {
+  return gateway === undefined || namedStatus !== undefined ? undefined : { gateway, scheduleSync };
 }
 
 /** The shim's approval controller, wired to OpenCode's stream and the plugin's status line. */

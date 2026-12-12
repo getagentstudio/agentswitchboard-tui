@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { createShimApprovals } from "#app/approvals/shim-approval-routes";
+import type { WaitingRequest } from "#app/approvals/central-approval-mapping";
+import { createShimApprovals, shimApprovalWiring } from "#app/approvals/shim-approval-routes";
 import type { ApprovalGatewayPort } from "#app/approvals/session-approval-controller";
+import { syntheticOrigin } from "#app/launch/launch-transport";
+import { fakeGatewayPages } from "#app/opencode/fake-gateway-pages";
+import { createOpenCodeShimWithController } from "#app/opencode/open-code-shim";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
+import { SessionPublicationGate } from "#app/opencode/publication-gate";
 import { createShimStatusController } from "#app/opencode/shim-status-controller";
+import type { PluginApprovalState } from "#app/plugins/generated-plugin-contract";
+import { fixtureDirectory, fixtureSession, fixtureSessionId } from "#app/session/fixture-display";
 
 const SESSION = "ses_1";
 
@@ -68,5 +75,92 @@ describe("the shim's approvals end with the renderer (R51, review F3)", () => {
     expect(inFlight?.aborted).toBe(true);
     expect(gateway.reads).toHaveLength(2);
     expect(status.getStatus().approval).toEqual({ kind: "none" });
+  });
+});
+
+const waitingApproval: WaitingRequest = {
+  kind: "providerApproval",
+  requestId: "req-a",
+  title: "Run the tests",
+  description: null,
+  subject: null,
+  options: [{ id: 1, label: "Allow once", effect: "allow", lasts: "thisRequest", allowAlways: false }],
+};
+
+/**
+ * The shim as the renderer composes it: Central's list through `shimApprovalWiring`, the launch's
+ * named status (or none) on the status line. The screen reads `/permission` and one periodic
+ * re-read runs; the status line is what is left.
+ */
+async function statusAfterTheScreenReads(
+  centralWaiting: readonly WaitingRequest[],
+  namedStatus: PluginApprovalState | undefined,
+): Promise<{ readonly approval: PluginApprovalState; readonly centralReads: number }> {
+  const scheduler = controlledScheduler();
+  let centralReads = 0;
+  const central: ApprovalGatewayPort = {
+    list: async () => {
+      centralReads += 1;
+      return { status: "ready", items: centralWaiting };
+    },
+    decide: () => Promise.reject(new Error("no decision is made in this test")),
+  };
+  const events = new OpenCodeStream(() => {}, { directory: fixtureDirectory });
+  const gate = new SessionPublicationGate({
+    now: () => 0,
+    sessionId: fixtureSessionId,
+    sessionTitle: fixtureSession.title,
+    binding: { machineId: "m", consumerId: "c", linkId: "l", attachmentId: "a", historyId: "h" },
+    pageReader: fakeGatewayPages([]).reader,
+    channel: {
+      enabled: () => false,
+      emitBegin: () => {},
+      emitCheck: () => {},
+      emitStale: () => {},
+      publishLiveEvent: () => {},
+    },
+  });
+  const shim = createOpenCodeShimWithController({
+    attached: fixtureSession,
+    temporaryDirectory: "/tmp/approvals",
+    publicationGate: gate,
+    events,
+    trace: () => {},
+    approvals: shimApprovalWiring(central, namedStatus, scheduler.schedule),
+    initialApprovalState: namedStatus ?? { kind: "none" },
+  });
+  const permissions = await shim.fetch(
+    new Request(`${syntheticOrigin}/api/session/${encodeURIComponent(fixtureSessionId)}/permission`),
+  );
+  expect(permissions.status).toBe(200);
+  scheduler.tick?.();
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+  shim.dispose();
+  return { approval: shim.status.getStatus().approval, centralReads };
+}
+
+describe("a launch that names the approval status (--approval-status, review R2)", () => {
+  test("a named status is shown as given, even when Central lists nothing waiting", async () => {
+    // Arrange: Stage 1 names both statuses against a Gateway with no approvals.
+    const named: readonly PluginApprovalState[] = [
+      { kind: "waitingApproval", count: 2, message: "Waiting for 2 approval(s)" },
+      { kind: "unavailable", reason: "Central is unreachable" },
+    ];
+
+    // Act
+    const shown = await Promise.all(named.map((status) => statusAfterTheScreenReads([], status)));
+
+    // Assert
+    expect(shown.map((result) => result.approval)).toEqual([...named]);
+    expect(shown.map((result) => result.centralReads)).toEqual([0, 0]);
+  });
+
+  test("with no status named, Central's list drives the status line", async () => {
+    // Act
+    const shown = await statusAfterTheScreenReads([waitingApproval], undefined);
+
+    // Assert
+    expect(shown.approval).toEqual({ kind: "waitingApproval", count: 1, message: "Waiting for 1 approval(s)" });
+    expect(shown.centralReads).toBeGreaterThan(0);
   });
 });

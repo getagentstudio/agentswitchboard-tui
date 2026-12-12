@@ -67,18 +67,25 @@ async function until(what: string, ready: () => boolean, turns = 500): Promise<v
   throw new Error(`never happened: ${what}`);
 }
 
-async function overlayScreen() {
+async function overlayScreen(options: { readonly gatewayAnswerTakesMs?: number } = {}) {
   const central: ApprovalGatewayPort = {
     list: async () => ({ status: "ready", items: [runTests, colours] }),
     decide: async () => ({ kind: "unavailable", reason: "not answered in this test" }),
   };
+  // The screen's one clock, read by driving, the gate and the shim; it moves only when the
+  // Gateway takes time to answer.
+  let clockMs = NOW;
+  const now = (): number => clockMs;
   // The queued prompt's answer, then the rename's.
   const answers: ((commandId: string) => GatewayCommandResult)[] = [
-    (commandId) => ({
-      commandId,
-      outcome: { kind: "onRecord", receipt: 1n },
-      routerReply: { kind: "answered", ending: { kind: "queued", eventNumber: 1, order: 1, version: 1 } },
-    }),
+    (commandId) => {
+      clockMs += options.gatewayAnswerTakesMs ?? 0;
+      return {
+        commandId,
+        outcome: { kind: "onRecord", receipt: 1n },
+        routerReply: { kind: "answered", ending: { kind: "queued", eventNumber: 1, order: 1, version: 1 } },
+      };
+    },
     (commandId) => ({ commandId, outcome: { kind: "onRecord", receipt: 2n } }),
   ];
   const echoRows = new PromptEchoRows();
@@ -91,28 +98,29 @@ async function overlayScreen() {
       interrupt: async (_sessionId, request) => ({ commandId: request.requestId, outcome: { kind: "unreachable" } }),
       status: async (_sessionId, commandId) => ({ commandId, outcome: { kind: "unreachable" } }),
     },
-    clock: { now: () => NOW, callBoundPassed: () => new Promise((): void => {}) },
+    clock: { now, callBoundPassed: () => new Promise((): void => {}) },
     randomBytes: (count) => new Uint8Array(count).fill((draws += 1)),
     echoRows,
-    notify: (notice) => events.showNotice(notice, NOW),
+    notify: (notice) => events.showNotice(notice, now()),
     trace: (): void => {},
     lifetime: new AbortController().signal,
   });
 
   const checks: PluginWitnessCheckEvent[] = [];
   const stale: string[] = [];
+  const pages = fakeGatewayPages([
+    {
+      sequence: 1n,
+      event: { kind: "itemStarted", item: { itemId: "msg_router_1", kind: { kind: "userMessage" }, text: "run it" } },
+    },
+  ]);
   const gate: SessionPublicationGate = new SessionPublicationGate({
-    now: () => NOW,
+    now,
     sessionId: SESSION,
     sessionTitle: "Overlay",
     binding: { machineId: "m", consumerId: "c", linkId: "l", attachmentId: "a", historyId: "h" },
     fallbackPauseMs: 0,
-    pageReader: fakeGatewayPages([
-      {
-        sequence: 1n,
-        event: { kind: "itemStarted", item: { itemId: "msg_router_1", kind: { kind: "userMessage" }, text: "run it" } },
-      },
-    ]).reader,
+    pageReader: pages.reader,
     channel: {
       enabled: () => true,
       emitBegin: (begin) => queueMicrotask(() => gate.receiveWitnessAck({ ...begin, accepted: true })),
@@ -129,7 +137,7 @@ async function overlayScreen() {
     events,
     trace: (): void => {},
     driving,
-    now: () => NOW,
+    now,
     approvals: { gateway: central, scheduleSync: () => () => {} },
   });
   const shimFetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
@@ -214,6 +222,8 @@ async function overlayScreen() {
     expectedDigest,
     storeDigest,
     loadAndWitness,
+    /** Page reads the Gateway answered: a second one is a reload. */
+    pageReads: (): number => pages.calls.length,
     close: (): void => {
       lifetime.abort();
       shim.dispose();
@@ -255,6 +265,32 @@ describe("the screen's expected projection beside the transcript (R53, F3)", () 
       expect(screen.stale).toEqual([]);
       expect(screen.gate.isPositionFrozen()).toBe(false);
       expect(screen.gate.getConfirmedPosition()).toBe(1n);
+    } finally {
+      screen.close();
+    }
+  });
+
+  test("a queued prompt whose Gateway answer takes 17 ms is witnessed at the time the store admitted it, with no reload (review R1)", async () => {
+    // Arrange: the session opened as OpenCode opens it; the clock moves while the Gateway
+    // answers the queue request; the store learns of the prompt only from the shim's event.
+    const screen = await overlayScreen({ gatewayAnswerTakesMs: 17 });
+    try {
+      await screen.data.session.sync(SESSION);
+      await screen.data.session.pending.sync(SESSION);
+      await screen.api.session.prompt({ sessionID: SESSION, id: "msg_q1", text: "after this", delivery: "queue" });
+      await until("the store admits the queued prompt", () => screen.data.session.pending.list(SESSION).length === 1);
+
+      // Act: the newest page loads and is witnessed with no pending re-read before it.
+      await screen.loadAndWitness();
+
+      // Assert
+      expect(screen.stale).toEqual([]);
+      expect(screen.gate.isPositionFrozen()).toBe(false);
+      expect(screen.gate.getConfirmedPosition()).toBe(1n);
+      expect(screen.pageReads()).toBe(1);
+      expect(screen.expectedDigest()).toBe(screen.storeDigest());
+      // One time for the row everywhere: when the screen sent it, before the Gateway answered.
+      expect(screen.data.session.pending.list(SESSION)[0]?.time.created).toBe(NOW);
     } finally {
       screen.close();
     }
