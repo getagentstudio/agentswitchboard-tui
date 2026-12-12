@@ -11,6 +11,13 @@ export interface ScriptedRecord {
 }
 
 export interface ScriptedGatewayOptions {
+  readonly onToolCall?: (call: {
+    readonly tool: string;
+    readonly rpcId: string | number;
+    readonly args: Record<string, unknown>;
+    readonly sessionId: string;
+    readonly target: Record<string, unknown>;
+  }) => Response | Promise<Response> | undefined;
   readonly socketPath: string;
   readonly history: readonly ScriptedRecord[];
   readonly sessionHistories?: Readonly<Record<string, readonly ScriptedRecord[]>>;
@@ -48,7 +55,7 @@ function serializeWithBigInt(value: unknown): string {
   return json.replaceAll(new RegExp(`"${sentinel}(-?\\d+)${sentinel}"`, "g"), "$1");
 }
 
-function jsonRpcToolResult(id: string | number, structured: unknown): Response {
+export function jsonRpcToolResult(id: string | number, structured: unknown): Response {
   const structuredJson = serializeWithBigInt(structured);
   const body = `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"isError":false,"content":[{"type":"text","text":${JSON.stringify(structuredJson)}}],"structuredContent":${structuredJson}}}`;
   return new Response(body, { headers: { "content-type": "application/json" } });
@@ -233,6 +240,10 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
         });
       }
 
+      if (tool && options.onToolCall) {
+        const response = await options.onToolCall({ tool, rpcId, args, sessionId, target });
+        if (response instanceof Response) return response;
+      }
       return Response.json(
         { jsonrpc: "2.0", id: rpcId, error: { code: -32601, message: `Unknown tool: ${String(tool)}` } },
         { status: 400 },
