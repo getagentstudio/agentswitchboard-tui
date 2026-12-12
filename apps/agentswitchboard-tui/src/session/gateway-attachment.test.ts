@@ -7,6 +7,7 @@ import { OpenCodeStream } from "#app/opencode/open-code-stream";
 import { SessionPublicationGate } from "#app/opencode/publication-gate";
 import { fakeGatewayPages, okPageReply } from "#app/opencode/fake-gateway-pages";
 import { createGatewayAttachment } from "#app/session/gateway-attachment";
+import { fixtureSession } from "#app/session/fixture-display";
 import { SessionProjection } from "#app/session/session-projection";
 
 const target: GatewayTarget = {
@@ -29,6 +30,12 @@ function createControlledClient(...observations: readonly GatewayFrame[]): Gatew
     observe: () => Effect.succeed(feed()),
     readPage: () => Effect.succeed(okPageReply({ asOf: 1n, items: [] })),
     search: () => Effect.succeed({ kind: "ok", hits: [], truncated: false }),
+    listWaitingApprovals: () => Effect.die("unexpected listWaitingApprovals"),
+    decideApproval: () => Effect.die("unexpected decideApproval"),
+    submitCommand: () => Effect.die("unexpected submitCommand"),
+    interruptCommand: () => Effect.die("unexpected interruptCommand"),
+    commandStatus: () => Effect.die("unexpected commandStatus"),
+    readBodyRange: () => Effect.die("unexpected readBodyRange"),
     stats: () => Effect.die("stats are not part of this check"),
     focusSession: (_target, switchNumber) =>
       Effect.succeed({ accepted: true, currentSwitchNumber: BigInt(switchNumber) }),
@@ -517,4 +524,61 @@ test("F2 (R23 + R53): multi-part Router group derives real part ordinal and pres
   }
 
   sseAbort.abort();
+});
+
+async function sessionFromHistory(sessionId: string, ...titles: string[]) {
+  const history = titles.map((text, index): GatewayFrame => {
+    const sequence = BigInt(index + 1);
+    return {
+      kind: "history", cursor: cursor(sequence), rawData: "",
+      record: {
+        sequence,
+        event: {
+          kind: "sessionItem",
+          item: {
+            id: `info-${sequence}`, order: String(sequence), firstSeenAtMs: 1234 + index,
+            body: { kind: "session", body: { kind: "other", sourceKind: "sessionInfo", text } },
+          },
+        },
+      },
+    };
+  });
+  const client = createControlledClient(...history, {
+    kind: "snapshotEnd", cursor: cursor(BigInt(history.length)),
+  });
+  const port = createGatewayAttachment({
+    ...client,
+    inspect: (asked) => Effect.succeed({ ...inspection, target: asked }),
+  }, target.endpoint);
+  const admission = await port.open(sessionId);
+  if (admission.kind !== "attached") throw new Error("Expected an attachment");
+  const snapshot = (await admission.attachment.observations.getReader().read()).value;
+  admission.attachment.close();
+  if (snapshot?.kind !== "snapshot") throw new Error("Expected a snapshot");
+  return snapshot.snapshot.session;
+}
+
+test("fixture identity survives provider metadata", async () => {
+  expect(await sessionFromHistory("ses_fixture", '{"title":"Other"}')).toEqual(fixtureSession);
+});
+
+test("live identity uses the latest usable title, first timestamp and inspected endpoint", async () => {
+  const session = await sessionFromHistory(
+    "abcdefgh-live", '{"title":"Old"}', ' {"title":"  New  "}', '{"title":" "}', "invalid",
+  );
+  expect(session).toEqual({
+    id: "abcdefgh-live",
+    title: "New",
+    workspace: { directory: "/claude-local", projectId: target.endpoint.serviceId, name: "claude-local" },
+    created: 1234,
+  });
+});
+
+test("live identity without history uses the session prefix and endpoint workspace", async () => {
+  expect(await sessionFromHistory("abcdefgh-live")).toEqual({
+    id: "abcdefgh-live",
+    title: "Session abcdefgh",
+    workspace: { directory: "/claude-local", projectId: target.endpoint.serviceId, name: "claude-local" },
+    created: fixtureSession.created,
+  });
 });

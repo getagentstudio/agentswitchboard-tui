@@ -328,3 +328,34 @@ fn a_reply_that_still_holds_its_items_or_lost_some_is_refused() {
     assert!(page_outcome(whole).is_err());
     assert!(page_outcome(short).is_err());
 }
+
+#[test]
+fn driven_message_survives_page_reassembly_with_or_without_a_body_reference() {
+    for referenced in [false, true] {
+        // Arrange
+        let mut reply: serde_json::Value = serde_json::from_str(&fixture("newest-page")).unwrap();
+        let item = &mut reply["body"]["items"][0];
+        item["body"]["body"]["displayAlias"] = "msg_sender".into();
+        if referenced {
+            item["body"]["body"]["bodyRef"] = serde_json::json!({
+                "blobId": "01890f2e-7b4c-7cc0-98c4-000000000006",
+                "fullBytes": "8192",
+                "mediaType": "text/plain",
+                "name": "prompt.txt",
+                "partOrder": 0,
+                "sha256Hex": "a".repeat(64),
+            });
+        }
+        let expected = item.to_string();
+
+        // Act
+        let outcome = page_outcome(carried(&reply.to_string())).unwrap();
+
+        // Assert
+        let SourcePageOutcome::Page(page) = outcome else {
+            panic!("expected the driven message page, got {outcome:?}");
+        };
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].as_str(), expected);
+    }
+}

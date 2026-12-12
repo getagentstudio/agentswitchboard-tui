@@ -8,6 +8,30 @@ import { userRowRouterItemIds } from "#app/opencode/publication-paging";
 import { createGatewayAttachment } from "#app/session/gateway-attachment";
 import { projectRouterItemsToOpenCodeMessages, stableMessageId, userRowId } from "#app/session/item-mapping";
 
+function attachmentForFeed(feed: () => AsyncGenerator<GatewayFrame>, savedHead: string) {
+  const endpoint = { serviceId: "00000000-0000-4000-8000-000000000001", endpointId: "claude-local" };
+  const client: GatewayClient = {
+    inspect: (target) =>
+      Effect.succeed({
+        target,
+        history: "available",
+        readiness: { kind: "live", historyId: "history-1", savedHead, routerRunId: "run-1" },
+      }),
+    observe: () => Effect.succeed(feed()),
+    readPage: () => Effect.succeed(okPageReply({ asOf: 1n, items: [] })),
+    search: () => Effect.succeed({ kind: "ok", hits: [], truncated: false }),
+    listWaitingApprovals: () => Effect.die("unexpected listWaitingApprovals"),
+    decideApproval: () => Effect.die("unexpected decideApproval"),
+    submitCommand: () => Effect.die("unexpected submitCommand"),
+    interruptCommand: () => Effect.die("unexpected interruptCommand"),
+    commandStatus: () => Effect.die("unexpected commandStatus"),
+    readBodyRange: () => Effect.die("unexpected readBodyRange"),
+    stats: () => Effect.die("not part of this check"),
+    focusSession: () => Effect.die("not part of this check"),
+  };
+  return createGatewayAttachment(client, endpoint);
+}
+
 function userItem(id: string, place: number, displayAlias?: string | null): RouterItem {
   return {
     id,
@@ -66,23 +90,8 @@ describe("a user row's id on every screen and replay (R47)", () => {
     async function* feed(): AsyncGenerator<GatewayFrame> {
       yield* frames;
     }
-    const endpoint = { serviceId: "00000000-0000-4000-8000-000000000001", endpointId: "claude-local" };
-    const client: GatewayClient = {
-      inspect: (target) =>
-        Effect.succeed({
-          target,
-          history: "available",
-          readiness: { kind: "live", historyId: "history-1", savedHead: "2", routerRunId: "run-1" },
-        }),
-      observe: () => Effect.succeed(feed()),
-      readPage: () => Effect.succeed(okPageReply({ asOf: 1n, items: [] })),
-      search: () => Effect.succeed({ kind: "ok", hits: [], truncated: false }),
-      stats: () => Effect.die("not part of this check"),
-      focusSession: () => Effect.die("not part of this check"),
-    };
-
     // Act
-    const admission = await createGatewayAttachment(client, endpoint).open("ses_fixture");
+    const admission = await attachmentForFeed(feed, "2").open("ses_fixture");
     if (admission.kind !== "attached") throw new Error("Expected an attachment");
     const reader = admission.attachment.observations.getReader();
     const snapshot = (await reader.read()).value;
@@ -98,4 +107,60 @@ describe("a user row's id on every screen and replay (R47)", () => {
       event: { kind: "entry", entry: { id: "msg_second_row", routerItemId: "router-item-2" } },
     });
   });
+});
+
+test("page, snapshot and live rows omit only provider metadata and advance every cursor", async () => {
+  // Arrange
+  type SessionBody = Extract<RouterItem["body"], { kind: "session" }>["body"];
+  const bodies: SessionBody[] = [
+    { kind: "notice", text: '{"availableCommands":[{"name":"help"}]}' },
+    { kind: "other", sourceKind: "usage" },
+    { kind: "other", sourceKind: "sessionInfo", text: '{"title":"Build"}' },
+    { kind: "notice", text: "Ready" },
+    { kind: "other", sourceKind: "future_provider_card" },
+    { kind: "notice", text: '{"availableCommands":false}' },
+    { kind: "notice", text: "{invalid" },
+    { kind: "settingChange", text: "Updated" },
+    { kind: "oversizedNotice", originalKind: "message", fullBytes: "1234" },
+  ];
+  const items = bodies.map((body, index): RouterItem => ({
+    id: `note-${index}`, order: String(index + 1), firstSeenAtMs: index + 1,
+    body: { kind: "session", body },
+  }));
+  const visibleIds = items.slice(3).map((item) => stableMessageId(item.id));
+  const cursor = (sequence: bigint) => ({ epoch: 1n, sequence });
+  async function* feed(): AsyncGenerator<GatewayFrame> {
+    let sequence = 0n;
+    for (const kind of ["history", "live"] as const) {
+      for (const item of items) {
+        sequence += 1n;
+        const record: GatewayRecord = { sequence, event: { kind: "sessionItem", item } };
+        yield { kind, cursor: cursor(sequence), record, rawData: "" };
+      }
+      if (kind === "history") yield { kind: "snapshotEnd", cursor: cursor(sequence) };
+    }
+  }
+  // Act
+  const page = projectRouterItemsToOpenCodeMessages(items);
+  const admission = await attachmentForFeed(feed, String(items.length)).open("live-session");
+  if (admission.kind !== "attached") throw new Error("Expected an attachment");
+  const reader = admission.attachment.observations.getReader();
+  const snapshot = (await reader.read()).value;
+  const events = [];
+  for (const _item of items) events.push((await reader.read()).value);
+  admission.attachment.close();
+
+  // Assert
+  expect(page.map((message) => message.id)).toEqual(visibleIds);
+  expect(page[0]).toMatchObject({ text: "Ready" });
+  expect(page[1]).toMatchObject({ description: "future_provider_card" });
+  if (snapshot?.kind !== "snapshot") throw new Error("Expected a snapshot");
+  expect(snapshot.snapshot.entries.map((entry) => entry.id)).toEqual(visibleIds);
+  expect(events).toMatchObject(items.map((item, index) => ({
+    kind: "event",
+    event: {
+      cursor: cursor(BigInt(items.length + index + 1)),
+      ...(index < 3 ? { kind: "progress" } : { kind: "entry", entry: { id: stableMessageId(item.id) } }),
+    },
+  })));
 });

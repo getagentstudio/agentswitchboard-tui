@@ -109,6 +109,23 @@ pub async fn answer(shared: Arc<Shared>, request: Request<Incoming>) -> Response
     let ticket = header_text("authorization")
         .and_then(|value| value.strip_prefix("SwitchboardTicket ").map(str::to_owned))
         .and_then(|token| WorkspaceTicketBytes::new(token.into_bytes()).ok());
+    if request.method() == hyper::Method::DELETE && request.uri().path() == "/mcp/session" {
+        shared.with(|state| {
+            state.pins.retain(|_, pin| {
+                pin.reader != reader
+                    || !state
+                        .sessions
+                        .get(&pin.session_id)
+                        .and_then(|session| session.workspace)
+                        .zip(ticket.as_ref())
+                        .is_some_and(|(workspace, ticket)| state.checks.admits(ticket, workspace))
+            });
+        });
+        return Response::builder()
+            .status(204)
+            .body(Full::new(Bytes::new()).boxed())
+            .unwrap();
+    }
     // The whole request is read first, so the connection is watched for its
     // close while the answer is held.
     let body = request.into_body().collect().await.unwrap().to_bytes();

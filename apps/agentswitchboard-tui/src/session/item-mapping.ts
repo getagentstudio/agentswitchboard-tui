@@ -1,5 +1,6 @@
 import type { SessionMessageInfo } from "#opencode-client";
 import type { RouterItem } from "#gateway/contract/generated-contract";
+import { isHiddenSessionMetadataItem } from "#app/session/session-metadata-filter";
 import { decodeDecimalCursor } from "#gateway/contract/exact-u64";
 import {
   assertNever,
@@ -113,7 +114,7 @@ interface ProjectedAssistantGroup {
 }
 
 /**
- * Project an ordered list of Router v1-r4 `Item` records into OpenCode `521ceac`
+ * Project an ordered list of Router v1-r5 `Item` records into OpenCode `521ceac`
  * `SessionMessageInfo` rows, grouping assistant items by `group.id` into whole
  * assistant messages (R3, R21, R29).
  */
@@ -221,6 +222,7 @@ export function projectRouterItemsToOpenCodeMessages(
         break;
       }
       case "session": {
+        if (isHiddenSessionMetadataItem(body)) break;
         const sessionBody = body.body;
         switch (sessionBody.kind) {
           case "usage": {

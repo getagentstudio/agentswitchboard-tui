@@ -184,6 +184,11 @@
         }
       ]
     },
+    "BodyBlobId": {
+      "description": "The Router's UUIDv7 for one body kept by reference in the log's file store (R78).",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
     "BoundedText": {
       "additionalProperties": false,
       "description": "Text as reported, or its kept part with the full UTF-8 size when the producer cut it.",
@@ -556,6 +561,42 @@
       "$ref": "#/$defs/DecimalCount",
       "description": "An item's or group's fixed place, written as exact decimal text."
     },
+    "LargeBodyRef": {
+      "additionalProperties": false,
+      "description": "Where the full body of a large user message is kept (R78): its blob, type, name, size,\nhash and its order among the message's parts. A reader verifies the whole body against\nthe hash before using it (R79).",
+      "properties": {
+        "blobId": {
+          "$ref": "#/$defs/BodyBlobId"
+        },
+        "fullBytes": {
+          "$ref": "#/$defs/DecimalCount"
+        },
+        "mediaType": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "partOrder": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sha256Hex": {
+          "$ref": "#/$defs/Sha256Hex"
+        }
+      },
+      "required": [
+        "blobId",
+        "mediaType",
+        "name",
+        "fullBytes",
+        "sha256Hex",
+        "partOrder"
+      ],
+      "type": "object"
+    },
     "LineRange": {
       "additionalProperties": false,
       "description": "A nonempty range starting at a one-based line number.",
@@ -850,6 +891,11 @@
         }
       ]
     },
+    "RequestId": {
+      "description": "One idempotent caller-supplied request or operation identifier.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
     "SearchOver": {
       "enum": [
         "fileNames",
@@ -1078,6 +1124,11 @@
           "type": "object"
         }
       ]
+    },
+    "Sha256Hex": {
+      "description": "A whole body's SHA-256, as 64 lower-case hex digits.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
     },
     "StartAgainReason": {
       "description": "Why an authorized reader must take a fresh cut instead of continuing.",
@@ -1727,12 +1778,30 @@
         {
           "additionalProperties": false,
           "properties": {
+            "bodyRef": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LargeBodyRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The full body, when the message is kept by reference (R78); `text` is then\nits small preview."
+            },
+            "displayAlias": {
+              "description": "The sending screen's own row id, shown on every screen and replay and never\nused to address the message (D44).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "message",
               "type": "string"
             },
             "sender": {
-              "description": "Who sent the message. Always present; empty until senders are recorded (M4).",
+              "description": "Who sent the message. Always present; empty when no command placed it.",
               "type": "string"
             },
             "text": {
@@ -1748,8 +1817,61 @@
         }
       ]
     },
+    "WaitingPromptState": {
+      "description": "Whether a waiting prompt runs when its turn comes, or waits until someone acts.",
+      "oneOf": [
+        {
+          "const": "queued",
+          "description": "It runs, first in first out, when the running turn ends (R66).",
+          "type": "string"
+        },
+        {
+          "const": "paused",
+          "description": "It waits until someone sends it or resumes the queue: after a stop (D37), after a\nrestart (D35), or while Central cannot be asked (R70).",
+          "type": "string"
+        }
+      ]
+    },
     "WaitingPromptSummary": {
-      "not": {}
+      "additionalProperties": false,
+      "description": "A prompt waiting in the session's queue, with the id and version a change must name\n(R58, R67, R72). Read from the log at the same cut as the reply it rides in.",
+      "properties": {
+        "displayAlias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "order": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "preview": {
+          "$ref": "#/$defs/BoundedText"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "state": {
+          "$ref": "#/$defs/WaitingPromptState"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requestId",
+        "version",
+        "order",
+        "state",
+        "preview"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

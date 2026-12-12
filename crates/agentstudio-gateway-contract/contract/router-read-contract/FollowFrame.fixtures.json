@@ -4,4 +4,4 @@
 {"name":"open-text","value":{"itemId":"item-b","kind":"openText","ordinal":2,"partId":"part-1","partRevision":3,"text":{"cut":false,"text":"Hel"}}},
 {"name":"text-addition","value":{"fromByte":3,"itemId":"item-b","kind":"textAddition","ordinal":3,"partId":"part-1","partRevision":3,"text":"lo"}},
 {"name":"end","value":{"end":{"ending":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"kind":"success"},"kind":"ended","lastPosition":null},"kind":"end","ordinal":4}}
-],"revision":"session-read-contract-v1-r4"}
+],"revision":"session-read-contract-v1-r5"}
