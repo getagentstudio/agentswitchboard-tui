@@ -33,6 +33,7 @@ use crate::central_ticket_fixture::{Central, UTC_START_MS};
 use crate::cli_process_scene::{
     RunningProcess, fresh_gateway_program, peer_config, uuid_of, write_json,
 };
+use crate::fake_router_sessions::FakeSession;
 use crate::fake_session_router::{FakeSessionRouter, RouterFaults};
 use crate::gateway_socket_client::tool_call;
 use crate::live_link_scene::{FORTY, OUTCOME_LIMIT, sessions, target};
@@ -57,12 +58,24 @@ impl CentralFeedsScene {
     /// Starts Central and the Router, then the daemon on Central's Machine-Link, and waits for
     /// it to listen. `hold_ready` keeps the feed's first session from becoming whole.
     pub async fn with_daemon(hold_ready: bool) -> Self {
+        Self::start_daemon(hold_ready, sessions(), None).await
+    }
+
+    pub async fn with_session_log(path: PathBuf, fixture_sessions: Vec<FakeSession>) -> Self {
+        Self::start_daemon(false, fixture_sessions, Some(path)).await
+    }
+
+    async fn start_daemon(
+        hold_ready: bool,
+        fixture_sessions: Vec<FakeSession>,
+        session_log_path: Option<PathBuf>,
+    ) -> Self {
         let central = Arc::new(Central::new());
         let guard = TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS);
         let router_clock: Arc<dyn LinkClock> = Arc::new(TokioLinkClock::starting_now(UTC_START_MS));
-        let fixture_sessions = sessions();
         let session_workspaces: BTreeMap<String, Uuid> = fixture_sessions
             .iter()
+            .filter(|_| session_log_path.is_none())
             .filter_map(|session| {
                 Some((
                     session.session_id.clone(),
@@ -111,11 +124,18 @@ impl CentralFeedsScene {
             key_set_generation: None,
             verifying_keys: None,
             authority_fence: None,
+            session_log_path,
             sessions: session_workspaces,
             utc_origin_unix_ms: Some(UTC_START_MS),
         };
         let daemon_config_path = directory.path().join("daemon.json");
-        write_json(&daemon_config_path, &daemon_config);
+        if daemon_config.session_log_path.is_some() {
+            let mut config = serde_json::to_value(&daemon_config).unwrap();
+            config.as_object_mut().unwrap().remove("sessions");
+            write_json(&daemon_config_path, &config);
+        } else {
+            write_json(&daemon_config_path, &daemon_config);
+        }
         let mut daemon = RunningProcess::spawn(
             "agentstudio-daemon",
             Path::new(env!("CARGO_BIN_EXE_agentstudio-daemon")),
@@ -196,16 +216,18 @@ impl CentralFeedsScene {
     /// Both processes up: the daemon's feed whole, the gateway serving on its socket.
     pub async fn serving() -> Self {
         let mut scene = Self::with_daemon(false).await;
+        scene.start_gateway().await;
         scene
-            .daemon
-            .printed("daemon-central-authority-ready", &scene.guard)
+    }
+
+    pub async fn start_gateway(&mut self) {
+        self.daemon
+            .printed("daemon-central-authority-ready", &self.guard)
             .await;
-        let guard = scene.guard;
-        scene
-            .launch_gateway()
+        let guard = self.guard;
+        self.launch_gateway()
             .line_starting("gateway-ready socket=", &guard)
             .await;
-        scene
     }
 
     /// Bounds `work` by the guard, so a hang fails.

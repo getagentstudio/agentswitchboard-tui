@@ -1,12 +1,12 @@
-//! `session_list` answered from Central's person session list (`sessions/DEL-22`, R38): one
-//! `listPersonSessions` call over the Person-Link, never the link to the daemon. Each answer
+//! `session_list` answered from Central's person session list (`sessions/DEL-22`, R38) over
+//! the Person-Link, never the link to the daemon. Each answer
 //! also refreshes the link's addresses, so a read names each session's attachment as Central
 //! knows it now.
 //!
-//! One page is read (Central's page is at most 100 sessions). The screen's reply shape has
-//! no field to say more pages follow; a list with a page after it is taken as partial, so it
-//! updates the sessions it names without dropping the others.
+//! Only a complete, unfiltered walk can evict addresses. A repeated cursor or the page
+//! limit ends the walk with the sessions seen so far.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use agentstudio_gateway_contract::session_contract::EndpointRef;
@@ -20,6 +20,9 @@ use tokio_util::sync::CancellationToken;
 use super::central_person_link::{CentralPersonLinkClient, PersonLinkError};
 use super::central_session_list::{CentralListError, CentralSessionListSource};
 use super::link_session_addresses::ReplaceableLinkSessions;
+
+/// Bounds each refresh to at most 3,200 summaries at Central's page limit.
+pub const MAX_SESSION_PAGES: usize = 32;
 
 /// Central's person session list for the far Mac at `endpoint`.
 pub struct PersonLinkSessionList {
@@ -54,23 +57,44 @@ impl PersonLinkSessionList {
             .transpose()
             .map_err(|_| CentralListError::MalformedReply)?;
         let unfiltered = title_contains.is_none();
-        let page = self
-            .client
-            .list_person_sessions(title_contains)
-            .await
-            .map_err(|error| match error {
-                PersonLinkError::CallRefused(kind) => CentralListError::Refused(kind),
-                other => CentralListError::Unreachable(other.to_string()),
-            })?;
+        let mut collected = Vec::new();
+        let mut seen_addresses = HashSet::new();
+        let mut seen_cursors = Vec::new();
+        let mut cursor = None;
+        let mut reached_end = false;
+        for _ in 0..MAX_SESSION_PAGES {
+            let page = self
+                .client
+                .list_person_sessions_after(title_contains.clone(), cursor)
+                .await
+                .map_err(|error| match error {
+                    PersonLinkError::CallRefused(kind) => CentralListError::Refused(kind),
+                    other => CentralListError::Unreachable(other.to_string()),
+                })?;
+            for summary in page.sessions {
+                let address = &summary.read_address;
+                if seen_addresses.insert((address.machine_id.clone(), address.session_id.clone())) {
+                    collected.push(summary);
+                }
+            }
+            let Some(next) = page.next else {
+                reached_end = true;
+                break;
+            };
+            if seen_cursors.contains(&next) {
+                break;
+            }
+            seen_cursors.push(next.clone());
+            cursor = Some(next);
+        }
         self.addresses.replace_from_summaries(
             &self.endpoint,
             &self.machine_id,
-            &page.sessions,
-            unfiltered && page.next.is_none(),
+            &collected,
+            unfiltered && reached_end,
         );
         Ok(SessionListReply {
-            sessions: page
-                .sessions
+            sessions: collected
                 .iter()
                 .map(|summary| ListedSession {
                     machine_id: summary.read_address.machine_id.to_string(),
@@ -100,3 +124,7 @@ impl CentralSessionListSource for PersonLinkSessionList {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "person_link_session_list_test.rs"]
+mod tests;

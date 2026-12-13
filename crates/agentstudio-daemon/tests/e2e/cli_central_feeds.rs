@@ -348,3 +348,186 @@ async fn cli_central_sighup_reloads_rotated_machine_and_person_tokens_and_refuse
     println!("TOTAL_LEAKS={leaks} lines={}", lines.len());
     assert_eq!(leaks, 0);
 }
+
+fn register_binding(
+    log: &rusqlite::Connection,
+    session: &crate::fake_router_sessions::FakeSession,
+) {
+    let id = &session.session_id;
+    log.execute(
+        "INSERT INTO session_headers (session_log_id, session_key, workspace_id, agent_session_id,
+         current_history_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 1, 1)",
+        rusqlite::params![
+            session.history_id.to_string(),
+            format!("mac/fixture/{id}"),
+            session.workspace.map(|workspace| workspace.to_string()),
+            id,
+            session.history_id.to_string(),
+        ],
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_central_session_log_discovers_new_sessions_and_multi_page_list_without_sighup() {
+    use crate::fake_router_sessions::{FakeSession, SessionKeeping};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("session-log.sqlite");
+    let log = rusqlite::Connection::open(&path).unwrap();
+    log.execute_batch(
+        "PRAGMA journal_mode = WAL;
+        CREATE TABLE session_headers (
+            session_log_id TEXT PRIMARY KEY NOT NULL,
+            session_key TEXT NOT NULL UNIQUE,
+            central_session_id TEXT,
+            workspace_id TEXT,
+            agent_kind TEXT,
+            agent_session_id TEXT,
+            current_history_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );",
+    )
+    .unwrap();
+    let initial = FakeSession::new("s-initial", 1, Some(workspace(0)), SessionKeeping::Saved, 1);
+    let local = FakeSession::new("s-local", 2, None, SessionKeeping::Saved, 1);
+    register_binding(&log, &initial);
+    register_binding(&log, &local);
+    // The fake HTTP server fixes its addresses at bind. Reserve an empty history and
+    // publish its first event only after the two processes are serving.
+    let dynamic = FakeSession::new("s-dynamic", 3, Some(workspace(0)), SessionKeeping::Saved, 0);
+    let mut scene = CentralFeedsScene::with_session_log(
+        path.clone(),
+        vec![initial.clone(), local.clone(), dynamic.clone()],
+    )
+    .await;
+    {
+        // A stale Central listing must never override a local-only Router binding.
+        let mut record = scene.feeds.record.lock().unwrap();
+        let mut stale = local;
+        stale.workspace = Some(workspace(0));
+        record.sessions = vec![initial, stale];
+        record.page_size = Some(1);
+    }
+    scene.start_gateway().await;
+    let guard = scene.guard;
+    let listed = scene.call("session_list", json!({})).await;
+    let listed_row = |id: &str| {
+        json!({
+            "machineId": scene.central.machine_text(), "sessionId": id, "title": id,
+        })
+    };
+    assert_eq!(
+        listed["sessions"],
+        json!([listed_row("s-initial"), listed_row("s-local")])
+    );
+    assert_eq!(scene.feeds.record.lock().unwrap().list_calls, 4);
+    assert_eq!(read_newest(&scene, "s-initial").await["kind"], "ok");
+    let calls = scene.router.snapshot().calls.len();
+    assert!(calls > 0);
+    let denied = read_newest(&scene, "s-local").await;
+    assert_eq!(denied["kind"], "notFound", "{denied}");
+    assert_eq!(scene.router.snapshot().calls.len(), calls);
+
+    // No signal or restart. Central learns the new address and the Router commits the binding.
+    let item = message_item(1, "created after startup");
+    scene.router.append("s-dynamic", item.clone());
+    register_binding(&log, &dynamic);
+    scene.feeds.record.lock().unwrap().sessions.push(dynamic);
+    let updated = scene.call("session_list", json!({})).await;
+    assert_eq!(
+        updated["sessions"],
+        json!([
+            listed_row("s-initial"),
+            listed_row("s-local"),
+            listed_row("s-dynamic")
+        ])
+    );
+    assert_eq!(scene.feeds.record.lock().unwrap().list_calls, 7);
+    let live = read_newest(&scene, "s-dynamic").await;
+    assert_eq!(live["kind"], "ok", "{live}");
+    assert_eq!(live["page"]["messages"][0]["items"][0], json!(item));
+
+    scene.reload_daemon(|config| config.session_log_path = Some(path.with_extension("other")));
+    assert_eq!(
+        scene
+            .daemon
+            .line_starting("daemon-reload-refused reason=", &guard)
+            .await,
+        "the session log path changed"
+    );
+    assert_eq!(read_newest(&scene, "s-dynamic").await["kind"], "ok");
+    assert_eq!(
+        scene
+            .router
+            .snapshot()
+            .calls_of("page")
+            .iter()
+            .filter(|call| { call.session_id.as_deref() == Some("s-dynamic") && call.admitted })
+            .count(),
+        2
+    );
+
+    scene.gateway().signal(Signal::TERM);
+    assert!(scene.gateway().exit_status(&guard).await.success());
+    scene.daemon.signal(Signal::TERM);
+    assert!(scene.daemon.exit_status(&guard).await.success());
+    let gateway = scene.gateway.as_ref().unwrap();
+    let record = scene.feeds.record.lock().unwrap();
+    assert_eq!(record.issued_tokens.len(), 1);
+    assert_eq!(record.sync_ids.len(), 1);
+    let leaks = scene
+        .daemon
+        .seen
+        .iter()
+        .chain(&gateway.seen)
+        .filter(|line| {
+            [MACHINE_TOKEN, PERSON_BEARER]
+                .into_iter()
+                .chain(record.issued_tokens.iter().map(String::as_str))
+                .any(|secret| line.contains(secret))
+        })
+        .count();
+    println!(
+        "TOTAL_LEAKS={leaks} lines={}",
+        scene.daemon.seen.len() + gateway.seen.len()
+    );
+    assert_eq!(leaks, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_serves_new_reads_during_a_bearer_reload_behind_a_held_list() {
+    let mut scene = CentralFeedsScene::serving().await;
+    let guard = scene.guard;
+    let (entered, release) = scene.feeds.hold_next_list();
+    let socket = scene.socket.clone();
+    let listing = tokio::spawn(async move {
+        crate::gateway_socket_client::tool_call(&socket, "session_list", json!({})).await
+    });
+    scene
+        .bounded("Central received the list", entered)
+        .await
+        .unwrap();
+
+    // Wait for the signal handler itself before connecting a new Unix client.
+    scene.gateway().signal(Signal::HUP);
+    scene
+        .gateway()
+        .line_starting("gateway-central-bearer-reload-queued", &guard)
+        .await;
+    let page = read_newest(&scene, FORTY).await;
+    assert_eq!(page["kind"], "ok");
+    assert!(!listing.is_finished());
+    assert_eq!(scene.feeds.record.lock().unwrap().ticket_calls, 1);
+
+    release.send(()).unwrap();
+    let (_, reply) = scene.bounded("held list", listing).await.unwrap();
+    assert!(reply["result"]["structuredContent"]["sessions"].is_array());
+    scene
+        .gateway()
+        .line_starting("gateway-link ticket-accepted grant_generation=", &guard)
+        .await;
+    assert_eq!(scene.feeds.record.lock().unwrap().ticket_calls, 2);
+    every_line_printed(&mut scene).await;
+}

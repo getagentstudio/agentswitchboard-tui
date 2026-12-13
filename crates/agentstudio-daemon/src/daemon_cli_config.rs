@@ -7,12 +7,12 @@
 //! live; the daemon starts fenced and admits nothing until the feed's first session is whole.
 //! Otherwise the staged stand-in: Central's ticket keys (`key_set_generation`,
 //! `verifying_keys`) and the feed's fences (`authority_fence`) are given in this file and the
-//! fences are read again on `SIGHUP`. The session to workspace table is in this file either
-//! way and is read again on `SIGHUP`. The file names the private key's path, never its bytes.
+//! fences are read again on `SIGHUP`. Session bindings come from the Router's session log or
+//! a static table reloaded on `SIGHUP`. The file names the private key's path, never its bytes.
 //!
 //! Untrusted text is parsed here, where it enters: unknown fields are refused, every id must
 //! be a UUIDv7, every path absolute, every key exactly an ML-DSA-65 public key, and the link's
-//! URL and token what Central's gate reads. Nothing the daemon reads is defaulted.
+//! URL and token what Central's gate reads. An omitted session table grants no access.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -60,7 +60,11 @@ pub struct DaemonCliConfig {
     /// Stand-in: the authority feed's fences, read again on `SIGHUP`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority_fence: Option<AuthorityFenceConfig>,
-    /// Session id to the workspace it belongs to; a session not listed is read by no one.
+    /// The Router's read-only session log. Mutually exclusive with a nonempty sessions map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_log_path: Option<PathBuf>,
+    /// Static session bindings for launches without a Router log.
+    #[serde(default)]
     pub sessions: BTreeMap<String, Uuid>,
     /// The UTC reading, in Unix milliseconds, the process's one clock starts at. Absent, the
     /// clock reads the system clock once at launch.
@@ -133,6 +137,13 @@ pub enum DaemonAuthoritySource {
     CentralMachineLink(MachineLinkSettings),
 }
 
+/// The single source of session membership for this daemon's lifetime.
+#[derive(Clone, Debug)]
+pub enum DaemonSessionWorkspaceSource {
+    ConfigSessions(FixedSessionWorkspaces),
+    SessionLog(PathBuf),
+}
+
 /// The checked launch settings.
 #[derive(Clone, Debug)]
 pub struct DaemonLaunch {
@@ -144,8 +155,7 @@ pub struct DaemonLaunch {
     pub certificate: PathBuf,
     pub private_key: PathBuf,
     pub authority: DaemonAuthoritySource,
-    /// Read again on `SIGHUP`.
-    pub sessions: FixedSessionWorkspaces,
+    pub session_workspaces: DaemonSessionWorkspaceSource,
     pub utc_origin_unix_ms: Option<u64>,
 }
 
@@ -198,6 +208,8 @@ pub enum DaemonConfigError {
         "give either central_authority_link or all of key_set_generation, verifying_keys and authority_fence"
     )]
     AuthoritySourceAmbiguous,
+    #[error("give either session_log_path or sessions, not both")]
+    SessionWorkspaceSourceAmbiguous,
     #[error("central_authority_link: {0}")]
     MachineLink(#[from] MachineLinkSettingError),
 }
@@ -219,6 +231,13 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
             .ok_or(DaemonConfigError::PathNotAbsolute { field })
     };
     let authority = authority_source(&config)?;
+    let session_workspaces = match config.session_log_path {
+        Some(_) if !config.sessions.is_empty() => {
+            return Err(DaemonConfigError::SessionWorkspaceSourceAmbiguous);
+        }
+        Some(path) => DaemonSessionWorkspaceSource::SessionLog(absolute(path, "session_log_path")?),
+        None => DaemonSessionWorkspaceSource::ConfigSessions(parse_sessions(&config.sessions)?),
+    };
     Ok(DaemonLaunch {
         bind: config.bind,
         router: config.router,
@@ -232,7 +251,7 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
         certificate: absolute(config.cert_pem_path, "cert_pem_path")?,
         private_key: absolute(config.key_pem_path, "key_pem_path")?,
         authority,
-        sessions: sessions(&config.sessions)?,
+        session_workspaces,
         utc_origin_unix_ms: config.utc_origin_unix_ms,
     })
 }
@@ -360,7 +379,9 @@ fn fence(config: &AuthorityFenceConfig) -> Result<AuthorityFenceState, DaemonCon
     Ok(fence)
 }
 
-fn sessions(table: &BTreeMap<String, Uuid>) -> Result<FixedSessionWorkspaces, DaemonConfigError> {
+fn parse_sessions(
+    table: &BTreeMap<String, Uuid>,
+) -> Result<FixedSessionWorkspaces, DaemonConfigError> {
     let by_session = table
         .iter()
         .map(|(session_id, workspace_id)| {

@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use central_link_protocol::person_link_rpc::{
     IssueMachineCapabilityTicketResult, IssueMachineCapabilityTicketRpc,
-    IssuedMachineCapabilityTicket, ListPersonSessionsRpc, PersonSessionPage,
+    IssuedMachineCapabilityTicket, ListPersonSessionsRpc, PersonSessionCursor, PersonSessionPage,
 };
 use central_link_protocol::ticket_authority_feed::{
     AuthorityDelta, AuthorityFloor, PublishedKeyState, PublishedTicketKey, RevocationPush,
@@ -35,7 +35,7 @@ use hyper::StatusCode;
 use hyper::header::{AUTHORIZATION, HeaderValue, ORIGIN, SEC_WEBSOCKET_PROTOCOL};
 use serde_json::json;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -58,6 +58,9 @@ struct Credentials {
 /// What Central keeps and has seen.
 #[derive(Default)]
 pub struct CentralRecord {
+    hold_list: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    pub sessions: Vec<FakeSession>,
+    pub page_size: Option<usize>,
     pub refused_upgrades: usize,
     pub person_upgrades: usize,
     pub sync_ids: Vec<String>,
@@ -91,6 +94,14 @@ impl Drop for CentralLinkFixture {
 }
 
 impl CentralLinkFixture {
+    /// Signal when the next list owns the socket and wait for the test to release its reply.
+    pub fn hold_next_list(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, waiting) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        self.record.lock().unwrap().hold_list = Some((entered, released));
+        (waiting, release)
+    }
+
     /// Serves both routes; `hold_ready` withholds `RevocationSyncReady` until released.
     pub async fn start(
         central: Arc<Central>,
@@ -100,6 +111,7 @@ impl CentralLinkFixture {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let record = Arc::new(Mutex::new(CentralRecord {
+            sessions,
             ticket_epoch: 1,
             ..CentralRecord::default()
         }));
@@ -113,7 +125,6 @@ impl CentralLinkFixture {
         let served = Served {
             accepted,
             central,
-            sessions: Arc::new(sessions),
             record: record.clone(),
             push_queue,
             ready_released,
@@ -175,7 +186,6 @@ impl CentralLinkFixture {
 struct Served {
     accepted: watch::Receiver<Credentials>,
     central: Arc<Central>,
-    sessions: Arc<Vec<FakeSession>>,
     record: Arc<Mutex<CentralRecord>>,
     push_queue: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<AuthorityDelta>>>,
     ready_released: watch::Receiver<bool>,
@@ -383,6 +393,13 @@ impl Served {
             else {
                 continue;
             };
+            if matches!(request.as_ref(), CentralCall::ListPersonSessions(_)) {
+                let hold = self.record.lock().unwrap().hold_list.take();
+                if let Some((entered, release)) = hold {
+                    let _ = entered.send(());
+                    let _ = release.await;
+                }
+            }
             let result = Box::new(TypedCallResult::Answered {
                 reply: self.answer(&request),
             });
@@ -409,7 +426,7 @@ impl Served {
                     .map(|title| title.as_str());
                 // Central lists only sessions registered in a workspace.
                 let sessions: Vec<_> = (0_u16..)
-                    .zip(self.sessions.iter())
+                    .zip(record.sessions.iter())
                     .filter_map(|(index, session)| {
                         let title = listed_title(&session.session_id);
                         let readable = filter.is_none_or(|words| {
@@ -431,8 +448,29 @@ impl Served {
                         })
                     })
                     .collect();
-                let page: PersonSessionPage =
+                let mut page: PersonSessionPage =
                     serde_json::from_value(json!({ "sessions": sessions, "next": null })).unwrap();
+                if let Some(cursor) = &envelope.body.after {
+                    let index = page
+                        .sessions
+                        .iter()
+                        .position(|row| {
+                            row.central_session_id == cursor.central_session_id
+                                && row.registered_at == cursor.registered_at
+                        })
+                        .expect("cursor must name the last session of the previous page");
+                    page.sessions.drain(..=index);
+                }
+                if let Some(limit) = record.page_size
+                    && page.sessions.len() > limit
+                {
+                    page.sessions.truncate(limit);
+                    let last = page.sessions.last().unwrap();
+                    page.next = Some(PersonSessionCursor {
+                        registered_at: last.registered_at.clone(),
+                        central_session_id: last.central_session_id.clone(),
+                    });
+                }
                 ListPersonSessionsRpc::reply(fleet_rpc_envelope(envelope.target.clone(), page))
             }
             CentralCall::IssueMachineCapabilityTicket(envelope) => {

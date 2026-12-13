@@ -30,7 +30,7 @@ use agentstudio_link_quiche::{
     PeerDirectory, SystemLinkClock, TokioLinkClock, WindowProfile, connect_gateway_introduced,
 };
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::approvals::central_approval_source::CentralPersonLinkApprovalSource;
@@ -39,7 +39,7 @@ use crate::remote::central_session_list::CentralSessionListClient;
 use crate::remote::link_session_addresses::{LinkSessionAddresses as _, ReplaceableLinkSessions};
 use crate::remote::link_session_source::LinkSessionSource;
 use crate::remote::person_link_session_list::PersonLinkSessionList;
-use crate::remote::person_link_settings::PersonLinkUrl;
+use crate::remote::person_link_settings::{PersonBearerToken, PersonLinkUrl};
 use crate::remote::person_link_ticket_refresh::{TicketScope, keep_ticket_fresh};
 use crate::remote::remote_cli_config::{
     GatewayTicketSource, RemoteLinkLaunch, read_remote_link_config,
@@ -196,10 +196,8 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
     )
     .await?;
     let (refresh_now, refresh_rings) = mpsc::channel(1);
-    let on_central = central
-        .as_ref()
-        .map(|reader| (reader.client.clone(), reader.url.clone()));
-    let _refreshing = match central {
+    let mut reload_seq: u64 = 0;
+    let on_central = match central {
         Some(reader) => {
             // Approvals are listed and answered as the signed-in person over the same
             // Person-Link, never over the link (R51).
@@ -222,15 +220,23 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
                 Err(error) => eprintln!("gateway-session-list-unread reason={error}"),
             }
             server = server.with_central_session_list(list);
+            let (reload_tx, reload_rx) =
+                watch::channel::<(u64, Option<PersonBearerToken>)>((0, None));
+            let reloader = OwnedTask(tokio::spawn(run_central_bearer_reloader(
+                reader.client.clone(),
+                reload_rx,
+                refresh_now.clone(),
+            )));
             let presenter = gateway.clone();
-            Some(OwnedTask(tokio::spawn(keep_ticket_fresh(
+            let refreshing = OwnedTask(tokio::spawn(keep_ticket_fresh(
                 reader.client,
                 clock.clone(),
                 reader.scope,
                 reader.expires_at_ms,
                 refresh_rings,
                 move |ticket| presenter.send(GatewayCommand::RefreshWorkspaceTicket(ticket)),
-            ))))
+            )));
+            Some((reader.url, reload_tx, reloader, refreshing))
         }
         None => {
             if let Some(address) = central_session_list {
@@ -248,15 +254,15 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             _ = hangup.recv() => {
                 let source = read_remote_link_config(config_path).map(|next| next.ticket_source);
                 match (&on_central, source) {
-                    (Some((client, url)), Ok(GatewayTicketSource::CentralPersonLink { settings, .. })) => {
+                    (Some((url, reload_tx, _, _)), Ok(GatewayTicketSource::CentralPersonLink { settings, .. })) => {
                         if settings.url != *url {
                             eprintln!("gateway-ticket-refresh-refused reason=the central link target changed");
                             continue;
                         }
-                        if client.update_bearer(settings.bearer).await {
-                            eprintln!("gateway-central-bearer-reloaded");
+                        reload_seq = reload_seq.wrapping_add(1);
+                        if reload_tx.send((reload_seq, Some(settings.bearer))).is_ok() {
+                            eprintln!("gateway-central-bearer-reload-queued");
                         }
-                        let _ = refresh_now.try_send(());
                     }
                     (None, Ok(GatewayTicketSource::ConfigFile(ticket))) => {
                         // Printed before the send, so the daemon's answer never precedes it.
@@ -276,6 +282,24 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
     stop.cancel();
     serving.await?;
     Ok(())
+}
+
+/// Only this task waits for an in-flight call to release the Person-Link socket.
+/// Newer requests replace pending ones while the gateway keeps serving.
+async fn run_central_bearer_reloader(
+    client: Arc<CentralPersonLinkClient>,
+    mut updates: watch::Receiver<(u64, Option<PersonBearerToken>)>,
+    refresh_now: mpsc::Sender<()>,
+) {
+    while updates.changed().await.is_ok() {
+        let next = updates.borrow_and_update().1.clone();
+        if let Some(bearer) = next {
+            if client.update_bearer(bearer).await {
+                eprintln!("gateway-central-bearer-reloaded");
+            }
+            let _ = refresh_now.try_send(());
+        }
+    }
 }
 
 /// Reads the link's outputs for the life of the process: names each link event on stderr,
