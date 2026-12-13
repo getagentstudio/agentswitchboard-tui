@@ -6,8 +6,9 @@
 //!
 //! With `central_person_link` the ticket is Central's (`sessions/DEL-23`): asked for over the
 //! Person-Link before the dial (a refusal or no answer ends the process before it binds),
-//! asked for again before each expiry on the process's one clock, and on `SIGHUP`; each is
-//! presented on the live connection. The session list is Central's `listPersonSessions`
+//! asked for again before each expiry on the process's one clock, and on `SIGHUP` after
+//! reloading the bearer for the original URL. Each ticket is presented on the live connection.
+//! The session list is Central's `listPersonSessions`
 //! (`sessions/DEL-22`), read once at startup and again on every `session_list`, and each read
 //! refreshes the link's addresses. Without it, the staged stand-in: the config's ticket, read
 //! again on `SIGHUP`, and the config's session table.
@@ -38,6 +39,7 @@ use crate::remote::central_session_list::CentralSessionListClient;
 use crate::remote::link_session_addresses::{LinkSessionAddresses as _, ReplaceableLinkSessions};
 use crate::remote::link_session_source::LinkSessionSource;
 use crate::remote::person_link_session_list::PersonLinkSessionList;
+use crate::remote::person_link_settings::PersonLinkUrl;
 use crate::remote::person_link_ticket_refresh::{TicketScope, keep_ticket_fresh};
 use crate::remote::remote_cli_config::{
     GatewayTicketSource, RemoteLinkLaunch, read_remote_link_config,
@@ -57,6 +59,7 @@ enum TicketAnswer {
 /// Central's Person-Link for this run, once its first ticket is in hand.
 struct CentralReader {
     client: Arc<CentralPersonLinkClient>,
+    url: PersonLinkUrl,
     scope: TicketScope,
     expires_at_ms: u64,
 }
@@ -101,6 +104,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             settings,
             workspace_ids,
         } => {
+            let url = settings.url.clone();
             let client = Arc::new(CentralPersonLinkClient::new(settings, clock.clone()));
             let scope = TicketScope {
                 machine_id: central_machine_id.clone(),
@@ -122,6 +126,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             eprintln!("gateway-central-ticket-issued");
             let reader = CentralReader {
                 client,
+                url,
                 scope,
                 expires_at_ms: issued.expires_at_ms,
             };
@@ -191,7 +196,10 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
     )
     .await?;
     let (refresh_now, refresh_rings) = mpsc::channel(1);
-    let refreshing = match central {
+    let on_central = central
+        .as_ref()
+        .map(|reader| (reader.client.clone(), reader.url.clone()));
+    let _refreshing = match central {
         Some(reader) => {
             // Approvals are listed and answered as the signed-in person over the same
             // Person-Link, never over the link (R51).
@@ -231,7 +239,6 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             None
         }
     };
-    let on_central = refreshing.is_some();
     let stop = CancellationToken::new();
     let serving = server.serve(stop.clone());
     tokio::pin!(serving);
@@ -239,21 +246,27 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         tokio::select! {
             result = &mut serving => return result.map_err(Into::into),
             _ = hangup.recv() => {
-                if on_central {
-                    // The refresh task asks Central and prints before it presents.
-                    let _ = refresh_now.try_send(());
-                    continue;
-                }
-                match read_remote_link_config(config_path).map(|next| next.ticket_source) {
-                    Ok(GatewayTicketSource::ConfigFile(ticket)) => {
+                let source = read_remote_link_config(config_path).map(|next| next.ticket_source);
+                match (&on_central, source) {
+                    (Some((client, url)), Ok(GatewayTicketSource::CentralPersonLink { settings, .. })) => {
+                        if settings.url != *url {
+                            eprintln!("gateway-ticket-refresh-refused reason=the central link target changed");
+                            continue;
+                        }
+                        if client.update_bearer(settings.bearer).await {
+                            eprintln!("gateway-central-bearer-reloaded");
+                        }
+                        let _ = refresh_now.try_send(());
+                    }
+                    (None, Ok(GatewayTicketSource::ConfigFile(ticket))) => {
                         // Printed before the send, so the daemon's answer never precedes it.
                         eprintln!("gateway-ticket-refresh-sent");
                         gateway.send(GatewayCommand::RefreshWorkspaceTicket(ticket));
                     }
-                    Ok(GatewayTicketSource::CentralPersonLink { .. }) => {
+                    (_, Ok(_)) => {
                         eprintln!("gateway-ticket-refresh-refused reason=the ticket source changed");
                     }
-                    Err(error) => eprintln!("gateway-ticket-refresh-refused reason={error}"),
+                    (_, Err(error)) => eprintln!("gateway-ticket-refresh-refused reason={error}"),
                 }
             },
             _ = terminate.recv() => break,

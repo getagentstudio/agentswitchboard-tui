@@ -9,16 +9,16 @@
 //! reason=<why>` each time one ends (fenced again until the next is whole). Without it, the
 //! keys and fences are the config's own, the staged stand-in.
 //!
-//! `SIGHUP` reads the config again and replaces the session table, and, on the stand-in, the
-//! fences too; a config that no longer parses, or names another authority source, leaves
-//! everything as it was. `SIGTERM` and `SIGINT` end the process. Nothing it prints carries a
+//! `SIGHUP` reloads sessions and the machine token for the next dial, or the stand-in's
+//! fences. A malformed config or a different source or link target leaves everything as
+//! it was. `SIGTERM` and `SIGINT` end the process. Nothing it prints carries a
 //! key, a ticket or the machine token.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agentstudio_daemon::central_machine_link::run_central_machine_link;
+use agentstudio_daemon::central_machine_link::run_central_machine_link_with_updates;
 use agentstudio_daemon::daemon_bridge_server::{DaemonBridgeConfig, DaemonBridgeServer};
 use agentstudio_daemon::daemon_cli_config::{DaemonAuthoritySource, read_daemon_config};
 use agentstudio_daemon::session_workspace_directory::ReplaceableSessionWorkspaces;
@@ -60,14 +60,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         key_set,
         fence,
     );
-    let on_central_link = matches!(
-        launch.authority,
-        DaemonAuthoritySource::CentralMachineLink(_)
-    );
-    let _feed = match launch.authority.clone() {
-        DaemonAuthoritySource::CentralMachineLink(settings) => Some(FeedTask(tokio::spawn(
-            run_central_machine_link(settings, authority.clone(), |event| eprintln!("{event}")),
-        ))),
+    let central = match launch.authority {
+        DaemonAuthoritySource::CentralMachineLink(initial) => {
+            let initial_url = initial.url.clone();
+            let initial_target = initial.target_machine_id.clone();
+            let (tx, rx) = tokio::sync::watch::channel(initial);
+            let feed = FeedTask(tokio::spawn(run_central_machine_link_with_updates(
+                rx,
+                authority.clone(),
+                |event| eprintln!("{event}"),
+            )));
+            Some((initial_url, initial_target, tx, feed))
+        }
         DaemonAuthoritySource::ConfigFile { .. } => None,
     };
     let directory = ReplaceableSessionWorkspaces::new(launch.sessions);
@@ -91,12 +95,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         tokio::select! {
             _ = hangup.recv() => match read_daemon_config(&path) {
-                Ok(next) => match (on_central_link, next.authority) {
-                    (true, DaemonAuthoritySource::CentralMachineLink(_)) => {
+                Ok(next) => match (&central, next.authority) {
+                    (Some((url, target, tx, _)), DaemonAuthoritySource::CentralMachineLink(settings)) => {
+                        if settings.url != *url || settings.target_machine_id != *target {
+                            eprintln!("daemon-reload-refused reason=the central link target changed");
+                            continue;
+                        }
+                        let token_changed = tx.borrow().machine_token != settings.machine_token;
                         directory.replace(next.sessions);
-                        eprintln!("daemon-reloaded sessions");
+                        if token_changed {
+                            let _ = tx.send(settings);
+                            eprintln!("daemon-reloaded central-link-and-sessions");
+                        } else {
+                            eprintln!("daemon-reloaded sessions");
+                        }
                     }
-                    (false, DaemonAuthoritySource::ConfigFile { fence: next_fence, .. }) => {
+                    (None, DaemonAuthoritySource::ConfigFile { fence: next_fence, .. }) => {
                         directory.replace(next.sessions);
                         // Wakes every connection, so a read the new fences cut releases
                         // nothing more.

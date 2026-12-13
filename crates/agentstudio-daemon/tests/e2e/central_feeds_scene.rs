@@ -24,6 +24,7 @@ use agentstudio_link_quiche::{
     LinkClock, MlDsa65DaemonIdentity, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS,
 };
 use hyper::StatusCode;
+use rustix::process::Signal;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -45,6 +46,9 @@ pub struct CentralFeedsScene {
     pub daemon: RunningProcess,
     pub gateway: Option<RunningProcess>,
     pub socket: PathBuf,
+    daemon_config: DaemonCliConfig,
+    daemon_config_path: PathBuf,
+    gateway_config: RemoteLinkConfig,
     gateway_config_path: PathBuf,
     _directory: tempfile::TempDir,
 }
@@ -77,8 +81,18 @@ impl CentralFeedsScene {
         )
         .await;
 
-        // Owner-private, short enough for a Unix socket path.
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        // Honor an isolated TMPDIR when the socket path fits macOS's 104-byte sun_path.
+        let root = std::env::temp_dir();
+        let root = if root.join("cfXXXXXX/gw").as_os_str().len() < 104 {
+            root
+        } else {
+            PathBuf::from("/tmp")
+        };
+        let directory = tempfile::Builder::new()
+            .prefix("cf")
+            .rand_bytes(6)
+            .tempdir_in(root)
+            .unwrap();
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let identity =
             MlDsa65DaemonIdentity::generate(directory.path(), "agentstudio-daemon").unwrap();
@@ -113,7 +127,7 @@ impl CentralFeedsScene {
             .parse()
             .unwrap();
 
-        let socket = directory.path().join("gateway.sock");
+        let socket = directory.path().join("gw");
         let endpoint = target(FORTY).endpoint;
         let gateway_config = RemoteLinkConfig {
             socket: socket.clone(),
@@ -143,9 +157,24 @@ impl CentralFeedsScene {
             daemon,
             gateway: None,
             socket,
+            daemon_config,
+            daemon_config_path,
+            gateway_config,
             gateway_config_path,
             _directory: directory,
         }
+    }
+
+    pub fn reload_daemon(&mut self, change: impl FnOnce(&mut DaemonCliConfig)) {
+        change(&mut self.daemon_config);
+        replace_json(&self.daemon_config_path, &self.daemon_config);
+        self.daemon.signal(Signal::HUP);
+    }
+
+    pub fn reload_gateway(&mut self, change: impl FnOnce(&mut CentralPersonLinkConfig)) {
+        change(self.gateway_config.central_person_link.as_mut().unwrap());
+        replace_json(&self.gateway_config_path, &self.gateway_config);
+        self.gateway().signal(Signal::HUP);
     }
 
     /// Launches the gateway, without waiting for it.
@@ -198,4 +227,10 @@ impl CentralFeedsScene {
         assert_eq!(status, StatusCode::OK, "{reply}");
         reply["result"]["structuredContent"].clone()
     }
+}
+
+fn replace_json(path: &Path, config: &impl serde::Serialize) {
+    let pending = path.with_extension("pending");
+    write_json(&pending, config);
+    std::fs::rename(pending, path).unwrap();
 }

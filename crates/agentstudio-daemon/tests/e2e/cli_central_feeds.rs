@@ -5,14 +5,16 @@
 //!
 //! What a case reads: the gateway's answers on its socket, Central's record of the upgrades,
 //! sync sessions, calls and tickets it issued, the Router's record of the calls it got, and
-//! each process's stdout, stderr and exit status. No case sends the daemon a signal.
+//! each process's stdout, stderr and exit status.
 
 use central_link_protocol::ticket_authority_feed::{AuthorityDelta, AuthorityFloor};
 use rustix::process::Signal;
 use serde_json::{Value, json};
 
 use crate::central_feeds_scene::CentralFeedsScene;
-use crate::central_link_fixture::{MACHINE_TOKEN, PERSON_BEARER};
+use crate::central_link_fixture::{
+    MACHINE_TOKEN, MACHINE_TOKEN_V2, PERSON_BEARER, PERSON_BEARER_V2,
+};
 use crate::central_ticket_fixture::workspace;
 use crate::fake_router_sessions::message_item;
 use crate::gateway_socket_client::ObservationEvents;
@@ -214,4 +216,135 @@ async fn cli_central_a_daemon_whose_feed_is_not_whole_admits_nothing_and_the_gat
     assert!(scene.router.snapshot().calls.is_empty());
     assert!(ready.starts_with(" sync="), "{ready}");
     assert_eq!(scene.feeds.record.lock().unwrap().ticket_calls, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_central_sighup_reloads_rotated_machine_and_person_tokens_and_refuses_target_change() {
+    let mut scene = CentralFeedsScene::serving().await;
+    let guard = scene.guard;
+    assert_eq!(read_newest(&scene, FORTY).await["kind"], "ok");
+    let pages = scene.router.snapshot().calls_of("page").len();
+    assert!(pages > 0);
+
+    // Central closes the feed, then rejects the daemon's stale upgrade.
+    scene.feeds.rotate_credentials();
+    scene
+        .daemon
+        .line_starting("daemon-central-authority-lost reason=closed", &guard)
+        .await;
+    let refused = read_newest(&scene, FORTY).await;
+    assert_eq!(refused["kind"], "notFound");
+    assert_eq!(scene.router.snapshot().calls_of("page").len(), pages);
+    scene
+        .daemon
+        .line_starting(
+            "daemon-central-authority-lost reason=upgrade-refused-401",
+            &guard,
+        )
+        .await;
+
+    scene.reload_daemon(|config| {
+        let link = config.central_authority_link.as_mut().unwrap();
+        link.machine_token.0 = MACHINE_TOKEN_V2.into();
+    });
+    scene
+        .daemon
+        .line_starting("daemon-reloaded central-link-and-sessions", &guard)
+        .await;
+    scene
+        .daemon
+        .line_starting("daemon-central-authority-ready sync=", &guard)
+        .await;
+
+    scene.reload_gateway(|link| link.bearer_token.0 = PERSON_BEARER_V2.into());
+    for prefix in [
+        "gateway-central-bearer-reloaded",
+        "gateway-ticket-refresh-sent",
+        "gateway-link ticket-accepted grant_generation=",
+    ] {
+        scene.gateway().line_starting(prefix, &guard).await;
+    }
+    assert_eq!(read_newest(&scene, FORTY).await["kind"], "ok");
+    assert!(scene.router.snapshot().calls_of("page").len() > pages);
+    let listed = scene
+        .call("session_list", json!({"titleFilter": "parser"}))
+        .await;
+    assert_eq!(
+        listed["sessions"],
+        json!([{
+            "machineId": scene.central.machine_text(), "sessionId": FORTY, "title": "parser fix"
+        }])
+    );
+
+    // Check each target independently. A rejected file must not replace the directory.
+    let machine = crate::cli_process_scene::uuid_of(*scene.central.machine.as_bytes());
+    scene.reload_daemon(|config| {
+        config.machine_id =
+            uuid::Uuid::from_bytes(crate::central_ticket_fixture::v7_bytes(0x41, 1));
+        config.sessions.clear();
+    });
+    scene
+        .daemon
+        .line_starting(
+            "daemon-reload-refused reason=the central link target changed",
+            &guard,
+        )
+        .await;
+    assert_eq!(read_newest(&scene, FORTY).await["kind"], "ok");
+    scene.reload_daemon(|config| {
+        config.machine_id = machine;
+        let link = config.central_authority_link.as_mut().unwrap();
+        link.url = link.url.replace("ws://", "wss://");
+        link.machine_token.0 = MACHINE_TOKEN.into();
+    });
+    scene
+        .daemon
+        .line_starting(
+            "daemon-reload-refused reason=the central link target changed",
+            &guard,
+        )
+        .await;
+    scene.reload_gateway(|link| {
+        link.url = link.url.replace("ws://", "wss://");
+        link.bearer_token.0 = PERSON_BEARER.into();
+    });
+    scene
+        .gateway()
+        .line_starting(
+            "gateway-ticket-refresh-refused reason=the central link target changed",
+            &guard,
+        )
+        .await;
+    assert_eq!(read_newest(&scene, FORTY).await["kind"], "ok");
+    let after = scene
+        .call("session_list", json!({"titleFilter": "parser"}))
+        .await;
+    assert_eq!(after["sessions"], listed["sessions"]);
+
+    let lines = every_line_printed(&mut scene).await;
+    let record = scene.feeds.record.lock().unwrap();
+    assert!(record.refused_upgrades > 0);
+    assert_eq!(record.sync_ids.len(), 2);
+    assert_eq!(record.person_upgrades, 2);
+    assert_eq!(record.ticket_calls, 2);
+    assert_eq!(record.issued_tokens.len(), 2);
+    assert!(record.list_calls >= 3);
+    let secrets = [
+        MACHINE_TOKEN,
+        MACHINE_TOKEN_V2,
+        PERSON_BEARER,
+        PERSON_BEARER_V2,
+    ];
+    let leaks = lines
+        .iter()
+        .filter(|line| {
+            secrets
+                .iter()
+                .copied()
+                .chain(record.issued_tokens.iter().map(String::as_str))
+                .any(|secret| line.contains(secret))
+        })
+        .count();
+    println!("TOTAL_LEAKS={leaks} lines={}", lines.len());
+    assert_eq!(leaks, 0);
 }

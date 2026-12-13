@@ -6,24 +6,34 @@
 
 use std::sync::Arc;
 
-use agentstudio_link_core::{AuthorityFeedEpoch, AuthorityFenceState};
-use agentstudio_link_quiche::{ManualLinkClock, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS};
+use agentstudio_link_core::{AuthorityFeedEpoch, AuthorityFenceState, ConnectionGrant, admit_read};
+use agentstudio_link_quiche::{
+    ManualLinkClock, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS, verify_ml_dsa_65_ticket,
+};
+use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair};
+use base64::Engine as _;
 use central_link_protocol::ticket_authority_feed::{AuthorityDelta, TicketAuthorityFeedFrame};
 use hyper::header::ORIGIN;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use uuid::Uuid;
-use workspace_capability_ticket::{MachineId, OrganizationId, ValidatedTicketKeySet};
+use workspace_capability_ticket::{
+    AuthorityContext, ML_DSA_65_SIGNATURE_BYTES, MachineId, OrganizationId, TicketBody,
+    ValidatedTicketKeySet, WorkspaceGrant, WorkspacePermissions,
+};
 use workspace_ids::TicketAuthoritySyncId;
 
 use super::*;
-use crate::central_authority_feed::tests::{membership, ready, v7_text, whole_snapshot};
+use crate::central_authority_feed::tests::{
+    membership, person, push, ready, v7_text, whole_snapshot, workspace,
+};
 use crate::machine_link_settings::{MachineBearerToken, MachineLinkUrl};
 
 const TOKEN: &str = "machine-token.abc-123";
+const ROTATED: &str = "machine-token.def-456";
 const WAIT: Duration = Duration::from_secs(10);
 
 /// What Central saw on one upgrade.
@@ -373,4 +383,205 @@ async fn a_frame_that_does_not_decode_fences_the_daemon_at_once_and_the_next_ses
     assert_ne!(second_sync, first_sync);
     assert_eq!(second_loss, malformed);
     assert_eq!(fenced_after_corrupt, None);
+}
+
+struct RotatingLink {
+    central: FakeCentral,
+    authority: DaemonAuthority,
+    updates: tokio::sync::watch::Sender<MachineLinkSettings>,
+    events: mpsc::UnboundedReceiver<AuthorityLinkEvent>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for RotatingLink {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl RotatingLink {
+    async fn start() -> Self {
+        let central = FakeCentral::start().await;
+        let authority = fenced_authority(&ManualLinkClock::at_unix_ms(1_796_691_000_000));
+        let (updates, settings) = tokio::sync::watch::channel(MachineLinkSettings {
+            url: central.url(),
+            machine_token: MachineBearerToken::parse(TOKEN).unwrap(),
+            target_machine_id: v7_text(0x41, 0).parse().unwrap(),
+        });
+        let (report, events) = mpsc::unbounded_channel();
+        let task = tokio::spawn(run_central_machine_link_with_updates(
+            settings,
+            authority.clone(),
+            move |event| {
+                let diagnostic = format!("{event} {event:?}");
+                assert!(!diagnostic.contains(TOKEN) && !diagnostic.contains(ROTATED));
+                let _ = report.send(event.clone());
+            },
+        ));
+        Self {
+            central,
+            authority,
+            updates,
+            events,
+            task,
+        }
+    }
+
+    fn rotate(&self) {
+        let mut next = self.updates.borrow().clone();
+        next.machine_token = MachineBearerToken::parse(ROTATED).unwrap();
+        self.updates.send(next).unwrap();
+    }
+
+    async fn refuse_upgrade(&mut self, before_reply: fn(&Self)) {
+        let (stream, _) = self.central.listener.accept().await.unwrap();
+        #[expect(
+            clippy::result_large_err,
+            reason = "tungstenite fixes the handshake callback signature"
+        )]
+        let refuse = |request: &Request, _: Response| {
+            assert!(request.headers()[AUTHORIZATION] == format!("Bearer {TOKEN}"));
+            before_reply(self);
+            let mut error = ErrorResponse::new(None);
+            *error.status_mut() = hyper::StatusCode::UNAUTHORIZED;
+            Err(error)
+        };
+        assert!(
+            tokio_tungstenite::accept_hdr_async(stream, refuse)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            self.events.recv().await,
+            Some(AuthorityLinkEvent::Lost {
+                reason: LinkLoss::UpgradeRefused { status: 401 },
+            })
+        );
+        assert_eq!(self.authority.fence().feed_epoch, None);
+    }
+
+    // The daemon's manual clock never moves. A retry that waits for backoff cannot finish.
+    async fn expect_recovery(&mut self) {
+        let (mut socket, upgrade, sync) = self.central.accept().await;
+        assert!(upgrade.authorization == Some(format!("Bearer {ROTATED}")));
+        let signing_key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let mut snapshot = whole_snapshot(&sync);
+        snapshot.ticket_keys[0].public_key = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(signing_key.public_key().as_ref());
+        send(&mut socket, TicketAuthorityFeedFrame::SyncChunk(snapshot)).await;
+        send(&mut socket, ready(&sync, 0)).await;
+        assert_eq!(
+            self.events.recv().await,
+            Some(AuthorityLinkEvent::Ready {
+                sync_id: sync.clone()
+            })
+        );
+        assert_eq!(self.authority.fence().feed_epoch, Some(epoch_of(&sync)));
+        assert_read_admitted(&self.authority, &signing_key);
+    }
+}
+
+fn assert_read_admitted(authority: &DaemonAuthority, signing_key: &PqdsaKeyPair) {
+    let now = authority.now_unix_ms();
+    let machine = v7_text(0x41, 0).parse().unwrap();
+    let org = v7_text(0x31, 0).parse().unwrap();
+    let body = TicketBody::try_new(
+        v7_text(0x61, 0).parse().unwrap(),
+        v7_text(0x7e, 0).parse().unwrap(),
+        org,
+        person(),
+        machine,
+        now,
+        now + 300_000,
+        1,
+        1,
+        vec![WorkspaceGrant {
+            workspace_id: workspace(),
+            permissions: WorkspacePermissions::ReadWrite,
+            workspace_auth_epoch: 1,
+            allowance_generation: 1,
+        }],
+    )
+    .unwrap();
+    let mut signature = [0; ML_DSA_65_SIGNATURE_BYTES];
+    signing_key
+        .sign(&body.signed_message(), &mut signature)
+        .unwrap();
+    let fence = authority.fence();
+    let keys = authority.key_set();
+    let context = AuthorityContext::for_router(org, machine, &fence.person_revisions, &keys);
+    let verified = verify_ml_dsa_65_ticket(
+        body.encode_signed_token(&signature).as_bytes(),
+        &context,
+        now,
+    )
+    .unwrap();
+    let grant = ConnectionGrant::capture(&verified, fence.feed_epoch.unwrap(), 1, 1);
+    assert!(admit_read(Some(&grant), &workspace(), &fence, now).is_ok());
+}
+
+#[tokio::test]
+async fn rotated_machine_token_wakes_backoff_after_upgrade_refusal_and_restores_authority() {
+    let guard = Guard(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS));
+    guard
+        .bounded("rotation during backoff", async {
+            let mut link = RotatingLink::start().await;
+            link.refuse_upgrade(|_| {}).await;
+            link.rotate();
+            link.expect_recovery().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn token_updated_during_failed_attempt_retries_without_waiting_full_backoff() {
+    let guard = Guard(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS));
+    guard
+        .bounded("rotation before refusal", async {
+            let mut link = RotatingLink::start().await;
+            link.refuse_upgrade(RotatingLink::rotate).await;
+            link.expect_recovery().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rotated_machine_token_keeps_healthy_ready_session_open_and_takes_effect_on_next_dial() {
+    let guard = Guard(TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS));
+    guard
+        .bounded("rotation during a healthy session", async {
+            let mut link = RotatingLink::start().await;
+            let (mut socket, sync) = ready_session(&guard, &link.central, &mut link.events).await;
+            let mut changes = link.authority.subscribe();
+            link.rotate();
+
+            // A push on the original socket must still reach the same authority epoch.
+            send(
+                &mut socket,
+                push(
+                    &sync,
+                    1,
+                    AuthorityDelta::Floor {
+                        floor: membership(2, true),
+                    },
+                ),
+            )
+            .await;
+            changes.changed().await.unwrap();
+            let fence = link.authority.fence();
+            assert_eq!(fence.feed_epoch, Some(epoch_of(&sync)));
+            assert_eq!(
+                fence.workspace_auth_epochs.get(&(person(), workspace())),
+                Some(&2)
+            );
+            socket.close(None).await.unwrap();
+            assert_eq!(
+                link.events.recv().await,
+                Some(AuthorityLinkEvent::Lost {
+                    reason: LinkLoss::Closed
+                })
+            );
+            link.expect_recovery().await;
+        })
+        .await;
 }

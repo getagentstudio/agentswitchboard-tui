@@ -11,7 +11,7 @@ use central_link_protocol::person_link_rpc::{IssuedMachineCapabilityTicket, Pers
 use hyper::header::{AUTHORIZATION, HeaderValue, ORIGIN};
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
 use super::*;
 use crate::remote::person_link_settings::{PersonBearerToken, PersonLinkUrl};
@@ -22,7 +22,7 @@ pub(crate) const BEARER: &str = "eyJhbGciOi.eyJzdWIi.c2ln";
 pub(crate) const WAIT: Duration = Duration::from_secs(10);
 
 /// What Central saw on one upgrade.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct Upgrade {
     pub path: String,
     pub subprotocol: Option<String>,
@@ -44,6 +44,7 @@ pub(crate) enum AfterReply {
 /// A loopback Central for the Person-Link: answers each call with `answer`.
 pub(crate) struct FakePersonCentral {
     address: std::net::SocketAddr,
+    accepted_bearer: Arc<StdMutex<&'static str>>,
     upgrades: Arc<StdMutex<Vec<Upgrade>>>,
     calls: Arc<StdMutex<Vec<CentralCall>>>,
     accepting: tokio::task::JoinHandle<()>,
@@ -66,8 +67,11 @@ impl FakePersonCentral {
         let upgrades = Arc::new(StdMutex::new(Vec::new()));
         let calls = Arc::new(StdMutex::new(Vec::new()));
         let (seen, heard) = (upgrades.clone(), calls.clone());
+        let accepted_bearer = Arc::new(StdMutex::new(BEARER));
+        let accepted = accepted_bearer.clone();
         let accepting = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
+                let accepted = accepted.clone();
                 let (seen, heard, answer) = (seen.clone(), heard.clone(), answer.clone());
                 tokio::spawn(async move {
                     #[expect(
@@ -76,6 +80,15 @@ impl FakePersonCentral {
                     )]
                     let callback = |request: &Request, mut response: Response| {
                         let header = |name| request.headers().get(name);
+                        let expected =
+                            format!("{LINK_SUBPROTOCOL}, bearer.{}", *accepted.lock().unwrap());
+                        if header(SEC_WEBSOCKET_PROTOCOL).map(HeaderValue::as_bytes)
+                            != Some(expected.as_bytes())
+                        {
+                            let mut refusal = ErrorResponse::new(None);
+                            *refusal.status_mut() = hyper::StatusCode::UNAUTHORIZED;
+                            return Err(refusal);
+                        }
                         seen.lock().unwrap().push(Upgrade {
                             path: request.uri().path().to_owned(),
                             subprotocol: header(SEC_WEBSOCKET_PROTOCOL)
@@ -124,6 +137,7 @@ impl FakePersonCentral {
         });
         Self {
             address,
+            accepted_bearer,
             upgrades,
             calls,
             accepting,
@@ -374,4 +388,78 @@ async fn a_socket_central_closed_while_idle_costs_no_call() {
     assert_eq!(first.unwrap().ticket.as_bytes(), b"ticket-1");
     assert_eq!(second.unwrap().ticket.as_bytes(), b"ticket-2");
     assert_eq!(central.upgrades().len(), 2);
+}
+
+#[tokio::test]
+async fn update_bearer_replaces_cached_socket_and_recovers_after_old_bearer_is_revoked() {
+    const ROTATED: &str = "eyJhbGciOi.eyJzdWIi.cm90YXRlZA";
+    let central = FakePersonCentral::start(
+        answers(1_796_691_300_000, None),
+        Some(LINK_SUBPROTOCOL),
+        AfterReply::KeepOpen,
+    )
+    .await;
+    let reader = client(&central);
+    bounded("initial list", reader.list_person_sessions(None))
+        .await
+        .unwrap();
+
+    // Leave the established socket usable. Only a new upgrade can prove the swap.
+    *central.accepted_bearer.lock().unwrap() = ROTATED;
+    let refusal = bounded(
+        "revoked upgrade",
+        client(&central).list_person_sessions(None),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refusal, PersonLinkError::UpgradeRefused { status: 401 });
+    let diagnostic = format!("{refusal} {refusal:?}");
+    assert!(!diagnostic.contains(BEARER) && !diagnostic.contains(ROTATED));
+    assert!(
+        reader
+            .update_bearer(PersonBearerToken::parse(ROTATED).unwrap())
+            .await
+    );
+    let issued = bounded(
+        "new ticket",
+        reader.issue_machine_capability_ticket(MACHINE.parse().unwrap(), None),
+    )
+    .await
+    .unwrap();
+    let page = bounded("new list", reader.list_person_sessions(None))
+        .await
+        .unwrap();
+
+    assert!(issued.ticket.as_bytes() == b"ticket-1");
+    assert_eq!(page.sessions[0].read_address.session_id.as_str(), "s-forty");
+    let upgrades = central.upgrades();
+    assert_eq!(upgrades.len(), 2);
+    assert!(
+        upgrades[1].subprotocol.as_deref()
+            == Some(format!("{LINK_SUBPROTOCOL}, bearer.{ROTATED}").as_str())
+    );
+}
+
+#[tokio::test]
+async fn update_bearer_with_identical_token_keeps_cached_socket_open() {
+    let central = FakePersonCentral::start(
+        answers(0, None),
+        Some(LINK_SUBPROTOCOL),
+        AfterReply::KeepOpen,
+    )
+    .await;
+    let reader = client(&central);
+    bounded("initial list", reader.list_person_sessions(None))
+        .await
+        .unwrap();
+
+    let changed = reader.update_bearer(central.settings().bearer).await;
+    let page = bounded("same socket", reader.list_person_sessions(None))
+        .await
+        .unwrap();
+
+    assert!(!changed);
+    assert_eq!(page.sessions.len(), 1);
+    assert_eq!(central.calls().len(), 2);
+    assert_eq!(central.upgrades().len(), 1);
 }
