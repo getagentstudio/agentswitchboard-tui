@@ -19,4 +19,5 @@ pub mod router_follow_frames;
 pub mod router_http_client;
 pub mod router_read_bridge;
 pub mod router_sse_events;
+pub mod session_log_workspace_directory;
 pub mod session_workspace_directory;

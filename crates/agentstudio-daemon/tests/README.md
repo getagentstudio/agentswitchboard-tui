@@ -31,6 +31,9 @@ Unit tests, including the Hegel campaigns, stay colocated with their implementat
   session. Token rotation wakes backoff, survives an in-flight refusal and leaves a healthy
   feed open until its next dial. The URL and token are checked as Central's gate reads them.
 - `session_workspace_directory_test` — the table a `SIGHUP` reload replaces, seen by the bridge.
+- `session_log_workspace_directory_test` — read-only Router log lookup across WAL commits,
+  absent, invalid and duplicate bindings, missing files, corruption and inode replacement.
+  The config tests check source conflicts, omitted session maps and absolute log paths.
 - `paired_timing_test` — the paired local-versus-link estimator (R41, D19): quantiles of the
   per-pair added time, never a difference of quantiles; a failed or timed-out pair is slower
   than any bar; block-bootstrap intervals stay ordered and inside the data; the clock-skew bound
@@ -101,3 +104,7 @@ for `sessions/DEL-22`).
   case closes the feed, observes a fenced read and a refused upgrade, then reloads both
   credentials on `SIGHUP`. It checks that reads and lists recover, that a different machine
   or Central URL is refused, and that neither credential generation nor any ticket is printed.
+  The session log case walks Central pages, refuses a stale listing for a local-only session
+  before any Router call, discovers a new committed binding without a signal, and keeps the
+  original log on a refused path change. The reload case holds a Person-Link reply open
+  and reads a page through a new gateway socket connection while the reload is queued.

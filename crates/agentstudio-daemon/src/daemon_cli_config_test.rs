@@ -45,6 +45,7 @@ fn config() -> DaemonCliConfig {
             removed_kids: vec![v7(0x61, 1)],
             daemon_identity_generation: 3,
         }),
+        session_log_path: None,
         sessions: BTreeMap::from([("s-forty".to_owned(), v7(0x55, 0))]),
         utc_origin_unix_ms: Some(1_796_691_000_000),
     }
@@ -114,7 +115,10 @@ fn a_whole_config_maps_field_for_field_onto_the_daemons_authority() {
         history: 1,
     };
     use crate::session_workspace_directory::SessionWorkspaceDirectory as _;
-    assert_eq!(launch.sessions.workspace_of(&session), Some(workspace));
+    let DaemonSessionWorkspaceSource::ConfigSessions(table) = launch.session_workspaces else {
+        panic!("expected the config's session table");
+    };
+    assert_eq!(table.workspace_of(&session), Some(workspace));
 }
 
 #[test]
@@ -198,6 +202,37 @@ fn both_authority_sources_or_neither_or_a_wrong_link_is_refused() {
         ),
         "{refused:?}"
     );
+}
+
+#[test]
+fn session_log_accepts_an_omitted_table() {
+    let mut value = serde_json::to_value(central_link_config()).unwrap();
+    value.as_object_mut().unwrap().remove("sessions");
+    value["session_log_path"] = "/router/session-log.sqlite".into();
+
+    let launch = parse_daemon_config(&value.to_string()).unwrap();
+    assert!(matches!(launch.session_workspaces,
+        DaemonSessionWorkspaceSource::SessionLog(path) if path == Path::new("/router/session-log.sqlite")));
+}
+
+#[test]
+fn session_log_refuses_relative_paths_and_conflicting_tables() {
+    let mut value = serde_json::to_value(config()).unwrap();
+    value["session_log_path"] = "/router/session-log.sqlite".into();
+    let ambiguous = parse_daemon_config(&value.to_string()).unwrap_err();
+    assert!(matches!(
+        ambiguous,
+        DaemonConfigError::SessionWorkspaceSourceAmbiguous
+    ));
+
+    value["sessions"] = serde_json::json!({});
+    value["session_log_path"] = "session-log.sqlite".into();
+    assert!(matches!(
+        parse_daemon_config(&value.to_string()),
+        Err(DaemonConfigError::PathNotAbsolute {
+            field: "session_log_path"
+        })
+    ));
 }
 
 #[test]

@@ -20,8 +20,13 @@ use std::sync::Arc;
 
 use agentstudio_daemon::central_machine_link::run_central_machine_link_with_updates;
 use agentstudio_daemon::daemon_bridge_server::{DaemonBridgeConfig, DaemonBridgeServer};
-use agentstudio_daemon::daemon_cli_config::{DaemonAuthoritySource, read_daemon_config};
-use agentstudio_daemon::session_workspace_directory::ReplaceableSessionWorkspaces;
+use agentstudio_daemon::daemon_cli_config::{
+    DaemonAuthoritySource, DaemonSessionWorkspaceSource, read_daemon_config,
+};
+use agentstudio_daemon::session_log_workspace_directory::SessionLogWorkspaceDirectory;
+use agentstudio_daemon::session_workspace_directory::{
+    ReplaceableSessionWorkspaces, SessionWorkspaceDirectory,
+};
 use agentstudio_link_quiche::{
     DaemonAuthority, LinkClock, MlDsa65DaemonIdentity, NegativeControls, SystemLinkClock,
     TokioLinkClock, WindowProfile,
@@ -34,6 +39,47 @@ fn config_path(arguments: Vec<OsString>) -> Result<PathBuf, &'static str> {
     match <[OsString; 2]>::try_from(arguments) {
         Ok([flag, path]) if flag == "--config" => Ok(PathBuf::from(path)),
         _ => Err(USAGE),
+    }
+}
+
+enum ActiveSessionWorkspaces {
+    ConfigSessions(ReplaceableSessionWorkspaces),
+    SessionLog(PathBuf),
+}
+
+impl ActiveSessionWorkspaces {
+    fn start(source: DaemonSessionWorkspaceSource) -> (Self, Arc<dyn SessionWorkspaceDirectory>) {
+        match source {
+            DaemonSessionWorkspaceSource::ConfigSessions(table) => {
+                let directory = ReplaceableSessionWorkspaces::new(table);
+                (Self::ConfigSessions(directory.clone()), Arc::new(directory))
+            }
+            DaemonSessionWorkspaceSource::SessionLog(path) => {
+                let directory = SessionLogWorkspaceDirectory::new(path.clone());
+                (Self::SessionLog(path), Arc::new(directory))
+            }
+        }
+    }
+
+    /// Called only after the authority source and target have been checked.
+    /// Returns whether a static table was replaced.
+    fn reload(&self, next: DaemonSessionWorkspaceSource) -> Result<bool, &'static str> {
+        match (self, next) {
+            (
+                Self::ConfigSessions(current),
+                DaemonSessionWorkspaceSource::ConfigSessions(table),
+            ) => {
+                current.replace(table);
+                Ok(true)
+            }
+            (Self::SessionLog(path), DaemonSessionWorkspaceSource::SessionLog(next_path)) => {
+                if next_path != *path {
+                    return Err("the session log path changed");
+                }
+                Ok(false)
+            }
+            _ => Err("the session workspace source changed"),
+        }
     }
 }
 
@@ -74,7 +120,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         DaemonAuthoritySource::ConfigFile { .. } => None,
     };
-    let directory = ReplaceableSessionWorkspaces::new(launch.sessions);
+    let (workspaces, directory) = ActiveSessionWorkspaces::start(launch.session_workspaces);
     let daemon = DaemonBridgeServer::start(
         DaemonBridgeConfig {
             bind: launch.bind,
@@ -82,7 +128,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             machine_id,
             authority: authority.clone(),
             serving_generation: launch.serving_generation,
-            directory: Arc::new(directory.clone()),
+            directory,
             clock,
             profile: WindowProfile::Narrow,
             controls: NegativeControls::none(),
@@ -101,21 +147,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             eprintln!("daemon-reload-refused reason=the central link target changed");
                             continue;
                         }
+                        let sessions = match workspaces.reload(next.session_workspaces) {
+                            Ok(replaced) => replaced,
+                            Err(reason) => {
+                                eprintln!("daemon-reload-refused reason={reason}");
+                                continue;
+                            }
+                        };
                         let token_changed = tx.borrow().machine_token != settings.machine_token;
-                        directory.replace(next.sessions);
                         if token_changed {
                             let _ = tx.send(settings);
-                            eprintln!("daemon-reloaded central-link-and-sessions");
-                        } else {
-                            eprintln!("daemon-reloaded sessions");
                         }
+                        let changed = match (token_changed, sessions) {
+                            (true, true) => "central-link-and-sessions",
+                            (false, true) => "sessions",
+                            (true, false) => "central-link",
+                            (false, false) => "unchanged",
+                        };
+                        eprintln!("daemon-reloaded {changed}");
                     }
                     (None, DaemonAuthoritySource::ConfigFile { fence: next_fence, .. }) => {
-                        directory.replace(next.sessions);
+                        let changed = match workspaces.reload(next.session_workspaces) {
+                            Ok(true) => "fences-and-sessions",
+                            Ok(false) => "fences",
+                            Err(reason) => {
+                                eprintln!("daemon-reload-refused reason={reason}");
+                                continue;
+                            }
+                        };
                         // Wakes every connection, so a read the new fences cut releases
                         // nothing more.
                         authority.update_fence(|fence| *fence = next_fence);
-                        eprintln!("daemon-reloaded fences-and-sessions");
+                        eprintln!("daemon-reloaded {changed}");
                     }
                     _ => eprintln!("daemon-reload-refused reason=the authority source changed"),
                 },

@@ -333,6 +333,7 @@ impl CliProcessScene {
                     .encode(central.signing_public_key()),
             }]),
             authority_fence: Some(fence_config(&central.fence(1))),
+            session_log_path: None,
             sessions: session_workspaces,
             utc_origin_unix_ms: Some(UTC_START_MS),
         };
