@@ -15,6 +15,7 @@ mod central_link_fixture;
 mod central_list_fixture;
 mod central_ticket_fixture;
 mod cli_central_feeds;
+mod cli_gateway_redial;
 mod cli_live_link;
 mod cli_process_scene;
 mod fake_router_calls;

@@ -10,6 +10,7 @@
 //! Central's `UTC_START_MS`. The guard clock only bounds a wait so a hang fails.
 
 use std::collections::BTreeMap;
+use std::net::{SocketAddr, UdpSocket};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,7 +19,8 @@ use agentstudio_daemon::daemon_cli_config::{
     CentralMachineLinkConfig, DaemonCliConfig, MachineTokenText,
 };
 use agentstudio_gateway::remote::remote_cli_config::{
-    BearerTokenText, CentralPersonLinkConfig, RemoteEndpointConfig, RemoteLinkConfig,
+    BearerTokenText, CentralPersonLinkConfig, PeerRecordConfig, RemoteEndpointConfig,
+    RemoteLinkConfig,
 };
 use agentstudio_link_quiche::{
     LinkClock, MlDsa65DaemonIdentity, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS,
@@ -47,11 +49,12 @@ pub struct CentralFeedsScene {
     pub daemon: RunningProcess,
     pub gateway: Option<RunningProcess>,
     pub socket: PathBuf,
+    router_clock: Arc<dyn LinkClock>,
     daemon_config: DaemonCliConfig,
     daemon_config_path: PathBuf,
     gateway_config: RemoteLinkConfig,
     gateway_config_path: PathBuf,
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
 }
 
 impl CentralFeedsScene {
@@ -87,7 +90,7 @@ impl CentralFeedsScene {
             CentralLinkFixture::start(central.clone(), fixture_sessions.clone(), hold_ready).await;
         let router = FakeSessionRouter::start(
             fixture_sessions,
-            central.router_checks(router_clock),
+            central.router_checks(router_clock.clone()),
             &central.machine_text(),
             RouterFaults::default(),
             guard,
@@ -136,16 +139,7 @@ impl CentralFeedsScene {
         } else {
             write_json(&daemon_config_path, &daemon_config);
         }
-        let mut daemon = RunningProcess::spawn(
-            "agentstudio-daemon",
-            Path::new(env!("CARGO_BIN_EXE_agentstudio-daemon")),
-            &["--config", daemon_config_path.to_str().unwrap()],
-        );
-        let daemon_address = daemon
-            .line_starting("daemon-ready addr=", &guard)
-            .await
-            .parse()
-            .unwrap();
+        let (daemon, daemon_address) = launch_daemon(&daemon_config_path, &guard).await;
 
         let socket = directory.path().join("gw");
         let endpoint = target(FORTY).endpoint;
@@ -178,10 +172,11 @@ impl CentralFeedsScene {
             gateway: None,
             socket,
             daemon_config,
+            router_clock,
             daemon_config_path,
             gateway_config,
             gateway_config_path,
-            _directory: directory,
+            directory,
         }
     }
 
@@ -195,6 +190,58 @@ impl CentralFeedsScene {
         change(self.gateway_config.central_person_link.as_mut().unwrap());
         replace_json(&self.gateway_config_path, &self.gateway_config);
         self.gateway().signal(Signal::HUP);
+    }
+
+    /// Each proposed replacement starts from the launch config, even after a refusal.
+    pub fn propose_gateway_reload(&mut self, change: impl FnOnce(&mut RemoteLinkConfig)) {
+        let mut candidate = self.gateway_config.clone();
+        change(&mut candidate);
+        replace_json(&self.gateway_config_path, &candidate);
+        self.gateway().signal(Signal::HUP);
+    }
+
+    pub fn gateway_peer(&self) -> PeerRecordConfig {
+        self.gateway_config.peer.clone()
+    }
+
+    /// The first daemon has exited. Give its successor a separate Router call record,
+    /// so an old or cached response cannot establish that the new daemon served the read.
+    async fn launch_replacement(&mut self) -> SocketAddr {
+        self.router = FakeSessionRouter::start(
+            sessions(),
+            self.central.router_checks(self.router_clock.clone()),
+            &self.central.machine_text(),
+            RouterFaults::default(),
+            self.guard,
+        )
+        .await;
+        self.daemon_config.router = self.router.address;
+        replace_json(&self.daemon_config_path, &self.daemon_config);
+        let (mut daemon, address) = launch_daemon(&self.daemon_config_path, &self.guard).await;
+        daemon
+            .printed("daemon-central-authority-ready", &self.guard)
+            .await;
+        self.daemon = daemon;
+        address
+    }
+
+    pub async fn restart_same_peer(&mut self) {
+        let address = self.gateway_config.peer.address;
+        self.daemon_config.bind = address;
+        assert_eq!(self.launch_replacement().await, address);
+    }
+
+    pub async fn restart_rotated_peer(&mut self) -> PeerRecordConfig {
+        // Reserve the old port until the OS assigns the replacement its ephemeral port.
+        let previous = UdpSocket::bind(self.gateway_config.peer.address).unwrap();
+        let identity =
+            MlDsa65DaemonIdentity::generate(self.directory.path(), "rotated-daemon").unwrap();
+        self.daemon_config.cert_pem_path = identity.tls_files().certificate.clone();
+        self.daemon_config.key_pem_path = identity.tls_files().private_key.clone();
+        self.daemon_config.serving_generation = 2;
+        let address = self.launch_replacement().await;
+        assert_ne!(address.port(), previous.local_addr().unwrap().port());
+        peer_config(&self.central.record(identity.raw_public_key(), 2, address))
     }
 
     /// Launches the gateway, without waiting for it.
@@ -249,6 +296,20 @@ impl CentralFeedsScene {
         assert_eq!(status, StatusCode::OK, "{reply}");
         reply["result"]["structuredContent"].clone()
     }
+}
+
+async fn launch_daemon(path: &Path, guard: &TokioLinkClock) -> (RunningProcess, SocketAddr) {
+    let mut daemon = RunningProcess::spawn(
+        "agentstudio-daemon",
+        Path::new(env!("CARGO_BIN_EXE_agentstudio-daemon")),
+        &["--config", path.to_str().unwrap()],
+    );
+    let address = daemon
+        .line_starting("daemon-ready addr=", guard)
+        .await
+        .parse()
+        .unwrap();
+    (daemon, address)
 }
 
 fn replace_json(path: &Path, config: &impl serde::Serialize) {

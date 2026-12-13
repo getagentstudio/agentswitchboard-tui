@@ -108,3 +108,9 @@ for `sessions/DEL-22`).
   before any Router call, discovers a new committed binding without a signal, and keeps the
   original log on a refused path change. The reload case holds a Person-Link reply open
   and reads a page through a new gateway socket connection while the reload is queued.
+- `cli_gateway_redial` — the same signed gateway and Unix socket across two daemon
+  processes on the loopback Central feeds. A new key and UDP port require a generation-2
+  peer reload. A generation-1 rollback is refused. Restarting at the original address
+  with the original key needs no signal to the gateway. Each case checks fresh ticket
+  issuance, admitted page calls at the replacement daemon's own fake Router and both
+  output streams of all three processes for leaked credentials.
