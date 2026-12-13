@@ -34,7 +34,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use super::person_link_settings::PersonLinkSettings;
+use super::person_link_settings::{PersonBearerToken, PersonLinkSettings, PersonLinkUrl};
 
 /// The one subprotocol Central's 101 names.
 pub const LINK_SUBPROTOCOL: &str = "switchboard.v1";
@@ -211,7 +211,8 @@ async fn exchange(
 
 /// Central's Person-Link for one reader.
 pub struct CentralPersonLinkClient {
-    settings: PersonLinkSettings,
+    url: PersonLinkUrl,
+    bearer: Mutex<PersonBearerToken>,
     clock: Arc<dyn LinkClock>,
     socket: Mutex<Option<PersonSocket>>,
 }
@@ -219,10 +220,23 @@ pub struct CentralPersonLinkClient {
 impl CentralPersonLinkClient {
     pub fn new(settings: PersonLinkSettings, clock: Arc<dyn LinkClock>) -> Self {
         Self {
-            settings,
+            url: settings.url,
+            bearer: Mutex::new(settings.bearer),
             clock,
             socket: Mutex::new(None),
         }
+    }
+
+    /// Wait for any in-flight call before retiring a socket authenticated with the old bearer.
+    pub async fn update_bearer(&self, next: PersonBearerToken) -> bool {
+        let mut socket = self.socket.lock().await;
+        let mut bearer = self.bearer.lock().await;
+        if *bearer == next {
+            return false;
+        }
+        *bearer = next;
+        *socket = None;
+        true
     }
 
     /// The first page of the sessions the reader may read, newest registration first,
@@ -241,7 +255,7 @@ impl CentralPersonLinkClient {
         after: Option<PersonSessionCursor>,
     ) -> Result<PersonSessionPage, PersonLinkError> {
         let request = ListPersonSessionsRpc::request(Envelope {
-            target: self.settings.url.organization().clone(),
+            target: self.organization().clone(),
             body: ListPersonSessions {
                 title_contains,
                 after,
@@ -262,7 +276,7 @@ impl CentralPersonLinkClient {
         workspace_ids: Option<Vec<workspace_ids::WorkspaceId>>,
     ) -> Result<IssuedWorkspaceTicket, PersonLinkError> {
         let request = IssueMachineCapabilityTicketRpc::request(Envelope {
-            target: self.settings.url.organization().clone(),
+            target: self.organization().clone(),
             body: IssueMachineCapabilityTicket {
                 machine_id,
                 workspace_ids,
@@ -286,7 +300,7 @@ impl CentralPersonLinkClient {
 
     /// The organization every call names as its target.
     pub(crate) fn organization(&self) -> &fleet_identity_protocol::OrganizationId {
-        self.settings.url.organization()
+        self.url.organization()
     }
 
     /// One call: on the open socket, or a new one; a socket that failed before any answer is
@@ -325,12 +339,16 @@ impl CentralPersonLinkClient {
         let mut open = match socket.take() {
             Some(open) => open,
             None => {
+                let settings = PersonLinkSettings {
+                    url: self.url.clone(),
+                    bearer: self.bearer.lock().await.clone(),
+                };
                 let connect_limit = self
                     .clock
                     .sleep_until(self.clock.now().after(CONNECT_LIMIT));
                 // Boxed: the TLS and WebSocket handshake state is large.
                 tokio::select! {
-                    opened = Box::pin(open_socket(&self.settings)) => opened,
+                    opened = Box::pin(open_socket(&settings)) => opened,
                     () = connect_limit => Err(PersonLinkError::TimedOut),
                 }?
             }

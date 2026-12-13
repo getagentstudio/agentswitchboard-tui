@@ -23,6 +23,7 @@ use central_link_protocol::{
 use futures_util::{SinkExt as _, StreamExt as _};
 use hyper::header::{AUTHORIZATION, HeaderValue};
 use tokio::net::TcpStream;
+use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -147,16 +148,44 @@ pub async fn run_central_machine_link(
     authority: DaemonAuthority,
     report: impl Fn(&AuthorityLinkEvent) + Send + Sync + 'static,
 ) {
+    let (_sender, receiver) = watch::channel(settings);
+    run_central_machine_link_with_updates(receiver, authority, report).await;
+}
+
+/// A new credential wakes a retry, but never interrupts a live authority feed.
+pub async fn run_central_machine_link_with_updates(
+    mut settings: watch::Receiver<MachineLinkSettings>,
+    authority: DaemonAuthority,
+    report: impl Fn(&AuthorityLinkEvent) + Send + Sync + 'static,
+) {
     let clock = authority.clock().clone();
     let mut backoff = FIRST_BACKOFF;
     loop {
-        let (reached_ready, reason) = one_session(&settings, &authority, &clock, &report).await;
+        let current = settings.borrow_and_update().clone();
+        let (reached_ready, reason) = one_session(&current, &authority, &clock, &report).await;
         fail_closed(&authority);
         report(&AuthorityLinkEvent::Lost { reason });
+        // Rotation may already have happened while the old upgrade was in flight.
+        if settings.has_changed().unwrap_or(false) {
+            backoff = FIRST_BACKOFF;
+            continue;
+        }
         if reached_ready {
             backoff = FIRST_BACKOFF;
         }
-        clock.sleep_until(clock.now().after(backoff)).await;
+        let mut delay = clock.sleep_until(clock.now().after(backoff));
+        tokio::select! {
+            biased;
+            changed = settings.changed() => {
+                if changed.is_ok() {
+                    backoff = FIRST_BACKOFF;
+                    continue;
+                }
+                // No more updates. Keep the original deadline even if the sender left late.
+                delay.await;
+            }
+            () = &mut delay => {}
+        }
         backoff = backoff.saturating_mul(2).min(MAX_BACKOFF);
     }
 }

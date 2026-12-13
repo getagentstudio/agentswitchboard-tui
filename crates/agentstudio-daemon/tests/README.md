@@ -28,7 +28,8 @@ Unit tests, including the Hegel campaigns, stay colocated with their implementat
 - `central_machine_link_test`, `machine_link_settings_test` — the Machine-Link driver against a
   real loopback WebSocket speaking Central's frames: the bearer and no `Origin` on the upgrade,
   a whole session opening the daemon, a push landing, a lost socket fencing it until a new
-  session; the URL and token checked as Central's gate reads them.
+  session. Token rotation wakes backoff, survives an in-flight refusal and leaves a healthy
+  feed open until its next dial. The URL and token are checked as Central's gate reads them.
 - `session_workspace_directory_test` — the table a `SIGHUP` reload replaces, seen by the bridge.
 - `paired_timing_test` — the paired local-versus-link estimator (R41, D19): quantiles of the
   per-pair added time, never a difference of quantiles; a failed or timed-out pair is slower
@@ -85,7 +86,8 @@ for `sessions/DEL-22`).
   binds, with nothing read (R40).
 - `central_link_fixture`, `central_feeds_scene`, `cli_central_feeds` — the same two signed
   processes on Central's live WebSocket feeds (`sessions/DEL-22`, `sessions/DEL-23`), with no
-  keys, fences, ticket or sessions in either config. The fixture serves Central's
+  keys or fences in the daemon config and no ticket or sessions in the gateway config.
+  The fixture serves Central's
   `/v1/organizations/{org}/link` (Machine-Link: `Authorization: Bearer`, no `Origin`; one
   snapshot, Ready, then pushed changes) and `/v1/organizations/{org}/ws/cli` (Person-Link:
   `switchboard.v1, bearer.<jwt>` echoed as `switchboard.v1`, no `Authorization` or `Origin`;
@@ -95,4 +97,7 @@ for `sessions/DEL-22`).
   the watch `notAdmitted` and refusing the next read with no signal to the daemon; a refresh the
   gateway asks Central for on `SIGHUP` reading again; no machine token, bearer or issued ticket
   in either process's stdout or stderr (`TOTAL_LEAKS=0`); and a daemon whose feed is not whole
-  refusing the ticket `AuthorityUnavailable`, the gateway ending before it binds.
+  refusing the ticket `AuthorityUnavailable`, the gateway ending before it binds. The rotation
+  case closes the feed, observes a fenced read and a refused upgrade, then reloads both
+  credentials on `SIGHUP`. It checks that reads and lists recover, that a different machine
+  or Central URL is refused, and that neither credential generation nor any ticket is printed.

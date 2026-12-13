@@ -46,10 +46,20 @@ use crate::fake_router_sessions::FakeSession;
 pub const MACHINE_TOKEN: &str = "fixture-machine-token.Zq7";
 pub const PERSON_BEARER: &str = "eyJmaXh0dXJlIjoxfQ.eyJwZXJzb24iOjB9.c2lnbmF0dXJl";
 
+pub const MACHINE_TOKEN_V2: &str = "fixture-machine-token.Nx8";
+pub const PERSON_BEARER_V2: &str = "eyJmaXh0dXJlIjoyfQ.eyJwZXJzb24iOjB9.c2lnbmF0dXJl";
+
+#[derive(Clone, Copy)]
+struct Credentials {
+    machine: &'static str,
+    person: &'static str,
+}
+
 /// What Central keeps and has seen.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct CentralRecord {
     pub refused_upgrades: usize,
+    pub person_upgrades: usize,
     pub sync_ids: Vec<String>,
     pub list_calls: usize,
     pub ticket_calls: usize,
@@ -69,6 +79,7 @@ pub struct CentralLinkFixture {
     pub address: SocketAddr,
     pub record: Arc<Mutex<CentralRecord>>,
     pushes: mpsc::UnboundedSender<AuthorityDelta>,
+    credentials: watch::Sender<Credentials>,
     release_ready: watch::Sender<bool>,
     accepting: tokio::task::JoinHandle<()>,
 }
@@ -95,7 +106,12 @@ impl CentralLinkFixture {
         let (pushes, push_queue) = mpsc::unbounded_channel();
         let push_queue = Arc::new(tokio::sync::Mutex::new(push_queue));
         let (release_ready, ready_released) = watch::channel(!hold_ready);
+        let (credentials, accepted) = watch::channel(Credentials {
+            machine: MACHINE_TOKEN,
+            person: PERSON_BEARER,
+        });
         let served = Served {
+            accepted,
             central,
             sessions: Arc::new(sessions),
             record: record.clone(),
@@ -111,6 +127,7 @@ impl CentralLinkFixture {
             address,
             record,
             pushes,
+            credentials,
             release_ready,
             accepting,
         }
@@ -135,6 +152,14 @@ impl CentralLinkFixture {
         self.release_ready.send_replace(true);
     }
 
+    /// Revoke both credentials for new upgrades and end the active Machine-Link.
+    pub fn rotate_credentials(&self) {
+        self.credentials.send_replace(Credentials {
+            machine: MACHINE_TOKEN_V2,
+            person: PERSON_BEARER_V2,
+        });
+    }
+
     /// Pushes one committed change to the daemon's live sync session.
     pub fn push(&self, delta: AuthorityDelta) {
         self.pushes.send(delta).unwrap();
@@ -148,6 +173,7 @@ impl CentralLinkFixture {
 
 #[derive(Clone)]
 struct Served {
+    accepted: watch::Receiver<Credentials>,
     central: Arc<Central>,
     sessions: Arc<Vec<FakeSession>>,
     record: Arc<Mutex<CentralRecord>>,
@@ -171,6 +197,7 @@ fn gate(
     request: &Request,
     mut response: Response,
     route: &mut Route,
+    credentials: Credentials,
 ) -> Result<Response, ErrorResponse> {
     let path = request.uri().path();
     let values = |name: &str| request.headers().get_all(name).iter().count();
@@ -180,8 +207,8 @@ fn gate(
             .get(name)
             .and_then(|value| value.to_str().ok())
     };
-    let machine_bearer = format!("Bearer {MACHINE_TOKEN}");
-    let person_protocols = format!("switchboard.v1, bearer.{PERSON_BEARER}");
+    let machine_bearer = format!("Bearer {}", credentials.machine);
+    let person_protocols = format!("switchboard.v1, bearer.{}", credentials.person);
     *route = if path.ends_with("/link")
         && values(ORIGIN.as_str()) == 0
         && header(AUTHORIZATION.as_str()) == Some(machine_bearer.as_str())
@@ -210,13 +237,20 @@ fn gate(
 }
 
 impl Served {
-    async fn serve(self, stream: TcpStream) {
+    async fn serve(mut self, stream: TcpStream) {
         let mut route = Route::Refused;
         #[expect(
             clippy::result_large_err,
             reason = "tungstenite's handshake callback fixes this signature"
         )]
-        let callback = |request: &Request, response: Response| gate(request, response, &mut route);
+        let callback = |request: &Request, response: Response| {
+            gate(
+                request,
+                response,
+                &mut route,
+                *self.accepted.borrow_and_update(),
+            )
+        };
         let accepted = tokio_tungstenite::accept_hdr_async(stream, callback).await;
         let Ok(socket) = accepted else {
             self.record.lock().unwrap().refused_upgrades += 1;
@@ -224,7 +258,10 @@ impl Served {
         };
         match route {
             Route::Machine => self.serve_feed(socket).await,
-            Route::Person => self.serve_calls(socket).await,
+            Route::Person => {
+                self.record.lock().unwrap().person_upgrades += 1;
+                self.serve_calls(socket).await;
+            }
             Route::Refused => {}
         }
     }
@@ -316,6 +353,10 @@ impl Served {
         let mut stream_seq = 0;
         loop {
             tokio::select! {
+                _ = self.accepted.changed() => {
+                    let _ = socket.close(None).await;
+                    return;
+                }
                 delta = queue.recv() => {
                     let Some(delta) = delta else { return };
                     stream_seq += 1;
