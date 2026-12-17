@@ -4,6 +4,7 @@ use super::{
 };
 use crate::central_link_fixture::person_feed_fixture::TOKENS;
 use agentstudio_daemon::daemon_cli_config::{CentralMachineLinkConfig, MachineTokenText};
+use central_link_protocol::PersonLinkCloseCode;
 
 const READY: &str = "daemon-central-authority-ready sync=";
 const LOST: &str = "daemon-central-authority-lost reason=";
@@ -34,11 +35,11 @@ fn reload(scene: &CentralFeedsScene, index: usize) {
     std::fs::write(scene.bearer_path(), TOKENS[index]).unwrap();
     scene.daemon.signal(Signal::HUP);
 }
-async fn close(scene: &mut CentralFeedsScene, code: u16) {
+async fn close(scene: &mut CentralFeedsScene, code: u16, expected_reason: &str) {
     scene.feeds.close_feed.send_replace(code);
     assert_eq!(
         scene.daemon.line_starting(LOST, &scene.guard).await,
-        format!("closed-{code}")
+        expected_reason
     );
 }
 async fn refresh(scene: &mut CentralFeedsScene) {
@@ -95,7 +96,7 @@ async fn cli_person_authority_bootstrap_live_revocation_and_zero_machine_link_di
 async fn cli_person_authority_1011_fences_waits_passively_and_recovers_on_sighup() {
     let mut scene = start().await;
     let initial = scene.daemon.printed(READY, &scene.guard).await;
-    close(&mut scene, 1011).await;
+    close(&mut scene, 1011, "closed-1011").await;
     let reads = scene.router.snapshot().calls_of("page").len();
     assert_eq!(read_newest(&scene, FORTY).await["kind"], "notFound");
     assert_eq!(scene.router.snapshot().calls_of("page").len(), reads);
@@ -122,11 +123,12 @@ async fn cli_person_authority_sighup_while_ready_skips_and_spent_replay_a_b_a_do
         .await;
     check_attempts(&scene, &[0]);
     assert!(std::fs::read(scene.bearer_path()).unwrap() == TOKENS[1].as_bytes());
-    close(&mut scene, 4001).await;
+    let reconnect = PersonLinkCloseCode::Reconnect.code();
+    close(&mut scene, reconnect, "closed-4104").await;
     scene.daemon.signal(Signal::HUP);
     scene.daemon.line_starting(READY, &scene.guard).await;
     check_attempts(&scene, &[0, 1]);
-    close(&mut scene, 4001).await;
+    close(&mut scene, reconnect, "closed-4104").await;
     reload(&scene, 0);
     scene
         .daemon

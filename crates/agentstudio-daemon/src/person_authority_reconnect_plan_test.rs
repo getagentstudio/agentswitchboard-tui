@@ -10,7 +10,7 @@ macro_rules! row{
     ($name:literal,$($event:ident),+)=>{[$(concat!($name,"/",stringify!($event))),+]};
 }
 macro_rules! matrix{
-    ($($state:literal),+)=>{[$(row!($state,Start,Issued,Waiting,Spent,Login,Unavailable,Target,Update,Closed,Success,Http401,Http503,Http429,Other,Transport,Ready,Stable,Ws1011,Ws4001,Ws1008,Lost,Refused,Scope,Elapsed)),+]};
+    ($($state:literal),+)=>{[$(row!($state,Start,Issued,Waiting,Spent,Login,Unavailable,Target,Update,Closed,Success,Http401,Http503,Http429,Other,Transport,Ready,Stable,Ws1011,Ws4104,Ws1008,Lost,Refused,Scope,Elapsed)),+]};
 }
 const PAIRS: [[&str; 24]; 11] = matrix!(
     "initial", "dial", "sync", "ready", "retry", "waiting", "login", "denied", "scope", "target",
@@ -103,7 +103,7 @@ fn check_pair(plan: &mut PersonAuthorityReconnectPlan, event: Event) {
             State::Ready { .. } | State::Syncing,
             Event::CloseOtherOrTransportError
             | Event::Close1011ResyncOrUnavailable
-            | Event::Close4001PersonReconnect,
+            | Event::Close4104PersonReconnect,
         ) => {
             if active {
                 expected.push(Action::FailClosed)
@@ -180,7 +180,7 @@ fn all_reachable_state_event_pairs_obey_the_contract() {
             Event::ReadyReached { now_ms },
             Event::ReadyStabilityElapsed { epoch: 1 },
             Event::Close1011ResyncOrUnavailable,
-            Event::Close4001PersonReconnect,
+            Event::Close4104PersonReconnect,
             Event::Close1008Policy,
             Event::CloseOtherOrTransportError,
             Event::TicketAuthorityRefusedNotPermitted,

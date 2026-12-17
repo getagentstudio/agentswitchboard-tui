@@ -48,7 +48,7 @@ pub enum PersonAuthorityEvent {
     ReadyReached { now_ms: u64 },
     ReadyStabilityElapsed { epoch: u64 },
     Close1011ResyncOrUnavailable,
-    Close4001PersonReconnect,
+    Close4104PersonReconnect,
     Close1008Policy,
     CloseOtherOrTransportError,
     TicketAuthorityRefusedNotPermitted,
@@ -251,7 +251,7 @@ impl PersonAuthorityReconnectPlan {
             (
                 State::Syncing | State::Ready { .. },
                 Event::Close1011ResyncOrUnavailable
-                | Event::Close4001PersonReconnect
+                | Event::Close4104PersonReconnect
                 | Event::CloseOtherOrTransportError,
             ) => vec![Action::FailClosed, self.retry(Outcome::LinkLost, 0)],
             (

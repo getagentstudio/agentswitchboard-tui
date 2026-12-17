@@ -141,21 +141,25 @@ function signBinary(
   );
   // Match the Cargo debug runner. Local fixture signing must work offline.
   const options = ["--options", "runtime", "--timestamp=none"];
-  if (identifier === "dev.shravansunder.agstui.debug") {
-    const plist = `${path}.entitlements.plist`;
-    writeFileSync(
-      plist,
-      '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>',
-      { mode: 0o600 },
+  const plist = identifier === "dev.shravansunder.agstui.debug" ? `${path}.entitlements.plist` : undefined;
+  try {
+    if (plist) {
+      writeFileSync(
+        plist,
+        '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>',
+        { mode: 0o600 },
+      );
+      options.push("--entitlements", plist);
+    }
+    const signed = spawnSync(
+      "codesign",
+      ["--force", "--sign", identity, "--identifier", identifier, ...options, path],
+      { encoding: "utf8" },
     );
-    options.push("--entitlements", plist);
+    must(signed.status === 0, `codesign failed for ${path}: ${signed.stderr}`);
+  } finally {
+    if (plist) rmSync(plist, { force: true });
   }
-  const signed = spawnSync(
-    "codesign",
-    ["--force", "--sign", identity, "--identifier", identifier, ...options, path],
-    { encoding: "utf8" },
-  );
-  must(signed.status === 0, `codesign failed for ${path}: ${signed.stderr}`);
   return requireQualifiedSignature(path, identifier);
 }
 
@@ -188,7 +192,9 @@ async function resolveOrBuildBinaries(
     appSigning = presuppliedSigning(app.path, noSign);
   } else {
     const appPath = join(workDir, "agstui-stage1");
-    const built = spawnSync("bun", ["apps/agentswitchboard-tui/build.ts", appPath], {
+    const args = ["apps/agentswitchboard-tui/build.ts", appPath];
+    if (!noSign && identity !== undefined) args.push("--sign-dylib-identity", identity);
+    const built = spawnSync("bun", args, {
       cwd: repoRoot,
       encoding: "utf8",
     });

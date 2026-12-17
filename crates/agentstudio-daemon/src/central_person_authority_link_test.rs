@@ -3,6 +3,15 @@ use crate::person_authority_settings::UpgradeAttemptOutcome as Outcome;
 use agentstudio_link_quiche::ManualLinkClock;
 use std::task::Poll;
 
+#[test]
+fn central_reconnect_close_has_a_distinct_planner_event() {
+    let code = central_link_protocol::PersonLinkCloseCode::Reconnect.code();
+    assert_eq!(
+        session_event(&LinkLoss::CloseCode(code)),
+        Event::Close4104PersonReconnect
+    );
+}
+
 fn acquire(previous_outcome: Outcome) -> Action {
     Action::AcquireCredential { previous_outcome }
 }

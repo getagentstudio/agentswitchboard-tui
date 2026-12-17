@@ -8,8 +8,8 @@ use central_link_protocol::ticket_authority_feed::{
     TicketAuthorityFeedFrame,
 };
 use central_link_protocol::{
-    DataFrame, FrameDirection, LINK_MAX_TEXT_BYTES, LinkFrame, ProtocolError, decode_text,
-    encode_text,
+    DataFrame, FrameDirection, LINK_MAX_TEXT_BYTES, LinkFrame, PersonLinkCloseCode, ProtocolError,
+    decode_text, encode_text,
 };
 use futures_util::{SinkExt as _, StreamExt as _};
 use std::fmt;
@@ -29,6 +29,7 @@ pub const HEARTBEAT: Duration = Duration::from_secs(20);
 /// How long Central may say nothing before the link counts as lost.
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(60);
 
+pub(crate) const PERSON_RECONNECT_CLOSE_CODE: u16 = PersonLinkCloseCode::Reconnect.code();
 pub(crate) type CentralSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Why one session ended. None carries the token or Central's text.
@@ -270,7 +271,7 @@ pub(crate) async fn run_session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite 
                 if matches!(scope, FeedScopeExpectation::SinglePerson(_)) =>
             {
                 return Err(match u16::from(frame.code) {
-                    code @ (1011 | 4001 | 1008) => LinkLoss::CloseCode(code),
+                    code @ (1011 | 1008 | PERSON_RECONNECT_CLOSE_CODE) => LinkLoss::CloseCode(code),
                     _ => LinkLoss::Closed,
                 });
             }

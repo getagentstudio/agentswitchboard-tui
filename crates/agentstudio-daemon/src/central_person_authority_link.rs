@@ -7,8 +7,8 @@ use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest as _};
 
 use crate::central_authority_feed::{FeedViolation, fail_closed};
 use crate::central_authority_session::{
-    CONNECT_LIMIT, CentralSocket, FeedScopeExpectation, LinkLoss, SessionProgress,
-    install_tls_provider, random_seed, run_session, socket_config,
+    CONNECT_LIMIT, CentralSocket, FeedScopeExpectation, LinkLoss, PERSON_RECONNECT_CLOSE_CODE,
+    SessionProgress, install_tls_provider, random_seed, run_session, socket_config,
 };
 use crate::person_authority_reconnect_plan::{
     PersonAuthorityAction as Action, PersonAuthorityEvent as Event, PersonAuthorityReconnectPlan,
@@ -88,7 +88,7 @@ fn credential_event(error: Acquisition) -> Event {
 fn session_event(loss: &LinkLoss) -> Event {
     match loss {
         LinkLoss::CloseCode(1011) => Event::Close1011ResyncOrUnavailable,
-        LinkLoss::CloseCode(4001) => Event::Close4001PersonReconnect,
+        LinkLoss::CloseCode(PERSON_RECONNECT_CLOSE_CODE) => Event::Close4104PersonReconnect,
         LinkLoss::CloseCode(1008) => Event::Close1008Policy,
         LinkLoss::ScopePersonMismatch => Event::ScopePersonMismatch,
         LinkLoss::Violation(FeedViolation::Refused("not-permitted")) => {
