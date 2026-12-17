@@ -74,6 +74,8 @@ async fn r2_reads_call_no_central_and_the_router_refuses_on_its_own() {
     // Arrange: Central is up with its list; the link is connected.
     let mut scene = LiveLinkScene::start_default().await;
     let central = CentralListFixture::start(vec![ListedSession {
+        endpoint: None,
+        workspace_id: None,
         machine_id: scene.central.machine_text(),
         session_id: FORTY.to_owned(),
         title: "parser fix".to_owned(),

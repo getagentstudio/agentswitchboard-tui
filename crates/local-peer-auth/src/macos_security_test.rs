@@ -1,3 +1,24 @@
+#[test]
+fn developer_id_requirement_rejects_interpolated_syntax() {
+    let mut rule = super::PeerPolicy {
+        identifier: "dev.shravansunder.test.agstui",
+        team_id: "974QD84WVC",
+        allowed_cdhashes: None,
+        require_hardened_runtime: true,
+        require_empty_entitlements: true,
+        allowed_entitlements: &[],
+    };
+    assert!(super::requirement(&rule).is_ok());
+    for team in ["", "974qd84wvc", "974QD84WV ", "974QD84WVCX"] {
+        rule.team_id = team;
+        assert!(super::requirement(&rule).is_err());
+    }
+    rule.team_id = "974QD84WVC";
+    for id in ["", "x\" or true or \"x", "a\0b", "a b"] {
+        rule.identifier = id;
+        assert!(super::requirement(&rule).is_err());
+    }
+}
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct AuditToken {

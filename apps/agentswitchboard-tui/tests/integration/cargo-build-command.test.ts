@@ -9,7 +9,7 @@ describe("cargoBuildCommand", () => {
       return null;
     });
 
-    expect(command).toEqual(["cargo", "build", "-p", "agentstudio-gateway"]);
+    expect(command).toEqual(["cargo", "build", "-p", "agentstudio-gateway", "--features", "fixture-gateway"]);
     expect(looked).toEqual(["cargo-gc"]);
   });
 

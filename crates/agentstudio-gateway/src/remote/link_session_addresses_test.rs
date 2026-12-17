@@ -5,6 +5,15 @@
 use serde_json::json;
 
 use super::*;
+use crate::session::gateway_scope::GatewayScope;
+use agentstudio_gateway_contract::session_contract::EndpointRef;
+fn routes() -> SessionRoutes {
+    SessionRoutes {
+        scope: GatewayScope::Endpoint(endpoint()),
+        #[cfg(feature = "staged-authority")]
+        session_endpoints: Default::default(),
+    }
+}
 
 const MACHINE: &str = "01938a3e-7c2d-7a11-8b22-334455667741";
 const OTHER_MACHINE: &str = "01938a3e-7c2d-7a11-8b22-334455667742";
@@ -56,7 +65,7 @@ fn a_complete_list_becomes_the_table_with_only_the_far_macs_sessions_at_their_ge
 
     // Act
     table.replace_from_summaries(
-        &endpoint(),
+        &routes(),
         &machine(),
         &[
             summary(MACHINE, "s-forty", 3),
@@ -83,7 +92,7 @@ fn a_filtered_list_updates_what_it_names_and_keeps_the_rest() {
     // Arrange
     let table = ReplaceableLinkSessions::default();
     table.replace_from_summaries(
-        &endpoint(),
+        &routes(),
         &machine(),
         &[
             summary(MACHINE, "s-forty", 1),
@@ -94,7 +103,7 @@ fn a_filtered_list_updates_what_it_names_and_keeps_the_rest() {
 
     // Act: a title-filtered list names forty reattached at generation 2.
     table.replace_from_summaries(
-        &endpoint(),
+        &routes(),
         &machine(),
         &[summary(MACHINE, "s-forty", 2)],
         false,

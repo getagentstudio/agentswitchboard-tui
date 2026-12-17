@@ -11,5 +11,6 @@ export function cargoBuildCommand(
   findExecutable: ExecutableLookup = (name) => Bun.which(name),
 ): string[] {
   const subcommand = findExecutable("cargo-gc") === null ? ["build"] : ["gc", "build"];
-  return ["cargo", ...subcommand, "-p", packageName];
+  const features = packageName === "agentstudio-gateway" ? ["--features", "fixture-gateway"] : [];
+  return ["cargo", ...subcommand, "-p", packageName, ...features];
 }

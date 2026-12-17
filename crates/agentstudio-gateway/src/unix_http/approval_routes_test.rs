@@ -71,7 +71,8 @@ async fn serve(
         fixture_target(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .with_fixture_peer();
     let server = match approvals {
         Some(approvals) => server.with_approval_source(approvals),
         None => server,

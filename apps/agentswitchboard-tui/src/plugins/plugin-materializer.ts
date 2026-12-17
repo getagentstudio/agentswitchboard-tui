@@ -15,6 +15,7 @@ export const stage1PluginSourceFiles = [
   "switchboard-stage1/interrupt-press-guard.ts",
   "switchboard-stage1/interrupt-key-layer.ts",
   "switchboard-stage1/status-line-format.ts",
+  "switchboard-stage1/picker-state.ts",
   "switchboard-stage1/tui.tsx",
 ] as const;
 
@@ -24,7 +25,7 @@ export const stage1PluginSourceFiles = [
  * at build time with verbatim embedded source strings so standalone binaries work
  * from any working directory.
  */
-export function materializeStage1Plugin(parentDirectory: string): string {
+export function materializeStage1Plugin(parentDirectory: string): string | undefined {
   const root = join(parentDirectory, "plugins");
   for (const relativePath of stage1PluginSourceFiles) {
     const source = readFileSync(join(import.meta.dirname, relativePath), "utf8");

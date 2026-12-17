@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use agentstudio_gateway_contract::session_contract::EndpointRef;
+use crate::session::gateway_scope::SessionRoutes;
 use agentstudio_gateway_contract::session_list_wire::{
     ListedSession, SessionListReply, TitleFilter,
 };
@@ -28,7 +28,7 @@ pub const MAX_SESSION_PAGES: usize = 32;
 pub struct PersonLinkSessionList {
     client: Arc<CentralPersonLinkClient>,
     addresses: ReplaceableLinkSessions,
-    endpoint: EndpointRef,
+    routes: SessionRoutes,
     machine_id: workspace_ids::MachineId,
 }
 
@@ -36,13 +36,13 @@ impl PersonLinkSessionList {
     pub fn new(
         client: Arc<CentralPersonLinkClient>,
         addresses: ReplaceableLinkSessions,
-        endpoint: EndpointRef,
+        routes: SessionRoutes,
         machine_id: workspace_ids::MachineId,
     ) -> Self {
         Self {
             client,
             addresses,
-            endpoint,
+            routes,
             machine_id,
         }
     }
@@ -73,7 +73,10 @@ impl PersonLinkSessionList {
                 })?;
             for summary in page.sessions {
                 let address = &summary.read_address;
-                if seen_addresses.insert((address.machine_id.clone(), address.session_id.clone())) {
+                if address.machine_id == self.machine_id
+                    && seen_addresses
+                        .insert((address.machine_id.clone(), address.session_id.clone()))
+                {
                     collected.push(summary);
                 }
             }
@@ -88,15 +91,20 @@ impl PersonLinkSessionList {
             cursor = Some(next);
         }
         self.addresses.replace_from_summaries(
-            &self.endpoint,
+            &self.routes,
             &self.machine_id,
             &collected,
             unfiltered && reached_end,
         );
         Ok(SessionListReply {
+            workspace_filter_applied: None,
             sessions: collected
                 .iter()
                 .map(|summary| ListedSession {
+                    endpoint: self
+                        .routes
+                        .endpoint_for(summary.read_address.session_id.as_str()),
+                    workspace_id: Some(summary.workspace_id.to_string()),
                     machine_id: summary.read_address.machine_id.to_string(),
                     session_id: summary.read_address.session_id.to_string(),
                     title: summary

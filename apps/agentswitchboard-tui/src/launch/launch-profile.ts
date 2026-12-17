@@ -1,6 +1,6 @@
-import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { lstatSync, mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 export interface LaunchProfile {
   readonly root: string;
@@ -9,10 +9,34 @@ export interface LaunchProfile {
   close(): void;
 }
 
+function checkPrivate(path: string): void {
+  const info = lstatSync(path);
+  if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
+    throw new Error("A private, user-owned profile directory is required");
+}
+
+function profileParent(): string {
+  const temporary = process.env.TMPDIR && realpathSync(process.env.TMPDIR);
+  if (temporary && temporary !== "/tmp" && temporary !== "/private/tmp") return temporary;
+  let parent = process.env.HOME;
+  if (!parent || !isAbsolute(parent)) throw new Error("An absolute HOME is required");
+  for (const name of [".cache", "agentswitchboard-tui", "profiles"]) {
+    parent = join(parent, name);
+    try {
+      mkdirSync(parent, { mode: 0o700 });
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+    }
+    checkPrivate(parent);
+  }
+  return parent;
+}
+
 export function isolateLaunchProfile(): LaunchProfile {
   const originalDirectory = process.cwd();
   const platformHomedir = os.homedir;
-  const root = mkdtempSync(join(realpathSync(os.tmpdir()), "agentswitchboard-tui-"));
+  const root = mkdtempSync(join(profileParent(), "agentswitchboard-tui-"));
+  checkPrivate(root);
   const home = join(root, "home");
   const temporary = join(root, "tmp");
   const neutralDirectory = join(root, "cwd");
@@ -27,7 +51,7 @@ export function isolateLaunchProfile(): LaunchProfile {
   delete process.env.VISUAL;
   delete process.env.EDITOR;
 
-  for (const directory of [home, temporary, neutralDirectory]) mkdirSync(directory);
+  for (const directory of [home, temporary, neutralDirectory]) mkdirSync(directory, { mode: 0o700 });
   process.env.XDG_CONFIG_HOME = join(root, "config");
   process.env.XDG_DATA_HOME = join(root, "data");
   process.env.XDG_CACHE_HOME = join(root, "cache");

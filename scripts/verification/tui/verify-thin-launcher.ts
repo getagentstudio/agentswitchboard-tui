@@ -1,3 +1,4 @@
+import { buildSignedUi, buildSignedRelay, command, sign } from "./launcher-artifacts.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
@@ -28,54 +29,6 @@ fn main(){
 }
 `;
 
-function command(
-  program: string,
-  args: string[],
-  options: { input?: string; env?: NodeJS.ProcessEnv } = {},
-): { stdout: string; stderr: string } {
-  const run = spawnSync(program, args, {
-    ...options,
-    encoding: "utf8",
-    timeout: 180000,
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  if (run.error || run.status !== 0)
-    throw new Error(program + " failed (" + run.status + "): " + run.stderr.slice(-1200));
-  return run;
-}
-
-function sign(file: string, identity: string, id: string, entitlement = "com.apple.security.cs.allow-jit"): string {
-  const flags = [
-    "--force",
-    "--sign",
-    identity,
-    "--identifier",
-    id,
-    "--options",
-    "runtime",
-    "--timestamp=none",
-  ];
-  if (id === uiId) {
-    const plist = file + ".plist";
-    writeFileSync(
-      plist,
-      `<plist version="1.0"><dict><key>${entitlement}</key><true/></dict></plist>`,
-      { mode: 0o600 },
-    );
-    flags.push("--entitlements", plist);
-  }
-  command("codesign", [...flags, file]);
-  command("codesign", ["--verify", "--strict", "--verbose=4", file]);
-  const details = command("codesign", ["-dv", "--verbose=4", file]).stderr;
-  assert.equal(/^Identifier=(.+)$/m.exec(details)?.[1], id);
-  assert.equal(/^TeamIdentifier=(.+)$/m.exec(details)?.[1], team);
-  assert(!details.includes("Signature=adhoc"));
-  assert.match(details, /flags=0x[0-9a-f]+\([^)]*\bruntime\b/);
-  const cdhash = /^CDHash=([a-f0-9]{40})$/m.exec(details)?.[1];
-  assert(cdhash, "missing CDHash");
-  return cdhash;
-}
-
 async function checkBinary(file: string): Promise<void> {
   const plist = command("codesign", ["-d", "--entitlements", "-", "--xml", file]).stdout.trim();
   if (plist) {
@@ -91,17 +44,13 @@ async function checkBinary(file: string): Promise<void> {
   for (const lib of libraries) {
     assert(
       lib === "/usr/lib/libSystem.B.dylib" ||
-        /^\/System\/Library\/Frameworks\/(Security|CoreFoundation)\.framework\/(?:Versions\/[A-Z]\/)?\1$/.test(
-          lib,
-        ),
+        /^\/System\/Library\/Frameworks\/(Security|CoreFoundation)\.framework\/(?:Versions\/[A-Z]\/)?\1$/.test(lib),
       "unexpected library " + lib,
     );
   }
   const bytes = statSync(file).size;
   assert(bytes <= 1572864, "launcher exceeds 1.5 MiB");
-  const sha256 = new Bun.CryptoHasher("sha256")
-    .update(await Bun.file(file).arrayBuffer())
-    .digest("hex");
+  const sha256 = new Bun.CryptoHasher("sha256").update(await Bun.file(file).arrayBuffer()).digest("hex");
   Object.assign(evidence, {
     bytes,
     libraries,
@@ -110,20 +59,14 @@ async function checkBinary(file: string): Promise<void> {
     entitlements: [],
     runtime: true,
   });
-  observed.push(
-    "signature, hardened runtime, empty entitlements, system libraries and stripped size",
-  );
+  observed.push("signature, hardened runtime, empty entitlements, system libraries and stripped size");
 }
 
 interface TerminalRun {
   readonly code: number;
   readonly text: string;
 }
-async function terminal(
-  file: string,
-  args: string[],
-  env: NodeJS.ProcessEnv,
-): Promise<TerminalRun> {
+async function terminal(file: string, args: string[], env: NodeJS.ProcessEnv): Promise<TerminalRun> {
   const chunks: Buffer[] = [];
   const eof = Promise.withResolvers<void>();
   const proc = Bun.spawn([file, ...args], {
@@ -158,14 +101,7 @@ async function checkLaunch(file: string, ui: string): Promise<void> {
   assert.equal(piped.status, 1);
   assert.match(piped.stderr, /interactive terminal required/);
   observed.push("piped launch refused");
-  for (const key of [
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "SSLKEYLOGFILE",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-  ]) {
+  for (const key of ["SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) {
     const result = await terminal(file, [], { ...clean, [key]: "forbidden-value" });
     assert.equal(result.code, 1);
     assert.equal(result.text.trim(), "agstui: " + key);
@@ -226,10 +162,55 @@ async function run(output: string): Promise<void> {
   const ui = join(bin, "agstui-ui");
   const file = join(bin, "agstui");
   const identities = command("security", ["find-identity", "-v", "-p", "codesigning"]).stdout;
-  const identity = /\b([0-9A-F]{40})\s+"Developer ID Application:[^"]*974QD84WVC/.exec(
-    identities,
-  )?.[1];
+  const identity = /\b([0-9A-F]{40})\s+"Developer ID Application:[^"]*974QD84WVC/.exec(identities)?.[1];
   assert(identity, "Developer ID unavailable");
+  const release = join(bin, "release");
+  mkdirSync(release, { mode: 0o700 });
+  const gateway = join(release, "agentstudio-gateway");
+  command("cargo", [
+    "gc",
+    "build",
+    "--release",
+    "--locked",
+    "--no-default-features",
+    "-p",
+    "agentstudio-gateway",
+    "--bin",
+    "agentstudio-gateway",
+    "--example",
+    "launcher_policy",
+  ]);
+  copyFileSync("target/release/agentstudio-gateway", gateway);
+  const gatewayPin = sign(gateway, identity, "dev.shravansunder.agentstudio-gateway");
+  const releaseUi = buildSignedUi(release, identity);
+  const launcher = join(release, "agstui");
+  const releaseEnv = {
+    ...process.env,
+    AGSTUI_GATEWAY_CDHASH: gatewayPin,
+    AGSTUI_UI_CDHASH: releaseUi.hash,
+    RUSTFLAGS: "-C link-arg=-Wl,-dead_strip_dylibs",
+  };
+  command("cargo", ["gc", "build", "-p", "agstui-launcher", "--release", "--locked"], { env: releaseEnv });
+  copyFileSync("target/release/agstui", launcher);
+  command("strip", ["-x", launcher]);
+  const launcherHash = sign(launcher, identity, launcherId);
+  await checkBinary(launcher);
+  const relay = buildSignedRelay(release, identity);
+  const policy = join(release, "launcher-policy");
+  copyFileSync("target/release/examples/launcher_policy", policy);
+  sign(policy, identity, "dev.shravansunder.test.launcher-policy");
+  const result = command(policy, [launcher, relay.path, releaseUi.path]);
+  assert.match(result.stdout, /release-launcher-accepted relay-and-ui-rejected/);
+  evidence.release = {
+    gatewayPin,
+    uiPin: releaseUi.hash,
+    launcherHash,
+    relayHash: relay.hash,
+    sha256: evidence.sha256,
+  };
+  observed.push("release LauncherOnly accepts signed agstui and rejects test relay and UI");
+
+  // Keep the PTY controls on a separate launcher pinned to their instrumented sibling.
   command("rustc", ["--edition=2024", "--crate-name", "fixture_ui", "-O", "-o", ui, "-"], {
     input: stub,
   });
@@ -272,9 +253,7 @@ async function run(output: string): Promise<void> {
     assert.equal(blocked.code, 1);
     assert.match(blocked.text, /launch or relay failed/);
     assert(!blocked.text.includes("STUB"));
-    observed.push(
-      "different Team-signed UI with matching identifier rejected despite runtime pin override",
-    );
+    observed.push("different Team-signed UI with matching identifier rejected despite runtime pin override");
   } finally {
     copyFileSync(original, ui);
     command("codesign", ["--verify", "--strict", ui]);

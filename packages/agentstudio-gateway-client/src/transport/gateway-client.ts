@@ -1,3 +1,4 @@
+import { createFd3PlatformFetch } from "#gateway/transport/fd3-relay-fetch";
 import { Effect, Schema } from "#gateway/effect-runtime";
 import { parseWireJson } from "#gateway/contract/exact-u64";
 import {
@@ -13,6 +14,8 @@ import {
   SearchReply,
   SessionCommandResult,
   SessionFocusResult,
+  SessionListReply,
+  SessionListArguments,
   SessionRef,
 } from "#gateway/contract/generated-contract";
 import {
@@ -78,15 +81,14 @@ export interface SearchQuery {
 /** The most item bytes the screen asks a page to hold; the Gateway applies its own lower bound. */
 export const PAGE_MAX_BYTES = 4 * 1024 * 1024;
 
+export type GatewaySessionList = typeof SessionListReply.Type;
 export interface GatewayClient {
-  inspect(
-    target: GatewayTarget,
+  listSessions(
+    query: { readonly workspaceId?: string; readonly titleFilter?: string },
     signal: AbortSignal,
-  ): Effect.Effect<typeof InspectSession.Type, GatewayCallError>;
-  observe(
-    target: GatewayTarget,
-    signal: AbortSignal,
-  ): Effect.Effect<AsyncGenerator<GatewayFrame>, GatewayCallError>;
+  ): Effect.Effect<GatewaySessionList, GatewayCallError>;
+  inspect(target: GatewayTarget, signal: AbortSignal): Effect.Effect<typeof InspectSession.Type, GatewayCallError>;
+  observe(target: GatewayTarget, signal: AbortSignal): Effect.Effect<AsyncGenerator<GatewayFrame>, GatewayCallError>;
   /** Aborting `signal` closes the request, which cancels the Gateway's source read. */
   readPage(
     target: GatewayTarget,
@@ -157,6 +159,7 @@ export type GatewayTool =
   | "events_observe"
   | "session_read_page"
   | "session_search"
+  | "session_list"
   | "session_focus"
   | "gateway_stats"
   | "session_command_submit"
@@ -186,13 +189,31 @@ export type GatewayTraceEvent =
       readonly sequence: string;
     };
 
-export interface GatewayClientOptions {
-  readonly socketPath: string;
-  readonly platformFetch: typeof fetch;
-  readonly trace?: (event: GatewayTraceEvent) => void;
-}
+export type GatewayTransport =
+  | { readonly kind: "unixSocket"; readonly socketPath: string; readonly platformFetch?: typeof fetch }
+  | {
+      readonly kind: "fd3Relay";
+      readonly fd?: number;
+      readonly maxStreamBufferBytes?: number;
+      readonly platformFetch?: never;
+      readonly socketPath?: never;
+    };
+
+export type GatewayClientOptions = (
+  | GatewayTransport
+  | {
+      readonly kind?: never;
+      readonly socketPath: string;
+      readonly platformFetch: typeof fetch;
+    }
+) & { readonly trace?: (event: GatewayTraceEvent) => void };
 
 export function createGatewayClient(options: GatewayClientOptions): GatewayClient {
+  const platformFetch =
+    options.kind === "fd3Relay"
+      ? createFd3PlatformFetch(options.fd, options.maxStreamBufferBytes)
+      : (options.platformFetch ?? globalThis.fetch);
+
   function toolArguments(tool: GatewayTool, target: GatewayTarget | undefined, extra: unknown): unknown {
     switch (tool) {
       case "events_observe":
@@ -201,6 +222,7 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
         return { target };
       case "session_read_page":
       case "session_search":
+      case "session_list":
       case "session_focus":
       case "gateway_stats":
       case "session_command_submit":
@@ -234,8 +256,8 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
     options.trace?.({ kind: "gateway-request", tool, requestId });
     let response: Response;
     try {
-      response = await options.platformFetch(origin, {
-        unix: options.socketPath,
+      response = await platformFetch(origin, {
+        ...(options.kind === "fd3Relay" ? {} : { unix: options.socketPath }),
         method: "POST",
         headers: {
           "agentstudio-wire-version": "1",
@@ -258,9 +280,7 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
       const refusal = Schema.decodeUnknownSync(EnvelopeRefusal, { onExcessProperty: "error" })(
         await readJson(response),
       );
-      throw new Error(
-        `Gateway refused (${refusal.envelopeError.code}): ${refusal.envelopeError.message}`,
-      );
+      throw new Error(`Gateway refused (${refusal.envelopeError.code}): ${refusal.envelopeError.message}`);
     }
     if (observe && contentType(response) === "application/json") {
       decodeToolResult(await readJson(response), requestId, BoundedObservation);
@@ -310,6 +330,16 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
   }
 
   return {
+    listSessions(query, signal): Effect.Effect<GatewaySessionList, GatewayCallError> {
+      return Effect.tryPromise({
+        try: async (): Promise<GatewaySessionList> => {
+          const args = Schema.decodeUnknownSync(SessionListArguments, { onExcessProperty: "error" })(query);
+          const { response, requestId } = await send("session_list", undefined, signal, args);
+          return decodeToolResult(await readJson(response), requestId, SessionListReply);
+        },
+        catch: (error): GatewayCallError => new GatewayCallError(error),
+      });
+    },
     inspect(target, signal): Effect.Effect<typeof InspectSession.Type, GatewayCallError> {
       return Effect.tryPromise({
         try: async (): Promise<typeof InspectSession.Type> => {

@@ -100,7 +100,11 @@ fn listed(sessions: &[ListedSession], query: &str) -> String {
         })
         .cloned()
         .collect();
-    serde_json::to_string(&SessionListReply { sessions }).unwrap()
+    serde_json::to_string(&SessionListReply {
+        sessions,
+        workspace_filter_applied: None,
+    })
+    .unwrap()
 }
 
 fn percent_decode(text: &str) -> String {

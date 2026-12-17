@@ -219,6 +219,12 @@ impl CentralFeedsScene {
         let socket = directory.path().join("gw");
         let endpoint = target(FORTY).endpoint;
         let gateway_config = RemoteLinkConfig {
+            extra_endpoints: vec![],
+            session_endpoints: Default::default(),
+            staged_peer_policy: None,
+            peer_auth: Some(
+                agentstudio_gateway::remote::remote_cli_config::StagedPeerAuth::StagedUidOnly,
+            ),
             socket: socket.clone(),
             endpoint: RemoteEndpointConfig {
                 service_id: endpoint.service_id,

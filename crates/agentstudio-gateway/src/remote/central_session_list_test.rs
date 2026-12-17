@@ -98,11 +98,15 @@ async fn the_list_and_its_title_filter_are_read_from_central() {
         reply.sessions,
         vec![
             ListedSession {
+                endpoint: None,
+                workspace_id: None,
                 machine_id: "m-1".to_owned(),
                 session_id: "s-1".to_owned(),
                 title: "Fix the parser".to_owned(),
             },
             ListedSession {
+                endpoint: None,
+                workspace_id: None,
                 machine_id: "m-1".to_owned(),
                 session_id: "s-2".to_owned(),
                 title: "Parser tests".to_owned(),

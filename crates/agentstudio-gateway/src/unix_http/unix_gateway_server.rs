@@ -40,6 +40,7 @@ use super::{
 };
 use crate::approvals::session_approval_source::SessionApprovalSource;
 use crate::fixture::read_clock::{ReadClock, ReadClockTimer};
+use crate::peer_auth::GatewayPeerAuth;
 use crate::remote::central_session_list::{CentralListError, CentralSessionListSource};
 use crate::session::{
     gateway_scope::GatewayScope,
@@ -62,7 +63,7 @@ pub struct GatewayServer<Source> {
     observations: Arc<Semaphore>,
     listener: UnixListener,
     socket: OwnedSocket,
-    owner_uid: u32,
+    peer_auth: GatewayPeerAuth,
     source: Arc<Source>,
     pages: Arc<PageService<Source>>,
     scope: GatewayScope,
@@ -154,7 +155,18 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
         .await
     }
 
-    async fn bind_scoped(
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    #[must_use]
+    pub fn with_fixture_peer(self) -> Self {
+        self.with_peer_auth(GatewayPeerAuth::FixtureUidOnly)
+    }
+
+    pub(crate) fn with_peer_auth(mut self, policy: GatewayPeerAuth) -> Self {
+        self.peer_auth = policy;
+        self
+    }
+
+    pub(crate) async fn bind_scoped(
         socket_path: &Path,
         source: Source,
         scope: GatewayScope,
@@ -185,7 +197,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
             observations: Arc::new(Semaphore::new(MAX_CONCURRENT_OBSERVATIONS)),
             listener,
             socket,
-            owner_uid: metadata.uid(),
+            peer_auth: GatewayPeerAuth::LauncherOnly,
             pages: Arc::new(PageService::new(source.clone(), read_limits)),
             source,
             scope,
@@ -197,6 +209,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
     pub async fn serve(self, stop: CancellationToken) -> Result<(), GatewayError> {
         let mut connections = JoinSet::new();
         let slots = Arc::new(Semaphore::new(MAX_CONCURRENT_GATEWAY_CONNECTIONS));
+        eprintln!("gateway-peer-auth={}", self.peer_auth.label());
         eprintln!("gateway-ready socket={}", self.socket.path.display());
         let result = loop {
             tokio::select! {
@@ -209,7 +222,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                     };
                     let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
                     let observations = self.observations.clone();
-                    let allowed_peer = socket.peer_cred().is_ok_and(|peer| peer.uid() == self.owner_uid);
+                    let peer_auth = self.peer_auth.clone();
                     let source = self.source.clone();
                     let pages = self.pages.clone();
                     let scope = self.scope.clone();
@@ -218,7 +231,14 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                     let connection_stop = stop.child_token();
                     let clock = self.clock.clone();
                     connections.spawn(async move {
-                        let _slot = slot;
+                        let Some(_slot) = peer_auth.authenticate(&socket, slot, &clock, &connection_stop).await else {
+                            // A timed-out SecCode worker may still hold a duplicate fd.
+                            if let Ok(peer) = socket.into_std() {
+                                let _ = peer.shutdown(std::net::Shutdown::Both);
+                            }
+                            eprintln!("gateway-peer-refused");
+                            return;
+                        };
                         let service_stop = connection_stop.clone();
                         let mut http = http1::Builder::new();
                         http.timer(ReadClockTimer(clock.clone()))
@@ -245,7 +265,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                                         session_list: session_list.as_deref(),
                                         approvals: approvals.as_deref(),
                                     };
-                                    Ok::<_, Infallible>(dispatch(request, routes, allowed_peer, request_stop).await)
+                                    Ok::<_, Infallible>(dispatch(request, routes, request_stop).await)
                                 }
                             }),
                         );
@@ -297,7 +317,6 @@ struct Routes<'routes, Source> {
 async fn dispatch<Source: SessionSource + 'static>(
     request: Request<Incoming>,
     routes: Routes<'_, Source>,
-    allowed_peer: bool,
     cancellation: CancellationToken,
 ) -> GatewayResponse {
     // A request future dropped mid-read (the client went away) cancels its source reads.
@@ -320,9 +339,6 @@ async fn dispatch<Source: SessionSource + 'static>(
         != Some(WIRE_VERSION)
     {
         return refusal(EnvelopeCode::IncompatibleVersion);
-    }
-    if !allowed_peer {
-        return refusal(EnvelopeCode::ScopeDenied);
     }
     if parts.method != Method::POST || parts.uri.path() != "/mcp" {
         return refusal(EnvelopeCode::InvalidFrame);
@@ -460,7 +476,7 @@ async fn dispatch<Source: SessionSource + 'static>(
                 return refusal(EnvelopeCode::InvalidFrame);
             };
             let SearchScope::Workspace { endpoint } = &arguments.scope;
-            if endpoint != scope.endpoint() {
+            if !scope.allows_endpoint(endpoint) {
                 return refusal(EnvelopeCode::ScopeDenied);
             }
             if !(1..=SEARCH_HIT_LIMIT).contains(&arguments.limit) {
@@ -506,6 +522,15 @@ async fn dispatch<Source: SessionSource + 'static>(
             else {
                 return refusal(EnvelopeCode::InvalidFrame);
             };
+            if let Some(id) = &arguments.workspace_id
+                && !uuid::Uuid::try_parse(id).is_ok_and(|value| {
+                    value.get_version_num() == 7
+                        && value.get_variant() == uuid::Variant::RFC4122
+                        && value.to_string() == *id
+                })
+            {
+                return refusal(EnvelopeCode::InvalidFrame);
+            }
             let Some(session_list) = session_list else {
                 return refusal(EnvelopeCode::ScopeDenied);
             };
@@ -513,7 +538,11 @@ async fn dispatch<Source: SessionSource + 'static>(
                 .list(arguments.title_filter.as_ref(), cancellation)
                 .await
             {
-                Ok(reply) => encode_tool_response(id, reply, false),
+                Ok(reply) => encode_tool_response(
+                    id,
+                    scope.filter_list(reply, arguments.workspace_id.as_deref()),
+                    false,
+                ),
                 Err(CentralListError::Cancelled) => {
                     encode_source_error(id, SourceReadError::Cancelled)
                 }

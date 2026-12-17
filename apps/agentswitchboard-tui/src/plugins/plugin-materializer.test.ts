@@ -1,3 +1,4 @@
+import { createSolidTransformPlugin } from "../../../../vendors/opencode/packages/tui/node_modules/@opentui/solid/scripts/solid-plugin.js";
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +26,7 @@ test("the materialized Stage 1 plugin holds every file it imports, and its logic
   try {
     // Act
     const pluginDirectory = materializeStage1Plugin(parent);
+    if (!pluginDirectory) throw new Error("Stage 1 must materialize the plugin");
     const pluginsRoot = join(parent, "plugins");
     const unresolved = sourceFilesUnder(pluginsRoot).flatMap((file) =>
       relativeSpecifiers(readFileSync(file, "utf8"))
@@ -40,4 +42,31 @@ test("the materialized Stage 1 plugin holds every file it imports, and its logic
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
+});
+
+test("the builtin Switchboard plugin has no transitive Effect or plugin runtime dependency", async () => {
+  const result = await Bun.build({
+    entrypoints: [join(import.meta.dirname, "switchboard-stage1/tui.tsx")],
+    target: "bun",
+    // Only the target-specific native binaries are supplied by the host.
+    external: ["@opentui/core-darwin-*", "@opentui/core-linux-*", "@opentui/core-win32-*"],
+    plugins: [
+      {
+        name: "resolve-opentui",
+        setup(build): void {
+          const tui = resolve(import.meta.dirname, "../../../../vendors/opencode/packages/tui");
+          build.onResolve({ filter: /^(solid-js|@opentui\/solid)$/ }, ({ path, importer }) =>
+            importer.startsWith(import.meta.dirname) ? { path: Bun.resolveSync(path, tui) } : undefined,
+          );
+        },
+      },
+      createSolidTransformPlugin(),
+    ],
+    metafile: true,
+  });
+  expect(result.success).toBe(true);
+  const paths = Object.keys(result.metafile?.inputs ?? {});
+  expect(paths.some((path) => path.endsWith("plugin-logic.ts"))).toBe(true);
+  expect(paths.some((path) => path.includes("/solid-js/"))).toBe(true);
+  expect(paths.filter((path) => /(?:^|\/)(?:effect|@opencode\/plugin)\//.test(path))).toEqual([]);
 });

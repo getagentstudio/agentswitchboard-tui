@@ -2,11 +2,7 @@ import type { SessionDrivingController } from "#app/driving/session-driving-cont
 import type { CompositionTrace } from "#app/launch/launch-transport";
 import type { GatewayPageReader, SessionPublicationGate } from "#app/opencode/publication-gate";
 import type { ShimStatusController } from "#app/opencode/shim-status-controller";
-import type {
-  AttachmentObservation,
-  SessionAttachment,
-  SessionAttachmentPort,
-} from "#app/session/session-attachment";
+import type { AttachmentObservation, SessionAttachment, SessionAttachmentPort } from "#app/session/session-attachment";
 import { SessionProjection } from "#app/session/session-projection";
 
 export interface ExtraSessionState {
@@ -43,6 +39,14 @@ export class LiveFollowHandoffs {
   private readonly parked = new Map<string, () => void>();
   private sessionOnScreen: string | undefined;
 
+  // On a shared gateway another pane can take the one live follow. An
+  // immediate reopen by both panes would keep evicting the other reader.
+  constructor(private readonly sharedGateway = false) {}
+
+  get parkedCount(): number {
+    return this.parked.size;
+  }
+
   /** Parks `sessionId`'s monitor; true once the screen is on it, false if aborted. */
   untilReturned(sessionId: string, signal: AbortSignal): Promise<boolean> {
     return new Promise((resolve) => {
@@ -50,7 +54,7 @@ export class LiveFollowHandoffs {
         resolve(false);
         return;
       }
-      if (this.sessionOnScreen === sessionId) {
+      if (!this.sharedGateway && this.sessionOnScreen === sessionId) {
         resolve(true);
         return;
       }

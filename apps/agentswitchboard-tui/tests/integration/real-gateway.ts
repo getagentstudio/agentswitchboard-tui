@@ -27,12 +27,18 @@ let built = false;
 export function buildGateway(): string {
   const binary = join(repoRoot, "target/debug/agentstudio-gateway");
   if (!built) {
-    const build = Bun.spawnSync(cargoBuildCommand("agentstudio-gateway"), { cwd: repoRoot });
+    const build = Bun.spawnSync(
+      [...cargoBuildCommand("agentstudio-gateway"), "--locked", "--bin", "agentstudio-gateway"],
+      { cwd: repoRoot },
+    );
     if (build.exitCode !== 0) throw new Error(`Gateway build failed: ${build.stderr.toString()}`);
     if (process.platform === "darwin") {
-      const signing = Bun.spawnSync([join(repoRoot, "scripts/tooling/cargo_debug_signing_runner.sh"), "--sign-only", binary], {
-        cwd: repoRoot,
-      });
+      const signing = Bun.spawnSync(
+        [join(repoRoot, "scripts/tooling/cargo_debug_signing_runner.sh"), "--sign-only", binary],
+        {
+          cwd: repoRoot,
+        },
+      );
       if (signing.exitCode !== 0) throw new Error(`Gateway signing failed: ${signing.stderr.toString()}`);
     }
     built = true;
@@ -53,7 +59,13 @@ export function userItem(id: string, place: number, text: string): FixtureItem {
   };
 }
 
-export function assistantItem(id: string, place: number, groupId: string, groupPlace: number, text: string): FixtureItem {
+export function assistantItem(
+  id: string,
+  place: number,
+  groupId: string,
+  groupPlace: number,
+  text: string,
+): FixtureItem {
   return {
     id,
     turn: `t_${groupId}`,
@@ -106,10 +118,14 @@ export async function startGateway(spec: FixtureSpec, extraArgs: readonly string
   });
   const deadline = performance.now() + 10_000;
   while (performance.now() < deadline) {
-    if ((await Bun.file(logPath).exists()) && (await Bun.file(logPath).text()).includes(`gateway-ready socket=${socket}`)) break;
+    if (
+      (await Bun.file(logPath).exists()) &&
+      (await Bun.file(logPath).text()).includes(`gateway-ready socket=${socket}`)
+    )
+      break;
     await Bun.sleep(20);
   }
-  const client = createGatewayClient({ socketPath: socket, platformFetch });
+  const client = createGatewayClient({ kind: "unixSocket", socketPath: socket, platformFetch });
   return {
     socket,
     client,
@@ -126,7 +142,11 @@ export async function startGateway(spec: FixtureSpec, extraArgs: readonly string
 }
 
 /** Wait until `check` holds, polling every 10 ms. */
-export async function until<T>(label: string, check: () => Promise<T | undefined> | T | undefined, timeoutMs = 5_000): Promise<T> {
+export async function until<T>(
+  label: string,
+  check: () => Promise<T | undefined> | T | undefined,
+  timeoutMs = 5_000,
+): Promise<T> {
   const deadline = performance.now() + timeoutMs;
   while (performance.now() < deadline) {
     const value = await check();

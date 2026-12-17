@@ -20,6 +20,7 @@ function attachmentForFeed(feed: () => AsyncGenerator<GatewayFrame>, savedHead: 
     observe: () => Effect.succeed(feed()),
     readPage: () => Effect.succeed(okPageReply({ asOf: 1n, items: [] })),
     search: () => Effect.succeed({ kind: "ok", hits: [], truncated: false }),
+    listSessions: () => Effect.die("unexpected session list"),
     listWaitingApprovals: () => Effect.die("unexpected listWaitingApprovals"),
     decideApproval: () => Effect.die("unexpected decideApproval"),
     submitCommand: () => Effect.die("unexpected submitCommand"),
@@ -79,12 +80,25 @@ describe("a user row's id on every screen and replay (R47)", () => {
 
   test("a live and a snapshot user item arrive under the alias with the Router's item behind them", async (): Promise<void> => {
     // Arrange
-    const record = (sequence: bigint, item: RouterItem): GatewayRecord => ({ sequence, event: { kind: "sessionItem", item } });
+    const record = (sequence: bigint, item: RouterItem): GatewayRecord => ({
+      sequence,
+      event: { kind: "sessionItem", item },
+    });
     const cursor = (sequence: bigint) => ({ epoch: 1n, sequence });
     const frames: GatewayFrame[] = [
-      { kind: "history", cursor: cursor(1n), record: record(1n, userItem("router-item-1", 1, "msg_sender_row")), rawData: "" },
+      {
+        kind: "history",
+        cursor: cursor(1n),
+        record: record(1n, userItem("router-item-1", 1, "msg_sender_row")),
+        rawData: "",
+      },
       { kind: "snapshotEnd", cursor: cursor(1n) },
-      { kind: "live", cursor: cursor(2n), record: record(2n, userItem("router-item-2", 2, "msg_second_row")), rawData: "" },
+      {
+        kind: "live",
+        cursor: cursor(2n),
+        record: record(2n, userItem("router-item-2", 2, "msg_second_row")),
+        rawData: "",
+      },
       { kind: "ended", reason: "completed" },
     ];
     async function* feed(): AsyncGenerator<GatewayFrame> {
@@ -124,7 +138,9 @@ test("page, snapshot and live rows omit only provider metadata and advance every
     { kind: "oversizedNotice", originalKind: "message", fullBytes: "1234" },
   ];
   const items = bodies.map((body, index): RouterItem => ({
-    id: `note-${index}`, order: String(index + 1), firstSeenAtMs: index + 1,
+    id: `note-${index}`,
+    order: String(index + 1),
+    firstSeenAtMs: index + 1,
     body: { kind: "session", body },
   }));
   const visibleIds = items.slice(3).map((item) => stableMessageId(item.id));
@@ -156,11 +172,13 @@ test("page, snapshot and live rows omit only provider metadata and advance every
   expect(page[1]).toMatchObject({ description: "future_provider_card" });
   if (snapshot?.kind !== "snapshot") throw new Error("Expected a snapshot");
   expect(snapshot.snapshot.entries.map((entry) => entry.id)).toEqual(visibleIds);
-  expect(events).toMatchObject(items.map((item, index) => ({
-    kind: "event",
-    event: {
-      cursor: cursor(BigInt(items.length + index + 1)),
-      ...(index < 3 ? { kind: "progress" } : { kind: "entry", entry: { id: stableMessageId(item.id) } }),
-    },
-  })));
+  expect(events).toMatchObject(
+    items.map((item, index) => ({
+      kind: "event",
+      event: {
+        cursor: cursor(BigInt(items.length + index + 1)),
+        ...(index < 3 ? { kind: "progress" } : { kind: "entry", entry: { id: stableMessageId(item.id) } }),
+      },
+    })),
+  );
 });

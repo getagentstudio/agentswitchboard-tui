@@ -13,6 +13,14 @@ describe("the TUI's auto-accept is off and cannot be turned on (R51 case 8)", ()
     });
 
     // Assert: the display toggle stays; auto-accept is put back to prompt.
+    expect(initial.plugins).toEqual([]);
+    expect(
+      (
+        await config.update((draft) => {
+          draft.plugins = ["-switchboard.stage1"];
+        })
+      ).plugins,
+    ).toEqual([]);
     expect(initial.session?.permissions).toBe("prompt");
     expect(afterToggle.session?.permissions).toBe("prompt");
     expect(afterToggle.session?.verbosity).toBe("high");
@@ -20,6 +28,7 @@ describe("the TUI's auto-accept is off and cannot be turned on (R51 case 8)", ()
   });
 
   test("the launch never passes the TUI's --auto", () => {
+    expect(createLaunchArgs(undefined)).toEqual({});
     expect(createLaunchArgs("ses_1")).toEqual({ sessionID: "ses_1" });
   });
 });

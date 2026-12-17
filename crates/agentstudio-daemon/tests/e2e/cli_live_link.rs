@@ -141,6 +141,7 @@ async fn cli_r38_the_session_list_comes_from_central_and_the_router_reads_nothin
             "machineId": scene.central.machine_text(),
             "sessionId": FORTY,
             "title": "parser fix",
+            "endpoint":target(FORTY).endpoint,
         }])
     );
     assert_eq!(scene.central_list.calls(), 1);

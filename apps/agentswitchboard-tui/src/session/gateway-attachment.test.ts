@@ -30,6 +30,7 @@ function createControlledClient(...observations: readonly GatewayFrame[]): Gatew
     observe: () => Effect.succeed(feed()),
     readPage: () => Effect.succeed(okPageReply({ asOf: 1n, items: [] })),
     search: () => Effect.succeed({ kind: "ok", hits: [], truncated: false }),
+    listSessions: () => Effect.die("unexpected session list"),
     listWaitingApprovals: () => Effect.die("unexpected listWaitingApprovals"),
     decideApproval: () => Effect.die("unexpected decideApproval"),
     submitCommand: () => Effect.die("unexpected submitCommand"),
@@ -112,10 +113,7 @@ test("a session the Router reports running or only saved opens alike to its snap
 test("a follow handed to another tab ends the observation but keeps the tab's page reads and searches (Gap C, R39)", async (): Promise<void> => {
   // Arrange: a client whose page reads and searches fail once their signal is aborted, as a
   // cancelled Gateway call does; the observation is handed off with `closed`.
-  const base = createControlledClient(
-    { kind: "snapshotEnd", cursor: cursor(1n) },
-    { kind: "ended", reason: "closed" },
-  );
+  const base = createControlledClient({ kind: "snapshotEnd", cursor: cursor(1n) }, { kind: "ended", reason: "closed" });
   let observationSignal: AbortSignal | undefined;
   const client: GatewayClient = {
     ...base,
@@ -237,9 +235,7 @@ test("advances across non-transcript records and applies assistant edits under o
     expect(projection.apply(update.event).kind).toBe("accepted");
   }
 
-  expect(projection.history()).toMatchObject([
-    { id: "msg_1", kind: "assistant", text: "Finished", completed: true },
-  ]);
+  expect(projection.history()).toMatchObject([{ id: "msg_1", kind: "assistant", text: "Finished", completed: true }]);
   expect((await reader.read()).value).toEqual({ kind: "ended", reason: "completed" });
 });
 
@@ -420,7 +416,8 @@ test("F2 (R23 + R53): multi-part Router group derives real part ordinal and pres
   if (snap?.kind !== "snapshot") throw new Error("Expected snapshot");
 
   const events = new OpenCodeStream((): void => {}, { directory: "/switchboard-fixture/workspace" });
-  const gate = new SessionPublicationGate({ now: () => 0,
+  const gate = new SessionPublicationGate({
+    now: () => 0,
     sessionId: target.sessionId,
     sessionTitle: "Multi-part session",
     binding: {
@@ -463,7 +460,10 @@ test("F2 (R23 + R53): multi-part Router group derives real part ordinal and pres
     readonly data: Record<string, unknown>;
   }> => {
     const chunk = await sseReader.read();
-    const raw = decoder.decode(chunk.value).trim().replace(/^data:\s*/, "");
+    const raw = decoder
+      .decode(chunk.value)
+      .trim()
+      .replace(/^data:\s*/, "");
     return JSON.parse(raw) as {
       readonly id: string;
       readonly type: string;
@@ -515,12 +515,8 @@ test("F2 (R23 + R53): multi-part Router group derives real part ordinal and pres
   expect(replaced?.type).toBe("assistant");
   if (replaced?.type === "assistant") {
     expect(replaced.content.map((p) => p.type)).toEqual(["text", "tool", "text"]);
-    expect(replaced.content[0]?.type === "text" ? replaced.content[0].text : "").toBe(
-      "First explanation revised",
-    );
-    expect(replaced.content[2]?.type === "text" ? replaced.content[2].text : "").toBe(
-      "Second summary updated + delta",
-    );
+    expect(replaced.content[0]?.type === "text" ? replaced.content[0].text : "").toBe("First explanation revised");
+    expect(replaced.content[2]?.type === "text" ? replaced.content[2].text : "").toBe("Second summary updated + delta");
   }
 
   sseAbort.abort();
@@ -530,13 +526,17 @@ async function sessionFromHistory(sessionId: string, ...titles: string[]) {
   const history = titles.map((text, index): GatewayFrame => {
     const sequence = BigInt(index + 1);
     return {
-      kind: "history", cursor: cursor(sequence), rawData: "",
+      kind: "history",
+      cursor: cursor(sequence),
+      rawData: "",
       record: {
         sequence,
         event: {
           kind: "sessionItem",
           item: {
-            id: `info-${sequence}`, order: String(sequence), firstSeenAtMs: 1234 + index,
+            id: `info-${sequence}`,
+            order: String(sequence),
+            firstSeenAtMs: 1234 + index,
             body: { kind: "session", body: { kind: "other", sourceKind: "sessionInfo", text } },
           },
         },
@@ -544,12 +544,16 @@ async function sessionFromHistory(sessionId: string, ...titles: string[]) {
     };
   });
   const client = createControlledClient(...history, {
-    kind: "snapshotEnd", cursor: cursor(BigInt(history.length)),
+    kind: "snapshotEnd",
+    cursor: cursor(BigInt(history.length)),
   });
-  const port = createGatewayAttachment({
-    ...client,
-    inspect: (asked) => Effect.succeed({ ...inspection, target: asked }),
-  }, target.endpoint);
+  const port = createGatewayAttachment(
+    {
+      ...client,
+      inspect: (asked) => Effect.succeed({ ...inspection, target: asked }),
+    },
+    target.endpoint,
+  );
   const admission = await port.open(sessionId);
   if (admission.kind !== "attached") throw new Error("Expected an attachment");
   const snapshot = (await admission.attachment.observations.getReader().read()).value;
@@ -564,7 +568,11 @@ test("fixture identity survives provider metadata", async () => {
 
 test("live identity uses the latest usable title, first timestamp and inspected endpoint", async () => {
   const session = await sessionFromHistory(
-    "abcdefgh-live", '{"title":"Old"}', ' {"title":"  New  "}', '{"title":" "}', "invalid",
+    "abcdefgh-live",
+    '{"title":"Old"}',
+    ' {"title":"  New  "}',
+    '{"title":" "}',
+    "invalid",
   );
   expect(session).toEqual({
     id: "abcdefgh-live",

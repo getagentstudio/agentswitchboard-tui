@@ -1,11 +1,15 @@
 # agentstudio-gateway tests
 
 ```sh
-cargo gc nextest run -p agentstudio-gateway
+cargo gc nextest run -p agentstudio-gateway --no-default-features
+cargo gc nextest run -p agentstudio-gateway --features fixture-gateway
 ```
 
 `integration/main.rs` is the one integration target. It drives the crate's public API only:
 
+- `peer_refusal` queues a request from a same-user process before the default
+  server accepts it and requires a disconnect with no HTTP bytes. The page
+  and driving suites explicitly select fixture authentication.
 - `page_routes` — the page and search routes over a real Unix socket through `GatewayServer`:
   whole-message paging under one pin, the 384 KiB single item and the oversized group, scope and
   message-limit refusals, the 600-deep search-open limit, a reader going away cancelling its held

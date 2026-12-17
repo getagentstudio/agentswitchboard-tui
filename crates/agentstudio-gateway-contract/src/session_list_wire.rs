@@ -7,6 +7,7 @@
 //! it. When DEL-22 lands, the gateway reads Central's published shape at a
 //! pinned revision instead.
 
+use crate::session_contract::EndpointRef;
 use std::{borrow::Cow, fmt};
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -71,6 +72,8 @@ impl JsonSchema for TitleFilter {
 pub struct SessionListArguments {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_filter: Option<TitleFilter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
 }
 
 /// One session Central lists: the Mac that holds it, its id there and its
@@ -81,6 +84,11 @@ pub struct ListedSession {
     pub machine_id: String,
     pub session_id: String,
     pub title: String,
+    /// The EndpointRef this gateway serves the session under, not Central provenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<EndpointRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
 }
 
 /// Central's list, as the gateway answers it.
@@ -88,4 +96,6 @@ pub struct ListedSession {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionListReply {
     pub sessions: Vec<ListedSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_filter_applied: Option<bool>,
 }

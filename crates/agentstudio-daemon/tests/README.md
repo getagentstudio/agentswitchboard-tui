@@ -5,6 +5,11 @@ cargo gc nextest run -p agentstudio-daemon --locked
 cargo gc nextest run -p agentstudio-daemon --features staged-bearer-file --locked
 ```
 
+The signed picker driver runs the ignored `launcher_chain` case with
+`staged-authority`. The first gateway uses launcher authentication. The
+second pins the test relay and routes two sessions using the staged mapping.
+Both use the real daemon, synthetic Central and the fixture Router.
+
 The default CLI suite (`cli_production_refusals`) exercises the compiled daemon's
 refusals and the passive Person-Link provider. The signed gateway presents a
 fixture ticket while the daemon has no authenticated authority.
