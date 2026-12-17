@@ -1,3 +1,5 @@
+import { renderSessionGate } from "#app/opencode/render-session-gate";
+import { runSessionPicker, type PickerLaunch } from "#app/opencode/session-picker-launch";
 import { Effect } from "../../../../vendors/opencode/packages/tui/node_modules/effect/dist/index.js";
 import { layer as nodeFileSystem } from "../../../../vendors/opencode/packages/cli/node_modules/@effect/platform-node/dist/NodeFileSystem.js";
 import type { TuiInput } from "#opencode-tui";
@@ -7,18 +9,12 @@ import {
   type CompositionTrace,
   type InProcessFetch,
 } from "#app/launch/launch-transport";
-import {
-  createOpenCodeShimWithController,
-  type PluginEntryDescriptor,
-} from "#app/opencode/open-code-shim";
+import { createOpenCodeShimWithController, type PluginEntryDescriptor } from "#app/opencode/open-code-shim";
 import { PromptEchoRows } from "#app/driving/prompt-echo-rows";
 import { createScreenDriving } from "#app/driving/session-driving-controller";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
 import { openExtraSession } from "#app/opencode/extra-session-opening";
-import {
-  SessionPublicationGate,
-  type GatewayPageReader,
-} from "#app/opencode/publication-gate";
+import { SessionPublicationGate, type GatewayPageReader } from "#app/opencode/publication-gate";
 import {
   LIVE_FOLLOW_MOVED,
   LiveFollowHandoffs,
@@ -26,44 +22,36 @@ import {
   sleepAbortable,
   type ExtraSessionState,
 } from "#app/opencode/render-monitors";
-import {
-  SWITCHBOARD_PLUGIN_RPC_ID,
-  type PluginApprovalState,
-  type PluginLinkState,
-} from "#app/plugins/generated-plugin-contract";
+import { type PluginApprovalState, type PluginLinkState } from "#app/plugins/generated-plugin-contract";
 import { materializeStage1Plugin } from "#app/plugins/plugin-materializer";
 import { SessionProjection } from "#app/session/session-projection";
-import type {
-  AttachedSession,
-  SessionAttachmentPort,
-} from "#app/session/session-attachment";
+import type { AttachedSession, SessionAttachmentPort } from "#app/session/session-attachment";
 import { shimApprovalWiring } from "#app/approvals/shim-approval-routes";
 import { createLaunchArgs, createLaunchConfig } from "#app/launch/launch-config";
 import type { LaunchProfile } from "#app/launch/launch-profile";
 
-interface RenderOptions {
-  readonly sessionId: string;
+type RenderOptions = (
+  | { readonly sessionId: string; readonly picker?: never }
+  | { readonly sessionId?: string; readonly picker: PickerLaunch }
+) & {
   readonly extraSessions?: readonly string[];
   readonly createPort: (platformFetch: typeof fetch) => SessionAttachmentPort;
   readonly profile: LaunchProfile;
   readonly trace: CompositionTrace;
   readonly extraPlugins?: readonly PluginEntryDescriptor[];
   readonly initialApprovalState?: PluginApprovalState;
-}
+};
 
 export async function renderAttachment(options: RenderOptions): Promise<void> {
   // Keep the guards installed across all renderer scopes and before any vendored imports.
   let route: InProcessFetch = (): Response =>
-    Response.json(
-      { _tag: "ServiceUnavailable", message: "Session attachment is pending" },
-      { status: 503 },
-    );
+    Response.json({ _tag: "ServiceUnavailable", message: "Session attachment is pending" }, { status: 503 });
   const transport = installLaunchTransport((request) => route(request), options.trace);
 
   try {
     const port = options.createPort(transport.platformFetch);
     const pluginDirectory = materializeStage1Plugin(options.profile.temporary);
-    options.trace({ kind: "plugin-materialized", path: pluginDirectory });
+    if (pluginDirectory) options.trace({ kind: "plugin-materialized", path: pluginDirectory });
 
     const { run } = await import("#opencode-tui");
     const { Global } = await import("#opencode-global");
@@ -86,9 +74,31 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       },
     };
 
+    const now = (): number => Date.now();
+    const runScreen = async (signal: AbortSignal): Promise<void> => {
+      await Effect.runPromise(
+        run(tuiInput).pipe(
+          Effect.provide(Global.layerWith({ home: options.profile.home, tmp: options.profile.temporary })),
+          Effect.provide(nodeFileSystem),
+        ),
+        { signal },
+      );
+    };
+    if (options.picker) {
+      return await runSessionPicker({
+        picker: options.picker,
+        port,
+        trace: options.trace,
+        runScreen,
+        temporary: options.profile.temporary,
+        now,
+        installRoute: (fetch): void => {
+          route = fetch;
+        },
+      });
+    }
     const admission = await port.open(options.sessionId);
-    if (admission.kind === "denied")
-      throw new Error("The selected fixture session is unavailable");
+    if (admission.kind === "denied") throw new Error("The selected fixture session is unavailable");
     let activeAttachment = admission.attachment;
     let activeReader = activeAttachment.observations.getReader();
     let activePageReader = activeAttachment.pageReader;
@@ -97,17 +107,14 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
     try {
       const initial = await activeReader.read();
       if (!initial.done && initial.value.kind === "gap") {
-        throw new Error(
-          `Gateway lost continuity before the initial snapshot (${initial.value.reason})`,
-        );
+        throw new Error(`Gateway lost continuity before the initial snapshot (${initial.value.reason})`);
       }
       if (initial.done || initial.value.kind !== "snapshot") {
         throw new Error("The session attachment ended before its snapshot");
       }
 
       const snapshot = initial.value.snapshot;
-      if (snapshot.session.id !== options.sessionId)
-        throw new Error("Attachment returned a different session");
+      if (snapshot.session.id !== options.sessionId) throw new Error("Attachment returned a different session");
       options.trace({
         kind: "snapshot",
         epoch: snapshot.cursor.epoch.toString(),
@@ -116,7 +123,6 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       });
 
       // The one clock every session gate reads (search-open expiry); created here, passed down.
-      const now = (): number => Date.now();
       let projection = new SessionProjection(snapshot);
       let gateRef: SessionPublicationGate | undefined;
       let pluginWitnessActive = false;
@@ -126,20 +132,15 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       const extraAttachments: ExtraSessionState[] = [];
 
       const echoRows = new PromptEchoRows();
-      const events = new OpenCodeStream(
-        options.trace,
-        { directory: snapshot.session.workspace.directory },
-        [],
-        {
-          onReconnect: (): void => {
-            gateRef?.onScreenStreamReconnect();
-            for (const extraGate of additionalGates.values()) {
-              extraGate.onScreenStreamReconnect();
-            }
-          },
-          echoRows,
+      const events = new OpenCodeStream(options.trace, { directory: snapshot.session.workspace.directory }, [], {
+        onReconnect: (): void => {
+          gateRef?.onScreenStreamReconnect();
+          for (const extraGate of additionalGates.values()) {
+            extraGate.onScreenStreamReconnect();
+          }
         },
-      );
+        echoRows,
+      });
       const driving = createScreenDriving({
         port: port.driving,
         now,
@@ -149,76 +150,12 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         lifetime: renderer.signal,
       });
 
-      const createGateForSession = (
-        sessionInfo: AttachedSession,
-        epoch: bigint,
-        readerForPages: GatewayPageReader,
-      ): SessionPublicationGate => {
-        const sessionGate = new SessionPublicationGate({
-          sessionId: sessionInfo.id,
-          sessionTitle: sessionInfo.title,
-          binding: {
-            machineId: "local-gateway",
-            consumerId: `tui-${process.pid}`,
-            linkId: "local-unix-socket",
-            attachmentId: `${sessionInfo.id}-${epoch.toString()}`,
-            historyId: `epoch-${epoch.toString()}`,
-          },
-          pageReader: readerForPages,
-          now,
-          onSearchOpenEvent: (event): void => {
-            options.trace({
-              kind: "search-open",
-              sessionId: event.sessionId,
-              outcome: event.kind,
-              loadToken: event.loadToken,
-            });
-            events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "searchOpen", event);
-          },
-          channel: {
-            enabled: (): boolean => pluginWitnessActive,
-            emitBegin: (begin): void => {
-              options.trace({
-                kind: "witness-begin",
-                sessionId: begin.sessionId,
-                groupId: begin.groupId,
-                loadKind: begin.kind,
-                generation: begin.generation,
-              });
-              events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessBegin", begin);
-            },
-            emitCheck: (check): void => {
-              options.trace({
-                kind: "witness-check",
-                sessionId: check.sessionId,
-                groupId: check.groupId ?? "",
-                markerNonce: check.markerNonce,
-                rangeStart: check.rangeStart,
-                rangeEnd: check.rangeEnd,
-                expectDigest: check.expectDigest,
-                generation: check.generation,
-              });
-              events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "witnessCheck", check);
-            },
-            emitStale: (sessionId, reason, refreshNow): void => {
-              options.trace({ kind: "witness-stale", sessionId, reason, refreshNow });
-              events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", {
-                sessionId,
-                reason,
-                refreshNow,
-              });
-            },
-            publishLiveEvent: (sessionId, event): void => {
-              events.publish(sessionId, event, {
-                planTextUpdate: (messageId, fullText, isLastTextPart) =>
-                  sessionGate.planTextUpdate(messageId, fullText, isLastTextPart),
-                isMessageLoaded: (messageId) => sessionGate.hasLoadedMessage(messageId),
-              });
-            },
-          },
-        });
-        return sessionGate;
-      };
+      const createGateForSession = renderSessionGate({
+        trace: options.trace,
+        now,
+        events,
+        witness: () => pluginWitnessActive,
+      });
 
       const pageReader: GatewayPageReader = {
         readPage(query, signal) {
@@ -305,11 +242,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
           options.trace({ kind: "plugin-rpc", method });
         },
         onWitnessConfirmed: (confirmedSessionId): void => {
-          if (
-            confirmedSessionId === snapshot.session.id &&
-            awaitingCatchUpConfirm &&
-            !renderer.signal.aborted
-          ) {
+          if (confirmedSessionId === snapshot.session.id && awaitingCatchUpConfirm && !renderer.signal.aborted) {
             awaitingCatchUpConfirm = false;
             setLink({ kind: "connected" });
           }
@@ -516,7 +449,10 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
             if (renderer.signal.aborted) return;
             const message = error instanceof Error ? error.message : String(error);
             options.trace({ kind: "attachment-error", message });
-            reconnectReason = message;
+            reconnectReason =
+              message === "FD 3 stream unread body exceeds limit"
+                ? "Gateway observation overflow, catching up"
+                : message;
           }
           if (reconnectReason === undefined) return;
           if (!(await attemptGatewayReconnect(reconnectReason))) return;
@@ -526,18 +462,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       const monitoring = monitorEvents();
       for (const extra of extraAttachments) extraMonitoring.push(monitorExtra(extra));
       try {
-        await Effect.runPromise(
-          run(tuiInput).pipe(
-            Effect.provide(
-              Global.layerWith({
-                home: options.profile.home,
-                tmp: options.profile.temporary,
-              }),
-            ),
-            Effect.provide(nodeFileSystem),
-          ),
-          { signal: renderer.signal },
-        );
+        await runScreen(renderer.signal);
       } catch (error) {
         if (!renderer.signal.aborted) throw error;
       } finally {

@@ -135,6 +135,8 @@ async fn unconfigured_person_feed_listens_but_rejects_a_real_gateway_ticket() {
     let path = dir.join("gateway.json");
     let ticket = central.ticket(&[workspace(0)], UTC_START_MS);
     let config = RemoteLinkConfig {
+        extra_endpoints: vec![],
+
         socket: dir.join("gw.sock"),
         endpoint: RemoteEndpointConfig {
             service_id: endpoint.service_id,
@@ -156,6 +158,22 @@ async fn unconfigured_person_feed_listens_but_rejects_a_real_gateway_ticket() {
     };
     write_json(&path, &config);
     let default_program = fresh_gateway_program();
+    let fixture_args = ["--fixture-socket", config.socket.to_str().unwrap()];
+    let mut fixture = RunningProcess::spawn("agentstudio-gateway", &default_program, &fixture_args);
+    assert!(!fixture.exit_status(&guard).await.success());
+    assert!(
+        fixture
+            .seen
+            .iter()
+            .any(|line| line.contains("fixture-socket requires a fixture-gateway build"))
+    );
+    assert!(
+        !fixture
+            .seen
+            .iter()
+            .any(|line| line.starts_with("gateway-ready"))
+    );
+    assert!(!config.socket.exists());
     let args = ["--remote-link", path.to_str().unwrap()];
     let mut refused = RunningProcess::spawn("agentstudio-gateway", &default_program, &args);
     assert!(!refused.exit_status(&guard).await.success());
@@ -171,6 +189,13 @@ async fn unconfigured_person_feed_listens_but_rejects_a_real_gateway_ticket() {
             .iter()
             .any(|line| line.contains("peer requires a staged build"))
     );
+    assert!(
+        !refused
+            .seen
+            .iter()
+            .any(|line| line.starts_with("gateway-ready"))
+    );
+    assert!(!config.socket.exists());
     for name in [
         "SSL_CERT_DIR",
         "SSL_CERT_FILE",

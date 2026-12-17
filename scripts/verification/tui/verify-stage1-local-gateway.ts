@@ -1,4 +1,11 @@
 #!/usr/bin/env bun
+import {
+  findDeveloperIdHash,
+  signBinary,
+  requireQualifiedSignature,
+  unqualifiedRun,
+  type SigningRecord,
+} from "./stage1-signing.ts";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,15 +28,9 @@ import {
 } from "./fixture-terminal.ts";
 import { assertV4WatchCountAndClose } from "./fixture-receipts.ts";
 import { isBlockedEffectMutantError } from "./mutant-error-oracle.ts";
-import {
-  expandAndVerifyRecordedToolRows,
-  runCompiledV1UnsafeIntAndV4LimitChecks,
-} from "./v1-v4-compiled-checks.ts";
+import { expandAndVerifyRecordedToolRows, runCompiledV1UnsafeIntAndV4LimitChecks } from "./v1-v4-compiled-checks.ts";
 import { runCompiledV10AndV11Schedules } from "./v10-v11-compiled-schedules.ts";
-import {
-  allocateRuntimeDir,
-  runCompiledV12ScriptedFaultSchedules,
-} from "./v12-compiled-schedules.ts";
+import { allocateRuntimeDir, runCompiledV12ScriptedFaultSchedules } from "./v12-compiled-schedules.ts";
 import { runCompiledV12SilentAndOrderSchedule } from "./v12-silent-and-order-schedule.ts";
 import { runCompiledV14Journey, runCompiledV7Journey } from "./v7-v14-compiled-journeys.ts";
 import { runCompiledV14StaleOpen, runCompiledV7GroupedShortPage } from "./v7-v14-compiled-boundaries.ts";
@@ -48,8 +49,6 @@ const usage = [
   "Without --no-sign the run is signed-binary qualified: it refuses to build without the 974QD84WVC identity",
   "and refuses pre-supplied binaries not validly signed by that team. --no-sign runs are labelled unqualified.",
 ].join("\n");
-
-const developerIdTeam = "974QD84WVC";
 
 const modes = ["stage1", "v7", "v14", "all"] as const;
 type Mode = (typeof modes)[number];
@@ -71,96 +70,6 @@ async function sha256File(path: string): Promise<string> {
   const hash = new Bun.CryptoHasher("sha256");
   for await (const chunk of Bun.file(path).stream()) hash.update(chunk);
   return hash.digest("hex");
-}
-
-function findDeveloperIdHash(): string | undefined {
-  const result = spawnSync("security", ["find-identity", "-v", "-p", "codesigning"], {
-    encoding: "utf8",
-  });
-  if (result.status !== 0) return undefined;
-  const match = /\b([0-9A-F]{40})\s+"Developer ID Application:[^"]*974QD84WVC/.exec(result.stdout);
-  return match?.[1];
-}
-
-/** How one executable in this run is signed; `qualifiedSigned` is true only for a verified team signature. */
-interface SigningRecord {
-  readonly qualifiedSigned: boolean;
-  readonly summary: string;
-  readonly identifier?: string;
-  readonly teamIdentifier?: string;
-  readonly codesignDetails: string;
-}
-
-/** Verify the executable's signature and require the Developer ID team (and identifier, when given). */
-function requireQualifiedSignature(path: string, expectedIdentifier?: string): SigningRecord {
-  const verify = spawnSync("codesign", ["--verify", "--strict", path], { encoding: "utf8" });
-  must(verify.status === 0, `codesign verify failed for ${path}: ${verify.stderr}`);
-  const shown = spawnSync("codesign", ["-dv", path], { encoding: "utf8" });
-  const codesignDetails = `${shown.stdout}${shown.stderr}`.trim();
-  must(
-    shown.status === 0 && /flags=0x[0-9a-f]+\([^)]*\bruntime\b/.test(codesignDetails),
-    "Hardened Runtime signature required",
-  );
-  const identifier = /^Identifier=(.+)$/m.exec(codesignDetails)?.[1];
-  const teamIdentifier = /^TeamIdentifier=(.+)$/m.exec(codesignDetails)?.[1];
-  must(
-    teamIdentifier === developerIdTeam,
-    `${path} is signed by team ${teamIdentifier ?? "none"}, not Developer ID ${developerIdTeam}`,
-  );
-  must(
-    expectedIdentifier === undefined || identifier === expectedIdentifier,
-    `${path} carries identifier ${identifier ?? "none"}, expected ${expectedIdentifier}`,
-  );
-  return {
-    qualifiedSigned: true,
-    summary: `signed (${teamIdentifier}, ${identifier ?? "no identifier"})`,
-    identifier,
-    teamIdentifier,
-    codesignDetails,
-  };
-}
-
-function unqualifiedRun(what: string): SigningRecord {
-  return {
-    qualifiedSigned: false,
-    summary: `UNSIGNED ${what} (--no-sign: not a signed-binary qualification)`,
-    codesignDetails: "skipped (--no-sign)",
-  };
-}
-
-function signBinary(
-  path: string,
-  identifier: string,
-  identity: string | undefined,
-  noSign: boolean,
-): SigningRecord {
-  if (noSign) return unqualifiedRun("build");
-  must(
-    identity !== undefined,
-    `Developer ID ${developerIdTeam} identity unavailable; refusing an unsigned run (pass --no-sign to run unqualified)`,
-  );
-  // Match the Cargo debug runner. Local fixture signing must work offline.
-  const options = ["--options", "runtime", "--timestamp=none"];
-  const plist = identifier === "dev.shravansunder.agstui.debug" ? `${path}.entitlements.plist` : undefined;
-  try {
-    if (plist) {
-      writeFileSync(
-        plist,
-        '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>',
-        { mode: 0o600 },
-      );
-      options.push("--entitlements", plist);
-    }
-    const signed = spawnSync(
-      "codesign",
-      ["--force", "--sign", identity, "--identifier", identifier, ...options, path],
-      { encoding: "utf8" },
-    );
-    must(signed.status === 0, `codesign failed for ${path}: ${signed.stderr}`);
-  } finally {
-    if (plist) rmSync(plist, { force: true });
-  }
-  return requireQualifiedSignature(path, identifier);
 }
 
 function presuppliedSigning(path: string, noSign: boolean): SigningRecord {
@@ -192,14 +101,14 @@ async function resolveOrBuildBinaries(
     appSigning = presuppliedSigning(app.path, noSign);
   } else {
     const appPath = join(workDir, "agstui-stage1");
-    const args = ["apps/agentswitchboard-tui/build.ts", appPath];
+    const args = ["apps/agentswitchboard-tui/build.ts", appPath, "--mode", "stage1"];
     if (!noSign && identity !== undefined) args.push("--sign-dylib-identity", identity);
     const built = spawnSync("bun", args, {
       cwd: repoRoot,
       encoding: "utf8",
     });
     must(built.status === 0, `Failed to compile agstui: ${built.stderr}`);
-    appSigning = signBinary(appPath, "dev.shravansunder.agstui.debug", identity, noSign);
+    appSigning = signBinary(appPath, "dev.shravansunder.agstui-ui.debug", identity, noSign);
     app = executable(appPath, await sha256File(appPath));
   }
 
@@ -210,20 +119,19 @@ async function resolveOrBuildBinaries(
     await verifyDigest(gateway);
     gatewaySigning = presuppliedSigning(gateway.path, noSign);
   } else {
-    const built = spawnSync("cargo", ["gc", "build", "-p", "agentstudio-gateway"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-    });
+    const built = spawnSync(
+      "cargo",
+      ["gc", "build", "-p", "agentstudio-gateway", "--features", "fixture-gateway", "--locked"],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+      },
+    );
     must(built.status === 0, `Failed to build agentstudio-gateway: ${built.stderr}`);
     const builtGwPath = join(repoRoot, "target/debug/agentstudio-gateway");
     const gwPath = join(workDir, "agentstudio-gateway");
     copyFileSync(builtGwPath, gwPath);
-    gatewaySigning = signBinary(
-      gwPath,
-      "dev.shravansunder.agentstudio-gateway.debug",
-      identity,
-      noSign,
-    );
+    gatewaySigning = signBinary(gwPath, "dev.shravansunder.agentstudio-gateway.debug", identity, noSign);
     gateway = executable(gwPath, await sha256File(gwPath));
   }
 
@@ -246,11 +154,7 @@ async function runCompiledRecordedTurnsAndPlugins(
     terminal = new TerminalHarness(app, temporary, evidence);
     const socket = join(temporary, "gw.sock");
     const gatewayLog = join(evidence, "gateway.log");
-    gwProcess = startProcess(
-      gateway,
-      ["--fixture-socket", socket, "--recorded-turns"],
-      gatewayLog,
-    );
+    gwProcess = startProcess(gateway, ["--fixture-socket", socket, "--recorded-turns"], gatewayLog);
     await until("Stage 1 local gateway ready", (): true | undefined =>
       completeLines(gatewayLog).includes(`gateway-ready socket=${socket}`) ? true : undefined,
     );
@@ -259,10 +163,7 @@ async function runCompiledRecordedTurnsAndPlugins(
 
     // V4: Verify byte-for-byte framing & mid-history cancellation directly on the same real gateway (F6).
     const recordedRaw = readFileSync(
-      join(
-        repoRoot,
-        "crates/agentstudio-gateway-contract/contract/router-read-contract/recorded-turns.json",
-      ),
+      join(repoRoot, "crates/agentstudio-gateway-contract/contract/router-read-contract/recorded-turns.json"),
       "utf8",
     );
     const recordedParsed: unknown = JSON.parse(recordedRaw);
@@ -274,9 +175,7 @@ async function runCompiledRecordedTurnsAndPlugins(
         ? recordedParsed.turns
         : [];
     const gwClient = createGatewayClient({ socketPath: socket, platformFetch: fetch });
-    const closesBeforeV4 = completeLines(gatewayLog).filter((line) =>
-      line.startsWith("fixture-observe-close "),
-    );
+    const closesBeforeV4 = completeLines(gatewayLog).filter((line) => line.startsWith("fixture-observe-close "));
     const v4Abort = new AbortController();
     const v4Frames = await Effect.runPromise(gwClient.observe(target, v4Abort.signal));
     let v4Count = 0;
@@ -299,9 +198,7 @@ async function runCompiledRecordedTurnsAndPlugins(
     const closesAfterV4 = await until(
       "V4 mid-history observe close logged for this watch",
       (): readonly string[] | undefined => {
-        const current = completeLines(gatewayLog).filter((line) =>
-          line.startsWith("fixture-observe-close "),
-        );
+        const current = completeLines(gatewayLog).filter((line) => line.startsWith("fixture-observe-close "));
         return current.length > closesBeforeV4.length ? current : undefined;
       },
     );
@@ -373,9 +270,7 @@ async function runCompiledRecordedTurnsAndPlugins(
       "Switchboard Stage 1 Status & Search Shell",
       "Stage 2 Router search lands in gw/DEL-07",
     );
-    outcomes.push(
-      "V11: global palette opens real M3 plugin status/search-shell page in compiled app",
-    );
+    outcomes.push("V11: global palette opens real M3 plugin status/search-shell page in compiled app");
 
     // Return to session & verify link drop keeps screen SSE alive and updates status line to lost.
     terminal.sendKeys(pane, "Escape");
@@ -383,9 +278,7 @@ async function runCompiledRecordedTurnsAndPlugins(
     await stopProcess(gwProcess);
     gwProcess = undefined;
     await terminal.visible(pane, "link-lost-banner", "Link: lost");
-    outcomes.push(
-      "V10+V11: link drop keeps compiled TUI alive with Link: lost status banner",
-    );
+    outcomes.push("V10+V11: link drop keeps compiled TUI alive with Link: lost status banner");
     await terminal.detach(pane);
     // F5 Clean Baseline Control (startup through teardown): ZERO tui-error events in clean baseline!
     const fullBaselineTrace = appTrace(pane);
@@ -406,11 +299,7 @@ async function runCompiledRecordedTurnsAndPlugins(
 
     const socket2 = join(temporary, "gw2.sock");
     const gatewayLog2 = join(evidence, "gateway-mutant.log");
-    gwProcess = startProcess(
-      gateway,
-      ["--fixture-socket", socket2, "--recorded-turns"],
-      gatewayLog2,
-    );
+    gwProcess = startProcess(gateway, ["--fixture-socket", socket2, "--recorded-turns"], gatewayLog2);
     await until("Stage 1 gateway 2 ready", (): true | undefined =>
       completeLines(gatewayLog2).includes(`gateway-ready socket=${socket2}`) ? true : undefined,
     );
@@ -497,9 +386,7 @@ async function main(): Promise<void> {
     const built = await resolveOrBuildBinaries(values, workDir);
     const qualifiedSigned = built.appSigning.qualifiedSigned && built.gatewaySigning.qualifiedSigned;
     console.log(`BINARY agstui sha256=${built.app.sha256} signing=${built.appSigning.summary}`);
-    console.log(
-      `BINARY agentstudio-gateway sha256=${built.gateway.sha256} signing=${built.gatewaySigning.summary}`,
-    );
+    console.log(`BINARY agentstudio-gateway sha256=${built.gateway.sha256} signing=${built.gatewaySigning.summary}`);
     if (!qualifiedSigned) console.log("UNQUALIFIED RUN: binaries are not verified Developer ID builds");
 
     const journeyEvidence: Record<string, unknown> = {};

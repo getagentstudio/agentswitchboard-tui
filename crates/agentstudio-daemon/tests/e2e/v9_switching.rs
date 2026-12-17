@@ -48,7 +48,8 @@ impl EndpointGateway {
         let server =
             GatewayServer::bind_for_endpoint(&socket, scene.link_source(), target(FORTY).endpoint)
                 .await
-                .unwrap();
+                .unwrap()
+                .with_fixture_peer();
         let stop = CancellationToken::new();
         let serving = tokio::spawn({
             let stop = stop.clone();

@@ -5,10 +5,7 @@ import { Schema } from "#gateway/effect-runtime";
 const object = Schema.Record(Schema.String, Schema.Unknown);
 const records = Schema.decodeUnknownSync(object);
 const stringList = Schema.decodeUnknownSync(Schema.Array(Schema.String));
-const contractDirectory = join(
-  import.meta.dirname,
-  "../../../crates/agentstudio-gateway-contract/contract",
-);
+const contractDirectory = join(import.meta.dirname, "../../../crates/agentstudio-gateway-contract/contract");
 const routerReadDirectory = join(contractDirectory, "router-read-contract");
 
 function source(name: string): Record<string, unknown> {
@@ -20,10 +17,7 @@ function routerReadSource(name: string): Record<string, unknown> {
 }
 
 /** `document` with only `root` and the definitions it reaches, as a document of `$defs`. */
-function definitionsReachableFrom(
-  document: Record<string, unknown>,
-  root: string,
-): Record<string, unknown> {
+function definitionsReachableFrom(document: Record<string, unknown>, root: string): Record<string, unknown> {
   const definitions = records(document["$defs"] ?? {});
   const reached: Record<string, unknown> = {};
   const pending = [root];
@@ -58,8 +52,7 @@ function definitionNames(
         JSON.stringify(node).matchAll(/"#\/\$defs\/([A-Za-z0-9_]+)"/g),
         (match) => match[1],
       );
-      if (references.some((reference) => reference === undefined || !emitted.has(reference)))
-        continue;
+      if (references.some((reference) => reference === undefined || !emitted.has(reference))) continue;
       lines.push(`const ${prefix}${name} = ${schema(node, prefix, options)};`);
       emitted.add(name);
       pending.delete(name);
@@ -87,8 +80,7 @@ function schema(
   }
   const reference = shape["$ref"];
   if (typeof reference === "string") {
-    if (!/^#\/\$defs\/[a-zA-Z0-9_]+$/.test(reference))
-      throw new Error(`Unexpected ref ${reference}`);
+    if (!/^#\/\$defs\/[a-zA-Z0-9_]+$/.test(reference)) throw new Error(`Unexpected ref ${reference}`);
     return `${prefix}${reference.split("/").at(-1)}`;
   }
   if (Object.hasOwn(shape, "not") && isEmptyObject(shape.not)) {
@@ -105,12 +97,7 @@ function schema(
       .join(", ")}])`;
   }
   // Handle boolean-tagged conditional schemas such as Router BoundedText (cut: true vs cut: false).
-  if (
-    shape.type === "object" &&
-    isRecord(shape.if) &&
-    isRecord(shape.if.properties) &&
-    isRecord(shape.properties)
-  ) {
+  if (shape.type === "object" && isRecord(shape.if) && isRecord(shape.if.properties) && isRecord(shape.properties)) {
     const condEntries = Object.entries(shape.if.properties);
     const firstEntry = condEntries.length === 1 ? condEntries[0] : undefined;
     if (firstEntry !== undefined) {
@@ -119,19 +106,19 @@ function schema(
         const baseRequired = new Set(stringList(shape.required ?? []));
         const thenRequired = new Set([
           ...baseRequired,
-          ...(isRecord(shape.then) && Array.isArray(shape.then.required)
-            ? stringList(shape.then.required)
-            : []),
+          ...(isRecord(shape.then) && Array.isArray(shape.then.required) ? stringList(shape.then.required) : []),
         ]);
         const elseForbidden = new Set(
-          isRecord(shape.else) &&
-            isRecord(shape.else.not) &&
-            Array.isArray(shape.else.not.required)
+          isRecord(shape.else) && isRecord(shape.else.not) && Array.isArray(shape.else.not.required)
             ? stringList(shape.else.not.required)
             : [],
         );
         const props = records(shape.properties);
-        const buildBranch = (tagValue: boolean, requiredFields: ReadonlySet<string>, forbidden: ReadonlySet<string>): string => {
+        const buildBranch = (
+          tagValue: boolean,
+          requiredFields: ReadonlySet<string>,
+          forbidden: ReadonlySet<string>,
+        ): string => {
           const fields = Object.entries(props)
             .filter(([name]) => !forbidden.has(name))
             .map(([name, value]) => {
@@ -164,12 +151,8 @@ function schema(
     case "integer": {
       if (shape.format === "uint64" && options?.useExactU64 !== false) return "ExactU64";
       const checks = [
-        typeof shape.minimum === "number"
-          ? `Schema.isGreaterThanOrEqualTo(${shape.minimum})`
-          : undefined,
-        typeof shape.maximum === "number"
-          ? `Schema.isLessThanOrEqualTo(${shape.maximum})`
-          : undefined,
+        typeof shape.minimum === "number" ? `Schema.isGreaterThanOrEqualTo(${shape.minimum})` : undefined,
+        typeof shape.maximum === "number" ? `Schema.isLessThanOrEqualTo(${shape.maximum})` : undefined,
       ].filter((check) => check !== undefined);
       return checks.length === 0 ? "Schema.Int" : `Schema.Int.check(${checks.join(", ")})`;
     }
@@ -265,10 +248,7 @@ function jsonSchemaToTsType(node: unknown, defs: Readonly<Record<string, unknown
   }
 }
 
-function inlinePluginJsonSchema(
-  node: unknown,
-  defs: Readonly<Record<string, unknown>>,
-): unknown {
+function inlinePluginJsonSchema(node: unknown, defs: Readonly<Record<string, unknown>>): unknown {
   if (Array.isArray(node)) return node.map((item) => inlinePluginJsonSchema(item, defs));
   if (!isRecord(node)) return node;
   const reference = node["$ref"];
@@ -331,6 +311,8 @@ const generated = [
   }),
   "export const InspectSession = LocalInspectResult;",
   `export const BoundedObservation = ${schema(observe, "Observe")};`,
+  "export const SessionListArguments = LocalSessionListArguments;",
+  "export const SessionListReply = LocalSessionListReply;",
   "export const SessionRef = TargetSessionRef;",
   "export const EnvelopeRefusal = LocalEnvelopeRefusal;",
   "export const OrderedRecord = LocalOrderedRecord;",
@@ -427,13 +409,11 @@ const generatedPluginContract = [
   "// Generated from crates/agentstudio-gateway-contract/contract/local-frames.json by generate-contract.ts.",
   "// Effect-free portable contract for OpenCode TUI plugins (R25). Do not edit by hand.",
   "",
-  ...pluginTypeNames.map(
-    (name) => `export type ${name} = ${jsonSchemaToTsType(localDefs[name], localDefs)};`,
-  ),
+  ...pluginTypeNames.map((name) => `export type ${name} = ${jsonSchemaToTsType(localDefs[name], localDefs)};`),
   "",
   `export const pluginWireSchemas = ${JSON.stringify(pluginSchemas, null, 2)} as const;`,
   "",
-  "export const SWITCHBOARD_PLUGIN_RPC_ID = \"switchboard.stage1\" as const;",
+  'export const SWITCHBOARD_PLUGIN_RPC_ID = "switchboard.stage1" as const;',
   "",
   "export const switchboardPluginRpcContract = {",
   "  id: SWITCHBOARD_PLUGIN_RPC_ID,",

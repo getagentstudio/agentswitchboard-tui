@@ -11,7 +11,7 @@ const scenario = process.argv.at(-1);
 
 async function runClient(): Promise<void> {
   const { createFd3PlatformFetch } = await import("./fd3-relay-fetch.ts");
-  const send = createFd3PlatformFetch();
+  const send = createFd3PlatformFetch(3, scenario === "overflow" ? 256 : undefined);
   const call = (name: string, signal?: AbortSignal): Promise<Response> =>
     send(endpoint, {
       method: "POST",
@@ -35,6 +35,13 @@ async function runClient(): Promise<void> {
     await assert.rejects(async () => {
       await (await call("session_read_page")).text();
     }, /HTTP/);
+    return;
+  }
+  if (scenario === "overflow") {
+    const slow = await call("events_observe");
+    const healthy = await call("session_read_page");
+    assert.equal(await healthy.text(), "ok");
+    await assert.rejects(slow.text(), /FD 3 stream unread body exceeds limit/);
     return;
   }
   const abort = new AbortController();
@@ -104,9 +111,7 @@ async function bridge(bun: string): Promise<void> {
       const reply = JSON.stringify({ jsonrpc: "2.0", id: 7, result: "response ★" });
       res.writeHead(
         200,
-        scenario === "chunked"
-          ? { "Transfer-Encoding": "chunked" }
-          : { "Content-Length": Buffer.byteLength(reply) },
+        scenario === "chunked" ? { "Transfer-Encoding": "chunked" } : { "Content-Length": Buffer.byteLength(reply) },
       );
       res.end(reply);
     } else {
@@ -140,6 +145,33 @@ async function bridge(bun: string): Promise<void> {
       if (pending.length < 9 + size) return;
       const data = pending.subarray(9, 9 + size);
       pending = pending.subarray(9 + size);
+      if (scenario === "overflow") {
+        if (op === 1 && id === 1) {
+          channel.write(wire(1, 2, Buffer.from("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")));
+        }
+        if (op === 1 && id === 2) {
+          channel.write(
+            Buffer.concat([
+              wire(1, 2, Buffer.alloc(512)),
+              wire(1, 2, Buffer.alloc(512)),
+              wire(1, 2, Buffer.alloc(512)),
+            ]),
+          );
+        }
+        if (op === 4) {
+          assert.equal(id, 1);
+          resets++;
+          channel.write(
+            Buffer.concat([
+              wire(1, 2, Buffer.from("late")),
+              wire(1, 3),
+              wire(2, 2, Buffer.from("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")),
+              wire(2, 3),
+            ]),
+          );
+        }
+        continue;
+      }
       if (op === 1) {
         assert.equal(size, 0);
         assert(!sockets.has(id));
@@ -182,6 +214,7 @@ async function bridge(bun: string): Promise<void> {
   try {
     const [code, signal] = await once(child, "exit");
     assert.equal(code, 0, String(signal));
+    if (scenario === "overflow") assert.equal(resets, 1);
     if (scenario === "close" || scenario === "chunked") {
       assert.equal(opens, 3);
       assert.equal(requests, 3);
@@ -214,6 +247,7 @@ if (!process.versions.bun) {
     "truncated",
     "ambiguous",
     "invalid-chunk",
+    "overflow",
   ]) {
     test(
       "inherited FD 3 " + name,

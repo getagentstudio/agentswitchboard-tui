@@ -18,6 +18,7 @@ const LAYER_POLICY: &[(&str, &[&str])] = &[
     (
         "agentstudio-gateway",
         &[
+            "local-peer-auth",
             "agentstudio-gateway-contract",
             "agentstudio-link-wire",
             "agentstudio-link-core",

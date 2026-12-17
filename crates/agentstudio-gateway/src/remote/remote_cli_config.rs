@@ -38,6 +38,26 @@ use {
     uuid::Variant,
 };
 
+use crate::peer_auth::GatewayPeerAuth;
+#[cfg(feature = "staged-peer-pin")]
+use crate::session::gateway_scope::GatewayScope;
+use crate::session::gateway_scope::SessionRoutes;
+
+#[cfg(feature = "staged-authority")]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StagedPeerAuth {
+    StagedUidOnly,
+}
+
+#[cfg(feature = "staged-authority")]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StagedPeerPolicy {
+    pub identifier: String,
+    pub allowed_cdhash_hex: String,
+}
+
 use super::link_session_addresses::FixedLinkSessions;
 use super::person_link_settings::{PersonLinkSettingError, PersonLinkSettings};
 
@@ -47,8 +67,19 @@ use super::person_link_settings::{PersonLinkSettingError, PersonLinkSettings};
 pub struct RemoteLinkConfig {
     /// The gateway's Unix socket, in an owner-private (0700) directory.
     pub socket: PathBuf,
-    /// The far Mac's endpoint: every target this gateway serves names it.
+    /// The primary endpoint supplies the service id for the entire machine.
     pub endpoint: RemoteEndpointConfig,
+    #[serde(default)]
+    pub extra_endpoints: Vec<String>,
+    #[cfg(feature = "staged-authority")]
+    #[serde(default)]
+    pub session_endpoints: BTreeMap<String, String>,
+    #[cfg(feature = "staged-authority")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_auth: Option<StagedPeerAuth>,
+    #[cfg(feature = "staged-authority")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_peer_policy: Option<StagedPeerPolicy>,
     /// The machine whose directory record the gateway dials.
     pub machine_id: Uuid,
     /// The daemon's directory record, as Central introduced it.
@@ -151,6 +182,8 @@ pub enum GatewayTicketSource {
 pub struct RemoteLinkLaunch {
     pub socket: PathBuf,
     pub endpoint: EndpointRef,
+    pub routes: SessionRoutes,
+    pub peer_auth: GatewayPeerAuth,
     pub machine_id: MachineId,
     pub peer: PeerIdentityRecord,
     pub ticket_source: GatewayTicketSource,
@@ -188,6 +221,8 @@ pub enum RemoteLinkConfigError {
     SocketNotAbsolute,
     #[error("the endpoint is not one a gateway target can name")]
     EndpointInvalid,
+    #[error("invalid or conflicting staged peer policy")]
+    InvalidPeerPolicy,
     #[error("{field} must be a UUIDv7")]
     NotUuidV7 { field: &'static str },
     #[error("the peer's public key is not base64")]
@@ -276,21 +311,52 @@ fn parse_staged_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLinkConfigE
     if !endpoint_can_be_named(&endpoint) {
         return Err(RemoteLinkConfigError::EndpointInvalid);
     }
-    let sessions = FixedLinkSessions::new(config.sessions.into_iter().map(
+    let scope = if config.extra_endpoints.is_empty() {
+        GatewayScope::Endpoint(endpoint.clone())
+    } else {
+        let mut endpoints = config
+            .extra_endpoints
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        endpoints.insert(endpoint.endpoint_id.clone());
+        GatewayScope::machine(endpoint.service_id.clone(), endpoints)
+            .map_err(|_| RemoteLinkConfigError::EndpointInvalid)?
+    };
+    #[cfg(feature = "staged-authority")]
+    for id in config.session_endpoints.values() {
+        if !scope.allows_endpoint(&EndpointRef {
+            service_id: endpoint.service_id.clone(),
+            endpoint_id: id.clone(),
+        }) {
+            return Err(RemoteLinkConfigError::EndpointInvalid);
+        }
+    }
+    let routes = SessionRoutes {
+        scope,
+        #[cfg(feature = "staged-authority")]
+        session_endpoints: config.session_endpoints,
+    };
+    #[cfg(feature = "staged-authority")]
+    let peer_auth = staged_policy(config.peer_auth, config.staged_peer_policy)?;
+    #[cfg(not(feature = "staged-authority"))]
+    let peer_auth = GatewayPeerAuth::LauncherOnly;
+    let sessions = FixedLinkSessions::new(config.sessions.into_iter().filter_map(
         |(session_id, attachment_generation)| {
-            (
+            Some((
                 SessionRef {
-                    endpoint: endpoint.clone(),
+                    endpoint: routes.endpoint_for(&session_id)?,
                     session_id: session_id.clone(),
                 },
                 LinkSessionRef {
                     session_id,
                     history: attachment_generation,
                 },
-            )
+            ))
         },
     ));
     Ok(RemoteLinkLaunch {
+        routes,
+        peer_auth,
         socket: config.socket,
         endpoint,
         machine_id,
@@ -300,6 +366,44 @@ fn parse_staged_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLinkConfigE
         sessions,
         utc_origin_unix_ms: config.utc_origin_unix_ms,
     })
+}
+
+#[cfg(feature = "staged-authority")]
+fn staged_policy(
+    auth: Option<StagedPeerAuth>,
+    pin: Option<StagedPeerPolicy>,
+) -> Result<GatewayPeerAuth, RemoteLinkConfigError> {
+    use RemoteLinkConfigError::InvalidPeerPolicy;
+    match (auth, pin) {
+        (None, None) => Ok(GatewayPeerAuth::LauncherOnly),
+        (Some(StagedPeerAuth::StagedUidOnly), None) => Ok(GatewayPeerAuth::FixtureUidOnly),
+        (None, Some(pin))
+            if !pin.identifier.is_empty()
+                && pin
+                    .identifier
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+                && pin.allowed_cdhash_hex.len() == 40
+                && pin.allowed_cdhash_hex.is_ascii() =>
+        {
+            let mut cdhash = [0; 20];
+            for (byte, pair) in cdhash
+                .iter_mut()
+                .zip(pin.allowed_cdhash_hex.as_bytes().as_chunks::<2>().0)
+            {
+                *byte = u8::from_str_radix(
+                    std::str::from_utf8(pair).map_err(|_| InvalidPeerPolicy)?,
+                    16,
+                )
+                .map_err(|_| InvalidPeerPolicy)?;
+            }
+            Ok(GatewayPeerAuth::StagedPin {
+                identifier: pin.identifier,
+                cdhash,
+            })
+        }
+        _ => Err(InvalidPeerPolicy),
+    }
 }
 
 /// Exactly one ticket source. Central's Person-Link also answers the session list, so it

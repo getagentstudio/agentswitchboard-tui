@@ -1,4 +1,6 @@
 use std::ffi::{CStr, OsStr};
+#[cfg(target_os = "linux")]
+use std::os::fd::BorrowedFd;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt};
 use std::path::{Path, PathBuf};
@@ -37,18 +39,7 @@ impl std::fmt::Display for PeerAuthError {
 impl std::error::Error for PeerAuthError {}
 use PeerAuthError::{HomeUnavailable, Rejected};
 #[cfg(target_os = "linux")]
-pub fn verify_connected_peer(
-    fd: std::os::fd::BorrowedFd<'_>,
-    _: &PeerPolicy<'_>,
-) -> Check<VerifiedPeer> {
-    use libc::{SO_PEERCRED, SOL_SOCKET, getsockopt};
-    let mut cred = std::mem::MaybeUninit::<libc::ucred>::uninit();
-    let mut len = size_of::<libc::ucred>().try_into().map_err(|_| Rejected)?;
-    let raw = cred.as_mut_ptr().cast();
-    #[expect(unsafe_code, reason = "kernel writes at most len bytes")]
-    unsafe {
-        getsockopt(fd.as_raw_fd(), SOL_SOCKET, SO_PEERCRED, raw, &mut len)
-    };
+pub fn verify_connected_peer(_: BorrowedFd<'_>, _: &PeerPolicy<'_>) -> Check<VerifiedPeer> {
     Err(PeerAuthError::UnsupportedPlatform)
 }
 pub fn verify_executable_on_disk(path: &Path, policy: &PeerPolicy<'_>) -> Check<[u8; 20]> {

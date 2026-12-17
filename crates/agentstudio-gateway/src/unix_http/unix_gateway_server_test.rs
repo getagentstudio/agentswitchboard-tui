@@ -11,7 +11,8 @@ async fn real_socket_refuses_wrong_version_without_waiting_for_body() {
     let fixture = Arc::new(FixtureSessionSource::default());
     let server = GatewayServer::bind(&socket, fixture, fixture_target())
         .await
-        .unwrap();
+        .unwrap()
+        .with_fixture_peer();
     let serving = tokio::spawn(server.serve(stop.clone()));
     let mut peer = tokio::net::UnixStream::connect(&socket).await.unwrap();
 
@@ -38,7 +39,8 @@ async fn real_socket_refuses_oversized_chunked_body_and_wrong_scope() {
     let fixture = Arc::new(FixtureSessionSource::default());
     let server = GatewayServer::bind(&socket, fixture, fixture_target())
         .await
-        .unwrap();
+        .unwrap()
+        .with_fixture_peer();
     let serving = tokio::spawn(server.serve(stop.clone()));
     let oversized = format!(
         "POST /mcp HTTP/1.1\r\nHost: gateway\r\nAgentStudio-Wire-Version: 1\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
@@ -201,7 +203,8 @@ async fn real_socket_delivers_384_kib_item_in_single_sse_frame_without_splitting
     let target = fixture_target();
     let server = GatewayServer::bind(&socket, source, target.clone())
         .await
-        .unwrap();
+        .unwrap()
+        .with_fixture_peer();
     let serving = tokio::spawn(server.serve(stop.clone()));
 
     let observe_body = serde_json::json!({
@@ -364,7 +367,8 @@ async fn real_socket_cancels_and_retires_source_when_watch_closes_mid_history() 
         target.clone(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .with_fixture_peer();
     let serving = tokio::spawn(server.serve(stop.clone()));
     let body = serde_json::json!({
         "jsonrpc": "2.0", "id": "mid-cancel", "method": "tools/call",
@@ -411,7 +415,8 @@ async fn observe_before_position(item_text_bytes: usize, emit_as_history: bool) 
         target.clone(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .with_fixture_peer();
     let serving = tokio::spawn(server.serve(stop.clone()));
     let body = serde_json::json!({
         "jsonrpc": "2.0", "id": "result-before-cursor", "method": "tools/call",
@@ -444,7 +449,8 @@ async fn real_gateway_and_effect_attachment_report_pre_cut_gap_without_committin
         fixture_target(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .with_fixture_peer();
     let serving = tokio::spawn(server.serve(stop.clone()));
 
     let result = tokio::task::spawn_blocking(move || {

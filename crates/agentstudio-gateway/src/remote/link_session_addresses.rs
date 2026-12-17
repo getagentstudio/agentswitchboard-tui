@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use agentstudio_gateway_contract::session_contract::{EndpointRef, SessionRef};
+use crate::session::gateway_scope::SessionRoutes;
+use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_link_wire::SessionRef as LinkSessionRef;
 use agentstudio_link_wire::wire_messages::MAX_SESSION_ID_BYTES;
 use central_link_protocol::person_link_rpc::PersonSessionSummary;
@@ -68,7 +69,7 @@ impl ReplaceableLinkSessions {
     /// rest. A session id the link cannot carry is left out.
     pub fn replace_from_summaries(
         &self,
-        endpoint: &EndpointRef,
+        routes: &SessionRoutes,
         machine_id: &workspace_ids::MachineId,
         summaries: &[PersonSessionSummary],
         complete: bool,
@@ -76,18 +77,18 @@ impl ReplaceableLinkSessions {
         let listed = summaries
             .iter()
             .filter(|summary| &summary.read_address.machine_id == machine_id)
-            .map(|summary| {
+            .filter_map(|summary| {
                 let session_id = summary.read_address.session_id.as_str().to_owned();
-                (
+                Some((
                     SessionRef {
-                        endpoint: endpoint.clone(),
+                        endpoint: routes.endpoint_for(&session_id)?,
                         session_id: session_id.clone(),
                     },
                     LinkSessionRef {
                         session_id,
                         history: summary.attachment_generation.get(),
                     },
-                )
+                ))
             })
             .filter(|(target, link)| {
                 target.is_valid() && link.session_id.len() <= MAX_SESSION_ID_BYTES

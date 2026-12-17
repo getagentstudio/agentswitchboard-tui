@@ -78,7 +78,8 @@ async fn serve(source: Arc<FixtureSessionSource>, limits: CopyLimits) -> Running
     let server =
         GatewayServer::bind_with_read_limits(&socket, source, fixture_target(), read_limits)
             .await
-            .unwrap();
+            .unwrap()
+            .with_fixture_peer();
     let serving = tokio::spawn(server.serve(stop.clone()));
     Running {
         socket,

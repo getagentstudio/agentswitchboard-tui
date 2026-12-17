@@ -41,13 +41,10 @@ async fn answers(scope: GatewayScope, calls: &[String]) -> Vec<String> {
     let (_directory, socket) = private_socket();
     let stop = CancellationToken::new();
     let source = Arc::new(FixtureSessionSource::default());
-    let server = match scope {
-        GatewayScope::Single(target) => GatewayServer::bind(&socket, source, target).await,
-        GatewayScope::Endpoint(endpoint) => {
-            GatewayServer::bind_for_endpoint(&socket, source, endpoint).await
-        }
-    }
-    .unwrap();
+    let server = GatewayServer::bind_scoped(&socket, source, scope, ReadLimits::CANDIDATE)
+        .await
+        .unwrap()
+        .with_fixture_peer();
     let serving = tokio::spawn(server.serve(stop.clone()));
     let mut answered = Vec::new();
     for call in calls {
@@ -135,4 +132,30 @@ async fn switch_zero_and_a_malformed_switch_are_invalid_frames() {
     for response in &answered {
         assert_eq!(status(response), "HTTP/1.1 400 Bad Request", "{response}");
     }
+}
+
+#[tokio::test]
+async fn machine_focus_admits_both_members_and_refuses_an_unlisted_endpoint() {
+    let scope = GatewayScope::machine(
+        fixture_target().endpoint.service_id,
+        ["claude-local".into(), "antigravity-local".into()].into(),
+    )
+    .unwrap();
+    let calls = [
+        focus_call("claude-local", "s-one", "1"),
+        focus_call("antigravity-local", "s-two", "2"),
+        focus_call("other", "s-two", "3"),
+    ];
+    let replies = answers(scope, &calls).await;
+    assert_eq!(
+        replies
+            .iter()
+            .map(|response| status(response))
+            .collect::<Vec<_>>(),
+        [
+            "HTTP/1.1 200 OK",
+            "HTTP/1.1 200 OK",
+            "HTTP/1.1 403 Forbidden"
+        ]
+    );
 }

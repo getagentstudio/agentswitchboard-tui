@@ -38,12 +38,15 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Build both gateway variants for daemon process tests
         run: |
-          cargo build --locked -p agentstudio-gateway --bin agentstudio-gateway
+          cargo build --locked --target-dir target/e2e-gateway-default -p agentstudio-gateway --no-default-features --bin agentstudio-gateway
+          cargo build --locked -p agentstudio-gateway --features fixture-gateway --bin agentstudio-gateway
           cargo build --target-dir target/e2e-gateway-staged --locked -p agentstudio-gateway --features staged-bearer-file --bin agentstudio-gateway
-          echo "AGENTSTUDIO_GATEWAY_DEFAULT_BIN=$GITHUB_WORKSPACE/target/debug/agentstudio-gateway" >> "$GITHUB_ENV"
+          echo "AGENTSTUDIO_GATEWAY_DEFAULT_BIN=$GITHUB_WORKSPACE/target/e2e-gateway-default/debug/agentstudio-gateway" >> "$GITHUB_ENV"
           echo "AGENTSTUDIO_GATEWAY_STAGED_BIN=$GITHUB_WORKSPACE/target/e2e-gateway-staged/debug/agentstudio-gateway" >> "$GITHUB_ENV"
       - name: Workspace tests (includes source-file, layer, manifest and test-support checks)
         run: cargo nextest run --workspace --locked
+      - name: Default gateway peer refusal
+        run: cargo nextest run -p agentstudio-gateway --no-default-features --locked --no-tests fail default_server_rejects_same_uid_before_http
       - name: Link simulations and signed peer fixtures
         run: |
           cargo clippy -p agentstudio-link-quiche --features test-support --all-targets --locked -- -D warnings
@@ -77,7 +80,7 @@ jobs:
       # `cargo build` when the cargo-gc plugin is absent (cargo-build-command.ts).
       - uses: dtolnay/rust-toolchain@1.98.1
       - name: Build local gateway binary for promoted probes
-        run: cargo build -p agentstudio-gateway --bin agentstudio-gateway
+        run: cargo build -p agentstudio-gateway --features fixture-gateway --bin agentstudio-gateway
       - name: Bun tests
         run: bun test
       - uses: actions/setup-node@v4

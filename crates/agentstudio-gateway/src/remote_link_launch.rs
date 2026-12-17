@@ -195,6 +195,8 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
     let RemoteLinkLaunch {
         socket,
         endpoint,
+        routes,
+        peer_auth,
         machine_id,
         peer,
         ticket_source,
@@ -328,13 +330,10 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         Arc::new(addresses.clone()),
     )
     .with_command_driving(clock.clone(), admitting);
-    let mut server = GatewayServer::bind_for_endpoint_with_read_limits(
-        &socket,
-        source,
-        endpoint.clone(),
-        ReadLimits::CANDIDATE,
-    )
-    .await?;
+    let mut server =
+        GatewayServer::bind_scoped(&socket, source, routes.scope.clone(), ReadLimits::CANDIDATE)
+            .await?
+            .with_peer_auth(peer_auth.clone());
     let refresh = match mode {
         TicketMode::Central(reader) => {
             // Approvals are listed and answered as the signed-in person over the same
@@ -346,7 +345,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             let list = PersonLinkSessionList::new(
                 reader.client.clone(),
                 addresses,
-                endpoint.clone(),
+                routes.clone(),
                 central_machine_id,
             );
             // Once now, so a target is readable before the screen lists anything.
@@ -385,7 +384,10 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         }
         TicketMode::ConfigFile(tx) => {
             if let Some(address) = central_session_list {
-                server = server.with_central_session_list(CentralSessionListClient::new(address));
+                server = server.with_central_session_list(
+                    CentralSessionListClient::new(address)
+                        .with_routes(routes.clone(), central_machine_id.to_string()),
+                );
             }
             TicketMode::ConfigFile(tx)
         }
@@ -412,7 +414,11 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
                     eprintln!("gateway-reload-refused reason=the machine id changed");
                     continue;
                 }
-                if next.endpoint != endpoint {
+                if next.peer_auth != peer_auth {
+                    eprintln!("gateway-reload-refused reason=the peer policy changed");
+                    continue;
+                }
+                if next.endpoint != endpoint || next.routes != routes {
                     eprintln!("gateway-reload-refused reason=the endpoint changed");
                     continue;
                 }

@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 default = []
-staged-authority = []
+staged-authority = ["agentstudio-gateway/staged-authority"]
 staged-bearer-file = ["staged-authority"]
 
 [dependencies]
@@ -43,7 +43,7 @@ tokio.workspace = true
 [dev-dependencies]
 # The e2e suite drives the real gateway end (dev edges are allowed by the
 # crate layer table; the daemon itself never depends on the gateway).
-agentstudio-gateway = { path = "../agentstudio-gateway" }
+agentstudio-gateway = { path = "../agentstudio-gateway", features = ["fixture-gateway"] }
 agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
 agentstudio-test-support.workspace = true
 # The CLI e2e's stand-in Central builds its call replies in their envelope.

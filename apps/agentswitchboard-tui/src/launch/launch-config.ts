@@ -35,6 +35,6 @@ export function createLaunchConfig(): TuiInput["config"] {
 }
 
 /** The TUI's launch arguments: the session to open, and never `auto` (`R51` case 8). */
-export function createLaunchArgs(sessionId: string): TuiInput["args"] {
-  return { sessionID: sessionId };
+export function createLaunchArgs(sessionId: string | undefined): TuiInput["args"] {
+  return sessionId === undefined ? {} : { sessionID: sessionId };
 }

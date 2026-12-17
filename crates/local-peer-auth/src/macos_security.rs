@@ -10,8 +10,7 @@ unsafe extern "C" {
     static kSecGuestAttributeAudit: Ref;
     static kSecCodeInfoStatus: Ref;
     static kSecCodeInfoFlags: Ref;
-    static kSecCodeInfoIdentifier: Ref;
-    static kSecCodeInfoTeamIdentifier: Ref;
+    fn SecRequirementCreateWithString(text: Ref, flags: u32, out: Output) -> i32;
     static kSecCodeInfoUnique: Ref;
     static kSecCodeInfoEntitlementsDict: Ref;
     fn SecCodeCopyGuestWithAttributes(host: Ref, attrs: Ref, flags: u32, out: Output) -> i32;
@@ -24,7 +23,6 @@ unsafe extern "C" {
 #[expect(unsafe_code, reason = "CoreFoundation ABI")]
 unsafe extern "C" {
     fn CFRelease(value: Ref);
-    fn CFEqual(a: Ref, b: Ref) -> u8;
     fn CFDataCreate(a: Ref, p: *const u8, n: isize) -> Ref;
     fn CFURLCreateFromFileSystemRepresentation(a: Ref, p: *const u8, n: isize, dir: u8) -> Ref;
     fn CFStringCreateWithCString(a: Ref, p: *const std::ffi::c_char, enc: u32) -> Ref;
@@ -63,13 +61,27 @@ fn string(text: &str) -> Check<Owned> {
         owned(CFStringCreateWithCString(null(), key.as_ptr(), 0x08000100))
     }
 }
+fn requirement(rule: &PeerPolicy<'_>) -> Check<Owned> {
+    let (id, team) = (rule.identifier, rule.team_id);
+    let valid_id = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
+    let valid_team = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit();
+    require(!id.is_empty() && id.bytes().all(valid_id))?;
+    require(team.len() == 10 && team.bytes().all(valid_team))?;
+    let text = string(&format!(
+        r#"anchor apple generic and identifier "{id}" and certificate leaf[subject.OU] = "{team}" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]"#
+    ))?;
+    #[expect(unsafe_code, reason = "text held through Security.framework Create")]
+    unsafe {
+        copied(|out| SecRequirementCreateWithString(text.0, 0, out))
+    }
+}
 pub fn verify_file(path: &[u8], rule: &PeerPolicy<'_>) -> Check<Hash> {
     #[expect(unsafe_code, reason = "URL and code held through check")]
     unsafe {
         let (bytes, n) = (path.as_ptr(), path.len().cast_signed());
         let url = owned(CFURLCreateFromFileSystemRepresentation(null(), bytes, n, 0))?;
         let code = copied(|out| SecStaticCodeCreateWithPath(url.0, 0, out))?;
-        require(SecStaticCodeCheckValidity(code.0, 0, null()) == 0)?;
+        require(SecStaticCodeCheckValidity(code.0, 0, requirement(rule)?.0) == 0)?;
         signing_identity(&code, false, rule)
     }
 }
@@ -90,7 +102,7 @@ pub fn verify_connected_peer(fd: BorrowedFd<'_>, rule: &PeerPolicy<'_>) -> Check
         let key = &kSecGuestAttributeAudit;
         let attrs = owned(CFDictionaryCreate(null(), key, &data.0, 1, null(), null()))?;
         let guest = copied(|out| SecCodeCopyGuestWithAttributes(null(), attrs.0, 0, out))?;
-        require(SecCodeCheckValidityWithErrors(guest.0, 0, null(), null_mut()) == 0)?;
+        require(SecCodeCheckValidityWithErrors(guest.0, 0, requirement(rule)?.0, null_mut()) == 0)?;
         let cdhash = signing_identity(&guest, true, rule)?;
         Ok(VerifiedPeer { euid, ruid, cdhash })
     }
@@ -116,12 +128,6 @@ fn signing_identity(code: &Owned, live: bool, rule: &PeerPolicy<'_>) -> Check<Ha
         let sig = number(kSecCodeInfoFlags)?;
         let status = live.then(|| number(kSecCodeInfoStatus)).transpose()?;
         require(flags_allowed(sig, status, rule.require_hardened_runtime))?;
-        for (key, text) in [
-            (kSecCodeInfoIdentifier, rule.identifier),
-            (kSecCodeInfoTeamIdentifier, rule.team_id),
-        ] {
-            require(!get(key).is_null() && CFEqual(get(key), string(text)?.0) != 0)?;
-        }
         let ent = get(kSecCodeInfoEntitlementsDict);
         if !ent.is_null() {
             let mut remaining = CFDictionaryGetCount(ent);

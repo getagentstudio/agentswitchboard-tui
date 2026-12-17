@@ -4,13 +4,18 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { createSolidTransformPlugin } from "../../vendors/opencode/packages/tui/node_modules/@opentui/solid/scripts/solid-plugin.js";
 import { stage1PluginSourceFiles } from "./src/plugins/plugin-materializer.ts";
 
-const [output, option, identity, ...extra] = process.argv.slice(2);
-if (
-  !output || !isAbsolute(output) || extra.length > 0 ||
-  (option !== undefined && (option !== "--sign-dylib-identity" || !identity?.trim()))
-) {
-  throw new Error("Usage: bun apps/agentswitchboard-tui/build.ts <absolute output path> [--sign-dylib-identity <identity>]");
+const [output, ...options] = process.argv.slice(2);
+let identity: string | undefined;
+let mode: "stage1" | "fd3-release" | undefined;
+while (options.length) {
+  const option = options.shift();
+  const value = options.shift();
+  if (option === "--mode" && !mode && (value === "stage1" || value === "fd3-release")) mode = value;
+  else if (option === "--sign-dylib-identity" && !identity && value?.trim()) identity = value;
+  else throw new Error("Invalid or repeated build option " + option);
 }
+if (!output || !isAbsolute(output)) throw new Error("Expected absolute output path");
+const release = mode === "fd3-release";
 
 // Bun extracts file imports at runtime. Library Validation checks the signature
 // on those bytes separately from the enclosing executable's signature.
@@ -26,11 +31,9 @@ function signedDylibs(directory: string, signingIdentity: string): Bun.BunPlugin
 
         const copy = join(directory, `${copies.size}-${basename(source)}`);
         copyFileSync(source, copy);
-        const signed = spawnSync(
-          "codesign",
-          ["--force", "--sign", signingIdentity, "--timestamp=none", copy],
-          { encoding: "utf8" },
-        );
+        const signed = spawnSync("codesign", ["--force", "--sign", signingIdentity, "--timestamp=none", copy], {
+          encoding: "utf8",
+        });
         if (signed.status !== 0) {
           throw new Error(`Failed to sign ${basename(source)}: ${signed.error?.message ?? signed.stderr}`);
         }
@@ -49,8 +52,7 @@ const offlinePluginRuntime: Bun.BunPlugin = {
   setup(build): void {
     build.onLoad({ filter: /[/\\]plugin[/\\]src[/\\]runtime-modules\.ts$/ }, () => ({
       loader: "ts",
-      contents:
-        "export const resolveHostPackageRoots = () => []; export const loadRuntimeModules = () => ({});",
+      contents: "export const resolveHostPackageRoots = () => []; export const loadRuntimeModules = () => ({});",
     }));
   },
 };
@@ -90,9 +92,54 @@ export function materializeStage1Plugin(parentDirectory: string): string {
   },
 };
 
+const loaded = new Set<string>();
+const builtinPlugin: Bun.BunPlugin = {
+  name: "fd3-builtin-plugin",
+  setup(build): void {
+    const tui = join(import.meta.dirname, "../../vendors/opencode/packages/tui");
+    build.onResolve({ filter: /^(solid-js|@opentui\/solid)$/ }, ({ path, importer }) =>
+      importer.startsWith(pluginsRoot) ? { path: Bun.resolveSync(path, tui) } : undefined,
+    );
+    build.onLoad({ filter: /\/src\/plugins\/plugin-materializer\.ts$/ }, () => {
+      loaded.add("materializer");
+      return { loader: "ts", contents: "export const materializeStage1Plugin = (): undefined => undefined;" };
+    });
+    build.onLoad({ filter: /\/vendors\/opencode\/packages\/tui\/src\/plugin\/discovery\.ts$/ }, ({ path }) => {
+      const source = readFileSync(path, "utf8");
+      const start = source.indexOf("export async function localPluginDirectories(");
+      const end = source.indexOf("export function mergePluginTargets");
+      if (start < 0 || end <= start || !source.slice(start, end).includes("function discoverPluginTargets("))
+        throw new Error("OpenCode plugin discovery changed");
+      loaded.add("discovery");
+      return {
+        loader: "ts",
+        contents:
+          source.slice(0, start) +
+          "export async function localPluginDirectories() { return []; }\n" +
+          "export async function discoverPluginTargets() { return []; }\n" +
+          source.slice(end),
+      };
+    });
+    build.onLoad({ filter: /\/vendors\/opencode\/packages\/tui\/src\/plugin\/builtins\.ts$/ }, ({ path }) => {
+      const source = readFileSync(path, "utf8").trimEnd();
+      if (!source.endsWith(",\n]")) throw new Error("OpenCode builtin list changed");
+      loaded.add("builtins");
+      const entry = JSON.stringify(join(pluginsRoot, "switchboard-stage1/tui.tsx"));
+      return {
+        loader: "ts",
+        contents: "import SwitchboardStage1 from " + entry + ";\n" + source.slice(0, -1) + "  SwitchboardStage1,\n]",
+      };
+    });
+  },
+};
+
 const entrypoint = join(import.meta.dirname, "src/main.ts");
 process.chdir(dirname(output));
-const plugins: Bun.BunPlugin[] = [offlinePluginRuntime, embeddedStage1PluginFiles, createSolidTransformPlugin()];
+const plugins: Bun.BunPlugin[] = [
+  offlinePluginRuntime,
+  release ? builtinPlugin : embeddedStage1PluginFiles,
+  createSolidTransformPlugin(),
+];
 let directory: string | undefined;
 try {
   if (process.platform === "darwin" && identity) {
@@ -101,6 +148,7 @@ try {
   }
   const result = await Bun.build({
     entrypoints: [entrypoint],
+    define: { __AGSTUI_FD3_ONLY__: String(release) },
     plugins,
     compile: {
       outfile: output,
@@ -113,6 +161,7 @@ try {
     target: "bun",
   });
   if (!result.success) throw new AggregateError(result.logs, "Unable to compile the TUI");
+  if (release && loaded.size !== 3) throw new Error("Missing FD 3 plugin isolation hook");
 } finally {
   if (directory) rmSync(directory, { recursive: true, force: true });
 }

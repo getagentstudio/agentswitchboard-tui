@@ -18,6 +18,10 @@ const TICKET: &str = "wct1.synthetic-ticket-text";
 
 fn config() -> RemoteLinkConfig {
     RemoteLinkConfig {
+        extra_endpoints: vec![],
+        session_endpoints: Default::default(),
+        staged_peer_policy: None,
+        peer_auth: None,
         socket: "/private/gateway/gateway.sock".into(),
         endpoint: RemoteEndpointConfig {
             service_id: "01900000-0000-7000-8000-000000000050".to_owned(),
@@ -291,4 +295,51 @@ fn an_empty_ticket_is_refused() {
     let refused = parse_remote_link_config(&text(&empty));
 
     assert!(matches!(refused, Err(RemoteLinkConfigError::TicketSize)));
+}
+
+#[test]
+fn staged_machine_routes_and_exact_peer_pin_are_checked_together() {
+    let mut input = config();
+    input.extra_endpoints.push("antigravity-local".into());
+    input
+        .session_endpoints
+        .insert("s-forty".into(), "antigravity-local".into());
+    input.staged_peer_policy = Some(StagedPeerPolicy {
+        identifier: "dev.shravansunder.test.agstui-relay".into(),
+        allowed_cdhash_hex: "ab".repeat(20),
+    });
+    let launch = parse_remote_link_config(&text(&input)).unwrap();
+    assert_eq!(
+        launch.sessions.readable_sessions()[0]
+            .0
+            .endpoint
+            .endpoint_id,
+        "antigravity-local"
+    );
+    assert_eq!(launch.routes.endpoint_for("unknown"), None);
+    assert!(
+        matches!(launch.peer_auth,GatewayPeerAuth::StagedPin { cdhash,.. } if cdhash==[0xab;20])
+    );
+    input.peer_auth = Some(StagedPeerAuth::StagedUidOnly);
+    assert!(matches!(
+        parse_remote_link_config(&text(&input)),
+        Err(RemoteLinkConfigError::InvalidPeerPolicy)
+    ));
+    input.peer_auth = None;
+    input
+        .staged_peer_policy
+        .as_mut()
+        .unwrap()
+        .allowed_cdhash_hex
+        .pop();
+    assert!(matches!(
+        parse_remote_link_config(&text(&input)),
+        Err(RemoteLinkConfigError::InvalidPeerPolicy)
+    ));
+    input.staged_peer_policy = None;
+    input.extra_endpoints.clear();
+    assert!(matches!(
+        parse_remote_link_config(&text(&input)),
+        Err(RemoteLinkConfigError::EndpointInvalid)
+    ));
 }

@@ -74,7 +74,8 @@ async fn run_source(records: Vec<SessionObservation>) -> String {
     let target = fixture_target();
     let server = GatewayServer::bind(&socket, source, target.clone())
         .await
-        .unwrap();
+        .unwrap()
+        .with_fixture_peer();
     let stop = CancellationToken::new();
     let serving = tokio::spawn(server.serve(stop.clone()));
     let body = serde_json::json!({

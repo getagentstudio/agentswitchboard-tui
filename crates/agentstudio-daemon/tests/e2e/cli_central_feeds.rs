@@ -135,7 +135,7 @@ async fn live_revocation(mut scene: CentralFeedsScene) {
     assert_eq!(
         listed["sessions"],
         json!([{
-            "machineId": scene.central.machine_text(),
+            "machineId": scene.central.machine_text(), "endpoint": target(FORTY).endpoint, "workspaceId":workspace(0).to_string(),
             "sessionId": FORTY,
             "title": "parser fix",
         }]),
@@ -282,7 +282,7 @@ async fn cli_central_sighup_reloads_rotated_machine_and_person_tokens_and_refuse
     assert_eq!(
         listed["sessions"],
         json!([{
-            "machineId": scene.central.machine_text(), "sessionId": FORTY, "title": "parser fix"
+            "machineId": scene.central.machine_text(), "endpoint": target(FORTY).endpoint, "workspaceId":workspace(0).to_string(), "sessionId": FORTY, "title": "parser fix"
         }])
     );
 
@@ -425,7 +425,7 @@ async fn cli_central_session_log_discovers_new_sessions_and_multi_page_list_with
     let listed = scene.call("session_list", json!({})).await;
     let listed_row = |id: &str| {
         json!({
-            "machineId": scene.central.machine_text(), "sessionId": id, "title": id,
+            "machineId": scene.central.machine_text(), "endpoint": target(FORTY).endpoint, "workspaceId":workspace(0).to_string(), "sessionId": id, "title": id,
         })
     };
     assert_eq!(

@@ -95,7 +95,10 @@ async fn walk(
     let list = PersonLinkSessionList::new(
         Arc::new(client),
         addresses.clone(),
-        target("stale").endpoint,
+        crate::session::gateway_scope::SessionRoutes {
+            scope: crate::session::gateway_scope::GatewayScope::Endpoint(target("stale").endpoint),
+            session_endpoints: Default::default(),
+        },
         MACHINE.parse().unwrap(),
     );
     let title = filter.map(|value| TitleFilter::try_from(value.to_owned()).unwrap());
@@ -120,6 +123,13 @@ async fn walk(
             filter
         );
     }
+    for row in &reply.sessions {
+        assert_eq!(row.endpoint, Some(target("a").endpoint));
+        assert_eq!(
+            row.workspace_id.as_deref(),
+            Some("01938a3e-7c2d-7a11-8b22-334455667755")
+        );
+    }
     let ids = reply
         .sessions
         .into_iter()
@@ -142,7 +152,7 @@ async fn complete_walk_keeps_first_address_in_order_and_evicts_stale_targets() {
         page(vec![summary(5, MACHINE, "c")], false),
     ];
     let (ids, addresses) = walk(pages, None).await;
-    assert_eq!(ids, ["a", "b", "a", "c"]);
+    assert_eq!(ids, ["a", "b", "c"]);
     assert_eq!(addresses.link_session(&target("b")).unwrap().history, 2);
     assert_eq!(addresses.link_session(&target("c")).unwrap().history, 5);
     assert!(addresses.link_session(&target("stale")).is_none());

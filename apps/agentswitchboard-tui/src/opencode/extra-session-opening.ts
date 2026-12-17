@@ -32,8 +32,11 @@ export async function openExtraSession(
   if (admission.kind === "denied") throw new Error(`Session ${sessionId} is unavailable`);
   const attachment = admission.attachment;
   const reader = attachment.observations.getReader();
-  const initial = await reader.read();
-  if (initial.done || initial.value.kind !== "snapshot") {
+  const initial = await reader.read().catch((error: unknown): never => {
+    attachment.close();
+    throw error;
+  });
+  if (initial.done || initial.value.kind !== "snapshot" || initial.value.snapshot.session.id !== sessionId) {
     attachment.close();
     await reader.cancel().catch((): void => {});
     throw new Error(`Session ${sessionId} ended before its initial snapshot`);

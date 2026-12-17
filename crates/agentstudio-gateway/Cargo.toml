@@ -10,11 +10,13 @@ workspace = true
 
 [features]
 default = []
+fixture-gateway = []
 staged-peer-pin = []
-staged-authority = ["staged-peer-pin"]
+staged-authority = ["staged-peer-pin", "fixture-gateway"]
 staged-bearer-file = ["staged-authority"]
 
 [dependencies]
+local-peer-auth = { path = "../local-peer-auth" }
 zeroize.workspace = true
 agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
 agentstudio-link-core = { path = "../agentstudio-link-core" }

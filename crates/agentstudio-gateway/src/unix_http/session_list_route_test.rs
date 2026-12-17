@@ -76,13 +76,14 @@ async fn the_session_list_is_answered_from_central_with_its_filter() {
     let (central, mut paths) = stand_in_central().await;
     let (_directory, socket) = private_socket();
     let stop = CancellationToken::new();
-    let server = GatewayServer::bind(
+    let server = GatewayServer::bind_for_endpoint(
         &socket,
         Arc::new(FixtureSessionSource::default()),
-        fixture_target(),
+        fixture_target().endpoint,
     )
     .await
     .unwrap()
+    .with_fixture_peer()
     .with_central_session_list(CentralSessionListClient::new(central));
     let serving = tokio::spawn(server.serve(stop.clone()));
 
@@ -95,6 +96,16 @@ async fn the_session_list_is_answered_from_central_with_its_filter() {
         r#""structuredContent":{"sessions":[{"machineId":"m-1","sessionId":"s-1","title":"Fix the parser"}]}"#
     ));
     assert_eq!(paths.recv().await.unwrap(), "/v1/sessions?title=parser");
+    let workspace = |id: &str| {
+        LIST_WITH_FILTER.replace(
+            "\"titleFilter\"",
+            &format!("\"workspaceId\":\"{id}\",\"titleFilter\""),
+        )
+    };
+    let unavailable = exchange(&socket, &workspace("01900000-0000-7000-8000-000000000060")).await;
+    assert!(unavailable.contains("\"workspaceFilterApplied\":false"));
+    let invalid = exchange(&socket, &workspace("01900000-0000-4000-8000-000000000060")).await;
+    assert!(invalid.contains("\"invalidFrame\""));
     stop.cancel();
     serving.await.unwrap().unwrap();
 }
@@ -109,7 +120,8 @@ async fn a_gateway_without_central_refuses_the_list_as_out_of_scope() {
         fixture_target(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .with_fixture_peer();
     let serving = tokio::spawn(server.serve(stop.clone()));
 
     let response = exchange(&socket, LIST_WITH_FILTER).await;

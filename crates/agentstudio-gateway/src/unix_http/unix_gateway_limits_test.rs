@@ -30,6 +30,7 @@ impl ListeningGateway {
         )
         .await
         .unwrap()
+        .with_fixture_peer()
         .with_clock(ReadClock::Manual(clock.clone()));
         let observations = server.observations.clone();
         let stop = CancellationToken::new();

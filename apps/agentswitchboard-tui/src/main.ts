@@ -1,7 +1,7 @@
-import { closeSync, mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
-import { Schema } from "#gateway/effect-runtime";
+import { Effect, Schema } from "#gateway/effect-runtime";
 import { createGatewayClient } from "#gateway/transport/gateway-client";
 import { createGatewayAttachment } from "#app/session/gateway-attachment";
 import { launchEndpoint } from "#app/launch/launch-endpoint";
@@ -12,27 +12,61 @@ import { parseInitialApprovalState } from "#app/approvals/shim-approval-routes";
 const absolutePath = Schema.String.check(Schema.makeFilter(isAbsolute));
 const launchArguments = Schema.Struct({
   session: Schema.String.check(Schema.isMinLength(1)),
-  "extra-session": Schema.optionalKey(
-    Schema.Array(Schema.String.check(Schema.isMinLength(1))),
-  ),
+  "extra-session": Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
   "gateway-socket": absolutePath,
   "endpoint-service-id": Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   "endpoint-id": Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   "fixture-ide-port": Schema.optionalKey(
-    Schema.NumberFromString.check(
-      Schema.isInt(),
-      Schema.isGreaterThanOrEqualTo(1),
-      Schema.isLessThanOrEqualTo(65535),
-    ),
+    Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(65535)),
   ),
   trace: Schema.optionalKey(absolutePath),
   "extra-plugin": Schema.optionalKey(absolutePath),
-  "approval-status": Schema.optionalKey(
-    Schema.Literals(["none", "unavailable", "waitingApproval", "waitingQuestion"]),
-  ),
+  "approval-status": Schema.optionalKey(Schema.Literals(["none", "unavailable", "waitingApproval", "waitingQuestion"])),
 });
 
+declare const __AGSTUI_FD3_ONLY__: boolean;
+
+async function launchFd3(): Promise<void> {
+  const { values } = parseArgs({
+    options: { session: { type: "string" }, workspace: { type: "string" }, trace: { type: "string" } },
+  });
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  for (const id of [values.session, values.workspace]) {
+    if (id !== undefined && !uuid.test(id)) throw new Error("Expected canonical UUIDv7");
+  }
+  if (values.trace !== undefined && !isAbsolute(values.trace)) throw new Error("Expected absolute trace path");
+  if (!fstatSync(3).isSocket()) throw new Error("FD 3 must be a relay socket");
+  const descriptor = values.trace === undefined ? undefined : openSync(values.trace, "wx", 0o600);
+  const trace: CompositionTrace = (event): void => {
+    if (descriptor !== undefined) writeSync(descriptor, JSON.stringify({ pid: process.pid, ...event }) + "\n");
+  };
+  try {
+    const profile = isolateLaunchProfile();
+    try {
+      trace({ kind: "profile", root: profile.root, cwd: process.cwd() });
+      const client = createGatewayClient({ kind: "fd3Relay", fd: 3, trace });
+      const query = values.workspace ? { workspaceId: values.workspace } : {};
+      const listed = await Effect.runPromise(client.listSessions(query, AbortSignal.timeout(10_000)));
+      const { prepareSessionPicker } = await import("#app/opencode/session-picker-launch");
+      const picker = prepareSessionPicker(listed, values.session);
+      const { renderAttachment } = await import("#app/opencode/render-attachment");
+      await renderAttachment({
+        picker,
+        profile,
+        trace,
+        sessionId: values.session,
+        createPort: () => createGatewayAttachment(client, picker.endpointFor),
+      });
+    } finally {
+      profile.close();
+    }
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+  }
+}
+
 async function main(): Promise<void> {
+  if (typeof __AGSTUI_FD3_ONLY__ !== "undefined" && __AGSTUI_FD3_ONLY__) return launchFd3();
   const parsed = parseArgs({
     options: {
       session: { type: "string" },
@@ -85,9 +119,7 @@ async function main(): Promise<void> {
           ),
         profile,
         trace,
-        extraPlugins: args["extra-plugin"]
-          ? [{ id: "switchboard.extra", path: args["extra-plugin"] }]
-          : undefined,
+        extraPlugins: args["extra-plugin"] ? [{ id: "switchboard.extra", path: args["extra-plugin"] }] : undefined,
         initialApprovalState: parseInitialApprovalState(args["approval-status"]),
       });
     } finally {

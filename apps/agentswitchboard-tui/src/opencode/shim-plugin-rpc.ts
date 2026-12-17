@@ -18,6 +18,7 @@ import type { PluginInterruptResponse } from "#app/plugins/generated-plugin-cont
 
 export interface PluginRpcRoutes {
   readonly status: ShimStatusController;
+  readonly ensureSessionAttached?: (sessionId: string) => Promise<boolean>;
   readonly gatesById: ReadonlyMap<string, SessionPublicationGate>;
   readonly searchRoutes: ShimSearchRoutes;
   readonly trace: CompositionTrace;
@@ -33,11 +34,7 @@ const strict = { onExcessProperty: "error" } as const;
  * Answer one call of our plugin's typed `switchboard.stage1` RPC (`R25`, `R28`, `M13`): the only
  * writes the M3 shim takes. Each input is decoded strictly from OpenCode's `{ input }` envelope.
  */
-export async function answerPluginRpc(
-  routes: PluginRpcRoutes,
-  method: string,
-  request: Request,
-): Promise<Response> {
+export async function answerPluginRpc(routes: PluginRpcRoutes, method: string, request: Request): Promise<Response> {
   let parsed: unknown;
   try {
     parsed = parseWireJson(await request.text());
@@ -60,7 +57,7 @@ export async function answerPluginRpc(
     case "focus": {
       const decoded = decodeOrUndefined(PluginFocusRequest, raw);
       if (!decoded) return refuse(400, "BadRequest", "Invalid focus payload");
-      if (!gatesById.has(decoded.sessionId)) {
+      if (!gatesById.has(decoded.sessionId) && !(await routes.ensureSessionAttached?.(decoded.sessionId))) {
         return refuse(404, "NotFound", "Session is outside this attachment");
       }
       routes.onPluginRpcCall?.("focus", decoded);
@@ -69,6 +66,7 @@ export async function answerPluginRpc(
     case "interrupt": {
       const decoded = decodeOrUndefined(PluginInterruptRequest, raw);
       if (!decoded) return refuse(400, "BadRequest", "Invalid interrupt payload");
+      if (!gatesById.has(decoded.sessionId)) return refuse(404, "NotFound", "Session is outside this attachment");
       routes.onPluginRpcCall?.("interrupt", decoded);
       const output: PluginInterruptResponse = routes.interrupt
         ? await routes.interrupt(decoded.sessionId, decoded.turnId)
@@ -80,9 +78,7 @@ export async function answerPluginRpc(
       if (!decoded) return refuse(400, "BadRequest", "Invalid witnessAck payload");
       routes.onPluginRpcCall?.("witnessAck", decoded);
       const gate = gatesById.get(decoded.sessionId);
-      const recorded = gate
-        ? gate.receiveWitnessAck({ ...decoded, generation: Number(decoded.generation) })
-        : false;
+      const recorded = gate ? gate.receiveWitnessAck({ ...decoded, generation: Number(decoded.generation) }) : false;
       trace({
         kind: "witness-ack",
         sessionId: decoded.sessionId,
@@ -98,9 +94,7 @@ export async function answerPluginRpc(
       if (!decoded) return refuse(400, "BadRequest", "Invalid witnessAnswer payload");
       routes.onPluginRpcCall?.("witnessAnswer", decoded);
       const gate = gatesById.get(decoded.sessionId);
-      const accepted = gate
-        ? gate.receiveWitnessAnswer({ ...decoded, generation: Number(decoded.generation) })
-        : false;
+      const accepted = gate ? gate.receiveWitnessAnswer({ ...decoded, generation: Number(decoded.generation) }) : false;
       const confirmed = accepted && decoded.matched && !(gate?.isPositionFrozen() ?? true);
       // The stale mark clears only once the reloaded page is witnessed on the screen (R39).
       if (confirmed) status.clearSessionStale(decoded.sessionId);

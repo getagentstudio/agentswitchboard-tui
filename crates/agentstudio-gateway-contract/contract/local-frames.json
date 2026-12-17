@@ -147,6 +147,12 @@
     "session_focus_result": {
       "$ref": "#/$defs/SessionFocusResult"
     },
+    "session_list_arguments": {
+      "$ref": "#/$defs/SessionListArguments"
+    },
+    "session_list_reply": {
+      "$ref": "#/$defs/SessionListReply"
+    },
     "snapshot_end": {
       "$ref": "#/$defs/SnapshotEndFrame"
     }
@@ -161,6 +167,8 @@
     "live_piece",
     "protocol_error",
     "inspect_result",
+    "session_list_arguments",
+    "session_list_reply",
     "read_page_arguments",
     "read_page_reply",
     "search_arguments",
@@ -1304,6 +1312,44 @@
       "enum": [
         "history",
         "live"
+      ]
+    },
+    "ListedSession": {
+      "description": "One session Central lists: the Mac that holds it, its id there and its\ntitle.",
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "description": "The EndpointRef this gateway serves the session under, not Central provenance.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EndpointRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machineId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "machineId",
+        "sessionId",
+        "title"
       ]
     },
     "LivePieceFrame": {
@@ -3421,6 +3467,51 @@
         "currentSwitchNumber"
       ]
     },
+    "SessionListArguments": {
+      "description": "The arguments of the `session_list` tool.",
+      "type": "object",
+      "properties": {
+        "titleFilter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TitleFilter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workspaceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionListReply": {
+      "description": "Central's list, as the gateway answers it.",
+      "type": "object",
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ListedSession"
+          }
+        },
+        "workspaceFilterApplied": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessions"
+      ]
+    },
     "SessionPosition": {
       "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
       "oneOf": [
@@ -3608,6 +3699,13 @@
           ]
         }
       ]
+    },
+    "TitleFilter": {
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "x-maxUtf8Bytes": 256
     },
     "TranscriptEvent": {
       "oneOf": [

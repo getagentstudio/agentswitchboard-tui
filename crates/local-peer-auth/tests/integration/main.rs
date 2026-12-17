@@ -56,7 +56,7 @@ fn signed_peer_matches_disk_and_pin() {
             ..expected
         },
         PeerPolicy {
-            team_id: "other",
+            team_id: "0000000000",
             ..expected
         },
     ] {
@@ -197,4 +197,15 @@ fn unlisted_entitlement_refused_on_disk_and_live() {
         assert!(matches!(disk, Err(PeerAuthError::Rejected)));
         assert!(matches!(connection, Err(PeerAuthError::Rejected)));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn same_uid_is_insufficient_without_code_identity() {
+    use std::os::{fd::AsFd, unix::net::UnixStream};
+    let (peer, _other) = UnixStream::pair().unwrap();
+    assert!(matches!(
+        local_peer_auth::verify_connected_peer(peer.as_fd(), &policy()),
+        Err(local_peer_auth::PeerAuthError::UnsupportedPlatform)
+    ));
 }

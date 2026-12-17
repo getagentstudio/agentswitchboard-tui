@@ -13,20 +13,12 @@ import type {
   SessionsResponse,
   VcsGetOutput,
 } from "#opencode-client";
-import {
-  answerApprovalWrite,
-  createShimApprovals,
-  type ShimApprovalWiring,
-} from "#app/approvals/shim-approval-routes";
+import { answerApprovalWrite, createShimApprovals, type ShimApprovalWiring } from "#app/approvals/shim-approval-routes";
 import type { CompositionTrace, InProcessFetch } from "#app/launch/launch-transport";
 import type { OpenCodeStream } from "#app/opencode/open-code-stream";
 import type { SessionPublicationGate } from "#app/opencode/publication-gate";
 import type { SessionDrivingController } from "#app/driving/session-driving-controller";
-import {
-  answerPluginInterrupt,
-  answerScreenWrite,
-  type DrivingRouteContext,
-} from "#app/opencode/shim-driving-routes";
+import { answerPluginInterrupt, answerScreenWrite, type DrivingRouteContext } from "#app/opencode/shim-driving-routes";
 import { answerPluginRpc, refuse } from "#app/opencode/shim-plugin-rpc";
 import { ShimSearchRoutes, type GatewaySearchReader } from "#app/opencode/shim-search-routes";
 import {
@@ -48,12 +40,25 @@ export interface PluginEntryDescriptor {
   readonly path: string;
 }
 
-/** The sessions of one machine the shim serves (`M11`): the first is the one the TUI opens on. */
-export interface ShimOptions {
-  readonly attached: AttachedSession;
+export type ShimOptions = SharedShimOptions &
+  (
+    | {
+        readonly attached: AttachedSession;
+        readonly publicationGate: SessionPublicationGate;
+        readonly initialListedSessions?: never;
+        readonly ensureSessionAttached?: never;
+      }
+    | {
+        readonly attached?: never;
+        readonly publicationGate?: never;
+        readonly initialListedSessions: readonly AttachedSession[];
+        readonly ensureSessionAttached: (sessionId: string) => Promise<boolean>;
+      }
+  );
+
+interface SharedShimOptions {
   readonly additionalSessions?: readonly AttachedSession[];
   readonly temporaryDirectory: string;
-  readonly publicationGate: SessionPublicationGate;
   readonly additionalGates?: ReadonlyMap<string, SessionPublicationGate>;
   readonly events: OpenCodeStream;
   readonly trace: CompositionTrace;
@@ -152,26 +157,30 @@ export type ForkedSessionOpener = (sessionId: string) => Promise<SessionInfo | u
  */
 export function createOpenCodeShimWithController(options: ShimOptions): OpenCodeShimHandle {
   const { attached } = options;
-  const { directory, projectId, name } = attached.workspace;
+  const { directory, projectId, name } = attached?.workspace ?? {
+    directory: "/",
+    projectId: "global",
+    name: "Switchboard",
+  };
+  const created = attached?.created ?? 0;
   const fixtureLocation = { directory };
   const fixtureProject = {
     id: projectId,
     canonical: directory,
     name,
-    time: { created: attached.created, updated: attached.created, active: attached.created },
+    time: { created, updated: created, active: created },
     sandboxes: [],
   } satisfies Project;
   const location = {
     ...fixtureLocation,
     project: { id: projectId, directory, canonical: directory },
   } satisfies LocationPublicInfo;
-  const atLocation = <ResponseData>(data: ResponseData): Response =>
-    Response.json({ location: fixtureLocation, data });
+  const atLocation = <ResponseData>(data: ResponseData): Response => Response.json({ location: fixtureLocation, data });
 
   const toSessionInfo = (item: AttachedSession): SessionInfo => ({
     id: item.id,
-    projectID: item.workspace.projectId,
-    location: { directory: item.workspace.directory },
+    projectID: attached ? item.workspace.projectId : projectId,
+    location: { directory: attached ? item.workspace.directory : directory },
     agent: switchboardAgent.id,
     model: switchboardModel,
     title: sanitizeTerminalText(item.title, { singleLine: true }),
@@ -180,11 +189,10 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     time: { created: item.created, updated: item.created },
   });
 
-  const allSessions = [attached, ...(options.additionalSessions ?? [])];
-  const sessionsById = new Map<string, SessionInfo>(
-    allSessions.map((item) => [item.id, toSessionInfo(item)]),
-  );
-  const gatesById = new Map<string, SessionPublicationGate>([[attached.id, options.publicationGate]]);
+  const allSessions = attached ? [attached, ...(options.additionalSessions ?? [])] : options.initialListedSessions;
+  const sessionsById = new Map<string, SessionInfo>(allSessions.map((item) => [item.id, toSessionInfo(item)]));
+  const gatesById = new Map<string, SessionPublicationGate>();
+  if (attached) gatesById.set(attached.id, options.publicationGate);
   if (options.additionalGates) {
     for (const [id, gate] of options.additionalGates) gatesById.set(id, gate);
   }
@@ -200,7 +208,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     trace: options.trace,
     initialLinkState: options.initialLinkState,
     initialApprovalState: options.initialApprovalState,
-    initialSessionId: attached.id,
+    initialSessionId: attached?.id,
     refusedWriteCount: (): number => refusedWriteCount,
     focusGateway: options.focusGateway,
     moveLiveFollow: options.moveLiveFollow,
@@ -230,7 +238,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     events: options.events,
     trace: options.trace,
     now,
-    sessionAttached: (sessionId) => sessionsById.has(sessionId),
+    sessionAttached: (sessionId) => gatesById.has(sessionId),
     routerItemIdFor: (sessionId, messageId) => gatesById.get(sessionId)?.routerItemIdFor(messageId),
     applyRenamed: (sessionId, rawTitle): void => {
       const title = sanitizeTerminalText(rawTitle, { singleLine: true });
@@ -246,6 +254,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
   const pluginRpcRoutes = {
     status: statusController,
     gatesById,
+    ensureSessionAttached: options.ensureSessionAttached,
     searchRoutes,
     trace: options.trace,
     onPluginRpcCall: options.onPluginRpcCall,
@@ -331,7 +340,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
       }
 
       // Answers to approvals and questions go to Central through the Gateway (R51).
-      const answered = approvals && (await answerApprovalWrite(approvals, sessionsById, request, pathname));
+      const answered = approvals && (await answerApprovalWrite(approvals, gatesById, request, pathname));
       if (answered) return answered;
 
       // Every other write: driving through the Gateway, or refused with its reason (M4).
@@ -349,6 +358,14 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
         }
         if (subroute === "") {
           return Response.json({ data: info });
+        }
+        if (
+          !gatesById.has(sessionId) &&
+          options.ensureSessionAttached &&
+          ["/message", "/permission", "/form"].includes(subroute)
+        ) {
+          if (!(await options.ensureSessionAttached(sessionId)))
+            return refuse(404, "NotFound", "Session unavailable on this Gateway");
         }
         if (subroute === "/message") {
           const gate = gatesById.get(sessionId);
@@ -404,9 +421,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
             capabilities: { persistentPty: false },
           } satisfies ServerInfo);
         case "/api/fs/list":
-          return query.has("path")
-            ? unavailable()
-            : Response.json({ location: fixtureLocation, data: [] });
+          return query.has("path") ? unavailable() : Response.json({ location: fixtureLocation, data: [] });
         case "/api/location":
           return Response.json(location);
         case "/api/event":

@@ -29,7 +29,12 @@ export class Fd3MuxClient {
   private writes = Promise.resolve();
   private failure?: Error;
 
-  constructor(fd = 3) {
+  constructor(
+    fd = 3,
+    private readonly maxStreamBufferBytes = 8 * 1024 * 1024,
+  ) {
+    if (!Number.isSafeInteger(maxStreamBufferBytes) || maxStreamBufferBytes < 1)
+      throw new Error("Invalid FD 3 stream buffer size");
     this.fd = fd;
     void this.receive().catch((reason: unknown): void => this.fail(reason));
   }
@@ -81,8 +86,9 @@ export class Fd3MuxClient {
           if (stream) {
             if (op === 2) {
               if (size) stream.receiver.enqueue(Uint8Array.from(pending.subarray(offset + 9, end)));
-              if ((stream.receiver.desiredSize ?? 0) < 0)
-                throw new Error("FD 3 unread body exceeds limit");
+              if ((stream.receiver.desiredSize ?? 0) < 0) {
+                this.reset(id, new Error("FD 3 stream unread body exceeds limit"));
+              }
             } else {
               this.channels.delete(id);
               stream.detach();
@@ -99,19 +105,21 @@ export class Fd3MuxClient {
     }
   }
 
+  private reset(id: number, reason: unknown): void {
+    const stream = this.channels.get(id);
+    if (!stream) return;
+    this.channels.delete(id);
+    stream.detach();
+    stream.receiver.error(reason);
+    void this.queue(id, 4).catch((error: unknown): void => this.fail(error));
+  }
+
   request(bytes: Uint8Array, signal: AbortSignal): ReadableStream<Uint8Array> {
     signal.throwIfAborted();
     if (this.failure) throw this.failure;
     if (this.channels.size >= 8 || this.nextId > 0xffffffff) throw new Error("FD 3 stream limit");
     const id = this.nextId++;
-    const reset = (reason: unknown): void => {
-      const stream = this.channels.get(id);
-      if (!stream) return;
-      this.channels.delete(id);
-      stream.detach();
-      stream.receiver.error(reason);
-      void this.queue(id, 4).catch((error: unknown): void => this.fail(error));
-    };
+    const reset = (reason: unknown): void => this.reset(id, reason);
     const abort = (): void => reset(signal.reason);
     const send = async (): Promise<void> => {
       await this.queue(id, 1);
@@ -131,7 +139,7 @@ export class Fd3MuxClient {
         },
         cancel: reset,
       },
-      { highWaterMark: 8 * 1024 * 1024, size: (bytes): number => bytes?.length ?? 0 },
+      { highWaterMark: this.maxStreamBufferBytes, size: (bytes): number => bytes?.length ?? 0 },
     );
   }
 }
@@ -154,8 +162,7 @@ class HttpInput {
   async through(separator: string): Promise<string> {
     let index = this.pending.indexOf(separator);
     while (index < 0) {
-      if (this.pending.length > maxHeader || !(await this.fill()))
-        throw new Error("Invalid HTTP delimiter");
+      if (this.pending.length > maxHeader || !(await this.fill())) throw new Error("Invalid HTTP delimiter");
       index = this.pending.indexOf(separator);
     }
     if (index > maxHeader) throw new Error("HTTP header too large");
@@ -216,9 +223,7 @@ async function responseFrom(input: HttpInput, signal: AbortSignal): Promise<Resp
   )
     throw new Error("Invalid HTTP framing");
   if ([204, 205, 304].includes(status)) return new Response(null, { status, headers });
-  const parts = encoding
-    ? input.chunks()
-    : input.bytes(length === null ? undefined : Number(length));
+  const parts = encoding ? input.chunks() : input.bytes(length === null ? undefined : Number(length));
   const body = new ReadableStream<Uint8Array>({
     async pull(controller): Promise<void> {
       try {
@@ -236,12 +241,9 @@ async function responseFrom(input: HttpInput, signal: AbortSignal): Promise<Resp
   return new Response(body, { status, headers });
 }
 
-export function createFd3PlatformFetch(fd = 3): typeof fetch {
-  const client = new Fd3MuxClient(fd);
-  const send = async (
-    url: Parameters<typeof fetch>[0],
-    init?: Parameters<typeof fetch>[1],
-  ): Promise<Response> => {
+export function createFd3PlatformFetch(fd = 3, maxStreamBufferBytes?: number): typeof fetch {
+  const client = new Fd3MuxClient(fd, maxStreamBufferBytes);
+  const send = async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> => {
     const request = new Request(url, init);
     if (request.url !== origin || (request.method !== "POST" && request.method !== "GET")) {
       throw new Error("Expected GET or POST /mcp");

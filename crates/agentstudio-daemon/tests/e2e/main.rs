@@ -32,6 +32,8 @@ mod fake_session_router;
 mod fixture_isolation;
 #[cfg(feature = "staged-authority")]
 mod gateway_socket_client;
+#[cfg(feature = "staged-authority")]
+mod launcher_chain;
 mod live_link_scene;
 mod paired_link_timing;
 mod row_oracles;

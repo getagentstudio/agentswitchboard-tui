@@ -53,11 +53,24 @@ pub enum CentralListError {
 #[derive(Clone, Debug)]
 pub struct CentralSessionListClient {
     address: SocketAddr,
+    routes: Option<(crate::session::gateway_scope::SessionRoutes, String)>,
 }
 
 impl CentralSessionListClient {
     pub fn new(address: SocketAddr) -> Self {
-        Self { address }
+        Self {
+            address,
+            routes: None,
+        }
+    }
+
+    pub(crate) fn with_routes(
+        mut self,
+        routes: crate::session::gateway_scope::SessionRoutes,
+        machine: String,
+    ) -> Self {
+        self.routes = Some((routes, machine));
+        self
     }
 
     /// The sessions Central lists, narrowed by `filter` on Central's side.
@@ -105,7 +118,22 @@ impl CentralSessionListClient {
                 .await
                 .map_err(|_| CentralListError::MalformedReply)?
                 .to_bytes();
-            serde_json::from_slice(&body).map_err(|_| CentralListError::MalformedReply)
+            let mut reply: SessionListReply =
+                serde_json::from_slice(&body).map_err(|_| CentralListError::MalformedReply)?;
+            if let Some((routes, machine)) = &self.routes {
+                reply.sessions.retain_mut(|row| {
+                    if &row.machine_id != machine {
+                        return false;
+                    }
+                    let route = routes.endpoint_for(&row.session_id);
+                    if row.endpoint.is_some() && row.endpoint != route {
+                        return false;
+                    }
+                    row.endpoint = route;
+                    true
+                });
+            }
+            Ok(reply)
         }
         .await
     }

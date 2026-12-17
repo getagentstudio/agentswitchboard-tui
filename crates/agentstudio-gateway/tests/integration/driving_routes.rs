@@ -54,7 +54,8 @@ async fn serve<Source: SessionSource + 'static>(source: Source) -> Running {
     let stop = CancellationToken::new();
     let server = GatewayServer::bind(&socket, source, fixture_target())
         .await
-        .unwrap();
+        .unwrap()
+        .with_fixture_peer();
     let serving = tokio::spawn(server.serve(stop.clone()));
     Running {
         socket,

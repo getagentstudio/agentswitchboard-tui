@@ -106,6 +106,13 @@ impl CliProcessScene {
     /// Starts the daemon and waits for it to listen, then launches the gateway pinned to
     /// `pinned`, without waiting for it.
     pub async fn launch(pinned: PinnedKey) -> Self {
+        Self::launch_configured(pinned, |_| {}).await
+    }
+
+    pub async fn launch_configured(
+        pinned: PinnedKey,
+        configure: impl FnOnce(&mut RemoteLinkConfig),
+    ) -> Self {
         let central = Central::new();
         let guard = TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS);
         let router_clock: std::sync::Arc<dyn LinkClock> =
@@ -135,6 +142,8 @@ impl CliProcessScene {
         )
         .await;
         let listed = |id: &str, title: &str| ListedSession {
+            endpoint: None,
+            workspace_id: None,
             machine_id: central.machine_text(),
             session_id: id.to_owned(),
             title: title.to_owned(),
@@ -201,7 +210,13 @@ impl CliProcessScene {
         };
         let socket = directory.path().join("gateway.sock");
         let endpoint = target(FORTY).endpoint;
-        let gateway_config = RemoteLinkConfig {
+        let mut gateway_config = RemoteLinkConfig {
+            extra_endpoints: vec![],
+            session_endpoints: Default::default(),
+            staged_peer_policy: None,
+            peer_auth: Some(
+                agentstudio_gateway::remote::remote_cli_config::StagedPeerAuth::StagedUidOnly,
+            ),
             socket: socket.clone(),
             endpoint: RemoteEndpointConfig {
                 service_id: endpoint.service_id,
@@ -215,6 +230,7 @@ impl CliProcessScene {
             sessions: link_sessions,
             utc_origin_unix_ms: Some(UTC_START_MS),
         };
+        configure(&mut gateway_config);
         let gateway_config_path = directory.path().join("gateway.json");
         write_json(&gateway_config_path, &gateway_config);
         let gateway = RunningProcess::spawn(

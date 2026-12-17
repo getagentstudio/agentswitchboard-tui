@@ -1,23 +1,30 @@
-use std::{ffi::OsString, path::PathBuf, sync::Arc};
+use std::{ffi::OsString, path::PathBuf};
 
+use agentstudio_gateway::remote_link_launch::run_remote_link;
+#[cfg(feature = "fixture-gateway")]
 use agentstudio_gateway::{
     approvals::fixture_approval_source::FixtureApprovalSource,
     fixture::{
         fixture_session_source::{FixtureSessionSource, fixture_target},
         read_clock::ReadClock,
     },
-    remote_link_launch::run_remote_link,
     session::page_service::ReadLimits,
     unix_http::unix_gateway_server::GatewayServer,
 };
+#[cfg(feature = "fixture-gateway")]
+use std::sync::Arc;
+#[cfg(feature = "fixture-gateway")]
 use tokio::signal::unix::{SignalKind, signal};
+#[cfg(feature = "fixture-gateway")]
 use tokio_util::sync::CancellationToken;
 
+#[cfg(feature = "fixture-gateway")]
 const USAGE: &str = "Usage: agentstudio-gateway --fixture-socket <absolute socket path> \
 [--recorded-turns | --oversized-fixture | --fixture-file <path>] \
 [--copy-session-bytes N] [--copy-global-bytes N] [--unloaded-changes N] [--unloaded-change-bytes N] \
 [--page-bytes N] [--endpoint-scope] [--approvals-fixture]\n       agentstudio-gateway --remote-link <absolute config path>";
 
+#[cfg(feature = "fixture-gateway")]
 enum FixtureMode {
     Default,
     RecordedTurns,
@@ -25,6 +32,7 @@ enum FixtureMode {
     FixtureFile(PathBuf),
 }
 
+#[cfg(feature = "fixture-gateway")]
 struct LaunchOptions {
     socket: PathBuf,
     mode: FixtureMode,
@@ -35,6 +43,7 @@ struct LaunchOptions {
     approvals_fixture: bool,
 }
 
+#[cfg(feature = "fixture-gateway")]
 fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error::Error>> {
     let mut args = args.into_iter();
     let mut socket = None;
@@ -135,9 +144,13 @@ async fn serve_gateway() -> Result<(), Box<dyn std::error::Error>> {
     {
         return run_remote_link(&PathBuf::from(config)).await;
     }
-    run_fixture(arguments).await
+    #[cfg(feature = "fixture-gateway")]
+    return run_fixture(arguments).await;
+    #[cfg(not(feature = "fixture-gateway"))]
+    Err("fixture-socket requires a fixture-gateway build".into())
 }
 
+#[cfg(feature = "fixture-gateway")]
 async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     let launch = parse_launch(arguments)?;
     let mut publish = signal(SignalKind::user_defined1())?;
@@ -187,7 +200,7 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
     } else {
         FixtureApprovalSource::empty(fixture_target())
     };
-    let server = server.with_approval_source(approvals);
+    let server = server.with_fixture_peer().with_approval_source(approvals);
     let serving = server.serve(stop.clone());
     tokio::pin!(serving);
 

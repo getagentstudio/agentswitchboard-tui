@@ -1,21 +1,10 @@
 /** @jsxImportSource @opentui/solid */
+import { currentPicker } from "./picker-state.ts";
 import { sanitizeTerminalText } from "../../session/terminal-text-sanitizer.ts";
 import { createEffect, createRoot, createSignal, For, onCleanup, Show } from "solid-js";
-import type {
-  PluginApprovalState,
-  PluginLinkState,
-  PluginSessionDriving,
-} from "../generated-plugin-contract.ts";
-import {
-  attachStage1PluginWithHandle,
-  type PluginHostContext,
-  type Stage1PluginHandle,
-} from "./plugin-logic.ts";
-import {
-  formatApprovalStatusLine,
-  formatDrivingStatusLine,
-  formatLinkStatusLine,
-} from "./status-line-format.ts";
+import type { PluginApprovalState, PluginLinkState, PluginSessionDriving } from "../generated-plugin-contract.ts";
+import { attachStage1PluginWithHandle, type PluginHostContext, type Stage1PluginHandle } from "./plugin-logic.ts";
+import { formatApprovalStatusLine, formatDrivingStatusLine, formatLinkStatusLine } from "./status-line-format.ts";
 import { isComposerEligible } from "./interrupt-key-layer.ts";
 import { hitDepthLabel, SearchController, startFreshFirstLoad, type HitView } from "../search-plugin.ts";
 import { switchboardPluginRpcContract } from "../generated-plugin-contract.ts";
@@ -66,6 +55,75 @@ function displayLine(text: string, maxLineWidth = 4096): string {
   return sanitizeTerminalText(text, { singleLine: true, maxLineWidth });
 }
 
+function registerSessionPicker(context: PluginHostContext): () => void {
+  const picker = currentPicker();
+  if (!picker) return (): void => {};
+  const { rows } = picker;
+  const [selected, select] = createSignal(rows.findIndex((row) => row.endpoint !== undefined));
+  const [visible, show] = createSignal(false);
+  const move = (step: number): void => {
+    for (let i = selected() + step; i >= 0 && i < rows.length; i += step) {
+      if (rows[i]?.endpoint) {
+        select(i);
+        return;
+      }
+    }
+  };
+  const open = (): void => {
+    const row = rows[selected()];
+    if (row?.endpoint) context.ui.router.navigate({ type: "session", sessionID: row.id });
+  };
+  const navigate = (): void => context.ui.router.navigate({ type: "plugin", name: "session-picker" });
+  const unregister = context.ui.router.register({
+    name: "session-picker",
+    render: () => {
+      show(true);
+      onCleanup(() => show(false));
+      const start = (): number => Math.max(0, selected() - 8);
+      return (
+        <box flexDirection="column" padding={1} gap={1}>
+          <text>Switchboard sessions</text>
+          <Show when={picker.filterUnavailable}>
+            <text>Workspace filter unavailable on this Gateway</text>
+          </Show>
+          <Show when={!rows.length}>
+            <text>No sessions available</text>
+          </Show>
+          <box flexDirection="column">
+            <For each={rows.slice(start(), start() + 15)}>
+              {(row, index) => (
+                <text>
+                  {displayLine(
+                    `${index() + start() === selected() ? ">" : " "} ${row.endpoint ?? "(endpoint unavailable)"}  ${row.title}`,
+                  )}
+                </text>
+              )}
+            </For>
+          </box>
+          <text>↑ ↓ Select Enter Open F6 Sessions</text>
+        </box>
+      );
+    },
+  });
+  context.keymap.layer(() => ({
+    mode: "global",
+    enabled: visible,
+    commands: [
+      { bind: "up", title: "Previous session", run: () => move(-1) },
+      { bind: "down", title: "Next session", run: () => move(1) },
+      { bind: "return", title: "Open session", run: open },
+    ],
+  }));
+  context.keymap.layer(() => ({
+    mode: "global",
+    enabled: () => !visible(),
+    commands: [{ bind: "f6", title: "Switchboard sessions", run: navigate }],
+  }));
+  if (!picker.initialSession) navigate();
+  picker.ready();
+  return (): void => unregister?.();
+}
+
 export default {
   id: "switchboard.stage1",
   setup(context: PluginHostContext): () => void {
@@ -106,7 +164,11 @@ export default {
       enabled: () => searchVisible(),
       commands: [
         // up/down, as in OpenCode's own list dialogs: a legacy terminal sends ctrl+j as a linefeed.
-        { bind: "down", title: "Next hit", run: (): void => void setSelected((i) => Math.min(i + 1, Math.max(hits().length - 1, 0))) },
+        {
+          bind: "down",
+          title: "Next hit",
+          run: (): void => void setSelected((i) => Math.min(i + 1, Math.max(hits().length - 1, 0))),
+        },
         { bind: "up", title: "Previous hit", run: (): void => void setSelected((i) => Math.max(i - 1, 0)) },
         {
           bind: "ctrl+e",
@@ -139,14 +201,10 @@ export default {
       watchInputTransitions: (listener) => watchInputTransitions(context, listener),
       composerEligible: () => composerEligible(context),
       onStaleAdded: (sessionId): void => {
-        setStaleSessions((prev: readonly string[]) =>
-          prev.includes(sessionId) ? prev : [...prev, sessionId],
-        );
+        setStaleSessions((prev: readonly string[]) => (prev.includes(sessionId) ? prev : [...prev, sessionId]));
       },
       onStaleCleared: (sessionId): void => {
-        setStaleSessions((prev: readonly string[]) =>
-          prev.filter((id: string) => id !== sessionId),
-        );
+        setStaleSessions((prev: readonly string[]) => prev.filter((id: string) => id !== sessionId));
       },
       watchLoadingEnd: (checkLoading, onEnded): void => {
         createRoot((dispose: () => void) => {
@@ -263,7 +321,9 @@ export default {
             <For each={hits()}>
               {(view, index) => (
                 <text>
-                  {displayLine(`${index() === selected() ? ">" : " "} ${index() + 1}. [${hitDepthLabel(view.hit)}] ${displayLine(view.hit.snippet, 100)} — ${view.open === "offered" ? "ctrl+o open in the transcript" : view.message}`)}
+                  {displayLine(
+                    `${index() === selected() ? ">" : " "} ${index() + 1}. [${hitDepthLabel(view.hit)}] ${displayLine(view.hit.snippet, 100)} — ${view.open === "offered" ? "ctrl+o open in the transcript" : view.message}`,
+                  )}
                 </text>
               )}
             </For>
@@ -284,9 +344,11 @@ export default {
       });
       return dispose;
     });
+    const disposePicker = registerSessionPicker(context);
     const disposePlugin = handle.dispose;
     return (): void => {
       disposeFocusReport();
+      disposePicker();
       disposePlugin();
     };
   },

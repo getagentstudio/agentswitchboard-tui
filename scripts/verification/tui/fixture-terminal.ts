@@ -83,11 +83,7 @@ export async function until<Value>(
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-export function startProcess(
-  binary: Executable,
-  argv: readonly string[],
-  log: string,
-): Bun.Subprocess {
+export function startProcess(binary: Executable, argv: readonly string[], log: string): Bun.Subprocess {
   const descriptor = openSync(log, "wx", 0o600);
   try {
     return Bun.spawn([binary.path, ...argv], {
@@ -170,6 +166,30 @@ export class TerminalHarness {
     return { name, pane, traceFile, exitFile };
   }
 
+  launchRelay(name: string, relay: string, socket: string, home: string): Terminal {
+    const traceFile = join(this.evidence, name + ".jsonl");
+    const exitFile = join(this.evidence, name + ".exit");
+    this.tmux(
+      "new-window",
+      "-d",
+      "-t",
+      "fixture",
+      "-n",
+      name,
+      "/usr/bin/env",
+      "-i",
+      "PATH=/usr/bin:/bin",
+      "HOME=" + home,
+      "TERM=xterm-256color",
+      relay,
+      socket,
+      this.app.path,
+      home,
+      traceFile,
+    );
+    return { name, pane: "fixture:" + name, traceFile, exitFile };
+  }
+
   sendKeys(terminal: Terminal, ...keys: string[]): void {
     this.tmux("send-keys", "-t", terminal.pane, ...keys);
   }
@@ -217,10 +237,7 @@ export class TerminalHarness {
       encoding: "utf8",
       timeout: 4_000,
     });
-    must(
-      image.status === 0 && image.stdout.split("\n").includes(`n${binary.path}`),
-      "Wrong process image",
-    );
+    must(image.status === 0 && image.stdout.split("\n").includes(`n${binary.path}`), "Wrong process image");
   }
 
   verifyRunning(terminal: Terminal): number {
@@ -251,8 +268,7 @@ export class TerminalHarness {
       encoding: "utf8",
       timeout: 4_000,
     });
-    if (reply.status !== 0)
-      throw new Error(`tmux ${args.join(" ")}: ${reply.error ?? reply.stderr}`);
+    if (reply.status !== 0) throw new Error(`tmux ${args.join(" ")}: ${reply.error ?? reply.stderr}`);
     return reply.stdout;
   }
 }

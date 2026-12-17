@@ -22,27 +22,30 @@ export type GatewayEndpoint = GatewayTarget["endpoint"];
 
 export function createGatewayAttachment(
   client: GatewayClient,
-  endpoint: GatewayEndpoint,
+  endpoint: GatewayEndpoint | ((sessionId: string) => GatewayEndpoint),
 ): SessionAttachmentPort {
+  const targetFor = (sessionId: string): GatewayTarget => ({
+    sessionId,
+    endpoint: typeof endpoint === "function" ? endpoint(sessionId) : endpoint,
+  });
   return {
     focus: (sessionId, switchNumber, signal) =>
-      Effect.runPromise(client.focusSession({ endpoint, sessionId }, switchNumber, signal)),
+      Effect.runPromise(client.focusSession(targetFor(sessionId), switchNumber, signal)),
     approvals: {
-      list: (sessionId, signal) =>
-        Effect.runPromise(client.listWaitingApprovals({ endpoint, sessionId }, signal)),
+      list: (sessionId, signal) => Effect.runPromise(client.listWaitingApprovals(targetFor(sessionId), signal)),
       decide: (sessionId, decision, signal) =>
-        Effect.runPromise(client.decideApproval({ endpoint, sessionId }, decision, signal)),
+        Effect.runPromise(client.decideApproval(targetFor(sessionId), decision, signal)),
     },
     driving: {
       submit: (sessionId, request, signal) =>
-        Effect.runPromise(client.submitCommand({ endpoint, sessionId }, request, signal)),
+        Effect.runPromise(client.submitCommand(targetFor(sessionId), request, signal)),
       interrupt: (sessionId, request, signal) =>
-        Effect.runPromise(client.interruptCommand({ endpoint, sessionId }, request, signal)),
+        Effect.runPromise(client.interruptCommand(targetFor(sessionId), request, signal)),
       status: (sessionId, commandId, signal) =>
-        Effect.runPromise(client.commandStatus({ endpoint, sessionId }, commandId, signal)),
+        Effect.runPromise(client.commandStatus(targetFor(sessionId), commandId, signal)),
     },
     async open(sessionId): Promise<AttachmentAdmission> {
-      const target: GatewayTarget = { endpoint, sessionId };
+      const target: GatewayTarget = targetFor(sessionId);
       // The attachment's lifetime ends only at `close()` (or a failed open): its page reads and
       // searches run under it. The observation has its own end, so a follow that ends (a
       // switch handing the link's one live follow to another tab, Gap C) leaves the tab
@@ -56,6 +59,14 @@ export function createGatewayAttachment(
       openDeadline.addEventListener("abort", opening, { once: true });
       try {
         const inspect = await Effect.runPromise(client.inspect(target, lifetime.signal));
+        if (
+          typeof endpoint === "function" &&
+          (inspect.target.sessionId !== sessionId ||
+            inspect.target.endpoint.serviceId !== target.endpoint.serviceId ||
+            inspect.target.endpoint.endpointId !== target.endpoint.endpointId)
+        ) {
+          throw new Error("Gateway returned a different session");
+        }
         if (inspect.history !== "available") {
           lifetime.abort();
           return { kind: "denied" };
@@ -91,18 +102,21 @@ export function createGatewayAttachment(
                     controller.enqueue({
                       kind: "snapshot",
                       snapshot: {
-                        session: inspectedId === fixtureSessionId
-                          ? { ...fixtureSession, id: inspect.target.sessionId }
-                          : {
-                              id: inspectedId,
-                              title: sanitizeTerminalText(sessionTitle ?? `Session ${inspectedId.slice(0, 8)}`, { singleLine: true }),
-                              created: firstSeenAtMs ?? fixtureSession.created,
-                              workspace: {
-                                directory: `/${inspectedEndpoint.endpointId}`,
-                                projectId: inspectedEndpoint.serviceId,
-                                name: inspectedEndpoint.endpointId,
+                        session:
+                          typeof endpoint !== "function" && inspectedId === fixtureSessionId
+                            ? { ...fixtureSession, id: inspect.target.sessionId }
+                            : {
+                                id: inspectedId,
+                                title: sanitizeTerminalText(sessionTitle ?? `Session ${inspectedId.slice(0, 8)}`, {
+                                  singleLine: true,
+                                }),
+                                created: firstSeenAtMs ?? fixtureSession.created,
+                                workspace: {
+                                  directory: `/${inspectedEndpoint.endpointId}`,
+                                  projectId: inspectedEndpoint.serviceId,
+                                  name: inspectedEndpoint.endpointId,
+                                },
                               },
-                            },
                         cursor: frame.cursor,
                         entries: [...entries.values()],
                       },
@@ -123,9 +137,7 @@ export function createGatewayAttachment(
                     continue;
                   case "resultSuffix": {
                     const staged = new Map(entries);
-                    const stagedGroups = new Map(
-                      [...routerGroups.entries()].map(([k, v]) => [k, new Map(v)]),
-                    );
+                    const stagedGroups = new Map([...routerGroups.entries()].map(([k, v]) => [k, new Map(v)]));
                     const events = frame.records.map((record) => ({
                       ...projectRecord(record, staged, stagedGroups, created++),
                       cursor: { epoch: frame.epoch, sequence: record.sequence },
@@ -163,17 +175,13 @@ export function createGatewayAttachment(
         // cancels its source read.
         const pageReader: GatewayPageReader = {
           readPage(query, signal) {
-            const effectiveSignal = signal
-              ? AbortSignal.any([signal, lifetime.signal])
-              : lifetime.signal;
+            const effectiveSignal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
             return Effect.runPromise(client.readPage(target, query, effectiveSignal));
           },
         };
         const searchReader: GatewaySearchReader = {
           search(query, signal) {
-            return Effect.runPromise(
-              client.search(target, query, AbortSignal.any([signal, lifetime.signal])),
-            );
+            return Effect.runPromise(client.search(target, query, AbortSignal.any([signal, lifetime.signal])));
           },
         };
         return {
@@ -209,17 +217,11 @@ function projectRecord(
     case "itemUpdated": {
       const item = event.item;
       const previous = entries.get(item.itemId);
-      if (event.kind === "itemStarted" && previous)
-        throw new Error("Gateway repeated an item identity");
+      if (event.kind === "itemStarted" && previous) throw new Error("Gateway repeated an item identity");
       if (item.text === undefined || item.text === null) return { kind: "progress" };
       const kind =
-        item.kind.kind === "agentMessage"
-          ? "assistant"
-          : item.kind.kind === "userMessage"
-            ? "user"
-            : "notice";
-      if (previous !== undefined && previous.kind !== kind)
-        throw new Error("Gateway changed a transcript item kind");
+        item.kind.kind === "agentMessage" ? "assistant" : item.kind.kind === "userMessage" ? "user" : "notice";
+      if (previous !== undefined && previous.kind !== kind) throw new Error("Gateway changed a transcript item kind");
       const entry = {
         id: item.itemId,
         text: sanitizeTerminalText(item.text),
@@ -257,14 +259,14 @@ function projectRecord(
             ? body.body.kind === "message" || body.body.kind === "thinking"
               ? body.body.text.text
               : body.body.kind === "other"
-                ? body.body.text ?? body.body.sourceKind
+                ? (body.body.text ?? body.body.sourceKind)
                 : `[${body.body.kind}]`
             : body.body.kind === "notice" || body.body.kind === "settingChange"
               ? body.body.text
               : body.body.kind === "oversizedNotice"
                 ? `Item omitted (${body.body.originalKind})`
                 : body.body.kind === "other"
-                  ? body.body.text ?? body.body.sourceKind
+                  ? (body.body.text ?? body.body.sourceKind)
                   : "";
       if (body.kind === "session" && body.body.kind === "usage") {
         return { kind: "progress" };
@@ -294,8 +296,7 @@ function projectRecord(
           (part) =>
             part.body.kind === "assistant" &&
             part.body.body.kind === "toolCall" &&
-            (part.body.body.call.state.kind === "pending" ||
-              part.body.body.call.state.kind === "running"),
+            (part.body.body.call.state.kind === "pending" || part.body.body.call.state.kind === "running"),
         );
         if (body.body.kind === "message") {
           const textParts = ordered.filter(
