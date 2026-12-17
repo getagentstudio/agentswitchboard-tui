@@ -125,6 +125,9 @@ async function bridge(bun: string): Promise<void> {
   });
   const channel = child.stdio[3];
   assert(channel instanceof Socket);
+  channel.on("error", (error: NodeJS.ErrnoException): void => {
+    if (error.code !== "ECONNRESET" && error.code !== "EPIPE") throw error;
+  });
   let pending = Buffer.alloc(0);
   const sockets = new Map<number, Socket>();
   channel.on("data", (bytes: Buffer): void => {
@@ -149,7 +152,11 @@ async function bridge(bun: string): Promise<void> {
         }
         const socket = connect(address.port, "127.0.0.1");
         sockets.set(id, socket);
+        socket.on("error", (error: NodeJS.ErrnoException): void => {
+          if (error.code !== "ECONNRESET" && error.code !== "EPIPE") throw error;
+        });
         socket.on("data", (reply: Buffer): void => {
+          if (channel.destroyed || !channel.writable) return;
           // Fragment both the frame header and the HTTP syntax.
           for (let i = 0; i < reply.length; i += 7) {
             const fragment = wire(id, 2, Buffer.from(reply.subarray(i, i + 7)));
@@ -158,6 +165,7 @@ async function bridge(bun: string): Promise<void> {
           }
         });
         socket.on("end", (): void => {
+          if (channel.destroyed || !channel.writable) return;
           if (sockets.delete(id)) channel.write(wire(id, 3));
         });
       } else if (op === 2) {
