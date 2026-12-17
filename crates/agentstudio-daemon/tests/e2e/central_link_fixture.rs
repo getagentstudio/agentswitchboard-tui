@@ -43,6 +43,10 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use crate::central_ticket_fixture::{Central, TICKET_TTL_MS, UTC_START_MS, workspace};
 use crate::fake_router_sessions::FakeSession;
 
+#[cfg(feature = "staged-bearer-file")]
+#[path = "person_feed_fixture.rs"]
+pub mod person_feed_fixture;
+
 pub const MACHINE_TOKEN: &str = "fixture-machine-token.Zq7";
 pub const PERSON_BEARER: &str = "eyJmaXh0dXJlIjoxfQ.eyJwZXJzb24iOjB9.c2lnbmF0dXJl";
 
@@ -58,6 +62,8 @@ struct Credentials {
 /// What Central keeps and has seen.
 #[derive(Default)]
 pub struct CentralRecord {
+    #[cfg(feature = "staged-bearer-file")]
+    pub authority: person_feed_fixture::AuthorityRecord,
     hold_list: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     pub sessions: Vec<FakeSession>,
     pub page_size: Option<usize>,
@@ -73,6 +79,8 @@ pub struct CentralRecord {
 }
 
 enum Route {
+    #[cfg(feature = "staged-bearer-file")]
+    Authority,
     Machine,
     Person,
     Refused,
@@ -84,6 +92,8 @@ pub struct CentralLinkFixture {
     pushes: mpsc::UnboundedSender<AuthorityDelta>,
     credentials: watch::Sender<Credentials>,
     release_ready: watch::Sender<bool>,
+    #[cfg(feature = "staged-bearer-file")]
+    pub close_feed: watch::Sender<u16>,
     accepting: tokio::task::JoinHandle<()>,
 }
 
@@ -122,7 +132,11 @@ impl CentralLinkFixture {
             machine: MACHINE_TOKEN,
             person: PERSON_BEARER,
         });
+        #[cfg(feature = "staged-bearer-file")]
+        let (close_feed, closed) = watch::channel(0);
         let served = Served {
+            #[cfg(feature = "staged-bearer-file")]
+            closed,
             accepted,
             central,
             record: record.clone(),
@@ -141,6 +155,8 @@ impl CentralLinkFixture {
             credentials,
             release_ready,
             accepting,
+            #[cfg(feature = "staged-bearer-file")]
+            close_feed,
         }
     }
 
@@ -184,6 +200,8 @@ impl CentralLinkFixture {
 
 #[derive(Clone)]
 struct Served {
+    #[cfg(feature = "staged-bearer-file")]
+    closed: watch::Receiver<u16>,
     accepted: watch::Receiver<Credentials>,
     central: Arc<Central>,
     record: Arc<Mutex<CentralRecord>>,
@@ -254,6 +272,22 @@ impl Served {
             reason = "tungstenite's handshake callback fixes this signature"
         )]
         let callback = |request: &Request, response: Response| {
+            #[cfg(feature = "staged-bearer-file")]
+            if let Some(result) = self
+                .record
+                .lock()
+                .unwrap()
+                .authority
+                .gate(request, &mut route)
+            {
+                result?;
+                let mut response = response;
+                response.headers_mut().insert(
+                    SEC_WEBSOCKET_PROTOCOL,
+                    HeaderValue::from_static("switchboard.v1"),
+                );
+                return Ok(response);
+            }
             gate(
                 request,
                 response,
@@ -267,7 +301,9 @@ impl Served {
             return;
         };
         match route {
-            Route::Machine => self.serve_feed(socket).await,
+            #[cfg(feature = "staged-bearer-file")]
+            Route::Authority => self.serve_feed(socket, true).await,
+            Route::Machine => self.serve_feed(socket, false).await,
             Route::Person => {
                 self.record.lock().unwrap().person_upgrades += 1;
                 self.serve_calls(socket).await;
@@ -325,7 +361,9 @@ impl Served {
         }
     }
 
-    async fn serve_feed(mut self, mut socket: WebSocketStream<TcpStream>) {
+    async fn serve_feed(mut self, mut socket: WebSocketStream<TcpStream>, person: bool) {
+        #[cfg(not(feature = "staged-bearer-file"))]
+        assert!(!person);
         let Some(Ok(first)) = socket.next().await else {
             return;
         };
@@ -340,11 +378,27 @@ impl Served {
         );
         let sync_id = subscribe.sync_id.as_str().to_owned();
         self.record.lock().unwrap().sync_ids.push(sync_id.clone());
-        send(
-            &mut socket,
-            DataFrame::RevocationSyncChunk(self.snapshot(&sync_id)),
-        )
-        .await;
+        #[cfg(feature = "staged-bearer-file")]
+        if person && std::mem::take(&mut self.record.lock().unwrap().authority.reject_next) {
+            use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+            let _ = socket
+                .close(Some(CloseFrame {
+                    code: 1008.into(),
+                    reason: "fixture".into(),
+                }))
+                .await;
+            return;
+        }
+        let snapshot = self.snapshot(&sync_id);
+        #[cfg(feature = "staged-bearer-file")]
+        let snapshot = if person {
+            self.closed.borrow_and_update();
+            let mut record = self.record.lock().unwrap();
+            record.authority.scope(snapshot, &self.central)
+        } else {
+            snapshot
+        };
+        send(&mut socket, DataFrame::RevocationSyncChunk(snapshot)).await;
         let released = self
             .ready_released
             .wait_for(|released| *released)
@@ -360,9 +414,20 @@ impl Served {
         };
         send(&mut socket, DataFrame::RevocationSyncReady(ready)).await;
         let mut queue = self.push_queue.lock().await;
+        #[cfg(feature = "staged-bearer-file")]
+        let mut closed = self.closed.clone();
         let mut stream_seq = 0;
         loop {
             tokio::select! {
+                code = async {
+                    #[cfg(feature="staged-bearer-file")]
+                    if person && closed.changed().await.is_ok(){return *closed.borrow_and_update()}
+                    std::future::pending::<u16>().await
+                } => {
+                    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+                    let _=socket.close(Some(CloseFrame{code:code.into(),reason:"fixture".into()})).await;
+                    return;
+                }
                 _ = self.accepted.changed() => {
                     let _ = socket.close(None).await;
                     return;

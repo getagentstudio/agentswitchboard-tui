@@ -32,13 +32,22 @@ use uuid::Uuid;
 
 use crate::central_link_fixture::{CentralLinkFixture, MACHINE_TOKEN, PERSON_BEARER};
 use crate::central_ticket_fixture::{Central, UTC_START_MS};
-use crate::cli_process_scene::{
-    RunningProcess, fresh_gateway_program, peer_config, uuid_of, write_json,
-};
+use crate::cli_process_scene::uuid_of;
 use crate::fake_router_sessions::FakeSession;
 use crate::fake_session_router::{FakeSessionRouter, RouterFaults};
 use crate::gateway_socket_client::tool_call;
 use crate::live_link_scene::{FORTY, OUTCOME_LIMIT, sessions, target};
+use crate::signed_process::{RunningProcess, fresh_gateway_program, peer_config, write_json};
+
+#[derive(Clone, Copy)]
+pub enum FeedMode {
+    Machine,
+    #[cfg(feature = "staged-bearer-file")]
+    Person {
+        wrong_scope: bool,
+        throttle: bool,
+    },
+}
 
 /// Central, the Router and the daemon; the gateway once launched.
 pub struct CentralFeedsScene {
@@ -61,17 +70,43 @@ impl CentralFeedsScene {
     /// Starts Central and the Router, then the daemon on Central's Machine-Link, and waits for
     /// it to listen. `hold_ready` keeps the feed's first session from becoming whole.
     pub async fn with_daemon(hold_ready: bool) -> Self {
-        Self::start_daemon(hold_ready, sessions(), None).await
+        Self::start_daemon(hold_ready, sessions(), None, FeedMode::Machine).await
     }
 
     pub async fn with_session_log(path: PathBuf, fixture_sessions: Vec<FakeSession>) -> Self {
-        Self::start_daemon(false, fixture_sessions, Some(path)).await
+        Self::start_daemon(
+            false,
+            fixture_sessions,
+            Some(path.canonicalize().unwrap()),
+            FeedMode::Machine,
+        )
+        .await
+    }
+
+    #[cfg(feature = "staged-bearer-file")]
+    pub async fn person_feed(wrong_scope: bool, throttle: bool) -> Self {
+        Self::start_daemon(
+            false,
+            sessions(),
+            None,
+            FeedMode::Person {
+                wrong_scope,
+                throttle,
+            },
+        )
+        .await
+    }
+
+    #[cfg(feature = "staged-bearer-file")]
+    pub fn bearer_path(&self) -> PathBuf {
+        self.directory.path().canonicalize().unwrap().join("bearer")
     }
 
     async fn start_daemon(
         hold_ready: bool,
         fixture_sessions: Vec<FakeSession>,
         session_log_path: Option<PathBuf>,
+        mode: FeedMode,
     ) -> Self {
         let central = Arc::new(Central::new());
         let guard = TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS);
@@ -120,6 +155,7 @@ impl CentralFeedsScene {
             serving_generation: 1,
             cert_pem_path: identity.tls_files().certificate.clone(),
             key_pem_path: identity.tls_files().private_key.clone(),
+            central_person_authority_link: None,
             central_authority_link: Some(CentralMachineLinkConfig {
                 url: feeds.machine_link_url(&central),
                 machine_token: MachineTokenText(MACHINE_TOKEN.to_owned()),
@@ -132,6 +168,42 @@ impl CentralFeedsScene {
             utc_origin_unix_ms: Some(UTC_START_MS),
         };
         let daemon_config_path = directory.path().join("daemon.json");
+        let daemon_config = match mode {
+            FeedMode::Machine => daemon_config,
+            #[cfg(feature = "staged-bearer-file")]
+            FeedMode::Person {
+                wrong_scope,
+                throttle,
+            } => {
+                use crate::central_link_fixture::person_feed_fixture::TOKENS;
+                use agentstudio_daemon::daemon_cli_config::CentralPersonAuthorityLinkConfig;
+                use std::io::Write as _;
+                use std::os::unix::fs::OpenOptionsExt;
+                let path = directory.path().canonicalize().unwrap().join("bearer");
+                crate::fixture_isolation::isolated_path(&path);
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)
+                    .unwrap()
+                    .write_all(TOKENS[0].as_bytes())
+                    .unwrap();
+                let mut record = feeds.record.lock().unwrap();
+                record.authority.wrong_scope = wrong_scope;
+                record.authority.throttle = throttle;
+                DaemonCliConfig {
+                    central_authority_link: None,
+                    central_person_authority_link: Some(CentralPersonAuthorityLinkConfig {
+                        url: feeds.person_link_url(&central),
+                        person_id: central.persons[0].to_string(),
+                        bearer_file: Some(path),
+                    }),
+                    ..daemon_config
+                }
+            }
+        };
+        crate::fixture_isolation::isolated_config(&daemon_config);
         if daemon_config.session_log_path.is_some() {
             let mut config = serde_json::to_value(&daemon_config).unwrap();
             config.as_object_mut().unwrap().remove("sessions");
@@ -182,6 +254,7 @@ impl CentralFeedsScene {
 
     pub fn reload_daemon(&mut self, change: impl FnOnce(&mut DaemonCliConfig)) {
         change(&mut self.daemon_config);
+        crate::fixture_isolation::isolated_config(&self.daemon_config);
         replace_json(&self.daemon_config_path, &self.daemon_config);
         self.daemon.signal(Signal::HUP);
     }
@@ -216,6 +289,7 @@ impl CentralFeedsScene {
         )
         .await;
         self.daemon_config.router = self.router.address;
+        crate::fixture_isolation::isolated_config(&self.daemon_config);
         replace_json(&self.daemon_config_path, &self.daemon_config);
         let (mut daemon, address) = launch_daemon(&self.daemon_config_path, &self.guard).await;
         daemon

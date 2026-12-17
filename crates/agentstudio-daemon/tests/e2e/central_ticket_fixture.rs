@@ -91,6 +91,7 @@ impl Central {
     }
 
     /// The ticket signing key's raw ML-DSA-65 public key, as Central's key feed publishes it.
+    #[cfg(feature = "staged-authority")]
     pub fn signing_public_key(&self) -> Vec<u8> {
         self.signing_key.public_key().as_ref().to_vec()
     }

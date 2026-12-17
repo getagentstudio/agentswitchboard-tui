@@ -18,6 +18,7 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(capture_keylogs)'] }
 
 # Same 34 deny rules as codex-router's workspace; see AGENTS.md "Standards".
 [workspace.lints.clippy]
@@ -68,7 +69,8 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "fs"] }
+zeroize = { version = "1", features = ["alloc"] }
 schemars = { version = "1", features = ["derive"] }
 thiserror = "2"
 state-machine-core = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "68bcff9ec61ef34640e74fff2cbcbb2de82a8780" }

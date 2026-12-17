@@ -9,10 +9,14 @@ const ORG: &str = "01938a3e-7c2d-7a11-8b22-334455667788";
 fn only_a_ws_url_on_central_machine_link_path_is_taken() {
     // Arrange
     let taken = [
+        #[cfg(feature = "staged-authority")]
         format!("ws://127.0.0.1:9000/v1/organizations/{ORG}/link"),
         format!("wss://central.example/v1/organizations/{ORG}/link"),
     ];
     let refused = [
+        #[cfg(not(feature = "staged-authority"))]
+        format!("ws://127.0.0.1:9000/v1/organizations/{ORG}/link"),
+        format!("ws://central.example/v1/organizations/{ORG}/link"),
         format!("https://central.example/v1/organizations/{ORG}/link"),
         format!("wss://central.example/v1/organizations/{ORG}/ws/cli"),
         "wss://central.example/v1/organizations//link".to_owned(),

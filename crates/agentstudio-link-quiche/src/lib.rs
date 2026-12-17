@@ -5,6 +5,9 @@
 //! (`quiche_app`, V8, V13) and on V6's simulated network. No fork of quiche
 //! or tokio-quiche, public interfaces only, and no quinn.
 
+#[cfg(capture_keylogs)]
+compile_error!("TLS key logging is prohibited");
+
 pub mod daemon_authority;
 pub mod daemon_commands;
 pub mod daemon_link;

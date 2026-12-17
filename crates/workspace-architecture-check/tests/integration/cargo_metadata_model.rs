@@ -18,11 +18,16 @@ pub struct CargoPackage {
     pub name: String,
     pub manifest_path: PathBuf,
     #[serde(default)]
+    pub features: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
     pub dependencies: Vec<ManifestDependency>,
 }
 
 #[derive(Deserialize)]
 pub struct ManifestDependency {
+    pub rename: Option<String>,
+    #[serde(default)]
+    pub features: Vec<String>,
     pub name: String,
     pub kind: Option<DependencyKind>,
 }
@@ -34,6 +39,8 @@ pub struct CargoResolve {
 
 #[derive(Deserialize)]
 pub struct CargoNode {
+    #[serde(default)]
+    pub features: Vec<String>,
     pub id: String,
     pub deps: Vec<CargoDependency>,
 }

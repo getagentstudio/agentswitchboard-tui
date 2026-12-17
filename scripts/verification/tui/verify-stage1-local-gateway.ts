@@ -97,6 +97,10 @@ function requireQualifiedSignature(path: string, expectedIdentifier?: string): S
   must(verify.status === 0, `codesign verify failed for ${path}: ${verify.stderr}`);
   const shown = spawnSync("codesign", ["-dv", path], { encoding: "utf8" });
   const codesignDetails = `${shown.stdout}${shown.stderr}`.trim();
+  must(
+    shown.status === 0 && /flags=0x[0-9a-f]+\([^)]*\bruntime\b/.test(codesignDetails),
+    "Hardened Runtime signature required",
+  );
   const identifier = /^Identifier=(.+)$/m.exec(codesignDetails)?.[1];
   const teamIdentifier = /^TeamIdentifier=(.+)$/m.exec(codesignDetails)?.[1];
   must(
@@ -135,9 +139,20 @@ function signBinary(
     identity !== undefined,
     `Developer ID ${developerIdTeam} identity unavailable; refusing an unsigned run (pass --no-sign to run unqualified)`,
   );
+  // Match the Cargo debug runner. Local fixture signing must work offline.
+  const options = ["--options", "runtime", "--timestamp=none"];
+  if (identifier === "dev.shravansunder.agstui.debug") {
+    const plist = `${path}.entitlements.plist`;
+    writeFileSync(
+      plist,
+      '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>',
+      { mode: 0o600 },
+    );
+    options.push("--entitlements", plist);
+  }
   const signed = spawnSync(
     "codesign",
-    ["--force", "--sign", identity, "--identifier", identifier, path],
+    ["--force", "--sign", identity, "--identifier", identifier, ...options, path],
     { encoding: "utf8" },
   );
   must(signed.status === 0, `codesign failed for ${path}: ${signed.stderr}`);

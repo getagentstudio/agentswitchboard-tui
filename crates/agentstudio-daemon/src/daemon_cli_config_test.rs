@@ -3,6 +3,8 @@
 //! before the daemon starts.
 
 use super::*;
+#[cfg(not(feature = "staged-authority"))]
+use base64::Engine as _;
 
 /// A UUIDv7 from `tag` and `index` (synthetic fixture ids).
 fn v7(tag: u8, index: u8) -> Uuid {
@@ -27,6 +29,7 @@ fn config() -> DaemonCliConfig {
         cert_pem_path: "/private/daemon.crt".into(),
         key_pem_path: "/private/daemon.key".into(),
         central_authority_link: None,
+        central_person_authority_link: None,
         key_set_generation: Some(9),
         verifying_keys: Some(vec![VerifyingKeyConfig {
             kid: v7(0x61, 0),
@@ -64,15 +67,20 @@ fn central_link_config() -> DaemonCliConfig {
         key_set_generation: None,
         verifying_keys: None,
         authority_fence: None,
+        sessions: BTreeMap::new(),
         ..config()
     }
 }
 
 /// The file's static authority, or the case fails.
+#[cfg(feature = "staged-authority")]
 fn static_authority(launch: &DaemonLaunch) -> (&ValidatedTicketKeySet, &AuthorityFenceState) {
     match &launch.authority {
         DaemonAuthoritySource::ConfigFile { key_set, fence } => (key_set, fence),
-        DaemonAuthoritySource::CentralMachineLink(_) => panic!("not the file's authority"),
+        DaemonAuthoritySource::CentralMachineLink(_)
+        | DaemonAuthoritySource::CentralPersonAuthorityLink(_) => {
+            panic!("not the file's authority")
+        }
     }
 }
 
@@ -80,6 +88,7 @@ fn text(config: &DaemonCliConfig) -> String {
     serde_json::to_string(config).unwrap()
 }
 
+#[cfg(feature = "staged-authority")]
 #[test]
 fn a_whole_config_maps_field_for_field_onto_the_daemons_authority() {
     // Act
@@ -204,6 +213,7 @@ fn both_authority_sources_or_neither_or_a_wrong_link_is_refused() {
     );
 }
 
+#[cfg(feature = "staged-authority")]
 #[test]
 fn session_log_accepts_an_omitted_table() {
     let mut value = serde_json::to_value(central_link_config()).unwrap();
@@ -215,6 +225,7 @@ fn session_log_accepts_an_omitted_table() {
         DaemonSessionWorkspaceSource::SessionLog(path) if path == Path::new("/router/session-log.sqlite")));
 }
 
+#[cfg(feature = "staged-authority")]
 #[test]
 fn session_log_refuses_relative_paths_and_conflicting_tables() {
     let mut value = serde_json::to_value(config()).unwrap();
@@ -253,7 +264,7 @@ fn an_unknown_field_is_refused() {
 
 #[test]
 fn a_relative_identity_path_is_refused() {
-    let mut relative = config();
+    let mut relative = central_link_config();
     relative.key_pem_path = "daemon.key".into();
 
     let refused = parse_daemon_config(&text(&relative));
@@ -266,6 +277,7 @@ fn a_relative_identity_path_is_refused() {
     ));
 }
 
+#[cfg(feature = "staged-authority")]
 #[test]
 fn an_id_that_is_not_a_uuid_v7_is_refused() {
     // Arrange: a UUIDv4 machine id, and a v4 person in the fences.
@@ -291,6 +303,7 @@ fn an_id_that_is_not_a_uuid_v7_is_refused() {
     assert!(matches!(person, Err(DaemonConfigError::NotUuidV7 { .. })));
 }
 
+#[cfg(feature = "staged-authority")]
 #[test]
 fn a_verifying_key_that_is_not_an_ml_dsa_65_key_is_refused() {
     // Arrange: one key too short, one not base64 at all.
@@ -329,4 +342,98 @@ fn a_relative_config_path_is_refused_before_it_is_read() {
         refused,
         Err(DaemonConfigError::ConfigPathNotAbsolute)
     ));
+}
+
+fn person_config() -> DaemonCliConfig {
+    DaemonCliConfig {
+        central_authority_link: None,
+        central_person_authority_link: Some(CentralPersonAuthorityLinkConfig {
+            url: format!(
+                "wss://central.example/v1/organizations/{}/ws/cli",
+                v7(0x31, 0)
+            ),
+            person_id: v7(0x21, 0).to_string(),
+            bearer_file: None,
+        }),
+        ..central_link_config()
+    }
+}
+#[test]
+fn person_feed_starts_fenced_and_requires_exactly_one_source_and_a_canonical_scope() {
+    let mut input = person_config();
+    let launch = parse_daemon_config(&text(&input)).unwrap();
+    let (keys, fence) = launch.starting_authority().unwrap();
+    assert!(keys.is_empty());
+    assert_eq!(fence.feed_epoch, None);
+    let DaemonAuthoritySource::CentralPersonAuthorityLink(settings) = launch.authority else {
+        panic!()
+    };
+    assert_eq!(settings.person_id.as_bytes(), v7(0x21, 0).as_bytes());
+    assert_eq!(
+        settings.target_machine_id.as_str(),
+        launch.machine_id.to_string()
+    );
+    input.central_authority_link = central_link_config().central_authority_link;
+    assert!(matches!(
+        parse_daemon_config(&text(&input)),
+        Err(DaemonConfigError::AuthoritySourceAmbiguous)
+    ));
+    input.central_authority_link = None;
+    input.organization_id = v7(0x31, 1);
+    assert!(matches!(
+        parse_daemon_config(&text(&input)),
+        Err(DaemonConfigError::PersonLink(_))
+    ));
+    input = person_config();
+    for id in [
+        v7(0xab, 0).to_string().to_uppercase(),
+        Uuid::nil().to_string(),
+        v7(0x21, 0).simple().to_string(),
+    ] {
+        input
+            .central_person_authority_link
+            .as_mut()
+            .unwrap()
+            .person_id = id;
+        assert!(matches!(
+            parse_daemon_config(&text(&input)),
+            Err(DaemonConfigError::NotUuidV7 { field: "person_id" })
+        ));
+    }
+}
+
+#[cfg(not(feature = "staged-authority"))]
+#[test]
+fn default_build_rejects_all_file_authority_and_has_no_session_bindings() {
+    use crate::session_workspace_directory::SessionWorkspaceDirectory as _;
+    let mut input = person_config();
+    let launch = parse_daemon_config(&text(&input)).unwrap();
+    let DaemonSessionWorkspaceSource::ConfigSessions(directory) = launch.session_workspaces else {
+        panic!()
+    };
+    assert_eq!(
+        directory.workspace_of(&agentstudio_link_wire::SessionRef {
+            session_id: "s-forty".into(),
+            history: 1
+        }),
+        None
+    );
+    let refused = |input: &DaemonCliConfig, expected: &str| {
+        assert!(
+            matches!(parse_daemon_config(&text(input)),Err(DaemonConfigError::StagedFeatureRequired{field}) if field==expected)
+        );
+    };
+    refused(&config(), "ConfigFile authority");
+    input.sessions = config().sessions;
+    refused(&input, "sessions");
+    input.sessions.clear();
+    input.session_log_path = Some("/fixture/db".into());
+    refused(&input, "session_log_path");
+    input.session_log_path = None;
+    input
+        .central_person_authority_link
+        .as_mut()
+        .unwrap()
+        .bearer_file = Some("/fixture/token".into());
+    refused(&input, "central_person_authority_link.bearer_file");
 }

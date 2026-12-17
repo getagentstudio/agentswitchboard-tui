@@ -1,0 +1,35 @@
+use agentstudio_daemon::daemon_cli_config::DaemonCliConfig;
+use std::path::Path;
+
+pub fn isolated_path(path: &Path) {
+    assert!(path.is_absolute());
+    assert!(
+        !path
+            .components()
+            .any(|part| part.as_os_str() == ".codex-router")
+    );
+    if let Ok(real) = path.canonicalize() {
+        assert!(
+            !real
+                .components()
+                .any(|part| part.as_os_str() == ".codex-router")
+        );
+    }
+}
+
+pub fn isolated_config(config: &DaemonCliConfig) {
+    assert!(config.router.ip().is_loopback());
+    assert_ne!(config.router.port(), 19742);
+    isolated_path(&config.cert_pem_path);
+    isolated_path(&config.key_pem_path);
+    if let Some(path) = &config.session_log_path {
+        isolated_path(path)
+    }
+    if let Some(path) = config
+        .central_person_authority_link
+        .as_ref()
+        .and_then(|link| link.bearer_file.as_ref())
+    {
+        isolated_path(path)
+    }
+}

@@ -2,13 +2,8 @@
 //! the daemon listens, the Router it bridges to, its identity files, and where the ticket
 //! authority it checks every read against comes from.
 //!
-//! The authority comes from exactly one of two places. `central_authority_link` names
-//! Central's Machine-Link, whose ticket authority feed (`sessions/DEL-23`) the daemon reads
-//! live; the daemon starts fenced and admits nothing until the feed's first session is whole.
-//! Otherwise the staged stand-in: Central's ticket keys (`key_set_generation`,
-//! `verifying_keys`) and the feed's fences (`authority_fence`) are given in this file and the
-//! fences are read again on `SIGHUP`. Session bindings come from the Router's session log or
-//! a static table reloaded on `SIGHUP`. The file names the private key's path, never its bytes.
+//! Central's Machine-Link and Person-Link are mutually exclusive. Static keys,
+//! fences and file-backed workspace bindings are synthetic fixtures only.
 //!
 //! Untrusted text is parsed here, where it enters: unknown fields are refused, every id must
 //! be a UUIDv7, every path absolute, every key exactly an ML-DSA-65 public key, and the link's
@@ -19,13 +14,23 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use agentstudio_link_core::{AuthorityFeedEpoch, AuthorityFenceState};
+use crate::person_authority_settings::{
+    InvalidPersonUrl, PersonAuthoritySettings, PersonAuthorityUrl,
+};
+#[cfg(feature = "staged-authority")]
+use agentstudio_link_core::AuthorityFeedEpoch;
+use agentstudio_link_core::AuthorityFenceState;
+#[cfg(feature = "staged-authority")]
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant};
+#[cfg(feature = "staged-authority")]
 use workspace_capability_ticket::{
-    KeyAlgorithm, KeyPurpose, KeyState, KeyValidationStatus, MachineId, OrganizationId, PersonId,
-    TicketKeyEntry, TicketKeyId, TicketKeySetError, ValidatedTicketKeySet, WorkspaceId,
+    KeyAlgorithm, KeyPurpose, KeyState, KeyValidationStatus, TicketKeyEntry, TicketKeyId,
+    WorkspaceId,
+};
+use workspace_capability_ticket::{
+    MachineId, OrganizationId, PersonId, TicketKeySetError, ValidatedTicketKeySet,
 };
 
 use crate::machine_link_settings::{
@@ -51,6 +56,8 @@ pub struct DaemonCliConfig {
     /// three static authority fields below are absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub central_authority_link: Option<CentralMachineLinkConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub central_person_authority_link: Option<CentralPersonAuthorityLinkConfig>,
     /// Stand-in: Central's key set generation (`central_revocation_log.seq`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_set_generation: Option<u64>,
@@ -70,6 +77,15 @@ pub struct DaemonCliConfig {
     /// clock reads the system clock once at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub utc_origin_unix_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CentralPersonAuthorityLinkConfig {
+    pub url: String,
+    pub person_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_file: Option<PathBuf>,
 }
 
 /// Central's Machine-Link as written.
@@ -129,12 +145,14 @@ pub struct WorkspaceAuthEpochConfig {
 #[derive(Clone, Debug)]
 pub enum DaemonAuthoritySource {
     /// Stand-in: keys and fences from this file; the fences are read again on `SIGHUP`.
+    #[cfg(feature = "staged-authority")]
     ConfigFile {
         key_set: ValidatedTicketKeySet,
         fence: AuthorityFenceState,
     },
     /// Central's live ticket authority feed over its Machine-Link.
     CentralMachineLink(MachineLinkSettings),
+    CentralPersonAuthorityLink(PersonAuthoritySettings),
 }
 
 /// The single source of session membership for this daemon's lifetime.
@@ -173,10 +191,12 @@ impl DaemonLaunch {
         &self,
     ) -> Result<(ValidatedTicketKeySet, AuthorityFenceState), TicketKeySetError> {
         Ok(match &self.authority {
+            #[cfg(feature = "staged-authority")]
             DaemonAuthoritySource::ConfigFile { key_set, fence } => {
                 (key_set.clone(), fence.clone())
             }
-            DaemonAuthoritySource::CentralMachineLink(_) => (
+            DaemonAuthoritySource::CentralMachineLink(_)
+            | DaemonAuthoritySource::CentralPersonAuthorityLink(_) => (
                 ValidatedTicketKeySet::try_new(0, [])?,
                 AuthorityFenceState {
                     daemon_identity_generation: self.serving_generation,
@@ -194,7 +214,7 @@ pub enum DaemonConfigError {
     ConfigPathNotAbsolute,
     #[error("the config file could not be read: {0}")]
     Read(#[from] std::io::Error),
-    #[error("the config is not the daemon's config: {0}")]
+    #[error("malformed daemon config")]
     Malformed(#[from] serde_json::Error),
     #[error("{field} must be an absolute path")]
     PathNotAbsolute { field: &'static str },
@@ -204,10 +224,12 @@ pub enum DaemonConfigError {
     KeyNotBase64 { kid: Uuid },
     #[error("Central's key set is refused: {0}")]
     KeySet(#[from] TicketKeySetError),
-    #[error(
-        "give either central_authority_link or all of key_set_generation, verifying_keys and authority_fence"
-    )]
+    #[error("give exactly one ticket authority source")]
     AuthoritySourceAmbiguous,
+    #[error("{field} requires a staged build")]
+    StagedFeatureRequired { field: &'static str },
+    #[error("central_person_authority_link: {0}")]
+    PersonLink(#[from] InvalidPersonUrl),
     #[error("give either session_log_path or sessions, not both")]
     SessionWorkspaceSourceAmbiguous,
     #[error("central_authority_link: {0}")]
@@ -231,6 +253,19 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
             .ok_or(DaemonConfigError::PathNotAbsolute { field })
     };
     let authority = authority_source(&config)?;
+    #[cfg(not(feature = "staged-authority"))]
+    let session_workspaces = {
+        if config.session_log_path.is_some() {
+            return Err(DaemonConfigError::StagedFeatureRequired {
+                field: "session_log_path",
+            });
+        }
+        if !config.sessions.is_empty() {
+            return Err(DaemonConfigError::StagedFeatureRequired { field: "sessions" });
+        }
+        DaemonSessionWorkspaceSource::ConfigSessions(FixedSessionWorkspaces::default())
+    };
+    #[cfg(feature = "staged-authority")]
     let session_workspaces = match config.session_log_path {
         Some(_) if !config.sessions.is_empty() => {
             return Err(DaemonConfigError::SessionWorkspaceSourceAmbiguous);
@@ -256,44 +291,75 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
     })
 }
 
-/// Exactly one source: Central's link, or the file's whole static authority.
 fn authority_source(config: &DaemonCliConfig) -> Result<DaemonAuthoritySource, DaemonConfigError> {
+    use DaemonConfigError::{AuthoritySourceAmbiguous, NotUuidV7};
+    let machine = || {
+        let err = || NotUuidV7 {
+            field: "machine_id",
+        };
+        if !is_v7(config.machine_id) {
+            return Err(err());
+        }
+        config
+            .machine_id
+            .to_string()
+            .parse::<workspace_ids::MachineId>()
+            .map_err(|_| err())
+    };
     match (
         &config.central_authority_link,
+        &config.central_person_authority_link,
         config.key_set_generation,
         &config.verifying_keys,
         &config.authority_fence,
     ) {
-        (Some(link), None, None, None) => {
-            if !is_v7(config.machine_id) {
-                return Err(DaemonConfigError::NotUuidV7 {
-                    field: "machine_id",
+        (Some(link), None, None, None, None) => Ok(DaemonAuthoritySource::CentralMachineLink(
+            MachineLinkSettings {
+                target_machine_id: machine()?,
+                url: MachineLinkUrl::parse(&link.url)?,
+                machine_token: MachineBearerToken::parse(&link.machine_token.0)?,
+            },
+        )),
+        (None, Some(link), None, None, None) => {
+            #[cfg(not(feature = "staged-bearer-file"))]
+            if link.bearer_file.is_some() {
+                return Err(DaemonConfigError::StagedFeatureRequired {
+                    field: "central_person_authority_link.bearer_file",
                 });
             }
-            let target_machine_id =
-                config
-                    .machine_id
-                    .hyphenated()
-                    .to_string()
-                    .parse()
-                    .map_err(|_| DaemonConfigError::NotUuidV7 {
-                        field: "machine_id",
-                    })?;
-            Ok(DaemonAuthoritySource::CentralMachineLink(
-                MachineLinkSettings {
-                    url: MachineLinkUrl::parse(&link.url)?,
-                    machine_token: MachineBearerToken::parse(&link.machine_token.0)?,
-                    target_machine_id,
+            #[cfg(feature = "staged-bearer-file")]
+            if link.bearer_file.as_ref().is_some_and(|p| !p.is_absolute()) {
+                return Err(DaemonConfigError::PathNotAbsolute {
+                    field: "central_person_authority_link.bearer_file",
+                });
+            }
+            let field = "person_id";
+            let id = Uuid::try_parse(&link.person_id)
+                .ok()
+                .filter(|id| id.to_string() == link.person_id)
+                .ok_or(NotUuidV7 { field })?;
+            Ok(DaemonAuthoritySource::CentralPersonAuthorityLink(
+                PersonAuthoritySettings {
+                    url: PersonAuthorityUrl::parse(&link.url, config.organization_id)?,
+                    person_id: v7_id(id, field, PersonId::from_bytes)?,
+                    target_machine_id: machine()?,
+                    #[cfg(feature = "staged-bearer-file")]
+                    bearer_file: link.bearer_file.clone(),
                 },
             ))
         }
-        (None, Some(generation), Some(keys), Some(fence_config)) => {
+        #[cfg(feature = "staged-authority")]
+        (None, None, Some(generation), Some(keys), Some(fences)) => {
             Ok(DaemonAuthoritySource::ConfigFile {
                 key_set: key_set(generation, keys)?,
-                fence: fence(fence_config)?,
+                fence: fence(fences)?,
             })
         }
-        _ => Err(DaemonConfigError::AuthoritySourceAmbiguous),
+        #[cfg(not(feature = "staged-authority"))]
+        (None, None, Some(_), Some(_), Some(_)) => Err(DaemonConfigError::StagedFeatureRequired {
+            field: "ConfigFile authority",
+        }),
+        _ => Err(AuthoritySourceAmbiguous),
     }
 }
 
@@ -315,6 +381,7 @@ fn v7_id<Id, Refusal>(
 
 /// Central's keys as the daemon holds them. The file is the operator's copy of what
 /// Central's key feed publishes after unwrap-and-derive; the stand-in trusts it as such.
+#[cfg(feature = "staged-authority")]
 fn key_set(
     generation: u64,
     keys: &[VerifyingKeyConfig],
@@ -338,6 +405,7 @@ fn key_set(
     Ok(ValidatedTicketKeySet::try_new(generation, entries)?)
 }
 
+#[cfg(feature = "staged-authority")]
 fn fence(config: &AuthorityFenceConfig) -> Result<AuthorityFenceState, DaemonConfigError> {
     let person = |id| v7_id(id, "authority_fence person id", PersonId::from_bytes);
     let workspace = |id| v7_id(id, "authority_fence workspace id", WorkspaceId::from_bytes);
@@ -379,6 +447,7 @@ fn fence(config: &AuthorityFenceConfig) -> Result<AuthorityFenceState, DaemonCon
     Ok(fence)
 }
 
+#[cfg(feature = "staged-authority")]
 fn parse_sessions(
     table: &BTreeMap<String, Uuid>,
 ) -> Result<FixedSessionWorkspaces, DaemonConfigError> {

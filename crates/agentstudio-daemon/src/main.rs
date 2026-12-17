@@ -3,20 +3,19 @@
 //! the ticket authority its config names, bridges admitted reads to the Router, and prints
 //! `daemon-ready addr=<local UDP address>` to stderr once it listens.
 //!
-//! With `central_authority_link` the authority is Central's live ticket authority feed
-//! (`sessions/DEL-23`): the daemon starts fenced, prints `daemon-central-authority-ready
-//! sync=<id>` each time a feed session is whole and `daemon-central-authority-lost
-//! reason=<why>` each time one ends (fenced again until the next is whole). Without it, the
-//! keys and fences are the config's own, the staged stand-in.
-//!
-//! `SIGHUP` reloads sessions and the machine token for the next dial, or the stand-in's
-//! fences. A malformed config or a different source or link target leaves everything as
-//! it was. `SIGTERM` and `SIGINT` end the process. Nothing it prints carries a
-//! key, a ticket or the machine token.
+//! One Machine-Link or Person-Link supplies live authority. Static authority
+//! and file workspace bindings are limited to explicitly staged builds.
+//! SIGHUP never switches source, machine, organization or person.
 
+use agentstudio_daemon::central_person_authority_link::run_person_authority_link;
+use agentstudio_daemon::machine_link_settings::MachineLinkSettings;
+use agentstudio_daemon::person_authority_settings::{
+    PersonAuthoritySettings, UnconfiguredProvider,
+};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::sync::watch;
 
 use agentstudio_daemon::central_machine_link::run_central_machine_link_with_updates;
 use agentstudio_daemon::daemon_bridge_server::{DaemonBridgeConfig, DaemonBridgeServer};
@@ -83,8 +82,84 @@ impl ActiveSessionWorkspaces {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+enum ActiveFeed {
+    Machine(watch::Sender<MachineLinkSettings>, FeedTask),
+    Person(PersonAuthoritySettings, watch::Sender<()>, FeedTask),
+    #[cfg(feature = "staged-authority")]
+    Static,
+}
+
+fn start_person(
+    settings: PersonAuthoritySettings,
+    authority: DaemonAuthority,
+    rx: watch::Receiver<()>,
+) -> FeedTask {
+    #[cfg(feature = "staged-bearer-file")]
+    if settings.bearer_file.is_some() {
+        use agentstudio_daemon::person_authority_settings::RuntimeFileSingleUseBearerProvider;
+        return FeedTask(tokio::spawn(run_person_authority_link(
+            settings,
+            authority,
+            rx,
+            RuntimeFileSingleUseBearerProvider,
+        )));
+    }
+    FeedTask(tokio::spawn(run_person_authority_link(
+        settings,
+        authority,
+        rx,
+        UnconfiguredProvider,
+    )))
+}
+
+fn main() -> std::process::ExitCode {
+    match launch_daemon() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("daemon-refused reason={error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn launch_daemon() -> Result<(), Box<dyn std::error::Error>> {
+    use rustix::process::{Resource, Rlimit, setrlimit, umask};
+    setrlimit(
+        Resource::Core,
+        Rlimit {
+            current: Some(0),
+            maximum: Some(0),
+        },
+    )?;
+    #[cfg(target_os = "linux")]
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)?;
+    umask(rustix::fs::Mode::from_raw_mode(0o077));
+    for name in [
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "SSLKEYLOGFILE",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+    ] {
+        if std::env::var_os(name).is_some() {
+            return Err(format!("forbidden environment variable {name}").into());
+        }
+    }
+    #[cfg(not(feature = "staged-authority"))]
+    let features = "none";
+    #[cfg(all(feature = "staged-authority", not(feature = "staged-bearer-file")))]
+    let features = "staged-authority";
+    #[cfg(feature = "staged-bearer-file")]
+    let features = "staged-authority,staged-bearer-file";
+    eprintln!("daemon-build staged={features}");
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(serve_daemon())
+}
+
+async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
     let path = config_path(std::env::args_os().skip(1).collect())?;
     // Installed first, so a SIGHUP that arrives while starting never ends the process.
     let mut hangup = signal(SignalKind::hangup())?;
@@ -108,17 +183,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let central = match launch.authority {
         DaemonAuthoritySource::CentralMachineLink(initial) => {
-            let initial_url = initial.url.clone();
-            let initial_target = initial.target_machine_id.clone();
             let (tx, rx) = tokio::sync::watch::channel(initial);
             let feed = FeedTask(tokio::spawn(run_central_machine_link_with_updates(
                 rx,
                 authority.clone(),
                 |event| eprintln!("{event}"),
             )));
-            Some((initial_url, initial_target, tx, feed))
+            ActiveFeed::Machine(tx, feed)
         }
-        DaemonAuthoritySource::ConfigFile { .. } => None,
+        DaemonAuthoritySource::CentralPersonAuthorityLink(initial) => {
+            let (tx, rx) = watch::channel(());
+            let task = start_person(initial.clone(), authority.clone(), rx);
+            ActiveFeed::Person(initial, tx, task)
+        }
+        #[cfg(feature = "staged-authority")]
+        DaemonAuthoritySource::ConfigFile { .. } => ActiveFeed::Static,
     };
     let (workspaces, directory) = ActiveSessionWorkspaces::start(launch.session_workspaces);
     let daemon = DaemonBridgeServer::start(
@@ -142,8 +221,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::select! {
             _ = hangup.recv() => match read_daemon_config(&path) {
                 Ok(next) => match (&central, next.authority) {
-                    (Some((url, target, tx, _)), DaemonAuthoritySource::CentralMachineLink(settings)) => {
-                        if settings.url != *url || settings.target_machine_id != *target {
+                    (ActiveFeed::Person(initial,tx,_task),DaemonAuthoritySource::CentralPersonAuthorityLink(settings))=>{
+                        if initial!=&settings || next.machine_id!=launch.machine_id || next.organization_id!=launch.organization_id {
+                            eprintln!("daemon-reload-refused reason=the central link target changed");
+                            continue;
+                        }
+                        if let Err(reason)=workspaces.reload(next.session_workspaces){
+                            eprintln!("daemon-reload-refused reason={reason}");
+                            continue;
+                        }
+                        if authority.fence().feed_epoch.is_some(){
+                            eprintln!("daemon-reload-skipped reason=person-authority-feed-already-ready");
+                        }else if tx.send(()).is_err(){
+                            eprintln!("daemon-reload-refused reason=provider-closed");
+                        }
+                    }
+                    (ActiveFeed::Machine(tx,_task), DaemonAuthoritySource::CentralMachineLink(settings)) => {
+                        if settings.url != tx.borrow().url || settings.target_machine_id != tx.borrow().target_machine_id || next.organization_id!=launch.organization_id {
                             eprintln!("daemon-reload-refused reason=the central link target changed");
                             continue;
                         }
@@ -166,7 +260,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         };
                         eprintln!("daemon-reloaded {changed}");
                     }
-                    (None, DaemonAuthoritySource::ConfigFile { fence: next_fence, .. }) => {
+                    #[cfg(feature="staged-authority")]
+                    (ActiveFeed::Static, DaemonAuthoritySource::ConfigFile { fence: next_fence, .. }) => {
+                        if next.machine_id!=launch.machine_id || next.organization_id!=launch.organization_id {
+                            eprintln!("daemon-reload-refused reason=the central link target changed");
+                            continue;
+                        }
                         let changed = match workspaces.reload(next.session_workspaces) {
                             Ok(true) => "fences-and-sessions",
                             Ok(false) => "fences",

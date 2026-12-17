@@ -162,6 +162,7 @@ fn fixture_metadata(
             name: (*name).to_owned(),
             manifest_path: format!("/workspace/{name}/Cargo.toml").into(),
             dependencies: Vec::new(),
+            features: BTreeMap::new(),
         })
         .collect();
     CargoMetadata {
@@ -170,6 +171,7 @@ fn fixture_metadata(
         resolve: CargoResolve {
             nodes: vec![CargoNode {
                 id: format!("{source}-id"),
+                features: vec![],
                 deps: vec![CargoDependency {
                     pkg: format!("{destination}-id"),
                     dep_kinds: kinds

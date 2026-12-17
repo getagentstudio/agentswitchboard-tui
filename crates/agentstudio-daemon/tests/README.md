@@ -1,8 +1,27 @@
 # agentstudio-daemon tests
 
 ```sh
-cargo gc nextest run -p agentstudio-daemon
+cargo gc nextest run -p agentstudio-daemon --locked
+cargo gc nextest run -p agentstudio-daemon --features staged-bearer-file --locked
 ```
+
+The default CLI suite (`cli_production_refusals`) exercises the compiled daemon's
+refusals and the passive Person-Link provider. The signed gateway presents a
+fixture ticket while the daemon has no authenticated authority.
+
+`staged-authority` enables only the synthetic workspace bindings, static ticket
+authority and loopback plaintext WebSockets needed by the existing CLI fixtures.
+`staged-bearer-file` includes that feature and adds a disposable, single-use
+credential file for the six `cli_person_authority_*` journeys. Both features
+must stay off in production. The session log is for discovery only until
+authenticated Router bindings are available.
+
+The Person-Link unit suites check scope and aggregate limits, passive states,
+retry timing and one-use credentials. Hegel checks the 264 state/event pairs,
+retry histories and ledger behavior. The signed process journeys exercise live
+revocation and refresh, fencing on 1011, replay rejection, policy and scope
+halts, reload refusals and a 503 followed by a 429 cooldown. They use synthetic
+Central and Router fixtures on loopback.
 
 Unit tests, including the Hegel campaigns, stay colocated with their implementations in
 `src/**/*_test.rs`:

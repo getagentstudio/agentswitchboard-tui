@@ -55,9 +55,9 @@ async fn baseline(scene: &CentralFeedsScene, events: &mut ObservationEvents) {
 async fn every_line_printed(scene: &mut CentralFeedsScene) -> Vec<String> {
     let guard = scene.guard;
     scene.gateway().signal(Signal::TERM);
-    scene.gateway().exit_status(&guard).await;
+    assert!(scene.gateway().exit_status(&guard).await.success());
     scene.daemon.signal(Signal::TERM);
-    scene.daemon.exit_status(&guard).await;
+    assert!(scene.daemon.exit_status(&guard).await.success());
     let mut lines = scene.daemon.seen.clone();
     lines.extend(scene.gateway().seen.iter().cloned());
     lines
@@ -67,7 +67,10 @@ async fn every_line_printed(scene: &mut CentralFeedsScene) -> Vec<String> {
 async fn cli_central_live_feeds_bootstrap_cut_a_pushed_revocation_refresh_and_leak_nothing() {
     // Arrange + Act 1, bootstrap: the daemon's feed is whole before the gateway starts; the
     // gateway asks Central for its ticket, dials, and lists sessions.
-    let mut scene = CentralFeedsScene::serving().await;
+    live_revocation(CentralFeedsScene::serving().await).await;
+}
+
+async fn live_revocation(mut scene: CentralFeedsScene) {
     let listed = scene
         .call("session_list", json!({ "titleFilter": "parser" }))
         .await;
@@ -81,7 +84,7 @@ async fn cli_central_live_feeds_bootstrap_cut_a_pushed_revocation_refresh_and_le
     let quiet_page = read_newest(&scene, QUIET).await;
 
     // Act 2, a pushed revocation: Central raises person 0's membership epoch in workspace 0
-    // on the Machine-Link while a watch is open, with one live item already shown (as
+    // on the authority feed while a watch is open, with one live item already shown (as
     // `cli_r54`). No signal reaches the daemon.
     let mut events = ObservationEvents::open(&scene.socket, target_json(FORTY)).await;
     baseline(&scene, &mut events).await;
@@ -175,6 +178,13 @@ async fn cli_central_live_feeds_bootstrap_cut_a_pushed_revocation_refresh_and_le
     assert!(!lines.iter().any(|line| line.starts_with("daemon-reloaded")));
     let mut secrets = vec![MACHINE_TOKEN.to_owned(), PERSON_BEARER.to_owned()];
     secrets.extend(record.issued_tokens.iter().cloned());
+    #[cfg(feature = "staged-bearer-file")]
+    if !record.authority.attempts.is_empty() {
+        assert_eq!(record.authority.attempts, [0]);
+        assert_eq!(record.authority.machine, 0);
+        assert_eq!(record.authority.replays, 0);
+        secrets.extend(crate::central_link_fixture::person_feed_fixture::TOKENS.map(String::from));
+    }
     let leaks = lines
         .iter()
         .filter(|line| secrets.iter().any(|secret| line.contains(secret.as_str())))
@@ -531,3 +541,7 @@ async fn gateway_serves_new_reads_during_a_bearer_reload_behind_a_held_list() {
     assert_eq!(scene.feeds.record.lock().unwrap().ticket_calls, 2);
     every_line_printed(&mut scene).await;
 }
+
+#[cfg(feature = "staged-bearer-file")]
+#[path = "person_authority_cases.rs"]
+mod person_authority_cases;

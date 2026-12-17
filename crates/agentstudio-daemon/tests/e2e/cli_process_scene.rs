@@ -13,26 +13,25 @@
 //! `utc_origin_unix_ms`), so the tickets Central signs at that instant hold in every
 //! process; nothing reads the wall clock. The guard clock only bounds a wait so a hang fails.
 
+use crate::signed_process::{RunningProcess, fresh_gateway_program, peer_config, write_json};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
 
 use agentstudio_daemon::daemon_cli_config::{
     AuthorityFenceConfig, DaemonCliConfig, VerifyingKeyConfig, WorkspaceAuthEpochConfig,
 };
 use agentstudio_gateway::remote::remote_cli_config::{
-    PeerRecordConfig, RemoteEndpointConfig, RemoteLinkConfig, WorkspaceTicketText,
+    RemoteEndpointConfig, RemoteLinkConfig, WorkspaceTicketText,
 };
 use agentstudio_gateway_contract::session_list_wire::ListedSession;
-use agentstudio_link_core::{AuthorityFenceState, PeerIdentityRecord};
+use agentstudio_link_core::AuthorityFenceState;
 use agentstudio_link_quiche::{
     LinkClock, MlDsa65DaemonIdentity, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS,
 };
 use base64::Engine as _;
-use rustix::process::{Pid, Signal, kill_process};
-use tokio::sync::mpsc;
+use rustix::process::Signal;
+
 use uuid::Uuid;
 
 use crate::central_list_fixture::CentralListFixture;
@@ -47,156 +46,6 @@ pub enum PinnedKey {
     Daemons,
     /// Another ML-DSA-65 key: a record the far end cannot prove (R40).
     Another,
-}
-
-/// One launched binary: its stderr and stdout lines, read as they come.
-pub struct RunningProcess {
-    name: &'static str,
-    child: Child,
-    lines: mpsc::UnboundedReceiver<String>,
-    pub seen: Vec<String>,
-}
-
-/// Drains `pipe` for the process's life, so a chatty process never blocks on it.
-fn drain_lines(pipe: impl std::io::Read + Send + 'static, sender: mpsc::UnboundedSender<String>) {
-    std::thread::spawn(move || {
-        for line in BufReader::new(pipe).lines() {
-            let Ok(line) = line else { return };
-            if sender.send(line).is_err() {
-                return;
-            }
-        }
-    });
-}
-
-impl RunningProcess {
-    pub fn spawn(name: &'static str, program: &Path, arguments: &[&str]) -> Self {
-        let mut child = Command::new(program)
-            .args(arguments)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (sender, lines) = mpsc::unbounded_channel();
-        drain_lines(child.stderr.take().unwrap(), sender.clone());
-        drain_lines(child.stdout.take().unwrap(), sender);
-        Self {
-            name,
-            child,
-            lines,
-            seen: Vec::new(),
-        }
-    }
-
-    /// The rest of the first line from here on that starts with `prefix`; a hang past the
-    /// guard, or the process ending first, fails.
-    pub async fn line_starting(&mut self, prefix: &str, guard: &TokioLinkClock) -> String {
-        let mut limit = guard.sleep_until(guard.now().after(OUTCOME_LIMIT));
-        loop {
-            let line = tokio::select! {
-                line = self.lines.recv() => line,
-                () = &mut limit => panic!("{} never printed {prefix:?}: {:?}", self.name, self.seen),
-            };
-            let Some(line) = line else {
-                panic!("{} ended before {prefix:?}: {:?}", self.name, self.seen);
-            };
-            self.seen.push(line.clone());
-            if let Some(rest) = line.strip_prefix(prefix) {
-                return rest.to_owned();
-            }
-        }
-    }
-
-    /// As `line_starting`, but a line already read counts: for an event that may come before
-    /// or after the line the case last waited for.
-    pub async fn printed(&mut self, prefix: &str, guard: &TokioLinkClock) -> String {
-        let already = self
-            .seen
-            .iter()
-            .find_map(|line| line.strip_prefix(prefix).map(str::to_owned));
-        match already {
-            Some(rest) => rest,
-            None => self.line_starting(prefix, guard).await,
-        }
-    }
-
-    /// Reads to the end of the process's stderr, then its exit status.
-    pub async fn exit_status(&mut self, guard: &TokioLinkClock) -> ExitStatus {
-        let mut limit = guard.sleep_until(guard.now().after(OUTCOME_LIMIT));
-        loop {
-            tokio::select! {
-                line = self.lines.recv() => match line {
-                    Some(line) => self.seen.push(line),
-                    None => return self.child.wait().unwrap(),
-                },
-                () = &mut limit => panic!("{} never ended: {:?}", self.name, self.seen),
-            }
-        }
-    }
-
-    pub fn signal(&self, signal: Signal) {
-        kill_process(Pid::from_child(&self.child), signal).unwrap();
-    }
-}
-
-impl Drop for RunningProcess {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// The gateway binary, built from the current sources and signed. Cargo names only this
-/// package's binaries to its tests, and a run that builds only this package's targets leaves
-/// another package's binary as it last was; a stale gateway would make this suite prove old
-/// code. So, locally, the scene asks Cargo for the gateway (a no-op when it is fresh), into
-/// the same profile directory as the daemon, then signs it the way the repository signs a
-/// binary another process starts.
-///
-/// In CI the workspace run (`cargo nextest run --workspace`) has already built the gateway in
-/// this profile before any test starts, and nothing there signs; a nested `cargo build` per
-/// test only contends for the build lock and starves its neighbours. So under `CI` the scene
-/// takes the built binary as it is and never runs Cargo, and a missing one fails at once.
-pub fn fresh_gateway_program() -> PathBuf {
-    let program =
-        Path::new(env!("CARGO_BIN_EXE_agentstudio-daemon")).with_file_name("agentstudio-gateway");
-    if std::env::var_os("CI").is_some() {
-        assert!(
-            program.is_file(),
-            "CI must build agentstudio-gateway before this suite runs (cargo nextest run --workspace): {}",
-            program.display()
-        );
-        return program;
-    }
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let built = Command::new(cargo)
-        .current_dir(&workspace)
-        .args([
-            "build",
-            "--quiet",
-            "-p",
-            "agentstudio-gateway",
-            "--bin",
-            "agentstudio-gateway",
-        ])
-        .status()
-        .unwrap();
-    assert!(
-        built.success(),
-        "building agentstudio-gateway failed: {built:?}"
-    );
-    let signed = Command::new(workspace.join("scripts/tooling/cargo_debug_signing_runner.sh"))
-        .arg("--sign-only")
-        .arg(&program)
-        .status()
-        .unwrap();
-    assert!(
-        signed.success(),
-        "signing agentstudio-gateway failed: {signed:?}"
-    );
-    program
 }
 
 pub fn uuid_of(bytes: [u8; 16]) -> Uuid {
@@ -234,22 +83,6 @@ fn fence_config(fence: &AuthorityFenceState) -> AuthorityFenceConfig {
             .collect(),
         daemon_identity_generation: fence.daemon_identity_generation,
     }
-}
-
-pub fn peer_config(record: &PeerIdentityRecord) -> PeerRecordConfig {
-    PeerRecordConfig {
-        address: record.address,
-        public_key_base64: base64::engine::general_purpose::STANDARD.encode(&record.public_key),
-        identity_key_id: record.identity_key_id,
-        generation: record.generation,
-        machine_id: record.machine_id,
-        organization_id: record.organization_id,
-        not_after_unix_ms: record.not_after_unix_ms,
-    }
-}
-
-pub fn write_json(path: &Path, value: &impl serde::Serialize) {
-    std::fs::write(path, serde_json::to_vec_pretty(value).unwrap()).unwrap();
 }
 
 /// One run: Central, the Router and Central's list here; the daemon and the gateway as
@@ -326,6 +159,7 @@ impl CliProcessScene {
             cert_pem_path: identity.tls_files().certificate.clone(),
             key_pem_path: identity.tls_files().private_key.clone(),
             central_authority_link: None,
+            central_person_authority_link: None,
             key_set_generation: Some(1),
             verifying_keys: Some(vec![VerifyingKeyConfig {
                 kid: uuid_of(*central.kid.as_bytes()),
@@ -338,6 +172,7 @@ impl CliProcessScene {
             utc_origin_unix_ms: Some(UTC_START_MS),
         };
         let daemon_config_path = directory.path().join("daemon.json");
+        crate::fixture_isolation::isolated_config(&daemon_config);
         write_json(&daemon_config_path, &daemon_config);
         let mut daemon = RunningProcess::spawn(
             "agentstudio-daemon",
@@ -421,6 +256,7 @@ impl CliProcessScene {
     /// reloaded.
     pub async fn reload_daemon(&mut self, change: impl FnOnce(&mut DaemonCliConfig)) {
         change(&mut self.daemon_config);
+        crate::fixture_isolation::isolated_config(&self.daemon_config);
         write_json(&self.daemon_config_path, &self.daemon_config);
         self.daemon.signal(Signal::HUP);
         self.daemon
