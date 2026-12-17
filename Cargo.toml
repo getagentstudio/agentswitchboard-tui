@@ -1,0 +1,122 @@
+[workspace]
+members = [
+    "crates/agentstudio-gateway-contract",
+    "crates/agentstudio-gateway",
+    "crates/agentstudio-gateway-proof",
+    "crates/agentstudio-daemon",
+    "crates/agentstudio-link-wire",
+    "crates/agentstudio-link-core",
+    "crates/agentstudio-link-quiche",
+    "crates/agentstudio-test-support",
+    "crates/workspace-architecture-check",
+]
+default-members = ["crates/agentstudio-gateway-contract", "crates/agentstudio-gateway"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# Same 34 deny rules as codex-router's workspace; see AGENTS.md "Standards".
+[workspace.lints.clippy]
+wildcard_imports = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+large_futures = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+match_wildcard_for_single_variants = "deny"
+unwrap_in_result = "deny"
+unused_async = "deny"
+trivially_copy_pass_by_ref = "deny"
+large_stack_arrays = "deny"
+large_types_passed_by_value = "deny"
+large_stack_frames = "deny"
+enum_glob_use = "deny"
+dbg_macro = "deny"
+implicit_clone = "deny"
+inefficient_to_string = "deny"
+await_holding_invalid_type = "deny"
+await_holding_lock = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+manual_ok_or = "deny"
+manual_unwrap_or = "deny"
+needless_collect = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+redundant_clone = "deny"
+string_slice = "deny"
+todo = "deny"
+uninlined_format_args = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+
+[workspace.dependencies]
+# PEM bodies and the daemon and gateway launch configs' key and ticket bytes
+# (gw/DEL-02 CLI wiring); the version the lockfile already carried.
+base64 = "0.22"
+bytes = "1"
+futures-util = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+rustix = { version = "1", features = ["process"] }
+schemars = { version = "1", features = ["derive"] }
+thiserror = "2"
+state-machine-core = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "68bcff9ec61ef34640e74fff2cbcbb2de82a8780" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "fs", "io-util"] }
+tokio-util = "0.7"
+# M3 link (gw/DEL-03): stock crates.io tokio-quiche, public interfaces only,
+# no fork (D2, D3, R31).
+tokio-quiche = { version = "=0.23.0", default-features = false }
+# M3 introduction (gw/DEL-08) on the stack pq-cryptography/DEL-02 proved:
+# `boring` is named only because tokio-quiche's public `ConnectionHook`
+# returns a `boring::ssl::SslContextBuilder`; the pin unifies with the boring
+# tokio-quiche resolves. aws-lc-rs verifies ML-DSA-65 ticket signatures and
+# makes the daemon's ML-DSA-65 key; rcgen wraps it in the X.509 carrier.
+boring = { version = "=5.6.1", default-features = false }
+aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["alloc", "non-fips"] }
+# =0.14.10, the version agentstudio-gateway-proof pins: it already generates
+# ML-DSA-65 keys and certificates through aws-lc-rs (PKCS_ML_DSA_65).
+rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
+uuid = { version = "1", default-features = false, features = ["std", "v7"] }
+# Central's ticket v1 codec, key-set validation and authority binding
+# (sessions/DEL-23), and the Router's session read calls, item payloads and
+# ids served on /mcp/session (mac-cutover/DEL-15), all at one exact revision
+# so the daemon and the Router read the same shapes (M2, D12).
+workspace-capability-ticket = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
+switchboard-session-calls = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
+switchboard-session-payloads = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
+workspace-ids = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
+# Central's link frames (`sessions/DEL-22`, `sessions/DEL-23`): the daemon's
+# Machine-Link ticket authority feed and the gateway's Person-Link calls, at the
+# same revision as the ticket and session crates above.
+central-link-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
+# The approval request shapes the Person-Link's approval calls carry (`approvals/DEL-01`),
+# named by the gateway's approval source (daemon-gateway-tui `M16`).
+approval-request-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
+# The call envelope and the organization and title types those calls name.
+fleet-rpc = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
+fleet-identity-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
+# The WebSocket client both Central links ride. TLS (`wss://`) goes through
+# rustls on the aws-lc-rs provider the workspace already carries, with the
+# platform's roots; no ring, no native-tls, no bundled root list.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+
+# Test-only pins shared by every crate's Tier 2 (Hegel) and Tier 3 (Turmoil)
+# tests. Crates take them as dev-dependencies: `hegel.workspace = true`
+# (the `hegeltest` package, imported as `hegel::`) and `turmoil.workspace = true`.
+# Cargo cannot rename an inherited dependency, so the rename lives here.
+hegel = { package = "hegeltest", version = "=0.54.3", features = ["static-engine"] }
+turmoil = "=0.7.2"
+agentstudio-test-support = { path = "crates/agentstudio-test-support" }

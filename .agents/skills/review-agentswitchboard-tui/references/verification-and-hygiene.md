@@ -1,0 +1,52 @@
+# Verification pyramid, guard proofs, and public hygiene
+
+Load this reference from `<merge-base>` for any behavioural or guarded product change, any test or test-support change (`**/*_test.rs`, `crates/*/tests/**`, `crates/agentstudio-test-support/**`, `**/*.test.ts`), and any `review/**`, `REVIEW.md`, `.agents/**`, `.claude/**`, `scripts/**` or fallback path.
+
+## 1. The five-tier verification pyramid
+
+Map the change's behavioural claims across all five tiers. Each tier is observed proof at its real boundary, a justified N/A (for example, a pure state-machine slice with no wiring yet), or a named gap. Silently omitting a tier, or moving real-boundary coverage into a mocked layer, is Blocking.
+
+| Tier | What it proves | Mechanism here | Lane |
+| --- | --- | --- | --- |
+| 1. Thin core unit | Pure rules, codecs, error handling, edges | Sibling `*_test.rs` in Rust; `*.test.ts` beside TS modules | `cargo gc nextest run -p <crate>`; `bun test` |
+| 2. Pure PBT (Hegel) | State-machine invariants, boundary math, sequence rules over generated input, no host | `hegel.workspace = true` (`hegeltest =0.54.3`, `static-engine`); reach receipts through `agentstudio_test_support::ReachTracker` | `cargo gc nextest run -p <crate>` |
+| 3. Stateful integration PBT and simulation | Stateful campaigns over real Tokio sockets; deterministic link loss, reorder and reconnect | `tests/integration/main.rs` suites (for example `agentstudio-gateway-proof`'s real-Quinn cases); `turmoil.workspace = true` (`=0.7.2`) | `cargo gc nextest run --workspace` |
+| 4. Real built-entry multi-process E2E | The built gateway and the compiled TUI entered at their contractual doors, in separate processes | `scripts/verification/tui/verify-stage1-local-gateway.ts`, `verify-quinn-fixture.ts` | Verifier run with private evidence |
+| 5. Cold-start declared-target journeys | Signed binaries at a declared commit, driven cold before an affected journey's scope closes | `.agents/skills/verify-agentswitchboard-tui/SKILL.md` | Separate Verifier run |
+
+## 2. Hegel campaign reachability and Turmoil
+
+- **Campaign reachability is mandatory.** Generators can starve rare transitions, so a green suite silently tests only trivial branches. A stateful or multi-branch campaign names its required branches in a `ReachTracker`, marks each after the step's assertions pass, and ends with `assert_all_reached()`; its `Debug` output is the receipt.
+- **Standalone witnesses never substitute for campaign reachability.** An example test is a targeted oracle, not proof that the campaign reaches that state.
+- **H1–H12.** Every property suite is checked against the 12 numbered checks in `sunstack-dev:hegel-review`: narrowed generators, fixed inputs, missing direction, several properties per test, evidence-free properties, tolerance hacks, weakened oracles, `should_panic`/ignored tests, fixed config, untested variants, silent-triage residue, resource bounds in the drawn domain.
+- **Deterministic simulation.** Link, reconnect and loss simulations drive Turmoil and the injected clock, with zero wall-clock sleeps (R001–R002).
+- **Local fixtures stay local.** Tiers 1–3 over fixture sources and loopback Quinn never prove a remote machine, a hosted service or a live provider.
+
+## 3. Behavioural red/restore for added or modified high-risk guards
+
+- Static and stored-literal checks (`workspace-architecture-check`, constant-equality tests, `generate-contract.ts --check`) prove structure, not runtime rejection.
+- For each distinct added or modified high-risk guard (wire admission, framing and size limits, version checks, observation order and terminal rules, cancellation and lease retirement, publication gating), require an observed behavioural red at the expected assertion (a mutant that keeps schemas intact and breaks the runtime check) and a green restore. A setup error, compile error, wrong assertion or zero executed tests is not a red.
+
+## 4. Test layout and ownership
+
+Check against `AGENTS.md` ("Rust Test Layout", "Test Ownership And Proof"): sibling `*_test.rs`; `autotests = false` with at most one nonempty `tests/integration/main.rs` and `tests/e2e/main.rs`; `tests/README.md` per test folder; shared test code in a `*-test-support` crate reached only through dev-dependencies; no `#[path]` into another crate; no production API widened for a test; files within the 600-line cap; moves preserve ignores, deadlines and process isolation.
+
+## 5. Review and verification apparatus upkeep
+
+- Edits to `REVIEW.md` or `review/**` preserve the R001–R003 markers, statements and examples (unless revised through `REVIEW.md#adding-a-rule`) and pass, credential-free: `pnpm --dir review install --frozen-lockfile`, `run check`, `run lint`, `run format:check`, `run test`.
+- `scripts/verification/tui/**` is Verifier-owned apparatus. Its tests run under `bun test`; they prove harness hygiene only.
+- When a runnable journey or driver changes, its row in `verify-agentswitchboard-tui` changes in the same PR. Never drop or falsely close a draft or open journey.
+
+## 6. Three-surface public hygiene, skills and leftovers
+
+- Inspect added diff lines (`git diff <merge-base>..<target> -U0`), commit messages (`git log --format=fuller <merge-base>..<target>`) and the proposed PR description (record it as an open check if not yet supplied). A regex scan is a lead generator; the manual read decides:
+
+  ```sh
+  PATTERN='/(Users|home)/[^/ ]+/|op:/{2}|BEGIN [A-Z ]*PRIVATE KEY|bearer [a-z0-9._-]{20,}'
+  git diff <merge-base>..<target> -U0 | grep -E '^\+' | grep -nEi "$PATTERN"
+  git log --format=fuller <merge-base>..<target> | grep -nEi "$PATTERN"
+  ```
+
+  Blocking: local user paths, credential URIs, private keys, tokens, real machine names, internal session IDs, or raw `review-checks.ts` output in any surface. Synthetic fixture IDs and the public signing team ID already in `AGENTS.md` are acceptable.
+- Every skill under `.agents/skills/<name>` has a relative symlink `.claude/skills/<name>` → `../../.agents/skills/<name>` resolving inside the repository; an absolute link, an escaping link or a copied directory is Blocking. `SKILL.md` frontmatter parses, `name` matches the folder, and every cited path exists.
+- `/target/`, `/.nextest/`, `/tmp/`, `.hegel/`, `node_modules/` and `*.log` stay out of Git (`.gitignore`).

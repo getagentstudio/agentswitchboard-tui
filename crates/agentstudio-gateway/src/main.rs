@@ -1,0 +1,164 @@
+use std::{ffi::OsString, path::PathBuf, sync::Arc};
+
+use agentstudio_gateway::{
+    approvals::fixture_approval_source::FixtureApprovalSource,
+    fixture::{
+        fixture_session_source::{FixtureSessionSource, fixture_target},
+        read_clock::ReadClock,
+    },
+    remote_link_launch::run_remote_link,
+    session::page_service::ReadLimits,
+    unix_http::unix_gateway_server::GatewayServer,
+};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::sync::CancellationToken;
+
+const USAGE: &str = "Usage: agentstudio-gateway --fixture-socket <absolute socket path> \
+[--recorded-turns | --oversized-fixture | --fixture-file <path>] \
+[--copy-session-bytes N] [--copy-global-bytes N] [--unloaded-changes N] [--unloaded-change-bytes N] \
+[--page-bytes N] [--endpoint-scope] [--approvals-fixture]\n       agentstudio-gateway --remote-link <absolute config path>";
+
+enum FixtureMode {
+    Default,
+    RecordedTurns,
+    OversizedItem,
+    FixtureFile(PathBuf),
+}
+
+struct LaunchOptions {
+    socket: PathBuf,
+    mode: FixtureMode,
+    read_limits: ReadLimits,
+    /// Serve every session of the fixture endpoint (M11), not only the fixture session.
+    endpoint_scope: bool,
+    /// Seed two approvals and a question on the fixture session (R51 checks).
+    approvals_fixture: bool,
+}
+
+fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error::Error>> {
+    let mut args = args.into_iter();
+    let mut socket = None;
+    let mut mode = FixtureMode::Default;
+    let mut read_limits = ReadLimits::CANDIDATE;
+    let mut endpoint_scope = false;
+    let mut approvals_fixture = false;
+    let number = |value: Option<OsString>| -> Result<u64, Box<dyn std::error::Error>> {
+        Ok(value
+            .and_then(|value| value.into_string().ok())
+            .ok_or(USAGE)?
+            .parse::<u64>()?)
+    };
+    while let Some(flag) = args.next() {
+        match flag.to_str().ok_or(USAGE)? {
+            "--fixture-socket" => socket = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            "--recorded-turns" => mode = FixtureMode::RecordedTurns,
+            "--oversized-fixture" => mode = FixtureMode::OversizedItem,
+            "--fixture-file" => {
+                mode = FixtureMode::FixtureFile(PathBuf::from(args.next().ok_or(USAGE)?));
+            }
+            "--copy-session-bytes" => read_limits.copy.session_bytes = number(args.next())?,
+            "--copy-global-bytes" => read_limits.copy.global_bytes = number(args.next())?,
+            "--unloaded-changes" => read_limits.copy.unloaded_changes = number(args.next())?,
+            "--unloaded-change-bytes" => {
+                read_limits.copy.unloaded_change_bytes = number(args.next())?;
+            }
+            // Lowers (never raises) the most item bytes one page assembles.
+            "--page-bytes" => read_limits.page_bytes = number(args.next())?,
+            "--endpoint-scope" => endpoint_scope = true,
+            "--approvals-fixture" => approvals_fixture = true,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok(LaunchOptions {
+        socket: socket.ok_or(USAGE)?,
+        mode,
+        read_limits,
+        endpoint_scope,
+        approvals_fixture,
+    })
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // `--remote-link <config>`: the gateway in front of a daemon on another Mac.
+    if let [flag, config] = arguments.as_slice()
+        && flag == "--remote-link"
+    {
+        return run_remote_link(&PathBuf::from(config)).await;
+    }
+    run_fixture(arguments).await
+}
+
+async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    let launch = parse_launch(arguments)?;
+    let mut publish = signal(SignalKind::user_defined1())?;
+    let mut reset = signal(SignalKind::user_defined2())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let source = Arc::new(match launch.mode {
+        FixtureMode::Default => FixtureSessionSource::default(),
+        FixtureMode::RecordedTurns => FixtureSessionSource::recorded_turns()?,
+        FixtureMode::OversizedItem => FixtureSessionSource::oversized_item()?,
+        FixtureMode::FixtureFile(fixture_path) => {
+            let contents = std::fs::read_to_string(fixture_path)?;
+            // The one clock this process holds scripted reads against.
+            FixtureSessionSource::from_recorded_turns_json(&contents, ReadClock::Process)?
+        }
+    });
+    let limits = launch.read_limits;
+    eprintln!(
+        "gateway-copy-limits session_bytes={} global_bytes={} unloaded_changes={} unloaded_change_bytes={} page_bytes={}",
+        limits.copy.session_bytes,
+        limits.copy.global_bytes,
+        limits.copy.unloaded_changes,
+        limits.copy.unloaded_change_bytes,
+        limits.page_bytes
+    );
+    let stop = CancellationToken::new();
+    let server = if launch.endpoint_scope {
+        GatewayServer::bind_for_endpoint_with_read_limits(
+            &launch.socket,
+            source.clone(),
+            fixture_target().endpoint,
+            limits,
+        )
+        .await?
+    } else {
+        GatewayServer::bind_with_read_limits(
+            &launch.socket,
+            source.clone(),
+            fixture_target(),
+            limits,
+        )
+        .await?
+    };
+    // Central's approvals are stood in for by the fixture's own (R51).
+    let approvals = if launch.approvals_fixture {
+        FixtureApprovalSource::seeded(fixture_target())?
+    } else {
+        FixtureApprovalSource::empty(fixture_target())
+    };
+    let server = server.with_approval_source(approvals);
+    let serving = server.serve(stop.clone());
+    tokio::pin!(serving);
+
+    let mut published = 0_u64;
+    loop {
+        tokio::select! {
+            result = &mut serving => return result.map_err(Into::into),
+            _ = terminate.recv() => break,
+            _ = interrupt.recv() => break,
+            _ = publish.recv() => {
+                if !source.publish_next_scripted_batch()? {
+                    published += 1;
+                    source.append_notice(format!("Fixture live update {published}"))?;
+                }
+            }
+            _ = reset.recv() => source.reset_epoch()?,
+        }
+    }
+    stop.cancel();
+    serving.await?;
+    Ok(())
+}

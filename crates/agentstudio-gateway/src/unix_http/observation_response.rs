@@ -1,0 +1,362 @@
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use bytes::Bytes;
+use futures_util::{StreamExt, stream};
+use http_body_util::{BodyExt, StreamBody};
+use hyper::{Response, body::Frame};
+use serde::Serialize;
+use state_machine_core::{StateMachine, StateTag};
+use tokio::time;
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    GatewayResponse,
+    observation_order::{ObservationOrder, ObservationPhase, SourceArrival, SourceEffect},
+};
+use crate::session::session_source::ObservationStream;
+use agentstudio_gateway_contract::{
+    local_gateway_wire::{
+        EndedFrame, GapFrame, HeartbeatFrame, ItemFrame, ItemPhase, LivePieceFrame,
+        MAX_ITEM_FRAME_BYTES, ProtocolErrorFrame, RequestId, SnapshotEndFrame, TextContent,
+        ToolResponse, ToolResult,
+    },
+    observation_records::{
+        Cursor, EndReason, GapReason, OrderedRecord, ResultReason, SessionObservation,
+    },
+    session_contract::SessionRef,
+};
+
+pub(crate) struct ObservationLimits {
+    pub(crate) max_events: usize,
+    pub(crate) max_bytes: usize,
+}
+
+struct EmittedRecords {
+    items: Vec<OrderedRecord>,
+    size: usize,
+    position: Option<Cursor>,
+}
+
+impl EmittedRecords {
+    fn append(&mut self, cursor: Cursor, record: OrderedRecord, limit: &ObservationLimits) -> bool {
+        let Ok(bytes) = serde_json::to_vec(&record) else {
+            return false;
+        };
+        if self.items.len() >= limit.max_events || self.size + bytes.len() > limit.max_bytes {
+            return false;
+        }
+        self.items.push(record);
+        self.size += bytes.len();
+        self.position = Some(cursor);
+        true
+    }
+
+    /// Counts a live piece's bytes against the byte limit. A piece is not a record and not a
+    /// position, so it takes no event slot and leaves the position where it is.
+    fn admit_piece(&mut self, bytes: usize, limit: &ObservationLimits) -> bool {
+        if self.size + bytes > limit.max_bytes {
+            return false;
+        }
+        self.size += bytes;
+        true
+    }
+
+    fn terminal_result(
+        &self,
+        id: &RequestId,
+        target: &SessionRef,
+        source_epoch: u64,
+        reason: ResultReason,
+        mut records: Vec<OrderedRecord>,
+    ) -> Option<Bytes> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Generation {
+            service_epoch: &'static str,
+            generation: u64,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BoundedResult<'record> {
+            target: &'record SessionRef,
+            generation: Generation,
+            attached: bool,
+            events: &'record [OrderedRecord],
+            end_reason: ResultReason,
+            continuation_gap: bool,
+            epoch: u64,
+        }
+        if records.is_empty() {
+            records.clone_from(&self.items);
+        }
+        let result = BoundedResult {
+            target,
+            generation: Generation {
+                service_epoch: "00000000-0000-4000-8000-000000000002",
+                generation: 1,
+            },
+            attached: true,
+            events: &records,
+            end_reason: reason,
+            continuation_gap: true,
+            epoch: source_epoch,
+        };
+        let response = ToolResponse {
+            jsonrpc: "2.0",
+            id: id.clone(),
+            result: ToolResult {
+                content: [TextContent {
+                    kind: "text",
+                    text: serde_json::to_string(&result).ok()?,
+                }],
+                structured_content: result,
+                is_error: false,
+            },
+        };
+        encode_frame("result", &response).or_else(|| {
+            let covered = self
+                .position
+                .is_some_and(|cursor| cursor.epoch == source_epoch)
+                && records.iter().all(|record| self.items.contains(record));
+            if covered {
+                encode_frame(
+                    "ended",
+                    &EndedFrame {
+                        reason: EndReason::Completed,
+                    },
+                )
+            } else {
+                gap_frame(self.position, GapReason::EventTooLarge)
+            }
+        })
+    }
+}
+
+pub(crate) fn encode_observation(
+    observation: ObservationStream,
+    cancellation: CancellationToken,
+    id: RequestId,
+    target: SessionRef,
+    limits: ObservationLimits,
+) -> GatewayResponse {
+    let mut heartbeat = time::interval_at(
+        time::Instant::now() + Duration::from_secs(15),
+        Duration::from_secs(15),
+    );
+    heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    eprintln!("gateway-observation-open request={id:?}");
+    let lease = ObservationLease {
+        id: id.clone(),
+        cancellation,
+    };
+    let emitted = EmittedRecords {
+        items: Vec::new(),
+        size: 0,
+        position: None,
+    };
+    let settings = Arc::new((id, target, limits));
+    let body = stream::unfold(
+        Some((
+            observation,
+            heartbeat,
+            lease,
+            ObservationPhase::History,
+            emitted,
+            settings,
+        )),
+        |session| async move {
+            let (mut source, mut heartbeat, lease, mut phase, mut emitted, settings) = session?;
+            let (id, target, limits) = &*settings;
+            let next = loop {
+                let arriving = tokio::select! {
+                    item = source.next() => item?,
+                    _ = heartbeat.tick() => {
+                        let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis());
+                        let bytes = encode_frame("heartbeat", &HeartbeatFrame { server_ts_ms:u64::try_from(millis).unwrap_or_default() })?;
+                        return Some((Ok(Frame::data(bytes)), Some((source, heartbeat, lease, phase, emitted, settings))));
+                    }
+                };
+                let checked = ObservationOrder::transition(
+                    &phase,
+                    SourceArrival {
+                        observation: &arriving,
+                        position: emitted.position,
+                        emitted: &emitted.items,
+                    },
+                );
+                match checked {
+                    Ok((next_phase, effects)) => {
+                        phase = next_phase;
+                        match effects.as_slice() {
+                            [SourceEffect::Forward] => break arriving,
+                            [SourceEffect::DiscardReplay] => {}
+                            _ => return None,
+                        }
+                    }
+                    Err(refusal) => {
+                        eprintln!("gateway-observation-refused request={id:?} reason={refusal:?}");
+                        return None;
+                    }
+                }
+            };
+            let (bytes, terminal) = match next {
+                next @ (SessionObservation::History { .. } | SessionObservation::Live { .. }) => {
+                    let (phase, cursor, record) = match next {
+                        SessionObservation::History { cursor, record } => {
+                            (ItemPhase::History, cursor, record)
+                        }
+                        SessionObservation::Live { cursor, record } => {
+                            (ItemPhase::Live, cursor, record)
+                        }
+                        _ => return None,
+                    };
+                    let frame = ItemFrame {
+                        phase,
+                        cursor: cursor.into(),
+                        record,
+                    };
+                    match encode_frame("item", &frame) {
+                        Some(bytes) if emitted.append(cursor, frame.record, limits) => {
+                            (bytes, false)
+                        }
+                        Some(_) => (
+                            emitted.terminal_result(
+                                id,
+                                target,
+                                cursor.epoch,
+                                ResultReason::ResultLimitReached,
+                                Vec::new(),
+                            )?,
+                            true,
+                        ),
+                        None => (
+                            protocol_error_frame(
+                                "frameTooLarge",
+                                "Item frame exceeds the 512 KiB protocol limit",
+                            )?,
+                            true,
+                        ),
+                    }
+                }
+                SessionObservation::LivePiece { frame } => {
+                    let epoch = emitted.position.map_or(0, |cursor| cursor.epoch);
+                    match encode_frame("livePiece", &LivePieceFrame { frame }) {
+                        Some(bytes) if emitted.admit_piece(bytes.len(), limits) => (bytes, false),
+                        Some(_) => (
+                            emitted.terminal_result(
+                                id,
+                                target,
+                                epoch,
+                                ResultReason::ResultLimitReached,
+                                Vec::new(),
+                            )?,
+                            true,
+                        ),
+                        None => (
+                            protocol_error_frame(
+                                "frameTooLarge",
+                                "Live piece frame exceeds the 512 KiB protocol limit",
+                            )?,
+                            true,
+                        ),
+                    }
+                }
+                SessionObservation::SnapshotEnd(cursor) => {
+                    emitted.position = Some(cursor);
+                    (
+                        encode_frame(
+                            "snapshotEnd",
+                            &SnapshotEndFrame {
+                                cursor: cursor.into(),
+                            },
+                        )?,
+                        false,
+                    )
+                }
+                SessionObservation::Gap { cursor, reason } => {
+                    let position = match reason {
+                        GapReason::EventTooLarge => emitted.position,
+                        GapReason::Lag | GapReason::Epoch => Some(cursor),
+                    };
+                    (gap_frame(position, reason)?, true)
+                }
+                SessionObservation::Ended(reason) => {
+                    (encode_frame("ended", &EndedFrame { reason })?, true)
+                }
+                SessionObservation::Result {
+                    epoch,
+                    reason,
+                    records,
+                } => (
+                    emitted.terminal_result(id, target, epoch, reason, records)?,
+                    true,
+                ),
+            };
+            let remaining = if terminal || phase.is_terminal() {
+                drop(lease);
+                drop(source);
+                None
+            } else {
+                Some((source, heartbeat, lease, phase, emitted, settings))
+            };
+            Some((Ok(Frame::data(bytes)), remaining))
+        },
+    );
+    let mut response = Response::new(StreamBody::new(body).boxed_unsync());
+    response.headers_mut().insert(
+        hyper::header::CONTENT_TYPE,
+        hyper::header::HeaderValue::from_static("text/event-stream; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+struct ObservationLease {
+    id: RequestId,
+    cancellation: CancellationToken,
+}
+
+impl Drop for ObservationLease {
+    fn drop(&mut self) {
+        self.cancellation.cancel();
+        eprintln!("gateway-observation-close request={:?}", self.id);
+    }
+}
+
+fn gap_frame(cursor: Option<Cursor>, reason: GapReason) -> Option<Bytes> {
+    encode_frame(
+        "gap",
+        &GapFrame {
+            cursor: cursor.into(),
+            reason,
+        },
+    )
+}
+
+fn protocol_error_frame(code: &str, message: &str) -> Option<Bytes> {
+    encode_frame(
+        "protocolError",
+        &ProtocolErrorFrame {
+            code: code.to_owned(),
+            message: message.to_owned(),
+        },
+    )
+}
+
+fn encode_frame<T: Serialize>(event: &str, value: &T) -> Option<Bytes> {
+    let string = serde_json::to_string(value).ok()?;
+    if string.len() > MAX_ITEM_FRAME_BYTES {
+        return None;
+    }
+    Some(Bytes::from(format!("event: {event}\ndata: {string}\n\n")))
+}
+
+#[cfg(test)]
+#[path = "observation_response_test.rs"]
+mod tests;

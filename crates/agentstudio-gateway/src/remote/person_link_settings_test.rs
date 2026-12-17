@@ -1,0 +1,52 @@
+//! The Person-Link URL and bearer are checked where they enter, the way Central's link gate
+//! reads them, and the bearer never shows in a log line.
+
+use super::*;
+
+const ORG: &str = "01938a3e-7c2d-7a11-8b22-334455667731";
+
+#[test]
+fn only_a_ws_url_on_centrals_command_line_path_is_taken_and_it_names_its_organization() {
+    // Arrange
+    let taken = format!("wss://central.example/v1/organizations/{ORG}/ws/cli");
+    let refused = [
+        format!("https://central.example/v1/organizations/{ORG}/ws/cli"),
+        format!("wss://central.example/v1/organizations/{ORG}/link"),
+        format!("wss://central.example/v1/organizations/{ORG}/ws/web"),
+        format!("wss://central.example/v1/organizations/{ORG}/ws/cli?bearer=x"),
+        "wss://central.example/v1/organizations//ws/cli".to_owned(),
+    ];
+
+    // Act
+    let url = PersonLinkUrl::parse(&taken).unwrap();
+
+    // Assert
+    assert_eq!(url.as_str(), taken);
+    assert_eq!(url.organization().as_str(), ORG);
+    for text in &refused {
+        assert_eq!(
+            PersonLinkUrl::parse(text),
+            Err(PersonLinkSettingError::UrlNotPersonLink),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_bearer_the_gate_would_not_read_is_refused_and_a_taken_one_never_prints() {
+    // Act
+    let taken = PersonBearerToken::parse("eyJhbGciOi.eyJzdWIi.c2ln-_").unwrap();
+    let refused: Vec<_> = ["", "has space", "a,b", "slash/no", "plus+no"]
+        .iter()
+        .map(|text| PersonBearerToken::parse(text))
+        .collect();
+
+    // Assert
+    assert_eq!(taken.expose(), "eyJhbGciOi.eyJzdWIi.c2ln-_");
+    assert_eq!(format!("{taken:?}"), "PersonBearerToken(<26 bytes>)");
+    assert!(
+        refused
+            .iter()
+            .all(|refusal| *refusal == Err(PersonLinkSettingError::BearerNotJwt))
+    );
+}

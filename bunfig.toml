@@ -1,0 +1,5 @@
+[test]
+# The vendored OpenCode checkout carries its own suite (some cases write build
+# artifacts into it); the review checks package runs its suite under Node.
+# `bun test` runs only this repository's tests.
+pathIgnorePatterns = ["vendors/**", "review/**"]

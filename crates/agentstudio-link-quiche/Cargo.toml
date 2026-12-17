@@ -1,0 +1,50 @@
+[package]
+name = "agentstudio-link-quiche"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Gateway and daemon link adapters on stock tokio-quiche with BBR v2, behind one LinkTransport seam (M8, M9)."
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+# Dev-only negative-control switches for V13 (never on in a product build).
+test-support = []
+
+[dependencies]
+agentstudio-link-core = { path = "../agentstudio-link-core" }
+agentstudio-link-wire = { path = "../agentstudio-link-wire" }
+aws-lc-rs.workspace = true
+base64.workspace = true
+boring.workspace = true
+futures-util.workspace = true
+# Self-signed daemon identities: the M3 test peers' and the ML-DSA-65
+# carrier the introduction pins (gw/DEL-08).
+rcgen.workspace = true
+thiserror.workspace = true
+tokio-quiche.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+workspace-capability-ticket.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+turmoil.workspace = true
+
+[[bin]]
+name = "link-gateway-peer"
+path = "src/bin/link_gateway_peer.rs"
+
+[[bin]]
+name = "link-daemon-peer"
+path = "src/bin/link_daemon_peer.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"

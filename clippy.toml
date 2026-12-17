@@ -1,0 +1,7 @@
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true
+
+# Keep the lint baseline at Clippy's default 16 KiB future threshold.
+future-size-threshold = 16384

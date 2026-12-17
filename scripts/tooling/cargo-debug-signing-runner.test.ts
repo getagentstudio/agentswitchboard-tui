@@ -1,0 +1,68 @@
+// The debug signing runner must never accept a signature that only carries the expected
+// identifier: an ad-hoc (teamless) signature has to go through Developer ID signing, and with
+// no identity available the runner refuses. Nothing here executes the signed copy.
+import { describe, expect, test } from "bun:test";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const runner = join(import.meta.dirname, "cargo_debug_signing_runner.sh");
+const gatewayIdentifier = "dev.shravansunder.agentstudio-gateway.debug";
+
+function codesignDetails(path: string): string {
+  const shown = Bun.spawnSync(["codesign", "-dv", path], { stderr: "pipe", stdout: "pipe" });
+  return `${shown.stdout.toString()}${shown.stderr.toString()}`;
+}
+
+describe("cargo debug signing runner", () => {
+  test.skipIf(process.platform !== "darwin")(
+    "an ad-hoc signature with the expected identifier never passes as the debug identity",
+    () => {
+      const scratch = mkdtempSync(join(tmpdir(), "signing-runner-"));
+      try {
+        // Arrange: an ad-hoc signed copy carrying the gateway's debug identifier, and a
+        // `security` stub that refuses keychain access and records that it was asked.
+        const copy = join(scratch, "agentstudio-gateway");
+        copyFileSync("/usr/bin/true", copy);
+        const adhoc = Bun.spawnSync(
+          ["codesign", "--force", "--sign", "-", "--identifier", gatewayIdentifier, copy],
+          { stderr: "pipe" },
+        );
+        expect(adhoc.exitCode).toBe(0);
+        const before = codesignDetails(copy);
+        expect(before).toContain(`Identifier=${gatewayIdentifier}`);
+        expect(before).toContain("Signature=adhoc");
+
+        const stubDirectory = join(scratch, "stub-bin");
+        mkdirSync(stubDirectory);
+        const keychainAsked = join(scratch, "security-asked");
+        const stub = join(stubDirectory, "security");
+        writeFileSync(
+          stub,
+          `#!/bin/sh\ntouch '${keychainAsked}'\necho 'security: keychain access refused (test stub)' >&2\nexit 51\n`,
+        );
+        chmodSync(stub, 0o755);
+        const environment: Record<string, string> = {};
+        for (const [name, value] of Object.entries(process.env)) {
+          if (value !== undefined && name !== "GITHUB_ACTIONS") environment[name] = value;
+        }
+        environment.PATH = `${stubDirectory}:/usr/bin:/bin`;
+
+        // Act
+        const run = Bun.spawnSync(["bash", runner, "--sign-only", copy], {
+          env: environment,
+          stderr: "pipe",
+          stdout: "pipe",
+        });
+
+        // Assert: the runner refused, it reached for a Developer ID instead of trusting the
+        // identifier, and the copy is still only ad-hoc signed.
+        expect(run.exitCode).not.toBe(0);
+        expect(existsSync(keychainAsked)).toBe(true);
+        expect(codesignDetails(copy)).toContain("Signature=adhoc");
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
+});

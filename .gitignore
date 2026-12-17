@@ -1,0 +1,9 @@
+/target/
+/.nextest/
+/tmp/
+node_modules/
+*.log
+.DS_Store
+
+# Hegel keeps failing property-test examples here to replay them locally.
+.hegel/

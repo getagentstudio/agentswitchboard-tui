@@ -1,0 +1,50 @@
+[package]
+name = "agentstudio-gateway"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
+agentstudio-link-core = { path = "../agentstudio-link-core" }
+agentstudio-link-quiche = { path = "../agentstudio-link-quiche" }
+agentstudio-link-wire = { path = "../agentstudio-link-wire" }
+approval-request-protocol.workspace = true
+# A staged prompt's SHA-256 (R60): the digest the workspace already takes from aws-lc-rs.
+aws-lc-rs.workspace = true
+base64.workspace = true
+bytes.workspace = true
+central-link-protocol.workspace = true
+fleet-identity-protocol.workspace = true
+fleet-rpc.workspace = true
+rustls.workspace = true
+tokio-tungstenite.workspace = true
+uuid = { workspace = true, features = ["serde"] }
+workspace-capability-ticket.workspace = true
+switchboard-session-calls.workspace = true
+switchboard-session-payloads.workspace = true
+workspace-ids.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustix.workspace = true
+thiserror.workspace = true
+state-machine-core.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+agentstudio-test-support.workspace = true
+hegel.workspace = true
+tempfile = "3"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

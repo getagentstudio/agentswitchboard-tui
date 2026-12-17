@@ -1,0 +1,225 @@
+{
+  "$defs": {
+    "AttachmentGeneration": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "DecimalCount": {
+      "description": "A nonnegative integer represented on the wire by its exact decimal digits.",
+      "maxLength": 20,
+      "pattern": "^(?:0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$(?![\\s\\S])",
+      "type": "string"
+    },
+    "HistoryId": {
+      "description": "One Router-minted saved history of a session; a destructive replacement makes a new one.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "IssuedPosition": {
+      "description": "The issuing Router's exact position within the history of a session.",
+      "maxLength": 20,
+      "pattern": "^(?:0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$(?![\\s\\S])",
+      "type": "string"
+    },
+    "ItemId": {
+      "description": "A stable name for an item within a session.",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$(?![\\s\\S])",
+      "type": "string",
+      "x-maxUtf8Bytes": 256
+    },
+    "ItemOrder": {
+      "$ref": "#/$defs/DecimalCount",
+      "description": "An item's or group's fixed place, written as exact decimal text."
+    },
+    "MachineId": {
+      "description": "The Router install's durable identity, shared with central.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "PageSelector": {
+      "description": "Which slice to read. `Newest` and `Around` take a fresh pin; the others continue one.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The newest items as of a fresh cut. Not the complete history.",
+          "properties": {
+            "kind": {
+              "const": "newest",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Items strictly older than an exclusive place, under an existing pin.",
+          "properties": {
+            "before": {
+              "$ref": "#/$defs/ItemOrder"
+            },
+            "kind": {
+              "const": "olderThan",
+              "type": "string"
+            },
+            "pinId": {
+              "$ref": "#/$defs/PinId"
+            }
+          },
+          "required": [
+            "kind",
+            "pinId",
+            "before"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Items strictly newer than an exclusive place, up to the pin's event, under an existing pin.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/ItemOrder"
+            },
+            "kind": {
+              "const": "newerThan",
+              "type": "string"
+            },
+            "pinId": {
+              "$ref": "#/$defs/PinId"
+            }
+          },
+          "required": [
+            "kind",
+            "pinId",
+            "after"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The hit's item first, then its nearest older and newer neighbours, as of a fresh cut.",
+          "properties": {
+            "kind": {
+              "const": "around",
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/SearchHitRef"
+            }
+          },
+          "required": [
+            "kind",
+            "target"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PinId": {
+      "description": "One Router-issued page pin: a short-lived lease on a session history cut at one event.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "ReadContractVersion": {
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "SearchHitRef": {
+      "additionalProperties": false,
+      "description": "One item a search returned: its history, stable id, fixed place, and the saved event\nwhose body matched. Choosing the hit sends this whole reference, so the page around it\ncan say whether the item changed since that revision.",
+      "properties": {
+        "historyId": {
+          "$ref": "#/$defs/HistoryId"
+        },
+        "itemId": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "place": {
+          "$ref": "#/$defs/ItemOrder"
+        },
+        "revision": {
+          "$ref": "#/$defs/IssuedPosition"
+        }
+      },
+      "required": [
+        "historyId",
+        "itemId",
+        "place",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "SessionId": {
+      "description": "One agent conversation, as its provider (Claude Code, Codex) minted it:\nstored as given, 1 to 4096 UTF-8 bytes without NUL.",
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "type": "string",
+      "x-maxUtf8Bytes": 4096
+    },
+    "SessionReadAddress": {
+      "additionalProperties": false,
+      "description": "The address every session read call names: the Router install holding the session, the\nprovider's session id, and the attachment generation the caller last saw.",
+      "properties": {
+        "attachmentGeneration": {
+          "$ref": "#/$defs/AttachmentGeneration"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "machineId",
+        "sessionId",
+        "attachmentGeneration"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The caller's request for one page.",
+  "properties": {
+    "address": {
+      "$ref": "#/$defs/SessionReadAddress"
+    },
+    "limit": {
+      "description": "The most items the page may hold.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "maxBytes": {
+      "description": "The most encoded bytes the reply may take.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "readVersion": {
+      "$ref": "#/$defs/ReadContractVersion"
+    },
+    "selector": {
+      "$ref": "#/$defs/PageSelector"
+    }
+  },
+  "required": [
+    "address",
+    "selector",
+    "limit",
+    "maxBytes",
+    "readVersion"
+  ],
+  "title": "PageRequest",
+  "type": "object"
+}

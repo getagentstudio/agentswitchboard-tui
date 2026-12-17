@@ -1,0 +1,3907 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LocalFrameSchemas",
+  "type": "object",
+  "properties": {
+    "approval_decide_arguments": {
+      "$ref": "#/$defs/ApprovalDecideArguments"
+    },
+    "approval_decide_reply": {
+      "$ref": "#/$defs/ApprovalDecideReply"
+    },
+    "ended": {
+      "$ref": "#/$defs/EndedFrame"
+    },
+    "envelope_refusal": {
+      "$ref": "#/$defs/EnvelopeRefusal"
+    },
+    "gap": {
+      "$ref": "#/$defs/GapFrame"
+    },
+    "gateway_counters": {
+      "$ref": "#/$defs/GatewayCounters"
+    },
+    "gateway_stats_arguments": {
+      "$ref": "#/$defs/GatewayStatsArguments"
+    },
+    "heartbeat": {
+      "$ref": "#/$defs/HeartbeatFrame"
+    },
+    "inspect_result": {
+      "$ref": "#/$defs/InspectResult"
+    },
+    "item": {
+      "$ref": "#/$defs/ItemFrame"
+    },
+    "live_piece": {
+      "$ref": "#/$defs/LivePieceFrame"
+    },
+    "plugin_approval_state": {
+      "$ref": "#/$defs/PluginApprovalState"
+    },
+    "plugin_driving_state": {
+      "$ref": "#/$defs/PluginDrivingState"
+    },
+    "plugin_focus_request": {
+      "$ref": "#/$defs/PluginFocusRequest"
+    },
+    "plugin_focus_response": {
+      "$ref": "#/$defs/PluginFocusResponse"
+    },
+    "plugin_hit_context_request": {
+      "$ref": "#/$defs/PluginHitContextRequest"
+    },
+    "plugin_hit_context_response": {
+      "$ref": "#/$defs/PluginHitContextResponse"
+    },
+    "plugin_interrupt_request": {
+      "$ref": "#/$defs/PluginInterruptRequest"
+    },
+    "plugin_interrupt_response": {
+      "$ref": "#/$defs/PluginInterruptResponse"
+    },
+    "plugin_link_state": {
+      "$ref": "#/$defs/PluginLinkState"
+    },
+    "plugin_open_hit_request": {
+      "$ref": "#/$defs/PluginOpenHitRequest"
+    },
+    "plugin_open_hit_response": {
+      "$ref": "#/$defs/PluginOpenHitResponse"
+    },
+    "plugin_search_open_event": {
+      "$ref": "#/$defs/PluginSearchOpenEvent"
+    },
+    "plugin_search_request": {
+      "$ref": "#/$defs/PluginSearchRequest"
+    },
+    "plugin_search_response": {
+      "$ref": "#/$defs/PluginSearchResponse"
+    },
+    "plugin_session_driving": {
+      "$ref": "#/$defs/PluginSessionDriving"
+    },
+    "plugin_stale_event": {
+      "$ref": "#/$defs/PluginStaleEvent"
+    },
+    "plugin_status_request": {
+      "$ref": "#/$defs/PluginStatusRequest"
+    },
+    "plugin_status_response": {
+      "$ref": "#/$defs/PluginStatusResponse"
+    },
+    "plugin_witness_ack_request": {
+      "$ref": "#/$defs/PluginWitnessAckRequest"
+    },
+    "plugin_witness_ack_response": {
+      "$ref": "#/$defs/PluginWitnessAckResponse"
+    },
+    "plugin_witness_answer_request": {
+      "$ref": "#/$defs/PluginWitnessAnswerRequest"
+    },
+    "plugin_witness_answer_response": {
+      "$ref": "#/$defs/PluginWitnessAnswerResponse"
+    },
+    "plugin_witness_begin_event": {
+      "$ref": "#/$defs/PluginWitnessBeginEvent"
+    },
+    "plugin_witness_check_event": {
+      "$ref": "#/$defs/PluginWitnessCheckEvent"
+    },
+    "protocol_error": {
+      "$ref": "#/$defs/ProtocolErrorFrame"
+    },
+    "read_page_arguments": {
+      "$ref": "#/$defs/ReadPageArguments"
+    },
+    "read_page_reply": {
+      "$ref": "#/$defs/ReadPageReply"
+    },
+    "search_arguments": {
+      "$ref": "#/$defs/SearchArguments"
+    },
+    "search_reply": {
+      "$ref": "#/$defs/SearchReply"
+    },
+    "session_approvals_arguments": {
+      "$ref": "#/$defs/SessionApprovalsArguments"
+    },
+    "session_approvals_reply": {
+      "$ref": "#/$defs/SessionApprovalsReply"
+    },
+    "session_body_range_arguments": {
+      "$ref": "#/$defs/SessionBodyRangeArguments"
+    },
+    "session_command_arguments": {
+      "$ref": "#/$defs/SessionCommandArguments"
+    },
+    "session_command_result": {
+      "$ref": "#/$defs/SessionCommandResult"
+    },
+    "session_command_status_arguments": {
+      "$ref": "#/$defs/SessionCommandStatusArguments"
+    },
+    "session_focus_arguments": {
+      "$ref": "#/$defs/SessionFocusArguments"
+    },
+    "session_focus_result": {
+      "$ref": "#/$defs/SessionFocusResult"
+    },
+    "snapshot_end": {
+      "$ref": "#/$defs/SnapshotEndFrame"
+    }
+  },
+  "required": [
+    "envelope_refusal",
+    "item",
+    "snapshot_end",
+    "heartbeat",
+    "gap",
+    "ended",
+    "live_piece",
+    "protocol_error",
+    "inspect_result",
+    "read_page_arguments",
+    "read_page_reply",
+    "search_arguments",
+    "search_reply",
+    "gateway_stats_arguments",
+    "gateway_counters",
+    "plugin_link_state",
+    "plugin_approval_state",
+    "plugin_status_request",
+    "plugin_status_response",
+    "plugin_session_driving",
+    "plugin_driving_state",
+    "plugin_interrupt_request",
+    "plugin_interrupt_response",
+    "plugin_stale_event",
+    "plugin_witness_begin_event",
+    "plugin_witness_ack_request",
+    "plugin_witness_ack_response",
+    "plugin_witness_check_event",
+    "plugin_witness_answer_request",
+    "plugin_witness_answer_response",
+    "plugin_search_request",
+    "plugin_search_response",
+    "plugin_hit_context_request",
+    "plugin_hit_context_response",
+    "plugin_open_hit_request",
+    "plugin_open_hit_response",
+    "plugin_search_open_event",
+    "session_focus_arguments",
+    "session_focus_result",
+    "plugin_focus_request",
+    "plugin_focus_response",
+    "session_command_arguments",
+    "session_command_status_arguments",
+    "session_body_range_arguments",
+    "session_command_result",
+    "session_approvals_arguments",
+    "session_approvals_reply",
+    "approval_decide_arguments",
+    "approval_decide_reply"
+  ],
+  "$defs": {
+    "ApprovalDecideArguments": {
+      "description": "The arguments of the `approval_decide` tool: one answer, sent once per operation id. The\nsame operation id sent again returns Central's saved result (`approvals/R2`).",
+      "type": "object",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/GatewayApprovalAnswer"
+        },
+        "operationId": {
+          "description": "A lowercase UUIDv7 the screen mints per decision attempt and keeps on a retry.",
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The session the request waits on; it bounds the call to this gateway's scope.",
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "requestId",
+        "operationId",
+        "answer"
+      ]
+    },
+    "ApprovalDecideReply": {
+      "description": "Central's answer to one decision, with the reason the screen shows when it was not saved.",
+      "oneOf": [
+        {
+          "description": "This answer, or this operation sent before, is the one Central saved.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "savedDecision"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Someone else's answer stands.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "alreadyDecided"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "The request ended before this answer.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "tooLate"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "Central found the answer does not fit the offer.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "invalid"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "The request is not one this person may see.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notVisible"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "This operation id was already used for a different answer.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "operationConflict"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "Central could not be asked.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unavailable"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "AssembledPage": {
+      "description": "One page of whole messages, all read as of one pinned event.",
+      "type": "object",
+      "properties": {
+        "asOf": {
+          "description": "The pinned event the page is read as of.",
+          "$ref": "#/$defs/SessionPosition"
+        },
+        "hit": {
+          "description": "Present only for `Around` and `NewestThroughHit` pages.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HitMatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hitDepth": {
+          "description": "For `NewestThroughHit`: how many whole messages from the newest the hit's message is\n(1 is the newest message), measured at `as_of`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "messages": {
+          "description": "Whole messages in display order, oldest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MessageGroup"
+          }
+        },
+        "newer": {
+          "$ref": "#/$defs/PageEdge"
+        },
+        "older": {
+          "$ref": "#/$defs/PageEdge"
+        },
+        "pinId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pinId",
+        "asOf",
+        "messages",
+        "older",
+        "newer"
+      ]
+    },
+    "CommandNotTakenReason": {
+      "description": "Why the gateway did not take an action.",
+      "oneOf": [
+        {
+          "description": "The request is not a command request the gateway can send.",
+          "type": "string",
+          "const": "badRequest"
+        },
+        {
+          "description": "The same id with a different request.",
+          "type": "string",
+          "const": "conflictingContent"
+        },
+        {
+          "description": "The id already ended.",
+          "type": "string",
+          "const": "alreadySettled"
+        },
+        {
+          "description": "Too many commands not yet ended.",
+          "type": "string",
+          "const": "tooManyCommands"
+        },
+        {
+          "description": "An empty prompt.",
+          "type": "string",
+          "const": "emptyPrompt"
+        },
+        {
+          "description": "Too many prompts in pieces for this session (A18).",
+          "type": "string",
+          "const": "tooManyStages"
+        },
+        {
+          "description": "No room for this prompt (A34).",
+          "type": "string",
+          "const": "noRoom"
+        },
+        {
+          "description": "The prompt is too large for one call yet too small to send in pieces.",
+          "type": "string",
+          "const": "inlineSized"
+        }
+      ]
+    },
+    "CommandRefusalCause": {
+      "description": "Why a command was refused before the Router.",
+      "type": "string",
+      "enum": [
+        "notAdmitted",
+        "ticketRequired",
+        "badRequest",
+        "identityNotCurrent",
+        "noRoom"
+      ]
+    },
+    "DecimalPosition": {
+      "type": "string",
+      "maxLength": 20,
+      "minLength": 1,
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "EndReason": {
+      "description": "Why an observation ended. The last five are a live follow's honest endings (R6, R15,\nR54): each says something different about what the screen holds, so none stands in\nfor another.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "completed",
+            "cancelled",
+            "closed"
+          ]
+        },
+        {
+          "description": "The Router cut the follow off (it fell behind, or could not answer for now). What\nthe screen holds stays good; a new observation carries on from it.",
+          "type": "string",
+          "const": "continue"
+        },
+        {
+          "description": "What the screen holds can no longer be continued (a replaced history, a restarted\nrun, a moved attachment or an unknown position): read the session again from its\nnewest page.",
+          "type": "string",
+          "const": "startAgain"
+        },
+        {
+          "description": "The session's follow is over.",
+          "type": "string",
+          "const": "stop"
+        },
+        {
+          "description": "The reader is no longer admitted to the session (a pushed revocation, R54). Nothing\nelse about the session is said.",
+          "type": "string",
+          "const": "notAdmitted"
+        },
+        {
+          "description": "The link to the session's Mac was lost. Nothing was said about the session (R15).",
+          "type": "string",
+          "const": "lost"
+        }
+      ]
+    },
+    "EndedFrame": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/EndReason"
+        }
+      },
+      "required": [
+        "reason"
+      ]
+    },
+    "EndpointRef": {
+      "type": "object",
+      "properties": {
+        "endpointId": {
+          "type": "string"
+        },
+        "serviceId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "serviceId",
+        "endpointId"
+      ]
+    },
+    "EnvelopeCode": {
+      "type": "string",
+      "enum": [
+        "incompatibleVersion",
+        "invalidFrame",
+        "scopeDenied",
+        "frameTooLarge",
+        "protocolError",
+        "unavailable"
+      ]
+    },
+    "EnvelopeError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/EnvelopeCode"
+        },
+        "message": {
+          "type": "string"
+        },
+        "supportedVersions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1,
+          "minItems": 1
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "EnvelopeRefusal": {
+      "type": "object",
+      "properties": {
+        "envelopeError": {
+          "$ref": "#/$defs/EnvelopeError"
+        }
+      },
+      "required": [
+        "envelopeError"
+      ]
+    },
+    "GapFrame": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/GapPosition"
+        },
+        "reason": {
+          "$ref": "#/$defs/GapReason"
+        }
+      },
+      "required": [
+        "cursor",
+        "reason"
+      ]
+    },
+    "GapPosition": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WireCursor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "GapReason": {
+      "type": "string",
+      "enum": [
+        "lag",
+        "epoch",
+        "eventTooLarge"
+      ]
+    },
+    "GatewayApprovalAnswer": {
+      "description": "The answer to one request.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "approval"
+            },
+            "optionId": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "optionId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "$ref": "#/$defs/GatewayQuestionAnswer"
+            },
+            "kind": {
+              "type": "string",
+              "const": "question"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "answer"
+          ]
+        }
+      ]
+    },
+    "GatewayApprovalOption": {
+      "description": "One option of an approval.",
+      "type": "object",
+      "properties": {
+        "allowAlways": {
+          "description": "True only for an allow whose adapter states it is kept until changed and where it is\nkept; never for one that lasts this request or whose lifetime is not verified\n(`approvals/R20`, `R51` case 3).",
+          "type": "boolean"
+        },
+        "effect": {
+          "$ref": "#/$defs/GatewayOptionEffect"
+        },
+        "id": {
+          "description": "Central's option number within its offer (1 to 16).",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "label": {
+          "type": "string"
+        },
+        "lasts": {
+          "$ref": "#/$defs/GatewayOptionLifetime"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "effect",
+        "lasts",
+        "allowAlways"
+      ]
+    },
+    "GatewayChoiceOption": {
+      "description": "One choice of a single- or multi-choice question field.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "optionId": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "optionId",
+        "label"
+      ]
+    },
+    "GatewayCounters": {
+      "description": "Live Gateway counters for paging, search and the derived copy.",
+      "type": "object",
+      "properties": {
+        "activeSlots": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "copyBytesCurrent": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "copyBytesPeak": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "dirtyRangesMarkedTotal": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "pageRequestsTotal": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "searchRequestsTotal": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sessionsCached": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sourceCancelsTotal": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sourceReadsTotal": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "unloadedChangesCurrent": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pageRequestsTotal",
+        "sourceReadsTotal",
+        "sourceCancelsTotal",
+        "searchRequestsTotal",
+        "activeSlots",
+        "copyBytesCurrent",
+        "copyBytesPeak",
+        "unloadedChangesCurrent",
+        "dirtyRangesMarkedTotal",
+        "sessionsCached"
+      ]
+    },
+    "GatewayFieldAnswer": {
+      "description": "The value given for one question field.",
+      "type": "object",
+      "properties": {
+        "fieldId": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "value": {
+          "$ref": "#/$defs/GatewayFieldValue"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fieldId",
+        "value"
+      ]
+    },
+    "GatewayFieldValue": {
+      "description": "A field value; a number travels as its exact decimal spelling.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "selectedOptions"
+            },
+            "selectedOptionIds": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "selectedOptionIds"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "number"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "boolean"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        }
+      ]
+    },
+    "GatewayOptionEffect": {
+      "description": "What choosing an option does.",
+      "type": "string",
+      "enum": [
+        "allow",
+        "decline",
+        "abort"
+      ]
+    },
+    "GatewayOptionLifetime": {
+      "description": "How long an option's effect lasts, as the agent's adapter states it (`approvals/R20`).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "thisRequest",
+            "thisTurn",
+            "thisSession",
+            "keptUntilChanged"
+          ]
+        },
+        {
+          "description": "The adapter could not establish how long it lasts or where it is kept.",
+          "type": "string",
+          "const": "notVerified"
+        }
+      ]
+    },
+    "GatewayQuestionAnswer": {
+      "description": "A question answered field by field, or declined.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "fields": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayFieldAnswer"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "answered"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fields"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "declined"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "GatewayQuestionField": {
+      "description": "One field of a question.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fieldId": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "label": {
+              "type": "string"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fieldId",
+            "label",
+            "required"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fieldId": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "number"
+            },
+            "label": {
+              "type": "string"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fieldId",
+            "label",
+            "required"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fieldId": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "boolean"
+            },
+            "label": {
+              "type": "string"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fieldId",
+            "label",
+            "required"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fieldId": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "singleChoice"
+            },
+            "label": {
+              "type": "string"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayChoiceOption"
+              }
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fieldId",
+            "label",
+            "required",
+            "options"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fieldId": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "multiChoice"
+            },
+            "label": {
+              "type": "string"
+            },
+            "max": {
+              "description": "The most choices an answer may hold.",
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "min": {
+              "description": "The fewest choices an answer may hold.",
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayChoiceOption"
+              }
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "fieldId",
+            "label",
+            "required",
+            "options",
+            "min",
+            "max"
+          ]
+        }
+      ]
+    },
+    "GatewayStatsArguments": {
+      "description": "The arguments of the counter query: none.",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "GatewayWaitingApproval": {
+      "description": "One request waiting on the session, as the screen shows it.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "providerApproval"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayApprovalOption"
+              }
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "subject": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "requestId",
+            "title",
+            "options"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fields": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayQuestionField"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "providerQuestion"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "requestId",
+            "prompt",
+            "fields"
+          ]
+        }
+      ]
+    },
+    "HeartbeatFrame": {
+      "type": "object",
+      "properties": {
+        "serverTsMs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "serverTsMs"
+      ]
+    },
+    "HistoryAvailability": {
+      "type": "string",
+      "enum": [
+        "available"
+      ]
+    },
+    "HitMatch": {
+      "description": "For a page around a search hit: whether the hit's item changed since the search.",
+      "type": "string",
+      "enum": [
+        "unchanged",
+        "changed"
+      ]
+    },
+    "InspectResult": {
+      "description": "What an inspect found for one session: whether it is running or only saved (the Router's\nown `InspectBody`, at the pinned read contract). Inspecting never pins, loads or starts it.",
+      "type": "object",
+      "properties": {
+        "history": {
+          "$ref": "#/$defs/HistoryAvailability"
+        },
+        "readiness": {
+          "$ref": "#/$defs/SessionReadiness"
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "readiness",
+        "history"
+      ]
+    },
+    "ItemFrame": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/WireCursor"
+        },
+        "phase": {
+          "$ref": "#/$defs/ItemPhase"
+        },
+        "record": {
+          "$ref": "#/$defs/OrderedRecord"
+        }
+      },
+      "required": [
+        "phase",
+        "cursor",
+        "record"
+      ]
+    },
+    "ItemPhase": {
+      "type": "string",
+      "enum": [
+        "history",
+        "live"
+      ]
+    },
+    "LivePieceFrame": {
+      "description": "The `livePiece` frame: one unsaved piece of live text as the Router's follow frame, after\nthe live items before it (R7). It carries no cursor because it is not a position.",
+      "type": "object",
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/RouterPublishedFollowFrame"
+        }
+      },
+      "required": [
+        "frame"
+      ]
+    },
+    "LocalCause": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "outputOverflow"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "other": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "other"
+          ]
+        }
+      ]
+    },
+    "MessageGroup": {
+      "description": "One whole message: the unchanged Router items that make it, oldest first.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RouterPublishedItem"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "items"
+      ]
+    },
+    "OrderedRecord": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/TranscriptEvent"
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "event"
+      ]
+    },
+    "PageEdge": {
+      "description": "What lies past one edge of a page, under the same pin (adopted `PageEdge`).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "exhausted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/DecimalPosition"
+            },
+            "kind": {
+              "type": "string",
+              "const": "more"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "from"
+          ]
+        }
+      ]
+    },
+    "PageSelector": {
+      "description": "Which slice of whole messages to read. `Newest`, `NewestThroughHit` and `Around` take a\nfresh pin; `OlderThan` continues one.",
+      "oneOf": [
+        {
+          "description": "The newest whole messages as of a fresh cut. Not the complete history.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "newest"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Whole messages strictly older than an exclusive place, under an existing pin.",
+          "type": "object",
+          "properties": {
+            "before": {
+              "$ref": "#/$defs/DecimalPosition"
+            },
+            "kind": {
+              "type": "string",
+              "const": "olderThan"
+            },
+            "pinId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "pinId",
+            "before"
+          ]
+        },
+        {
+          "description": "The hit's message with its nearest older and newer whole messages, as of a fresh cut.",
+          "type": "object",
+          "properties": {
+            "hit": {
+              "$ref": "#/$defs/SearchHitRef"
+            },
+            "kind": {
+              "type": "string",
+              "const": "around"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "hit"
+          ]
+        },
+        {
+          "description": "The search-open first response: every whole message from the newest down to and\nincluding the hit's message, as of a fresh cut, refused as too deep past the limit.",
+          "type": "object",
+          "properties": {
+            "hit": {
+              "$ref": "#/$defs/SearchHitRef"
+            },
+            "kind": {
+              "type": "string",
+              "const": "newestThroughHit"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "hit"
+          ]
+        }
+      ]
+    },
+    "PluginApprovalState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unavailable"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "waitingApproval"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "message"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "waitingQuestion"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "message"
+          ]
+        }
+      ]
+    },
+    "PluginContextRole": {
+      "type": "string",
+      "enum": [
+        "user",
+        "assistant",
+        "notice"
+      ]
+    },
+    "PluginContextRow": {
+      "type": "object",
+      "properties": {
+        "isHit": {
+          "type": "boolean"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/PluginContextRole"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "messageId",
+        "role",
+        "text",
+        "isHit"
+      ]
+    },
+    "PluginDrivingState": {
+      "description": "The screen's commands for one session, most pressing first (`R44`, `R46`, `R48`).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "idle"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Commands on their way to the Router, not yet answered.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "sending"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count"
+          ]
+        },
+        {
+          "description": "Commands whose fate is unknown: never resent by themselves, asked about by id.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "mayHaveBeenSent"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count",
+            "message"
+          ]
+        },
+        {
+          "description": "A stop sent for the running turn and not confirmed stopped.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopping"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "message"
+          ]
+        },
+        {
+          "description": "Prompts in the session's waiting list.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "queued"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count"
+          ]
+        }
+      ]
+    },
+    "PluginFocusRequest": {
+      "description": "The plugin's `focus` call: the OpenCode screen now shows `session_id` (M13). The shim turns\nit into the next switch number and a `session_focus` call to the gateway.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId"
+      ]
+    },
+    "PluginFocusResponse": {
+      "description": "How the shim took the screen's switch.",
+      "type": "object",
+      "properties": {
+        "staleReload": {
+          "description": "True when the session was marked stale and the switch started its reload (R39).",
+          "type": "boolean"
+        },
+        "switchNumber": {
+          "description": "The shim's switch number after this call; unchanged when the session was already on\nthe screen.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "switchNumber",
+        "staleReload"
+      ]
+    },
+    "PluginHitContextOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "hit": {
+              "$ref": "#/$defs/HitMatch"
+            },
+            "kind": {
+              "type": "string",
+              "const": "context"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PluginContextRow"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "rows",
+            "hit"
+          ]
+        },
+        {
+          "description": "The hit's item was removed, or its history replaced, since the search.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "expired"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "failed"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "PluginHitContextRequest": {
+      "description": "Read the whole messages around one hit for the plugin's own page.",
+      "type": "object",
+      "properties": {
+        "hit": {
+          "$ref": "#/$defs/SearchHitRef"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "hit"
+      ]
+    },
+    "PluginHitContextResponse": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/PluginHitContextOutcome"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "outcome"
+      ]
+    },
+    "PluginInterruptRequest": {
+      "description": "The plugin's stop for the turn it counted two presses against (`R46`): the shim refuses it\nunless that turn is still the one the Router named as running.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "turnId"
+      ]
+    },
+    "PluginInterruptResponse": {
+      "oneOf": [
+        {
+          "description": "The Router has the stop on record.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopRecorded"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "A stop for this turn is pending or its answer is unknown: no second stop was sent.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopping"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "message"
+          ]
+        },
+        {
+          "description": "No stop was sent, or the Router refused it; the message says why.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "refused"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "message"
+          ]
+        }
+      ]
+    },
+    "PluginLinkState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "connected"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "asOfMs": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "reconnecting"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "asOfMs"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "asOfMs": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "catchingUp"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "asOfMs"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "asOfMs": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "lost"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason",
+            "asOfMs"
+          ]
+        }
+      ]
+    },
+    "PluginLoadKind": {
+      "type": "string",
+      "enum": [
+        "first",
+        "older"
+      ]
+    },
+    "PluginOpenHitOutcome": {
+      "oneOf": [
+        {
+          "description": "One first-page load acknowledged with `load_token` receives the bounded first response.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "armed"
+            },
+            "loadToken": {
+              "type": "string"
+            },
+            "messageId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "loadToken",
+            "messageId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "depth": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "tooDeep"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "depth",
+            "limit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "PluginOpenHitRequest": {
+      "description": "Ask to open a hit in the transcript. Only hits at most 600 messages deep may be opened\n(`A16`); the shim arms one bounded first response for one native load. A hit whose depth\nthe search measured is refused up front past the limit; one without a measured depth is\narmed, and the Gateway's newest-through-hit read decides its depth at the fresh cut.",
+      "type": "object",
+      "properties": {
+        "depthAtCut": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hit": {
+          "$ref": "#/$defs/SearchHitRef"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "witnessedCutN": {
+          "description": "The cut the depth was measured at.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "hit"
+      ]
+    },
+    "PluginOpenHitResponse": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/PluginOpenHitOutcome"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "outcome"
+      ]
+    },
+    "PluginSearchHit": {
+      "type": "object",
+      "properties": {
+        "cut": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "depthAtCut": {
+          "description": "How deep the hit's message sat at `cut`; 1 is the newest. Absent when the source\nmeasured no depth (a Router search over the link).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hit": {
+          "$ref": "#/$defs/SearchHitRef"
+        },
+        "matchedField": {
+          "$ref": "#/$defs/SearchMatchedField"
+        },
+        "sessionId": {
+          "description": "The session the hit belongs to, which may differ from the session the search was\nasked from (a search over the link spans every readable session); its context and its\nopen are asked for in this session.",
+          "type": "string"
+        },
+        "snippet": {
+          "description": "Empty when the source sent no snippet for this hit.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "hit",
+        "matchedField",
+        "snippet"
+      ]
+    },
+    "PluginSearchOpenEvent": {
+      "description": "How a claimed search-open load ended, sent to the plugin as an event.",
+      "oneOf": [
+        {
+          "description": "The bounded first response holds every message down to the hit.",
+          "type": "object",
+          "properties": {
+            "hitDepth": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "opened"
+            },
+            "loadToken": {
+              "type": "string"
+            },
+            "messageId": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "sessionId",
+            "loadToken",
+            "messageId",
+            "hitDepth"
+          ]
+        },
+        {
+          "description": "The hit moved deeper than the limit at the fresh cut; an ordinary page was served.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "declinedTooDeep"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "loadToken": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "sessionId",
+            "loadToken",
+            "limit"
+          ]
+        },
+        {
+          "description": "The arm retired without opening (aborted load, expired arm or failed read).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "retired"
+            },
+            "loadToken": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "sessionId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "sessionId",
+            "loadToken",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "PluginSearchOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "hits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PluginSearchHit"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "hits"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "hits",
+            "truncated"
+          ]
+        },
+        {
+          "description": "A newer search replaced this one; its results are never shown.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "superseded"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "failed"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "PluginSearchRequest": {
+      "description": "One search as the user typed it. Each new query carries a larger `generation`; the shim\ncancels the older search and answers it as superseded.",
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "words": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "generation",
+        "words"
+      ]
+    },
+    "PluginSearchResponse": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "outcome": {
+          "$ref": "#/$defs/PluginSearchOutcome"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "generation",
+        "outcome"
+      ]
+    },
+    "PluginSessionDriving": {
+      "description": "Where the screen's commands for one session stand, and the turn the Router named as\nrunning in it (`R46`, `R48`). The plugin shows the state in its status bar and counts\ninterrupt presses only against `running_turn_id`.",
+      "type": "object",
+      "properties": {
+        "runningTurnId": {
+          "description": "The Router's own id for the running turn; absent while none runs or none is named yet\n(after a reconnect, until the observation names it again).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PluginDrivingState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "state"
+      ]
+    },
+    "PluginStaleEvent": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "refreshNow": {
+          "type": "boolean"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "reason",
+        "refreshNow"
+      ]
+    },
+    "PluginStatusRequest": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId"
+      ]
+    },
+    "PluginStatusResponse": {
+      "type": "object",
+      "properties": {
+        "approval": {
+          "$ref": "#/$defs/PluginApprovalState"
+        },
+        "driving": {
+          "description": "The driving of the session on the screen (M4), once the screen shows one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginSessionDriving"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "link": {
+          "$ref": "#/$defs/PluginLinkState"
+        },
+        "staleSessionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "link",
+        "approval",
+        "staleSessionIds"
+      ]
+    },
+    "PluginWitnessAckRequest": {
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "attachmentId": {
+          "type": "string"
+        },
+        "consumerId": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "groupId": {
+          "type": "string"
+        },
+        "historyId": {
+          "type": "string"
+        },
+        "linkId": {
+          "type": "string"
+        },
+        "loadToken": {
+          "description": "Present only when this first-page load is the one the search plugin started to open a\nhit: it claims that one-shot search-open arm (`R22`, `R37`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machineId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "groupId",
+        "sessionId",
+        "machineId",
+        "consumerId",
+        "linkId",
+        "attachmentId",
+        "historyId",
+        "generation",
+        "accepted"
+      ]
+    },
+    "PluginWitnessAckResponse": {
+      "type": "object",
+      "properties": {
+        "recorded": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "recorded"
+      ]
+    },
+    "PluginWitnessAnswerRequest": {
+      "type": "object",
+      "properties": {
+        "actualDigest": {
+          "type": "string"
+        },
+        "attachmentId": {
+          "type": "string"
+        },
+        "consumerId": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "groupId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "historyId": {
+          "type": "string"
+        },
+        "linkId": {
+          "type": "string"
+        },
+        "machineId": {
+          "type": "string"
+        },
+        "markerNonce": {
+          "type": "string"
+        },
+        "matched": {
+          "type": "boolean"
+        },
+        "rangeEnd": {
+          "type": "string"
+        },
+        "rangeStart": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "markerNonce",
+        "sessionId",
+        "machineId",
+        "consumerId",
+        "linkId",
+        "attachmentId",
+        "historyId",
+        "generation",
+        "rangeStart",
+        "rangeEnd",
+        "matched",
+        "actualDigest"
+      ]
+    },
+    "PluginWitnessAnswerResponse": {
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "accepted"
+      ]
+    },
+    "PluginWitnessBeginEvent": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "type": "string"
+        },
+        "consumerId": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "groupId": {
+          "type": "string"
+        },
+        "historyId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PluginLoadKind"
+        },
+        "linkId": {
+          "type": "string"
+        },
+        "machineId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "groupId",
+        "kind",
+        "sessionId",
+        "machineId",
+        "consumerId",
+        "linkId",
+        "attachmentId",
+        "historyId",
+        "generation"
+      ]
+    },
+    "PluginWitnessCheckEvent": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "type": "string"
+        },
+        "consumerId": {
+          "type": "string"
+        },
+        "expectDigest": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "groupId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "historyId": {
+          "type": "string"
+        },
+        "linkId": {
+          "type": "string"
+        },
+        "machineId": {
+          "type": "string"
+        },
+        "markerNonce": {
+          "type": "string"
+        },
+        "rangeEnd": {
+          "type": "string"
+        },
+        "rangeStart": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "markerNonce",
+        "sessionId",
+        "machineId",
+        "consumerId",
+        "linkId",
+        "attachmentId",
+        "historyId",
+        "generation",
+        "rangeStart",
+        "rangeEnd",
+        "expectDigest"
+      ]
+    },
+    "ProtocolErrorFrame": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "ReadPageArguments": {
+      "description": "The screen's request for one page of whole messages.",
+      "type": "object",
+      "properties": {
+        "maxBytes": {
+          "description": "The most item bytes the page may hold; the Gateway applies its own lower bound.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "messageLimit": {
+          "description": "The most whole messages the page may hold: 1..=200, or 1..=600 for `NewestThroughHit`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "selector": {
+          "$ref": "#/$defs/PageSelector"
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "selector",
+        "messageLimit",
+        "maxBytes"
+      ]
+    },
+    "ReadPageReply": {
+      "description": "How a page request ended.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ok"
+            },
+            "page": {
+              "$ref": "#/$defs/AssembledPage"
+            },
+            "target": {
+              "$ref": "#/$defs/SessionRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "page"
+          ]
+        },
+        {
+          "description": "The first whole message does not fit the byte budget; nothing of it is sent.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "messageTooLarge"
+            },
+            "limitBytes": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "neededBytes": {
+              "description": "At least this many bytes (adopted `ItemTooLarge.neededBytes`), saturating.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "target": {
+              "$ref": "#/$defs/SessionRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "neededBytes",
+            "limitBytes"
+          ]
+        },
+        {
+          "description": "The hit's message lies deeper than the request's message limit.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hitTooDeep"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "target": {
+              "$ref": "#/$defs/SessionRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "limit"
+          ]
+        },
+        {
+          "description": "The search hit's item was removed, or its history replaced, since the search.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hitExpired"
+            },
+            "target": {
+              "$ref": "#/$defs/SessionRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "startAgain"
+            },
+            "reason": {
+              "$ref": "#/$defs/StartAgainReason"
+            },
+            "target": {
+              "$ref": "#/$defs/SessionRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "target",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "RouterPublishedFollowFrame": {
+      "x-router-contract-ref": "FollowFrame"
+    },
+    "RouterPublishedItem": {
+      "x-router-contract-ref": "Item"
+    },
+    "SearchArguments": {
+      "description": "The reader's search over the sessions it may read.",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "description": "The most hits this page may hold: 1..=50.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "scope": {
+          "$ref": "#/$defs/SearchScope"
+        },
+        "words": {
+          "$ref": "#/$defs/SearchWords"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "words",
+        "limit"
+      ]
+    },
+    "SearchHit": {
+      "description": "One hit (adopted `SearchHit`). The Router's own hits carry no depth and no cut, and a\nsnippet only when the caller may see one; a source that measured them says so.",
+      "type": "object",
+      "properties": {
+        "cut": {
+          "description": "The cut the depth was measured at.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "depthAtCut": {
+          "description": "How deep the hit's message sat below the newest message at `cut`; 1 is the newest.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hit": {
+          "$ref": "#/$defs/SearchHitRef"
+        },
+        "matchedField": {
+          "$ref": "#/$defs/SearchMatchedField"
+        },
+        "snippet": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "hit",
+        "matchedField"
+      ]
+    },
+    "SearchHitRef": {
+      "description": "One item a search returned (adopted `SearchHitRef`): its history, stable id, fixed place,\nand the saved event whose body matched.",
+      "type": "object",
+      "properties": {
+        "historyId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/$defs/DecimalPosition"
+        },
+        "revision": {
+          "$ref": "#/$defs/DecimalPosition"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "historyId",
+        "itemId",
+        "place",
+        "revision"
+      ]
+    },
+    "SearchMatchedField": {
+      "description": "Which searched field of the item matched. A tool's output is never searched.",
+      "type": "string",
+      "enum": [
+        "userMessage",
+        "assistantText",
+        "toolRequest"
+      ]
+    },
+    "SearchReply": {
+      "description": "How a search ended.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "hits": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SearchHit"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "ok"
+            },
+            "truncated": {
+              "description": "More hits matched than this page holds.",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "hits",
+            "truncated"
+          ]
+        }
+      ]
+    },
+    "SearchScope": {
+      "description": "Which sessions a search covers: every session of the attached endpoint the caller may read.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointRef"
+            },
+            "kind": {
+              "type": "string",
+              "const": "workspace"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "endpoint"
+          ]
+        }
+      ]
+    },
+    "SearchWords": {
+      "type": "string",
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "x-maxUtf8Bytes": 4096
+    },
+    "SessionApprovalsArguments": {
+      "description": "The arguments of the `session_approvals_list` tool.",
+      "type": "object",
+      "properties": {
+        "target": {
+          "description": "The session whose waiting requests are read.",
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target"
+      ]
+    },
+    "SessionApprovalsReply": {
+      "description": "Central's waiting requests for one session, or why they cannot be read. An unreadable list\nis never reported as an empty one (`approvals/R15`).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayWaitingApproval"
+              }
+            },
+            "status": {
+              "type": "string",
+              "const": "ready"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "const": "unavailable"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "SessionBodyRangeArguments": {
+      "description": "The arguments of `session_command_body_range`.",
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "description": "A UUID the screen makes for this read, as for a command.",
+          "type": "string"
+        },
+        "request": {
+          "description": "The Router's body range request without `address` and `readVersion`.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "commandId",
+        "request"
+      ]
+    },
+    "SessionCommandArguments": {
+      "description": "The arguments of `session_command_submit` and `session_command_interrupt`.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The Router's command request without `address` and `readVersion`. Its `requestId` (a\nUUID made once by the screen before it sends) is the command's lasting id: the same id\nwith the same request is harmless, with another request is refused.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "target": {
+          "description": "The session the command drives.",
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "request"
+      ]
+    },
+    "SessionCommandOutcome": {
+      "description": "Where a command stands. The first five are final; the rest may still change, and only an\nanswer from the Router moves them: nothing is ever sent twice (R42).",
+      "oneOf": [
+        {
+          "description": "The Router saved it: its receipt's event number (a recorded refusal is a receipt too).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "onRecord"
+            },
+            "receipt": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "receipt"
+          ]
+        },
+        {
+          "description": "The Router found no receipt and retired the request: never admitted afterwards (R43).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notAdmitted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Refused before the Router: no effect exists.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "refused"
+            },
+            "reason": {
+              "$ref": "#/$defs/CommandRefusalCause"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "A prompt sent in pieces was cancelled before it was admitted (R49).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cancelled"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "A body range read the Router answered: its reply is `routerReply`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "read"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Saved here and not yet sent: it goes once the link is up.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "waiting"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "On the link, not yet answered.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "inFlight"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "A large prompt still being sent in pieces.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "staging"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Its fate is unknown (\"may have happened\"): ask its status.",
+          "type": "object",
+          "properties": {
+            "cause": {
+              "$ref": "#/$defs/UnknownCommandCause"
+            },
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cause"
+          ]
+        },
+        {
+          "description": "A status question is on the link.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "checkingStatus"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The Router cannot tell yet: ask again (R43).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cannotTellYet"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "No answer to the status question: shown as unknown (R43).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unreachable"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The gateway did not take the action; nothing was saved or sent.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notTaken"
+            },
+            "reason": {
+              "$ref": "#/$defs/CommandNotTakenReason"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "description": "The gateway holds no command with this id.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknownCommand"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "SessionCommandResult": {
+      "description": "Where one command stands when its call answers.",
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "description": "The command's lasting id.",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/SessionCommandOutcome"
+        },
+        "returnedText": {
+          "description": "The prompt's text for the composer (R44), when it is refused, not admitted, cancelled\nor still unknown at the call bound.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routerReply": {
+          "description": "The Router's own answer, as it gave it, when it gave one."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "commandId",
+        "outcome"
+      ]
+    },
+    "SessionCommandStatusArguments": {
+      "description": "The arguments of `session_command_status`.",
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "description": "The command's lasting id, as its request named it.",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "commandId"
+      ]
+    },
+    "SessionFocusArguments": {
+      "description": "The arguments of the `session_focus` tool.",
+      "type": "object",
+      "properties": {
+        "switchNumber": {
+          "description": "The screen's switch number for this switch: 1 or more, rising with every switch.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "target": {
+          "description": "The session the screen shows now.",
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "switchNumber"
+      ]
+    },
+    "SessionFocusResult": {
+      "description": "How the gateway took one switch.",
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "description": "True when this switch is now the one the gateway follows; false when a switch with\nthis number or a higher one was taken before it.",
+          "type": "boolean"
+        },
+        "currentSwitchNumber": {
+          "description": "The switch number the gateway follows after this call.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "accepted",
+        "currentSwitchNumber"
+      ]
+    },
+    "SessionPosition": {
+      "description": "A reader's exact place in a session (adopted `SessionPosition`): in a saved history that\noutlives a Router restart, or in one in-memory run that does not.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/DecimalPosition"
+            },
+            "historyId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "savedHistory"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "historyId",
+            "event"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/DecimalPosition"
+            },
+            "kind": {
+              "type": "string",
+              "const": "inMemoryRun"
+            },
+            "routerRunId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "routerRunId",
+            "event"
+          ]
+        }
+      ]
+    },
+    "SessionReadiness": {
+      "description": "Whether the session is running or only saved (adopted `SessionReadiness`). The saved head\nis the last committed event when inspect read it, not a promise that it is still the latest.",
+      "oneOf": [
+        {
+          "description": "An agent program is running the session; its saved history and live run can be read.",
+          "type": "object",
+          "properties": {
+            "historyId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "live"
+            },
+            "routerRunId": {
+              "type": "string"
+            },
+            "savedHead": {
+              "$ref": "#/$defs/DecimalPosition"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "historyId",
+            "savedHead",
+            "routerRunId"
+          ]
+        },
+        {
+          "description": "The session's history is saved and no agent program runs it. Reading never starts one.",
+          "type": "object",
+          "properties": {
+            "historyId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "savedNotLoaded"
+            },
+            "savedHead": {
+              "$ref": "#/$defs/DecimalPosition"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "historyId",
+            "savedHead"
+          ]
+        }
+      ]
+    },
+    "SessionRef": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "$ref": "#/$defs/EndpointRef"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "endpoint",
+        "sessionId"
+      ]
+    },
+    "SnapshotEndFrame": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/WireCursor"
+        }
+      },
+      "required": [
+        "cursor"
+      ]
+    },
+    "StartAgainReason": {
+      "description": "Why an authorized reader must take a fresh cut instead of continuing.",
+      "oneOf": [
+        {
+          "description": "The page pin is no longer held (closed, evicted or replaced by a fresh cut).",
+          "type": "string",
+          "const": "pinExpired"
+        },
+        {
+          "description": "The session history the reader named was replaced.",
+          "type": "string",
+          "const": "historyReplaced"
+        },
+        {
+          "description": "Too many unloaded items changed under this pin; the range must be re-read fresh.",
+          "type": "string",
+          "const": "rangeDirty"
+        },
+        {
+          "description": "The in-memory run the reader's position belongs to has ended (the Router's own reason).",
+          "type": "string",
+          "const": "runRestarted"
+        },
+        {
+          "description": "The session moved to another attachment generation (the Router's own reason).",
+          "type": "string",
+          "const": "attachmentChanged"
+        },
+        {
+          "description": "The Router never issued the position the reader named in this history (the Router's\nown reason).",
+          "type": "string",
+          "const": "positionUnknown"
+        }
+      ]
+    },
+    "StopReason": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "endTurn",
+            "maxTokens",
+            "maxTurnRequests",
+            "refusal",
+            "cancelled"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "unknown": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "unknown"
+          ]
+        }
+      ]
+    },
+    "TranscriptEvent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "inputId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "turnStarted"
+            },
+            "turnId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "turnId",
+            "inputId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "turnEnded"
+            },
+            "outcome": {
+              "$ref": "#/$defs/TurnOutcome"
+            },
+            "turnId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "turnId",
+            "outcome"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/TranscriptItem"
+            },
+            "kind": {
+              "type": "string",
+              "const": "itemStarted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "item"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/TranscriptItem"
+            },
+            "kind": {
+              "type": "string",
+              "const": "itemUpdated"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "item"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "itemId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "itemCompleted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "itemId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "resyncRequired"
+            },
+            "replayEpoch": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "replayEpoch"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/RouterPublishedItem"
+            },
+            "kind": {
+              "type": "string",
+              "const": "sessionItem"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "item"
+          ]
+        }
+      ]
+    },
+    "TranscriptItem": {
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TranscriptItemKind"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "itemId",
+        "kind"
+      ]
+    },
+    "TranscriptItemKind": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "userMessage"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agentMessage"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notice"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "TurnLostReason": {
+      "type": "string",
+      "enum": [
+        "providerRetired",
+        "providerTurnFailed",
+        "endNotObservable"
+      ]
+    },
+    "TurnOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ended"
+            },
+            "local_cause": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LocalCause"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "stop_reason": {
+              "$ref": "#/$defs/StopReason"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "stop_reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "lost"
+            },
+            "reason": {
+              "$ref": "#/$defs/TurnLostReason"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "UnknownCommandCause": {
+      "description": "Why a command's fate is unknown.",
+      "oneOf": [
+        {
+          "description": "The link dropped while it was on it.",
+          "type": "string",
+          "const": "linkDropped"
+        },
+        {
+          "description": "Its call passed the 10 second bound unanswered (A17).",
+          "type": "string",
+          "const": "callBoundPassed"
+        },
+        {
+          "description": "The daemon could not reach the Router.",
+          "type": "string",
+          "const": "routerUnavailable"
+        },
+        {
+          "description": "A prompt in pieces stopped before it was admitted.",
+          "type": "string",
+          "const": "stageAbandoned"
+        }
+      ]
+    },
+    "WireCursor": {
+      "type": "object",
+      "properties": {
+        "epoch": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "sequence"
+      ]
+    }
+  }
+}
