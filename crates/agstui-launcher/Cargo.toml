@@ -1,0 +1,22 @@
+[package]
+name = "agstui-launcher"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "agstui"
+path = "src/main.rs"
+
+[dependencies]
+local-peer-auth = { path = "../local-peer-auth" }
+rustix = { workspace = true, features = ["process", "fs", "net", "event", "termios"] }
+
+[dev-dependencies]
+hegel.workspace = true
+agentstudio-test-support.workspace = true
+tempfile = "3"

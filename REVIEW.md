@@ -80,6 +80,7 @@ generator is touched, `bun run packages/agentstudio-gateway-client/scripts/gener
 
 | Changed paths | Lenses | Proof gates |
 | --- | --- | --- |
+| `crates/agstui-launcher/**`, `crates/local-peer-auth/**` | High scrutiny for peer identity, entitlements, inherited FD 3, stream release and launcher size | Run `thin_launcher_policy` and `manifest_standards` in `workspace-architecture-check`, the relay Hegel and Bun integration tests, and `verify-thin-launcher.ts`. Require `initiative/D171` As-Built Trio Frontier Security Counsel before production cutover. |
 | `crates/agentstudio-gateway-contract/**` (incl. `contract/**`, `examples/export_contract.rs`) | Wire and contract types only: no IO, runtime or Tokio; closed shapes (`deny_unknown_fields`, closed kinds); exact `u64` positions; generated TS stays in step; layer leaf | Crate tests; `generate-contract.ts --check`; affected client/plugin `bun test`; Verifier journeys when wire behaviour changes |
 | `crates/agentstudio-gateway/**` | Unix HTTP gateway and fixture source: observation order and terminal rules, cancellation retires the source, bounded frames; Time rules R001–R003; layer above the contract only | Crate unit + Hegel suites; `verify-stage1-local-gateway.ts` when served behaviour changes |
 | `crates/agentstudio-test-support/**`, `**/*_test.rs`, `crates/*/tests/**` | Test layout and ownership (`AGENTS.md`); Hegel campaign reachability via `ReachTracker`; H1–H12; red/restore for changed guards | Affected suites; observed red for each changed guard |
@@ -103,8 +104,12 @@ generator is touched, `bun run packages/agentstudio-gateway-client/scripts/gener
 - **Source files.** Hand-written Rust/TypeScript files stay at or under 600
   physical lines; no single-word module files outside the toolchain entry
   points and the two pinned legacy paths in `source_file_policy.rs`.
-- **Lints.** Every crate inherits workspace lints; no `#[allow]`; every
-  `#[expect]` carries a true reason.
+- **Lints.** Require workspace inheritance everywhere except `local-peer-auth`
+  (TUI-D4 Option A, Owner Review ID `46630b90-db75-445c-a6ee-bc3c44c6c6d9`).
+  At that audited C boundary for macOS `LOCAL_PEERTOKEN` and `SecCode`, require
+  `unsafe_code = "deny"` and a reasoned `#[expect(unsafe_code, reason = "...")]`
+  per unsafe operation. Check all other Rust and Clippy lints against the
+  workspace with `manifest_standards.rs`. Reject `#[allow]` in every crate.
 - **Vendored OpenCode.** Untouched except as a reviewed pin bump.
 - **Signing.** Debug executables run signed (`scripts/tooling/cargo_debug_signing_runner.sh`).
 - **Hygiene.** Zero secrets, credential URIs, account IDs, private machine
