@@ -40,6 +40,7 @@ if [[ "$(uname -s)" != Darwin ]]; then
   exec "$@"
 fi
 
+readonly CACHE_VERSION="debug-runtime-v2"
 readonly DEVELOPER_ID_TEAM="974QD84WVC"
 
 debug_identifier_for() {
@@ -76,6 +77,7 @@ has_debug_identity() {
   signature="$(codesign -dv "$1" 2>&1)" || return 1
   grep -qx "Identifier=$2" <<<"${signature}" &&
     grep -qx "TeamIdentifier=${DEVELOPER_ID_TEAM}" <<<"${signature}" &&
+    grep -Eq 'flags=0x[0-9a-f]+\(([^,)]*,)*runtime([,)]|$)' <<<"${signature}" &&
     ! grep -qx "Signature=adhoc" <<<"${signature}" &&
     codesign --verify --strict "$1" 2>/dev/null
 }
@@ -119,7 +121,7 @@ sign_with_debug_identity() {
     return 0
   fi
   # Debug builds skip Apple's timestamp server so signing works offline.
-  if ! signing_output="$(codesign --force --sign "${signing_identity}" --identifier "${debug_identifier}" --timestamp=none "${signed_copy}" 2>&1)"; then
+  if ! signing_output="$(codesign --force --sign "${signing_identity}" --identifier "${debug_identifier}" --options runtime --timestamp=none "${signed_copy}" 2>&1)"; then
     rm -f "${signed_copy}"
     warn_unsigned "${executable}" "codesign failed: ${signing_output}"
     return 0
@@ -192,15 +194,22 @@ sign_profile_bins() {
   if [[ -n "${requested}" ]]; then
     printf '%s\0' "${requested}" >> "${sweep_listing}"
   fi
+  local cache_current=false
+  if [[ -f "${verified}" ]] && [[ "$(head -n 1 "${verified}")" == "${CACHE_VERSION}" ]]; then
+    cache_current=true
+  fi
+  echo "${CACHE_VERSION}" > "${sweep_verified}"
   while IFS= read -r -d '' candidate; do
     identity="$(file_identity "${candidate}")"
-    if [[ -f "${verified}" ]] && grep -Fqx -- "${identity} ${candidate}" "${verified}"; then
+    if [[ "${cache_current}" == true ]] && grep -Fqx -- "${identity} ${candidate}" "${verified}"; then
       echo "${identity} ${candidate}" >> "${sweep_verified}"
       continue
     fi
     sign_with_debug_identity "${candidate}" "$(debug_identifier_for "${candidate}")"
     if has_debug_identity "${candidate}" "$(debug_identifier_for "${candidate}")"; then
       echo "$(file_identity "${candidate}") ${candidate}" >> "${sweep_verified}"
+    else
+      warn_unsigned "${candidate}" "missing hardened debug signature"
     fi
   done < "${sweep_listing}"
   mv -f "${sweep_verified}" "${verified}"
@@ -212,6 +221,7 @@ if [[ "${1:-}" == "--sign-only" ]]; then
   shift
   for executable in "$@"; do
     sign_with_debug_identity "${executable}" "$(debug_identifier_for "${executable}")"
+    has_debug_identity "${executable}" "$(debug_identifier_for "${executable}")" || warn_unsigned "${executable}" "missing hardened debug signature"
   done
   exit 0
 fi

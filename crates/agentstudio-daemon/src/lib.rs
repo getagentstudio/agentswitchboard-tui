@@ -6,13 +6,21 @@
 //! `paired_timing` is the estimator the feels-local comparison (R41, D19)
 //! reports with; it lives here beside the link it times.
 
+#[cfg(capture_keylogs)]
+compile_error!("TLS key logging is prohibited");
+
+mod anchored_parent;
 pub mod authority_floor_ledger;
 pub mod central_authority_feed;
+mod central_authority_session;
 pub mod central_machine_link;
+pub mod central_person_authority_link;
 pub mod daemon_bridge_server;
 pub mod daemon_cli_config;
 pub mod machine_link_settings;
 pub mod paired_timing;
+pub mod person_authority_reconnect_plan;
+pub mod person_authority_settings;
 pub mod router_call_shapes;
 pub mod router_command_shapes;
 pub mod router_follow_frames;

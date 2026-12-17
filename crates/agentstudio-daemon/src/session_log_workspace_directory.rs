@@ -1,8 +1,11 @@
-//! Resolve one remote admission against the Router's last committed session binding.
+//! Discovery only until SEAM-3 supplies authenticated workspace bindings.
+//! Only staged fixtures may use this result for remote admission.
 //! Cache the connection only. A cached answer would outlive a change of workspace.
 
+use crate::anchored_parent::anchored_parent;
+use rusqlite::config::DbConfig;
+use rustix::fs::{AtFlags, FileType, statat};
 use std::fmt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -13,6 +16,7 @@ use workspace_capability_ticket::WorkspaceId;
 
 use crate::session_workspace_directory::SessionWorkspaceDirectory;
 
+/// Discovery-only view. Default daemon admission never uses this directory.
 pub struct SessionLogWorkspaceDirectory {
     path: PathBuf,
     connection: Mutex<Option<CachedReadOnlyConnection>>,
@@ -20,7 +24,7 @@ pub struct SessionLogWorkspaceDirectory {
 
 #[derive(PartialEq, Eq)]
 struct FileIdentity {
-    dev: u64,
+    dev: rustix::fs::Dev,
     ino: u64,
 }
 
@@ -53,13 +57,10 @@ impl SessionWorkspaceDirectory for SessionLogWorkspaceDirectory {
             .connection
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Ok(metadata) = std::fs::metadata(&self.path) else {
+        // A side open/close of the database would release SQLite's POSIX locks.
+        let Some((_parent, identity)) = file_identity(&self.path) else {
             *cache = None;
             return None;
-        };
-        let identity = FileIdentity {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
         };
         if cache
             .as_ref()
@@ -78,20 +79,40 @@ impl SessionWorkspaceDirectory for SessionLogWorkspaceDirectory {
     }
 }
 
+fn file_identity(path: &Path) -> Option<(std::os::fd::OwnedFd, FileIdentity)> {
+    let (parent, name) = anchored_parent(path).ok()?;
+    let stat = statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    if !FileType::from_raw_mode(stat.st_mode).is_file() {
+        return None;
+    }
+    let identity = FileIdentity {
+        dev: stat.st_dev,
+        ino: stat.st_ino,
+    };
+    Some((parent, identity))
+}
+
 impl CachedReadOnlyConnection {
     fn open(path: &Path, identity: FileIdentity) -> rusqlite::Result<Self> {
         let conn = Connection::open_with_flags(
             path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
-        conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 250;")?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+        conn.execute_batch(
+            "PRAGMA query_only = ON; PRAGMA busy_timeout = 250;
+            PRAGMA cell_size_check = ON; PRAGMA mmap_size = 0; PRAGMA temp_store = MEMORY;",
+        )?;
         Ok(Self { identity, conn })
     }
 
     fn lookup_workspace(&self, session_id: &str) -> rusqlite::Result<Option<WorkspaceId>> {
         // The log's unique key also names the endpoint. A bare agent id may match two rows.
         let mut statement = self.conn.prepare(
-            "SELECT workspace_id FROM session_headers WHERE agent_session_id = ?1 LIMIT 2",
+            "SELECT CASE WHEN length(CAST(workspace_id AS BLOB)) = 36 THEN workspace_id END FROM session_headers WHERE agent_session_id = ?1 LIMIT 2",
         )?;
         let mut rows = statement.query([session_id])?;
         let Some(row) = rows.next()? else {

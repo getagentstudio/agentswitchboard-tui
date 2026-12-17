@@ -44,7 +44,10 @@ fn test_support_requires_a_dev_edge() {
             id: "agentstudio-gateway-id".to_owned(),
             name: "agentstudio-gateway".to_owned(),
             manifest_path: "/workspace/agentstudio-gateway/Cargo.toml".into(),
+            features: Default::default(),
             dependencies: vec![ManifestDependency {
+                rename: None,
+                features: vec![],
                 name: "agentstudio-test-support".to_owned(),
                 kind,
             }],

@@ -56,7 +56,11 @@ fn insert(writer: &Connection, key: &str, id: &str, binding: Option<&str>) {
 #[test]
 fn missing_log_is_never_created_and_live_wal_commits_change_admission() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("session-log.sqlite");
+    let path = dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("session-log.sqlite");
     let directory = SessionLogWorkspaceDirectory::new(path.clone());
     let target = session("dynamic");
     assert_eq!(directory.workspace_of(&target), None);
@@ -85,6 +89,19 @@ fn missing_log_is_never_created_and_live_wal_commits_change_admission() {
 
     let guard = directory.connection.lock().unwrap();
     let conn = &guard.as_ref().unwrap().conn;
+    use rusqlite::config::DbConfig;
+    assert!(conn.db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE).unwrap());
+    assert!(
+        !conn
+            .db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA)
+            .unwrap()
+    );
+    for (query, value) in [("PRAGMA cell_size_check", 1), ("PRAGMA mmap_size", 0)] {
+        assert_eq!(
+            conn.query_row(query, [], |r| r.get::<_, i64>(0)).unwrap(),
+            value
+        );
+    }
     assert!(conn.is_readonly(rusqlite::MAIN_DB).unwrap());
     assert_eq!(
         conn.query_row("PRAGMA query_only", [], |row| row.get::<_, i64>(0))
@@ -101,7 +118,11 @@ fn missing_log_is_never_created_and_live_wal_commits_change_admission() {
 #[test]
 fn malformed_and_ambiguous_bindings_never_select_a_workspace() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("session-log.sqlite");
+    let path = dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("session-log.sqlite");
     let writer = create_log(&path);
     let directory = SessionLogWorkspaceDirectory::new(path);
     let target = session("shared");
@@ -130,8 +151,12 @@ fn malformed_and_ambiguous_bindings_never_select_a_workspace() {
 #[test]
 fn atomic_replacement_reopens_the_new_inode_and_removal_forgets_it() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("session-log.sqlite");
-    let replacement = dir.path().join("replacement");
+    let path = dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("session-log.sqlite");
+    let replacement = dir.path().canonicalize().unwrap().join("replacement");
     let directory = SessionLogWorkspaceDirectory::new(path.clone());
     let target = session("same");
     insert(&create_log(&path), "mac/a/same", "same", Some(FIRST));
@@ -153,8 +178,12 @@ fn atomic_replacement_reopens_the_new_inode_and_removal_forgets_it() {
 #[test]
 fn missing_table_and_corrupt_file_drop_the_connection_until_replacement() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("session-log.sqlite");
-    let replacement = dir.path().join("replacement");
+    let path = dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("session-log.sqlite");
+    let replacement = dir.path().canonicalize().unwrap().join("replacement");
     let directory = SessionLogWorkspaceDirectory::new(path.clone());
     let target = session("live");
     for bytes in [b"".as_slice(), b"invalid sqlite header and body"] {
@@ -166,5 +195,22 @@ fn missing_table_and_corrupt_file_drop_the_connection_until_replacement() {
         insert(&create_log(&replacement), "mac/a/live", "live", Some(FIRST));
         std::fs::rename(&replacement, &path).unwrap();
         assert_eq!(directory.workspace_of(&target), Some(workspace(FIRST)));
+    }
+}
+
+#[test]
+fn a_symlink_to_a_valid_log_or_parent_never_resolves() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("log");
+    insert(&create_log(&path), "key", "id", Some(FIRST));
+    symlink(&path, root.join("alias")).unwrap();
+    symlink(&root, root.join("parent")).unwrap();
+    for name in ["alias", "parent/log"] {
+        assert_eq!(
+            SessionLogWorkspaceDirectory::new(root.join(name)).workspace_of(&session("id")),
+            None
+        );
     }
 }

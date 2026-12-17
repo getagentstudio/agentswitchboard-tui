@@ -27,10 +27,13 @@ use workspace_capability_ticket::{
 use workspace_ids::TicketAuthoritySyncId;
 
 use super::*;
+use crate::central_authority_feed::FeedViolation;
 use crate::central_authority_feed::tests::{
     membership, person, push, ready, v7_text, whole_snapshot, workspace,
 };
 use crate::machine_link_settings::{MachineBearerToken, MachineLinkUrl};
+use central_link_protocol::{DataFrame, FrameDirection, LinkFrame, decode_text, encode_text};
+use futures_util::{SinkExt as _, StreamExt as _};
 
 const TOKEN: &str = "machine-token.abc-123";
 const ROTATED: &str = "machine-token.def-456";

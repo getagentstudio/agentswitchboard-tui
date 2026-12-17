@@ -9,7 +9,15 @@ autotests = false
 [lints]
 workspace = true
 
+[features]
+default = []
+staged-authority = []
+staged-bearer-file = ["staged-authority"]
+
 [dependencies]
+aws-lc-rs.workspace = true
+rustix.workspace = true
+zeroize.workspace = true
 agentstudio-link-core = { path = "../agentstudio-link-core" }
 agentstudio-link-quiche = { path = "../agentstudio-link-quiche" }
 agentstudio-link-wire = { path = "../agentstudio-link-wire" }
@@ -38,12 +46,9 @@ tokio.workspace = true
 agentstudio-gateway = { path = "../agentstudio-gateway" }
 agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
 agentstudio-test-support.workspace = true
-aws-lc-rs.workspace = true
 # The CLI e2e's stand-in Central builds its call replies in their envelope.
 fleet-rpc.workspace = true
 hegel.workspace = true
-# The CLI e2e signals the daemon process (SIGHUP, SIGTERM) without unsafe.
-rustix.workspace = true
 switchboard-session-payloads.workspace = true
 tempfile = "3"
 tokio-util.workspace = true

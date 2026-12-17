@@ -3,6 +3,7 @@
 
 mod cargo_metadata_model;
 mod crate_layers;
+mod feature_policy;
 mod manifest_standards;
 mod module_cycles;
 mod source_file_limits;
