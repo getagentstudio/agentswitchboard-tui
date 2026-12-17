@@ -45,7 +45,7 @@ use crate::remote::gateway_reconnect_plan::{
 use crate::remote::link_session_addresses::{LinkSessionAddresses as _, ReplaceableLinkSessions};
 use crate::remote::link_session_source::LinkSessionSource;
 use crate::remote::person_link_session_list::PersonLinkSessionList;
-use crate::remote::person_link_settings::{PersonBearerToken, PersonLinkUrl};
+use crate::remote::person_link_settings::{PersonLinkUrl, PersonUpgradeCredentialProvider};
 use crate::remote::person_link_ticket_refresh::{TicketScope, keep_ticket_fresh};
 use crate::remote::remote_cli_config::{
     GatewayTicketSource, RemoteLinkConfigError, RemoteLinkLaunch, read_remote_link_config,
@@ -126,9 +126,10 @@ enum TicketMode<Central> {
     ConfigFile(watch::Sender<WorkspaceTicketBytes>),
 }
 
+type PendingProvider = std::sync::Mutex<Option<Box<dyn PersonUpgradeCredentialProvider>>>;
 struct CentralRefresh {
     url: PersonLinkUrl,
-    updates: watch::Sender<(u64, Option<PersonBearerToken>)>,
+    updates: watch::Sender<PendingProvider>,
     _reloader: OwnedTask,
     _refreshing: OwnedTask,
 }
@@ -148,10 +149,10 @@ impl TicketMode<CentralRefresh> {
                     return Err(ReloadRefusal::CentralTarget);
                 }
                 live_peer.reload(peer, wake)?;
-                let seq = refresh.updates.borrow().0.wrapping_add(1);
-                if refresh.updates.send((seq, Some(settings.bearer))).is_ok() {
-                    eprintln!("gateway-central-bearer-reload-queued");
-                }
+                refresh
+                    .updates
+                    .send_replace(std::sync::Mutex::new(Some(settings.provider)));
+                eprintln!("gateway-central-bearer-reload-queued");
             }
             (Self::ConfigFile(tx), GatewayTicketSource::ConfigFile(ticket)) => {
                 live_peer.reload(peer, wake)?;
@@ -359,7 +360,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             server = server.with_central_session_list(list);
             let (refresh_now, refresh_rings) = mpsc::channel(1);
             let (reload_tx, reload_rx) =
-                watch::channel::<(u64, Option<PersonBearerToken>)>((0, None));
+                watch::channel::<PendingProvider>(std::sync::Mutex::new(None));
             let reloader = OwnedTask(tokio::spawn(run_central_bearer_reloader(
                 reader.client.clone(),
                 reload_rx,
@@ -434,14 +435,18 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
 /// Newer requests replace pending ones while the gateway keeps serving.
 async fn run_central_bearer_reloader(
     client: Arc<CentralPersonLinkClient>,
-    mut updates: watch::Receiver<(u64, Option<PersonBearerToken>)>,
+    mut updates: watch::Receiver<PendingProvider>,
     refresh_now: mpsc::Sender<()>,
     reconnect_wake: watch::Sender<u64>,
 ) {
     while updates.changed().await.is_ok() {
-        let next = updates.borrow_and_update().1.clone();
-        if let Some(bearer) = next {
-            if client.update_bearer(bearer).await {
+        let next = updates
+            .borrow_and_update()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(provider) = next {
+            if client.update_provider(provider).await {
                 eprintln!("gateway-central-bearer-reloaded");
             }
             let _ = refresh_now.try_send(());

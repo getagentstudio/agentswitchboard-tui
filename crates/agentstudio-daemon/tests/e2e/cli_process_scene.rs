@@ -148,16 +148,21 @@ impl CliProcessScene {
         // Owner-private, short enough for a Unix socket path.
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let identity =
-            MlDsa65DaemonIdentity::generate(directory.path(), "agentstudio-daemon").unwrap();
         let daemon_config = DaemonCliConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
             router: router.address,
             machine_id: uuid_of(*central.machine.as_bytes()),
             organization_id: uuid_of(*central.organization.as_bytes()),
             serving_generation: 1,
-            cert_pem_path: identity.tls_files().certificate.clone(),
-            key_pem_path: identity.tls_files().private_key.clone(),
+            cert_pem_path: None,
+            key_pem_path: None,
+            peer_public_key_out: Some(
+                directory
+                    .path()
+                    .canonicalize()
+                    .unwrap()
+                    .join("daemon-peer.pub.json"),
+            ),
             central_authority_link: None,
             central_person_authority_link: None,
             key_set_generation: Some(1),
@@ -186,8 +191,10 @@ impl CliProcessScene {
             .unwrap();
 
         let pinned_key = match pinned {
-            PinnedKey::Daemons => identity.raw_public_key().to_vec(),
-            PinnedKey::Another => MlDsa65DaemonIdentity::generate(directory.path(), "impostor")
+            PinnedKey::Daemons => {
+                crate::signed_process::diagnostic_key(directory.path(), daemon_address, 1, &central)
+            }
+            PinnedKey::Another => MlDsa65DaemonIdentity::generate_ephemeral()
                 .unwrap()
                 .raw_public_key()
                 .to_vec(),

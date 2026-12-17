@@ -1,3 +1,4 @@
+#![cfg(feature = "staged-authority")]
 //! The approval source over a real loopback Person-Link: the screen's session is joined to
 //! Central's session id, each waiting request is read in full with `approvals/R20` applied, an
 //! answer replays under its operation id, and an unreachable Central is never an empty list.

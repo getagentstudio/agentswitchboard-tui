@@ -14,6 +14,7 @@ workspace = true
 test-support = []
 
 [dependencies]
+zeroize.workspace = true
 agentstudio-link-core = { path = "../agentstudio-link-core" }
 agentstudio-link-wire = { path = "../agentstudio-link-wire" }
 aws-lc-rs.workspace = true
@@ -34,17 +35,21 @@ tempfile = "3"
 turmoil.workspace = true
 
 [[bin]]
+required-features = ["test-support"]
 name = "link-gateway-peer"
 path = "src/bin/link_gateway_peer.rs"
 
 [[bin]]
+required-features = ["test-support"]
 name = "link-daemon-peer"
 path = "src/bin/link_daemon_peer.rs"
 
 [[test]]
+required-features = ["test-support"]
 name = "integration"
 path = "tests/integration/main.rs"
 
 [[test]]
+required-features = ["test-support"]
 name = "e2e"
 path = "tests/e2e/main.rs"

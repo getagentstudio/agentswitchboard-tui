@@ -38,10 +38,16 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Workspace tests (includes source-file, layer, manifest and test-support checks)
         run: cargo nextest run --workspace --locked
-      - name: Staged daemon and synthetic CLI journeys
+      - name: Link simulations and signed peer fixtures
+        run: |
+          cargo clippy -p agentstudio-link-quiche --features test-support --all-targets --locked -- -D warnings
+          cargo nextest run -p agentstudio-link-quiche --features test-support --locked
+      - name: Staged daemon/gateway and synthetic CLI journeys
         run: |
           cargo clippy -p agentstudio-daemon --features staged-bearer-file --all-targets --locked -- -D warnings
           cargo nextest run -p agentstudio-daemon --features staged-bearer-file --locked
+          cargo clippy -p agentstudio-gateway --features staged-bearer-file --all-targets --locked -- -D warnings
+          cargo nextest run -p agentstudio-gateway --features staged-bearer-file --locked
       - name: Module-cycle ratchet
         run: cargo nextest run -p workspace-architecture-check --run-ignored only --locked
       - name: Dependency policy

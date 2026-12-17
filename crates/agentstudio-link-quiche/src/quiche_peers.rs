@@ -14,11 +14,15 @@ use agentstudio_link_wire::{ConnectionNumber, WorkspaceTicketBytes};
 use futures_util::StreamExt;
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
+#[cfg(any(test, feature = "test-support"))]
+use tokio_quiche::QuicResult;
 use tokio_quiche::metrics::DefaultMetrics;
+#[cfg(any(test, feature = "test-support"))]
 use tokio_quiche::quic::connect_with_config;
-use tokio_quiche::settings::{CertificateKind, Hooks, TlsCertificatePaths};
+use tokio_quiche::settings::Hooks;
+#[cfg(any(test, feature = "test-support"))]
 use tokio_quiche::socket::Socket;
-use tokio_quiche::{ConnectionParams, QuicResult, listen};
+use tokio_quiche::{ConnectionParams, listen};
 
 use crate::daemon_authority::DaemonAuthority;
 use crate::daemon_link::{
@@ -28,15 +32,18 @@ use crate::daemon_link::{
 use crate::gateway_link::{GatewayLink, GatewayStats};
 use crate::link_clock::{LinkClock, instant_at_unix_ms};
 use crate::link_transport::LinkTransport;
+use crate::ml_dsa_identity::MlDsa65DaemonIdentity;
 use crate::negative_controls::NegativeControls;
 use crate::output_queue::GatewayOutputs;
 use crate::peer_directory_feed::PeerDirectory;
 use crate::peer_errors::PeerError;
 use crate::quiche_app::{LinkQuicApp, LinkSide};
 use crate::shim_messages::GatewayCommand;
-use crate::tls_identity_files::TlsIdentityFiles;
+use crate::tls_pin_hook::{DaemonTlsHook, unread_paths};
 use crate::tls_pin_hook::{HandshakeProof, PresentationRefusal};
+use crate::transport_settings::LinkEndpointRole;
 use crate::transport_settings::{EffectiveQuicheConfigReceipt, WindowProfile, link_quic_settings};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -267,7 +274,11 @@ pub struct DaemonHandle {
 }
 
 impl DaemonHandle {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(source: Arc<Mutex<dyn ScriptedSource>>, controls: NegativeControls) -> Self {
+        Self::create(source, controls)
+    }
+    fn create(source: Arc<Mutex<dyn ScriptedSource>>, controls: NegativeControls) -> Self {
         let (wake, _) = watch::channel(0);
         Self {
             queues: Arc::new(Mutex::new(Vec::new())),
@@ -291,7 +302,7 @@ impl DaemonHandle {
     ) -> Self {
         Self {
             ticket_authority: Some((authority, serving_generation)),
-            ..Self::new(source, controls)
+            ..Self::create(source, controls)
         }
     }
 
@@ -332,6 +343,7 @@ impl DaemonHandle {
                 link,
                 handle: self.clone(),
                 commands,
+                admission: None,
             },
             self.wake.subscribe(),
         )
@@ -343,78 +355,14 @@ pub struct DaemonSide {
     link: DaemonLink,
     handle: DaemonHandle,
     commands: Arc<Mutex<VecDeque<DaemonCommand>>>,
+    admission: Option<ConnectionAdmission>,
 }
 
 impl DaemonSide {
     fn publish_stats(&self) {
         let mut stats = lock(&self.handle.stats);
         let current = self.link.stats();
-        stats.tracked_bytes = current.tracked_bytes;
-        stats.peak_tracked_bytes = stats.peak_tracked_bytes.max(current.peak_tracked_bytes);
-        stats.refused_versions = stats.refused_versions.max(current.refused_versions);
-        stats.refused_commands = stats.refused_commands.max(current.refused_commands);
-        stats.command_calls_taken = stats.command_calls_taken.max(current.command_calls_taken);
-        stats.command_pieces_taken = stats.command_pieces_taken.max(current.command_pieces_taken);
-        stats.commands_refused_at_admission = stats
-            .commands_refused_at_admission
-            .max(current.commands_refused_at_admission);
-        stats.command_replies_written = stats
-            .command_replies_written
-            .max(current.command_replies_written);
-        stats.stale_frames_dropped = stats.stale_frames_dropped.max(current.stale_frames_dropped);
-        stats.follows_cut_off = stats.follows_cut_off.max(current.follows_cut_off);
-        stats.follows_opened = stats.follows_opened.max(current.follows_opened);
-        stats.live_events_taken = stats.live_events_taken.max(current.live_events_taken);
-        stats.largest_history_write = stats
-            .largest_history_write
-            .max(current.largest_history_write);
-        stats.history_bytes_offered = stats
-            .history_bytes_offered
-            .max(current.history_bytes_offered);
-        // Each connection's side counts its own pages: the handle keeps the
-        // largest count per request and every finish any side made.
-        for (request, accepted) in &current.history_bytes_accepted {
-            let kept = stats.history_bytes_accepted.entry(*request).or_insert(0);
-            *kept = (*kept).max(*accepted);
-        }
-        for finish in &current.page_finishes {
-            if !stats.page_finishes.contains(finish) {
-                stats.page_finishes.push(*finish);
-            }
-        }
-        while stats.history_bytes_accepted.len() > PAGE_RECORDS_KEPT {
-            stats.history_bytes_accepted.pop_first();
-        }
-        let excess = stats.page_finishes.len().saturating_sub(PAGE_RECORDS_KEPT);
-        stats.page_finishes.drain(..excess);
-        stats.offered_order = current.offered_order.clone();
-        stats.history_writes_unrecorded = current.history_writes_unrecorded;
-        // What the side publishing now holds, not a high-water mark.
-        stats.streams_held = current.streams_held;
-        stats.page_sessions_held = current.page_sessions_held;
-        if current.applied_switch.is_some() {
-            stats.applied_switch = current.applied_switch;
-        }
-        stats.tickets_accepted = stats.tickets_accepted.max(current.tickets_accepted);
-        stats.tickets_refused = stats.tickets_refused.max(current.tickets_refused);
-        stats.last_ticket_refusal = current.last_ticket_refusal.or(stats.last_ticket_refusal);
-        stats.streams_refused_by_ticket = stats
-            .streams_refused_by_ticket
-            .max(current.streams_refused_by_ticket);
-        stats.reads_refused_at_admission = stats
-            .reads_refused_at_admission
-            .max(current.reads_refused_at_admission);
-        stats.reads_cut_at_release = stats.reads_cut_at_release.max(current.reads_cut_at_release);
-        stats.last_peer_close_code = current.last_peer_close_code.or(stats.last_peer_close_code);
-        stats.frames_refused = stats.frames_refused.max(current.frames_refused);
-        if current.last_frame_refusal.is_some() {
-            stats.last_frame_refusal = current.last_frame_refusal.clone();
-        }
-        stats.reads_admitted = stats.reads_admitted.max(current.reads_admitted);
-        stats.live_bytes_accepted = stats.live_bytes_accepted.max(current.live_bytes_accepted);
-        stats.last_ticket_connection = current
-            .last_ticket_connection
-            .or(stats.last_ticket_connection);
+        stats.merge_connection(current, PAGE_RECORDS_KEPT);
     }
 }
 
@@ -443,85 +391,162 @@ impl LinkSide for DaemonSide {
         let source = self.handle.source.clone();
         let mut source = lock(&source);
         self.link.connection_closed(&mut *source);
+        drop(source);
+        self.prune_queue();
     }
 
     fn next_wake_at(&self) -> Option<agentstudio_link_core::LinkInstant> {
-        // A read's ticket expiry cuts it on time with no packet or command.
-        let (authority, _) = self.handle.ticket_authority.as_ref()?;
-        let expiry = self.link.earliest_read_expiry_unix_ms()?;
-        Some(instant_at_unix_ms(&**authority.clock(), expiry))
+        self.admission_deadline()
+            .into_iter()
+            .chain(self.read_expiry())
+            .min()
+    }
+
+    fn wanted(&self) -> bool {
+        !self.admission.as_ref().is_some_and(|a| {
+            *a.stop.borrow()
+                || self
+                    .admission_deadline()
+                    .is_some_and(|deadline| a.clock.now().has_reached(deadline))
+        })
     }
 
     fn close_request(&self) -> Option<u64> {
         self.link.ticket_close_code()
     }
-
     fn on_peer_closed(&mut self, application_code: u64) {
         lock(&self.handle.stats).last_peer_close_code = Some(application_code);
     }
 }
+impl DaemonSide {
+    fn prune_queue(&self) {
+        lock(&self.handle.queues).retain(|queue| {
+            queue.strong_count() > 0 && !std::ptr::eq(queue.as_ptr(), Arc::as_ptr(&self.commands))
+        });
+    }
+    fn admission_deadline(&self) -> Option<agentstudio_link_core::LinkInstant> {
+        let admission = self.admission.as_ref()?;
+        (self.handle.ticket_authority.is_some() && self.link.stats().tickets_accepted == 0)
+            .then_some(admission.deadline)
+    }
+    fn read_expiry(&self) -> Option<agentstudio_link_core::LinkInstant> {
+        // A read's ticket expiry cuts it on time with no packet or command.
+        let (authority, _) = self.handle.ticket_authority.as_ref()?;
+        let expiry = self.link.earliest_read_expiry_unix_ms()?;
+        Some(instant_at_unix_ms(&**authority.clock(), expiry))
+    }
+}
+impl Drop for DaemonSide {
+    fn drop(&mut self) {
+        self.prune_queue();
+    }
+}
 
-/// A running daemon listener.
+struct ConnectionAdmission {
+    _permit: OwnedSemaphorePermit,
+    stop: watch::Receiver<bool>,
+    clock: Arc<dyn LinkClock>,
+    deadline: agentstudio_link_core::LinkInstant,
+}
+
+pub const MAX_ACTIVE_QUIC_CONNECTIONS: usize = 32;
+
 pub struct DaemonServer {
     pub local_addr: SocketAddr,
     pub receipt: EffectiveQuicheConfigReceipt,
+    stop: watch::Sender<bool>,
+    accept: tokio::task::JoinHandle<()>,
+    wake: Arc<watch::Sender<u64>>,
 }
 
-/// Binds the daemon on `bind` and serves every connection that arrives, each
-/// binding timing its own schedule on `clock`.
+impl DaemonServer {
+    fn stop_admission(&self) {
+        self.stop.send_replace(true);
+        self.wake.send_modify(|count| *count += 1);
+    }
+    pub async fn shutdown(mut self) {
+        self.stop_admission();
+        let _ = (&mut self.accept).await;
+    }
+}
+impl Drop for DaemonServer {
+    fn drop(&mut self) {
+        self.stop_admission();
+        self.accept.abort();
+    }
+}
 pub async fn start_daemon(
     bind: SocketAddr,
     profile: WindowProfile,
     handle: DaemonHandle,
-    identity: &TlsIdentityFiles,
+    identity: &MlDsa65DaemonIdentity,
     clock: Arc<dyn LinkClock>,
 ) -> Result<DaemonServer, PeerError> {
+    let hook = DaemonTlsHook::new(identity)?;
     let socket = UdpSocket::bind(bind).await?;
     let local_addr = socket.local_addr()?;
-    let settings = link_quic_settings(profile);
+    let settings = link_quic_settings(profile, LinkEndpointRole::DaemonListener { bind });
     let receipt = EffectiveQuicheConfigReceipt::read(profile, &settings);
-    let certificate = identity.certificate.to_string_lossy().into_owned();
-    let private_key = identity.private_key.to_string_lossy().into_owned();
     let params = ConnectionParams::new_server(
         settings,
-        TlsCertificatePaths {
-            cert: &certificate,
-            private_key: &private_key,
-            kind: CertificateKind::X509,
+        unread_paths(),
+        Hooks {
+            connection_hook: Some(Arc::new(hook)),
         },
-        Hooks::default(),
     );
-    let mut streams = listen([socket], params, DefaultMetrics)?;
-    let mut accepted = streams
+    let mut accepted = listen([socket], params, DefaultMetrics)?
         .pop()
         .ok_or_else(|| PeerError::Quic("no listener stream".to_owned()))?;
-    tokio::spawn(async move {
-        while let Some(connection) = accepted.next().await {
-            let Ok(connection) = connection else {
+    let (stop, mut stopping) = watch::channel(false);
+    let wake = handle.wake.clone();
+    let accept = tokio::spawn(async move {
+        let slots = Arc::new(Semaphore::new(MAX_ACTIVE_QUIC_CONNECTIONS));
+        loop {
+            let connection = tokio::select! {
+                biased;
+                _=stopping.changed()=>break,
+                next=accepted.next()=>match next{Some(connection)=>connection,None=>break},
+            };
+            let Ok(connection) = connection else { continue };
+            let Ok(permit) = slots.clone().try_acquire_owned() else {
+                lock(&handle.stats).connections_refused_at_capacity += 1;
                 continue;
             };
-            let (side, wake) = handle.side();
+            let (mut side, wake) = handle.side();
+            side.admission = Some(ConnectionAdmission {
+                _permit: permit,
+                stop: stopping.clone(),
+                clock: clock.clone(),
+                deadline: clock.now().after(std::time::Duration::from_secs(5)),
+            });
             let mut app = LinkQuicApp::new(side, wake, clock.clone());
             if let Some(authority_wake) = handle.authority_wake() {
                 app = app.with_authority_wake(authority_wake);
             }
             let _running = connection.start(app);
         }
+        drop(accepted);
+        let _drained = slots
+            .acquire_many(u32::try_from(MAX_ACTIVE_QUIC_CONNECTIONS).unwrap_or(u32::MAX))
+            .await;
     });
     Ok(DaemonServer {
         local_addr,
         receipt,
+        stop,
+        accept,
+        wake,
     })
 }
-
 /// Dials the daemon at `daemon` for the gateway's next connection.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn connect_gateway(
     handle: &GatewayHandle,
     daemon: SocketAddr,
     profile: WindowProfile,
 ) -> Result<(ConnectionNumber, EffectiveQuicheConfigReceipt), PeerError> {
     let number = handle.dial().ok_or(PeerError::DialRefused)?;
-    let settings = link_quic_settings(profile);
+    let settings = link_quic_settings(profile, LinkEndpointRole::GatewayDialer);
     let receipt = EffectiveQuicheConfigReceipt::read(profile, &settings);
     let result: QuicResult<_> = async {
         let bind: SocketAddr = if daemon.is_ipv6() {
@@ -532,11 +557,17 @@ pub async fn connect_gateway(
         let socket = UdpSocket::bind(bind).await?;
         socket.connect(daemon).await?;
         let socket: Socket<_, _> = Socket::try_from(socket)?;
-        let params = ConnectionParams::new_client(settings, None, Hooks::default());
+        let params = ConnectionParams::new_client(
+            settings,
+            Some(unread_paths()),
+            Hooks {
+                connection_hook: Some(Arc::new(crate::tls_pin_hook::UnpinnedHook::new()?)),
+            },
+        );
         let (side, wake) = handle.side_for(number);
         connect_with_config(
             socket,
-            Some("localhost"),
+            None,
             &params,
             LinkQuicApp::new(side, wake, handle.clock.clone()),
         )
@@ -551,3 +582,7 @@ pub async fn connect_gateway(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "quiche_peers_test.rs"]
+mod tests;

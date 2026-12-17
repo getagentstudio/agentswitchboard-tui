@@ -64,6 +64,7 @@ async fn v15_the_proved_key_the_160_workspace_ticket_and_the_read_share_one_conn
     assert_eq!(proved_on, dial.connection);
     assert_eq!(accepted_on, dial.connection);
     assert_eq!(read_on, dial.connection);
+    assert!(proof.tls_1_3);
     assert_eq!(proof.tls_version, "TLSv1.3");
     assert!(proof.established && !proof.in_early_data && !proof.session_reused);
     assert!(
@@ -397,4 +398,19 @@ async fn v15_ungranted_unknown_and_local_only_sessions_end_alike_with_no_router_
     assert_eq!(ends, vec![not_admitted; 4]);
     assert_eq!(scene.daemon.attempted_reads(), 0);
     assert_eq!(scene.daemon.handle.stats().reads_refused_at_admission, 4);
+}
+
+#[tokio::test]
+async fn shutdown_drains_a_live_introduced_connection() {
+    let mut scene = Scene::start(router(), NegativeControls::none()).await;
+    scene.connected().await;
+    let address = scene.daemon.address;
+    scene.daemon.server.take().unwrap().shutdown().await;
+    scene
+        .gateway
+        .wait_until("gateway saw shutdown", || {
+            scene.gateway.handle.current_connection().is_none()
+        })
+        .await;
+    let _bound = tokio::net::UdpSocket::bind(address).await.unwrap();
 }

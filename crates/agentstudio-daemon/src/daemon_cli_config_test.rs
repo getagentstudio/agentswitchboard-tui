@@ -26,8 +26,9 @@ fn config() -> DaemonCliConfig {
         machine_id: v7(0x41, 0),
         organization_id: v7(0x31, 0),
         serving_generation: 3,
-        cert_pem_path: "/private/daemon.crt".into(),
-        key_pem_path: "/private/daemon.key".into(),
+        cert_pem_path: None,
+        key_pem_path: None,
+        peer_public_key_out: None,
         central_authority_link: None,
         central_person_authority_link: None,
         key_set_generation: Some(9),
@@ -265,14 +266,14 @@ fn an_unknown_field_is_refused() {
 #[test]
 fn a_relative_identity_path_is_refused() {
     let mut relative = central_link_config();
-    relative.key_pem_path = "daemon.key".into();
+    relative.peer_public_key_out = Some("daemon-peer.pub.json".into());
 
     let refused = parse_daemon_config(&text(&relative));
 
     assert!(matches!(
         refused,
         Err(DaemonConfigError::PathNotAbsolute {
-            field: "key_pem_path"
+            field: "peer_public_key_out"
         })
     ));
 }
@@ -436,4 +437,17 @@ fn default_build_rejects_all_file_authority_and_has_no_session_bindings() {
         .unwrap()
         .bearer_file = Some("/fixture/token".into());
     refused(&input, "central_person_authority_link.bearer_file");
+}
+
+#[test]
+fn disk_identity_is_retired_even_for_absolute_paths() {
+    for name in ["cert_pem_path", "key_pem_path"] {
+        let mut input = serde_json::to_value(central_link_config()).unwrap();
+        for path in ["daemon.key", "/private/daemon.key"] {
+            input[name] = path.into();
+            assert!(
+                matches!(parse_daemon_config(&input.to_string()),Err(DaemonConfigError::DiskIdentityRetired{field}) if field==name)
+            );
+        }
+    }
 }

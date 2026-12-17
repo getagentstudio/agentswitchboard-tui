@@ -2,9 +2,11 @@
 //! asked for until the clock reaches it, then Central's new ticket is presented; an asked-for
 //! refresh presents one at once.
 
+#[cfg(feature = "staged-authority")]
 use agentstudio_link_quiche::ManualLinkClock;
 
 use super::*;
+#[cfg(feature = "staged-authority")]
 use crate::remote::central_person_link::tests::{
     AfterReply, FakePersonCentral, MACHINE, answers, bounded,
 };
@@ -69,6 +71,7 @@ fn a_ticket_already_expired_on_this_clock_waits_the_retry_delay() {
     assert_eq!(due, START_MS + RETRY_AFTER_MS);
 }
 
+#[cfg(feature = "staged-authority")]
 #[tokio::test]
 async fn a_fresh_ticket_is_presented_when_its_refresh_comes_due_and_again_when_asked_for() {
     // Arrange: the first ticket expires 300 s from the start, so its refresh is due at 270 s.
@@ -119,6 +122,7 @@ async fn a_fresh_ticket_is_presented_when_its_refresh_comes_due_and_again_when_a
     assert_eq!(central.calls().len(), 2);
 }
 
+#[cfg(feature = "staged-authority")]
 #[tokio::test]
 async fn a_ticket_that_is_already_due_waits_the_retry_delay_instead_of_asking_again_at_once() {
     // Arrange: Central's tickets expire before this clock's now (this Mac's clock ahead of

@@ -1,5 +1,5 @@
 //! The `agentstudio-daemon` launch config (gw/DEL-02 CLI wiring): one JSON file naming where
-//! the daemon listens, the Router it bridges to, its identity files, and where the ticket
+//! the daemon listens, the Router it bridges to, its optional public diagnostic, and where the ticket
 //! authority it checks every read against comes from.
 //!
 //! Central's Machine-Link and Person-Link are mutually exclusive. Static keys,
@@ -50,8 +50,12 @@ pub struct DaemonCliConfig {
     pub organization_id: Uuid,
     /// The identity generation the daemon's certificate carries.
     pub serving_generation: u64,
-    pub cert_pem_path: PathBuf,
-    pub key_pem_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_pem_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_pem_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_public_key_out: Option<PathBuf>,
     /// Central's Machine-Link, whose ticket authority feed the daemon reads live. Given, the
     /// three static authority fields below are absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,8 +174,7 @@ pub struct DaemonLaunch {
     pub machine_id: MachineId,
     pub organization_id: OrganizationId,
     pub serving_generation: u64,
-    pub certificate: PathBuf,
-    pub private_key: PathBuf,
+    pub peer_public_key_out: Option<PathBuf>,
     pub authority: DaemonAuthoritySource,
     pub session_workspaces: DaemonSessionWorkspaceSource,
     pub utc_origin_unix_ms: Option<u64>,
@@ -212,6 +215,8 @@ impl DaemonLaunch {
 pub enum DaemonConfigError {
     #[error("the config path must be absolute")]
     ConfigPathNotAbsolute,
+    #[error("{field} is retired, daemon identities are generated in memory")]
+    DiskIdentityRetired { field: &'static str },
     #[error("the config file could not be read: {0}")]
     Read(#[from] std::io::Error),
     #[error("malformed daemon config")]
@@ -247,6 +252,14 @@ pub fn read_daemon_config(path: &Path) -> Result<DaemonLaunch, DaemonConfigError
 /// Checks the config `text`.
 pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError> {
     let config: DaemonCliConfig = serde_json::from_str(text)?;
+    for (field, path) in [
+        ("cert_pem_path", &config.cert_pem_path),
+        ("key_pem_path", &config.key_pem_path),
+    ] {
+        if path.is_some() {
+            return Err(DaemonConfigError::DiskIdentityRetired { field });
+        }
+    }
     let absolute = |path: PathBuf, field| {
         path.is_absolute()
             .then_some(path)
@@ -283,8 +296,10 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
             OrganizationId::from_bytes,
         )?,
         serving_generation: config.serving_generation,
-        certificate: absolute(config.cert_pem_path, "cert_pem_path")?,
-        private_key: absolute(config.key_pem_path, "key_pem_path")?,
+        peer_public_key_out: config
+            .peer_public_key_out
+            .map(|p| absolute(p, "peer_public_key_out"))
+            .transpose()?,
         authority,
         session_workspaces,
         utc_origin_unix_ms: config.utc_origin_unix_ms,

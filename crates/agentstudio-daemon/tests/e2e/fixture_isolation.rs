@@ -20,8 +20,16 @@ pub fn isolated_path(path: &Path) {
 pub fn isolated_config(config: &DaemonCliConfig) {
     assert!(config.router.ip().is_loopback());
     assert_ne!(config.router.port(), 19742);
-    isolated_path(&config.cert_pem_path);
-    isolated_path(&config.key_pem_path);
+    for path in [
+        &config.cert_pem_path,
+        &config.key_pem_path,
+        &config.peer_public_key_out,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        isolated_path(path);
+    }
     if let Some(path) = &config.session_log_path {
         isolated_path(path)
     }

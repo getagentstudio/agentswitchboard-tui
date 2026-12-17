@@ -266,7 +266,7 @@ async fn cli_central_sighup_reloads_rotated_machine_and_person_tokens_and_refuse
         .line_starting("daemon-central-authority-ready sync=", &guard)
         .await;
 
-    scene.reload_gateway(|link| link.bearer_token.0 = PERSON_BEARER_V2.into());
+    scene.reload_gateway(|link| link.bearer_token.as_mut().unwrap().0 = PERSON_BEARER_V2.into());
     for prefix in [
         "gateway-central-bearer-reloaded",
         "gateway-ticket-refresh-sent",
@@ -316,7 +316,7 @@ async fn cli_central_sighup_reloads_rotated_machine_and_person_tokens_and_refuse
         .await;
     scene.reload_gateway(|link| {
         link.url = link.url.replace("ws://", "wss://");
-        link.bearer_token.0 = PERSON_BEARER.into();
+        link.bearer_token.as_mut().unwrap().0 = PERSON_BEARER.into();
     });
     scene
         .gateway()

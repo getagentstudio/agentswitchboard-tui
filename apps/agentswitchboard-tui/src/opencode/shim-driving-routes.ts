@@ -1,3 +1,4 @@
+import { sanitizeTerminalText } from "#app/session/terminal-text-sanitizer";
 import type { SessionInboxUser, SessionInfo } from "#opencode-client";
 import { Schema } from "#gateway/effect-runtime";
 import type { CompositionTrace } from "#app/launch/launch-transport";
@@ -204,7 +205,7 @@ async function answerPrompt(context: DrivingRouteContext, sessionId: string, req
         sessionID: sessionId,
         time: { created },
         type: "user",
-        payload: { text: body.text },
+        payload: { text: sanitizeTerminalText(body.text, { singleLine: delivery === "queue" }) },
         delivery: body.delivery ?? "steer",
       } satisfies SessionInboxUser;
       // "Queued" under the TUI's own id, so its outbox settles (P10.1b), unless the Router's row
@@ -355,7 +356,7 @@ function refused(context: DrivingRouteContext, status: number, message: string, 
 }
 
 function notify(context: DrivingRouteContext, notice: DrivingNotice): void {
-  context.events.showNotice(notice, context.now());
+  context.events.showNotice({ ...notice, message: sanitizeTerminalText(notice.message, { singleLine: true }) }, context.now());
 }
 
 async function readBody<S extends Schema.ConstraintDecoder<unknown>>(

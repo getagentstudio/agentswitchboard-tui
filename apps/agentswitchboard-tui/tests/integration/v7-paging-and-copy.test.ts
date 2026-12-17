@@ -110,7 +110,7 @@ describe("V7: the shim pages through the Gateway's bounded copy in whole message
     try {
       const first = await pageJson(await screen.page("limit=20&order=desc"));
       expect(first.data[0]?.id).toBe("msg_u9");
-      expect(first.data[0]?.text).toBe(bigText);
+      expect(first.data[0]?.text).toBe("b".repeat(4095) + "…");
       expect(first.data.length).toBeLessThan(9);
       expect(first.cursor.next).toBeDefined();
       const rest: string[] = [];
@@ -123,6 +123,20 @@ describe("V7: the shim pages through the Gateway's bounded copy in whole message
       expect([...first.data.map((row) => row.id), ...rest]).toEqual(
         Array.from({ length: 9 }, (_, index) => `msg_u${9 - index}`),
       );
+
+      // Read directly after the cursor walk so a second newest page cannot change its pin.
+      const reply = await Effect.runPromise(
+        gateway.client.readPage(
+          gatewayTarget,
+          { selector: { kind: "newest" }, messageLimit: 1, maxBytes: PAGE_MAX_BYTES },
+          AbortSignal.timeout(5_000),
+        ),
+      );
+      if (reply.kind !== "ok") throw new Error(`expected a page, got ${reply.kind}`);
+      const item = reply.page.messages[0]?.items[0];
+      if (item?.body.kind !== "user") throw new Error("expected the newest user item");
+      expect(item.id).toBe("u9");
+      expect(item.body.body.text.text).toBe(bigText);
     } finally {
       await screen.close();
       await gateway.stop();

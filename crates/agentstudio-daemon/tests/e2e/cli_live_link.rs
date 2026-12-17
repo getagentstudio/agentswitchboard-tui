@@ -254,7 +254,7 @@ async fn cli_a1_inspect_crosses_the_link_and_tells_a_saved_session_from_a_runnin
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_a1_search_crosses_the_link_and_a_hit_opens_around_it() {
     // Arrange
-    let scene = CliProcessScene::serving().await;
+    let mut scene = CliProcessScene::serving().await;
 
     // Act: search the endpoint, then read the page around the first hit.
     let found = call(
@@ -307,6 +307,22 @@ async fn cli_a1_search_crosses_the_link_and_a_hit_opens_around_it() {
     let seen = scene.router.snapshot();
     assert_eq!(seen.calls_of("search").len(), 1);
     assert!(seen.calls_of("search")[0].admitted);
+    scene.gateway.signal(rustix::process::Signal::TERM);
+    assert!(scene.gateway.exit_status(&scene.guard).await.success());
+    assert!(
+        scene
+            .gateway
+            .seen
+            .iter()
+            .any(|line| line.contains("word_bytes=9"))
+    );
+    assert!(
+        scene
+            .gateway
+            .seen
+            .iter()
+            .all(|line| !line.contains("message 3"))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -6,12 +6,14 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+#[cfg(test)]
+use tokio::time;
 
 use http_body_util::{BodyExt, Limited};
 use hyper::{Method, Request, body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use serde_json::value::RawValue;
-use tokio::{net::UnixListener, task::JoinSet, time};
+use tokio::{net::UnixListener, sync::Semaphore, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use agentstudio_gateway_contract::{
@@ -52,6 +54,8 @@ pub enum GatewayError {
     SocketIo(#[from] io::Error),
 }
 
+pub const MAX_CONCURRENT_GATEWAY_CONNECTIONS: usize = 32;
+pub const MAX_CONCURRENT_OBSERVATIONS: usize = 16;
 pub struct GatewayServer<Source> {
     listener: UnixListener,
     socket: OwnedSocket,
@@ -181,6 +185,9 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
 
     pub async fn serve(self, stop: CancellationToken) -> Result<(), GatewayError> {
         let mut connections = JoinSet::new();
+        let slots = Arc::new(Semaphore::new(MAX_CONCURRENT_GATEWAY_CONNECTIONS));
+        let observations = Arc::new(Semaphore::new(MAX_CONCURRENT_OBSERVATIONS));
+        let timer = hyper_util::rt::TokioTimer::new();
         eprintln!("gateway-ready socket={}", self.socket.path.display());
         let result = loop {
             tokio::select! {
@@ -191,6 +198,8 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                         Ok(connection) => connection,
                         Err(error) => break Err(error.into()),
                     };
+                    let Ok(slot)=slots.clone().try_acquire_owned() else{continue};
+                    let observations=observations.clone();
                     let allowed_peer = socket.peer_cred().is_ok_and(|peer| peer.uid() == self.owner_uid);
                     let source = self.source.clone();
                     let pages = self.pages.clone();
@@ -198,9 +207,11 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                     let session_list = self.session_list.clone();
                     let approvals = self.approvals.clone();
                     let connection_stop = stop.child_token();
+                    let timer=timer.clone();
                     connections.spawn(async move {
+                        let _slot=slot;
                         let service_stop = connection_stop.clone();
-                        let server = http1::Builder::new().keep_alive(false).serve_connection(
+                        let server = http1::Builder::new().timer(timer).header_read_timeout(Duration::from_secs(5)).keep_alive(false).serve_connection(
                             TokioIo::new(socket),
                             service_fn(move |request| {
                                 let source = source.clone();
@@ -208,9 +219,11 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                                 let scope = scope.clone();
                                 let session_list = session_list.clone();
                                 let approvals = approvals.clone();
+                                let observations=observations.clone();
                                 let request_stop = service_stop.child_token();
                                 async move {
                                     let routes = Routes {
+                                        observations,
                                         source: &*source,
                                         pages: &pages,
                                         scope: &scope,
@@ -257,6 +270,7 @@ impl Drop for OwnedSocket {
 /// What one request may reach: the source for inspect and observe, the one page/search path,
 /// and Central's session list when this gateway reads one.
 struct Routes<'routes, Source> {
+    observations: Arc<Semaphore>,
     source: &'routes Source,
     pages: &'routes Arc<PageService<Source>>,
     scope: &'routes GatewayScope,
@@ -274,6 +288,7 @@ async fn dispatch<Source: SessionSource + 'static>(
     // An observation hands its token to the streaming body instead.
     let cancel_on_drop = cancellation.clone().drop_guard();
     let Routes {
+        observations,
         source,
         pages,
         scope,
@@ -306,17 +321,14 @@ async fn dispatch<Source: SessionSource + 'static>(
     {
         return refusal(EnvelopeCode::FrameTooLarge);
     }
-    let collected = match time::timeout(
-        Duration::from_secs(5),
-        Limited::new(body, COMMAND_REQUEST_BYTES).collect(),
-    )
-    .await
-    {
-        Ok(Ok(body)) => body.to_bytes(),
-        Ok(Err(error)) if error.is::<http_body_util::LengthLimitError>() => {
-            return refusal(EnvelopeCode::FrameTooLarge);
-        }
-        _ => return refusal(EnvelopeCode::InvalidFrame),
+    let body_clock = crate::fixture::read_clock::ReadClock::Process;
+    let collected = tokio::select! {
+        result=Limited::new(body,COMMAND_REQUEST_BYTES).collect()=>match result{
+            Ok(body)=>body.to_bytes(),
+            Err(error) if error.is::<http_body_util::LengthLimitError>()=>return refusal(EnvelopeCode::FrameTooLarge),
+            Err(_)=>return refusal(EnvelopeCode::InvalidFrame),
+        },
+        ()=body_clock.sleep(Duration::from_secs(5))=>return refusal(EnvelopeCode::InvalidFrame),
     };
     let parsed = serde_json::from_slice::<ToolRequest<Box<RawValue>>>(&collected);
     if collected.len() > REQUEST_BYTES
@@ -374,6 +386,9 @@ async fn dispatch<Source: SessionSource + 'static>(
             {
                 return refusal(EnvelopeCode::InvalidFrame);
             }
+            let Ok(permit) = observations.try_acquire_owned() else {
+                return encode_source_error(id, SessionSourceError::Unavailable);
+            };
             let limits = ObservationLimits {
                 max_events: arguments.max_events,
                 max_bytes: arguments.max_bytes,
@@ -385,7 +400,15 @@ async fn dispatch<Source: SessionSource + 'static>(
                     cancel_on_drop.disarm();
                     let tapped =
                         tap_observation(observation, pages.cache().clone(), target.clone());
-                    encode_observation(tapped, cancellation, id, target, limits)
+                    // Keep the permit until the SSE body ends or the caller disconnects.
+                    let held = futures_util::stream::unfold(
+                        (tapped, permit),
+                        |(mut stream, permit)| async move {
+                            use futures_util::StreamExt as _;
+                            stream.next().await.map(|frame| (frame, (stream, permit)))
+                        },
+                    );
+                    encode_observation(Box::pin(held), cancellation, id, target, limits)
                 }
                 Err(error) => encode_source_error(id, error),
             }
@@ -428,8 +451,8 @@ async fn dispatch<Source: SessionSource + 'static>(
                 return refusal(EnvelopeCode::InvalidFrame);
             }
             eprintln!(
-                "gateway-dispatch tool=session_search request={id:?} words={:?}",
-                arguments.words.as_str()
+                "gateway-dispatch tool=session_search request={id:?} word_bytes={}",
+                arguments.words.as_str().len()
             );
             match pages.search(arguments, scope, cancellation).await {
                 Ok(reply) => encode_tool_response(id, reply, false),

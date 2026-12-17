@@ -109,6 +109,7 @@ dependencies = [
  "uuid",
  "workspace-capability-ticket",
  "workspace-ids",
+ "zeroize",
 ]
 
 [[package]]
@@ -150,6 +151,7 @@ dependencies = [
  "turmoil",
  "uuid",
  "workspace-capability-ticket",
+ "zeroize",
 ]
 
 [[package]]

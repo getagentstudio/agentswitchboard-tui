@@ -27,14 +27,17 @@ use central_link_protocol::{
 use fleet_identity_protocol::SessionTitle;
 use fleet_rpc::Envelope;
 use futures_util::{SinkExt as _, StreamExt as _};
-use hyper::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
+use hyper::header::SEC_WEBSOCKET_PROTOCOL;
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use super::person_link_settings::{PersonBearerToken, PersonLinkSettings, PersonLinkUrl};
+use super::person_link_settings::{
+    CredentialAcquisitionError, PersonLinkSettings, PersonLinkUrl, PersonUpgradeCredentialProvider,
+    ReservedUpgradeCredential, SpentBearerLedger, UpgradeAttemptOutcome,
+};
 
 /// The one subprotocol Central's 101 names.
 pub const LINK_SUBPROTOCOL: &str = "switchboard.v1";
@@ -48,6 +51,8 @@ type PersonSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// Why a call has no answer. None carries the bearer, a ticket or Central's text.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PersonLinkError {
+    #[error("credential acquisition refused: {0}")]
+    Credential(#[from] CredentialAcquisitionError),
     #[error("the Person-Link request could not be made")]
     RequestRefused,
     #[error("Central could not be reached")]
@@ -131,19 +136,18 @@ fn install_tls_provider() {
     let _already = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-async fn open_socket(settings: &PersonLinkSettings) -> Result<PersonSocket, PersonLinkError> {
+async fn open_socket(
+    credential: ReservedUpgradeCredential,
+) -> Result<PersonSocket, PersonLinkError> {
     install_tls_provider();
-    let mut request = settings
-        .url
+    let (url, bearer) = credential.into_parts();
+    let mut request = url
         .as_str()
         .into_client_request()
         .map_err(|_| PersonLinkError::RequestRefused)?;
-    let mut protocols = HeaderValue::from_str(&format!(
-        "{LINK_SUBPROTOCOL}, bearer.{}",
-        settings.bearer.expose()
-    ))
-    .map_err(|_| PersonLinkError::RequestRefused)?;
-    protocols.set_sensitive(true);
+    let protocols = bearer
+        .protocol_header()
+        .map_err(|_| PersonLinkError::RequestRefused)?;
     request
         .headers_mut()
         .insert(SEC_WEBSOCKET_PROTOCOL, protocols);
@@ -166,7 +170,7 @@ async fn open_socket(settings: &PersonLinkSettings) -> Result<PersonSocket, Pers
         (protocols.next(), protocols.next()),
         (Some(value), None) if value.as_bytes() == LINK_SUBPROTOCOL.as_bytes()
     );
-    if echoed {
+    if response.status() == hyper::StatusCode::SWITCHING_PROTOCOLS && echoed {
         Ok(socket)
     } else {
         Err(PersonLinkError::SubprotocolNotEchoed)
@@ -212,31 +216,75 @@ async fn exchange(
 /// Central's Person-Link for one reader.
 pub struct CentralPersonLinkClient {
     url: PersonLinkUrl,
-    bearer: Mutex<PersonBearerToken>,
     clock: Arc<dyn LinkClock>,
-    socket: Mutex<Option<PersonSocket>>,
+    dial: Mutex<DialOwner>,
+}
+
+struct DialOwner {
+    provider: Box<dyn PersonUpgradeCredentialProvider>,
+    socket: Option<PersonSocket>,
+    ledger: SpentBearerLedger,
+    previous: UpgradeAttemptOutcome,
+    reported_503: bool,
 }
 
 impl CentralPersonLinkClient {
     pub fn new(settings: PersonLinkSettings, clock: Arc<dyn LinkClock>) -> Self {
         Self {
             url: settings.url,
-            bearer: Mutex::new(settings.bearer),
             clock,
-            socket: Mutex::new(None),
+            dial: Mutex::new(DialOwner {
+                provider: settings.provider,
+                socket: None,
+                ledger: SpentBearerLedger::default(),
+                previous: UpgradeAttemptOutcome::Initial,
+                reported_503: false,
+            }),
         }
     }
-
-    /// Wait for any in-flight call before retiring a socket authenticated with the old bearer.
-    pub async fn update_bearer(&self, next: PersonBearerToken) -> bool {
-        let mut socket = self.socket.lock().await;
-        let mut bearer = self.bearer.lock().await;
-        if *bearer == next {
+    /// A reload cannot clear the spend history, even between sockets.
+    pub async fn update_provider(
+        &self,
+        provider: Box<dyn PersonUpgradeCredentialProvider>,
+    ) -> bool {
+        let mut dial = self.dial.lock().await;
+        if provider
+            .configured_digest()
+            .is_some_and(|digest| dial.ledger.contains(&digest))
+        {
             return false;
         }
-        *bearer = next;
-        *socket = None;
+        dial.provider = provider;
+        dial.socket = None;
         true
+    }
+
+    async fn dial_once(&self, dial: &mut DialOwner) -> Result<PersonSocket, PersonLinkError> {
+        let previous = std::mem::replace(&mut dial.previous, UpgradeAttemptOutcome::Initial);
+        let credential = dial.provider.acquire(&self.url, previous).await?;
+        if !credential.matches_url(&self.url) {
+            return Err(CredentialAcquisitionError::TargetMismatch.into());
+        }
+        let reserved = dial.ledger.reserve_for_dial(credential)?;
+        // Cancellation consumes the reservation and leaves the pessimistic outcome.
+        dial.previous = UpgradeAttemptOutcome::TransportOrTimeout;
+        let result = open_socket(reserved).await;
+        dial.previous = match &result {
+            Ok(_) => {
+                dial.reported_503 = false;
+                UpgradeAttemptOutcome::LinkLost
+            }
+            Err(PersonLinkError::UpgradeRefused { status: 503 }) if !dial.reported_503 => {
+                dial.reported_503 = true;
+                UpgradeAttemptOutcome::CentralUnavailable503
+            }
+            Err(PersonLinkError::UpgradeRefused { status: 503 }) => UpgradeAttemptOutcome::Initial,
+            Err(PersonLinkError::UpgradeRefused { status }) => {
+                UpgradeAttemptOutcome::UpgradeRefused { status: *status }
+            }
+            Err(_) => UpgradeAttemptOutcome::TransportOrTimeout,
+        };
+        result
     }
 
     /// The first page of the sessions the reader may read, newest registration first,
@@ -309,11 +357,11 @@ impl CentralPersonLinkClient {
         &self,
         request: CentralCall,
     ) -> Result<CentralCallReply, PersonLinkError> {
-        let mut socket = self.socket.lock().await;
-        let reused = socket.is_some();
-        match self.call_on(&mut socket, request.clone()).await {
+        let mut dial = self.dial.lock().await;
+        let reused = dial.socket.is_some();
+        match self.call_on(&mut dial, request.clone()).await {
             Err(error) if reused && error.ends_socket() && error != PersonLinkError::TimedOut => {
-                self.call_on(&mut socket, request).await
+                self.call_on(&mut dial, request).await
             }
             outcome => outcome,
         }
@@ -324,7 +372,7 @@ impl CentralPersonLinkClient {
     /// its socket with it, so no half-sent frame or unread reply waits for the next caller.
     async fn call_on(
         &self,
-        socket: &mut Option<PersonSocket>,
+        dial: &mut DialOwner,
         request: CentralCall,
     ) -> Result<CentralCallReply, PersonLinkError> {
         let correlation_id = self.fresh_correlation_id();
@@ -336,19 +384,15 @@ impl CentralPersonLinkClient {
             FrameDirection::ToCentral,
         )
         .map_err(|_| PersonLinkError::RequestRefused)?;
-        let mut open = match socket.take() {
+        let mut open = match dial.socket.take() {
             Some(open) => open,
             None => {
-                let settings = PersonLinkSettings {
-                    url: self.url.clone(),
-                    bearer: self.bearer.lock().await.clone(),
-                };
                 let connect_limit = self
                     .clock
                     .sleep_until(self.clock.now().after(CONNECT_LIMIT));
                 // Boxed: the TLS and WebSocket handshake state is large.
                 tokio::select! {
-                    opened = Box::pin(open_socket(&settings)) => opened,
+                    opened = Box::pin(self.dial_once(dial)) => opened,
                     () = connect_limit => Err(PersonLinkError::TimedOut),
                 }?
             }
@@ -359,7 +403,7 @@ impl CentralPersonLinkClient {
             () = call_limit => Err(PersonLinkError::TimedOut),
         };
         if !outcome.as_ref().is_err_and(PersonLinkError::ends_socket) {
-            *socket = Some(open);
+            dial.socket = Some(open);
         }
         outcome
     }
@@ -379,3 +423,7 @@ impl CentralPersonLinkClient {
 #[cfg(test)]
 #[path = "central_person_link_test.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "credential_dial_test.rs"]
+mod credential_tests;

@@ -3,15 +3,15 @@
 //! Router. It prints `LISTENING <addr>` and `RECEIPT <settings>`, serves until
 //! its standard input closes, then prints `TRACKED_PEAK <bytes>`.
 //!
-//! `link-daemon-peer --bind 127.0.0.1:0 --profile narrow --identity-dir DIR`
+//! `link-daemon-peer --bind 127.0.0.1:0 --profile narrow`
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+
 use std::sync::{Arc, Mutex};
 
 use agentstudio_link_quiche::scripted_peer::{PeerSource, argument, parse_profile};
 use agentstudio_link_quiche::{
-    DaemonHandle, NegativeControls, SystemLinkClock, start_daemon, write_tls_identity,
+    DaemonHandle, MlDsa65DaemonIdentity, NegativeControls, SystemLinkClock, start_daemon,
 };
 
 #[tokio::main]
@@ -22,9 +22,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse()?;
     let profile = parse_profile(&argument(&arguments, "--profile").unwrap_or_default())
         .ok_or("--profile narrow|wide|tight-shared")?;
-    let identity_dir =
-        PathBuf::from(argument(&arguments, "--identity-dir").ok_or("--identity-dir")?);
-    let identity = write_tls_identity(&identity_dir)?;
+    let identity = MlDsa65DaemonIdentity::generate_ephemeral()?;
     let handle = DaemonHandle::new(
         Arc::new(Mutex::new(PeerSource::default())),
         NegativeControls::none(),
@@ -42,6 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::io::stdin().read_to_end(&mut sink)
     })
     .await??;
+    server.shutdown().await;
     writeln!(stdout, "TRACKED_PEAK {}", handle.stats().peak_tracked_bytes)?;
     stdout.flush()?;
     Ok(())

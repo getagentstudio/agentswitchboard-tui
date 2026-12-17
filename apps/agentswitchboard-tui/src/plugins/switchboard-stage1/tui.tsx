@@ -1,4 +1,5 @@
 /** @jsxImportSource @opentui/solid */
+import { sanitizeTerminalText } from "../../session/terminal-text-sanitizer.ts";
 import { createEffect, createRoot, createSignal, For, onCleanup, Show } from "solid-js";
 import type {
   PluginApprovalState,
@@ -59,6 +60,10 @@ function watchInputTransitions(context: PluginHostContext, listener: () => void)
     context.renderer?.off(FOCUSED_RENDERABLE_EVENT, listener);
     stopModeWatch();
   };
+}
+
+function displayLine(text: string, maxLineWidth = 4096): string {
+  return sanitizeTerminalText(text, { singleLine: true, maxLineWidth });
 }
 
 export default {
@@ -169,7 +174,7 @@ export default {
         if (approvalText.length > 0) pieces.push(approvalText);
         if (drivingText.length > 0) pieces.push(drivingText);
         if (stale) pieces.push("[stale]");
-        return <text>{pieces.join(" | ")}</text>;
+        return <text>{displayLine(pieces.join(" | "))}</text>;
       },
       renderSearchPage: () => {
         const linkText = formatLinkStatusLine(linkState());
@@ -180,7 +185,7 @@ export default {
             <text>Switchboard Stage 1 Status &amp; Search Shell</text>
             <text>{linkText}</text>
             <text>{approvalText}</text>
-            <text>Stale tabs: {staleText}</text>
+            <text>Stale tabs: {displayLine(staleText)}</text>
             <text>Session search shell (Stage 2 Router search lands in gw/DEL-07)</text>
           </box>
         );
@@ -217,7 +222,7 @@ export default {
             case "loaded":
               return [
                 ...(view.changed ? ["(the hit changed since the search)"] : []),
-                ...view.rows.map((row) => `${row.isHit ? "»" : " "} ${row.role}: ${row.text.replace(/\n/g, " ").slice(0, 120)}`),
+                ...view.rows.map((row) => `${row.isHit ? "»" : " "} ${row.role}: ${displayLine(row.text, 120)}`),
               ];
           }
         };
@@ -254,17 +259,17 @@ export default {
                 void search.query(value);
               }}
             />
-            <text>{status()}</text>
+            <text>{displayLine(status())}</text>
             <For each={hits()}>
               {(view, index) => (
                 <text>
-                  {`${index() === selected() ? ">" : " "} ${index() + 1}. [${hitDepthLabel(view.hit)}] ${view.hit.snippet.replace(/\n/g, " ").slice(0, 100)} — ${view.open === "offered" ? "ctrl+o open in the transcript" : view.message}`}
+                  {displayLine(`${index() === selected() ? ">" : " "} ${index() + 1}. [${hitDepthLabel(view.hit)}] ${displayLine(view.hit.snippet, 100)} — ${view.open === "offered" ? "ctrl+o open in the transcript" : view.message}`)}
                 </text>
               )}
             </For>
-            <For each={contextLines()}>{(line) => <text>{line}</text>}</For>
+            <For each={contextLines()}>{(line) => <text>{displayLine(line)}</text>}</For>
             <Show when={openLine().length > 0}>
-              <text>{openLine()}</text>
+              <text>{displayLine(openLine())}</text>
             </Show>
           </box>
         );

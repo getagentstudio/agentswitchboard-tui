@@ -1,3 +1,4 @@
+import { sanitizeTerminalText, sanitizeCommandText } from "#app/session/terminal-text-sanitizer";
 import type { SessionMessageInfo } from "#opencode-client";
 import type { RouterItem } from "#gateway/contract/generated-contract";
 
@@ -20,7 +21,7 @@ export type BoundedText =
   | { readonly cut: true; readonly fullBytes: string; readonly text: string };
 
 export function formatBoundedText(value: BoundedText): string {
-  return value.cut ? `${value.text}\n[truncated; ${value.fullBytes} bytes total]` : value.text;
+  return sanitizeTerminalText(value.cut ? `${value.text}\n[truncated; ${value.fullBytes} bytes total]` : value.text);
 }
 
 type RouterAssistantBody = Extract<RouterItem["body"], { readonly kind: "assistant" }>["body"];
@@ -199,9 +200,9 @@ function mapFileChange(
 }
 
 function toJsonValue(value: unknown): JsonValue {
+  if (typeof value === "string") return sanitizeTerminalText(value);
   if (
     value === null ||
-    typeof value === "string" ||
     typeof value === "number" ||
     typeof value === "boolean"
   ) {
@@ -217,7 +218,7 @@ function toJsonValue(value: unknown): JsonValue {
     const out: JsonObject = {};
     for (const [key, entry] of Object.entries(value)) {
       if (entry !== undefined) {
-        out[key] = toJsonValue(entry);
+        Object.defineProperty(out, sanitizeTerminalText(key), { value: toJsonValue(entry), enumerable: true, configurable: true });
       }
     }
     return out;
@@ -230,7 +231,7 @@ function toJsonObject(value: unknown): JsonObject {
     const out: JsonObject = {};
     for (const [key, entry] of Object.entries(value)) {
       if (entry !== undefined) {
-        out[key] = toJsonValue(entry);
+        Object.defineProperty(out, sanitizeTerminalText(key), { value: toJsonValue(entry), enumerable: true, configurable: true });
       }
     }
     return out;
@@ -249,7 +250,7 @@ function mapToolAction(
       return {
         name: "shell",
         input: {
-          command: formatBoundedText(action.command),
+          command: sanitizeCommandText(formatBoundedText(action.command)),
           ...(action.folder ? { workdir: formatBoundedText(action.folder) } : {}),
         },
         syntheticNotes: [],
@@ -390,7 +391,8 @@ export function mapToolPart(
   call: RouterToolCall,
 ): { readonly part: AssistantToolPart; readonly syntheticNotes: readonly SyntheticMessage[] } {
   const mappedAction = mapToolAction(call, itemId, created);
-  const metadata = mappedAction.metadata;
+  const input = toJsonObject(mappedAction.input);
+  const metadata = mappedAction.metadata && toJsonObject(mappedAction.metadata);
   const state = call.state;
 
   let toolState: AssistantToolPart["state"];
@@ -400,13 +402,13 @@ export function mapToolPart(
     case "pending":
       toolState = {
         status: "streaming",
-        input: JSON.stringify(mappedAction.input),
+        input: sanitizeTerminalText(JSON.stringify(input)),
       };
       break;
     case "running":
       toolState = {
         status: "running",
-        input: mappedAction.input,
+        input,
         metadata: {
           ...(metadata ?? {}),
           ...(state.outputSoFar ? { output: formatBoundedText(state.outputSoFar) } : {}),
@@ -417,7 +419,7 @@ export function mapToolPart(
     case "completed":
       toolState = {
         status: "completed",
-        input: mappedAction.input,
+        input,
         content: buildCompletedContent(call, state.output, state.exitCode),
         ...(metadata ? { metadata } : {}),
       };
@@ -436,8 +438,8 @@ export function mapToolPart(
           : undefined;
       toolState = {
         status: "error",
-        input: mappedAction.input,
-        error: { type: "tool_failed", message },
+        input,
+        error: { type: "tool_failed", message: sanitizeTerminalText(message) },
         ...(content ? { content } : {}),
         ...(metadata ? { metadata } : {}),
       };
@@ -448,7 +450,7 @@ export function mapToolPart(
       const message = state.message ? formatBoundedText(state.message) : "Tool declined";
       toolState = {
         status: "error",
-        input: mappedAction.input,
+        input,
         error: { type: "tool_declined", message },
         ...(metadata ? { metadata } : {}),
       };
@@ -463,11 +465,15 @@ export function mapToolPart(
     part: {
       type: "tool",
       id: itemId,
-      name: mappedAction.name,
+      name: sanitizeTerminalText(mappedAction.name, { singleLine: true }),
       state: toolState,
       time,
     },
-    syntheticNotes: mappedAction.syntheticNotes,
+    syntheticNotes: mappedAction.syntheticNotes.map((note) => ({
+      ...note,
+      text: sanitizeTerminalText(note.text),
+      description: sanitizeTerminalText(note.description),
+    })),
   };
 }
 
@@ -477,7 +483,7 @@ export function mapPlanPart(
   entries: readonly RouterPlanEntry[],
 ): AssistantToolPart {
   const todos = entries.map((entry) => ({
-    content: entry.text,
+    content: sanitizeTerminalText(entry.text),
     status:
       entry.state === "inProgress"
         ? ("in_progress" as const)
@@ -498,7 +504,7 @@ export function mapPlanPart(
     state: {
       status: "completed",
       input: { todos },
-      content: [{ type: "text", text: summary }],
+      content: [{ type: "text", text: sanitizeTerminalText(summary) }],
     },
     time: { created, ran: created, completed: created },
   };

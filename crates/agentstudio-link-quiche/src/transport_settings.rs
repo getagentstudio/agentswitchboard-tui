@@ -125,10 +125,16 @@ impl EffectiveQuicheConfigReceipt {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkEndpointRole {
+    DaemonListener { bind: std::net::SocketAddr },
+    GatewayDialer,
+}
+
 /// The link's settings for one window profile. Both ends use the same
 /// settings; the gateway's receive windows bound what comes down, the
 /// daemon's bound what goes up.
-pub fn link_quic_settings(profile: WindowProfile) -> QuicSettings {
+pub fn link_quic_settings(profile: WindowProfile, role: LinkEndpointRole) -> QuicSettings {
     let mut settings = QuicSettings::default();
     settings.alpn = vec![LINK_ALPN.to_vec()];
     settings.cc_algorithm = BBR_V2.to_owned();
@@ -142,9 +148,13 @@ pub fn link_quic_settings(profile: WindowProfile) -> QuicSettings {
     settings.initial_max_streams_bidi = INITIAL_BIDI_STREAMS;
     settings.initial_max_streams_uni = 0;
     settings.max_idle_timeout = Some(LINK_IDLE_TIMEOUT);
-    // Loopback test runs connect from the same host; a Retry round trip adds
-    // nothing there.
-    settings.disable_client_ip_validation = true;
+    settings.disable_client_ip_validation =
+        matches!(role,LinkEndpointRole::DaemonListener{bind} if bind.ip().is_loopback());
+    settings.enable_early_data = false;
+    settings.handshake_timeout = Some(Duration::from_secs(5));
+    settings.listen_backlog = 64;
+    settings.keylog_file = None;
+    settings.qlog_dir = None;
     settings
 }
 

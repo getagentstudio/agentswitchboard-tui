@@ -15,6 +15,25 @@ pub enum ReadClock {
 }
 
 impl ReadClock {
+    pub(crate) fn deadline(
+        &self,
+        duration: Duration,
+    ) -> Option<agentstudio_link_quiche::LinkSleep> {
+        Some(match self {
+            Self::Process => {
+                let at = tokio::time::Instant::now().checked_add(duration)?;
+                Box::pin(tokio::time::sleep_until(at))
+            }
+            Self::Manual(clock) => {
+                let at = clock.state.borrow().now.checked_add(duration)?;
+                let mut changes = clock.state.subscribe();
+                Box::pin(async move {
+                    let _ = changes.wait_for(|state| state.now >= at).await;
+                })
+            }
+        })
+    }
+
     /// Wait until `duration` has passed on this clock.
     pub async fn sleep(&self, duration: Duration) {
         match self {

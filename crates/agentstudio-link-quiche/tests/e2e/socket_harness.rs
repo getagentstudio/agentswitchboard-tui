@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use agentstudio_link_core::LinkInstant;
 use agentstudio_link_quiche::{
-    CommandAnswer, CommandKey, DaemonHandle, EffectiveQuicheConfigReceipt, GatewayCommand,
-    GatewayHandle, GatewayOutput, GatewayOutputs, LinkClock, NegativeControls, ScriptedSource,
-    SourceEvent, SourcePage, TlsIdentityFiles, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS,
-    WindowProfile, connect_gateway, start_daemon, write_tls_identity,
+    CommandAnswer, CommandKey, DaemonHandle, DaemonServer, EffectiveQuicheConfigReceipt,
+    GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs, LinkClock, MlDsa65DaemonIdentity,
+    NegativeControls, ScriptedSource, SourceEvent, SourcePage, TokioLinkClock,
+    UNREAD_UNIX_ORIGIN_MS, WindowProfile, connect_gateway, start_daemon,
 };
 use agentstudio_link_wire::{
     CommandCall, CommandPiece, CommandWireOutcome, EventNumber, PageEnd, PageQuery, PageRange,
@@ -211,7 +211,7 @@ pub struct LinkPair {
     pub relay: Option<Relay>,
     pub profile: WindowProfile,
     clock: Arc<dyn LinkClock>,
-    _identity_dir: tempfile::TempDir,
+    _server: DaemonServer,
 }
 
 impl LinkPair {
@@ -233,8 +233,7 @@ impl LinkPair {
         daemon_controls: NegativeControls,
         path: Option<Option<Shape>>,
     ) -> Self {
-        let identity_dir = tempfile::tempdir().unwrap();
-        let identity: TlsIdentityFiles = write_tls_identity(identity_dir.path()).unwrap();
+        let identity = MlDsa65DaemonIdentity::generate_ephemeral().unwrap();
         // The run's one clock, made here and passed to both ends and to the
         // source.
         let clock: Arc<dyn LinkClock> =
@@ -276,7 +275,7 @@ impl LinkPair {
             relay,
             profile,
             clock,
-            _identity_dir: identity_dir,
+            _server: server,
         }
     }
 
