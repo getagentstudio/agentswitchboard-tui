@@ -7,11 +7,11 @@
 //! another tab's first page, and the wrong build that ranks each stream once,
 //! when it opens.
 //!
-//! The scripted source answers each page the moment its request arrives, so
-//! the new session's bytes are ready from the moment the daemon applies the
-//! switch: any old-page byte offered after that and before the new page's
-//! last one went ahead of it. Every step waits on the event it needs (a piece
-//! taken, a read started, a page shown), never on a stretch of time.
+//! The control stream's switch can arrive before the page request on its
+//! own stream. The scripted source answers when the request arrives. Allow
+//! at most one old-page piece between the switch and the first new-page
+//! offer, then no old-page bytes through the last new-page offer. Every step
+//! waits on an event (a piece taken, a read started, a page shown).
 
 use agentstudio_link_quiche::{
     DaemonCommand, GatewayCommand, GatewayOutput, HistoryWrite, NegativeControls, SourceEvent,
@@ -44,9 +44,11 @@ fn bytes_of(writes: &[HistoryWrite], requests: &[RequestId]) -> usize {
 struct SwitchRecord {
     /// Old-page bytes the transport took before the switch was asked for.
     old_before_switch: u64,
-    /// Old-page bytes offered after the switch and before the new page's last write.
+    /// Old-page bytes offered after the switch but before the new page's first offer.
+    old_before_new_started: usize,
+    /// Old-page bytes interleaved between the new page's first and last offers.
     old_ahead_of_new: usize,
-    /// Old-page bytes offered after the new page's last write: still waiting at the switch.
+    /// Old-page bytes still waiting after the new page's last offer.
     old_after_new: usize,
     new_bytes: usize,
     unrecorded: u64,
@@ -57,12 +59,15 @@ impl SwitchRecord {
     fn read(pair: &LinkPair, new: RequestId, old: &[RequestId], old_before_switch: u64) -> Self {
         let stats = pair.daemon.stats();
         let order = stats.offered_order.as_slice();
-        let (ahead, after) = match order.iter().rposition(|write| write.request == Some(new)) {
-            Some(last) => (&order[..last], &order[last + 1..]),
-            None => (order, &order[..0]),
+        let first = order.iter().position(|write| write.request == Some(new));
+        let last = order.iter().rposition(|write| write.request == Some(new));
+        let (before, ahead, after) = match (first, last) {
+            (Some(first), Some(last)) => (&order[..first], &order[first..last], &order[last + 1..]),
+            _ => (order, &order[..0], &order[..0]),
         };
         Self {
             old_before_switch,
+            old_before_new_started: bytes_of(before, old),
             old_ahead_of_new: bytes_of(ahead, old),
             old_after_new: bytes_of(after, old),
             new_bytes: bytes_of(order, &[new]),
@@ -71,15 +76,15 @@ impl SwitchRecord {
         }
     }
 
-    /// V9 case 4's oracle, one for the product and every wrong build: with
-    /// old bytes waiting on both sides of the switch (none of it vacuous), no
-    /// old byte was offered ahead of the new page's last, and the daemon kept
-    /// its whole record.
+    /// V9 case 4 uses the same complete record for the product and wrong build.
+    /// The old page must be in flight before the switch and resume after the
+    /// new page. Only the interval before the first new offer allows one piece.
     fn new_session_went_first(&self) -> bool {
         self.old_before_switch > 0
             && self.new_bytes > 0
             && self.old_after_new > 0
             && self.unrecorded == 0
+            && self.old_before_new_started <= OFFER_PIECE_BYTES
             && self.old_ahead_of_new == 0
     }
 }
@@ -326,7 +331,7 @@ async fn v9_two_quick_switches_end_on_the_last_and_late_switches_change_nothing(
     assert!(record.new_session_went_first(), "{record:?}");
     assert!(
         skipped_after_c > 0,
-        "the skipped session still had bytes waiting, and none went ahead of c"
+        "the skipped session must still have bytes waiting after c"
     );
     assert_eq!(shown.first(), Some(&3), "c is shown first");
 }
