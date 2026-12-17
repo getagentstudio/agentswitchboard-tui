@@ -76,6 +76,7 @@
     authenticated Person Link subscription), the Router is scripted (not
     mac-cutover/DEL-15's), and the link's time is one `ManualLinkClock` the
     case advances. Two physical Macs over Tailnet are not exercised here.
+- `tests/e2e/v16_command_streams` is V16 (`gw/DEL-05`, M4, R42–R44, R49–R50) on stock tokio-quiche over loopback UDP (`socket_harness`, scripted Router): inline command round trip at the inline bound, staged command pieces numbered from 0, urgent-slot priority (interrupt ahead of prompt ahead of piece), retired call slot release with no late reply delivered, and lost-connection no-resend followed by a status call on the replacement connection.
 
 Run (every binary signed by the workspace runner, TeamIdentifier=974QD84WVC):
 

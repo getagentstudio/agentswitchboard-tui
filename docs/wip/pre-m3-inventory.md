@@ -6,7 +6,7 @@ This branch (`m3/gw-del-03`) starts from `origin/phase-2b/fixture-transport` (`2
 
 1. **`crates/agentstudio-gateway-proof/` + `scripts/verification/tui/verify-quinn-fixture.ts` (Quinn proof)**
    - The Quinn fixture kept compiled-TUI checks running during the move to Fable's `tokio-quiche` + BBR v2 link (`D2`/`D3`).
-   - **Retired in Phase 0B** after `gw/DEL-02` and `gw/DEL-08` established compiled-app parity on `tokio-quiche`.
+   - **Retired in Phase 0B** per the Phase 0B working plan (`gw/DEL-02`). Note: no compiled-`agstui` `--remote-link` journey on `tokio-quiche` yet replaces the retired draft Quinn driver's five scenarios (two terminals with independent leases, held cut with marker-only release, admitted early loss, same-renderer late loss, untrusted peer); that compiled-TUI remote-link coverage remains an explicit open gap tracked in `.agents/skills/verify-agentswitchboard-tui/SKILL.md` for Phase 1B/2.
 2. **`crates/agentstudio-gateway/src/fixture/fixture_session_source.rs` & `apps/agentswitchboard-tui/src/session/fixture-session.ts`**
    - Synthetic pre-Fable sample turns rather than Router-published v1 schema + recorded 3-provider turns.
    - **Disposition:** Replaced in `gw/DEL-01` (Router schema export + recorded Claude/Cursor/Antigravity turns) and `gw/DEL-07` (bounded gateway cache + Router search).
