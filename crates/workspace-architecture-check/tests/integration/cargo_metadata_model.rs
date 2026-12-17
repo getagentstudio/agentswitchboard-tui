@@ -14,6 +14,8 @@ pub struct CargoMetadata {
 
 #[derive(Deserialize)]
 pub struct CargoPackage {
+    #[serde(default)]
+    pub targets: Vec<CargoTarget>,
     pub id: String,
     pub name: String,
     pub manifest_path: PathBuf,
@@ -21,6 +23,11 @@ pub struct CargoPackage {
     pub features: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub dependencies: Vec<ManifestDependency>,
+}
+
+#[derive(Deserialize)]
+pub struct CargoTarget {
+    pub kind: Vec<String>,
 }
 
 #[derive(Deserialize)]

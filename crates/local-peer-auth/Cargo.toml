@@ -1,0 +1,55 @@
+[package]
+name = "local-peer-auth"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+wildcard_imports = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+large_futures = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+match_wildcard_for_single_variants = "deny"
+unwrap_in_result = "deny"
+unused_async = "deny"
+trivially_copy_pass_by_ref = "deny"
+large_stack_arrays = "deny"
+large_types_passed_by_value = "deny"
+large_stack_frames = "deny"
+enum_glob_use = "deny"
+dbg_macro = "deny"
+implicit_clone = "deny"
+inefficient_to_string = "deny"
+await_holding_invalid_type = "deny"
+await_holding_lock = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+manual_ok_or = "deny"
+manual_unwrap_or = "deny"
+needless_collect = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+redundant_clone = "deny"
+string_slice = "deny"
+todo = "deny"
+uninlined_format_args = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

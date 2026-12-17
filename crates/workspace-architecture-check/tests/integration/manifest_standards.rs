@@ -1,11 +1,11 @@
-//! Every workspace crate inherits the workspace lint set (`[lints] workspace =
-//! true`) and declares its test targets explicitly (`autotests = false`).
+//! Only the audited peer FFI boundary can opt out of workspace lint inheritance.
 use crate::cargo_metadata_model::{read_metadata, workspace_root};
 
 #[derive(Debug, Eq, PartialEq)]
 enum ManifestGap {
     WorkspaceLintsNotInherited,
     AutomaticTestDiscovery,
+    PeerLintMismatch,
 }
 
 /// Read the two settings from manifest text, section by section. Comments and
@@ -46,7 +46,7 @@ fn every_workspace_crate_inherits_lints_and_declares_tests()
     let mut failures = Vec::new();
     for package in metadata.members() {
         let manifest = std::fs::read_to_string(&package.manifest_path)?;
-        let gaps = manifest_gaps(&manifest);
+        let gaps = package_gaps(&package.name, &manifest)?;
         if !gaps.is_empty() {
             failures.push(format!("{}: {gaps:?}", package.name));
         }
@@ -93,4 +93,71 @@ fn missing_or_misplaced_settings_are_gaps() {
     ] {
         assert_eq!(manifest_gaps(manifest), expected, "{manifest}");
     }
+}
+
+fn package_gaps(
+    name: &str,
+    manifest: &str,
+) -> Result<Vec<ManifestGap>, Box<dyn std::error::Error>> {
+    let mut gaps = manifest_gaps(manifest);
+    if name == "local-peer-auth" {
+        let actual: toml::Table = toml::from_str(manifest)?;
+        let workspace: toml::Table = toml::from_str(include_str!("../../../../Cargo.toml"))?;
+        let lints = actual.get("lints").ok_or("missing lints")?;
+        let expected = workspace
+            .get("workspace")
+            .and_then(|w| w.get("lints"))
+            .and_then(|l| l.get("clippy"))
+            .ok_or("missing workspace clippy")?;
+        let deny = lints
+            .get("rust")
+            .and_then(|r| r.get("unsafe_code"))
+            .and_then(toml::Value::as_str);
+        if deny == Some("deny")
+            && lints.get("clippy") == Some(expected)
+            && expected
+                .as_table()
+                .is_some_and(|t| t.len() >= 34 && t.values().all(|v| v.as_str() == Some("deny")))
+        {
+            gaps.retain(|g| *g != ManifestGap::WorkspaceLintsNotInherited);
+        } else {
+            gaps.push(ManifestGap::PeerLintMismatch)
+        }
+    }
+    Ok(gaps)
+}
+
+#[test]
+fn peer_exception_cannot_weaken_lints_or_spread() {
+    let manifest = include_str!("../../../local-peer-auth/Cargo.toml");
+    assert!(
+        package_gaps("local-peer-auth", manifest)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        package_gaps("other", manifest).unwrap(),
+        [ManifestGap::WorkspaceLintsNotInherited]
+    );
+    for key in [
+        "unsafe_code",
+        "unwrap_used",
+        "allow_attributes",
+        "indexing_slicing",
+    ] {
+        let weak = manifest.replace(&format!("{key} = \"deny\""), &format!("{key} = \"warn\""));
+        assert!(
+            package_gaps("local-peer-auth", &weak)
+                .unwrap()
+                .contains(&ManifestGap::PeerLintMismatch)
+        );
+    }
+    assert_eq!(
+        package_gaps(
+            "local-peer-auth",
+            &manifest.replace("autotests = false", "autotests = true")
+        )
+        .unwrap(),
+        [ManifestGap::AutomaticTestDiscovery]
+    );
 }

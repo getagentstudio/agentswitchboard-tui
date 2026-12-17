@@ -1,5 +1,7 @@
 [workspace]
 members = [
+    "crates/agstui-launcher",
+    "crates/local-peer-auth",
     "crates/agentstudio-gateway-contract",
     "crates/agentstudio-gateway",
     "crates/agentstudio-daemon",

@@ -8,3 +8,4 @@ mod manifest_standards;
 mod module_cycles;
 mod source_file_limits;
 mod test_support_policy;
+mod thin_launcher_policy;

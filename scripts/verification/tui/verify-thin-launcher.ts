@@ -1,0 +1,328 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+
+const team = "974QD84WVC";
+const launcherId = "dev.shravansunder.agstui";
+const uiId = launcherId + "-ui";
+const session = "01905563-9acd-7123-a923-456789abcdef";
+const observed: string[] = [];
+const evidence: Record<string, unknown> = { team, observed };
+const stub = String.raw`
+use std::io::{self,Write};
+fn main(){
+    let args:Vec<_>=std::env::args().skip(1).collect();
+    println!("STUB cwd={}",std::env::current_dir().unwrap().display());
+    println!("STUB home={}",std::env::var("HOME").unwrap());
+    println!("STUB args={}",args.join(" "));
+    for (key,_) in std::env::vars_os(){println!("KEY {}",key.to_string_lossy());}
+    if args.first().is_some_and(|s|s=="--workspace"){
+        println!("STUB invalid {}",std::process::id());
+        io::stdout().flush().unwrap();
+        let mut socket=std::fs::OpenOptions::new().write(true).open("/dev/fd/3").unwrap();
+        socket.write_all(&[1,0,0,0,255,0,0,0,0]).unwrap();
+        loop{std::thread::park();}
+    }
+}
+`;
+
+function command(
+  program: string,
+  args: string[],
+  options: { input?: string; env?: NodeJS.ProcessEnv } = {},
+): { stdout: string; stderr: string } {
+  const run = spawnSync(program, args, {
+    ...options,
+    encoding: "utf8",
+    timeout: 180000,
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  if (run.error || run.status !== 0)
+    throw new Error(program + " failed (" + run.status + "): " + run.stderr.slice(-1200));
+  return run;
+}
+
+function sign(file: string, identity: string, id: string): string {
+  const flags = [
+    "--force",
+    "--sign",
+    identity,
+    "--identifier",
+    id,
+    "--options",
+    "runtime",
+    "--timestamp=none",
+  ];
+  if (id === uiId) {
+    const plist = file + ".plist";
+    writeFileSync(
+      plist,
+      '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>',
+      { mode: 0o600 },
+    );
+    flags.push("--entitlements", plist);
+  }
+  command("codesign", [...flags, file]);
+  command("codesign", ["--verify", "--strict", "--verbose=4", file]);
+  const details = command("codesign", ["-dv", "--verbose=4", file]).stderr;
+  assert.equal(/^Identifier=(.+)$/m.exec(details)?.[1], id);
+  assert.equal(/^TeamIdentifier=(.+)$/m.exec(details)?.[1], team);
+  assert(!details.includes("Signature=adhoc"));
+  assert.match(details, /flags=0x[0-9a-f]+\([^)]*\bruntime\b/);
+  const cdhash = /^CDHash=([a-f0-9]{40})$/m.exec(details)?.[1];
+  assert(cdhash, "missing CDHash");
+  return cdhash;
+}
+
+async function checkBinary(file: string): Promise<void> {
+  const plist = command("codesign", ["-d", "--entitlements", "-", "--xml", file]).stdout.trim();
+  if (plist) {
+    const json = command("plutil", ["-convert", "json", "-o", "-", "-"], { input: plist }).stdout;
+    assert.deepEqual(JSON.parse(json), {});
+  }
+  const libraries = command("otool", ["-L", file])
+    .stdout.trim()
+    .split("\n")
+    .slice(1)
+    .map((line): string => line.trim().split(" ")[0] ?? "");
+  assert(libraries.includes("/usr/lib/libSystem.B.dylib"));
+  for (const lib of libraries) {
+    assert(
+      lib === "/usr/lib/libSystem.B.dylib" ||
+        /^\/System\/Library\/Frameworks\/(Security|CoreFoundation)\.framework\/(?:Versions\/[A-Z]\/)?\1$/.test(
+          lib,
+        ),
+      "unexpected library " + lib,
+    );
+  }
+  const bytes = statSync(file).size;
+  assert(bytes <= 1572864, "launcher exceeds 1.5 MiB");
+  const sha256 = new Bun.CryptoHasher("sha256")
+    .update(await Bun.file(file).arrayBuffer())
+    .digest("hex");
+  Object.assign(evidence, {
+    bytes,
+    libraries,
+    sha256,
+    identifier: launcherId,
+    entitlements: [],
+    runtime: true,
+  });
+  observed.push(
+    "signature, hardened runtime, empty entitlements, system libraries and stripped size",
+  );
+}
+
+interface TerminalRun {
+  readonly code: number;
+  readonly text: string;
+}
+async function terminal(
+  file: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+): Promise<TerminalRun> {
+  const chunks: Buffer[] = [];
+  const eof = Promise.withResolvers<void>();
+  const proc = Bun.spawn([file, ...args], {
+    cwd: dirname(file),
+    env,
+    terminal: {
+      data(_terminal, bytes): void {
+        chunks.push(Buffer.from(bytes));
+      },
+      exit(): void {
+        eof.resolve();
+      },
+    },
+  });
+  const bound = Promise.withResolvers<never>();
+  const timer = setTimeout((): void => bound.reject(new Error("PTY did not close")), 8000);
+  try {
+    const [code] = await Promise.race([Promise.all([proc.exited, eof.promise]), bound.promise]);
+    assert.equal(proc.signalCode, null);
+    return { code, text: Buffer.concat(chunks).toString().replaceAll("\r", "") };
+  } finally {
+    clearTimeout(timer);
+    if (proc.exitCode === null) proc.kill();
+    proc.terminal?.close();
+    await proc.exited;
+  }
+}
+
+async function checkLaunch(file: string, ui: string): Promise<void> {
+  const clean = { TERM: "xterm", HOME: "/untrusted", NO_PROXY: "*" };
+  const piped = spawnSync(file, [], { env: clean, encoding: "utf8", timeout: 8000 });
+  assert.equal(piped.status, 1);
+  assert.match(piped.stderr, /interactive terminal required/);
+  observed.push("piped launch refused");
+  for (const key of [
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "SSLKEYLOGFILE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+  ]) {
+    const result = await terminal(file, [], { ...clean, [key]: "forbidden-value" });
+    assert.equal(result.code, 1);
+    assert.equal(result.text.trim(), "agstui: " + key);
+    observed.push("refused " + key);
+  }
+  for (const args of [
+    ["--extra-plugin"],
+    ["--gateway-socket"],
+    ["--session", "not-a-uuid"],
+    ["--workspace", session.replace("-7123", "-4123")],
+    ["positional"],
+  ]) {
+    const result = await terminal(file, args, clean);
+    assert.equal(result.code, 1);
+    assert.match(result.text, /invalid argument|invalid UUIDv7/);
+    assert(!result.text.includes("STUB"));
+    observed.push("refused " + args[0]);
+  }
+  const hostile = {
+    ...clean,
+    BUN_BE_BUN: "1",
+    BUN_OPTIONS: "--preload=/invalid",
+    NODE_OPTIONS: "--require=/invalid",
+    DYLD_INSERT_LIBRARIES: "/invalid.dylib",
+    TMPDIR: "/untrusted",
+  };
+  const ok = await terminal(file, ["--session", session], hostile);
+  assert.equal(ok.code, 0);
+  assert.match(ok.text, /agstui-launcher build=production/);
+  const lines = ok.text.split("\n");
+  assert(lines.includes("STUB cwd=/"));
+  assert(lines.includes("STUB home=" + userInfo().homedir));
+  assert(lines.includes("STUB args=--session " + session));
+  const keys = lines
+    .filter((line): boolean => line.startsWith("KEY "))
+    .map((line): string => line.slice(4))
+    .sort();
+  assert.deepEqual(keys, ["HOME", "TERM"]);
+  Object.assign(evidence, { childKeys: keys, passwdHomeMatched: true, cwd: "/" });
+  observed.push("signed sibling and clean environment");
+  const malformed = await terminal(file, ["--workspace", session], clean);
+  const pid = /^STUB invalid (\d+)$/m.exec(malformed.text)?.[1];
+  assert(pid, "missing invalid frame marker");
+  assert.equal(malformed.code, 1);
+  assert.match(malformed.text, /launch or relay failed/);
+  assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" });
+  observed.push("invalid frame terminated blocked sibling and launcher failed");
+  command("codesign", ["--remove-signature", ui]);
+  const refused = await terminal(file, [], clean);
+  assert.equal(refused.code, 1);
+  assert.match(refused.text, /launch or relay failed/);
+  assert(!refused.text.includes("STUB"));
+  observed.push("unsigned sibling refused");
+}
+
+async function run(output: string): Promise<void> {
+  const bin = mkdtempSync(join(output, "fixture-"));
+  const ui = join(bin, "agstui-ui");
+  const file = join(bin, "agstui");
+  const identities = command("security", ["find-identity", "-v", "-p", "codesigning"]).stdout;
+  const identity = /\b([0-9A-F]{40})\s+"Developer ID Application:[^"]*974QD84WVC/.exec(
+    identities,
+  )?.[1];
+  assert(identity, "Developer ID unavailable");
+  command("rustc", ["--edition=2024", "--crate-name", "fixture_ui", "-O", "-o", ui, "-"], {
+    input: stub,
+  });
+  chmodSync(ui, 0o700);
+  const pin = sign(ui, identity, uiId);
+  evidence.uiPin = pin;
+  const target = join(bin, "target");
+  // Drop the unused libiconv load command before checking the Mach-O allowlist.
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    AGSTUI_UI_CDHASH: pin,
+    CARGO_TARGET_DIR: target,
+    RUSTFLAGS: "-C link-arg=-Wl,-dead_strip_dylibs",
+  };
+  delete env.AGSTUI_GATEWAY_CDHASH;
+  command("cargo", ["gc", "build", "-p", "agstui-launcher", "--release", "--locked"], { env });
+  copyFileSync(join(target, "release", "agstui"), file);
+  command("strip", ["-x", file]);
+  evidence.cdhash = sign(file, identity, launcherId);
+  await checkBinary(file);
+  const original = join(bin, "pinned-ui");
+  copyFileSync(ui, original);
+  try {
+    await checkLaunch(file, ui);
+    command("rustc", ["--edition=2024", "--crate-name", "other_ui", "-O", "-o", ui, "-"], {
+      input: stub.replace("STUB cwd", "STUB other"),
+    });
+    chmodSync(ui, 0o700);
+    const wrongHash = sign(ui, identity, uiId);
+    assert.notEqual(wrongHash, pin);
+    const blocked = await terminal(file, [], { TERM: "xterm", AGSTUI_UI_CDHASH: wrongHash });
+    assert.equal(blocked.code, 1);
+    assert.match(blocked.text, /launch or relay failed/);
+    assert(!blocked.text.includes("STUB"));
+    observed.push(
+      "different Team-signed UI with matching identifier rejected despite runtime pin override",
+    );
+  } finally {
+    copyFileSync(original, ui);
+    command("codesign", ["--verify", "--strict", ui]);
+  }
+  const tests = command(
+    "cargo",
+    [
+      "gc",
+      "nextest",
+      "run",
+      "-p",
+      "local-peer-auth",
+      "-p",
+      "agstui-launcher",
+      "--locked",
+      "--color",
+      "never",
+      "--no-tests",
+      "fail",
+    ],
+    { env: { ...process.env, NEXTEST_HIDE_PROGRESS_BAR: "1" } },
+  );
+  const log = tests.stdout + tests.stderr;
+  writeFileSync(join(output, "signed-tests.log"), log, { mode: 0o600 });
+  for (const test of [
+    "token_layout_matches_lib_bsm_with_distinct_ids",
+    "signed_peer_matches_disk_and_pin",
+    "ad_hoc_peer_receives_no_bytes",
+    "ninth_open_kills_child_and_closes_eight_sockets",
+    "unverified_open_cannot_forward_queued_data",
+  ]) {
+    assert(
+      log.split("\n").some((line): boolean => line.includes("PASS") && line.trim().endsWith(test)),
+      test,
+    );
+    observed.push(test);
+  }
+  evidence.peerControl = "ad-hoc nc without Team identity on isolated UnixListener";
+}
+
+const [flag, output, ...extra] = process.argv.slice(2);
+assert(
+  flag === "--output" && output && isAbsolute(output) && !extra.length,
+  "usage: --output <new absolute directory>",
+);
+mkdirSync(output, { mode: 0o700 });
+try {
+  await run(output);
+  evidence.passed = true;
+} catch (error) {
+  evidence.passed = false;
+  evidence.error = error instanceof Error ? error.message : "verification failed";
+  process.exitCode = 1;
+} finally {
+  writeFileSync(join(output, "receipt.json"), JSON.stringify(evidence, null, 2) + "\n", {
+    mode: 0o600,
+  });
+  console.log(JSON.stringify(evidence));
+}
