@@ -49,13 +49,36 @@ test("terminal strings discard whole control sequences and bound each displayed 
     expect(sanitizeTerminalText("a" + start + "secret\nb")).toBe("a\nb");
   }
   expect(sanitizeTerminalText("a\tb\r\nc\rd\x1b[31m\x9b0m")).toBe("a  b\ncd");
-  expect(sanitizeTerminalText("abcd\n你好", { maxLineWidth: 3 })).toBe("ab…\n你…");
+  expect(sanitizeTerminalText("abcd\n你好", { maxLineWidth: 3 })).toBe("abc\nd\n你\n好");
   expect(sanitizeTerminalText("A\r\nB", { singleLine: true })).toBe("A B");
   expect(sanitizeApprovalText("x\u200b\u200c\u200d\ufeff\u2060\u00ad\u034f\u180e")).toBe(
     "x[U+200B][U+200C][U+200D][U+FEFF][U+2060][U+00AD][U+034F][U+180E]",
   );
   checkText(sanitizeApprovalText("中".repeat(800)), true);
   checkText(sanitizeTerminalText("z".repeat(5000)));
+});
+
+test("approval wrapping preserves the entire command including a dangerous suffix", () => {
+  const suffix = "; rm -rf ~";
+  const command = "x".repeat(1200 - suffix.length) + suffix;
+  const wrapped = sanitizeApprovalText(command);
+  expect(wrapped.endsWith(suffix)).toBe(true);
+  expect(wrapped.replaceAll("\n", "")).toBe(command);
+  checkText(wrapped, true);
+});
+
+test("transcripts keep all 10,000 characters and wrap only between graphemes", () => {
+  const original = "0123456789".repeat(1000);
+  const wrapped = sanitizeTerminalText(original);
+  expect(wrapped.replaceAll("\n", "")).toBe(original);
+  checkText(wrapped);
+  expect(sanitizeTerminalText("ae\u0301你b", { maxLineWidth: 2 })).toBe("ae\u0301\n你\nb");
+});
+
+test("single-line status text folds newlines and reserves a column for the ellipsis", () => {
+  expect(sanitizeTerminalText("OK\n你好", { singleLine: true, maxLineWidth: 6 })).toBe("OK 你…");
+  expect(formatLinkStatusLine({ kind: "lost", reason: "a".repeat(5000), asOfMs: 0 }))
+    .toBe("Link: lost — ".padEnd(4095, "a") + "…");
 });
 
 test("512 seeded approvals, questions and status lines render safe text with the original fingerprint", () => {

@@ -2,8 +2,15 @@
 //! creates the process clock once at launch and passes it down; tests create a manual clock,
 //! learn causally when reads are held on it, and advance it themselves.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::{Duration, Instant},
+};
 
+use hyper::rt::{Sleep, Timer};
+use hyper_util::rt::TokioTimer;
 use tokio::sync::watch;
 
 #[derive(Clone, Debug)]
@@ -12,6 +19,50 @@ pub enum ReadClock {
     Process,
     /// A clock only its owner advances.
     Manual(ManualClock),
+}
+
+#[derive(Clone)]
+pub(crate) struct ReadClockTimer(pub(crate) ReadClock);
+
+struct ClockSleep(Pin<Box<dyn Future<Output = ()> + Send + Sync>>);
+
+impl Future for ClockSleep {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.0.as_mut().poll(cx)
+    }
+}
+
+impl Sleep for ClockSleep {}
+
+impl Timer for ReadClockTimer {
+    fn now(&self) -> Instant {
+        match &self.0 {
+            ReadClock::Process => TokioTimer::new().now(),
+            ReadClock::Manual(clock) => clock.origin + clock.state.borrow().now,
+        }
+    }
+
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Sleep>> {
+        let clock = self.0.clone();
+        Box::pin(ClockSleep(Box::pin(
+            async move { clock.sleep(duration).await },
+        )))
+    }
+
+    fn sleep_until(&self, deadline: Instant) -> Pin<Box<dyn Sleep>> {
+        match &self.0 {
+            ReadClock::Process => TokioTimer::new().sleep_until(deadline),
+            ReadClock::Manual(clock) => {
+                let at = deadline.saturating_duration_since(clock.origin);
+                let clock = clock.clone();
+                Box::pin(ClockSleep(Box::pin(
+                    async move { clock.sleep_until(at).await },
+                )))
+            }
+        }
+    }
 }
 
 impl ReadClock {
@@ -54,12 +105,15 @@ struct ManualState {
 /// read is held from the read itself, not from elapsed time.
 #[derive(Clone, Debug)]
 pub struct ManualClock {
+    // Hyper expresses deadlines as Instants. Only advance() moves time from this origin.
+    origin: Instant,
     state: Arc<watch::Sender<ManualState>>,
 }
 
 impl Default for ManualClock {
     fn default() -> Self {
         Self {
+            origin: ReadClockTimer(ReadClock::Process).now(),
             state: Arc::new(watch::channel(ManualState::default()).0),
         }
     }
@@ -78,6 +132,10 @@ impl ManualClock {
 
     async fn sleep(&self, duration: Duration) {
         let deadline = self.state.borrow().now + duration;
+        self.sleep_until(deadline).await;
+    }
+
+    async fn sleep_until(&self, deadline: Duration) {
         let _sleeping = Sleeping::start(&self.state);
         let mut changes = self.state.subscribe();
         let _passed = changes.wait_for(|state| state.now >= deadline).await;

@@ -191,6 +191,19 @@ pub fn fresh_gateway_program() -> PathBuf {
 // Nextest isolates tests in separate processes. Each process prepares a given
 // variant once. Neither build may replace the workspace runner's executable.
 pub fn gateway_program(staged: bool) -> PathBuf {
+    let variable = if staged {
+        "AGENTSTUDIO_GATEWAY_STAGED_BIN"
+    } else {
+        "AGENTSTUDIO_GATEWAY_DEFAULT_BIN"
+    };
+    if let Some(path) = std::env::var_os(variable) {
+        let program = PathBuf::from(path);
+        assert!(
+            program.is_file(),
+            "{variable} must name an existing gateway binary"
+        );
+        return program;
+    }
     let (cache, directory) = if staged {
         (&STAGED_GATEWAY_BIN, "e2e-gateway-staged")
     } else {

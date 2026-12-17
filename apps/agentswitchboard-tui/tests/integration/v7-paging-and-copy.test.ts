@@ -102,7 +102,7 @@ describe("V7: the shim pages through the Gateway's bounded copy in whole message
     }
   });
 
-  test("V7.6/V7.7: a byte-limited page is short with a cursor, and a 384 KiB single item arrives whole", async (): Promise<void> => {
+  test("V7.6/V7.7: a byte-limited page is short with a cursor, and a 384 KiB single item arrives whole (wrapped at 4096 cols)", async (): Promise<void> => {
     const bigText = "b".repeat(384 * 1024 - 200);
     const items = [...users(8, 1, (place) => `${place}:${"m".repeat(300 * 1024)}`), userItem("u9", 9, bigText)];
     const gateway = await startGateway({ items });
@@ -110,7 +110,10 @@ describe("V7: the shim pages through the Gateway's bounded copy in whole message
     try {
       const first = await pageJson(await screen.page("limit=20&order=desc"));
       expect(first.data[0]?.id).toBe("msg_u9");
-      expect(first.data[0]?.text).toBe("b".repeat(4095) + "…");
+      const rendered = first.data[0]?.text;
+      if (typeof rendered !== "string") throw new Error("missing rendered user text");
+      for (const line of rendered.split("\n")) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(4096);
+      expect(rendered.replaceAll("\n", "")).toBe(bigText);
       expect(first.data.length).toBeLessThan(9);
       expect(first.cursor.next).toBeDefined();
       const rest: string[] = [];

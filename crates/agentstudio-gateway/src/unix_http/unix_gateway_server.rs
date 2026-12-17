@@ -39,6 +39,7 @@ use super::{
     tool_response_encoding::{encode_source_error, encode_tool_response, encode_within, refusal},
 };
 use crate::approvals::session_approval_source::SessionApprovalSource;
+use crate::fixture::read_clock::{ReadClock, ReadClockTimer};
 use crate::remote::central_session_list::{CentralListError, CentralSessionListSource};
 use crate::session::{
     gateway_scope::GatewayScope,
@@ -57,6 +58,8 @@ pub enum GatewayError {
 pub const MAX_CONCURRENT_GATEWAY_CONNECTIONS: usize = 32;
 pub const MAX_CONCURRENT_OBSERVATIONS: usize = 16;
 pub struct GatewayServer<Source> {
+    clock: ReadClock,
+    observations: Arc<Semaphore>,
     listener: UnixListener,
     socket: OwnedSocket,
     owner_uid: u32,
@@ -71,6 +74,12 @@ pub struct GatewayServer<Source> {
 }
 
 impl<Source: SessionSource + 'static> GatewayServer<Source> {
+    #[must_use]
+    pub fn with_clock(mut self, clock: ReadClock) -> Self {
+        self.clock = clock;
+        self
+    }
+
     /// Lists and answers approvals through `approvals`, never over the link (R51).
     #[must_use]
     pub fn with_approval_source(mut self, approvals: impl SessionApprovalSource + 'static) -> Self {
@@ -172,6 +181,8 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
         tokio::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600)).await?;
         let source = Arc::new(source);
         Ok(Self {
+            clock: ReadClock::Process,
+            observations: Arc::new(Semaphore::new(MAX_CONCURRENT_OBSERVATIONS)),
             listener,
             socket,
             owner_uid: metadata.uid(),
@@ -186,8 +197,6 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
     pub async fn serve(self, stop: CancellationToken) -> Result<(), GatewayError> {
         let mut connections = JoinSet::new();
         let slots = Arc::new(Semaphore::new(MAX_CONCURRENT_GATEWAY_CONNECTIONS));
-        let observations = Arc::new(Semaphore::new(MAX_CONCURRENT_OBSERVATIONS));
-        let timer = hyper_util::rt::TokioTimer::new();
         eprintln!("gateway-ready socket={}", self.socket.path.display());
         let result = loop {
             tokio::select! {
@@ -198,8 +207,8 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                         Ok(connection) => connection,
                         Err(error) => break Err(error.into()),
                     };
-                    let Ok(slot)=slots.clone().try_acquire_owned() else{continue};
-                    let observations=observations.clone();
+                    let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
+                    let observations = self.observations.clone();
                     let allowed_peer = socket.peer_cred().is_ok_and(|peer| peer.uid() == self.owner_uid);
                     let source = self.source.clone();
                     let pages = self.pages.clone();
@@ -207,11 +216,15 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                     let session_list = self.session_list.clone();
                     let approvals = self.approvals.clone();
                     let connection_stop = stop.child_token();
-                    let timer=timer.clone();
+                    let clock = self.clock.clone();
                     connections.spawn(async move {
-                        let _slot=slot;
+                        let _slot = slot;
                         let service_stop = connection_stop.clone();
-                        let server = http1::Builder::new().timer(timer).header_read_timeout(Duration::from_secs(5)).keep_alive(false).serve_connection(
+                        let mut http = http1::Builder::new();
+                        http.timer(ReadClockTimer(clock.clone()))
+                            .header_read_timeout(Duration::from_secs(5))
+                            .keep_alive(false);
+                        let server = http.serve_connection(
                             TokioIo::new(socket),
                             service_fn(move |request| {
                                 let source = source.clone();
@@ -219,10 +232,12 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                                 let scope = scope.clone();
                                 let session_list = session_list.clone();
                                 let approvals = approvals.clone();
-                                let observations=observations.clone();
+                                let observations = observations.clone();
+                                let clock = clock.clone();
                                 let request_stop = service_stop.child_token();
                                 async move {
                                     let routes = Routes {
+                                        clock: &clock,
                                         observations,
                                         source: &*source,
                                         pages: &pages,
@@ -270,6 +285,7 @@ impl Drop for OwnedSocket {
 /// What one request may reach: the source for inspect and observe, the one page/search path,
 /// and Central's session list when this gateway reads one.
 struct Routes<'routes, Source> {
+    clock: &'routes ReadClock,
     observations: Arc<Semaphore>,
     source: &'routes Source,
     pages: &'routes Arc<PageService<Source>>,
@@ -288,6 +304,7 @@ async fn dispatch<Source: SessionSource + 'static>(
     // An observation hands its token to the streaming body instead.
     let cancel_on_drop = cancellation.clone().drop_guard();
     let Routes {
+        clock,
         observations,
         source,
         pages,
@@ -321,14 +338,13 @@ async fn dispatch<Source: SessionSource + 'static>(
     {
         return refusal(EnvelopeCode::FrameTooLarge);
     }
-    let body_clock = crate::fixture::read_clock::ReadClock::Process;
     let collected = tokio::select! {
         result=Limited::new(body,COMMAND_REQUEST_BYTES).collect()=>match result{
             Ok(body)=>body.to_bytes(),
             Err(error) if error.is::<http_body_util::LengthLimitError>()=>return refusal(EnvelopeCode::FrameTooLarge),
             Err(_)=>return refusal(EnvelopeCode::InvalidFrame),
         },
-        ()=body_clock.sleep(Duration::from_secs(5))=>return refusal(EnvelopeCode::InvalidFrame),
+        () = clock.sleep(Duration::from_secs(5)) => return refusal(EnvelopeCode::InvalidFrame),
     };
     let parsed = serde_json::from_slice::<ToolRequest<Box<RawValue>>>(&collected);
     if collected.len() > REQUEST_BYTES
@@ -531,6 +547,10 @@ async fn dispatch<Source: SessionSource + 'static>(
 #[cfg(test)]
 #[path = "unix_gateway_server_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "unix_gateway_limits_test.rs"]
+mod limit_tests;
 
 #[cfg(test)]
 #[path = "source_guard_wire_test.rs"]

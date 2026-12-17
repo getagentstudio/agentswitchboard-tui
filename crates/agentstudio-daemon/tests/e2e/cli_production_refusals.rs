@@ -38,7 +38,7 @@ fn launch(dir: &Path, value: &Value, env: &[(&str, &str)]) -> RunningProcess {
 }
 
 #[tokio::test]
-async fn compiled_default_rejects_staging_and_unsafe_environment_before_identity_load() {
+async fn compiled_default_rejects_staging_retired_keys_and_unsafe_environment_before_startup() {
     let guard = TokioLinkClock::starting_now(UTC_START_MS);
     let tmp = tempfile::tempdir().unwrap();
     let central = Central::new();
@@ -64,7 +64,13 @@ async fn compiled_default_rejects_staging_and_unsafe_environment_before_identity
     log["session_log_path"] = json!(tmp.path().join("log"));
     let mut table = input.clone();
     table["sessions"] = json!({"session":workspace(0).to_string()});
+    let mut certificate = input.clone();
+    certificate["cert_pem_path"] = "/tmp/retired.crt".into();
+    let mut private_key = input.clone();
+    private_key["key_pem_path"] = "/tmp/retired.key".into();
     for (config, reason) in [
+        (certificate, "cert_pem_path is retired"),
+        (private_key, "key_pem_path is retired"),
         (static_config, "ConfigFile authority requires"),
         (machine, "Machine-Link URL"),
         (person, "invalid Person-Link URL"),

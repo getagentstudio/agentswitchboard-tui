@@ -1,4 +1,4 @@
-import { approvalFingerprint, sanitizeApprovalText } from "#app/session/terminal-text-sanitizer";
+import { APPROVAL_MAX_LINE_WIDTH, approvalFingerprint, sanitizeApprovalText } from "#app/session/terminal-text-sanitizer";
 import type {
   FormAnswer,
   FormField,
@@ -31,23 +31,26 @@ type QuestionField = WaitingQuestion["fields"][number];
  * grants (`approvals/R20`). Without it OpenCode offers only "Allow once" and "Reject" (`R51` case 3).
  */
 export function toPermissionRequest(sessionId: string, approval: WaitingApproval): PermissionRequest {
-  const title = sanitizeApprovalText(approval.title, { maxLineWidth: 128 });
-  const target = sanitizeApprovalText(approval.subject ?? "", { maxLineWidth: 144 });
-  const description = sanitizeApprovalText(approval.description ?? "", { maxLineWidth: 176 });
+  const title = sanitizeApprovalText(approval.title);
+  const target = sanitizeApprovalText(approval.subject ?? "");
+  const description = sanitizeApprovalText(approval.description ?? "");
   const fingerprint = approvalFingerprint(approval);
-  const summary = [
+  const fields = [
     presentedAction(title || "Approval"),
     ...(target ? [`Target: ${target}`] : []),
     ...(description ? [`Description: ${description}`] : []),
-    `[${fingerprint}]`,
   ].join(" — ");
+  const prompt = sanitizeApprovalText(`${fields} — `);
+  const tag = `[${fingerprint}]`;
+  const lastLine = prompt.slice(prompt.lastIndexOf("\n") + 1);
+  const summary = prompt + (Bun.stringWidth(lastLine + tag) > APPROVAL_MAX_LINE_WIDTH ? "\n" : "") + tag;
   return {
     id: approval.requestId,
     sessionID: sessionId,
     action: summary,
     resources: target ? [target] : [],
     message: summary,
-    metadata: { centralRequestId: sanitizeApprovalText(approval.requestId), title, fingerprint },
+    metadata: { centralRequestId: approval.requestId, title, fingerprint },
   };
 }
 
@@ -114,7 +117,7 @@ export function toFormInfo(sessionId: string, question: WaitingQuestion): FormIn
     sessionID: sessionId,
     title: sanitizeApprovalText(question.prompt),
     fields: [first, ...rest],
-    metadata: { centralRequestId: sanitizeApprovalText(question.requestId) },
+    metadata: { centralRequestId: question.requestId },
   };
 }
 

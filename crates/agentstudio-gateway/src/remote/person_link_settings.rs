@@ -198,6 +198,35 @@ pub enum UpgradeAttemptOutcome {
     LinkLost,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DialAttemptResult {
+    Connected,
+    RefusedStatus(u16),
+    TransportError,
+}
+
+/// Only a successful connection starts a new interval for reporting a 503.
+pub(crate) fn record_dial_outcome(
+    reported_503: &mut bool,
+    outcome: DialAttemptResult,
+) -> UpgradeAttemptOutcome {
+    match outcome {
+        DialAttemptResult::Connected => {
+            *reported_503 = false;
+            UpgradeAttemptOutcome::LinkLost
+        }
+        DialAttemptResult::RefusedStatus(503) if *reported_503 => UpgradeAttemptOutcome::Initial,
+        DialAttemptResult::RefusedStatus(503) => {
+            *reported_503 = true;
+            UpgradeAttemptOutcome::CentralUnavailable503
+        }
+        DialAttemptResult::RefusedStatus(status) => {
+            UpgradeAttemptOutcome::UpgradeRefused { status }
+        }
+        DialAttemptResult::TransportError => UpgradeAttemptOutcome::TransportOrTimeout,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CredentialAcquisitionError {
     #[error("waiting-for-fresh-credential")]
@@ -276,3 +305,7 @@ impl fmt::Debug for PersonLinkSettings {
 #[cfg(test)]
 #[path = "person_link_settings_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "spent_bearer_hegel_test.rs"]
+mod hegel_tests;

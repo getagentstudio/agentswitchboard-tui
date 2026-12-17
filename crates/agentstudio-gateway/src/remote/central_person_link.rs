@@ -35,8 +35,9 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::person_link_settings::{
-    CredentialAcquisitionError, PersonLinkSettings, PersonLinkUrl, PersonUpgradeCredentialProvider,
-    ReservedUpgradeCredential, SpentBearerLedger, UpgradeAttemptOutcome,
+    CredentialAcquisitionError, DialAttemptResult, PersonLinkSettings, PersonLinkUrl,
+    PersonUpgradeCredentialProvider, ReservedUpgradeCredential, SpentBearerLedger,
+    UpgradeAttemptOutcome, record_dial_outcome,
 };
 
 /// The one subprotocol Central's 101 names.
@@ -269,21 +270,14 @@ impl CentralPersonLinkClient {
         // Cancellation consumes the reservation and leaves the pessimistic outcome.
         dial.previous = UpgradeAttemptOutcome::TransportOrTimeout;
         let result = open_socket(reserved).await;
-        dial.previous = match &result {
-            Ok(_) => {
-                dial.reported_503 = false;
-                UpgradeAttemptOutcome::LinkLost
-            }
-            Err(PersonLinkError::UpgradeRefused { status: 503 }) if !dial.reported_503 => {
-                dial.reported_503 = true;
-                UpgradeAttemptOutcome::CentralUnavailable503
-            }
-            Err(PersonLinkError::UpgradeRefused { status: 503 }) => UpgradeAttemptOutcome::Initial,
+        let outcome = match &result {
+            Ok(_) => DialAttemptResult::Connected,
             Err(PersonLinkError::UpgradeRefused { status }) => {
-                UpgradeAttemptOutcome::UpgradeRefused { status: *status }
+                DialAttemptResult::RefusedStatus(*status)
             }
-            Err(_) => UpgradeAttemptOutcome::TransportOrTimeout,
+            Err(_) => DialAttemptResult::TransportError,
         };
+        dial.previous = record_dial_outcome(&mut dial.reported_503, outcome);
         result
     }
 

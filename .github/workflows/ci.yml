@@ -36,6 +36,12 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build both gateway variants for daemon process tests
+        run: |
+          cargo build --locked -p agentstudio-gateway --bin agentstudio-gateway
+          cargo build --target-dir target/e2e-gateway-staged --locked -p agentstudio-gateway --features staged-bearer-file --bin agentstudio-gateway
+          echo "AGENTSTUDIO_GATEWAY_DEFAULT_BIN=$GITHUB_WORKSPACE/target/debug/agentstudio-gateway" >> "$GITHUB_ENV"
+          echo "AGENTSTUDIO_GATEWAY_STAGED_BIN=$GITHUB_WORKSPACE/target/e2e-gateway-staged/debug/agentstudio-gateway" >> "$GITHUB_ENV"
       - name: Workspace tests (includes source-file, layer, manifest and test-support checks)
         run: cargo nextest run --workspace --locked
       - name: Link simulations and signed peer fixtures
