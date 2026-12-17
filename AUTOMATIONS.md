@@ -12,7 +12,7 @@ anything that needs the Developer ID; those need local proof through
 
 | Workflow and job | Trigger | Evidence and limits | Failure signal | Owning skills |
 | --- | --- | --- | --- | --- |
-| `ci.yml` · `rust` | Every PR and `main` push | `cargo fmt --check`; `cargo clippy -D warnings` with the 34 denied lints; `cargo nextest run --workspace` (unit, Hegel, integration and end-to-end suites, plus the source-file, layer, manifest and test-support architecture tests); the cargo-modules cycle ratchet; `cargo deny check`. Linux only and unsigned: macOS-specific behaviour is not exercised. | Failing step names the file, lint, test, layer or advisory | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
+| `ci.yml` · `rust` | Every PR and `main` push | `cargo fmt --check`; `cargo clippy -D warnings` with the 34 denied lints; `cargo nextest run --workspace` (default-build Tier 1–3 suites, production refusals, and mechanical architecture policies); the staged daemon lane (`cargo clippy -p agentstudio-daemon --features staged-bearer-file --all-targets -- -D warnings` and `cargo nextest run -p agentstudio-daemon --features staged-bearer-file` covering `central_machine_link_test` and the synthetic CLI end-to-end suites `cli_live_link`, `cli_central_feeds`, `cli_person_authority_*`, `cli_gateway_redial`); the cargo-modules cycle ratchet; `cargo deny check`. Linux only and unsigned: macOS-specific behaviour is not exercised. | Failing step names the file, lint, test, layer or advisory | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
 | `ci.yml` · `typescript` | Every PR and `main` push | Generated contract matches the Rust schemas and the Router read slice; `bun test` (app, client and verification-apparatus tests, vendored OpenCode excluded by `bunfig.toml`); `review/` apparatus `check`, `lint`, `format:check`, `test` with no model key. | Failing step; a contract diff names the drifted file | `review-agentswitchboard-tui`, `sunstack-review-checks` |
 
 ## Local commands
@@ -25,7 +25,8 @@ signed first by `scripts/tooling/cargo_debug_signing_runner.sh`.
 | --- | --- | --- |
 | Rust format | `cargo gc fmt --all -- --check` | Formatting only |
 | Rust lints | `cargo gc clippy --workspace --all-targets -- -D warnings` | The workspace lint set, tests included |
-| Rust tests | `cargo gc nextest run --workspace` | Tier 1–3 behaviour plus the mechanical architecture policies |
+| Rust tests | `cargo gc nextest run --workspace` | Default-build Tier 1–3 behaviour, production refusals, plus the mechanical architecture policies |
+| Staged daemon & CLI journeys | `cargo gc nextest run -p agentstudio-daemon --features staged-bearer-file` | Staged-only daemon authority suites (`central_machine_link_test`, `cli_live_link`, `cli_central_feeds`, `cli_person_authority_*`, `cli_gateway_redial`) |
 | Architecture policies only | `cargo gc nextest run -p workspace-architecture-check` | File size ≤ 600, no single-word module files, crate layers, lint inheritance, `autotests = false`, dev-only test support |
 | Module-cycle ratchet | `cargo gc nextest run -p workspace-architecture-check --run-ignored only` | No new or grown module cycle (needs cargo-modules 0.28.0) |
 | Bless a shrunk cycle baseline | `ARCHITECTURE_BLESS=1 cargo gc nextest run -p workspace-architecture-check --run-ignored only` | Rewrites `architecture/module-cycle-baseline.json`; refuses growth |
