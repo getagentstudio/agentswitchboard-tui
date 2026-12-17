@@ -5,5 +5,7 @@
   "agentstudio-link-quiche": [],
   "agentstudio-link-wire": [],
   "agentstudio-test-support": [],
+  "agstui-launcher": [],
+  "local-peer-auth": [],
   "workspace-architecture-check": []
 }

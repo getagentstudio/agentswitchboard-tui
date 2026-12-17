@@ -30,9 +30,14 @@ The rules those standards set here:
   physical lines. Split by responsibility before the cap, not at it. Generated
   files say so on their first line (`// Generated ...` or `// @generated`) and
   are regenerated, never hand-edited.
-- **Lints.** Every crate sets `[lints] workspace = true` and inherits the
-  workspace's `unsafe_code = "forbid"` and 34 denied Clippy lints. `#[allow]`
-  is denied; use `#[expect(lint, reason = "...")]` with a real reason.
+- **Lints.** Crates inherit `[lints] workspace = true`, including
+  `unsafe_code = "forbid"` and all 34 denied Clippy lints. The sole exception
+  is `crates/local-peer-auth` under TUI-D4 Option A (Owner Review ID
+  `46630b90-db75-445c-a6ee-bc3c44c6c6d9`). Its audited C boundary for macOS
+  `LOCAL_PEERTOKEN` and `SecCode` uses `unsafe_code = "deny"` with a local
+  `#[expect(unsafe_code, reason = "...")]` for each necessary FFI operation.
+  `manifest_standards.rs` requires every other Rust and Clippy lint to match
+  the workspace. Never use `#[allow]`.
   `clippy.toml` relaxes `unwrap`/`expect`/`panic`/indexing in `#[test]` code
   and `cfg(test)` modules only.
 - **Rust test layout.** See [Rust Test Layout](#rust-test-layout).

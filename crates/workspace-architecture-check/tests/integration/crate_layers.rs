@@ -12,6 +12,8 @@ use crate::cargo_metadata_model::{
 /// The gateway and daemon are siblings above the contract and the link stack.
 /// From lowest to highest, the link layers are wire -> core -> quiche.
 const LAYER_POLICY: &[(&str, &[&str])] = &[
+    ("local-peer-auth", &[]),
+    ("agstui-launcher", &["local-peer-auth"]),
     ("agentstudio-gateway-contract", &[]),
     (
         "agentstudio-gateway",
@@ -159,6 +161,7 @@ fn fixture_metadata(
         .iter()
         .map(|name| CargoPackage {
             id: format!("{name}-id"),
+            targets: Vec::new(),
             name: (*name).to_owned(),
             manifest_path: format!("/workspace/{name}/Cargo.toml").into(),
             dependencies: Vec::new(),
