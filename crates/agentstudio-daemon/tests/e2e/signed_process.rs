@@ -5,9 +5,11 @@ use agentstudio_link_core::PeerIdentityRecord;
 use agentstudio_link_quiche::{LinkClock, TokioLinkClock};
 use base64::Engine as _;
 use rustix::process::{Pid, Signal, kill_process};
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::OnceLock;
 use tokio::sync::mpsc;
 /// One launched binary: its stderr and stdout lines, read as they come.
 pub struct RunningProcess {
@@ -39,6 +41,18 @@ impl RunningProcess {
         arguments: &[&str],
         vars: &[(&str, &str)],
     ) -> Self {
+        // A different Nextest process can rebuild the same variant between
+        // our lookup and spawn. Wait for its signature and keep the path stable
+        // through verification and exec, without serializing the running tests.
+        let launch_guard = [STAGED_GATEWAY_BIN.get(), DEFAULT_GATEWAY_BIN.get()]
+            .into_iter()
+            .flatten()
+            .find(|cached| cached.as_path() == program)
+            .map(|cached| {
+                let guard = gateway_build_lock(cached);
+                guard.lock_shared().unwrap();
+                guard
+            });
         #[cfg(all(target_os = "macos", feature = "staged-bearer-file"))]
         {
             let signature = Command::new("codesign")
@@ -83,6 +97,7 @@ impl RunningProcess {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        drop(launch_guard);
         let (sender, lines) = mpsc::unbounded_channel();
         drain_lines(child.stderr.take().unwrap(), sender.clone());
         drain_lines(child.stdout.take().unwrap(), sender);
@@ -152,45 +167,91 @@ impl Drop for RunningProcess {
     }
 }
 
-/// The gateway binary, built from the current sources and signed. Cargo names only this
-/// package's binaries to its tests, and a run that builds only this package's targets leaves
-/// another package's binary as it last was; a stale gateway would make this suite prove old
-/// code. So, locally, the scene asks Cargo for the gateway (a no-op when it is fresh), into
-/// the same profile directory as the daemon, then signs it the way the repository signs a
-/// binary another process starts.
-///
-/// In CI the workspace run (`cargo nextest run --workspace`) has already built the gateway in
-/// this profile before any test starts, and nothing there signs; a nested `cargo build` per
-/// test only contends for the build lock and starves its neighbours. So under `CI` the scene
-/// takes the built binary as it is and never runs Cargo, and a missing one fails at once.
+static STAGED_GATEWAY_BIN: OnceLock<PathBuf> = OnceLock::new();
+static DEFAULT_GATEWAY_BIN: OnceLock<PathBuf> = OnceLock::new();
+
+// Cargo serializes compilation but releases its lock before the signing runner.
+// Use a stable sibling file since both Cargo and codesign replace the executable.
+fn gateway_build_lock(program: &Path) -> File {
+    let directory = program.parent().unwrap();
+    std::fs::create_dir_all(directory).unwrap();
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join(".gateway-build.lock"))
+        .unwrap()
+}
+
 pub fn fresh_gateway_program() -> PathBuf {
-    let program =
-        Path::new(env!("CARGO_BIN_EXE_agentstudio-daemon")).with_file_name("agentstudio-gateway");
-    if std::env::var_os("CI").is_some() {
+    gateway_program(cfg!(feature = "staged-authority"))
+}
+
+// Nextest isolates tests in separate processes. Each process prepares a given
+// variant once. Neither build may replace the workspace runner's executable.
+pub fn gateway_program(staged: bool) -> PathBuf {
+    let variable = if staged {
+        "AGENTSTUDIO_GATEWAY_STAGED_BIN"
+    } else {
+        "AGENTSTUDIO_GATEWAY_DEFAULT_BIN"
+    };
+    if let Some(path) = std::env::var_os(variable) {
+        let program = PathBuf::from(path);
         assert!(
             program.is_file(),
-            "CI must build agentstudio-gateway before this suite runs (cargo nextest run --workspace): {}",
-            program.display()
+            "{variable} must name an existing gateway binary"
         );
         return program;
     }
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (cache, directory) = if staged {
+        (&STAGED_GATEWAY_BIN, "e2e-gateway-staged")
+    } else {
+        (&DEFAULT_GATEWAY_BIN, "e2e-gateway-default")
+    };
+    cache
+        .get_or_init(|| build_signed_gateway(directory, staged))
+        .clone()
+}
+
+fn build_signed_gateway(directory: &str, staged: bool) -> PathBuf {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let target = workspace.join("target").join(directory);
+    let program = target.join("debug/agentstudio-gateway");
+    let build_guard = gateway_build_lock(&program);
+    build_guard.lock().unwrap();
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let built = Command::new(cargo)
+    let mut command = Command::new(cargo);
+    if std::env::var_os("CI").is_none() {
+        command.arg("gc");
+    }
+    command
         .current_dir(&workspace)
+        .args(["build", "--target-dir"])
+        .arg(&target)
         .args([
-            "build",
+            "--locked",
             "--quiet",
             "-p",
             "agentstudio-gateway",
             "--bin",
             "agentstudio-gateway",
-        ])
-        .status()
-        .unwrap();
+        ]);
+    if staged {
+        command.args(["--features", "staged-bearer-file"]);
+    }
+    let built = command.status().unwrap();
     assert!(
         built.success(),
         "building agentstudio-gateway failed: {built:?}"
+    );
+    assert!(
+        program.is_file(),
+        "missing gateway at {}",
+        program.display()
     );
     let signed = Command::new(workspace.join("scripts/tooling/cargo_debug_signing_runner.sh"))
         .arg("--sign-only")
@@ -218,4 +279,37 @@ pub fn peer_config(record: &PeerIdentityRecord) -> PeerRecordConfig {
 
 pub fn write_json(path: &Path, value: &impl serde::Serialize) {
     std::fs::write(path, serde_json::to_vec_pretty(value).unwrap()).unwrap();
+}
+
+/// Only the test operator reads the daemon diagnostic and stages a synthetic pin.
+pub fn diagnostic_key(
+    dir: &Path,
+    address: std::net::SocketAddr,
+    generation: u64,
+    central: &crate::central_ticket_fixture::Central,
+) -> Vec<u8> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("daemon-peer.pub.json");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let info: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(info.as_object().unwrap().len(), 5);
+    assert_eq!(info["address"], address.to_string());
+    assert_eq!(info["serving_generation"], generation);
+    assert_eq!(info["machine_id"], central.machine_text());
+    assert_eq!(info["organization_id"], central.organization.to_string());
+    for child in std::fs::read_dir(dir).unwrap() {
+        let file = child.unwrap().path();
+        assert!(!matches!(
+            file.extension().and_then(|e| e.to_str()),
+            Some("crt" | "key" | "pem")
+        ));
+    }
+    let key = base64::engine::general_purpose::STANDARD
+        .decode(info["public_key_base64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(key.len(), 1952);
+    key
 }

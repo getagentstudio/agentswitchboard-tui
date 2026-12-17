@@ -19,6 +19,7 @@ pub mod daemon_bridge_server;
 pub mod daemon_cli_config;
 pub mod machine_link_settings;
 pub mod paired_timing;
+pub mod peer_diagnostic;
 pub mod person_authority_reconnect_plan;
 pub mod person_authority_settings;
 pub mod router_call_shapes;

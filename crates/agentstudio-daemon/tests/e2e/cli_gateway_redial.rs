@@ -201,7 +201,14 @@ async fn cli_gateway_redials_after_daemon_peer_rotation_and_refuses_generation_r
     // A rejected peer must also leave the bearer alone. The fixture refuses this other
     // bearer, and the gateway may not even queue it for the asynchronous reloader.
     scene.propose_gateway_reload(|config| {
-        config.central_person_link.as_mut().unwrap().bearer_token.0 = PERSON_BEARER_V2.to_owned();
+        config
+            .central_person_link
+            .as_mut()
+            .unwrap()
+            .bearer_token
+            .as_mut()
+            .unwrap()
+            .0 = PERSON_BEARER_V2.to_owned();
     });
     scene
         .gateway()
@@ -234,25 +241,47 @@ async fn cli_gateway_redials_after_daemon_peer_rotation_and_refuses_generation_r
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cli_gateway_reconnects_automatically_after_transient_daemon_restart_on_same_peer() {
+async fn cli_gateway_refuses_restarted_daemon_new_ephemeral_key_until_peer_pin_rotates() {
     let mut scene = CentralFeedsScene::serving().await;
+    let guard = scene.guard;
     let inode = std::fs::metadata(&scene.socket).unwrap().ino();
     let original = scene.gateway_peer();
     assert_eq!(original.generation, 1);
     assert_fresh_page(&scene, inode).await;
 
     let lines = stop_first_daemon(&mut scene).await;
-    scene.restart_same_peer().await;
+    let rotated = scene.restart_same_address_new_ephemeral_key().await;
+    assert_eq!(rotated.address, original.address);
+    assert_eq!(rotated.generation, 2);
+    assert!(rotated.public_key_base64 != original.public_key_base64);
+
+    // A timeout alone would also pass if the replacement never listened.
+    let after_loss = scene.gateway().seen.len();
+    scene
+        .gateway()
+        .line_starting(
+            "gateway-link reconnect-dial-refused reason=handshake refused ([PinMismatch",
+            &guard,
+        )
+        .await;
+    assert!(scene.router.snapshot().calls.is_empty());
+    assert!(!scene.gateway().seen.iter().skip(after_loss).any(|line| {
+        line.starts_with("gateway-link ticket-accepted")
+            || line.starts_with("gateway-link reconnected")
+            || line.starts_with("gateway-peer-reloaded")
+    }));
+
+    scene.propose_gateway_reload(|config| config.peer = rotated.clone());
+    scene
+        .gateway()
+        .line_starting("gateway-peer-reloaded generation=2", &guard)
+        .await;
     expect_recovery(&mut scene).await;
     assert_fresh_page(&scene, inode).await;
-    assert!(
-        !scene
-            .gateway()
-            .seen
-            .iter()
-            .any(|line| line.starts_with("gateway-peer-reloaded")
-                || line.starts_with("gateway-central-bearer-reload-queued"))
-    );
-
-    drain_and_check_outputs(&mut scene, lines, &[&original.public_key_base64]).await;
+    drain_and_check_outputs(
+        &mut scene,
+        lines,
+        &[&original.public_key_base64, &rotated.public_key_base64],
+    )
+    .await;
 }

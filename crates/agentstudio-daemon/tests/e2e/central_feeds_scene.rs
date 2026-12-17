@@ -22,9 +22,7 @@ use agentstudio_gateway::remote::remote_cli_config::{
     BearerTokenText, CentralPersonLinkConfig, PeerRecordConfig, RemoteEndpointConfig,
     RemoteLinkConfig,
 };
-use agentstudio_link_quiche::{
-    LinkClock, MlDsa65DaemonIdentity, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS,
-};
+use agentstudio_link_quiche::{LinkClock, TokioLinkClock, UNREAD_UNIX_ORIGIN_MS};
 use hyper::StatusCode;
 use rustix::process::Signal;
 use serde_json::Value;
@@ -145,16 +143,21 @@ impl CentralFeedsScene {
             .tempdir_in(root)
             .unwrap();
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let identity =
-            MlDsa65DaemonIdentity::generate(directory.path(), "agentstudio-daemon").unwrap();
         let daemon_config = DaemonCliConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
             router: router.address,
             machine_id: uuid_of(*central.machine.as_bytes()),
             organization_id: uuid_of(*central.organization.as_bytes()),
             serving_generation: 1,
-            cert_pem_path: identity.tls_files().certificate.clone(),
-            key_pem_path: identity.tls_files().private_key.clone(),
+            cert_pem_path: None,
+            key_pem_path: None,
+            peer_public_key_out: Some(
+                directory
+                    .path()
+                    .canonicalize()
+                    .unwrap()
+                    .join("daemon-peer.pub.json"),
+            ),
             central_person_authority_link: None,
             central_authority_link: Some(CentralMachineLinkConfig {
                 url: feeds.machine_link_url(&central),
@@ -222,11 +225,21 @@ impl CentralFeedsScene {
                 endpoint_id: endpoint.endpoint_id,
             },
             machine_id: uuid_of(*central.machine.as_bytes()),
-            peer: peer_config(&central.record(identity.raw_public_key(), 1, daemon_address)),
+            peer: peer_config(&central.record(
+                &crate::signed_process::diagnostic_key(
+                    directory.path(),
+                    daemon_address,
+                    1,
+                    &central,
+                ),
+                1,
+                daemon_address,
+            )),
             workspace_ticket: None,
             central_person_link: Some(CentralPersonLinkConfig {
                 url: feeds.person_link_url(&central),
-                bearer_token: BearerTokenText(PERSON_BEARER.to_owned()),
+                bearer_token: Some(BearerTokenText(PERSON_BEARER.to_owned())),
+                bearer_file: None,
                 workspace_ids: None,
             }),
             central_session_list: None,
@@ -299,23 +312,39 @@ impl CentralFeedsScene {
         address
     }
 
-    pub async fn restart_same_peer(&mut self) {
-        let address = self.gateway_config.peer.address;
-        self.daemon_config.bind = address;
-        assert_eq!(self.launch_replacement().await, address);
+    pub async fn restart_same_address_new_ephemeral_key(&mut self) -> PeerRecordConfig {
+        self.daemon_config.bind = self.gateway_config.peer.address;
+        let replacement = self.launch_generation_two().await;
+        assert_eq!(replacement.address, self.gateway_config.peer.address);
+        replacement
     }
 
     pub async fn restart_rotated_peer(&mut self) -> PeerRecordConfig {
         // Reserve the old port until the OS assigns the replacement its ephemeral port.
         let previous = UdpSocket::bind(self.gateway_config.peer.address).unwrap();
-        let identity =
-            MlDsa65DaemonIdentity::generate(self.directory.path(), "rotated-daemon").unwrap();
-        self.daemon_config.cert_pem_path = identity.tls_files().certificate.clone();
-        self.daemon_config.key_pem_path = identity.tls_files().private_key.clone();
+        let replacement = self.launch_generation_two().await;
+        assert_ne!(
+            replacement.address.port(),
+            previous.local_addr().unwrap().port()
+        );
+        replacement
+    }
+
+    async fn launch_generation_two(&mut self) -> PeerRecordConfig {
         self.daemon_config.serving_generation = 2;
         let address = self.launch_replacement().await;
-        assert_ne!(address.port(), previous.local_addr().unwrap().port());
-        peer_config(&self.central.record(identity.raw_public_key(), 2, address))
+        let replacement = peer_config(&self.central.record(
+            &crate::signed_process::diagnostic_key(
+                self.directory.path(),
+                address,
+                2,
+                &self.central,
+            ),
+            2,
+            address,
+        ));
+        assert!(replacement.public_key_base64 != self.gateway_config.peer.public_key_base64);
+        replacement
     }
 
     /// Launches the gateway, without waiting for it.

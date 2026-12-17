@@ -21,3 +21,6 @@ pub mod person_link_settings;
 pub mod person_link_ticket_refresh;
 pub mod remote_cli_config;
 mod router_command_replies;
+
+#[cfg(feature = "staged-bearer-file")]
+pub mod staged_bearer_file;

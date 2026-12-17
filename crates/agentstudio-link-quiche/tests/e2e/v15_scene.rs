@@ -69,7 +69,7 @@ pub struct IntroducedDaemon {
     pub address: SocketAddr,
     pub identity: MlDsa65DaemonIdentity,
     pub generation: u64,
-    _identity_dir: tempfile::TempDir,
+    pub server: Option<agentstudio_link_quiche::DaemonServer>,
 }
 
 impl IntroducedDaemon {
@@ -92,8 +92,7 @@ impl IntroducedDaemon {
         controls: NegativeControls,
         interposer: Option<&HandOverInterposer>,
     ) -> Self {
-        let identity_dir = tempfile::tempdir().unwrap();
-        let identity = MlDsa65DaemonIdentity::generate(identity_dir.path(), "link-daemon").unwrap();
+        let identity = MlDsa65DaemonIdentity::generate_ephemeral().unwrap();
         let authority = DaemonAuthority::new(
             clock.clone(),
             central.machine,
@@ -109,29 +108,30 @@ impl IntroducedDaemon {
             authority.clone(),
             generation,
         );
-        let address = match interposer {
+        let (address, server) = match interposer {
             None => {
-                start_daemon(
+                let server = start_daemon(
                     "127.0.0.1:0".parse().unwrap(),
                     WindowProfile::Narrow,
                     handle.clone(),
-                    identity.tls_files(),
+                    &identity,
                     clock,
                 )
                 .await
-                .unwrap()
-                .local_addr
+                .unwrap();
+                (server.local_addr, Some(server))
             }
-            Some(interposer) => {
+            Some(interposer) => (
                 start_interposed_daemon(
                     handle.clone(),
-                    identity.tls_files(),
+                    &identity,
                     clock,
                     authority.clone(),
                     interposer,
                 )
-                .await
-            }
+                .await,
+                None,
+            ),
         };
         Self {
             handle,
@@ -140,7 +140,7 @@ impl IntroducedDaemon {
             address,
             identity,
             generation,
-            _identity_dir: identity_dir,
+            server,
         }
     }
 

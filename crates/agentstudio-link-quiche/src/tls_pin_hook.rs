@@ -18,8 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use agentstudio_link_core::{PeerIdentity, PeerIdentityNotCurrent};
 use boring::ssl::{
-    SslAlert, SslContextBuilder, SslMethod, SslRef, SslSignatureAlgorithm, SslVerifyError,
-    SslVerifyMode,
+    SslAlert, SslContextBuilder, SslRef, SslSignatureAlgorithm, SslVerifyError, SslVerifyMode,
 };
 use boring::x509::{X509, X509Ref};
 use tokio_quiche::quic::{ConnectionHook, QuicheConnection};
@@ -27,6 +26,8 @@ use tokio_quiche::settings::TlsCertificatePaths;
 use workspace_capability_ticket::ML_DSA_65_PUBLIC_KEY_BYTES;
 
 use crate::peer_directory_feed::PeerDirectory;
+use crate::peer_errors::PeerError;
+use boring::ssl::{SslSessionCacheMode, SslVersion};
 
 /// The IANA code point of the X25519MLKEM768 key exchange group.
 pub const X25519_MLKEM768_GROUP: u16 = 0x11ec;
@@ -42,19 +43,7 @@ pub fn key_digest(raw_public_key: &[u8]) -> KeyDigest {
     named
 }
 
-/// What the verify callback found in the far end's certificate.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PinVerdict {
-    Matched,
-    /// The far end showed another key, named here; the handshake was
-    /// refused with `BAD_CERTIFICATE`.
-    PinMismatch {
-        presented: KeyDigest,
-    },
-    NoPeerCertificate,
-    PeerKeyUnreadable,
-}
-
+pub use crate::peer_errors::PinVerdict;
 /// The leaf's raw public key, or why it could not be read.
 fn raw_public_key_of(leaf: &X509Ref) -> Result<Vec<u8>, PinVerdict> {
     let key = leaf
@@ -77,38 +66,18 @@ fn leaf_raw_public_key(leaf_der: Option<&[u8]>) -> Result<Vec<u8>, PinVerdict> {
 /// One dial's pin: the key the far end must show, and the verdicts the
 /// verify callback recorded.
 pub struct PinVerifierHook {
-    pinned_public_key: [u8; ML_DSA_65_PUBLIC_KEY_BYTES],
+    builder: Mutex<Option<SslContextBuilder>>,
     verdicts: Arc<Mutex<Vec<PinVerdict>>>,
 }
 
 impl PinVerifierHook {
-    pub fn new(pin: &PeerIdentity) -> Self {
-        Self {
-            pinned_public_key: *pin.public_key(),
-            verdicts: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
-
-    /// Every verdict the callback has recorded, in order.
-    pub fn verdicts(&self) -> Vec<PinVerdict> {
-        self.verdicts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-}
-
-impl ConnectionHook for PinVerifierHook {
-    fn create_custom_ssl_context_builder(
-        &self,
-        _unread_paths: TlsCertificatePaths<'_>,
-    ) -> Option<SslContextBuilder> {
-        let mut builder = SslContextBuilder::new(SslMethod::tls()).ok()?;
-        builder
-            .set_verify_algorithm_prefs(&[SslSignatureAlgorithm::ML_DSA_65])
-            .ok()?;
-        let pinned = self.pinned_public_key;
-        let verdicts = self.verdicts.clone();
+    pub fn new(pin: &PeerIdentity) -> Result<Self, PeerError> {
+        let mut builder = crate::ml_dsa_identity::link_tls_builder()?;
+        builder.set_verify_algorithm_prefs(&[SslSignatureAlgorithm::ML_DSA_65])?;
+        builder.set_session_cache_mode(SslSessionCacheMode::OFF);
+        let pinned = *pin.public_key();
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let verdicts = history.clone();
         builder.set_custom_verify_callback(SslVerifyMode::PEER, move |ssl: &mut SslRef| {
             let verdict = match ssl.peer_certificate() {
                 None => PinVerdict::NoPeerCertificate,
@@ -133,13 +102,39 @@ impl ConnectionHook for PinVerifierHook {
                 Err(SslVerifyError::Invalid(SslAlert::BAD_CERTIFICATE))
             }
         });
-        Some(builder)
+
+        Ok(Self {
+            builder: Mutex::new(Some(builder)),
+            verdicts: history,
+        })
+    }
+
+    /// Every verdict the callback has recorded, in order.
+    pub fn verdicts(&self) -> Vec<PinVerdict> {
+        self.verdicts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl ConnectionHook for PinVerifierHook {
+    fn create_custom_ssl_context_builder(
+        &self,
+        _unread_paths: TlsCertificatePaths<'_>,
+    ) -> Option<SslContextBuilder> {
+        self.builder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 }
 
 /// Why nothing may be presented on a connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PresentationRefusal {
+    TlsVersionNot1_3,
+    KeyExchangeNotX25519MlKem768,
     HandshakeNotComplete,
     InEarlyData,
     ResumedWithoutCertificateVerify,
@@ -153,6 +148,7 @@ pub enum PresentationRefusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandshakeProof {
     pub tls_version: String,
+    pub tls_1_3: bool,
     pub established: bool,
     pub in_early_data: bool,
     pub session_reused: bool,
@@ -188,6 +184,12 @@ pub fn verify_post_handshake_presentation_gate(
     }
     let leaf_key = leaf_raw_public_key(connection.peer_cert()).ok();
     let ssl: &mut SslRef = connection.as_mut();
+    if ssl.version2() != Some(SslVersion::TLS1_3) {
+        return Err(PresentationRefusal::TlsVersionNot1_3);
+    }
+    if ssl.curve() != Some(X25519_MLKEM768_GROUP) {
+        return Err(PresentationRefusal::KeyExchangeNotX25519MlKem768);
+    }
     let session_reused = ssl.session_reused();
     if session_reused {
         return Err(PresentationRefusal::ResumedWithoutCertificateVerify);
@@ -209,6 +211,7 @@ pub fn verify_post_handshake_presentation_gate(
         .map_err(PresentationRefusal::NotCurrent)?;
     let current_generation = pin.generation();
     Ok(HandshakeProof {
+        tls_1_3: ssl.version2() == Some(SslVersion::TLS1_3),
         tls_version: ssl.version_str().to_owned(),
         established,
         in_early_data,
@@ -235,5 +238,53 @@ impl IntroductionGate {
         now_unix_ms: u64,
     ) -> Result<HandshakeProof, PresentationRefusal> {
         verify_post_handshake_presentation_gate(connection, &self.pin, &self.directory, now_unix_ms)
+    }
+}
+
+pub(crate) const UNREAD_BY_RAM_HOOK: &str = "/nonexistent-ram-only-tls-identity";
+pub(crate) fn unread_paths() -> TlsCertificatePaths<'static> {
+    TlsCertificatePaths {
+        cert: UNREAD_BY_RAM_HOOK,
+        private_key: UNREAD_BY_RAM_HOOK,
+        kind: tokio_quiche::settings::CertificateKind::X509,
+    }
+}
+pub struct DaemonTlsHook(Mutex<Option<SslContextBuilder>>);
+impl DaemonTlsHook {
+    pub fn new(
+        identity: &crate::ml_dsa_identity::MlDsa65DaemonIdentity,
+    ) -> Result<Self, PeerError> {
+        Ok(Self(Mutex::new(Some(
+            identity.build_server_ssl_context_builder()?,
+        ))))
+    }
+}
+impl ConnectionHook for DaemonTlsHook {
+    fn create_custom_ssl_context_builder(
+        &self,
+        _: TlsCertificatePaths<'_>,
+    ) -> Option<SslContextBuilder> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) struct UnpinnedHook(Mutex<Option<SslContextBuilder>>);
+#[cfg(any(test, feature = "test-support"))]
+impl UnpinnedHook {
+    pub(crate) fn new() -> Result<Self, PeerError> {
+        let mut builder = crate::ml_dsa_identity::link_tls_builder()?;
+        builder.set_verify_algorithm_prefs(&[SslSignatureAlgorithm::ML_DSA_65])?;
+        builder.set_verify(SslVerifyMode::NONE);
+        Ok(Self(Mutex::new(Some(builder))))
+    }
+}
+#[cfg(any(test, feature = "test-support"))]
+impl ConnectionHook for UnpinnedHook {
+    fn create_custom_ssl_context_builder(
+        &self,
+        _: TlsCertificatePaths<'_>,
+    ) -> Option<SslContextBuilder> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }

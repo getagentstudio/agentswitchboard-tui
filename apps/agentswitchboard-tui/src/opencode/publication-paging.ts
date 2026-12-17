@@ -1,3 +1,4 @@
+import { sanitizeTerminalText } from "#app/session/terminal-text-sanitizer";
 import type { SessionMessageInfo } from "#opencode-client";
 import { decodeDecimalCursor } from "#gateway/contract/exact-u64";
 import type { RouterItem } from "#gateway/contract/generated-contract";
@@ -280,9 +281,10 @@ export function projectGatewayRecordsToMessages(
     if (event.kind === "itemStarted" || event.kind === "itemUpdated") {
       if (event.item.text === undefined || event.item.text === null) continue;
       const id = stableMessageId(event.item.itemId);
+      const text = sanitizeTerminalText(event.item.text);
       const created = 1_700_000_000_000;
       if (event.item.kind.kind === "userMessage") {
-        byId.set(id, { id, type: "user", time: { created }, text: event.item.text });
+        byId.set(id, { id, type: "user", time: { created }, text });
       } else if (event.item.kind.kind === "agentMessage") {
         byId.set(id, {
           id,
@@ -290,15 +292,15 @@ export function projectGatewayRecordsToMessages(
           agent: "switchboard",
           model: { id: "switchboard", providerID: "switchboard" },
           time: { created },
-          content: [{ type: "text", text: event.item.text }],
+          content: [{ type: "text", text }],
         });
       } else {
         byId.set(id, {
           id,
           type: "synthetic",
           time: { created },
-          text: event.item.text,
-          description: event.item.text,
+          text,
+          description: text,
         });
       }
     } else if (event.kind === "itemCompleted") {

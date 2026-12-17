@@ -261,14 +261,17 @@ pub async fn raw_connect(pin: &PeerIdentity, phases: Vec<RawPhase>) -> RawReplie
     socket.connect(pin.address()).await.unwrap();
     let socket: Socket<_, _> = Socket::try_from(socket).unwrap();
     let params = ConnectionParams::new_client(
-        link_quic_settings(WindowProfile::Narrow),
+        link_quic_settings(
+            WindowProfile::Narrow,
+            agentstudio_link_quiche::LinkEndpointRole::GatewayDialer,
+        ),
         Some(TlsCertificatePaths {
-            cert: "unread-by-pin-hook",
-            private_key: "unread-by-pin-hook",
+            cert: "/nonexistent-ram-only-tls-identity",
+            private_key: "/nonexistent-ram-only-tls-identity",
             kind: CertificateKind::X509,
         }),
         Hooks {
-            connection_hook: Some(Arc::new(PinVerifierHook::new(pin))),
+            connection_hook: Some(Arc::new(PinVerifierHook::new(pin).unwrap())),
         },
     );
     let received = Arc::new(Mutex::new(BTreeMap::new()));
@@ -280,7 +283,7 @@ pub async fn raw_connect(pin: &PeerIdentity, phases: Vec<RawPhase>) -> RawReplie
         arrived,
         established: false,
     };
-    connect_with_config(socket, Some("localhost"), &params, app)
+    connect_with_config(socket, None, &params, app)
         .await
         .unwrap();
     RawReplies {

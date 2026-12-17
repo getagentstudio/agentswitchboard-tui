@@ -9,6 +9,7 @@ use agentstudio_link_wire::{ConnectionNumber, FramingError, RequestId, TicketRef
 /// Counters a check can read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DaemonStats {
+    pub connections_refused_at_capacity: u64,
     pub tracked_bytes: usize,
     pub peak_tracked_bytes: usize,
     pub refused_versions: u64,
@@ -100,4 +101,76 @@ pub struct HistoryWrite {
     /// The write belonged to the session on the screen when it was made.
     pub on_screen: bool,
     pub bytes: usize,
+}
+
+impl DaemonStats {
+    pub(crate) fn merge_connection(&mut self, current: &Self, records_kept: usize) {
+        let stats = self;
+        stats.tracked_bytes = current.tracked_bytes;
+        stats.peak_tracked_bytes = stats.peak_tracked_bytes.max(current.peak_tracked_bytes);
+        stats.refused_versions = stats.refused_versions.max(current.refused_versions);
+        stats.refused_commands = stats.refused_commands.max(current.refused_commands);
+        stats.command_calls_taken = stats.command_calls_taken.max(current.command_calls_taken);
+        stats.command_pieces_taken = stats.command_pieces_taken.max(current.command_pieces_taken);
+        stats.commands_refused_at_admission = stats
+            .commands_refused_at_admission
+            .max(current.commands_refused_at_admission);
+        stats.command_replies_written = stats
+            .command_replies_written
+            .max(current.command_replies_written);
+        stats.stale_frames_dropped = stats.stale_frames_dropped.max(current.stale_frames_dropped);
+        stats.follows_cut_off = stats.follows_cut_off.max(current.follows_cut_off);
+        stats.follows_opened = stats.follows_opened.max(current.follows_opened);
+        stats.live_events_taken = stats.live_events_taken.max(current.live_events_taken);
+        stats.largest_history_write = stats
+            .largest_history_write
+            .max(current.largest_history_write);
+        stats.history_bytes_offered = stats
+            .history_bytes_offered
+            .max(current.history_bytes_offered);
+        // Each connection's side counts its own pages: the handle keeps the
+        // largest count per request and every finish any side made.
+        for (request, accepted) in &current.history_bytes_accepted {
+            let kept = stats.history_bytes_accepted.entry(*request).or_insert(0);
+            *kept = (*kept).max(*accepted);
+        }
+        for finish in &current.page_finishes {
+            if !stats.page_finishes.contains(finish) {
+                stats.page_finishes.push(*finish);
+            }
+        }
+        while stats.history_bytes_accepted.len() > records_kept {
+            stats.history_bytes_accepted.pop_first();
+        }
+        let excess = stats.page_finishes.len().saturating_sub(records_kept);
+        stats.page_finishes.drain(..excess);
+        stats.offered_order = current.offered_order.clone();
+        stats.history_writes_unrecorded = current.history_writes_unrecorded;
+        // What the side publishing now holds, not a high-water mark.
+        stats.streams_held = current.streams_held;
+        stats.page_sessions_held = current.page_sessions_held;
+        if current.applied_switch.is_some() {
+            stats.applied_switch = current.applied_switch;
+        }
+        stats.tickets_accepted = stats.tickets_accepted.max(current.tickets_accepted);
+        stats.tickets_refused = stats.tickets_refused.max(current.tickets_refused);
+        stats.last_ticket_refusal = current.last_ticket_refusal.or(stats.last_ticket_refusal);
+        stats.streams_refused_by_ticket = stats
+            .streams_refused_by_ticket
+            .max(current.streams_refused_by_ticket);
+        stats.reads_refused_at_admission = stats
+            .reads_refused_at_admission
+            .max(current.reads_refused_at_admission);
+        stats.reads_cut_at_release = stats.reads_cut_at_release.max(current.reads_cut_at_release);
+        stats.last_peer_close_code = current.last_peer_close_code.or(stats.last_peer_close_code);
+        stats.frames_refused = stats.frames_refused.max(current.frames_refused);
+        if current.last_frame_refusal.is_some() {
+            stats.last_frame_refusal = current.last_frame_refusal.clone();
+        }
+        stats.reads_admitted = stats.reads_admitted.max(current.reads_admitted);
+        stats.live_bytes_accepted = stats.live_bytes_accepted.max(current.live_bytes_accepted);
+        stats.last_ticket_connection = current
+            .last_ticket_connection
+            .or(stats.last_ticket_connection);
+    }
 }

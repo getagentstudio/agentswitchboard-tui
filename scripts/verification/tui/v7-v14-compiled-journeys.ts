@@ -256,7 +256,8 @@ export async function runCompiledV14Journey(
     const log = completeLines(running.log);
     must(!searchScreen.includes('for "build"'), "V14 late build results replaced builds on screen");
     must(log.some((line) => line.includes("fixture-read-cancelled kind=search")), "V14 build's source search was not cancelled");
-    must(!log.some((line) => line.includes('words="build" hits=')), "V14 build's source search completed late");
+    must(!log.some((line) => line.includes("word_bytes=5 hits=")), "V14 build's source search completed late");
+    must(!log.some((line) => line.includes("words=")), "V14 gateway log leaked raw search query words");
     outcomes.push("V14 compiled: typing builds cancelled build's source search; no late build result reached the page");
 
     for (let index = 0; index < "builds".length; index++) terminal.sendKeys(pane, "BSpace");

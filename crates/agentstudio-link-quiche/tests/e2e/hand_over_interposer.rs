@@ -20,8 +20,8 @@ use agentstudio_link_core::LinkInstant;
 use agentstudio_link_quiche::link_transport::first_local_bidi_stream;
 use agentstudio_link_quiche::{
     DaemonAuthority, DaemonCommand, DaemonHandle, DaemonSide, HandshakeProof, LinkClock,
-    LinkQuicApp, LinkSide, LinkTransport, PresentationRefusal, TlsIdentityFiles, TransportError,
-    WindowProfile, link_quic_settings,
+    LinkQuicApp, LinkSide, LinkTransport, MlDsa65DaemonIdentity, PresentationRefusal,
+    TransportError, WindowProfile, link_quic_settings,
 };
 use futures_util::StreamExt;
 use tokio::net::UdpSocket;
@@ -248,23 +248,28 @@ impl LinkSide for InterposedSide {
 /// connection's side behind the seam and woken by `authority`'s changes.
 pub async fn start_interposed_daemon(
     handle: DaemonHandle,
-    identity: &TlsIdentityFiles,
+    identity: &MlDsa65DaemonIdentity,
     clock: Arc<dyn LinkClock>,
     authority: DaemonAuthority,
     interposer: &HandOverInterposer,
 ) -> SocketAddr {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let local_addr = socket.local_addr().unwrap();
-    let certificate = identity.certificate.to_string_lossy().into_owned();
-    let private_key = identity.private_key.to_string_lossy().into_owned();
     let params = ConnectionParams::new_server(
-        link_quic_settings(WindowProfile::Narrow),
+        link_quic_settings(
+            WindowProfile::Narrow,
+            agentstudio_link_quiche::LinkEndpointRole::DaemonListener { bind: local_addr },
+        ),
         TlsCertificatePaths {
-            cert: &certificate,
-            private_key: &private_key,
+            cert: "/nonexistent-ram-only-tls-identity",
+            private_key: "/nonexistent-ram-only-tls-identity",
             kind: CertificateKind::X509,
         },
-        Hooks::default(),
+        Hooks {
+            connection_hook: Some(Arc::new(
+                agentstudio_link_quiche::tls_pin_hook::DaemonTlsHook::new(identity).unwrap(),
+            )),
+        },
     );
     let mut accepted = listen([socket], params, DefaultMetrics)
         .unwrap()

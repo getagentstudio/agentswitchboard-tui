@@ -198,8 +198,6 @@ pub struct LiveLinkScene {
     pub tap: mpsc::UnboundedReceiver<GatewayOutput>,
     source_outputs: Option<mpsc::UnboundedReceiver<(u64, GatewayOutput)>>,
     source_progress: Arc<SourceProgress>,
-    _identity: MlDsa65DaemonIdentity,
-    _identity_dir: tempfile::TempDir,
 }
 
 impl LiveLinkScene {
@@ -226,9 +224,7 @@ impl LiveLinkScene {
             guard,
         )
         .await;
-        let identity_dir = tempfile::tempdir().unwrap();
-        let identity =
-            MlDsa65DaemonIdentity::generate(identity_dir.path(), "agentstudio-daemon").unwrap();
+        let identity = MlDsa65DaemonIdentity::generate_ephemeral().unwrap();
         let authority = DaemonAuthority::new(
             clock.clone(),
             central.machine,
@@ -288,8 +284,6 @@ impl LiveLinkScene {
             tap,
             source_outputs: Some(source_outputs),
             source_progress,
-            _identity: identity,
-            _identity_dir: identity_dir,
         }
     }
 

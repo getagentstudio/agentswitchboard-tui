@@ -1,3 +1,4 @@
+#![cfg(feature = "staged-authority")]
 use std::sync::{Arc, Mutex};
 
 use agentstudio_gateway_contract::session_contract::{EndpointRef, SessionRef};

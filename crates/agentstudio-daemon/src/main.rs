@@ -1,5 +1,5 @@
 //! `agentstudio-daemon --config <absolute path to JSON>`: the daemon on the session's Mac as
-//! its own process (gw/DEL-02). It loads its ML-DSA-65 identity, checks every read against
+//! its own process (gw/DEL-02). It generates its ML-DSA-65 identity, checks every read against
 //! the ticket authority its config names, bridges admitted reads to the Router, and prints
 //! `daemon-ready addr=<local UDP address>` to stderr once it listens.
 //!
@@ -171,7 +171,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
         Some(origin) => Arc::new(TokioLinkClock::starting_now(origin)),
         None => Arc::new(SystemLinkClock::starting_now()),
     };
-    let identity = MlDsa65DaemonIdentity::load(&launch.certificate, &launch.private_key)?;
+    let identity = MlDsa65DaemonIdentity::generate_ephemeral()?;
     let machine_id = launch.machine_text();
     let (key_set, fence) = launch.starting_authority()?;
     let authority = DaemonAuthority::new(
@@ -215,6 +215,17 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
         &identity,
     )
     .await?;
+    if let Some(path) = launch.peer_public_key_out {
+        let diagnostic = agentstudio_daemon::peer_diagnostic::PeerDiagnostic::for_listener(
+            daemon.address,
+            launch.serving_generation,
+            uuid::Uuid::from_bytes(*launch.machine_id.as_bytes()),
+            uuid::Uuid::from_bytes(*launch.organization_id.as_bytes()),
+            &identity,
+        );
+        tokio::task::spawn_blocking(move || diagnostic.publish(&path)).await??;
+    }
+    drop(identity);
     eprintln!("daemon-ready addr={}", daemon.address);
 
     loop {
@@ -287,6 +298,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
             _ = interrupt.recv() => break,
         }
     }
+    daemon.shutdown().await;
     Ok(())
 }
 

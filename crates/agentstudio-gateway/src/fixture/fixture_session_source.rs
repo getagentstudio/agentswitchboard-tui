@@ -350,8 +350,12 @@ impl SessionSource for Arc<FixtureSessionSource> {
         cancellation: CancellationToken,
     ) -> Result<ObservationStream, SessionSourceError> {
         let this = self.session_named(&request.target)?;
-        let deadline = tokio::time::Instant::now()
-            .checked_add(Duration::from_secs(request.timeout_seconds))
+        let clock = this
+            .holds
+            .as_ref()
+            .map_or(ReadClock::Process, |holds| holds.clock.clone());
+        let deadline = clock
+            .deadline(Duration::from_secs(request.timeout_seconds))
             .ok_or(SessionSourceError::Unavailable)?;
         let (cursor, retained, receiver) = {
             let state = this
@@ -365,7 +369,11 @@ impl SessionSource for Arc<FixtureSessionSource> {
             "fixture-observe-open id={id} epoch={} sequence={}",
             cursor.epoch, cursor.sequence
         );
-        let subscription = FixtureSubscription { id, cancellation };
+        let subscription = FixtureSubscription {
+            id,
+            cancellation,
+            deadline,
+        };
         let stream = stream::unfold(
             (
                 Some(subscription),
@@ -375,7 +383,7 @@ impl SessionSource for Arc<FixtureSessionSource> {
                 cursor,
             ),
             move |(subscription, mut receiver, mut retained, marker_sent, mut cursor)| async move {
-                let subscription = subscription?;
+                let mut subscription = subscription?;
                 if subscription.cancellation.is_cancelled() {
                     return Some((
                         SessionObservation::Ended(EndReason::Cancelled),
@@ -403,7 +411,7 @@ impl SessionSource for Arc<FixtureSessionSource> {
                 }
                 let update = tokio::select! {
                     () = subscription.cancellation.cancelled() => SessionObservation::Ended(EndReason::Cancelled),
-                    () = tokio::time::sleep_until(deadline) => SessionObservation::Result { epoch: cursor.epoch, reason: ResultReason::DeadlineReached, records: Vec::new() },
+                    () = &mut subscription.deadline => SessionObservation::Result { epoch: cursor.epoch, reason: ResultReason::DeadlineReached, records: Vec::new() },
                     received = receiver.recv() => match received {
                         Ok(FixtureUpdate::Item { cursor: next, record }) => {
                             cursor = next;
@@ -506,7 +514,7 @@ impl SessionSource for Arc<FixtureSessionSource> {
                 }),
             });
         }
-        held.answer(&format!("words={words:?} hits={matched}"));
+        held.answer(&format!("word_bytes={} hits={matched}", words.len()));
         Ok(SourceSearchResult {
             hits,
             truncated: matched > request.limit,
@@ -519,6 +527,7 @@ impl SessionSource for Arc<FixtureSessionSource> {
 }
 
 struct FixtureSubscription {
+    deadline: agentstudio_link_quiche::LinkSleep,
     id: u64,
     cancellation: CancellationToken,
 }

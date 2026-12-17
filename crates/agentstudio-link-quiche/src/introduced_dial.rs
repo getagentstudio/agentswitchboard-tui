@@ -12,7 +12,7 @@ use agentstudio_link_core::PeerIdentity;
 use agentstudio_link_wire::{ConnectionNumber, WorkspaceTicketBytes};
 use tokio::net::UdpSocket;
 use tokio_quiche::quic::connect_with_config;
-use tokio_quiche::settings::{CertificateKind, Hooks, TlsCertificatePaths};
+use tokio_quiche::settings::Hooks;
 use tokio_quiche::socket::Socket;
 use tokio_quiche::{ConnectionParams, QuicResult};
 use workspace_capability_ticket::MachineId;
@@ -23,10 +23,6 @@ use crate::quiche_app::LinkQuicApp;
 use crate::quiche_peers::GatewayHandle;
 use crate::tls_pin_hook::{IntroductionGate, PinVerifierHook};
 use crate::transport_settings::{EffectiveQuicheConfigReceipt, WindowProfile, link_quic_settings};
-
-/// tokio-quiche builds the hook's TLS context only when the client names
-/// certificate paths; the pin hook never reads them.
-const UNREAD_BY_PIN_HOOK: &str = "unread-by-pin-hook";
 
 /// An introduced connection whose handshake proved the pinned key.
 #[derive(Debug)]
@@ -50,12 +46,16 @@ pub async fn connect_gateway_introduced(
     let pin = directory
         .dial_target(machine_id, handle.clock().now_unix_ms())
         .map_err(PeerError::IdentityNotCurrent)?;
+    let hook = Arc::new(PinVerifierHook::new(&pin)?);
     let number = handle
         .dial_presenting(ticket)
         .ok_or(PeerError::DialRefused)?;
-    let settings = link_quic_settings(profile);
+    let settings = link_quic_settings(
+        profile,
+        crate::transport_settings::LinkEndpointRole::GatewayDialer,
+    );
     let receipt = EffectiveQuicheConfigReceipt::read(profile, &settings);
-    let hook = Arc::new(PinVerifierHook::new(&pin));
+
     let gate = IntroductionGate {
         pin: pin.clone(),
         directory: directory.clone(),
@@ -76,11 +76,7 @@ pub async fn connect_gateway_introduced(
         let socket: Socket<_, _> = Socket::try_from(socket)?;
         let params = ConnectionParams::new_client(
             settings,
-            Some(TlsCertificatePaths {
-                cert: UNREAD_BY_PIN_HOOK,
-                private_key: UNREAD_BY_PIN_HOOK,
-                kind: CertificateKind::X509,
-            }),
+            Some(crate::tls_pin_hook::unread_paths()),
             Hooks {
                 connection_hook: Some(hook.clone()),
             },
@@ -89,7 +85,7 @@ pub async fn connect_gateway_introduced(
         let app = LinkQuicApp::new(side, wake, handle.clock().clone())
             .with_introduction_gate(gate)
             .with_authority_wake(directory.subscribe());
-        connect_with_config(socket, Some("localhost"), &params, app).await
+        connect_with_config(socket, None, &params, app).await
     }
     .await;
     match result {

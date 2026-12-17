@@ -1,3 +1,4 @@
+#![cfg(feature = "staged-authority")]
 //! The Person-Link's approval calls against a loopback WebSocket speaking Central's frames: a
 //! stand-in Central with one session, its waiting requests and Central's decide rules (first
 //! answer wins, an operation id replays its saved result, another answer under it conflicts).
@@ -434,10 +435,7 @@ async fn an_unreachable_central_is_an_error_never_an_empty_list() {
             crate::remote::central_person_link::tests::ORG
         ))
         .unwrap(),
-        bearer: crate::remote::person_link_settings::PersonBearerToken::parse(
-            crate::remote::central_person_link::tests::BEARER,
-        )
-        .unwrap(),
+        provider: Box::new(crate::remote::central_person_link::tests::FreshCredentials::default()),
     };
     let client = CentralPersonLinkClient::new(
         settings,

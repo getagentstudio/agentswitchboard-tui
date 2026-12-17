@@ -1,3 +1,4 @@
+#![cfg(feature = "staged-authority")]
 //! The Person-Link client against a real WebSocket on loopback speaking Central's frames: the
 //! upgrade carries the bearer only in `Sec-WebSocket-Protocol`, a 101 that does not name
 //! `switchboard.v1` is refused, each call is answered by its own correlation id, a refused
@@ -15,6 +16,40 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 
 use super::*;
 use crate::remote::person_link_settings::{PersonBearerToken, PersonLinkUrl};
+
+use super::super::person_link_settings::{
+    CredentialFuture, PersonUpgradeCredential, SingleUseConfigBearerProvider,
+};
+#[derive(Default)]
+pub(crate) struct FreshCredentials(u64);
+impl PersonUpgradeCredentialProvider for FreshCredentials {
+    fn acquire<'a>(
+        &'a mut self,
+        url: &'a PersonLinkUrl,
+        _: UpgradeAttemptOutcome,
+    ) -> CredentialFuture<'a> {
+        let value = if self.0 == 0 {
+            BEARER.to_owned()
+        } else {
+            format!("{BEARER}.{}", self.0)
+        };
+        self.0 += 1;
+        Box::pin(async move {
+            Ok(PersonUpgradeCredential::new(
+                url.clone(),
+                PersonBearerToken::parse(&value).unwrap(),
+            ))
+        })
+    }
+}
+fn replacement(
+    reader: &CentralPersonLinkClient,
+    value: &str,
+) -> Box<dyn PersonUpgradeCredentialProvider> {
+    Box::new(SingleUseConfigBearerProvider(Some(
+        PersonUpgradeCredential::new(reader.url.clone(), PersonBearerToken::parse(value).unwrap()),
+    )))
+}
 
 pub(crate) const ORG: &str = "01938a3e-7c2d-7a11-8b22-334455667731";
 pub(crate) const MACHINE: &str = "01938a3e-7c2d-7a11-8b22-334455667741";
@@ -80,8 +115,11 @@ impl FakePersonCentral {
                     )]
                     let callback = |request: &Request, mut response: Response| {
                         let header = |name| request.headers().get(name);
-                        let expected =
+                        let mut expected =
                             format!("{LINK_SUBPROTOCOL}, bearer.{}", *accepted.lock().unwrap());
+                        if after == AfterReply::Close && !seen.lock().unwrap().is_empty() {
+                            expected.push_str(".1");
+                        }
                         if header(SEC_WEBSOCKET_PROTOCOL).map(HeaderValue::as_bytes)
                             != Some(expected.as_bytes())
                         {
@@ -151,7 +189,7 @@ impl FakePersonCentral {
                 self.address
             ))
             .unwrap(),
-            bearer: PersonBearerToken::parse(BEARER).unwrap(),
+            provider: Box::new(FreshCredentials::default()),
         }
     }
 
@@ -387,7 +425,9 @@ async fn a_socket_central_closed_while_idle_costs_no_call() {
     // Assert
     assert_eq!(first.unwrap().ticket.as_bytes(), b"ticket-1");
     assert_eq!(second.unwrap().ticket.as_bytes(), b"ticket-2");
-    assert_eq!(central.upgrades().len(), 2);
+    let upgrades = central.upgrades();
+    assert_eq!(upgrades.len(), 2);
+    assert_ne!(upgrades[0].subprotocol, upgrades[1].subprotocol);
 }
 
 #[tokio::test]
@@ -415,11 +455,7 @@ async fn update_bearer_replaces_cached_socket_and_recovers_after_old_bearer_is_r
     assert_eq!(refusal, PersonLinkError::UpgradeRefused { status: 401 });
     let diagnostic = format!("{refusal} {refusal:?}");
     assert!(!diagnostic.contains(BEARER) && !diagnostic.contains(ROTATED));
-    assert!(
-        reader
-            .update_bearer(PersonBearerToken::parse(ROTATED).unwrap())
-            .await
-    );
+    assert!(reader.update_provider(replacement(&reader, ROTATED)).await);
     let issued = bounded(
         "new ticket",
         reader.issue_machine_capability_ticket(MACHINE.parse().unwrap(), None),
@@ -453,7 +489,7 @@ async fn update_bearer_with_identical_token_keeps_cached_socket_open() {
         .await
         .unwrap();
 
-    let changed = reader.update_bearer(central.settings().bearer).await;
+    let changed = reader.update_provider(replacement(&reader, BEARER)).await;
     let page = bounded("same socket", reader.list_person_sessions(None))
         .await
         .unwrap();

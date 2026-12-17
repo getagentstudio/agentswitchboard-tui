@@ -1,3 +1,4 @@
+import { sanitizeTerminalText } from "#app/session/terminal-text-sanitizer";
 import type {
   AgentInfo,
   ExperimentalMigrationV1StatusOutput,
@@ -173,7 +174,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     location: { directory: item.workspace.directory },
     agent: switchboardAgent.id,
     model: switchboardModel,
-    title: item.title,
+    title: sanitizeTerminalText(item.title, { singleLine: true }),
     cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     time: { created: item.created, updated: item.created },
@@ -231,7 +232,8 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     now,
     sessionAttached: (sessionId) => sessionsById.has(sessionId),
     routerItemIdFor: (sessionId, messageId) => gatesById.get(sessionId)?.routerItemIdFor(messageId),
-    applyRenamed: (sessionId, title): void => {
+    applyRenamed: (sessionId, rawTitle): void => {
+      const title = sanitizeTerminalText(rawTitle, { singleLine: true });
       const info = sessionsById.get(sessionId);
       if (info !== undefined) sessionsById.set(sessionId, { ...info, title });
       options.events.publishRenamed(sessionId, title, now());
@@ -260,7 +262,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
           sessionID: sessionId,
           time: { created: entry.queuedAtMs },
           type: "user",
-          payload: { text: entry.text },
+          payload: { text: sanitizeTerminalText(entry.text, { singleLine: true }) },
           delivery: "queue",
         }) satisfies SessionInboxUser,
     );

@@ -26,6 +26,7 @@ pub mod quiche_app;
 pub mod quiche_peers;
 pub mod scripted_peer;
 pub mod shim_messages;
+#[cfg(any(test, feature = "test-support"))]
 pub mod tls_identity_files;
 pub mod tls_pin_hook;
 pub mod transport_settings;
@@ -51,16 +52,20 @@ pub use output_queue::GatewayOutputs;
 pub use peer_directory_feed::PeerDirectory;
 pub use peer_errors::PeerError;
 pub use quiche_app::{LinkQuicApp, LinkSide, QuicheTransport};
+#[cfg(any(test, feature = "test-support"))]
+pub use quiche_peers::connect_gateway;
 pub use quiche_peers::{
-    DaemonHandle, DaemonServer, DaemonSide, GatewayHandle, GatewaySide, connect_gateway,
-    start_daemon,
+    DaemonHandle, DaemonServer, DaemonSide, GatewayHandle, GatewaySide,
+    MAX_ACTIVE_QUIC_CONNECTIONS, start_daemon,
 };
 pub use shim_messages::{CommandStreamFailure, GatewayCommand, GatewayOutput};
+#[cfg(any(test, feature = "test-support"))]
 pub use tls_identity_files::{TlsIdentityFiles, write_tls_identity};
 pub use tls_pin_hook::{
     HandshakeProof, IntroductionGate, KeyDigest, PinVerdict, PinVerifierHook, PresentationRefusal,
     X25519_MLKEM768_GROUP, key_digest, verify_post_handshake_presentation_gate,
 };
 pub use transport_settings::{
-    BBR_V2, EffectiveQuicheConfigReceipt, LINK_ALPN, WindowProfile, link_quic_settings,
+    BBR_V2, EffectiveQuicheConfigReceipt, LINK_ALPN, LinkEndpointRole, WindowProfile,
+    link_quic_settings,
 };

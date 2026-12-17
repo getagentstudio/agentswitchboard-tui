@@ -1,3 +1,4 @@
+#![cfg(feature = "staged-authority")]
 //! The gateway's remote-link config is parsed where it enters: a whole config maps onto the
 //! record it dials, the ticket it presents and the sessions it may read; each way a config
 //! is wrong is refused; and the ticket never appears in a debug print.
@@ -49,7 +50,8 @@ fn central_config() -> RemoteLinkConfig {
         central_session_list: None,
         central_person_link: Some(CentralPersonLinkConfig {
             url: format!("wss://central.example/v1/organizations/{}/ws/cli", v7(0x31)),
-            bearer_token: BearerTokenText(BEARER.to_owned()),
+            bearer_token: Some(BearerTokenText(BEARER.to_owned())),
+            bearer_file: None,
             workspace_ids: Some(vec![v7(0x55)]),
         }),
         sessions: BTreeMap::new(),
@@ -125,7 +127,10 @@ fn a_person_link_config_asks_central_for_the_ticket_and_never_prints_the_bearer(
         panic!("not Central's Person-Link");
     };
     assert_eq!(settings.url.organization().as_str(), v7(0x31).to_string());
-    assert_eq!(settings.bearer.expose(), BEARER);
+    assert_eq!(
+        settings.provider.configured_digest().unwrap().as_slice(),
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, BEARER.as_bytes()).as_ref()
+    );
     assert_eq!(
         workspace_ids
             .as_ref()
@@ -162,7 +167,7 @@ fn both_ticket_sources_or_neither_or_a_wrong_person_link_is_refused() {
     }
     let mut spaced_bearer = central_config();
     if let Some(link) = spaced_bearer.central_person_link.as_mut() {
-        link.bearer_token = BearerTokenText("two words".to_owned());
+        link.bearer_token = Some(BearerTokenText("two words".to_owned()));
     }
 
     // Act

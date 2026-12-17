@@ -120,7 +120,8 @@ describe("V14: TUI search through the effect-free plugin, the shim and the Gatew
       expect(countLines(await rig.gateway.log(), "fixture-read-cancelled kind=search")).toBe(1);
       // Build's source search never completed: nothing late can arrive to overwrite builds.
       await Bun.sleep(1_600);
-      expect(countLines(await rig.gateway.log(), 'words="build" hits=')).toBe(0);
+      expect(countLines(await rig.gateway.log(), "word_bytes=5 hits=")).toBe(0);
+      expect(countLines(await rig.gateway.log(), "words=")).toBe(0);
       if (rig.search.results.kind === "results") expect(rig.search.results.words).toBe("builds");
     } finally {
       await closeRig(rig);

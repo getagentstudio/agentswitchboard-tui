@@ -78,8 +78,56 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
     })
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> std::process::ExitCode {
+    match launch_gateway() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("gateway-refused reason={error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn launch_gateway() -> Result<(), Box<dyn std::error::Error>> {
+    use rustix::process::{Resource, Rlimit, setrlimit, umask};
+    setrlimit(
+        Resource::Core,
+        Rlimit {
+            current: Some(0),
+            maximum: Some(0),
+        },
+    )?;
+    #[cfg(target_os = "linux")]
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)?;
+    umask(rustix::fs::Mode::from_raw_mode(0o077));
+    for name in [
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "SSLKEYLOGFILE",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+    ] {
+        if std::env::var_os(name).is_some() {
+            return Err(format!("forbidden environment variable {name}").into());
+        }
+    }
+    #[cfg(all(feature = "staged-peer-pin", not(feature = "staged-authority")))]
+    let features = "staged-peer-pin";
+    #[cfg(not(feature = "staged-peer-pin"))]
+    let features = "none";
+    #[cfg(all(feature = "staged-authority", not(feature = "staged-bearer-file")))]
+    let features = "staged-authority";
+    #[cfg(feature = "staged-bearer-file")]
+    let features = "staged-authority,staged-bearer-file";
+    eprintln!("gateway-build staged={features}");
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(serve_gateway())
+}
+
+async fn serve_gateway() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     // `--remote-link <config>`: the gateway in front of a daemon on another Mac.
     if let [flag, config] = arguments.as_slice()

@@ -3,7 +3,18 @@
 
 use agentstudio_link_core::PeerIdentityNotCurrent;
 
-use crate::tls_pin_hook::PinVerdict;
+/// What the verify callback found in the far end's certificate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PinVerdict {
+    Matched,
+    /// The far end showed another key, named here; the handshake was
+    /// refused with `BAD_CERTIFICATE`.
+    PinMismatch {
+        presented: [u8; 32],
+    },
+    NoPeerCertificate,
+    PeerKeyUnreadable,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PeerError {
@@ -25,4 +36,10 @@ pub enum PeerError {
         verdicts: Vec<PinVerdict>,
         error: String,
     },
+}
+
+impl From<boring::error::ErrorStack> for PeerError {
+    fn from(error: boring::error::ErrorStack) -> Self {
+        Self::Identity(error.to_string())
+    }
 }

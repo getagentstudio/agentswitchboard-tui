@@ -1,3 +1,4 @@
+import { APPROVAL_MAX_LINE_WIDTH, approvalFingerprint, sanitizeApprovalText } from "#app/session/terminal-text-sanitizer";
 import type {
   FormAnswer,
   FormField,
@@ -30,16 +31,26 @@ type QuestionField = WaitingQuestion["fields"][number];
  * grants (`approvals/R20`). Without it OpenCode offers only "Allow once" and "Reject" (`R51` case 3).
  */
 export function toPermissionRequest(sessionId: string, approval: WaitingApproval): PermissionRequest {
-  const summary = [approval.title, approval.subject, approval.description]
-    .filter((part): part is string => typeof part === "string" && part.length > 0)
-    .join(" — ");
+  const title = sanitizeApprovalText(approval.title);
+  const target = sanitizeApprovalText(approval.subject ?? "");
+  const description = sanitizeApprovalText(approval.description ?? "");
+  const fingerprint = approvalFingerprint(approval);
+  const fields = [
+    presentedAction(title || "Approval"),
+    ...(target ? [`Target: ${target}`] : []),
+    ...(description ? [`Description: ${description}`] : []),
+  ].join(" — ");
+  const prompt = sanitizeApprovalText(`${fields} — `);
+  const tag = `[${fingerprint}]`;
+  const lastLine = prompt.slice(prompt.lastIndexOf("\n") + 1);
+  const summary = prompt + (Bun.stringWidth(lastLine + tag) > APPROVAL_MAX_LINE_WIDTH ? "\n" : "") + tag;
   return {
     id: approval.requestId,
     sessionID: sessionId,
-    action: presentedAction(summary || "Approval"),
-    resources: approval.subject ? [approval.subject] : [],
+    action: summary,
+    resources: target ? [target] : [],
     message: summary,
-    metadata: { centralRequestId: approval.requestId, title: approval.title },
+    metadata: { centralRequestId: approval.requestId, title, fingerprint },
   };
 }
 
@@ -104,7 +115,7 @@ export function toFormInfo(sessionId: string, question: WaitingQuestion): FormIn
   return {
     id: question.requestId,
     sessionID: sessionId,
-    title: question.prompt,
+    title: sanitizeApprovalText(question.prompt),
     fields: [first, ...rest],
     metadata: { centralRequestId: question.requestId },
   };
@@ -117,13 +128,13 @@ export function toFormInfo(sessionId: string, question: WaitingQuestion): FormIn
  */
 function fieldDescription(field: QuestionField): { readonly description?: string } {
   const description = typeof field.description === "string" ? field.description.trim() : "";
-  return description.length > 0 ? { description: `${field.label} — ${description}` } : {};
+  return description.length > 0 ? { description: sanitizeApprovalText(`${field.label} — ${description}`) } : {};
 }
 
 function toFormField(field: QuestionField): FormField {
   const common = {
     key: fieldKey(field.fieldId),
-    title: field.label,
+    title: sanitizeApprovalText(field.label),
     required: field.required,
     ...fieldDescription(field),
   };
@@ -139,7 +150,7 @@ function toFormField(field: QuestionField): FormField {
         ...common,
         type: "string",
         custom: false,
-        options: field.options.map((option) => ({ value: String(option.optionId), label: option.label })),
+        options: field.options.map((option) => ({ value: String(option.optionId), label: sanitizeApprovalText(option.label) })),
       };
     case "multiChoice":
       return {
@@ -148,13 +159,15 @@ function toFormField(field: QuestionField): FormField {
         custom: false,
         minItems: field.min,
         maxItems: field.max,
-        options: field.options.map((option) => ({ value: String(option.optionId), label: option.label })),
+        options: field.options.map((option) => ({ value: String(option.optionId), label: sanitizeApprovalText(option.label) })),
       };
   }
 }
 
 /** Why an OpenCode form answer cannot be sent to Central. */
-export class UnmappableFormAnswer extends Error {}
+export class UnmappableFormAnswer extends Error {
+  constructor(message: string) { super(sanitizeApprovalText(message)); }
+}
 
 /** OpenCode's form answer as Central's question answer; a field left out is not answered. */
 export function toQuestionAnswer(question: WaitingQuestion, answer: FormAnswer): GatewayApprovalAnswerValue {

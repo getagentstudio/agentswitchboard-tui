@@ -1,3 +1,4 @@
+import { sanitizeTerminalText } from "#app/session/terminal-text-sanitizer";
 import type { SessionMessageInfo } from "#opencode-client";
 import type { RouterItem } from "#gateway/contract/generated-contract";
 import { isHiddenSessionMetadataItem } from "#app/session/session-metadata-filter";
@@ -203,9 +204,9 @@ export function projectRouterItemsToOpenCodeMessages(
           case "other":
             part = {
               type: "text",
-              text: body.body.text
+              text: sanitizeTerminalText(body.body.text
                 ? `[${body.body.sourceKind}] ${body.body.text}`
-                : `[${body.body.sourceKind}]`,
+                : `[${body.body.sourceKind}]`),
             };
             break;
           default:
@@ -260,8 +261,8 @@ export function projectRouterItemsToOpenCodeMessages(
               id,
               type: "synthetic",
               time: { created },
-              text,
-              description,
+              text: sanitizeTerminalText(text),
+              description: sanitizeTerminalText(description),
             };
             const existing = messageSlotById.get(id);
             if (existing !== undefined) {

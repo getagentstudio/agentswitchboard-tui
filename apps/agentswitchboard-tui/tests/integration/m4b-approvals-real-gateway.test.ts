@@ -117,8 +117,8 @@ describe("approvals and questions through Central over the real Gateway (R51, V1
       [KEPT_SETTING, false],
     ]);
     expect(shown.map((request) => request.action)).toEqual([
-      "Run the test suite — crates/agentstudio-gateway — cargo nextest run --workspace",
-      "Edit the agent settings — .claude/settings.json",
+      "Run the test suite — Target: crates/agentstudio-gateway — Description: cargo nextest run --workspace — [sha256:08a9eabbf45c]",
+      "Edit the agent settings — Target: .claude/settings.json — [sha256:fafc79200f96]",
     ]);
     expect([allowed.status, rejected.status]).toEqual([204, 204]);
     expect(left).toEqual([]);

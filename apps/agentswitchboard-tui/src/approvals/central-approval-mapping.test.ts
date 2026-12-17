@@ -73,6 +73,31 @@ function presented(request: ReturnType<typeof toPermissionRequest>): string {
 }
 
 describe("Central approvals as OpenCode prompts (R51, approvals/R20)", () => {
+  test("the fingerprint stays together when it crosses a wrap boundary", () => {
+    const request = toPermissionRequest("ses_1", {
+      ...approval("notVerified", false), title: "Run " + "a".repeat(490), subject: null, description: null,
+    });
+    expect(request.action).toMatch(/\n\[sha256:[0-9a-f]{12}\]$/);
+  });
+
+  test("long fields reach the permission prompt intact and request IDs stay opaque", () => {
+    const requestId = "request\u200b" + "r".repeat(520);
+    const title = "Run " + "a".repeat(600);
+    const subject = "/" + "b".repeat(600);
+    const description = "x".repeat(1200) + "; rm -rf ~";
+    const request = toPermissionRequest("ses_1", {
+      ...approval("notVerified", false), requestId, title, subject, description,
+    });
+    const form = toFormInfo("ses_1", { ...question, requestId });
+
+    expect(request.metadata?.centralRequestId).toBe(requestId);
+    expect(form.metadata?.centralRequestId).toBe(requestId);
+    for (const line of request.action.split("\n")) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(512);
+    expect(presented(request).replaceAll("\n", "")).toContain(
+      `${title} — Target: ${subject} — Description: ${description} — [sha256:`,
+    );
+  });
+
   test("the prompt OpenCode draws names the title, subject and description of what is asked (R51 case 1)", () => {
     // Arrange
     const request = toPermissionRequest("ses_1", approval("notVerified", false));
@@ -81,6 +106,7 @@ describe("Central approvals as OpenCode prompts (R51, approvals/R20)", () => {
     const shown = presented(request);
 
     // Assert
+    expect(shown).toMatch(/\[sha256:[a-f0-9]{12}\]/);
     expect(shown).toContain("Run the tests");
     expect(shown).toContain("crates/gateway");
     expect(shown).toContain("cargo nextest run");
@@ -100,11 +126,11 @@ describe("Central approvals as OpenCode prompts (R51, approvals/R20)", () => {
     const shown = ["edit", "bash", "shell"].map((title) => presented(toPermissionRequest("ses_1", bare(title))));
 
     // Assert
-    expect(shown).toEqual([
-      "Call tool edit (approval)\nTool: edit (approval)",
-      "Call tool bash (approval)\nTool: bash (approval)",
-      "Call tool shell (approval)\nTool: shell (approval)",
-    ]);
+    for (const [index, title] of ["edit", "bash", "shell"].entries()) {
+      const action = toPermissionRequest("ses_1", bare(title)).action;
+      expect(action).toMatch(new RegExp("^" + title + " \\(approval\\) — \\[sha256:[a-f0-9]{12}\\]$"));
+      expect(shown[index]).toBe(`Call tool ${action}\nTool: ${action}`);
+    }
   });
 
   test("Always is never offered, so OpenCode's 'for this project' copy is never shown (R51 case 3)", () => {

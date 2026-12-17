@@ -1,3 +1,4 @@
+import { sanitizeTerminalText } from "../../session/terminal-text-sanitizer.ts";
 import type {
   PluginApprovalState,
   PluginLinkState,
@@ -12,7 +13,7 @@ function formatAsOf(asOfMs: number): string {
   return date.toISOString().slice(11, 19);
 }
 
-export function formatLinkStatusLine(link: PluginLinkState): string {
+function linkStatus(link: PluginLinkState): string {
   switch (link.kind) {
     case "connected":
       return "Link: connected";
@@ -25,7 +26,7 @@ export function formatLinkStatusLine(link: PluginLinkState): string {
   }
 }
 
-export function formatApprovalStatusLine(approval: PluginApprovalState): string {
+function approvalStatus(approval: PluginApprovalState): string {
   switch (approval.kind) {
     case "none":
       return "";
@@ -59,5 +60,13 @@ export function formatDrivingStatusLine(
         return `Queued (${state.count})`;
     }
   })();
-  return [stateText, pressHint ?? ""].filter((piece) => piece.length > 0).join(" | ");
+  return sanitizeTerminalText([stateText, pressHint ?? ""].filter((piece) => piece.length > 0).join(" | "), { singleLine: true });
+}
+
+export function formatLinkStatusLine(link: PluginLinkState): string {
+  return sanitizeTerminalText(linkStatus(link), { singleLine: true });
+}
+
+export function formatApprovalStatusLine(approval: PluginApprovalState): string {
+  return sanitizeTerminalText(approvalStatus(approval), { singleLine: true });
 }

@@ -1,3 +1,4 @@
+import { sanitizeTerminalText } from "#app/session/terminal-text-sanitizer";
 import { Effect } from "#gateway/effect-runtime";
 import { decodeDecimalCursor } from "#gateway/contract/exact-u64";
 import type { RouterItem } from "#gateway/contract/generated-contract";
@@ -94,7 +95,7 @@ export function createGatewayAttachment(
                           ? { ...fixtureSession, id: inspect.target.sessionId }
                           : {
                               id: inspectedId,
-                              title: sessionTitle ?? `Session ${inspectedId.slice(0, 8)}`,
+                              title: sanitizeTerminalText(sessionTitle ?? `Session ${inspectedId.slice(0, 8)}`, { singleLine: true }),
                               created: firstSeenAtMs ?? fixtureSession.created,
                               workspace: {
                                 directory: `/${inspectedEndpoint.endpointId}`,
@@ -221,7 +222,7 @@ function projectRecord(
         throw new Error("Gateway changed a transcript item kind");
       const entry = {
         id: item.itemId,
-        text: item.text,
+        text: sanitizeTerminalText(item.text),
         kind,
         created: previous?.created ?? created,
         ...(previous?.completed ? { completed: true } : {}),
@@ -310,7 +311,7 @@ function projectRecord(
       }
       const entry = {
         id,
-        text,
+        text: sanitizeTerminalText(text),
         kind,
         created: item.firstSeenAtMs,
         completed,

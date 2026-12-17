@@ -39,12 +39,17 @@ pub struct DaemonBridgeConfig {
 
 /// A running daemon.
 pub struct DaemonBridgeServer {
+    server: agentstudio_link_quiche::DaemonServer,
     pub address: SocketAddr,
     pub handle: DaemonHandle,
     pub counters: Arc<BridgeCounters>,
 }
 
 impl DaemonBridgeServer {
+    pub async fn shutdown(self) {
+        self.server.shutdown().await;
+    }
+
     /// Starts the daemon under `identity` with `config`.
     pub async fn start(
         config: DaemonBridgeConfig,
@@ -72,12 +77,13 @@ impl DaemonBridgeServer {
             config.bind,
             config.profile,
             handle.clone(),
-            identity.tls_files(),
+            identity,
             config.clock,
         )
         .await?;
         Ok(Self {
             address: server.local_addr,
+            server,
             handle,
             counters,
         })
