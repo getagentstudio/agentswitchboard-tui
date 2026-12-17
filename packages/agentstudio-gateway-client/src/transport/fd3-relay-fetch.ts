@@ -243,10 +243,12 @@ export function createFd3PlatformFetch(fd = 3): typeof fetch {
     init?: Parameters<typeof fetch>[1],
   ): Promise<Response> => {
     const request = new Request(url, init);
-    if (request.url !== origin || request.method !== "POST") throw new Error("Expected POST /mcp");
+    if (request.url !== origin || (request.method !== "POST" && request.method !== "GET")) {
+      throw new Error("Expected GET or POST /mcp");
+    }
     const body = Buffer.from(await request.arrayBuffer());
     const head = [
-      "POST /mcp HTTP/1.1",
+      `${request.method} /mcp HTTP/1.1`,
       "Host: agentstudio-gateway.invalid",
       "Connection: close",
       "Content-Length: " + body.length,

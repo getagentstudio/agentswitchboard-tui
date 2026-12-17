@@ -73,8 +73,8 @@ pub fn verify_file(path: &[u8], rule: &PeerPolicy<'_>) -> Check<Hash> {
         signing_identity(&code, false, rule)
     }
 }
-fn token_uids([_, euid, _, ruid, ..]: [u32; 8]) -> (u32, u32) {
-    (euid, ruid)
+fn check_token_uids([_, e, _, r, ..]: [u32; 8], uid: u32) -> Check<(u32, u32)> {
+    (e == uid && r == uid).then_some((e, r)).ok_or(Rejected)
 }
 pub fn verify_connected_peer(fd: BorrowedFd<'_>, rule: &PeerPolicy<'_>) -> Check<VerifiedPeer> {
     let mut token = [0u32; 8];
@@ -85,8 +85,7 @@ pub fn verify_connected_peer(fd: BorrowedFd<'_>, rule: &PeerPolicy<'_>) -> Check
         let buf = token.as_mut_ptr().cast();
         let rc = getsockopt(fd.as_raw_fd(), SOL_LOCAL, LOCAL_PEERTOKEN, buf, &mut len);
         require(rc == 0 && usize::try_from(len) == Ok(size_of_val(&token)))?;
-        let (euid, ruid) = token_uids(token);
-        require(euid == libc::geteuid() && ruid == euid)?;
+        let (euid, ruid) = check_token_uids(token, libc::geteuid())?;
         let data = owned(CFDataCreate(null(), token.as_ptr().cast(), 32))?;
         let key = &kSecGuestAttributeAudit;
         let attrs = owned(CFDictionaryCreate(null(), key, &data.0, 1, null(), null()))?;

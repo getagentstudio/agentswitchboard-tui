@@ -7,6 +7,7 @@ autotests = false
 
 [lints.rust]
 unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(capture_keylogs)'] }
 
 [lints.clippy]
 wildcard_imports = "deny"

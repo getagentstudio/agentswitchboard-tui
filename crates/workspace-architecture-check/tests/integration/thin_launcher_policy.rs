@@ -106,6 +106,23 @@ fn check_dependencies(metadata: &CargoMetadata) -> Check {
 
 fn check_manifest(text: &str, build_script: bool, launcher: bool) -> Check {
     let manifest: toml::Table = toml::from_str(text).map_err(|e| format!("{e}"))?;
+    if manifest.contains_key("lib")
+        || manifest.contains_key("example")
+        || manifest.contains_key("bench")
+    {
+        return Err("unexpected target".into());
+    }
+    if let Some(bins) = manifest.get("bin").and_then(toml::Value::as_array)
+        && (!launcher
+            || bins.len() != 1
+            || bins
+                .first()
+                .and_then(|bin| bin.get("path"))
+                .and_then(toml::Value::as_str)
+                != Some("src/main.rs"))
+    {
+        return Err("unexpected binary source".into());
+    }
     if manifest.contains_key("features") {
         return Err("features".into());
     }
@@ -129,7 +146,7 @@ fn check_manifest(text: &str, build_script: bool, launcher: bool) -> Check {
     Ok(())
 }
 
-fn collect_sources(dir: &Path, sources: &mut Vec<String>) -> std::io::Result<()> {
+fn collect_sources(dir: &Path, sources: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
     for item in fs::read_dir(dir)? {
         let path = item?.path();
         if path.is_symlink() {
@@ -137,13 +154,122 @@ fn collect_sources(dir: &Path, sources: &mut Vec<String>) -> std::io::Result<()>
         }
         if path.is_dir() {
             collect_sources(&path, sources)?
-        } else if path.extension().is_some_and(|ext| ext == "rs")
-            && !path.to_string_lossy().ends_with("_test.rs")
-        {
-            sources.push(fs::read_to_string(path)?)
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            sources.push(path)
         }
     }
     Ok(())
+}
+
+// Inspect tokens rather than matching comments or strings that resemble a test attachment.
+fn scan_tokens(tokens: proc_macro2::TokenStream, expected: &str, attachments: &mut usize) -> Check {
+    use proc_macro2::{Delimiter, TokenTree};
+    let items: Vec<_> = tokens.into_iter().collect();
+    for (i, token) in items.iter().enumerate() {
+        let previous = i.checked_sub(1).and_then(|n| items.get(n));
+        if let TokenTree::Ident(ident) = token {
+            let name = ident.to_string();
+            let name = name.trim_start_matches("r#");
+            if matches!(name, "vars" | "vars_os") {
+                return Err(format!("environment enumeration: {name}"));
+            }
+            if matches!(name, "include" | "include_str" | "include_bytes")
+                && items.get(i + 1).is_some_and(|t| t.to_string() == "!")
+            {
+                return Err(format!("source inclusion: {name}"));
+            }
+            if name.ends_with("_test") && previous.is_some_and(|t| t.to_string() == "mod") {
+                return Err(format!("unguarded test module {name}"));
+            }
+        }
+        let TokenTree::Group(group) = token else {
+            continue;
+        };
+        if group.delimiter() == Delimiter::Bracket {
+            let attr = group
+                .stream()
+                .to_string()
+                .replace(' ', "")
+                .replace("r#", "");
+            if attr.starts_with("cfg_attr(")
+                && ["path=", "allow(", "expect("]
+                    .iter()
+                    .any(|key| attr.contains(key))
+            {
+                return Err(format!("conditional policy bypass: {attr}"));
+            }
+            if attr.starts_with("path=") {
+                let Some([hash, cfg, marker, _, keyword, module, end]) =
+                    i.checked_sub(3).and_then(|start| items.get(start..i + 4))
+                else {
+                    return Err("unguarded path".into());
+                };
+                if attr != format!("path=\"{expected}\"")
+                    || hash.to_string() != "#"
+                    || marker.to_string() != "#"
+                    || cfg.to_string().replace(' ', "") != "[cfg(test)]"
+                    || keyword.to_string() != "mod"
+                    || module.to_string() != "tests"
+                    || end.to_string() != ";"
+                {
+                    return Err(format!("unexpected path {attr}"));
+                }
+                *attachments += 1;
+            }
+        }
+        scan_tokens(group.stream(), expected, attachments)?;
+    }
+    Ok(())
+}
+
+fn check_tree(dir: &Path, launcher: bool) -> Check {
+    let mut files = vec![];
+    collect_sources(dir, &mut files).map_err(|e| e.to_string())?;
+    let mut production = vec![];
+    let mut attached = BTreeSet::new();
+    let mut tests = BTreeSet::new();
+    for file in files {
+        let relative = file.strip_prefix(dir).map_err(|e| e.to_string())?;
+        let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        let stem = file
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .ok_or("invalid source name")?;
+        if relative.parent() != Some(Path::new("src")) {
+            let allowed = if launcher {
+                "tests/byte_relay_hegel.rs"
+            } else {
+                "tests/integration/main.rs"
+            };
+            if relative != Path::new(allowed) {
+                return Err(format!("unexpected Rust file {relative:?}"));
+            }
+            continue;
+        }
+        if stem.ends_with("_test") {
+            tests.insert(file);
+            continue;
+        }
+        let expected = format!("{stem}_test.rs");
+        let tokens = text
+            .parse()
+            .map_err(|_| format!("invalid tokens {relative:?}"))?;
+        let mut count = 0;
+        scan_tokens(tokens, &expected, &mut count)?;
+        if count > 1 {
+            return Err("duplicate test attachment".into());
+        }
+        if count == 1 {
+            attached.insert(file.with_file_name(expected));
+        }
+        production.push(text);
+    }
+    if tests != attached {
+        return Err(format!(
+            "test attachments differ: {tests:?} vs {attached:?}"
+        ));
+    }
+    check_sources(&production, launcher)
 }
 
 fn check_sources(files: &[String], launcher: bool) -> Check {
@@ -181,9 +307,7 @@ fn production_closures_manifests_and_sources_are_bounded() -> Result<(), Box<dyn
         let dir = root.join("crates").join(name);
         let text = fs::read_to_string(dir.join("Cargo.toml"))?;
         check_manifest(&text, dir.join("build.rs").try_exists()?, name == LAUNCHER)?;
-        let mut sources = vec![];
-        collect_sources(&dir.join("src"), &mut sources)?;
-        check_sources(&sources, name == LAUNCHER).map_err(|e| format!("{name}: {e}"))?;
+        check_tree(&dir, name == LAUNCHER).map_err(|e| format!("{name}: {e}"))?;
     }
     Ok(())
 }
@@ -328,4 +452,38 @@ fn physical_limits_and_forbidden_tokens() {
             "{token}"
         );
     }
+}
+
+#[test]
+fn source_bypasses_are_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    let src = root.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let main = src.join("main.rs");
+    let checked = || check_tree(root.path(), true);
+    for bypass in [
+        r#"#[path = "extra_test.rs"] mod extra;"#,
+        r#"#[path = "../extra/big.rs"] mod big;"#,
+        r#"#[cfg(test)] #[path = "../extra/big.rs"] mod tests;"#,
+        r#"include!("../extra/big.rs");"#,
+        r#"include_str!("other.rs");"#,
+        r#"include_bytes!("other.rs");"#,
+        "#![cfg_attr(all(), expect(clippy::unwrap_used))]",
+        "#[cfg_attr(any(),allow(dead_code))] fn entry() {}",
+        "use std::env::{vars};",
+        "use std::env::{self, vars_os as list};",
+        "mod main_test;",
+    ] {
+        fs::write(&main, bypass).unwrap();
+        assert!(checked().is_err(), "accepted {bypass}");
+    }
+    fs::write(&main, "fn main() {}").unwrap();
+    checked().unwrap();
+    fs::write(src.join("main_test.rs"), "").unwrap();
+    assert!(checked().unwrap_err().contains("attachments"));
+    fs::write(&main, r#"#[cfg(test)] #[path="main_test.rs"] mod tests;"#).unwrap();
+    checked().unwrap();
+    fs::create_dir(root.path().join("extra")).unwrap();
+    fs::write(root.path().join("extra/big.rs"), "").unwrap();
+    assert!(checked().unwrap_err().contains("unexpected Rust file"));
 }

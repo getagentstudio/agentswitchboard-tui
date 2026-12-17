@@ -109,11 +109,16 @@ fn package_gaps(
             .and_then(|w| w.get("lints"))
             .and_then(|l| l.get("clippy"))
             .ok_or("missing workspace clippy")?;
-        let deny = lints
-            .get("rust")
-            .and_then(|r| r.get("unsafe_code"))
-            .and_then(toml::Value::as_str);
-        if deny == Some("deny")
+        let mut rust = workspace
+            .get("workspace")
+            .and_then(|w| w.get("lints"))
+            .and_then(|l| l.get("rust"))
+            .and_then(toml::Value::as_table)
+            .ok_or("missing workspace rust")?
+            .clone();
+        let original = rust.insert("unsafe_code".into(), toml::Value::String("deny".into()));
+        if original.as_ref().and_then(toml::Value::as_str) == Some("forbid")
+            && lints.get("rust").and_then(toml::Value::as_table) == Some(&rust)
             && lints.get("clippy") == Some(expected)
             && expected
                 .as_table()
@@ -130,6 +135,20 @@ fn package_gaps(
 #[test]
 fn peer_exception_cannot_weaken_lints_or_spread() {
     let manifest = include_str!("../../../local-peer-auth/Cargo.toml");
+    for weak in [
+        manifest.replace("[lints.rust]", "[lints.rust]\nwarnings = \"allow\""),
+        manifest
+            .lines()
+            .filter(|line| !line.starts_with("unexpected_cfgs"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ] {
+        assert!(
+            package_gaps("local-peer-auth", &weak)
+                .unwrap()
+                .contains(&ManifestGap::PeerLintMismatch)
+        );
+    }
     assert!(
         package_gaps("local-peer-auth", manifest)
             .unwrap()

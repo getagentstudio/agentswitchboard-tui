@@ -37,6 +37,7 @@ This skill supplies the repository-specific criteria for reviewing an `agentswit
 - **TUI and client** (`apps/**`, `packages/**`): built on stock OpenCode public interfaces (never a vendor patch); plugins stay effect-free; publication-gate and paging rules keep their tests.
 - **Architecture** (`crates/workspace-architecture-check/**`, `architecture/**`): the cycle baseline only shrinks; every crate has a layer row; thresholds (600 lines, single-word floor, entry-point list, pinned legacy paths) change only with an owner decision.
 - **Manifests and tooling** (`Cargo.toml`, `.cargo/**`, `deny.toml`, `clippy.toml`, `bunfig.toml`, `scripts/tooling/**`): 34 denied Clippy lints and `unsafe_code = "forbid"` intact; `hegeltest =0.54.3` and `turmoil =0.7.2` pins shared from the workspace; `cargo deny check` clean; the signing runner fails closed.
+- **Thin launcher and peer authentication** (`crates/agstui-launcher/**`, `crates/local-peer-auth/**`): `thin_launcher_policy.rs` anti-bloat ratchets intact (exact leaf transitive dependency closure, zero proc-macros/features/`build.rs`, `<= 350` non-test LOC / `<= 3` files for `agstui-launcher`, `<= 250` non-test LOC / `<= 2` files for `local-peer-auth`, zero `#[allow]`/`#[expect]` in `agstui-launcher`, sole `unsafe_code = "deny"` exception in `local-peer-auth` with exact workspace lint parity in `manifest_standards.rs`); real Rust↔Bun FD 3 seam + Hegel campaign green; route any production-cutover or trust-boundary change through `initiative/D171` As-Built Trio Frontier Security Counsel.
 
 ## Evidence rules
 

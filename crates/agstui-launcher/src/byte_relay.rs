@@ -5,10 +5,11 @@ use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::{net::Shutdown, time::Duration};
+// Give the gateway's 86,400 s observation another 100 s to deliver its final bytes.
+const IDLE_LIMIT: Duration = Duration::from_secs(86_500);
 const MAX_CHUNK: usize = 16384;
 const MAX_CONCURRENT_STREAMS: usize = 8;
 const BAD: ErrorKind = ErrorKind::InvalidData;
-
 fn verify_gateway(fd: OwnedFd) -> Result<OwnedFd> {
     let rule = PeerPolicy {
         identifier: if cfg!(debug_assertions) {
@@ -26,7 +27,6 @@ fn verify_gateway(fd: OwnedFd) -> Result<OwnedFd> {
     crate::require_release_hash(peer.cdhash, option_env!("AGSTUI_GATEWAY_CDHASH"))?;
     Ok(fd)
 }
-
 pub fn connect_gateway() -> Result<OwnedFd> {
     use fs::{Mode, OFlags as F};
     let flags = F::DIRECTORY | F::NOFOLLOW | F::CLOEXEC | F::RDONLY;
@@ -58,26 +58,21 @@ pub fn connect_gateway() -> Result<OwnedFd> {
     }
     verify_gateway(fd)
 }
-
 struct Stream {
     id: u32,
     socket: UnixStream,
     closed: bool,
     last: Duration,
 }
-
 fn flush(mut socket: &UnixStream, bytes: &mut Vec<u8>) -> Result<()> {
     match socket.write(bytes) {
         Ok(0) => return Err(ErrorKind::WriteZero.into()),
-        Ok(n) => {
-            bytes.drain(..n);
-        }
+        Ok(n) => drop(bytes.drain(..n)),
         Err(e) if e.kind() == ErrorKind::WouldBlock => (),
         Err(e) => return Err(e),
     }
     Ok(())
 }
-
 pub fn run_byte_relay(
     mut ui: UnixStream,
     mut connect_upstream: impl FnMut() -> Result<OwnedFd>,
@@ -89,6 +84,7 @@ pub fn run_byte_relay(
     let mut input = Vec::with_capacity(MAX_CHUNK + 9);
     let mut output = Vec::with_capacity(MAX_CHUNK + 9);
     let mut writing = None;
+    let mut high_water_id = 0;
     let mut need = 9;
     let mut scratch = vec![0; MAX_CHUNK];
     let tick = Duration::from_millis(250).try_into().map_err(|_| BAD)?;
@@ -109,18 +105,15 @@ pub fn run_byte_relay(
         rustix::io::retry_on_intr(|| poll(&mut fds, Some(&tick)))?;
         let (parent, peers) = fds.split_first().ok_or(BAD)?;
         let ready = parent.revents();
-        let active = peers.iter().find(|p| !p.revents().is_empty());
-        let upstream = active.and_then(|p| {
-            streams
-                .iter()
-                .position(|s| s.socket.as_raw_fd() == p.as_fd().as_raw_fd())
-        });
+        let ready_peer = peers.iter().find(|p| !p.revents().is_empty());
+        let active = ready_peer.map(|p| p.as_fd().as_raw_fd());
+        let upstream = streams
+            .iter()
+            .position(|s| Some(s.socket.as_raw_fd()) == active);
         drop(fds);
         let now = clock();
-        if streams
-            .iter()
-            .any(|s| now.saturating_sub(s.last) > Duration::from_secs(86500))
-        {
+        let expired = |s: &Stream| now.saturating_sub(s.last) > IDLE_LIMIT;
+        if streams.iter().any(expired) {
             return Err(ErrorKind::TimedOut.into());
         }
         if ready.contains(Ready::OUT) {
@@ -166,8 +159,10 @@ pub fn run_byte_relay(
         let id = u32::from_le_bytes([a, b, c, d]);
         let len = usize::try_from(u32::from_le_bytes([e, f, g, h])).map_err(|_| BAD)?;
         let pos = streams.iter().position(|s| s.id == id);
+        let known = (1..=high_water_id).contains(&id);
         match (op, len, pos) {
-            (1, 0, None) if streams.len() < MAX_CONCURRENT_STREAMS => {
+            (1, 0, None) if id > high_water_id && streams.len() < MAX_CONCURRENT_STREAMS => {
+                high_water_id = id;
                 let socket = UnixStream::from(connect_upstream()?);
                 socket.set_nonblocking(true)?;
                 streams.push(Stream {
@@ -177,19 +172,22 @@ pub fn run_byte_relay(
                     closed: false,
                 });
             }
-            (2, 0..=MAX_CHUNK, Some(i)) => {
-                streams.get(i).filter(|s| !s.closed).ok_or(BAD)?;
+            (2, 0..=MAX_CHUNK, _) if known => {
+                if pos.and_then(|i| streams.get(i)).is_some_and(|s| s.closed) {
+                    return Err(BAD.into());
+                }
                 need = 9 + len;
                 if input.len() < need {
                     continue;
                 }
-                input.drain(..9);
                 need = 9;
-                if len > 0 {
+                if pos.is_some() && len > 0 {
+                    input.drain(..9);
                     writing = Some(id);
                     continue;
                 }
             }
+            (3 | 4, 0, None) if known => (),
             (3, 0, Some(i)) => {
                 let stream = streams.get_mut(i).filter(|s| !s.closed).ok_or(BAD)?;
                 stream.socket.shutdown(Shutdown::Write)?;

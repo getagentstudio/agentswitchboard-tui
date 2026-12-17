@@ -44,7 +44,7 @@ function command(
   return run;
 }
 
-function sign(file: string, identity: string, id: string): string {
+function sign(file: string, identity: string, id: string, entitlement = "com.apple.security.cs.allow-jit"): string {
   const flags = [
     "--force",
     "--sign",
@@ -59,7 +59,7 @@ function sign(file: string, identity: string, id: string): string {
     const plist = file + ".plist";
     writeFileSync(
       plist,
-      '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>',
+      `<plist version="1.0"><dict><key>${entitlement}</key><true/></dict></plist>`,
       { mode: 0o600 },
     );
     flags.push("--entitlements", plist);
@@ -254,6 +254,14 @@ async function run(output: string): Promise<void> {
   copyFileSync(ui, original);
   try {
     await checkLaunch(file, ui);
+    sign(ui, identity, uiId, "com.apple.security.get-task-allow");
+    const entitled = await terminal(file, [], { TERM: "xterm" });
+    assert.equal(entitled.code, 1);
+    assert.match(entitled.text, /launch or relay failed/);
+    assert(!entitled.text.includes("STUB"));
+    // This sibling also has a different CDHash. The signed Rust test below
+    // isolates entitlement policy on the same file and live connection.
+    observed.push("get-task-allow sibling refused before exec");
     command("rustc", ["--edition=2024", "--crate-name", "other_ui", "-O", "-o", ui, "-"], {
       input: stub.replace("STUB cwd", "STUB other"),
     });
@@ -295,6 +303,11 @@ async function run(output: string): Promise<void> {
     "token_layout_matches_lib_bsm_with_distinct_ids",
     "signed_peer_matches_disk_and_pin",
     "ad_hoc_peer_receives_no_bytes",
+    "unlisted_entitlement_refused_on_disk_and_live",
+    "both_uids_must_match_the_effective_user",
+    "generated_relay_histories_match_the_stream_model",
+    "released_ids_still_require_valid_lengths",
+    "bun_fetch_survives_crossed_frames_then_rejects_future_id",
     "ninth_open_kills_child_and_closes_eight_sockets",
     "unverified_open_cannot_forward_queued_data",
   ]) {
@@ -309,8 +322,8 @@ async function run(output: string): Promise<void> {
 
 const [flag, output, ...extra] = process.argv.slice(2);
 assert(
-  flag === "--output" && output && isAbsolute(output) && !extra.length,
-  "usage: --output <new absolute directory>",
+  (flag === "--output" || flag === "--out") && output && isAbsolute(output) && !extra.length,
+  "usage: --out <new absolute directory>",
 );
 mkdirSync(output, { mode: 0o700 });
 try {

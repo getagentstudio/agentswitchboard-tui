@@ -1,4 +1,7 @@
 use super::{run_byte_relay, verify_gateway};
+mod histories {
+    include!("../tests/byte_relay_hegel.rs");
+}
 use std::{
     io::{self, Read, Write},
     os::{
@@ -94,7 +97,13 @@ fn full_chunk_half_close_eof_and_reset() {
     drop(gateway);
     read_expected(&mut ui, &frame(id, 2, b"ok"));
     read_expected(&mut ui, &frame(id, 3, &[]));
+    ui.write_all(&frame(id, 2, b"late")).unwrap();
+    ui.write_all(&frame(id, 3, &[])).unwrap();
+    ui.write_all(&frame(id, 4, &[])).unwrap();
+    let id = id + 1;
     ui.write_all(&frame(id, 1, &[])).unwrap();
+    ui.write_all(&frame(id, 2, b"next")).unwrap();
+    read_expected(&mut reset, b"next");
     ui.write_all(&frame(id, 4, &[])).unwrap();
     assert_eq!(reset.read(&mut [0]).unwrap(), 0);
     drop(ui);
@@ -163,4 +172,66 @@ fn unverified_open_cannot_forward_queued_data() {
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     let (mut peer, _) = listener.accept().unwrap();
     assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
+fn bun_fetch_survives_crossed_frames_then_rejects_future_id() {
+    use std::io::BufRead;
+    use std::process::Command;
+    use std::sync::mpsc;
+
+    let (parent, child) = UnixStream::pair().unwrap();
+    let mut command = Command::new("bun");
+    command.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fd3-client.ts"));
+    let process = local_peer_auth::spawn_with_fd3(&mut command, child.into()).unwrap();
+    drop(command);
+    let (send, receive) = mpsc::channel::<UnixStream>();
+    let server = thread::spawn(move || {
+        let mut observation = None;
+        for (method, body, response) in [
+            ("GET", "", "Connection: close\r\n\r\nfirst"),
+            (
+                "POST",
+                "second",
+                "Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+            ),
+            (
+                "GET",
+                "",
+                "Content-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: live\n\n",
+            ),
+            ("POST", "while-live", "Content-Length: 4\r\n\r\npage"),
+            ("POST", "complete", "Content-Length: 4\r\n\r\ndone"),
+        ] {
+            let mut peer = receive.recv().unwrap();
+            let mut request = io::BufReader::new(&peer);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(request.read_line(&mut headers).unwrap(), 0);
+            }
+            assert!(headers.starts_with(&format!("{method} /mcp HTTP/1.1\r\n")));
+            assert!(headers.contains(&format!("Content-Length: {}\r\n", body.len())));
+            let mut payload = vec![0; body.len()];
+            request.read_exact(&mut payload).unwrap();
+            assert_eq!(payload, body.as_bytes());
+            write!(peer, "HTTP/1.1 200 OK\r\n{response}").unwrap();
+            if response.starts_with("Content-Type") {
+                observation = Some(peer);
+            } else if body == "while-live" {
+                drop(observation.take().unwrap());
+            }
+        }
+    });
+    let result = crate::child_exec::supervise(
+        process,
+        parent,
+        move || {
+            let (local, upstream) = UnixStream::pair()?;
+            send.send(upstream).map_err(io::Error::other)?;
+            Ok(local.into())
+        },
+        || std::time::Duration::ZERO,
+    );
+    server.join().unwrap();
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
 }
