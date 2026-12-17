@@ -113,7 +113,7 @@ fn ninth_open_kills_child_and_closes_eight_sockets() {
         .unwrap();
     let pid = child.id();
     // Keep stdin live so Child::wait cannot end cat simply by closing its input.
-    let _keep_alive = child.stdin.take().unwrap();
+    let mut keep_alive = child.stdin.take();
     let mut peers = Vec::new();
     for id in 1..=8 {
         ui.write_all(&frame(id, 1, &[])).unwrap();
@@ -122,12 +122,17 @@ fn ninth_open_kills_child_and_closes_eight_sockets() {
         ui.write_all(&frame(id, 2, &id.to_le_bytes())).unwrap();
     }
     ui.write_all(&frame(9, 1, &[])).unwrap();
+    ui.shutdown(std::net::Shutdown::Write).unwrap();
     let result = crate::child_exec::supervise(
         child,
         parent,
         || {
             let sock = UnixStream::connect(&path)?;
             peers.push(listener.accept()?.0);
+            // If the limit regresses, let cat exit when the supervisor sees clean EOF.
+            if peers.len() == 9 {
+                drop(keep_alive.take());
+            }
             Ok(sock.into())
         },
         || std::time::Duration::ZERO,

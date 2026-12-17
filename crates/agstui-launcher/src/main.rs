@@ -3,19 +3,15 @@
 mod byte_relay;
 mod child_exec;
 use rustix::{process, termios::isatty};
-use std::{env, io, process::ExitCode};
-
+use std::{env, ffi::OsString, io, process::ExitCode};
+type Checked<T> = Result<T, &'static str>;
 fn require_release_hash(hash: [u8; 20], pin: Option<&str>) -> io::Result<()> {
-    if cfg!(debug_assertions) {
-        return Ok(());
-    }
     let actual: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    if Some(actual.as_str()) != pin {
+    if !cfg!(debug_assertions) && Some(actual.as_str()) != pin {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(())
 }
-
 fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(i, b)| match i {
@@ -26,15 +22,13 @@ fn canonical_uuid(value: &str) -> bool {
         })
 }
 fn main() -> ExitCode {
-    match launch() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(reason) => {
-            eprintln!("agstui: {reason}");
-            ExitCode::FAILURE
-        }
+    if let Err(reason) = launch() {
+        eprintln!("agstui: {reason}");
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }
-fn launch() -> Result<(), &'static str> {
+fn launch() -> Checked<()> {
     let zero = process::Rlimit {
         current: Some(0),
         maximum: Some(0),
@@ -44,22 +38,34 @@ fn launch() -> Result<(), &'static str> {
     process::set_dumpable_behavior(process::DumpableBehavior::NotDumpable)
         .map_err(|_| "dumpable")?;
     process::umask(rustix::fs::Mode::from_raw_mode(0o077));
-    let unsafe_keys = "SSL_CERT_FILE SSL_CERT_DIR SSLKEYLOGFILE HTTP_PROXY HTTPS_PROXY ALL_PROXY";
-    for key in unsafe_keys.split_ascii_whitespace() {
-        if env::var_os(key).is_some() {
-            return Err(key);
+    forbidden_env(|key| env::var_os(key).is_some())?;
+    let args = parse_args(env::args_os().skip(1))?;
+    if let [flag] = args.as_slice() {
+        println!("agstui {}", env!("CARGO_PKG_VERSION"));
+        if flag == "--help" {
+            println!("agstui [--session UUIDv7] [--workspace UUIDv7]")
         }
+        return Ok(());
     }
+    if !isatty(io::stdin()) || !isatty(io::stdout()) {
+        return Err("interactive terminal required");
+    }
+    eprintln!("agstui-launcher build=production");
+    let start = std::time::Instant::now();
+    child_exec::spawn_ui_and_relay(args, || start.elapsed()).map_err(|_| "launch or relay failed")
+}
+fn forbidden_env(lookup: impl Fn(&str) -> bool) -> Checked<()> {
+    let keys = "SSL_CERT_FILE SSL_CERT_DIR SSLKEYLOGFILE HTTP_PROXY HTTPS_PROXY ALL_PROXY";
+    keys.split_ascii_whitespace()
+        .find(|key| lookup(key))
+        .map_or(Ok(()), Err)
+}
+fn parse_args(mut input: impl Iterator<Item = OsString>) -> Checked<Vec<OsString>> {
     let mut args = Vec::new();
-    let mut input = env::args_os().skip(1);
     while let Some(flag) = input.next() {
         match flag.to_str() {
             Some("--help" | "--version") if args.is_empty() && input.next().is_none() => {
-                println!("agstui {}", env!("CARGO_PKG_VERSION"));
-                if flag == "--help" {
-                    println!("agstui [--session UUIDv7] [--workspace UUIDv7]")
-                }
-                return Ok(());
+                return Ok(vec![flag]);
             }
             Some("--session" | "--workspace") if !args.contains(&flag) => {
                 let id = input.next().ok_or("invalid UUIDv7")?;
@@ -71,12 +77,7 @@ fn launch() -> Result<(), &'static str> {
             _ => return Err("invalid argument"),
         }
     }
-    if !isatty(io::stdin()) || !isatty(io::stdout()) {
-        return Err("interactive terminal required");
-    }
-    eprintln!("agstui-launcher build=production");
-    let start = std::time::Instant::now();
-    child_exec::spawn_ui_and_relay(args, || start.elapsed()).map_err(|_| "launch or relay failed")
+    Ok(args)
 }
 #[cfg(test)]
 #[path = "main_test.rs"]

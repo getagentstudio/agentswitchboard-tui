@@ -66,8 +66,7 @@ fn string(text: &str) -> Check<Owned> {
 pub fn verify_file(path: &[u8], rule: &PeerPolicy<'_>) -> Check<Hash> {
     #[expect(unsafe_code, reason = "URL and code held through check")]
     unsafe {
-        let n = path.len().cast_signed();
-        let bytes = path.as_ptr();
+        let (bytes, n) = (path.as_ptr(), path.len().cast_signed());
         let url = owned(CFURLCreateFromFileSystemRepresentation(null(), bytes, n, 0))?;
         let code = copied(|out| SecStaticCodeCreateWithPath(url.0, 0, out))?;
         require(SecStaticCodeCheckValidity(code.0, 0, null()) == 0)?;
@@ -97,23 +96,27 @@ pub fn verify_connected_peer(fd: BorrowedFd<'_>, rule: &PeerPolicy<'_>) -> Check
         Ok(VerifiedPeer { euid, ruid, cdhash })
     }
 }
+fn flags_allowed(signature: i64, status: Option<i64>, hardened: bool) -> bool {
+    let runtime = |word: i64| !hardened || word & 0x10000 != 0;
+    signature & 2 == 0
+        && runtime(signature)
+        && status.is_none_or(|s| s & (1 | 0x20 | 0x10000000) == 1 && runtime(s))
+}
 fn signing_identity(code: &Owned, live: bool, rule: &PeerPolicy<'_>) -> Check<Hash> {
-    const RUNTIME: i64 = 0x10000;
-    const FORBIDDEN: i64 = 0x2 | 0x20 | 0x10000000; // ad hoc, invalid allowed, debugged
     let options = if live { 2 | 8 } else { 2 };
     #[expect(unsafe_code, reason = "SecCode.h types owned by info")]
     unsafe {
         let info = copied(|out| SecCodeCopySigningInformation(code.0, options, out))?;
         let get = |key| CFDictionaryGetValue(info.0, key);
-        let flags = if live {
-            get(kSecCodeInfoStatus)
-        } else {
-            get(kSecCodeInfoFlags)
+        let number = |key| -> Check<i64> {
+            let value = get(key);
+            let mut bits = 0;
+            require(!value.is_null() && CFNumberGetValue(value, 4, &mut bits) != 0)?;
+            Ok(bits)
         };
-        let mut bits = 0;
-        require(!flags.is_null() && CFNumberGetValue(flags, 4, &mut bits) != 0)?;
-        require(bits & FORBIDDEN == 0 && (!live || bits & 1 != 0))?;
-        require(!rule.require_hardened_runtime || bits & RUNTIME != 0)?;
+        let sig = number(kSecCodeInfoFlags)?;
+        let status = live.then(|| number(kSecCodeInfoStatus)).transpose()?;
+        require(flags_allowed(sig, status, rule.require_hardened_runtime))?;
         for (key, text) in [
             (kSecCodeInfoIdentifier, rule.identifier),
             (kSecCodeInfoTeamIdentifier, rule.team_id),
@@ -142,7 +145,6 @@ fn signing_identity(code: &Owned, live: bool, rule: &PeerPolicy<'_>) -> Check<Ha
         Ok(hash)
     }
 }
-
 #[cfg(test)]
 #[path = "macos_security_test.rs"]
 mod tests;
