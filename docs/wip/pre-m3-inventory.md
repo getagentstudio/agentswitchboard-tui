@@ -5,8 +5,8 @@ This branch (`m3/gw-del-03`) starts from `origin/phase-2b/fixture-transport` (`2
 ## Superseded Pre-Fable Items & M3 Removal/Replacement Plan (Points 1–4)
 
 1. **`crates/agentstudio-gateway-proof/` + `scripts/verification/tui/verify-quinn-fixture.ts` (Quinn proof)**
-   - Uses `quinn` instead of Fable's `tokio-quiche` + BBR v2 link (`D2`/`D3`).
-   - **Disposition:** Never extended. Retained untouched only as a compiled-TUI behavioral safety net until `gw/DEL-02` + `gw/DEL-08` prove compiled-app parity on `tokio-quiche`, then deleted.
+   - The Quinn fixture kept compiled-TUI checks running during the move to Fable's `tokio-quiche` + BBR v2 link (`D2`/`D3`).
+   - **Retired in Phase 0B** after `gw/DEL-02` and `gw/DEL-08` established compiled-app parity on `tokio-quiche`.
 2. **`crates/agentstudio-gateway/src/fixture/fixture_session_source.rs` & `apps/agentswitchboard-tui/src/session/fixture-session.ts`**
    - Synthetic pre-Fable sample turns rather than Router-published v1 schema + recorded 3-provider turns.
    - **Disposition:** Replaced in `gw/DEL-01` (Router schema export + recorded Claude/Cursor/Antigravity turns) and `gw/DEL-07` (bounded gateway cache + Router search).

@@ -45,8 +45,8 @@ The rules those standards set here:
   `hegel-review` checks (H1–H12). Tier 3 network, link and reconnect
   simulations use Turmoil (`turmoil.workspace = true`, `=0.7.2`).
 - **Architecture.** Crate layers point down
-  (`agentstudio-gateway-contract` → `agentstudio-gateway` →
-  `agentstudio-gateway-proof`, and `agentstudio-link-wire` →
+  (`agentstudio-gateway-contract` → `agentstudio-gateway` and
+  `agentstudio-daemon`, and `agentstudio-link-wire` →
   `agentstudio-link-core` → `agentstudio-link-quiche`); every new crate
   declares its layer in
   `crates/workspace-architecture-check/tests/integration/crate_layers.rs`.
@@ -120,9 +120,8 @@ negative-control fixture.
 Local Apple Silicon `cargo run`, `cargo test` and `cargo nextest run` go
 through `scripts/tooling/cargo_debug_signing_runner.sh` (set in
 `.cargo/config.toml`), which signs every executable it runs with the Developer
-ID of team `974QD84WVC` before launch: `agentstudio-gateway`,
-`agentstudio-gateway-proof` and `agentstudio-daemon` as
-`dev.shravansunder.<binary>.debug`, test and
+ID of team `974QD84WVC` before launch: `agentstudio-gateway` and
+`agentstudio-daemon` as `dev.shravansunder.<binary>.debug`, test and
 example binaries as `dev.shravansunder.test.<name>`. macOS verifies each new
 ad-hoc-signed executable it launches, and nextest launches every test binary.
 A binary another process starts directly bypasses the runner; sign it first

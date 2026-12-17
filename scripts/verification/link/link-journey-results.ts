@@ -1,5 +1,5 @@
 /**
- * The decisions of the link driver (gw/DEL-03, gw/DEL-04 and gw/DEL-08), kept
+ * The decisions of the link driver (gw/DEL-03, gw/DEL-04, gw/DEL-05 and gw/DEL-08), kept
  * apart from its process calls so they can be tested: which journey each test
  * proves, what nextest reported for each test, which adopted V15 and PQ-V3
  * cases passed, which seeds the campaigns ran, and whether a binary carries
@@ -10,9 +10,9 @@ import { type RequiredCase, requiredCaseOutcomes, requiredCaseProblems } from ".
 
 export const developerIdTeam = "974QD84WVC";
 
-export type JourneyId = "V5" | "V6" | "V8" | "V9" | "V13" | "V15" | "supporting";
+export type JourneyId = "V5" | "V6" | "V8" | "V9" | "V13" | "V15" | "V16" | "supporting";
 
-/** What each journey proves, from the crates' `tests/README.md` files. */
+/** What each journey proves, from the crates' test suites. */
 export const journeyScope: Readonly<Record<JourneyId, string>> = {
   V5: "pure codec and machines (link-wire, link-core): unit tests and Hegel campaigns with required reach, no socket",
   V6: "real GatewayLink and DaemonLink on a Turmoil simulated network, the gateway queue and floor-refusal delivery",
@@ -20,10 +20,11 @@ export const journeyScope: Readonly<Record<JourneyId, string>> = {
   V9: "session switching offer order on the slowed path (gw/DEL-04, R10, D14): new session and live text ahead of old page, quick and late switches, background fetch, rank-once wrong build",
   V13: "deliberate wrong builds on real sockets, each failing its owning oracle while the product build passes",
   V15: "introduction on loopback UDP in one process: ML-DSA-65 pin and CertificateVerify, workspace tickets, admission and release; injected feed, Router and clock",
+  V16: "command calls and stage pieces on stock tokio-quiche over loopback UDP (gw/DEL-05, M4, R42-R44, R49-R50): inline round trip, staged pieces, urgent-slot priority, retired call slot release, and lost-connection no-resend",
   supporting: "link-quiche unit tests (transport settings receipt, output queue, link clock)",
 };
 
-export const requiredJourneys: readonly JourneyId[] = ["V5", "V6", "V8", "V9", "V13", "V15"];
+export const requiredJourneys: readonly JourneyId[] = ["V5", "V6", "V8", "V9", "V13", "V15", "V16"];
 
 /** The e2e modules that hold V15's tests; a test in any other `v15_` module is not placed. */
 export const v15TestModules: readonly string[] = [
@@ -48,6 +49,7 @@ export function journeyOf(binaryId: string, testName: string): JourneyId | undef
       if (testName.startsWith("v9_")) return "V9";
       if (testName.startsWith("v13_")) return "V13";
       if (v15TestModules.includes(testName.split("::")[0] ?? "")) return "V15";
+      if (testName.split("::")[0] === "v16_command_streams") return "V16";
       return undefined;
     case "agentstudio-link-quiche":
       return "supporting";

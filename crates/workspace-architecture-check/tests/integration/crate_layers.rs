@@ -9,8 +9,8 @@ use crate::cargo_metadata_model::{
 };
 
 /// Each workspace crate and the workspace crates its normal/build edges may reach.
-/// Lowest layer first: contract -> gateway -> gateway proof, and the M3 link
-/// stack wire -> core (the pure machines) -> quiche (the transport adapters).
+/// The gateway and daemon are siblings above the contract and the link stack.
+/// From lowest to highest, the link layers are wire -> core -> quiche.
 const LAYER_POLICY: &[(&str, &[&str])] = &[
     ("agentstudio-gateway-contract", &[]),
     (
@@ -30,10 +30,6 @@ const LAYER_POLICY: &[(&str, &[&str])] = &[
             "agentstudio-link-core",
             "agentstudio-link-quiche",
         ],
-    ),
-    (
-        "agentstudio-gateway-proof",
-        &["agentstudio-gateway-contract", "agentstudio-gateway"],
     ),
     ("agentstudio-link-wire", &[]),
     ("agentstudio-link-core", &["agentstudio-link-wire"]),
@@ -189,7 +185,7 @@ fn fixture_metadata(
 const STACK: &[&str] = &[
     "agentstudio-gateway-contract",
     "agentstudio-gateway",
-    "agentstudio-gateway-proof",
+    "agentstudio-daemon",
 ];
 
 #[test]
@@ -217,17 +213,15 @@ fn upward_normal_and_build_edges_are_rejected() {
 }
 
 #[test]
-fn gateway_may_not_reach_its_own_proof_crate() {
-    let metadata = fixture_metadata(
-        STACK,
-        "agentstudio-gateway",
-        "agentstudio-gateway-proof",
-        &[None],
-    );
-    assert!(
-        WorkspaceEdges::from_metadata(&metadata)
-            .check_layers(LAYER_POLICY)
-            .is_err()
+fn gateway_may_not_depend_on_its_sibling_daemon() {
+    let metadata = fixture_metadata(STACK, "agentstudio-gateway", "agentstudio-daemon", &[None]);
+    assert_eq!(
+        WorkspaceEdges::from_metadata(&metadata).check_layers(LAYER_POLICY),
+        Err(LayerViolation::UpwardEdge {
+            source_name: "agentstudio-gateway".to_owned(),
+            destination_name: "agentstudio-daemon".to_owned(),
+            kind: DependencyKind::Normal,
+        })
     );
 }
 
@@ -235,7 +229,7 @@ fn gateway_may_not_reach_its_own_proof_crate() {
 fn downward_and_dev_edges_are_allowed() {
     for (source, destination, kinds) in [
         (
-            "agentstudio-gateway-proof",
+            "agentstudio-daemon",
             "agentstudio-gateway-contract",
             vec![None],
         ),
@@ -246,7 +240,7 @@ fn downward_and_dev_edges_are_allowed() {
         ),
         (
             "agentstudio-gateway-contract",
-            "agentstudio-gateway-proof",
+            "agentstudio-daemon",
             vec![Some(DependencyKind::Dev)],
         ),
     ] {
