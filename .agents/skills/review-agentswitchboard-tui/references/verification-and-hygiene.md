@@ -10,8 +10,8 @@ Map the change's behavioural claims across all five tiers. Each tier is observed
 | --- | --- | --- | --- |
 | 1. Thin core unit | Pure rules, codecs, error handling, edges | Sibling `*_test.rs` in Rust; `*.test.ts` beside TS modules | `cargo gc nextest run -p <crate>`; `bun test` |
 | 2. Pure PBT (Hegel) | State-machine invariants, boundary math, sequence rules over generated input, no host | `hegel.workspace = true` (`hegeltest =0.54.3`, `static-engine`); reach receipts through `agentstudio_test_support::ReachTracker` | `cargo gc nextest run -p <crate>` |
-| 3. Stateful integration PBT and simulation | Stateful campaigns over real Tokio sockets; deterministic link loss, reorder and reconnect | `tests/integration/main.rs` suites (for example `agentstudio-gateway-proof`'s real-Quinn cases); `turmoil.workspace = true` (`=0.7.2`) | `cargo gc nextest run --workspace` |
-| 4. Real built-entry multi-process E2E | The built gateway and the compiled TUI entered at their contractual doors, in separate processes | `scripts/verification/tui/verify-stage1-local-gateway.ts`, `verify-quinn-fixture.ts` | Verifier run with private evidence |
+| 3. Stateful integration PBT and simulation | Stateful campaigns over real Tokio sockets; deterministic link loss, reorder and reconnect | `tests/integration/main.rs` suites (for example `agentstudio-link-quiche`'s Turmoil and loopback suites); `turmoil.workspace = true` (`=0.7.2`) | `cargo gc nextest run --workspace` |
+| 4. Real built-entry multi-process E2E | The built gateway and the compiled TUI entered at their contractual doors, in separate processes | `scripts/verification/tui/verify-stage1-local-gateway.ts`, `scripts/verification/tui/verify-reliability-journeys.ts` | Verifier run with private evidence |
 | 5. Cold-start declared-target journeys | Signed binaries at a declared commit, driven cold before an affected journey's scope closes | `.agents/skills/verify-agentswitchboard-tui/SKILL.md` | Separate Verifier run |
 
 ## 2. Hegel campaign reachability and Turmoil
@@ -20,7 +20,7 @@ Map the change's behavioural claims across all five tiers. Each tier is observed
 - **Standalone witnesses never substitute for campaign reachability.** An example test is a targeted oracle, not proof that the campaign reaches that state.
 - **H1–H12.** Every property suite is checked against the 12 numbered checks in `sunstack-dev:hegel-review`: narrowed generators, fixed inputs, missing direction, several properties per test, evidence-free properties, tolerance hacks, weakened oracles, `should_panic`/ignored tests, fixed config, untested variants, silent-triage residue, resource bounds in the drawn domain.
 - **Deterministic simulation.** Link, reconnect and loss simulations drive Turmoil and the injected clock, with zero wall-clock sleeps (R001–R002).
-- **Local fixtures stay local.** Tiers 1–3 over fixture sources and loopback Quinn never prove a remote machine, a hosted service or a live provider.
+- **Local fixtures stay local.** Tiers 1–3 over fixture sources and loopback links never prove a remote machine, a hosted service or a live provider.
 
 ## 3. Behavioural red/restore for added or modified high-risk guards
 

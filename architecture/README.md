@@ -41,8 +41,9 @@ The ordinary, tool-free nextest run also checks:
 
 - normal/build dependency adjacency against the layer table in
   [crate_layers.rs](../crates/workspace-architecture-check/tests/integration/crate_layers.rs)
-  (`agentstudio-gateway-contract` → `agentstudio-gateway` →
-  `agentstudio-gateway-proof`; every workspace member must have a row);
+  (`agentstudio-gateway` and `agentstudio-daemon` sit as siblings above
+  `agentstudio-gateway-contract` and the link crates, and every workspace
+  member must have a row);
 - that `*-test-support` crates are reached only through dev-dependencies;
 - that every crate inherits workspace lints and sets `autotests = false`;
 - the source-file policy in

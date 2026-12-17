@@ -14,10 +14,10 @@ describe("cargoBuildCommand", () => {
   });
 
   test("uses cargo gc build when the cargo-gc plugin is on PATH", () => {
-    const command = cargoBuildCommand("agentstudio-gateway-proof", (name) =>
+    const command = cargoBuildCommand("agentstudio-daemon", (name) =>
       name === "cargo-gc" ? "/plugins/cargo-gc" : null,
     );
 
-    expect(command).toEqual(["cargo", "gc", "build", "-p", "agentstudio-gateway-proof"]);
+    expect(command).toEqual(["cargo", "gc", "build", "-p", "agentstudio-daemon"]);
   });
 });

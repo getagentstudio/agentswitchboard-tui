@@ -37,20 +37,22 @@ const listing = {
         },
         "v13_negative_controls::fence": { ignored: false },
         "v15_introduction_core::proved": { ignored: false },
+        "v16_command_streams::inline_call": { ignored: false },
       },
     },
   },
 };
 
 const allPassLog = [
-  "        PASS [   1.104s] (  1/6) agentstudio-link-core::integration v5_follow::campaign",
+  "        PASS [   1.104s] (  1/7) agentstudio-link-core::integration v5_follow::campaign",
   "        SLOW [> 60.000s] (───────) agentstudio-link-quiche::e2e v8_stock_sockets::item",
-  "        PASS [  60.487s] (  2/6) agentstudio-link-quiche::e2e v8_stock_sockets::item",
-  "        PASS [   0.312s] (  3/6) agentstudio-link-quiche::e2e v9_switching::v9_after_a_switch_the_new_page_goes_ahead_of_every_remaining_byte_of_the_old_one",
-  "        PASS [   0.075s] (  4/6) agentstudio-link-quiche::e2e v13_negative_controls::fence",
-  "        PASS [   0.081s] (  5/6) agentstudio-link-quiche::integration turmoil_pages::cut",
-  "        PASS [   0.203s] (  6/6) agentstudio-link-quiche::e2e v15_introduction_core::proved",
-  "     Summary [  61.678s] 6 tests run: 6 passed (1 slow), 0 skipped",
+  "        PASS [  60.487s] (  2/7) agentstudio-link-quiche::e2e v8_stock_sockets::item",
+  "        PASS [   0.312s] (  3/7) agentstudio-link-quiche::e2e v9_switching::v9_after_a_switch_the_new_page_goes_ahead_of_every_remaining_byte_of_the_old_one",
+  "        PASS [   0.075s] (  4/7) agentstudio-link-quiche::e2e v13_negative_controls::fence",
+  "        PASS [   0.081s] (  5/7) agentstudio-link-quiche::integration turmoil_pages::cut",
+  "        PASS [   0.203s] (  6/7) agentstudio-link-quiche::e2e v15_introduction_core::proved",
+  "        PASS [   0.192s] (  7/7) agentstudio-link-quiche::e2e v16_command_streams::inline_call",
+  "     Summary [  61.870s] 7 tests run: 7 passed (1 slow), 0 skipped",
 ].join("\n");
 
 const v15Case = {
@@ -67,6 +69,9 @@ test("each link test binary maps to the journey its tests README names, and an u
   expect(journeyOf("agentstudio-link-quiche::e2e", "v13_negative_controls::x")).toBe("V13");
   expect(journeyOf("agentstudio-link-quiche::e2e", "v15_release_barriers::x")).toBe("V15");
   expect(journeyOf("agentstudio-link-quiche::e2e", "v15_harness::x")).toBeUndefined();
+  expect(journeyOf("agentstudio-link-quiche::e2e", "v16_command_streams::x")).toBe("V16");
+  expect(journeyOf("agentstudio-link-quiche::e2e", "v16_unknown::x")).toBeUndefined();
+  expect(journeyOf("agentstudio-link-quiche::e2e", "v16_command_streams_extra::x")).toBeUndefined();
   expect(journeyOf("agentstudio-link-quiche::e2e", "v99_unknown::x")).toBeUndefined();
   expect(journeyOf("agentstudio-link-quiche::e2e", "socket_harness::x")).toBeUndefined();
   expect(journeyOf("agentstudio-gateway", "anything")).toBeUndefined();
@@ -74,7 +79,7 @@ test("each link test binary maps to the journey its tests README names, and an u
 
 test("every listed test passing gives each journey its count and no problem; ignored tests are not listed", (): void => {
   const listed = listedTests(listing);
-  expect(listed).toHaveLength(6);
+  expect(listed).toHaveLength(7);
   const { tallies, problems } = tallyJourneys(listed, reportedStatuses(allPassLog));
   expect(problems).toEqual([]);
   expect(tallies.V5).toEqual({ tests: 1, passed: 1 });
@@ -83,6 +88,7 @@ test("every listed test passing gives each journey its count and no problem; ign
   expect(tallies.V9).toEqual({ tests: 1, passed: 1 });
   expect(tallies.V13).toEqual({ tests: 1, passed: 1 });
   expect(tallies.V15).toEqual({ tests: 1, passed: 1 });
+  expect(tallies.V16).toEqual({ tests: 1, passed: 1 });
 });
 
 test("a failed, missing, unplaced or unlisted test and an empty journey are each a problem", (): void => {
@@ -105,7 +111,7 @@ test("a failed, missing, unplaced or unlisted test and an empty journey are each
   expect(unplacedProblems).toContain(
     "no journey for agentstudio-link-quiche::e2e v99_unknown::case",
   );
-  const extra = `${allPassLog}\n        PASS [   0.1s] (  6/6) agentstudio-link-wire stray::test`;
+  const extra = `${allPassLog}\n        PASS [   0.1s] (  7/7) agentstudio-link-wire stray::test`;
   expect(tallyJourneys(listedTests(listing), reportedStatuses(extra)).problems).toEqual([
     "reported but not listed: agentstudio-link-wire stray::test",
   ]);
@@ -116,6 +122,7 @@ test("a failed, missing, unplaced or unlisted test and an empty journey are each
     "V9 ran no test",
     "V13 ran no test",
     "V15 ran no test",
+    "V16 ran no test",
   ]);
 });
 
@@ -252,8 +259,10 @@ test("the driver's decision fails closed when every expected executable is absen
   const present = new Map(expected.map((path) => [path, `sha256:${path}`]));
   const positive = qualifyRun({ ...evidence, before: present, after: present, inspected: expected.length });
   expect(positive.verdict).toEqual({ exit: 0, qualifiedSigned: true, printPass: true });
-  expect(positive.outcomes).toHaveLength(6);
+  expect(positive.outcomes).toHaveLength(7);
   expect(positive.outcomes.some((line) => line.startsWith("V9: 1/1 tests passed"))).toBe(true);
+  expect(positive.outcomes.some((line) => line.startsWith("V16: 1/1 tests passed"))).toBe(true);
+  expect(positive.passed).toBe(7);
   expect(positive.cases).toEqual(["V15 proved: 1/1 tests passed"]);
 
   // Signed and fenced, but a required V15 case failed: no PASS is printed.

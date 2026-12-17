@@ -18,9 +18,8 @@
 #
 # Usage: as the cargo runner, `<executable> [arguments...]`; or
 # `--sign-only <executable>...` to sign builds another process starts directly,
-# such as the agentstudio-gateway, agentstudio-gateway-proof or
-# agentstudio-daemon binaries a
-# verification driver under scripts/verification/ launches.
+# such as the agentstudio-gateway and agentstudio-daemon binaries that
+# verification drivers under scripts/verification/ launch.
 #
 # Tests also launch bin targets directly (env!("CARGO_BIN_EXE_<name>"), often
 # from a copy), bypassing the runner. So before running any executable the
@@ -45,7 +44,7 @@ readonly DEVELOPER_ID_TEAM="974QD84WVC"
 
 debug_identifier_for() {
   case "$(basename "$1")" in
-    agentstudio-gateway | agentstudio-gateway-proof | agentstudio-daemon)
+    agentstudio-gateway | agentstudio-daemon)
       echo "dev.shravansunder.$(basename "$1").debug"
       ;;
     *)
