@@ -30,7 +30,6 @@ fn rejects_symlinks_and_nonprivate_broker_directories() {
     assert!(BrokerSocketPaths::fixture(&private).is_err());
 }
 
-#[cfg(debug_assertions)]
 #[tokio::test]
 async fn broker_launch_rejects_loose_router_root_even_with_private_leaf() {
     use std::os::unix::fs::PermissionsExt;
@@ -106,13 +105,108 @@ async fn isolated_router_requires_both_private_directories_and_never_dials_produ
     assert!(
         matches!(broker_socket_paths_for_router_root(&prod),Err(e) if e.kind()==io::ErrorKind::PermissionDenied)
     );
-    for leaf in ["broker", "broker-debug"] {
-        let endpoint = BrokerEndpoint {
-            path: prod.join(leaf).join("broker.sock"),
-            authenticator: Arc::new(FixtureUidAuthenticator),
-        };
-        assert!(
-            matches!(endpoint.connect().await,Err(e) if e.kind()==io::ErrorKind::PermissionDenied)
-        );
+    let upper_temp = tempfile::tempdir().unwrap();
+    let upper_prod = upper_temp
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join(".CODEX-ROUTER");
+    create_private_tree(&upper_prod, "broker");
+    assert_denied(broker_socket_paths_for_router_root(&upper_prod));
+    for root in [&prod, &upper_prod] {
+        for leaf in ["broker", "broker-debug", "sub/broker"] {
+            assert_dial_denied(&create_private_tree(root, leaf)).await;
+        }
+    }
+}
+
+fn create_private_tree(root: &Path, leaf: &str) -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    let path = root.join(leaf);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&path)
+        .unwrap();
+    path
+}
+
+#[track_caller]
+fn assert_denied<T>(result: io::Result<T>) {
+    assert_eq!(
+        result.err().map(|e| e.kind()),
+        Some(io::ErrorKind::PermissionDenied)
+    );
+}
+
+async fn assert_dial_denied(parent: &Path) {
+    let endpoint = BrokerEndpoint {
+        path: parent.join("broker.sock"),
+        authenticator: Arc::new(FixtureUidAuthenticator),
+    };
+    assert_denied(endpoint.connect().await);
+}
+
+#[cfg(not(debug_assertions))]
+#[tokio::test]
+async fn release_profile_enforces_production_root_and_refuses_debug_roots() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let prod = base.join(".codex-router");
+    let broker = create_private_tree(&prod, "broker");
+    let paths = checked_socket_paths(&prod).unwrap();
+    assert_eq!(paths.mint, broker.join("mint.sock"));
+    assert_eq!(paths.broker, broker.join("broker.sock"));
+    assert_eq!(paths.mcp_session, broker.join("mcp-session.sock"));
+    for path in [&prod, &broker] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_denied(checked_socket_paths(&prod));
+        assert_dial_denied(&broker).await;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let root_alias = base.join("alias");
+    symlink(&prod, &root_alias).unwrap();
+    let other_root = base.join("other-root");
+    std::fs::create_dir(&other_root).unwrap();
+    std::fs::set_permissions(&other_root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(&broker, other_root.join("broker")).unwrap();
+    for root in [root_alias, other_root] {
+        assert_denied(checked_socket_paths(&root));
+        assert_dial_denied(&root.join("broker")).await;
+    }
+    for name in [".codex-router", ".CODEX-ROUTER"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join(name);
+        for leaf in [
+            "broker-debug",
+            "other",
+            "BROKER",
+            "sub/broker",
+            ".codex-router/broker",
+        ] {
+            assert_dial_denied(&create_private_tree(&root, leaf)).await;
+        }
+    }
+    for name in [".codex-router-debug", ".CODEX-ROUTER-DEBUG"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join(name);
+        for leaf in ["broker", "sub/broker"] {
+            let path = create_private_tree(&root, leaf);
+            assert_denied(checked_socket_paths(path.parent().unwrap()));
+            assert_dial_denied(&path).await;
+        }
+    }
+    assert_eq!(
+        default_router_root(Path::new("/Users/fixture")),
+        Path::new("/Users/fixture/.codex-router")
+    );
+    let auth = MacOsPeerAuthenticator::for_local_client();
+    assert_eq!(
+        auth.identity(BrokerRole::RouterBroker).unwrap(),
+        ("dev.shravansunder.codex-router".to_owned(), None)
+    );
+    for role in [BrokerRole::Gateway, BrokerRole::Daemon] {
+        assert_denied(auth.identity(role));
     }
 }

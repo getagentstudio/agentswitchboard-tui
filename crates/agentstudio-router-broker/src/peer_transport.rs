@@ -83,20 +83,31 @@ fn private_parent(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
     }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut dir = openat(CWD, "/", flags, Mode::empty())?;
-    let components = path.components().skip(1);
+    let mut components = path.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(denied());
+    }
     let depth = components.clone().count();
     if depth == 0 {
         return Err(denied());
     }
     let broker_leaf = path.ends_with("broker");
-    let root = path.parent().and_then(Path::file_name);
-    if (broker_leaf && root.is_none())
-        || root.is_some_and(|name| {
-            (name.eq_ignore_ascii_case(".codex-router") && (cfg!(debug_assertions) || !broker_leaf))
-                || (name.eq_ignore_ascii_case(".codex-router-debug") && !cfg!(debug_assertions))
-        })
-    {
+    if broker_leaf && depth < 2 {
         return Err(denied());
+    }
+    // Check every ancestor before a missing directory can mask a forbidden profile.
+    for (from_leaf, component) in components.clone().rev().enumerate() {
+        let Component::Normal(name) = component else {
+            return Err(denied());
+        };
+        if name.eq_ignore_ascii_case(".codex-router")
+            && (cfg!(debug_assertions) || from_leaf != 1 || !broker_leaf)
+        {
+            return Err(denied());
+        }
+        if !cfg!(debug_assertions) && name.eq_ignore_ascii_case(".codex-router-debug") {
+            return Err(denied());
+        }
     }
     let mut private = false;
     let private_depth = if broker_leaf {
@@ -108,7 +119,16 @@ fn private_parent(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
         let Component::Normal(name) = component else {
             return Err(denied());
         };
-        dir = openat(&dir, name, flags, Mode::empty())?;
+        dir = openat(&dir, name, flags, Mode::empty()).map_err(|error| {
+            // O_DIRECTORY can report ENOTDIR for a refused symlink.
+            if statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Symlink)
+            {
+                denied()
+            } else {
+                io::Error::from(error)
+            }
+        })?;
         let st = fstat(&dir)?;
         private |= name.eq_ignore_ascii_case(".codex-router")
             || name.eq_ignore_ascii_case(".codex-router-debug")

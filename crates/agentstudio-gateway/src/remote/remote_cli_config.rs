@@ -23,13 +23,10 @@ use agentstudio_gateway_contract::session_contract::EndpointRef;
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_link_core::{MalformedPeerIdentity, PeerIdentityRecord};
 use agentstudio_link_wire::WorkspaceTicketBytes;
-#[cfg(feature = "staged-peer-pin")]
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use workspace_capability_ticket::MachineId;
 #[cfg(feature = "staged-peer-pin")]
-#[path = "staged_link_config.rs"]
 mod staged_link_config;
 use {
     super::person_link_settings::PersonLinkUrl,
@@ -176,18 +173,21 @@ pub struct RouterBrokerGatewayConfig {
     pub router_root: Option<PathBuf>,
 }
 
-pub enum GatewayPeerSource {
-    Static(PeerIdentityRecord),
-    RouterBroker(RouterBrokerGatewayConfig),
-}
-
-/// Where the gateway's workspace ticket comes from.
-pub enum GatewayTicketSource {
-    BrokerPersonLink {
+/// A broker owns both the peer directory and the Person-Link credential.
+pub enum GatewayLinkMode {
+    RouterBroker {
+        broker: RouterBrokerGatewayConfig,
         url: PersonLinkUrl,
         workspace_ids: Option<Vec<workspace_ids::WorkspaceId>>,
-        broker: RouterBrokerGatewayConfig,
     },
+    Static {
+        peer: PeerIdentityRecord,
+        ticket_source: GatewayTicketSource,
+    },
+}
+
+/// Where a gateway with a static peer pin gets its workspace ticket.
+pub enum GatewayTicketSource {
     /// Stand-in: the config's ticket, read again on `SIGHUP`.
     ConfigFile(WorkspaceTicketBytes),
     /// Central's Person-Link, asked before the dial and again before each expiry.
@@ -204,8 +204,7 @@ pub struct RemoteLinkLaunch {
     pub routes: SessionRoutes,
     pub peer_auth: GatewayPeerAuth,
     pub machine_id: MachineId,
-    pub peer_source: GatewayPeerSource,
-    pub ticket_source: GatewayTicketSource,
+    pub mode: GatewayLinkMode,
     pub central_session_list: Option<SocketAddr>,
     pub sessions: FixedLinkSessions,
     pub utc_origin_unix_ms: Option<u64>,
@@ -287,7 +286,7 @@ pub fn parse_remote_link_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLi
         }
         RemoteLinkConfigError::Malformed(error)
     })?;
-    let (peer_source, ticket_source) = match (config.peer, config.router_broker) {
+    let mode = match (config.peer, config.router_broker) {
         (None, Some(broker)) => {
             if !is_v7(broker.person_id) {
                 return Err(RemoteLinkConfigError::NotUuidV7 {
@@ -314,14 +313,11 @@ pub fn parse_remote_link_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLi
             if link.bearer_token.is_some() || link.bearer_file.is_some() {
                 return Err(RemoteLinkConfigError::InvalidBearerSource);
             }
-            (
-                GatewayPeerSource::RouterBroker(broker.clone()),
-                GatewayTicketSource::BrokerPersonLink {
-                    url: PersonLinkUrl::parse(&link.url)?,
-                    workspace_ids: checked_workspaces(link.workspace_ids)?,
-                    broker,
-                },
-            )
+            GatewayLinkMode::RouterBroker {
+                broker,
+                url: PersonLinkUrl::parse(&link.url)?,
+                workspace_ids: checked_workspaces(link.workspace_ids)?,
+            }
         }
         #[cfg(not(feature = "staged-peer-pin"))]
         (Some(_), None) => {
@@ -349,14 +345,14 @@ pub fn parse_remote_link_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLi
                     return Err(RemoteLinkConfigError::StagedFeatureRequired { field });
                 }
             }
-            (
-                GatewayPeerSource::Static(staged_link_config::peer_record(&peer)?),
-                staged_link_config::ticket_source(
+            GatewayLinkMode::Static {
+                peer: staged_link_config::peer_record(&peer)?,
+                ticket_source: staged_link_config::ticket_source(
                     config.workspace_ticket,
                     config.central_person_link,
                     config.central_session_list.is_some(),
                 )?,
-            )
+            }
         }
         _ => return Err(RemoteLinkConfigError::PeerSourceAmbiguous),
     };
@@ -429,8 +425,7 @@ pub fn parse_remote_link_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLi
         socket: config.socket,
         endpoint,
         machine_id,
-        peer_source,
-        ticket_source,
+        mode,
         central_session_list: config.central_session_list,
         sessions,
         utc_origin_unix_ms: config.utc_origin_unix_ms,

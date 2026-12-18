@@ -70,6 +70,8 @@ jobs:
             cargo clippy -p "$crate" --features fixture-broker --all-targets --locked -- -D warnings
             cargo nextest run -p "$crate" --features fixture-broker --locked --no-tests fail
           done
+      - name: Release broker profile isolation
+        run: cargo nextest run --release --locked -p agentstudio-router-broker --no-tests fail
       - name: Module-cycle ratchet
         run: cargo nextest run -p workspace-architecture-check --run-ignored only --locked
       - name: Dependency policy

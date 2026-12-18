@@ -491,6 +491,17 @@ fn broker_launch_starts_fenced_and_refuses_competing_sources() {
     assert!(keys.is_empty());
     assert_eq!(fence.feed_epoch, None);
     assert_eq!(fence.daemon_identity_generation, 0);
+    for path in ["/private/daemon-peer.pub.json", "daemon-peer.pub.json"] {
+        let mut input = value.clone();
+        input["peer_public_key_out"] = path.into();
+        assert!(
+            matches!(
+                parse(&input),
+                Err(DaemonConfigError::BrokerPeerPublicKeyOutRefused)
+            ),
+            "{path}"
+        );
+    }
     let mut sources = serde_json::to_value(config()).unwrap();
     sources["central_authority_link"] =
         serde_json::to_value(central_link_config().central_authority_link).unwrap();

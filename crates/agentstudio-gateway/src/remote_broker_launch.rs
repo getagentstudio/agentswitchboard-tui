@@ -3,7 +3,7 @@ use crate::remote::{
     broker_credential_provider::SignedRouterBrokerProvider,
     broker_peer_directory_feed::{BrokerPeerDirectoryFeed, wait_for_initial_peer},
     person_link_settings::{PersonLinkSettings, PersonLinkUrl},
-    remote_cli_config::RouterBrokerGatewayConfig,
+    remote_cli_config::{GatewayLinkMode, RouterBrokerGatewayConfig},
 };
 use agentstudio_link_quiche::{LinkClock, PeerDirectory};
 use agentstudio_router_broker::peer_transport::{
@@ -11,6 +11,53 @@ use agentstudio_router_broker::peer_transport::{
 };
 use std::{io, sync::Arc};
 use workspace_capability_ticket::MachineId;
+
+/// A spawned task, stopped when the gateway ends.
+pub(crate) struct OwnedTask(pub(crate) tokio::task::JoinHandle<()>);
+
+impl Drop for OwnedTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum BrokerReloadRefusal {
+    #[error("gateway-reload-refused reason=the broker target changed")]
+    BrokerTarget,
+    #[error("gateway-ticket-refresh-refused reason=the central link target changed")]
+    CentralTarget,
+    #[error("gateway-reload-refused reason=the broker workspace scope changed")]
+    WorkspaceScope,
+    #[error("gateway-reload-refused reason=the peer source changed")]
+    PeerSource,
+}
+
+pub(crate) fn evaluate_broker_reload(
+    current_broker: &RouterBrokerGatewayConfig,
+    current_url: &PersonLinkUrl,
+    current_workspace_ids: &Option<Vec<workspace_ids::WorkspaceId>>,
+    next: &GatewayLinkMode,
+) -> Result<(), BrokerReloadRefusal> {
+    let GatewayLinkMode::RouterBroker {
+        broker,
+        url,
+        workspace_ids,
+    } = next
+    else {
+        return Err(BrokerReloadRefusal::PeerSource);
+    };
+    if broker != current_broker {
+        return Err(BrokerReloadRefusal::BrokerTarget);
+    }
+    if url != current_url {
+        return Err(BrokerReloadRefusal::CentralTarget);
+    }
+    if workspace_ids != current_workspace_ids {
+        return Err(BrokerReloadRefusal::WorkspaceScope);
+    }
+    Ok(())
+}
 
 fn socket_paths(_broker: &RouterBrokerGatewayConfig) -> io::Result<BrokerSocketPaths> {
     #[cfg(debug_assertions)]
@@ -66,15 +113,19 @@ impl BrokerLaunch {
     pub(super) async fn subscribe(
         self,
         directory: &PeerDirectory,
-    ) -> Result<super::OwnedTask, &'static str> {
+    ) -> Result<OwnedTask, &'static str> {
         let feed = BrokerPeerDirectoryFeed::new(
             self.endpoint,
             uuid::Uuid::from_bytes(*self.machine.as_bytes()),
             self.clock.clone(),
             directory.clone(),
         );
-        let task = super::OwnedTask(tokio::spawn(feed.run()));
+        let task = OwnedTask(tokio::spawn(feed.run()));
         wait_for_initial_peer(directory, self.machine, self.clock.as_ref()).await?;
         Ok(task)
     }
 }
+
+#[cfg(test)]
+#[path = "remote_broker_launch_test.rs"]
+mod tests;

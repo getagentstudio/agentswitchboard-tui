@@ -19,6 +19,7 @@ use tokio::sync::watch;
 
 use agentstudio_daemon::central_machine_link::run_central_machine_link_with_updates;
 use agentstudio_daemon::daemon_bridge_server::{DaemonBridgeConfig, DaemonBridgeServer};
+use agentstudio_daemon::daemon_broker_reload::evaluate_broker_reload;
 use agentstudio_daemon::daemon_cli_config::{
     DaemonAuthoritySource, DaemonLaunchMode, DaemonSessionWorkspaceSource, read_daemon_config,
 };
@@ -183,7 +184,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
     );
     let direct = match launch.mode {
         DaemonLaunchMode::Direct(settings) => settings,
-        DaemonLaunchMode::RouterBroker(broker) => {
+        DaemonLaunchMode::RouterBroker(ref broker) => {
             use agentstudio_daemon::{
                 broker_peer_registration::DaemonPeerRegistrationClient,
                 daemon_bridge_server::RegisteredDaemonConfig,
@@ -206,11 +207,10 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
                         _ = terminate.recv()=>break,
                         _ = interrupt.recv()=>break,
                         _ = hangup.recv()=>match read_daemon_config(&path) {
-                            Ok(next) if next.bind==launch.bind && next.machine_id==launch.machine_id
-                                && next.organization_id==launch.organization_id
-                                && matches!(&next.mode,DaemonLaunchMode::RouterBroker(settings) if settings==&broker) =>
-                                    eprintln!("daemon-reloaded unchanged"),
-                            Ok(_)=>eprintln!("daemon-reload-refused reason=the broker target changed"),
+                            Ok(next) => match evaluate_broker_reload(&launch, broker, &next) {
+                                Ok(()) => eprintln!("daemon-reloaded unchanged"),
+                                Err(reason) => eprintln!("daemon-reload-refused reason={reason}"),
+                            },
                             Err(error)=>eprintln!("daemon-reload-refused reason={error}"),
                         }
                     }
@@ -268,7 +268,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
         &identity,
     )
     .await?;
-    if let Some(path) = launch.peer_public_key_out {
+    if let Some(path) = direct.peer_public_key_out {
         let diagnostic = agentstudio_daemon::peer_diagnostic::PeerDiagnostic::for_listener(
             daemon.address,
             direct.serving_generation,

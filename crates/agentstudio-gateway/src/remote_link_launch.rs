@@ -1,31 +1,21 @@
-//! `agentstudio-gateway --remote-link <config>`: the gateway in front of a daemon on another
-//! Mac (gw/DEL-02, gw/DEL-04). It dials the daemon only as Central's record introduces it,
-//! presents the workspace ticket, and serves every session of the far Mac's endpoint on its
-//! Unix socket through `LinkSessionSource`; `session_list` comes from Central, never over the
-//! link (R38).
+//! `agentstudio-gateway --remote-link <config>` serves the remote daemon through
+//! `LinkSessionSource` (gw/DEL-02, gw/DEL-04). It binds the Unix socket only after
+//! the daemon proves its identity (R40) and accepts the workspace ticket.
+//! On connection loss it keeps the socket and retries with the latest introduction.
 //!
-//! With `central_person_link` the ticket is Central's (`sessions/DEL-23`): asked for over the
-//! Person-Link before the dial (a refusal or no answer ends the process before it binds),
-//! asked for again before each expiry on the process's one clock, and on `SIGHUP` after
-//! reloading the bearer for the original URL. Each ticket is presented on the live connection.
-//! The session list is Central's `listPersonSessions`
-//! (`sessions/DEL-22`), read once at startup and again on every `session_list`, and each read
-//! refreshes the link's addresses. Without it, the staged stand-in: the config's ticket, read
-//! again on `SIGHUP`, and the config's session table.
+//! Central's Person-Link issues tickets before dial and before expiry (sessions/DEL-23).
+//! `listPersonSessions` refreshes addresses at startup and on each `session_list`
+//! via Central (sessions/DEL-22, R38). Staged builds can use a file ticket and table.
 //!
-//! It serves nothing until the daemon accepted the ticket: a dial the handshake refuses (a
-//! record whose key the far end does not hold, R40) or a refused ticket ends the process
-//! with an error and no socket. After loss the gateway keeps serving its socket and retries
-//! through the latest introduction. Only a staged pin can be replaced by SIGHUP.
-//! Broker peers follow the subscription for the life of the gateway.
+//! Broker peers follow their subscription. SIGHUP confirms the original broker,
+//! Person-Link URL and workspace scope. Only a static launch can reload a pin
+//! and queue a replacement bearer or file ticket.
 //! `SIGTERM` and `SIGINT` stop serving. Logs name events, never the ticket or bearer.
 
-#[path = "remote_broker_launch.rs"]
-mod remote_broker_launch;
-use remote_broker_launch::BrokerLaunch;
-use std::error::Error;
-use std::path::Path;
-use std::sync::Arc;
+use crate::remote_broker_launch::{
+    BrokerLaunch, BrokerReloadRefusal, OwnedTask, evaluate_broker_reload,
+};
+use std::{error::Error, path::Path, sync::Arc};
 
 use agentstudio_link_core::{DirectoryFeedEvent, FeedApplyRefusal, PeerIdentityRecord};
 use agentstudio_link_quiche::{
@@ -54,7 +44,7 @@ use crate::remote::person_link_settings::{
 };
 use crate::remote::person_link_ticket_refresh::{TicketScope, keep_ticket_fresh};
 use crate::remote::remote_cli_config::{
-    GatewayPeerSource, GatewayTicketSource, RemoteLinkConfigError, RemoteLinkLaunch,
+    GatewayLinkMode, GatewayTicketSource, RemoteLinkConfigError, RemoteLinkLaunch,
     RouterBrokerGatewayConfig, read_remote_link_config,
 };
 use crate::session::page_service::ReadLimits;
@@ -72,6 +62,10 @@ fn config_refusal(error: RemoteLinkConfigError) -> String {
 
 #[derive(Debug, thiserror::Error)]
 enum ReloadRefusal {
+    #[error("{0}")]
+    Broker(#[from] BrokerReloadRefusal),
+    #[error("gateway-reload-refused reason=the peer source changed")]
+    PeerSource,
     #[error("gateway-ticket-refresh-refused reason=the central link target changed")]
     CentralTarget,
     #[error("gateway-ticket-refresh-refused reason=the ticket source changed")]
@@ -144,36 +138,44 @@ enum TicketMode<Central> {
 type PendingProvider = std::sync::Mutex<Option<Box<dyn PersonUpgradeCredentialProvider>>>;
 struct CentralRefresh {
     url: PersonLinkUrl,
+    workspace_ids: Option<Vec<workspace_ids::WorkspaceId>>,
     updates: watch::Sender<PendingProvider>,
     _reloader: OwnedTask,
     _refreshing: OwnedTask,
 }
 
+fn static_reload_target(
+    next: GatewayLinkMode,
+) -> Result<(PeerIdentityRecord, GatewayTicketSource), ReloadRefusal> {
+    match next {
+        GatewayLinkMode::Static {
+            peer,
+            ticket_source,
+        } => Ok((peer, ticket_source)),
+        GatewayLinkMode::RouterBroker { .. } => Err(ReloadRefusal::PeerSource),
+    }
+}
+
 impl TicketMode<CentralRefresh> {
     fn reload(
         &self,
-        source: GatewayTicketSource,
-        peer: GatewayPeerSource,
+        next_mode: GatewayLinkMode,
         live_peer: &mut ActivePeer,
         gateway: &GatewayHandle,
         wake: &watch::Sender<u64>,
     ) -> Result<(), ReloadRefusal> {
-        let (live_peer, peer) = match (live_peer, peer) {
-            (ActivePeer::Static(live), GatewayPeerSource::Static(peer)) => (live, peer),
-            (ActivePeer::Broker { broker, .. }, GatewayPeerSource::RouterBroker(next))
-                if *broker == next =>
-            {
-                return match (self, source) {
-                    (Self::Central(refresh), GatewayTicketSource::BrokerPersonLink { url, .. })
-                        if url == refresh.url =>
-                    {
-                        Ok(())
-                    }
-                    _ => Err(ReloadRefusal::CentralTarget),
+        let live_peer = match live_peer {
+            ActivePeer::Static(live) => live,
+            ActivePeer::Broker { broker, .. } => {
+                let Self::Central(refresh) = self else {
+                    return Err(ReloadRefusal::TicketSource);
                 };
+                evaluate_broker_reload(broker, &refresh.url, &refresh.workspace_ids, &next_mode)?;
+                eprintln!("gateway-reloaded unchanged");
+                return Ok(());
             }
-            _ => return Err(ReloadRefusal::CentralTarget),
         };
+        let (peer, source) = static_reload_target(next_mode)?;
         match (self, source) {
             (Self::Central(refresh), GatewayTicketSource::CentralPersonLink { settings, .. }) => {
                 if settings.url != refresh.url {
@@ -199,15 +201,6 @@ impl TicketMode<CentralRefresh> {
     }
 }
 
-/// A spawned task, stopped when the gateway ends.
-struct OwnedTask(tokio::task::JoinHandle<()>);
-
-impl Drop for OwnedTask {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// Runs the gateway for the config at `config_path` until `SIGTERM` or `SIGINT`.
 pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
     // Installed first, so a SIGHUP while starting never ends the process.
@@ -229,8 +222,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         routes,
         peer_auth,
         machine_id,
-        peer_source,
-        ticket_source,
+        mode,
         central_session_list,
         sessions,
         ..
@@ -266,15 +258,12 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         Ok((issued.ticket, TicketMode::Central(reader), tickets))
     };
     let directory = PeerDirectory::new();
-    let (mut live_peer, (ticket, mode, reconnect_tickets)) = match (peer_source, ticket_source) {
-        (
-            GatewayPeerSource::RouterBroker(target),
-            GatewayTicketSource::BrokerPersonLink {
-                broker,
-                url,
-                workspace_ids,
-            },
-        ) if target == broker => {
+    let (mut live_peer, (ticket, mode, reconnect_tickets)) = match mode {
+        GatewayLinkMode::RouterBroker {
+            broker,
+            url,
+            workspace_ids,
+        } => {
             let (launch, settings) =
                 BrokerLaunch::prepare(&broker, url, machine_id, clock.clone())?;
             let tickets = central_ticket(settings, workspace_ids).await?;
@@ -284,8 +273,11 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             };
             (live, tickets)
         }
-        (GatewayPeerSource::Static(peer), source) => {
-            let tickets = match source {
+        GatewayLinkMode::Static {
+            peer,
+            ticket_source,
+        } => {
+            let tickets = match ticket_source {
                 GatewayTicketSource::ConfigFile(ticket) => {
                     let (tx, rx) = watch::channel(ticket.clone());
                     (
@@ -298,9 +290,6 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
                     settings,
                     workspace_ids,
                 } => central_ticket(settings, workspace_ids).await?,
-                GatewayTicketSource::BrokerPersonLink { .. } => {
-                    return Err("broker ticket with file pin".into());
-                }
             };
             directory
                 .apply(DirectoryFeedEvent::Snapshot {
@@ -316,7 +305,6 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             }));
             (live, tickets)
         }
-        _ => return Err("inconsistent peer and ticket sources".into()),
     };
 
     let (gateway, outputs) = GatewayHandle::new(clock.clone(), NegativeControls::none());
@@ -428,6 +416,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
                 reconnect_wake.clone(),
             )));
             let presenter = gateway.clone();
+            let workspace_ids = reader.scope.workspace_ids.clone();
             let refreshing = OwnedTask(tokio::spawn(keep_ticket_fresh(
                 reader.client,
                 clock.clone(),
@@ -438,6 +427,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             )));
             TicketMode::Central(CentralRefresh {
                 url: reader.url,
+                workspace_ids,
                 updates: reload_tx,
                 _reloader: reloader,
                 _refreshing: refreshing,
@@ -484,7 +474,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
                     continue;
                 }
                 if let Err(refusal) = refresh.reload(
-                    next.ticket_source, next.peer_source, &mut live_peer, &gateway, &reconnect_wake,
+                    next.mode, &mut live_peer, &gateway, &reconnect_wake,
                 ) {
                     eprintln!("{refusal}");
                 }
@@ -587,3 +577,7 @@ async fn hand_on_outputs(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "remote_link_launch_test.rs"]
+mod tests;

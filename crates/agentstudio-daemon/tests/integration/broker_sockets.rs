@@ -316,7 +316,7 @@ async fn registered_daemon_lifetime() -> Result<std::net::SocketAddr, Box<dyn st
     };
     use agentstudio_gateway::remote::{
         broker_peer_directory_feed::{BrokerPeerDirectoryFeed, wait_for_initial_peer},
-        remote_cli_config::{GatewayPeerSource, parse_remote_link_config},
+        remote_cli_config::{GatewayLinkMode, parse_remote_link_config},
     };
     use agentstudio_link_quiche::{NegativeControls, PeerDirectory, WindowProfile};
     use tokio::sync::oneshot;
@@ -348,10 +348,16 @@ async fn registered_daemon_lifetime() -> Result<std::net::SocketAddr, Box<dyn st
     let DaemonLaunchMode::RouterBroker(settings) = &daemon.mode else {
         return Err("direct mode".into());
     };
-    let GatewayPeerSource::RouterBroker(peer) = gateway.peer_source else {
+    let GatewayLinkMode::RouterBroker { broker, .. } = gateway.mode else {
         return Err("file pin".into());
     };
-    assert_eq!(peer.person_id, person);
+    assert_eq!(broker.person_id, person);
+    let paths = agentstudio_router_broker::peer_transport::broker_socket_paths_for_router_root(
+        broker
+            .router_root
+            .as_deref()
+            .ok_or("missing isolated root")?,
+    )?;
     let config = FixtureConfig {
         machine,
         organization,
@@ -403,9 +409,6 @@ async fn registered_daemon_lifetime() -> Result<std::net::SocketAddr, Box<dyn st
         },
     );
     let directory = PeerDirectory::new();
-    let paths = agentstudio_router_broker::peer_transport::broker_socket_paths_for_router_root(
-        peer.router_root.as_deref().ok_or("missing isolated root")?,
-    )?;
     let feed = BrokerPeerDirectoryFeed::new(
         endpoint(paths.broker),
         uuid::Uuid::from_bytes(*gateway.machine_id.as_bytes()),

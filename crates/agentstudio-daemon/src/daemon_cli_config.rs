@@ -195,6 +195,7 @@ impl RouterBrokerDaemonConfig {
 #[derive(Clone, Debug)]
 pub struct DirectDaemonSettings {
     pub router: SocketAddr,
+    pub peer_public_key_out: Option<PathBuf>,
     pub serving_generation: u64,
     pub authority: DaemonAuthoritySource,
     pub session_workspaces: DaemonSessionWorkspaceSource,
@@ -213,7 +214,6 @@ pub struct DaemonLaunch {
     pub mode: DaemonLaunchMode,
     pub machine_id: MachineId,
     pub organization_id: OrganizationId,
-    pub peer_public_key_out: Option<PathBuf>,
     pub utc_origin_unix_ms: Option<u64>,
 }
 
@@ -257,6 +257,10 @@ pub enum DaemonConfigError {
     RouterSourceAmbiguous,
     #[error("router_broker assigns the serving generation")]
     BrokerGenerationConflict,
+    #[error(
+        "router_broker registers the daemon identity through the broker, not peer_public_key_out"
+    )]
+    BrokerPeerPublicKeyOutRefused,
     #[error("non-loopback bind addresses are refused until DEL-06 Retry validation ships")]
     NonLoopbackBindRefused,
     #[error("the config path must be absolute")]
@@ -318,6 +322,9 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
     };
     let mode = match (config.router, config.router_broker.take()) {
         (None, Some(broker)) => {
+            if config.peer_public_key_out.is_some() {
+                return Err(DaemonConfigError::BrokerPeerPublicKeyOutRefused);
+            }
             if config.serving_generation != 0 {
                 return Err(DaemonConfigError::BrokerGenerationConflict);
             }
@@ -372,6 +379,10 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
 
             DaemonLaunchMode::Direct(Box::new(DirectDaemonSettings {
                 router,
+                peer_public_key_out: config
+                    .peer_public_key_out
+                    .map(|p| absolute(p, "peer_public_key_out"))
+                    .transpose()?,
                 authority,
                 session_workspaces,
                 serving_generation: config.serving_generation,
@@ -388,10 +399,6 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
             "organization_id",
             OrganizationId::from_bytes,
         )?,
-        peer_public_key_out: config
-            .peer_public_key_out
-            .map(|p| absolute(p, "peer_public_key_out"))
-            .transpose()?,
         utc_origin_unix_ms: config.utc_origin_unix_ms,
     })
 }

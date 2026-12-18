@@ -36,18 +36,17 @@ fn broker_launch_requires_a_person_link_without_file_credentials_or_static_autho
     let parse = |input: &serde_json::Value| parse_remote_link_config(&input.to_string());
     let launch = parse(&value).unwrap();
     assert_eq!(launch.central_machine_id().unwrap().as_str(), id);
-    let GatewayTicketSource::BrokerPersonLink {
+    let GatewayLinkMode::RouterBroker {
         url,
         broker,
         workspace_ids,
-    } = launch.ticket_source
+    } = launch.mode
     else {
         panic!("missing broker ticket source")
     };
     assert_eq!(broker.person_id.to_string(), id);
     assert_eq!(url.organization().as_str(), id);
     assert_eq!(workspace_ids.unwrap()[0].to_string(), id);
-    assert!(matches!(launch.peer_source,GatewayPeerSource::RouterBroker(target) if target==broker));
     let mut input = value.clone();
     input["router_broker"]["router_root"] = "/tmp/debug".into();
     assert_eq!(parse(&input).is_ok(), cfg!(debug_assertions));
@@ -63,6 +62,7 @@ fn broker_launch_requires_a_person_link_without_file_credentials_or_static_autho
     }
     for (field, entry) in [
         ("workspace_ticket", "ticket".into()),
+        ("sessions", serde_json::json!({"s": 1})),
         ("central_session_list", "127.0.0.1:1".into()),
         ("central_person_link", serde_json::Value::Null),
     ] {
