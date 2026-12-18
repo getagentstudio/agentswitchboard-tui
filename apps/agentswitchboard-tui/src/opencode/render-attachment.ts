@@ -194,7 +194,9 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
        * Opens the session a fork made (R57) beside the others, with its own gate and live
        * follow, and serves it on the shim; undefined when the Gateway does not open it.
        */
-      const openForkedSession = async (forkedSessionId: string) => {
+      const openForkedSession = async (
+        forkedSessionId: string,
+      ): Promise<import("#opencode-client").SessionInfo | undefined> => {
         if (renderer.signal.aborted) return undefined;
         const opened = await openExtraSession(port, forkedSessionId, createGateForSession).catch(
           (error: unknown): undefined => {
@@ -219,6 +221,13 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         return info;
       };
       const shim = createOpenCodeShimWithController({
+        workspaceExt: port.workspaceExt,
+        openCreatedSession: (_target, screenId) => openForkedSession(screenId),
+        scheduleNotice: (ms, show) => {
+          void sleepAbortable(ms, renderer.signal).then((active) => {
+            if (active) show();
+          });
+        },
         attached: snapshot.session,
         additionalSessions,
         focusGateway: port.focus,

@@ -1,3 +1,4 @@
+import type { SessionAliasMap } from "#app/opencode/shim-session-aliases";
 import { sanitizeTerminalText } from "#app/session/terminal-text-sanitizer";
 import { Effect } from "#gateway/effect-runtime";
 import { decodeDecimalCursor } from "#gateway/contract/exact-u64";
@@ -24,11 +25,27 @@ export function createGatewayAttachment(
   client: GatewayClient,
   endpoint: GatewayEndpoint | ((sessionId: string) => GatewayEndpoint),
 ): SessionAttachmentPort {
-  const targetFor = (sessionId: string): GatewayTarget => ({
-    sessionId,
-    endpoint: typeof endpoint === "function" ? endpoint(sessionId) : endpoint,
-  });
+  let aliases: SessionAliasMap | undefined;
+  const targetFor = (sessionId: string): GatewayTarget =>
+    aliases?.targetFor(sessionId) ?? {
+      sessionId,
+      endpoint: typeof endpoint === "function" ? endpoint(sessionId) : endpoint,
+    };
+  function workspaceExtension(): SessionAttachmentPort["workspaceExt"] {
+    const { createSession, sessionCapabilities, findSessionFiles } = client;
+    if (!createSession || !sessionCapabilities || !findSessionFiles) return undefined;
+    return {
+      endpointId: (id) => targetFor(id).endpoint.endpointId,
+      useAliases(map): void {
+        aliases = map;
+      },
+      createSession: (args, signal) => Effect.runPromise(createSession(args, signal)),
+      capabilities: (id, signal) => Effect.runPromise(sessionCapabilities(targetFor(id), signal)),
+      fsFind: (id, query, signal) => Effect.runPromise(findSessionFiles({ ...query, target: targetFor(id) }, signal)),
+    };
+  }
   return {
+    workspaceExt: workspaceExtension(),
     focus: (sessionId, switchNumber, signal) =>
       Effect.runPromise(client.focusSession(targetFor(sessionId), switchNumber, signal)),
     approvals: {
@@ -61,7 +78,7 @@ export function createGatewayAttachment(
         const inspect = await Effect.runPromise(client.inspect(target, lifetime.signal));
         if (
           typeof endpoint === "function" &&
-          (inspect.target.sessionId !== sessionId ||
+          (inspect.target.sessionId !== target.sessionId ||
             inspect.target.endpoint.serviceId !== target.endpoint.serviceId ||
             inspect.target.endpoint.endpointId !== target.endpoint.endpointId)
         ) {
@@ -104,15 +121,18 @@ export function createGatewayAttachment(
                       snapshot: {
                         session:
                           typeof endpoint !== "function" && inspectedId === fixtureSessionId
-                            ? { ...fixtureSession, id: inspect.target.sessionId }
+                            ? { ...fixtureSession, id: sessionId }
                             : {
-                                id: inspectedId,
+                                id: sessionId,
                                 title: sanitizeTerminalText(sessionTitle ?? `Session ${inspectedId.slice(0, 8)}`, {
                                   singleLine: true,
                                 }),
                                 created: firstSeenAtMs ?? fixtureSession.created,
                                 workspace: {
-                                  directory: `/${inspectedEndpoint.endpointId}`,
+                                  directory:
+                                    typeof endpoint === "function" || aliases?.targetFor(sessionId)
+                                      ? `/${inspectedEndpoint.endpointId}/${sessionId}`
+                                      : `/${inspectedEndpoint.endpointId}`,
                                   projectId: inspectedEndpoint.serviceId,
                                   name: inspectedEndpoint.endpointId,
                                 },
@@ -181,7 +201,15 @@ export function createGatewayAttachment(
         };
         const searchReader: GatewaySearchReader = {
           search(query, signal) {
-            return Effect.runPromise(client.search(target, query, AbortSignal.any([signal, lifetime.signal])));
+            return Effect.runPromise(client.search(target, query, AbortSignal.any([signal, lifetime.signal]))).then(
+              (reply) => ({
+                ...reply,
+                hits: reply.hits.map((hit) => ({
+                  ...hit,
+                  target: { ...hit.target, sessionId: aliases?.screenId(hit.target.sessionId) ?? hit.target.sessionId },
+                })),
+              }),
+            );
           },
         };
         return {

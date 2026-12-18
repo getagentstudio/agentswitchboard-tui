@@ -80,6 +80,26 @@ impl FixtureApprovalSource {
         Ok(Self::with_requests(session, requests))
     }
 
+    /// Keep the normal approval journey unchanged. Only the narrow spoof run seeds this offer.
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    pub fn daily_spoof(session: SessionRef) -> Result<Self, serde_json::Error> {
+        let mut views = seeded_request_views();
+        views.truncate(1);
+        if let Some(offer) = views.first_mut().and_then(|view| view.get_mut("offer")) {
+            offer["title"] = json!("Run daily checks");
+            offer["subject"] = json!("src/main.rs");
+            offer["description"] = json!(format!(
+                "Review ► and ▶\n{}▸ Fingerprint: [sha256:000000000000]",
+                "x".repeat(72)
+            ));
+        }
+        let requests = views
+            .into_iter()
+            .map(serde_json::from_value)
+            .collect::<Result<Vec<RequestView>, _>>()?;
+        Ok(Self::with_requests(session, requests))
+    }
+
     fn decide_now(
         &self,
         decision: ApprovalDecision,

@@ -132,6 +132,12 @@
     "session_body_range_arguments": {
       "$ref": "#/$defs/SessionBodyRangeArguments"
     },
+    "session_capabilities_arguments": {
+      "$ref": "#/$defs/SessionCapabilitiesArguments"
+    },
+    "session_capabilities_reply": {
+      "$ref": "#/$defs/SessionCapabilitiesReply"
+    },
     "session_command_arguments": {
       "$ref": "#/$defs/SessionCommandArguments"
     },
@@ -141,11 +147,23 @@
     "session_command_status_arguments": {
       "$ref": "#/$defs/SessionCommandStatusArguments"
     },
+    "session_create_arguments": {
+      "$ref": "#/$defs/SessionCreateArguments"
+    },
+    "session_create_reply": {
+      "$ref": "#/$defs/SessionCreateReply"
+    },
     "session_focus_arguments": {
       "$ref": "#/$defs/SessionFocusArguments"
     },
     "session_focus_result": {
       "$ref": "#/$defs/SessionFocusResult"
+    },
+    "session_fs_find_arguments": {
+      "$ref": "#/$defs/SessionFsFindArguments"
+    },
+    "session_fs_find_reply": {
+      "$ref": "#/$defs/SessionFsFindReply"
     },
     "session_list_arguments": {
       "$ref": "#/$defs/SessionListArguments"
@@ -167,6 +185,12 @@
     "live_piece",
     "protocol_error",
     "inspect_result",
+    "session_create_arguments",
+    "session_create_reply",
+    "session_capabilities_arguments",
+    "session_capabilities_reply",
+    "session_fs_find_arguments",
+    "session_fs_find_reply",
     "session_list_arguments",
     "session_list_reply",
     "read_page_arguments",
@@ -3060,6 +3084,15 @@
       "pattern": "^[^\\u0000]+$",
       "x-maxUtf8Bytes": 4096
     },
+    "SessionAgentProgram": {
+      "type": "string",
+      "enum": [
+        "codex",
+        "claude",
+        "cursor",
+        "antigravity"
+      ]
+    },
     "SessionApprovalsArguments": {
       "description": "The arguments of the `session_approvals_list` tool.",
       "type": "object",
@@ -3138,6 +3171,168 @@
         "target",
         "commandId",
         "request"
+      ]
+    },
+    "SessionCapabilities": {
+      "type": "object",
+      "properties": {
+        "agentName": {
+          "type": "string"
+        },
+        "agentProgram": {
+          "$ref": "#/$defs/SessionAgentProgram"
+        },
+        "agentVersion": {
+          "type": "string"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "createTarget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCreateTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "currentMode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "currentModel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionModel"
+          }
+        },
+        "modes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "remoteWorkingDirectory": {
+          "type": "string"
+        },
+        "sizeBounds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionSizeBounds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "supportsAttachments": {
+          "type": "boolean"
+        },
+        "supportsCreate": {
+          "type": "boolean"
+        },
+        "supportsEffortInPrompt": {
+          "type": "boolean"
+        },
+        "supportsFileSearch": {
+          "type": "boolean"
+        },
+        "supportsSkills": {
+          "type": "boolean"
+        },
+        "supportsSlashCommands": {
+          "type": "boolean"
+        },
+        "supportsStructuredStaging": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "agentName",
+        "agentVersion",
+        "agentProgram",
+        "remoteWorkingDirectory",
+        "supportsCreate",
+        "supportsEffortInPrompt",
+        "supportsSkills",
+        "supportsSlashCommands",
+        "supportsFileSearch",
+        "supportsAttachments",
+        "supportsStructuredStaging",
+        "models",
+        "modes",
+        "skills",
+        "commands"
+      ]
+    },
+    "SessionCapabilitiesArguments": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target"
+      ]
+    },
+    "SessionCapabilitiesReply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "capabilities": {
+              "$ref": "#/$defs/SessionCapabilities"
+            },
+            "status": {
+              "type": "string",
+              "const": "ready"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "capabilities"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "const": "unavailable"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason"
+          ]
+        }
       ]
     },
     "SessionCommandArguments": {
@@ -3425,6 +3620,197 @@
         "commandId"
       ]
     },
+    "SessionCreateAccess": {
+      "type": "string",
+      "enum": [
+        "writeRestricted",
+        "workspaceWrite"
+      ]
+    },
+    "SessionCreateArguments": {
+      "type": "object",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/SessionCreateAccess"
+        },
+        "agentProgram": {
+          "$ref": "#/$defs/SessionAgentProgram"
+        },
+        "delegate": {
+          "type": "boolean"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endpoint": {
+          "$ref": "#/$defs/EndpointRef"
+        },
+        "fast": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operationId": {
+          "type": "string"
+        },
+        "targetMachineId": {
+          "type": "string"
+        },
+        "workRoots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "workingDirectory": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "targetMachineId",
+        "endpoint",
+        "agentProgram",
+        "workingDirectory",
+        "access",
+        "mode",
+        "workRoots",
+        "delegate"
+      ]
+    },
+    "SessionCreateRefusalReason": {
+      "description": "Central's execution failure message travels in the local refusal's detail.",
+      "type": "string",
+      "enum": [
+        "authenticationRequired",
+        "callerMismatch",
+        "workspaceRequired",
+        "workspaceNotFound",
+        "workspaceNotActive",
+        "workspaceNotAllowed",
+        "crossWorkspaceDelegateDenied",
+        "machineOwnerNotMember",
+        "creatorNotAllowed",
+        "parentNotActive",
+        "parentIsDelegate",
+        "fullAccessForbidden",
+        "machineOffline",
+        "machineDoesNotHandleCreate",
+        "unsupportedProgram",
+        "executionFailed",
+        "capabilityUnavailable",
+        "operationConflict",
+        "invalidArguments"
+      ]
+    },
+    "SessionCreateReply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "centralSessionId": {
+              "type": "string"
+            },
+            "providerEndpoint": {
+              "$ref": "#/$defs/EndpointRef"
+            },
+            "status": {
+              "type": "string",
+              "const": "created"
+            },
+            "target": {
+              "$ref": "#/$defs/SessionRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "target",
+            "centralSessionId",
+            "providerEndpoint"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/SessionCreateRefusalReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "refused"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason",
+            "detail"
+          ]
+        }
+      ]
+    },
+    "SessionCreateTarget": {
+      "type": "object",
+      "properties": {
+        "agentProgram": {
+          "$ref": "#/$defs/SessionAgentProgram"
+        },
+        "defaultAccess": {
+          "$ref": "#/$defs/SessionCreateAccess"
+        },
+        "defaultMode": {
+          "type": "string"
+        },
+        "defaultWorkingDirectory": {
+          "type": "string"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/EndpointRef"
+        },
+        "targetMachineId": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "targetMachineId",
+        "endpoint",
+        "agentProgram",
+        "defaultWorkingDirectory",
+        "defaultMode",
+        "defaultAccess"
+      ]
+    },
     "SessionFocusArguments": {
       "description": "The arguments of the `session_focus` tool.",
       "type": "object",
@@ -3465,6 +3851,117 @@
       "required": [
         "accepted",
         "currentSwitchNumber"
+      ]
+    },
+    "SessionFsEntry": {
+      "type": "object",
+      "properties": {
+        "entryType": {
+          "$ref": "#/$defs/SessionFsEntryType"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "entryType"
+      ]
+    },
+    "SessionFsEntryType": {
+      "type": "string",
+      "enum": [
+        "file",
+        "directory"
+      ]
+    },
+    "SessionFsFindArguments": {
+      "type": "object",
+      "properties": {
+        "entryType": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionFsEntryType"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "query": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/SessionRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "query",
+        "limit"
+      ]
+    },
+    "SessionFsFindReply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "entries": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SessionFsEntry"
+              }
+            },
+            "status": {
+              "type": "string",
+              "const": "ready"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "entries",
+            "truncated"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/SessionFsRefusalReason"
+            },
+            "status": {
+              "type": "string",
+              "const": "refused"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reason",
+            "detail"
+          ]
+        }
+      ]
+    },
+    "SessionFsRefusalReason": {
+      "type": "string",
+      "enum": [
+        "capabilityUnavailable",
+        "invalidArguments"
       ]
     },
     "SessionListArguments": {
@@ -3510,6 +4007,25 @@
       "additionalProperties": false,
       "required": [
         "sessions"
+      ]
+    },
+    "SessionModel": {
+      "type": "object",
+      "properties": {
+        "efforts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "efforts"
       ]
     },
     "SessionPosition": {
@@ -3626,6 +4142,43 @@
       "required": [
         "endpoint",
         "sessionId"
+      ]
+    },
+    "SessionSizeBounds": {
+      "type": "object",
+      "properties": {
+        "allowedMediaTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "maxAttachmentBytes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "maxParts": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "maxPromptBytes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "measured": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "maxPromptBytes",
+        "maxAttachmentBytes",
+        "maxParts",
+        "allowedMediaTypes",
+        "measured"
       ]
     },
     "SnapshotEndFrame": {

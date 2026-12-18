@@ -52,7 +52,7 @@ fn a_prompt_is_read_with_its_joined_text_and_the_staged_verb_its_action_becomes(
 }
 
 #[test]
-fn a_stop_and_other_actions_are_told_apart_and_a_non_text_part_keeps_a_prompt_inline_only() {
+fn a_stop_and_other_actions_are_told_apart_and_an_image_has_no_composer_text() {
     let stop = object(
         json!({ "requestId": ID, "action": { "kind": "interruptTurn", "targetTurnId": "t" } }),
     );
@@ -133,8 +133,7 @@ fn a_stage_manifest_names_the_bodys_length_hash_verb_and_the_requests_own_fields
         panic!("a prompt");
     };
 
-    let manifest: Value =
-        serde_json::from_slice(&stage_manifest(&request, &prompt, "abc")).unwrap();
+    let manifest: Value = serde_json::from_slice(&stage_manifest(&request, &prompt)).unwrap();
 
     assert_eq!(
         manifest,
@@ -151,4 +150,46 @@ fn a_stage_manifest_names_the_bodys_length_hash_verb_and_the_requests_own_fields
             "isText": true,
         })
     );
+}
+
+#[test]
+fn mixed_prompt_restores_only_text_and_preserves_every_part_for_staging() {
+    let parts = json!([{"kind":"text","text":"a"},{"kind":"fileRef","path":"file"},{"kind":"text","text":"中"}]);
+    let request = object(json!({"requestId":ID,"action":{"kind":"autoPrompt","parts":parts}}));
+    let DrivingKind::Prompt(prompt) = read_command_request(&request).unwrap().kind else {
+        panic!("prompt")
+    };
+    assert_eq!(prompt.text.as_deref(), Some("a中"));
+    assert_eq!(
+        prompt.staged_body,
+        StagedPromptBody::StructuredParts(parts.to_string())
+    );
+    assert_eq!(
+        prompt.delivery(384 * 1024, false),
+        Err(CommandNotTakenReason::BadRequest)
+    );
+    assert_eq!(
+        prompt.delivery(384 * 1024, true),
+        Ok(PromptDelivery::Inline)
+    );
+    assert_eq!(
+        prompt.delivery(384 * 1024 + 1, true),
+        Ok(PromptDelivery::Staged)
+    );
+}
+
+#[test]
+fn malformed_parts_cannot_become_an_empty_or_truncated_stage() {
+    for parts in [
+        Value::Null,
+        json!([{}]),
+        json!([{"kind":"text","text":1}]),
+        json!([{"kind":"text","text":"a"},{"kind":"text"}]),
+    ] {
+        let request = object(json!({"requestId":ID,"action":{"kind":"autoPrompt","parts":parts}}));
+        assert_eq!(
+            read_command_request(&request),
+            Err(DrivingRequestRefusal::InvalidParts)
+        );
+    }
 }

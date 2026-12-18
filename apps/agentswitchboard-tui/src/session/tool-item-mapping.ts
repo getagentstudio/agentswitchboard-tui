@@ -472,7 +472,7 @@ export function mapToolPart(
     syntheticNotes: mappedAction.syntheticNotes.map((note) => ({
       ...note,
       text: sanitizeTerminalText(note.text),
-      description: sanitizeTerminalText(note.description),
+      ...(note.description === undefined ? {} : { description: sanitizeTerminalText(note.description) }),
     })),
   };
 }

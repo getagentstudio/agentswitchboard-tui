@@ -42,12 +42,51 @@ pub enum DrivingKind {
 /// A prompt's text and how a staged body names its verb and settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptRequest {
-    /// The prompt's text parts, in order, joined; `None` when a part is not text, so the
-    /// prompt can only go inline.
+    /// Only text can return to the composer (R44).
     pub text: Option<String>,
+    pub staged_body: StagedPromptBody,
     /// The staged verb the action becomes (`auto`, `explicitStart`, `explicitSteer`, `queue`).
     pub staged_verb: Value,
     pub settings: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StagedPromptBody {
+    PlainText(String),
+    StructuredParts(String),
+}
+
+impl StagedPromptBody {
+    pub fn content(&self) -> &str {
+        match self {
+            Self::PlainText(body) | Self::StructuredParts(body) => body,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PromptDelivery {
+    Inline,
+    Staged,
+}
+
+impl PromptRequest {
+    pub(crate) fn delivery(
+        &self,
+        request_bytes: usize,
+        allow_structured_staging: bool,
+    ) -> Result<PromptDelivery, CommandNotTakenReason> {
+        if matches!(self.staged_body, StagedPromptBody::StructuredParts(_))
+            && !allow_structured_staging
+        {
+            return Err(CommandNotTakenReason::BadRequest);
+        }
+        if request_bytes <= agentstudio_link_wire::wire_limits::COMMAND_INLINE_MAX_BYTES {
+            Ok(PromptDelivery::Inline)
+        } else {
+            Ok(PromptDelivery::Staged)
+        }
+    }
 }
 
 /// Why a request is not one the gateway can send.
@@ -59,6 +98,8 @@ pub enum DrivingRequestRefusal {
     OwnedField,
     #[error("the request has no action the Router names")]
     NoAction,
+    #[error("the prompt parts are missing or malformed")]
+    InvalidParts,
 }
 
 /// The answer to a driving call the gateway did not take: nothing was saved or sent.
@@ -119,7 +160,7 @@ pub fn read_command_request(
     let kind = match action.get("kind").and_then(Value::as_str) {
         Some("interruptTurn") => DrivingKind::Interrupt,
         Some(verb @ ("autoPrompt" | "explicitStart" | "explicitSteer" | "queuePrompt")) => {
-            DrivingKind::Prompt(prompt_request(verb, action))
+            DrivingKind::Prompt(prompt_request(verb, action)?)
         }
         Some(_) => DrivingKind::Other,
         None => return Err(DrivingRequestRefusal::NoAction),
@@ -149,20 +190,36 @@ pub fn read_body_range_request(
     })
 }
 
-fn prompt_request(verb: &str, action: &Map<String, Value>) -> PromptRequest {
-    let text = action
+fn prompt_request(
+    verb: &str,
+    action: &Map<String, Value>,
+) -> Result<PromptRequest, DrivingRequestRefusal> {
+    let parts = action
         .get("parts")
         .and_then(Value::as_array)
-        .and_then(|parts| {
-            parts
-                .iter()
-                .map(|part| match part.get("kind").and_then(Value::as_str) {
-                    Some("text") => part.get("text").and_then(Value::as_str),
-                    _ => None,
-                })
-                .collect::<Option<Vec<&str>>>()
-        })
-        .map(|parts| parts.concat());
+        .ok_or(DrivingRequestRefusal::InvalidParts)?;
+    let mut text = None;
+    let mut structured = false;
+    for part in parts {
+        match part.get("kind").and_then(Value::as_str) {
+            Some("text") => {
+                let value = part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or(DrivingRequestRefusal::InvalidParts)?;
+                text.get_or_insert_with(String::new).push_str(value);
+            }
+            Some(_) => structured = true,
+            None => return Err(DrivingRequestRefusal::InvalidParts),
+        }
+    }
+    let staged_body = if structured {
+        StagedPromptBody::StructuredParts(
+            serde_json::to_string(parts).map_err(|_| DrivingRequestRefusal::InvalidParts)?,
+        )
+    } else {
+        StagedPromptBody::PlainText(text.clone().unwrap_or_default())
+    };
     let staged_verb = match verb {
         "explicitStart" => json!({
             "kind": "explicitStart",
@@ -175,11 +232,12 @@ fn prompt_request(verb: &str, action: &Map<String, Value>) -> PromptRequest {
         "queuePrompt" => json!({ "kind": "queue" }),
         _ => json!({ "kind": "auto" }),
     };
-    PromptRequest {
+    Ok(PromptRequest {
         text,
+        staged_body,
         staged_verb,
         settings: action.get("settings").cloned().unwrap_or_else(|| json!({})),
-    }
+    })
 }
 
 /// The status question for `command_id`: the Router's request without its address.
@@ -194,9 +252,17 @@ pub fn stage_arguments(stage_id: &str) -> Vec<u8> {
 }
 
 /// The manifest a staged prompt begins with (R60, D18): everything its receipt will name, with
-/// the body's length and SHA-256 so the Router verifies it whole at finalize. The body is the
-/// prompt's text as one part.
-pub fn stage_manifest(request: &Map<String, Value>, prompt: &PromptRequest, body: &str) -> Vec<u8> {
+/// the body's length and SHA-256 so the Router verifies it whole at finalize.
+pub fn stage_manifest(request: &Map<String, Value>, prompt: &PromptRequest) -> Vec<u8> {
+    let body = prompt.staged_body.content();
+    let (media_type, name, is_text) = match &prompt.staged_body {
+        StagedPromptBody::PlainText(_) => ("text/plain", "prompt.txt", true),
+        StagedPromptBody::StructuredParts(_) => (
+            "application/vnd.switchboard.prompt+json",
+            "prompt-parts.json",
+            false,
+        ),
+    };
     let mut manifest = Map::new();
     for carried in ["requestId", "displayAlias", "senderSequence", "expiresAtMs"] {
         if let Some(value) = request.get(carried) {
@@ -207,9 +273,9 @@ pub fn stage_manifest(request: &Map<String, Value>, prompt: &PromptRequest, body
     manifest.insert("settings".to_owned(), prompt.settings.clone());
     manifest.insert("encodedLen".to_owned(), json!(body.len()));
     manifest.insert("sha256Hex".to_owned(), json!(sha256_hex(body.as_bytes())));
-    manifest.insert("mediaType".to_owned(), json!("text/plain"));
-    manifest.insert("name".to_owned(), json!("prompt.txt"));
-    manifest.insert("isText".to_owned(), json!(true));
+    manifest.insert("mediaType".to_owned(), json!(media_type));
+    manifest.insert("name".to_owned(), json!(name));
+    manifest.insert("isText".to_owned(), json!(is_text));
     serde_json::to_vec(&manifest).unwrap_or_default()
 }
 
@@ -225,3 +291,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 #[path = "command_requests_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "command_requests_hegel_test.rs"]
+mod hegel_tests;

@@ -1,6 +1,5 @@
 import type {
   FormAnswer,
-  FormInfo,
   LocationPublicRef,
   OpenCodeEvent,
   PermissionReply,
@@ -59,6 +58,19 @@ export class OpenCodeStream {
     this.echoRows = options?.echoRows;
   }
 
+  publishCatalogUpdated(directory: string, created: number): void {
+    for (const type of [
+      "provider.updated",
+      "model.updated",
+      "agent.updated",
+      "skill.updated",
+      "command.updated",
+    ] as const) {
+      this.send({ type, id: "evt_catalog_" + ++this.sequence, created, location: { directory }, data: {} });
+      this.trace({ kind: "catalog-updated", type, directory });
+    }
+  }
+
   listenerCount(): number {
     return this.listeners.size;
   }
@@ -67,9 +79,14 @@ export class OpenCodeStream {
     return this.openCount;
   }
 
-  markMessageLoaded(messageId: string, completed = false): void {
-    this.seen.add(messageId);
-    if (completed) this.completedMessages.add(messageId);
+  markMessageLoaded(messageId: string, completed = false, sessionId?: string): void {
+    const key = sessionId === undefined ? messageId : sessionId + "\0" + messageId;
+    this.seen.add(key);
+    if (completed) this.completedMessages.add(key);
+  }
+
+  private loaded(sessionId: string, messageId: string): boolean {
+    return this.seen.has(sessionId + "\0" + messageId) || this.seen.has(messageId);
   }
 
   open(signal: AbortSignal): Response {
@@ -166,7 +183,7 @@ export class OpenCodeStream {
    * Emit an incremental text delta for the last text part of a loaded assistant message (R23).
    */
   publishTextDelta(sessionId: string, assistantMessageId: string, delta: string): void {
-    if (!this.seen.has(assistantMessageId)) {
+    if (!this.loaded(sessionId, assistantMessageId)) {
       // R21: Never emit step/text updates for a message the screen has not loaded.
       return;
     }
@@ -188,7 +205,7 @@ export class OpenCodeStream {
    * Emit the full text so far for a loaded assistant message (R23 safe replacement).
    */
   publishTextFull(sessionId: string, assistantMessageId: string, text: string): void {
-    if (!this.seen.has(assistantMessageId)) return;
+    if (!this.loaded(sessionId, assistantMessageId)) return;
     const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;
     this.send({
       id: `evt_full_${durable.seq}`,
@@ -212,13 +229,14 @@ export class OpenCodeStream {
       return;
     }
     const { entry } = event;
-    const alreadySeen = this.seen.has(entry.id);
+    const key = sessionId + "\0" + entry.id;
+    const alreadySeen = this.loaded(sessionId, entry.id);
     const isLoaded = alreadySeen || (textBridge?.isMessageLoaded(entry.id) ?? false);
     if (entry.kind === "assistant" && entry.isUpdate === true && !isLoaded) {
       // R21: Never emit step/text updates for a message the screen has not loaded.
       return;
     }
-    this.seen.add(entry.id);
+    this.seen.add(key);
     // OpenCode's sequence is numeric. A renderer-local counter preserves exact Router cursors in the projection.
     const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;
     const eventId = `evt_gateway_${durable.seq}`;
@@ -276,9 +294,7 @@ export class OpenCodeStream {
         // last text part (`data.ts:562-567`), ignoring `ordinal`. Trigger whole-message replacement
         // via `session.model.selected` (Probe 3 / `data.ts:819-843`) so OpenCode refetches
         // `GET /api/session/:id/message/:messageId` and replaces the full multi-part row in place!
-        const replacementEventId = entry.id.startsWith("msg_")
-          ? `evt_${entry.id.slice(4)}`
-          : `evt_${entry.id}`;
+        const replacementEventId = entry.id.startsWith("msg_") ? `evt_${entry.id.slice(4)}` : `evt_${entry.id}`;
         this.send({
           id: replacementEventId,
           created,
@@ -323,8 +339,8 @@ export class OpenCodeStream {
           });
         }
       }
-      if (entry.completed && !this.completedMessages.has(entry.id)) {
-        this.completedMessages.add(entry.id);
+      if (entry.completed && !this.completedMessages.has(key) && !this.completedMessages.has(entry.id)) {
+        this.completedMessages.add(key);
         this.send({
           id: `${eventId}_end`,
           created,
@@ -411,7 +427,7 @@ export class OpenCodeStream {
   }
 
   /** A Central question reaches OpenCode's form; OpenCode reads a form only with its location. */
-  emitFormCreated(form: FormInfo, created: number): void {
+  emitFormCreated(form: Extract<OpenCodeEvent, { type: "form.created" }>["data"]["form"], created: number): void {
     this.send({
       id: `evt_form_${++this.sequence}`,
       created,
@@ -545,6 +561,8 @@ export class OpenCodeStream {
   }
 
   private sendRaw(event: Record<string, unknown>): void {
+    if (event.type === "session.model.selected" || event.type === "session.agent.selected")
+      this.trace({ kind: "selection-event", type: event.type });
     const bytes = encodeRawEvent(event);
     for (const listener of this.listeners) listener.send(bytes);
   }

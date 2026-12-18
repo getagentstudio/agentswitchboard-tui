@@ -1,3 +1,11 @@
+import type { SessionAliasMap } from "#app/opencode/shim-session-aliases";
+import type {
+  SessionCapabilitiesReply,
+  SessionCreateArguments,
+  SessionCreateReply,
+  SessionFsFindArguments,
+  SessionFsFindReply,
+} from "#gateway/contract/generated-contract";
 import type { ApprovalGatewayPort } from "#app/approvals/session-approval-controller";
 import type { SessionDrivingPort } from "#app/driving/session-driving-controller";
 import type { GatewayPageReader } from "#app/opencode/publication-gate";
@@ -86,17 +94,25 @@ export interface ScreenFocusAnswer {
   readonly currentSwitchNumber: bigint;
 }
 
+export interface WorkspaceExt {
+  endpointId?(id: string): string;
+  useAliases?(aliases: SessionAliasMap): void;
+  createSession(args: typeof SessionCreateArguments.Type, signal: AbortSignal): Promise<typeof SessionCreateReply.Type>;
+  capabilities(sessionId: string, signal: AbortSignal): Promise<typeof SessionCapabilitiesReply.Type>;
+  fsFind(
+    sessionId: string,
+    query: Omit<typeof SessionFsFindArguments.Type, "target">,
+    signal: AbortSignal,
+  ): Promise<typeof SessionFsFindReply.Type>;
+}
 export interface SessionAttachmentPort {
+  readonly workspaceExt?: WorkspaceExt;
   open(sessionId: string): Promise<AttachmentAdmission>;
   /**
    * Tell the Gateway the screen now shows `sessionId` under `switchNumber` (1 or more, rising
    * with every switch). Absent where no Gateway stands behind the port (the in-process fixture).
    */
-  readonly focus?: (
-    sessionId: string,
-    switchNumber: number,
-    signal: AbortSignal,
-  ) => Promise<ScreenFocusAnswer>;
+  readonly focus?: (sessionId: string, switchNumber: number, signal: AbortSignal) => Promise<ScreenFocusAnswer>;
   /** The Gateway's driving calls (M4). Absent where no Gateway stands behind the port. */
   readonly driving?: SessionDrivingPort;
   /**

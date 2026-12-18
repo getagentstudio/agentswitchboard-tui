@@ -15,6 +15,13 @@ function checkPrivate(path: string): void {
     throw new Error("A private, user-owned profile directory is required");
 }
 
+// HOME is supplied by the launcher. Only its shared cache parent may be world-readable.
+function checkCacheParent(path: string): void {
+  const info = lstatSync(path);
+  if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o022) !== 0)
+    throw new Error("An owner-controlled cache directory is required");
+}
+
 function profileParent(): string {
   const temporary = process.env.TMPDIR && realpathSync(process.env.TMPDIR);
   if (temporary && temporary !== "/tmp" && temporary !== "/private/tmp") return temporary;
@@ -27,7 +34,8 @@ function profileParent(): string {
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
     }
-    checkPrivate(parent);
+    if (name === ".cache") checkCacheParent(parent);
+    else checkPrivate(parent);
   }
   return parent;
 }

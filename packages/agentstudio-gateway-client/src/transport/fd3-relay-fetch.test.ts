@@ -42,6 +42,8 @@ async function runClient(): Promise<void> {
     const healthy = await call("session_read_page");
     assert.equal(await healthy.text(), "ok");
     await assert.rejects(slow.text(), /FD 3 stream unread body exceeds limit/);
+    // A reset and its late data must not poison a newly opened channel either.
+    assert.equal(await (await call("session_capabilities")).text(), "fresh");
     return;
   }
   const abort = new AbortController();
@@ -148,6 +150,14 @@ async function bridge(bun: string): Promise<void> {
       if (scenario === "overflow") {
         if (op === 1 && id === 1) {
           channel.write(wire(1, 2, Buffer.from("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")));
+        }
+        if (op === 1 && id === 3) {
+          assert.equal(resets, 1);
+          channel.write(Buffer.concat([
+            wire(1, 2, Buffer.from("late again")),
+            wire(3, 2, Buffer.from("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfresh")),
+            wire(3, 3),
+          ]));
         }
         if (op === 1 && id === 2) {
           channel.write(

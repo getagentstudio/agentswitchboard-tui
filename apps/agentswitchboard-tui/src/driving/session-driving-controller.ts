@@ -1,28 +1,21 @@
-import { createHash } from "node:crypto";
-import type {
-  GatewayCommandResult,
-  RouterCommandRequest,
-} from "#gateway/transport/gateway-client";
+import {
+  DrivingCommandSubmission,
+  mayHaveBeenSent,
+  type PromptSubmission,
+  type SlashSubmission,
+} from "#app/driving/driving-command-submission";
+import type { GatewayCommandResult, RouterCommandRequest } from "#gateway/transport/gateway-client";
 import type { CompositionTrace } from "#app/launch/launch-transport";
 import {
-  COMMAND_INLINE_MAX_BYTES,
-  COMMAND_REQUEST_MAX_BYTES,
   deleteQueuedRequest,
-  encodedRequestBytes,
   forkRequest,
   interruptRequest,
   mintCommandId,
-  promptRequest,
   pullBackQueuedRequest,
   renameRequest,
   sendQueuedNowRequest,
-  type PromptDelivery,
 } from "#app/driving/command-request-builders";
-import {
-  readCommandVerdict,
-  type CommandVerdict,
-  type RecordedEffect,
-} from "#app/driving/command-outcome-reading";
+import { readCommandVerdict, type CommandVerdict, type RecordedEffect } from "#app/driving/command-outcome-reading";
 import { summarizeSessionDriving } from "#app/driving/driving-status-summary";
 import type { PromptEchoRows } from "#app/driving/prompt-echo-rows";
 import { QueuedPromptList, type QueuedPrompt } from "#app/driving/queued-prompt-list";
@@ -30,9 +23,6 @@ import type { PluginSessionDriving } from "#app/plugins/generated-plugin-contrac
 
 /** A17: each call is answered within this bound, or answered "may have been sent". */
 export const CALL_BOUND_MS = 10_000;
-
-/** How long a person's "yes, send it in pieces" (a second Enter on the same text) holds (R50). */
-const LARGE_SEND_ASK_HOLDS_MS = 60_000;
 
 /** The Gateway's driving calls for one session of this attachment (`R42`–`R44`, `R49`). */
 export interface SessionDrivingPort {
@@ -54,7 +44,7 @@ export interface DrivingNotice {
   readonly variant: "info" | "success" | "warning" | "error";
 }
 
-export type CommandPurpose = "prompt" | "stop" | "rename" | "fork" | "queueChange";
+export type CommandPurpose = "prompt" | "stop" | "rename" | "fork" | "queueChange" | "slashCommand";
 
 /** What the person asked of a waiting prompt (R48). */
 export type QueueChangeKind = "sendNow" | "delete" | "pullBack";
@@ -113,7 +103,7 @@ export interface SessionDrivingOptions {
   readonly lifetime: AbortSignal;
 }
 
-type BoundedCall =
+export type BoundedCall =
   | { readonly kind: "answered"; readonly verdict: CommandVerdict }
   | { readonly kind: "boundPassed"; readonly later: Promise<CommandVerdict> };
 
@@ -135,7 +125,7 @@ export class SessionDrivingController {
   private readonly commands = new Map<string, TrackedCommand>();
   private readonly runningTurns = new Map<string, string>();
   private readonly pendingStops = new Map<string, PendingStop>();
-  private readonly largeSendAsks = new Map<string, { readonly textDigest: string; readonly holdsUntilMs: number }>();
+  private readonly submission: DrivingCommandSubmission;
   private readonly waiting = new QueuedPromptList();
   private readonly changeListeners: ((sessionId: string) => void)[] = [];
   /** Each queue change not yet settled, by its command id: the entry it names and what it asks. */
@@ -143,6 +133,14 @@ export class SessionDrivingController {
   private readonly queueRemovedListeners: QueueEntryRemovedListener[] = [];
 
   constructor(private readonly options: SessionDrivingOptions) {
+    this.submission = new DrivingCommandSubmission(options, {
+      waiting: this.waiting,
+      track: this.track.bind(this),
+      settleLater: this.settleLater.bind(this),
+      callWithinBound: this.callWithinBound.bind(this),
+      submitSlash: (sessionId, request) =>
+        this.sendCommand(sessionId, "slashCommand", () => request, undefined, request.requestId),
+    });
     // A queued prompt whose Router row landed is no longer waiting (R48).
     options.echoRows.onRowLanded((sessionId, rowId) => {
       if (this.waiting.remove(sessionId, rowId)) this.changed(sessionId);
@@ -203,69 +201,11 @@ export class SessionDrivingController {
     this.changed(sessionId);
   }
 
-  async sendPrompt(input: {
-    readonly sessionId: string;
-    readonly rowId: string;
-    readonly text: string;
-    readonly delivery: PromptDelivery;
-  }): Promise<PromptAnswer> {
-    const port = this.options.port;
-    if (port === undefined) return { kind: "unavailable", reason: NO_GATEWAY };
-    if (input.text.trim().length === 0) return { kind: "refused", reason: "The prompt is empty" };
-    const nowMs = this.options.clock.now();
-    const commandId = mintCommandId(nowMs, this.options.randomBytes);
-    const request = promptRequest({ ...input, commandId, displayAlias: input.rowId, nowMs });
-    const encodedBytes = encodedRequestBytes(request);
-    if (encodedBytes > COMMAND_REQUEST_MAX_BYTES) {
-      return {
-        kind: "refused",
-        reason: `The prompt is ${mebibytes(encodedBytes)} MiB; the largest this screen sends is ${mebibytes(COMMAND_REQUEST_MAX_BYTES)} MiB. Nothing was sent.`,
-      };
-    }
-    if (encodedBytes > COMMAND_INLINE_MAX_BYTES && !this.largeSendConfirmed(input.sessionId, input.text, nowMs)) {
-      return { kind: "askBeforeLargeSend", encodedBytes };
-    }
-    this.options.echoRows.expect(input.sessionId, input.rowId, input.text);
-    this.track(commandId, input.sessionId, "prompt", "sending");
-    const call = await this.callWithinBound(() => port.submit(input.sessionId, request, this.options.lifetime));
-    if (call.kind === "boundPassed") {
-      this.options.echoRows.forget(input.sessionId, input.rowId);
-      this.track(commandId, input.sessionId, "prompt", "unknown");
-      this.settleLater(commandId, input.sessionId, "prompt", call.later);
-      return { kind: "mayHaveBeenSent", commandId, reason: mayHaveBeenSent("no answer within 10 s") };
-    }
-    const verdict = call.verdict;
-    if (verdict.kind === "recorded") {
-      // False when the Router's row for it already landed before this answer: it is no longer
-      // waiting anywhere, so it never joins the waiting list (R47, R48).
-      const showQueuedRow = this.options.echoRows.markRecorded(input.sessionId, input.rowId);
-      if (showQueuedRow && input.delivery === "queue" && verdict.effect.kind === "queued") {
-        this.waiting.add(input.sessionId, {
-          inboxId: input.rowId,
-          targetRequestId: commandId,
-          version: verdict.effect.version,
-          text: input.text,
-          queuedAtMs: nowMs,
-        });
-      }
-      this.track(commandId, input.sessionId, "prompt", "recorded");
-      return { kind: "recorded", commandId, receipt: verdict.receipt, showQueuedRow, queuedAtMs: nowMs };
-    }
-    // The TUI rolls its own row back on any failure; a later Router row shows as itself.
-    this.options.echoRows.forget(input.sessionId, input.rowId);
-    switch (verdict.kind) {
-      case "notAdmitted":
-        this.track(commandId, input.sessionId, "prompt", "notAdmitted");
-        return { kind: "refused", reason: "Not sent: the Router did not admit this prompt. Your text is back in the composer." };
-      case "refused":
-        this.track(commandId, input.sessionId, "prompt", "refused");
-        return { kind: "refused", reason: `Not sent: ${verdict.reason}. Your text is back in the composer.` };
-      case "unknown":
-        this.track(commandId, input.sessionId, "prompt", "unknown");
-        return { kind: "mayHaveBeenSent", commandId, reason: mayHaveBeenSent(verdict.reason) };
-      default:
-        return assertNever(verdict);
-    }
+  sendPrompt(input: PromptSubmission): Promise<PromptAnswer> {
+    return this.submission.sendPrompt(input);
+  }
+  sendSlash(input: SlashSubmission): Promise<CommandAnswer> {
+    return this.submission.sendSlash(input);
   }
 
   /**
@@ -378,14 +318,15 @@ export class SessionDrivingController {
 
   private async sendCommand(
     sessionId: string,
-    purpose: "rename" | "fork" | "queueChange",
+    purpose: "rename" | "fork" | "queueChange" | "slashCommand",
     build: (commandId: string, nowMs: number) => RouterCommandRequest,
     queueChange?: PendingQueueChange,
+    preparedId?: string,
   ): Promise<CommandAnswer> {
     const port = this.options.port;
     if (port === undefined) return { kind: "unavailable", reason: NO_GATEWAY };
     const nowMs = this.options.clock.now();
-    const commandId = mintCommandId(nowMs, this.options.randomBytes);
+    const commandId = preparedId ?? mintCommandId(nowMs, this.options.randomBytes);
     const request = build(commandId, nowMs);
     if (queueChange !== undefined) this.queueChanges.set(commandId, queueChange);
     this.track(commandId, sessionId, purpose, "sending");
@@ -465,7 +406,8 @@ export class SessionDrivingController {
         this.track(commandId, sessionId, purpose, verdict.kind);
         this.options.notify({
           title: `${label} was not sent`,
-          message: verdict.kind === "refused" ? verdict.reason : "The Router did not admit it; send it again if you want it.",
+          message:
+            verdict.kind === "refused" ? verdict.reason : "The Router did not admit it; send it again if you want it.",
           variant: "warning",
         });
         return;
@@ -474,17 +416,6 @@ export class SessionDrivingController {
       default:
         assertNever(verdict);
     }
-  }
-
-  private largeSendConfirmed(sessionId: string, text: string, nowMs: number): boolean {
-    const textDigest = createHash("sha256").update(text).digest("hex");
-    const asked = this.largeSendAsks.get(sessionId);
-    if (asked !== undefined && asked.textDigest === textDigest && nowMs <= asked.holdsUntilMs) {
-      this.largeSendAsks.delete(sessionId);
-      return true;
-    }
-    this.largeSendAsks.set(sessionId, { textDigest, holdsUntilMs: nowMs + LARGE_SEND_ASK_HOLDS_MS });
-    return false;
   }
 
   private track(commandId: string, sessionId: string, purpose: CommandPurpose, state: CommandState): void {
@@ -529,7 +460,7 @@ const QUEUE_CHANGE_REQUESTS: Readonly<
   pullBack: pullBackQueuedRequest,
 };
 
-function purposeNoun(purpose: "rename" | "fork" | "queueChange"): string {
+function purposeNoun(purpose: "rename" | "fork" | "queueChange" | "slashCommand"): string {
   return purpose === "queueChange" ? "change to the queued prompt" : purpose;
 }
 
@@ -560,20 +491,14 @@ export function createScreenDriving(options: {
   });
 }
 
-function mayHaveBeenSent(reason: string): string {
-  return `May have been sent: ${reason}. It will not be sent again by itself; the screen asks what happened after a reconnect.`;
-}
-
-function mebibytes(bytes: number): string {
-  return (bytes / (1024 * 1024)).toFixed(1);
-}
-
 function purposeLabel(purpose: CommandPurpose): string {
   switch (purpose) {
     case "prompt":
       return "Your earlier prompt";
     case "stop":
       return "The stop";
+    case "slashCommand":
+      return "The slash command";
     case "rename":
       return "The rename";
     case "fork":

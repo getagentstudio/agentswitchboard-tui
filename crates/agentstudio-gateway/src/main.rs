@@ -6,6 +6,7 @@ use agentstudio_gateway::{
     approvals::fixture_approval_source::FixtureApprovalSource,
     fixture::{
         fixture_session_source::{FixtureSessionSource, fixture_target},
+        fixture_workspace_ext::FixtureWorkspaceExt,
         read_clock::ReadClock,
     },
     session::page_service::ReadLimits,
@@ -22,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 const USAGE: &str = "Usage: agentstudio-gateway --fixture-socket <absolute socket path> \
 [--recorded-turns | --oversized-fixture | --fixture-file <path>] \
 [--copy-session-bytes N] [--copy-global-bytes N] [--unloaded-changes N] [--unloaded-change-bytes N] \
-[--page-bytes N] [--endpoint-scope] [--approvals-fixture]\n       agentstudio-gateway --remote-link <absolute config path>";
+[--page-bytes N] [--endpoint-scope] [--approvals-fixture] [--daily-use-fixture] [--daily-use-spoof-approval]\n       agentstudio-gateway --remote-link <absolute config path>";
 
 #[cfg(feature = "fixture-gateway")]
 enum FixtureMode {
@@ -41,6 +42,8 @@ struct LaunchOptions {
     endpoint_scope: bool,
     /// Seed two approvals and a question on the fixture session (R51 checks).
     approvals_fixture: bool,
+    daily_use: bool,
+    spoof_approval: bool,
 }
 
 #[cfg(feature = "fixture-gateway")]
@@ -51,6 +54,8 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
     let mut read_limits = ReadLimits::CANDIDATE;
     let mut endpoint_scope = false;
     let mut approvals_fixture = false;
+    let mut daily_use = false;
+    let mut spoof_approval = false;
     let number = |value: Option<OsString>| -> Result<u64, Box<dyn std::error::Error>> {
         Ok(value
             .and_then(|value| value.into_string().ok())
@@ -74,6 +79,8 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
             // Lowers (never raises) the most item bytes one page assembles.
             "--page-bytes" => read_limits.page_bytes = number(args.next())?,
             "--endpoint-scope" => endpoint_scope = true,
+            "--daily-use-fixture" => daily_use = true,
+            "--daily-use-spoof-approval" => spoof_approval = true,
             "--approvals-fixture" => approvals_fixture = true,
             _ => return Err(USAGE.into()),
         }
@@ -84,7 +91,38 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
         read_limits,
         endpoint_scope,
         approvals_fixture,
+        daily_use,
+        spoof_approval,
     })
+}
+
+#[cfg(feature = "fixture-gateway")]
+struct FixtureSessionList(FixtureWorkspaceExt);
+
+#[cfg(feature = "fixture-gateway")]
+impl agentstudio_gateway::remote::central_session_list::CentralSessionListSource
+    for FixtureSessionList
+{
+    fn list<'a>(
+        &'a self,
+        filter: Option<&'a agentstudio_gateway_contract::session_list_wire::TitleFilter>,
+        cancellation: CancellationToken,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<
+            agentstudio_gateway_contract::session_list_wire::SessionListReply,
+            agentstudio_gateway::remote::central_session_list::CentralListError,
+        >,
+    > {
+        Box::pin(async move {
+            if cancellation.is_cancelled() {
+                return Err(
+                    agentstudio_gateway::remote::central_session_list::CentralListError::Cancelled,
+                );
+            }
+            Ok(self.0.list_sessions(filter))
+        })
+    }
 }
 
 fn main() -> std::process::ExitCode {
@@ -157,6 +195,7 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
     let mut reset = signal(SignalKind::user_defined2())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
+    let clock = ReadClock::Process;
     let source = Arc::new(match launch.mode {
         FixtureMode::Default => FixtureSessionSource::default(),
         FixtureMode::RecordedTurns => FixtureSessionSource::recorded_turns()?,
@@ -164,7 +203,7 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
         FixtureMode::FixtureFile(fixture_path) => {
             let contents = std::fs::read_to_string(fixture_path)?;
             // The one clock this process holds scripted reads against.
-            FixtureSessionSource::from_recorded_turns_json(&contents, ReadClock::Process)?
+            FixtureSessionSource::from_recorded_turns_json(&contents, clock.clone())?
         }
     });
     let limits = launch.read_limits;
@@ -195,13 +234,23 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
         .await?
     };
     // Central's approvals are stood in for by the fixture's own (R51).
-    let approvals = if launch.approvals_fixture {
+    let approvals = if launch.spoof_approval {
+        FixtureApprovalSource::daily_spoof(fixture_target())?
+    } else if launch.approvals_fixture {
         FixtureApprovalSource::seeded(fixture_target())?
     } else {
         FixtureApprovalSource::empty(fixture_target())
     };
     let server = server.with_fixture_peer().with_approval_source(approvals);
-    let serving = server.serve(stop.clone());
+    let server = if launch.daily_use {
+        let workspace = FixtureWorkspaceExt::new(source.clone(), clock.clone())?;
+        server
+            .with_central_session_list(FixtureSessionList(workspace.clone()))
+            .with_workspace_ext_source(workspace)
+    } else {
+        server
+    };
+    let serving = server.with_clock(clock).serve(stop.clone());
     tokio::pin!(serving);
 
     let mut published = 0_u64;

@@ -1,12 +1,12 @@
+import { DailyRoutes, switchboardModel, type OpenCreatedSession } from "#app/opencode/shim-daily-routes";
+import { SessionAliasMap } from "#app/opencode/shim-session-aliases";
+import type { WorkspaceExt } from "#app/session/session-attachment";
 import { sanitizeTerminalText } from "#app/session/terminal-text-sanitizer";
 import type {
-  AgentInfo,
   ExperimentalMigrationV1StatusOutput,
   McpResourceCatalogOutput,
   LocationPublicInfo,
-  ModelInfo,
   Project,
-  ProviderInfo,
   ServerInfo,
   SessionInboxUser,
   SessionInfo,
@@ -57,6 +57,9 @@ export type ShimOptions = SharedShimOptions &
   );
 
 interface SharedShimOptions {
+  readonly workspaceExt?: WorkspaceExt;
+  readonly openCreatedSession?: OpenCreatedSession;
+  readonly scheduleNotice?: (delayMs: number, show: () => void) => void;
   readonly additionalSessions?: readonly AttachedSession[];
   readonly temporaryDirectory: string;
   readonly additionalGates?: ReadonlyMap<string, SessionPublicationGate>;
@@ -86,41 +89,7 @@ interface SharedShimOptions {
   readonly approvals?: ShimApprovalWiring;
 }
 
-const switchboardModel = { id: "switchboard", providerID: "switchboard" };
-const switchboardAgent = {
-  id: "switchboard",
-  name: "Switchboard",
-  model: switchboardModel,
-  request: { settings: {}, headers: {}, body: {} },
-  mode: "primary",
-  hidden: false,
-  permissions: [],
-} satisfies AgentInfo;
-const switchboardCatalog = [
-  {
-    ...switchboardModel,
-    modelID: switchboardModel.id,
-    name: "Switchboard model",
-    status: "active",
-    enabled: true,
-    capabilities: { tools: false, input: ["text"], output: ["text"] },
-    limit: { context: 4096, output: 1024 },
-    time: { released: 1_700_000_000_000 },
-    variants: [],
-    cost: [],
-  },
-] satisfies ModelInfo[];
-const switchboardProviders = [
-  {
-    id: switchboardModel.providerID,
-    name: "Switchboard Gateway",
-    activation: "enabled",
-    package: "switchboard",
-  },
-] satisfies ProviderInfo[];
 const emptyLocationLists = new Set([
-  "/api/command",
-  "/api/skill",
   "/api/integration",
   "/api/mcp",
   "/api/reference",
@@ -132,6 +101,7 @@ const emptyLocationLists = new Set([
 ]);
 
 export interface OpenCodeShimHandle {
+  attachedInfo(id: string): SessionInfo | undefined;
   readonly fetch: InProcessFetch;
   readonly status: ShimStatusController;
   /**
@@ -177,11 +147,22 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
   } satisfies LocationPublicInfo;
   const atLocation = <ResponseData>(data: ResponseData): Response => Response.json({ location: fixtureLocation, data });
 
+  const now = options.now ?? ((): number => 0);
+  const aliases = new SessionAliasMap(now);
+  const directoryFor = (item: AttachedSession): string => {
+    const created = aliases.targetFor(item.id);
+    if (created) return `/${created.endpoint.endpointId}/${item.id}`;
+    if (options.additionalSessions?.length) {
+      const endpoint = options.workspaceExt?.endpointId?.(item.id) ?? item.workspace.name;
+      return `/${endpoint}/${item.id}`;
+    }
+    return item.workspace.directory;
+  };
   const toSessionInfo = (item: AttachedSession): SessionInfo => ({
     id: item.id,
     projectID: attached ? item.workspace.projectId : projectId,
-    location: { directory: attached ? item.workspace.directory : directory },
-    agent: switchboardAgent.id,
+    location: { directory: directoryFor(item) },
+    agent: "switchboard",
     model: switchboardModel,
     title: sanitizeTerminalText(item.title, { singleLine: true }),
     cost: 0,
@@ -226,13 +207,31 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
       options.events.publishQueuedPromptCancelled(sessionId, inboxId, now());
     }
   });
-  // Without the screen's clock (read-only tests) the shim's own events carry time 0.
-  const now = options.now ?? ((): number => 0);
+  const firstPages = new Set<string>();
+  const daily = new DailyRoutes({
+    sessions: sessionsById,
+    aliases,
+    workspace: options.workspaceExt,
+    openCreatedSession: options.openCreatedSession,
+    events: options.events,
+    defaultDirectory: directory,
+    now,
+    trace: options.trace,
+    countRefusal: () => {
+      refusedWriteCount++;
+    },
+    created: async (id, signal) => {
+      firstPages.add(id);
+      await statusController.focusSession(id, signal);
+    },
+  });
   const shimApprovals = options.approvals
     ? createShimApprovals(options.approvals, { events: options.events, trace: options.trace, now }, statusController)
     : undefined;
   const approvals = shimApprovals?.controller;
   const drivingRoutes: DrivingRouteContext = {
+    daily,
+    scheduleNotice: options.scheduleNotice,
     onQueuedPromptShown: (sessionId, row) => gatesById.get(sessionId)?.admitQueuedPrompt(row),
     driving: options.driving,
     events: options.events,
@@ -258,7 +257,12 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     searchRoutes,
     trace: options.trace,
     onPluginRpcCall: options.onPluginRpcCall,
-    onWitnessConfirmed: options.onWitnessConfirmed,
+    onWitnessConfirmed: (id: string): void => {
+      options.onWitnessConfirmed?.(id);
+      // OpenCode completes the empty optimistic page locally. Reload after the first
+      // delivery is witnessed so an optimistic row cannot overwrite the page.
+      if (firstPages.delete(id)) statusController.markSessionStale(id, "created-session", true);
+    },
     interrupt: (sessionId: string, turnId: string): Promise<PluginInterruptResponse> =>
       answerPluginInterrupt(drivingRoutes, sessionId, turnId),
   };
@@ -284,12 +288,17 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
       sessionTitle: sessionsById.get(sessionId)?.title,
     }));
   };
-  for (const [sessionId, gate] of gatesById) readOwnedOverlayOf(sessionId, gate);
+  for (const [sessionId, gate] of gatesById) {
+    readOwnedOverlayOf(sessionId, gate);
+    void daily.load(sessionId);
+  }
   const registerAttachedSession = (session: AttachedSession, gate: SessionPublicationGate): SessionInfo => {
-    const info = toSessionInfo(session);
+    const listed = sessionsById.get(session.id);
+    const info = toSessionInfo(listed?.title ? { ...session, title: listed.title } : session);
     sessionsById.set(session.id, info);
     gatesById.set(session.id, gate);
     readOwnedOverlayOf(session.id, gate);
+    void daily.load(session.id);
     options.trace({ kind: "session-registered", sessionId: session.id });
     return info;
   };
@@ -340,9 +349,16 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
       }
 
       // Answers to approvals and questions go to Central through the Gateway (R51).
+      if (request.method === "POST" && /^\/api\/experimental\/session\/[^/]+\/wait$/.test(pathname)) {
+        return answerScreenWrite(drivingRoutes, request, pathname.replace("/experimental", ""));
+      }
       const answered = approvals && (await answerApprovalWrite(approvals, gatesById, request, pathname));
       if (answered) return answered;
 
+      if (request.method === "POST" && pathname === "/api/session") return daily.create(request);
+      if (request.method === "GET" && /^\/api\/experimental\/session\/[^/]+\/export$/.test(pathname)) {
+        return answerScreenWrite(drivingRoutes, request, pathname.replace("/experimental", ""));
+      }
       // Every other write: driving through the Gateway, or refused with its reason (M4).
       if (request.method !== "GET") return answerScreenWrite(drivingRoutes, request, pathname);
 
@@ -357,7 +373,8 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
           return refuse(404, "NotFound", "Session is outside this attachment");
         }
         if (subroute === "") {
-          return Response.json({ data: info });
+          if (gatesById.has(sessionId)) await daily.load(sessionId);
+          return Response.json({ data: sessionsById.get(sessionId) });
         }
         if (
           !gatesById.has(sessionId) &&
@@ -422,8 +439,15 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
           } satisfies ServerInfo);
         case "/api/fs/list":
           return query.has("path") ? unavailable() : Response.json({ location: fixtureLocation, data: [] });
-        case "/api/location":
-          return Response.json(location);
+        case "/api/location": {
+          const requested = query.get("location[directory]") ?? directory;
+          const project =
+            [...sessionsById.values()].find((item) => item.location.directory === requested)?.projectID ?? projectId;
+          return Response.json({
+            directory: requested,
+            project: { id: project, directory: requested, canonical: requested },
+          } satisfies LocationPublicInfo);
+        }
         case "/api/event":
           return options.events.open(request.signal);
         case "/api/plugin":
@@ -462,11 +486,13 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
             status: "completed",
           } satisfies ExperimentalMigrationV1StatusOutput);
         case "/api/agent":
-          return atLocation([switchboardAgent]);
         case "/api/model":
-          return atLocation(switchboardCatalog);
+        case "/api/model/default":
+        case "/api/skill":
+        case "/api/command":
+        case "/api/fs/find":
         case "/api/provider":
-          return atLocation(switchboardProviders);
+          return daily.get(pathname, query, request.signal);
         default:
           return emptyLocationLists.has(pathname) ? atLocation([]) : unavailable();
       }
@@ -474,10 +500,14 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
   };
 
   return {
+    attachedInfo: (id) => sessionsById.get(id),
     fetch: routeFetch,
     status: statusController,
     registerAttachedSession,
-    dispose: (): void => shimApprovals?.dispose(),
+    dispose: (): void => {
+      daily.close();
+      shimApprovals?.dispose();
+    },
   };
 }
 

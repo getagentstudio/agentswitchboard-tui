@@ -164,6 +164,11 @@ pub trait SessionSource: Send + Sync {
     ) -> impl Future<Output = Result<SourceSearchResult, SourceReadError>> + Send {
         async { Err(SessionSourceError::Unavailable.into()) }
     }
+    /// Only the session source that accepts the command can advertise structured bodies.
+    fn supports_structured_staging(&self) -> bool {
+        false
+    }
+
     /// One driving call (M4): answers within the call bound with where the command stands. A
     /// source that cannot drive sessions is unavailable for every driving call.
     fn drive(

@@ -17,21 +17,20 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
+use super::link_command_outbound::{HeldCommand, outbound_command, tick_while_live};
 use agentstudio_gateway_contract::session_command_wire::CommandNotTakenReason;
 use agentstudio_link_core::{
     CallStep, CommandAction, CommandCallMachine, CommandEffect, CommandId, ContentFingerprint,
-    MAX_SETTLED_HISTORY, OutboundCall, StagePiecePlan, StatusAskRefusal,
+    MAX_SETTLED_HISTORY, StagePiecePlan, StatusAskRefusal,
 };
 use agentstudio_link_quiche::{GatewayCommand, GatewayOutput, LinkClock};
 use agentstudio_link_wire::wire_limits::{COMMAND_INLINE_MAX_BYTES, UPWARD_STREAM_SLOTS};
 use agentstudio_link_wire::{
-    CommandArguments, CommandCall, CommandCallKind, CommandPiece, CommandPriority,
-    ConnectionNumber, RequestId, SessionRef as LinkSessionRef, StagePieceBytes,
+    CommandPriority, ConnectionNumber, RequestId, SessionRef as LinkSessionRef,
 };
 use serde_json::{Map, Value};
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::link_command_views::{
@@ -40,7 +39,7 @@ use super::link_command_views::{
 use super::link_session_source::LinkCommands;
 use super::router_command_replies::{failed_call_answer, read_reply};
 use crate::session::command_requests::{
-    DrivingKind, DrivingRequest, stage_arguments, stage_manifest, status_arguments,
+    DrivingKind, DrivingRequest, PromptDelivery, stage_manifest,
 };
 
 const MIB: usize = 1024 * 1024;
@@ -49,37 +48,6 @@ const MIB: usize = 1024 * 1024;
 pub(crate) const STAGE_BUDGET_BYTES: usize = 8 * MIB;
 /// The most request and body bytes held for commands not yet ended, staged bodies included.
 pub(crate) const HELD_COMMAND_BYTES: usize = 16 * MIB;
-/// How often the machine's clock is moved while a command is live: its bounds are seen
-/// within this of passing.
-const TICK: Duration = Duration::from_millis(250);
-
-/// What one live command holds here until it ends.
-struct HeldCommand {
-    session: LinkSessionRef,
-    tool: DrivingTool,
-    /// The request's digest: a repeat with another request is refused (R42). `None` for a
-    /// command only asked about here, whose request this gateway never held: any request
-    /// repeating its id is refused.
-    fingerprint: Option<ContentFingerprint>,
-    inline_arguments: Vec<u8>,
-    /// The begin manifest and the body, for a prompt sent in pieces.
-    staged: Option<(Vec<u8>, Arc<str>)>,
-    /// The prompt's text, given back to the composer when the machine says so (R44).
-    prompt_text: Option<Arc<str>>,
-    text_returned: bool,
-    router_reply: Option<Value>,
-    view: watch::Sender<CommandView>,
-}
-
-impl HeldCommand {
-    fn bytes(&self) -> usize {
-        self.inline_arguments.len()
-            + self
-                .staged
-                .as_ref()
-                .map_or(0, |(manifest, body)| manifest.len() + body.len())
-    }
-}
 
 struct OwnerState {
     machine: CommandCallMachine,
@@ -99,22 +67,23 @@ pub(crate) struct LinkCommandOwner {
     state: Mutex<OwnerState>,
     clock: Arc<dyn LinkClock>,
     send: LinkCommands,
-    live: Notify,
+    live: watch::Sender<()>,
+    allow_structured_staging: bool,
 }
 
 impl LinkCommandOwner {
     /// An owner sending on `send`, ticked on `clock`; `connection` is the connection admitting
-    /// reads when it is made, if any. Call inside a Tokio runtime: it starts its ticker.
-    pub(crate) fn start(
+    /// reads when it is made, if any. Start the ticker only after configuration.
+    pub(crate) fn new(
         send: LinkCommands,
         clock: Arc<dyn LinkClock>,
         connection: Option<ConnectionNumber>,
-    ) -> Arc<Self> {
+    ) -> Self {
         let mut machine = CommandCallMachine::new(STAGE_BUDGET_BYTES);
         if connection.is_some() {
             machine.connection_up();
         }
-        let owner = Arc::new(Self {
+        Self {
             state: Mutex::new(OwnerState {
                 machine,
                 connection,
@@ -126,9 +95,28 @@ impl LinkCommandOwner {
             }),
             clock,
             send,
-            live: Notify::new(),
-        });
-        tokio::spawn(tick_while_live(Arc::downgrade(&owner)));
+            live: watch::channel(()).0,
+            allow_structured_staging: false,
+        }
+    }
+
+    pub(crate) fn with_structured_staging(mut self, enabled: bool) -> Self {
+        self.allow_structured_staging = enabled;
+        self
+    }
+
+    pub(crate) fn supports_structured_staging(&self) -> bool {
+        self.allow_structured_staging
+    }
+
+    pub(crate) fn start(self) -> Arc<Self> {
+        let owner = Arc::new(self);
+        tokio::spawn(tick_while_live(
+            Arc::downgrade(&owner),
+            owner.clock.clone(),
+            owner.live.subscribe(),
+            Self::tick_now,
+        ));
         owner
     }
 
@@ -148,6 +136,21 @@ impl LinkCommandOwner {
         raw_request: &Map<String, Value>,
         tool: DrivingTool,
     ) -> watch::Receiver<CommandView> {
+        let request_bytes = request.inline_arguments.len();
+        let (prompt_text, staged) = match &request.kind {
+            DrivingKind::Prompt(prompt) => {
+                let staged = match prompt.delivery(request_bytes, self.allow_structured_staging) {
+                    Err(reason) => return watch::channel(CommandView::not_taken(reason)).1,
+                    Ok(PromptDelivery::Inline) => None,
+                    Ok(PromptDelivery::Staged) => Some((
+                        stage_manifest(raw_request, prompt),
+                        Arc::<str>::from(prompt.staged_body.content()),
+                    )),
+                };
+                (prompt.text.as_deref().map(Arc::<str>::from), staged)
+            }
+            DrivingKind::Interrupt | DrivingKind::Other => (None, None),
+        };
         let mut state = self.lock();
         let command_id = CommandId(request.command_id);
         let fingerprint = ContentFingerprint(request.fingerprint);
@@ -174,24 +177,7 @@ impl LinkCommandOwner {
                 .1
             };
         }
-        let prompt = match &request.kind {
-            DrivingKind::Prompt(prompt) => Some(prompt.clone()),
-            DrivingKind::Interrupt | DrivingKind::Other => None,
-        };
-        // The encoded request alone decides whether it goes in pieces (A19).
-        let request_bytes = request.inline_arguments.len();
         let inline = request_bytes <= COMMAND_INLINE_MAX_BYTES;
-        let staged_text = prompt
-            .as_ref()
-            .and_then(|prompt| prompt.text.clone())
-            .filter(|_| !inline);
-        let staged = match (&prompt, &staged_text) {
-            (Some(prompt), Some(text)) => Some((
-                stage_manifest(raw_request, prompt, text),
-                Arc::<str>::from(text.as_str()),
-            )),
-            _ => None,
-        };
         let inline_arguments = if staged.is_some() {
             Vec::new()
         } else {
@@ -203,10 +189,7 @@ impl LinkCommandOwner {
             fingerprint: Some(fingerprint),
             inline_arguments,
             staged,
-            prompt_text: prompt
-                .as_ref()
-                .and_then(|prompt| prompt.text.as_deref())
-                .map(Arc::<str>::from),
+            prompt_text,
             text_returned: false,
             router_reply: None,
             view: watch::channel(CommandView::waiting()).0,
@@ -216,7 +199,7 @@ impl LinkCommandOwner {
             return watch::channel(CommandView::not_taken(CommandNotTakenReason::NoRoom)).1;
         }
         let inline_len = held.inline_arguments.len();
-        let taken = match (&request.kind, tool, &staged_text) {
+        let taken = match (&request.kind, tool, &held.staged) {
             (_, DrivingTool::BodyRange, _) if inline => {
                 state
                     .machine
@@ -235,7 +218,7 @@ impl LinkCommandOwner {
                 },
                 fingerprint,
             ),
-            (DrivingKind::Prompt(_), DrivingTool::Command, Some(text)) => {
+            (DrivingKind::Prompt(_), DrivingTool::Command, Some((_, text))) => {
                 state.machine.submit_staged(
                     command_id,
                     session,
@@ -258,7 +241,7 @@ impl LinkCommandOwner {
         state.held_bytes += held.bytes();
         state.held.insert(command_id, held);
         self.after_change(&mut state, effects);
-        self.live.notify_one();
+        self.live.send_replace(());
         waiting
     }
 
@@ -310,7 +293,7 @@ impl LinkCommandOwner {
         let waiting = held.view.subscribe();
         state.held.insert(command_id, held);
         self.after_change(&mut state, Vec::new());
-        self.live.notify_one();
+        self.live.send_replace(());
         waiting
     }
 
@@ -511,79 +494,6 @@ impl LinkCommandOwner {
                 ),
             }
         }
-    }
-}
-
-/// The link command for one outbound call, from what its command holds.
-fn outbound_command(
-    connection: ConnectionNumber,
-    outbound: &OutboundCall,
-    held: &HeldCommand,
-) -> Option<GatewayCommand> {
-    let (kind, arguments) = match &outbound.step {
-        CallStep::Submit => (CommandCallKind::Submit, held.inline_arguments.clone()),
-        CallStep::Interrupt => (CommandCallKind::Interrupt, held.inline_arguments.clone()),
-        CallStep::BodyRange => (CommandCallKind::BodyRange, held.inline_arguments.clone()),
-        CallStep::Status => (
-            CommandCallKind::Status,
-            status_arguments(outbound.command_id.0),
-        ),
-        CallStep::StageBegin { .. } => {
-            (CommandCallKind::StageBegin, held.staged.as_ref()?.0.clone())
-        }
-        CallStep::StageFinalize { stage_id } => {
-            (CommandCallKind::StageFinalize, stage_arguments(stage_id))
-        }
-        CallStep::StageCancel { stage_id } => {
-            (CommandCallKind::StageCancel, stage_arguments(stage_id))
-        }
-        CallStep::StagePiece {
-            stage_id,
-            stage_seq,
-            offset,
-            len,
-        } => {
-            let body = &held.staged.as_ref()?.1;
-            let piece = body.as_bytes().get(*offset..offset + len)?.to_vec();
-            return Some(GatewayCommand::SendCommandPiece {
-                connection,
-                piece: CommandPiece {
-                    request_id: outbound.call,
-                    session: outbound.session.clone(),
-                    stage_id: stage_id.clone(),
-                    stage_seq: *stage_seq,
-                    payload: StagePieceBytes::new(piece)?,
-                },
-            });
-        }
-    };
-    Some(GatewayCommand::SendCommandCall {
-        connection,
-        call: CommandCall {
-            request_id: outbound.call,
-            session: held.session.clone(),
-            kind,
-            arguments: CommandArguments::new(arguments)?,
-        },
-    })
-}
-
-/// Moves the machine's clock while any command is live; sleeps on `live` otherwise.
-async fn tick_while_live(owner: std::sync::Weak<LinkCommandOwner>) {
-    loop {
-        let Some(strong) = owner.upgrade() else {
-            return;
-        };
-        let live = strong.tick_now();
-        let wait = if live {
-            let at = strong.clock.now().after(TICK);
-            strong.clock.sleep_until(at)
-        } else {
-            let notified = Arc::clone(&strong);
-            Box::pin(async move { notified.live.notified().await })
-        };
-        drop(strong);
-        wait.await;
     }
 }
 

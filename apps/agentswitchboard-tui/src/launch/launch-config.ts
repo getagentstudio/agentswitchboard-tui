@@ -15,7 +15,7 @@ function lockAttachInvariants(config: LaunchConfigInfo): LaunchConfigInfo {
     experimental: { "client-mcp": false },
     attention: { sound: false, notifications: false },
     prompt: { editor: false },
-    session: { ...config.session, permissions: "prompt" },
+    session: { ...config.session, permissions: "prompt", new_location: "inherit" },
   };
 }
 

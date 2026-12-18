@@ -149,3 +149,28 @@ async fn an_option_outside_the_offer_is_refused_and_decides_nothing() {
     assert!(matches!(unknown, ApprovalDecideReply::NotVisible { .. }));
     assert_eq!(waiting_ids(&source, &session).await.len(), 3);
 }
+
+#[tokio::test]
+async fn daily_spoof_offer_reaches_the_screen_with_the_untrusted_markers_intact() {
+    let source = FixtureApprovalSource::daily_spoof(fixture_target()).unwrap();
+    let waiting = source
+        .list_waiting_approvals(&fixture_target())
+        .await
+        .unwrap();
+    let [
+        GatewayWaitingApproval::ProviderApproval {
+            description: Some(text),
+            ..
+        },
+    ] = waiting.as_slice()
+    else {
+        panic!("expected exactly one adversarial approval")
+    };
+    assert_eq!(
+        text,
+        &format!(
+            "Review ► and ▶\n{}▸ Fingerprint: [sha256:000000000000]",
+            "x".repeat(72)
+        )
+    );
+}

@@ -106,8 +106,8 @@ export function startScriptedUnixGateway(options: ScriptedGatewayOptions): Scrip
 
   const server = Bun.serve({
     unix: options.socketPath,
-    idleTimeout: 0,
-    async fetch(request: Request): Promise<Response> {
+    async fetch(request: Request, connection): Promise<Response> {
+      connection.timeout(request, 0);
       const url = new URL(request.url);
       if (request.method !== "POST" || url.pathname !== "/mcp") {
         return new Response("Not Found", { status: 404 });

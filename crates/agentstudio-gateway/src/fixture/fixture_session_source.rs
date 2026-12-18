@@ -521,6 +521,10 @@ impl SessionSource for Arc<FixtureSessionSource> {
         })
     }
 
+    fn supports_structured_staging(&self) -> bool {
+        true
+    }
+
     async fn drive(&self, call: DrivingCall) -> Result<SessionCommandResult, SessionSourceError> {
         self.session_named(call.target())?.drive_fixture(call)
     }

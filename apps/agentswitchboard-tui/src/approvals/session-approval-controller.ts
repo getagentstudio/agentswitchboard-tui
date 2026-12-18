@@ -36,7 +36,7 @@ export interface ApprovalGatewayPort {
 export interface ApprovalPromptEvents {
   permissionAsked(request: PermissionRequest): void;
   permissionReplied(sessionId: string, requestId: string, reply: PermissionReply): void;
-  formCreated(form: FormInfo): void;
+  formCreated(form: ReturnType<typeof toFormInfo>): void;
   formReplied(sessionId: string, formId: string, answer: FormAnswer): void;
   formCancelled(sessionId: string, formId: string): void;
   toast(title: string, message: string, variant: "info" | "warning" | "error"): void;

@@ -1,3 +1,4 @@
+import { guardDeferredCommands } from "./deferred-command-guards.ts";
 import {
   switchboardPluginRpcContract,
   type PluginFocusResponse,
@@ -83,6 +84,7 @@ export interface PluginHostContext {
     readonly active?: () => readonly { readonly description?: string }[];
   };
   readonly ui: {
+    readonly toast?: {show(input:{title:string;message:string;variant:"warning"}):void};
     readonly slot: (claim: {
       readonly append: string;
       readonly render: (input: { readonly sessionID?: string }) => unknown;
@@ -525,6 +527,7 @@ export function attachStage1PluginWithHandle(
       ],
     })),
   );
+  registerCleanup(guardDeferredCommands(context));
   if (interruptKey !== undefined) registerCleanup(interruptKey.attach());
 
   return {

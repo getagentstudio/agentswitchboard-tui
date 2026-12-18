@@ -248,7 +248,7 @@ export class SessionPublicationGate extends PublicationGateCore {
       const releaseUnserved = (): void => {
         if (!this.isPositionFrozen()) cursor.consumed = false;
       };
-      const answer = await this.runSerializedBody(async () => {
+      const answer = await this.runSerializedBody<PageAnswer>(async () => {
         const group = this.createLoadGroup("older", cursor.cutSequence, this.loadedMessageIds);
         group.pinId = cursor.pinId;
         this.activeOlderGroup = group;

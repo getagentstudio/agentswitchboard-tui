@@ -550,3 +550,6 @@ async fn a_call_in_flight_when_its_connection_closes_is_aborted_never_answered_o
         .collect();
     assert_eq!(kept, vec![LinkSerial(4)]);
 }
+
+#[path = "router_structured_stage_test.rs"]
+mod structured_stage;

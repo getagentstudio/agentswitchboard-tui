@@ -500,6 +500,12 @@ impl SessionSource for LinkSessionSource {
         }
     }
 
+    fn supports_structured_staging(&self) -> bool {
+        self.driving
+            .get()
+            .is_some_and(|owner| owner.supports_structured_staging())
+    }
+
     async fn drive(&self, call: DrivingCall) -> Result<SessionCommandResult, SessionSourceError> {
         self.drive_on_link(call).await
     }
