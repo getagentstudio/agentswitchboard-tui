@@ -1,6 +1,7 @@
 use agentstudio_gateway_contract::session_contract::{EndpointRef, SessionRef};
 
 use super::GatewayScope;
+use agentstudio_gateway_contract::session_list_wire::{ListedSession, SessionListReply};
 
 fn endpoint(endpoint_id: &str) -> EndpointRef {
     EndpointRef {
@@ -70,34 +71,61 @@ fn machine_scope_checks_both_service_and_endpoint() {
 }
 
 #[test]
-fn list_scope_precedes_workspace_filter_and_missing_metadata_is_visible() {
-    use agentstudio_gateway_contract::session_list_wire::{ListedSession, SessionListReply};
-    let scope = GatewayScope::Endpoint(endpoint("one"));
-    let row = |ep: &str, workspace: Option<&str>| ListedSession {
-        machine_id: "m".into(),
-        session_id: ep.into(),
-        title: ep.into(),
-        endpoint: Some(endpoint(ep)),
-        workspace_id: workspace.map(str::to_owned),
-    };
-    let reply = |sessions| SessionListReply {
-        sessions,
-        workspace_filter_applied: None,
-    };
-    let missing = scope.filter_list(
-        reply(vec![row("one", None), row("two", Some("a"))]),
+fn only_scoped_rows_matching_the_requested_workspace_survive() {
+    let missing = scoped_list(Some("a"), &[("one", None), ("two", Some("a"))]);
+    assert!(missing.sessions.is_empty());
+    assert_eq!(missing.workspace_filter_applied, Some(true));
+
+    let filtered = scoped_list(
         Some("a"),
+        &[("one", None), ("one", Some("b")), ("one", Some("a"))],
     );
-    assert_eq!(missing.sessions, [row("one", None)]);
-    assert_eq!(missing.workspace_filter_applied, Some(false));
-    let filtered = scope.filter_list(
-        reply(vec![
-            row("one", None),
-            row("one", Some("b")),
-            row("one", Some("a")),
-        ]),
-        Some("a"),
-    );
-    assert_eq!(filtered.sessions, [row("one", Some("a"))]);
+    assert_eq!(filtered.sessions.len(), 1);
+    assert_eq!(filtered.sessions[0].session_id, "one");
+    assert_eq!(filtered.sessions[0].workspace_id.as_deref(), Some("a"));
     assert_eq!(filtered.workspace_filter_applied, Some(true));
+}
+
+fn scoped_list(workspace: Option<&str>, rows: &[(&str, Option<&str>)]) -> SessionListReply {
+    let sessions = rows
+        .iter()
+        .map(|(name, id)| ListedSession {
+            machine_id: "m".into(),
+            session_id: (*name).into(),
+            title: String::new(),
+            endpoint: Some(endpoint(name)),
+            workspace_id: id.map(str::to_owned),
+        })
+        .collect();
+    GatewayScope::Endpoint(endpoint("one")).filter_list(
+        SessionListReply {
+            sessions,
+            workspace_filter_applied: None,
+        },
+        workspace,
+    )
+}
+
+#[test]
+fn empty_source_can_honor_a_workspace_filter() {
+    let answer = scoped_list(Some("w"), &[]);
+    assert!(answer.sessions.is_empty());
+    assert_eq!(answer.workspace_filter_applied, Some(true));
+}
+
+#[test]
+fn an_out_of_scope_source_still_reports_its_workspace_support() {
+    let answer = scoped_list(Some("w"), &[("two", Some("w"))]);
+    assert!(answer.sessions.is_empty());
+    assert_eq!(answer.workspace_filter_applied, Some(true));
+}
+
+#[test]
+fn a_nonempty_untagged_source_reports_the_filter_unavailable() {
+    let rows = [("one", None), ("two", None)];
+    let answer = scoped_list(Some("w"), &rows);
+    assert_eq!(answer.workspace_filter_applied, Some(false));
+    assert_eq!(answer.sessions.len(), 1);
+    assert_eq!(answer.sessions[0].session_id, "one");
+    assert_eq!(scoped_list(None, &rows).workspace_filter_applied, None);
 }

@@ -33,6 +33,23 @@ pub struct PersonLinkSessionList {
 }
 
 impl PersonLinkSessionList {
+    fn listed_session(
+        routes: &SessionRoutes,
+        summary: &central_link_protocol::person_link_rpc::PersonSessionSummary,
+    ) -> ListedSession {
+        ListedSession {
+            endpoint: routes.endpoint_for(summary.read_address.session_id.as_str()),
+            workspace_id: Some(summary.workspace_id.to_string()),
+            machine_id: summary.read_address.machine_id.to_string(),
+            session_id: summary.read_address.session_id.to_string(),
+            title: summary
+                .title
+                .as_ref()
+                .map(|title| title.as_str().to_owned())
+                .unwrap_or_default(),
+        }
+    }
+
     pub fn new(
         client: Arc<CentralPersonLinkClient>,
         addresses: ReplaceableLinkSessions,
@@ -100,19 +117,7 @@ impl PersonLinkSessionList {
             workspace_filter_applied: None,
             sessions: collected
                 .iter()
-                .map(|summary| ListedSession {
-                    endpoint: self
-                        .routes
-                        .endpoint_for(summary.read_address.session_id.as_str()),
-                    workspace_id: Some(summary.workspace_id.to_string()),
-                    machine_id: summary.read_address.machine_id.to_string(),
-                    session_id: summary.read_address.session_id.to_string(),
-                    title: summary
-                        .title
-                        .as_ref()
-                        .map(|title| title.as_str().to_owned())
-                        .unwrap_or_default(),
-                })
+                .map(|summary| Self::listed_session(&self.routes, summary))
                 .collect(),
         })
     }

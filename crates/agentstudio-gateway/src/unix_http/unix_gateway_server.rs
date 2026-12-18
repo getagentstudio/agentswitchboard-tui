@@ -1,3 +1,5 @@
+#[cfg(test)]
+use agentstudio_gateway_contract::session_contract::InspectArguments;
 use std::{
     convert::Infallible,
     io,
@@ -21,13 +23,8 @@ use agentstudio_gateway_contract::{
         COMMAND_REQUEST_BYTES, COMMAND_RESPONSE_BYTES, EnvelopeCode, REQUEST_BYTES, RESPONSE_BYTES,
         ToolRequest, VERSION_HEADER, WIRE_VERSION,
     },
-    session_contract::{EndpointRef, InspectArguments, ObserveArguments, SessionRef},
-    session_focus_wire::SessionFocusArguments,
-    session_list_wire::SessionListArguments,
-    session_read_wire::{
-        GatewayStatsArguments, ORDINARY_PAGE_MESSAGE_LIMIT, PageSelector, ReadPageArguments,
-        SEARCH_HIT_LIMIT, SEARCH_OPEN_MESSAGE_LIMIT, SearchArguments, SearchScope,
-    },
+    session_contract::{EndpointRef, ObserveArguments, SessionRef},
+    session_read_wire::GatewayStatsArguments,
 };
 
 use super::{
@@ -36,16 +33,19 @@ use super::{
     driving_routes::{SUBMIT_TOOL, driving_call},
     observation_response::{ObservationLimits, encode_observation},
     observation_tap::tap_observation,
+    session_control_routes::{answer_page, answer_search, answer_session_control},
     tool_response_encoding::{encode_source_error, encode_tool_response, encode_within, refusal},
+    workspace_ext_routes::answer_workspace_tool,
 };
 use crate::approvals::session_approval_source::SessionApprovalSource;
 use crate::fixture::read_clock::{ReadClock, ReadClockTimer};
 use crate::peer_auth::GatewayPeerAuth;
-use crate::remote::central_session_list::{CentralListError, CentralSessionListSource};
+use crate::remote::central_session_list::CentralSessionListSource;
 use crate::session::{
     gateway_scope::GatewayScope,
     page_service::{PageService, ReadLimits},
-    session_source::{SessionSource, SessionSourceError, SourceReadError},
+    session_source::{SessionSource, SessionSourceError},
+    session_workspace_ext::SessionWorkspaceExtSource,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -70,7 +70,7 @@ pub struct GatewayServer<Source> {
     /// Where `session_list` reads Central's list; without it the route is
     /// outside this gateway's scope.
     session_list: Option<Arc<dyn CentralSessionListSource>>,
-    /// Where the approval tools list and answer; without it they answer `unavailable`.
+    workspace_ext: Option<Arc<dyn SessionWorkspaceExtSource>>,
     approvals: Option<Arc<dyn SessionApprovalSource>>,
 }
 
@@ -85,6 +85,15 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
     #[must_use]
     pub fn with_approval_source(mut self, approvals: impl SessionApprovalSource + 'static) -> Self {
         self.approvals = Some(Arc::new(approvals));
+        self
+    }
+
+    #[must_use]
+    pub fn with_workspace_ext_source(
+        mut self,
+        source: impl SessionWorkspaceExtSource + 'static,
+    ) -> Self {
+        self.workspace_ext = Some(Arc::new(source));
         self
     }
 
@@ -202,6 +211,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
             source,
             scope,
             session_list: None,
+            workspace_ext: None,
             approvals: None,
         })
     }
@@ -227,6 +237,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                     let pages = self.pages.clone();
                     let scope = self.scope.clone();
                     let session_list = self.session_list.clone();
+                    let workspace_ext = self.workspace_ext.clone();
                     let approvals = self.approvals.clone();
                     let connection_stop = stop.child_token();
                     let clock = self.clock.clone();
@@ -251,6 +262,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                                 let pages = pages.clone();
                                 let scope = scope.clone();
                                 let session_list = session_list.clone();
+                                let workspace_ext = workspace_ext.clone();
                                 let approvals = approvals.clone();
                                 let observations = observations.clone();
                                 let clock = clock.clone();
@@ -263,6 +275,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                                         pages: &pages,
                                         scope: &scope,
                                         session_list: session_list.as_deref(),
+                                        workspace_ext: workspace_ext.as_deref(),
                                         approvals: approvals.as_deref(),
                                     };
                                     Ok::<_, Infallible>(dispatch(request, routes, request_stop).await)
@@ -311,6 +324,7 @@ struct Routes<'routes, Source> {
     pages: &'routes Arc<PageService<Source>>,
     scope: &'routes GatewayScope,
     session_list: Option<&'routes dyn CentralSessionListSource>,
+    workspace_ext: Option<&'routes dyn SessionWorkspaceExtSource>,
     approvals: Option<&'routes dyn SessionApprovalSource>,
 }
 
@@ -330,6 +344,7 @@ async fn dispatch<Source: SessionSource + 'static>(
         scope,
         session_list,
         approvals,
+        workspace_ext,
     } = routes;
     let (parts, body) = request.into_parts();
     if parts
@@ -379,20 +394,6 @@ async fn dispatch<Source: SessionSource + 'static>(
 
     let ToolRequest { id, params, .. } = request;
     match params.name.as_str() {
-        "provider_session_inspect" => {
-            let Ok(arguments) = serde_json::from_str::<InspectArguments>(params.arguments.get())
-            else {
-                return refusal(EnvelopeCode::InvalidFrame);
-            };
-            if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
-                return refusal(EnvelopeCode::ScopeDenied);
-            }
-            eprintln!("gateway-dispatch tool=provider_session_inspect request={id:?}");
-            match source.inspect(arguments).await {
-                Ok(result) => encode_tool_response(id, result, false),
-                Err(error) => encode_source_error(id, error),
-            }
-        }
         "events_observe" => {
             let Ok(arguments) = serde_json::from_str::<ObserveArguments>(params.arguments.get())
             else {
@@ -446,108 +447,34 @@ async fn dispatch<Source: SessionSource + 'static>(
             }
         }
         "session_read_page" => {
-            let Ok(arguments) = serde_json::from_str::<ReadPageArguments>(params.arguments.get())
-            else {
-                return refusal(EnvelopeCode::InvalidFrame);
-            };
-            if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
-                return refusal(EnvelopeCode::ScopeDenied);
-            }
-            let message_ceiling = match arguments.selector {
-                PageSelector::NewestThroughHit { .. } => SEARCH_OPEN_MESSAGE_LIMIT,
-                _ => ORDINARY_PAGE_MESSAGE_LIMIT,
-            };
-            if !(1..=message_ceiling).contains(&arguments.message_limit) || arguments.max_bytes == 0
-            {
-                return refusal(EnvelopeCode::InvalidFrame);
-            }
-            eprintln!(
-                "gateway-dispatch tool=session_read_page request={id:?} selector={:?} messages={}",
-                arguments.selector, arguments.message_limit
-            );
-            match pages.read_page(arguments, cancellation).await {
-                Ok(reply) => encode_tool_response(id, reply, false),
-                Err(error) => encode_source_error(id, error),
-            }
+            answer_page(params.arguments.get(), scope, pages, id, cancellation).await
+        }
+        tool @ ("session_focus" | "session_list" | "provider_session_inspect") => {
+            answer_session_control(
+                tool,
+                params.arguments.get(),
+                scope,
+                source,
+                session_list,
+                id,
+                cancellation,
+            )
+            .await
         }
         "session_search" => {
-            let Ok(arguments) = serde_json::from_str::<SearchArguments>(params.arguments.get())
-            else {
-                return refusal(EnvelopeCode::InvalidFrame);
-            };
-            let SearchScope::Workspace { endpoint } = &arguments.scope;
-            if !scope.allows_endpoint(endpoint) {
-                return refusal(EnvelopeCode::ScopeDenied);
-            }
-            if !(1..=SEARCH_HIT_LIMIT).contains(&arguments.limit) {
-                return refusal(EnvelopeCode::InvalidFrame);
-            }
-            eprintln!(
-                "gateway-dispatch tool=session_search request={id:?} word_bytes={}",
-                arguments.words.as_str().len()
-            );
-            match pages.search(arguments, scope, cancellation).await {
-                Ok(reply) => encode_tool_response(id, reply, false),
-                Err(error) => encode_source_error(id, error),
-            }
+            answer_search(params.arguments.get(), scope, pages, id, cancellation).await
         }
-        "session_focus" => {
-            let Ok(arguments) =
-                serde_json::from_str::<SessionFocusArguments>(params.arguments.get())
-            else {
-                return refusal(EnvelopeCode::InvalidFrame);
-            };
-            if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
-                return refusal(EnvelopeCode::ScopeDenied);
-            }
-            // Switch numbers count from 1: a 0 is no switch the screen made.
-            if arguments.switch_number == 0 {
-                return refusal(EnvelopeCode::InvalidFrame);
-            }
-            eprintln!(
-                "gateway-dispatch tool=session_focus request={id:?} switch={}",
-                arguments.switch_number
-            );
-            match source
-                .switch_focus(arguments.target, arguments.switch_number)
-                .await
-            {
-                Ok(result) => encode_tool_response(id, result, false),
-                Err(error) => encode_source_error(id, error),
-            }
-        }
-        "session_list" => {
-            let Ok(arguments) =
-                serde_json::from_str::<SessionListArguments>(params.arguments.get())
-            else {
-                return refusal(EnvelopeCode::InvalidFrame);
-            };
-            if let Some(id) = &arguments.workspace_id
-                && !uuid::Uuid::try_parse(id).is_ok_and(|value| {
-                    value.get_version_num() == 7
-                        && value.get_variant() == uuid::Variant::RFC4122
-                        && value.to_string() == *id
-                })
-            {
-                return refusal(EnvelopeCode::InvalidFrame);
-            }
-            let Some(session_list) = session_list else {
-                return refusal(EnvelopeCode::ScopeDenied);
-            };
-            match session_list
-                .list(arguments.title_filter.as_ref(), cancellation)
-                .await
-            {
-                Ok(reply) => encode_tool_response(
-                    id,
-                    scope.filter_list(reply, arguments.workspace_id.as_deref()),
-                    false,
-                ),
-                Err(CentralListError::Cancelled) => {
-                    encode_source_error(id, SourceReadError::Cancelled)
-                }
-                Err(_) => encode_source_error(id, SessionSourceError::Unavailable),
-            }
+        tool @ ("session_create" | "session_capabilities" | "session_fs_find") => {
+            answer_workspace_tool(
+                tool,
+                params.arguments.get(),
+                scope,
+                workspace_ext,
+                source.supports_structured_staging(),
+                id,
+                cancellation,
+            )
+            .await
         }
         tool @ ("session_approvals_list" | "approval_decide") => {
             let arguments = params.arguments.get();

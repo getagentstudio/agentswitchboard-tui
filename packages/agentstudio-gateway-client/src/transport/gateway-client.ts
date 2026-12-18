@@ -1,3 +1,4 @@
+import { gatewayExtCalls, type GatewayExtCalls } from "#gateway/transport/gateway-ext-calls";
 import { createFd3PlatformFetch } from "#gateway/transport/fd3-relay-fetch";
 import { Effect, Schema } from "#gateway/effect-runtime";
 import { parseWireJson } from "#gateway/contract/exact-u64";
@@ -82,7 +83,7 @@ export interface SearchQuery {
 export const PAGE_MAX_BYTES = 4 * 1024 * 1024;
 
 export type GatewaySessionList = typeof SessionListReply.Type;
-export interface GatewayClient {
+export interface GatewayClient extends Partial<GatewayExtCalls> {
   listSessions(
     query: { readonly workspaceId?: string; readonly titleFilter?: string },
     signal: AbortSignal,
@@ -159,6 +160,9 @@ export type GatewayTool =
   | "events_observe"
   | "session_read_page"
   | "session_search"
+  | "session_create"
+  | "session_capabilities"
+  | "session_fs_find"
   | "session_list"
   | "session_focus"
   | "gateway_stats"
@@ -208,7 +212,7 @@ export type GatewayClientOptions = (
     }
 ) & { readonly trace?: (event: GatewayTraceEvent) => void };
 
-export function createGatewayClient(options: GatewayClientOptions): GatewayClient {
+export function createGatewayClient(options: GatewayClientOptions): GatewayClient & GatewayExtCalls {
   const platformFetch =
     options.kind === "fd3Relay"
       ? createFd3PlatformFetch(options.fd, options.maxStreamBufferBytes)
@@ -222,6 +226,9 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
         return { target };
       case "session_read_page":
       case "session_search":
+      case "session_create":
+      case "session_capabilities":
+      case "session_fs_find":
       case "session_list":
       case "session_focus":
       case "gateway_stats":
@@ -330,6 +337,13 @@ export function createGatewayClient(options: GatewayClientOptions): GatewayClien
   }
 
   return {
+    ...gatewayExtCalls(
+      async (tool, args, signal) => {
+        const { response, requestId } = await send(tool, undefined, signal, args);
+        return { wire: await readJson(response), requestId };
+      },
+      (error) => new GatewayCallError(error),
+    ),
     listSessions(query, signal): Effect.Effect<GatewaySessionList, GatewayCallError> {
       return Effect.tryPromise({
         try: async (): Promise<GatewaySessionList> => {

@@ -21,6 +21,10 @@ use agentstudio_gateway_contract::{
         SessionBodyRangeArguments, SessionCommandArguments, SessionCommandResult,
         SessionCommandStatusArguments,
     },
+    session_commands_ext_wire::{
+        SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
+        SessionCreateReply, SessionFsFindArguments, SessionFsFindReply,
+    },
     session_contract::InspectResult,
     session_focus_wire::{
         PluginFocusRequest, PluginFocusResponse, SessionFocusArguments, SessionFocusResult,
@@ -48,6 +52,12 @@ struct LocalFrameSchemas {
     live_piece: LivePieceFrame,
     protocol_error: ProtocolErrorFrame,
     inspect_result: InspectResult,
+    session_create_arguments: SessionCreateArguments,
+    session_create_reply: SessionCreateReply,
+    session_capabilities_arguments: SessionCapabilitiesArguments,
+    session_capabilities_reply: SessionCapabilitiesReply,
+    session_fs_find_arguments: SessionFsFindArguments,
+    session_fs_find_reply: SessionFsFindReply,
     session_list_arguments: SessionListArguments,
     session_list_reply: SessionListReply,
     read_page_arguments: ReadPageArguments,

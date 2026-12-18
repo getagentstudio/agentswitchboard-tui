@@ -117,8 +117,8 @@ describe("approvals and questions through Central over the real Gateway (R51, V1
       [KEPT_SETTING, false],
     ]);
     expect(shown.map((request) => request.action)).toEqual([
-      "Run the test suite — Target: crates/agentstudio-gateway — Description: cargo nextest run --workspace — [sha256:08a9eabbf45c]",
-      "Edit the agent settings — Target: .claude/settings.json — [sha256:fafc79200f96]",
+      "▸ Action: Run the test suite\n▸ Target: crates/agentstudio-gateway\n▸ Description: cargo nextest run --workspace\n▸ Fingerprint: [sha256:08a9eabbf45c]",
+      "▸ Action: Edit the agent settings\n▸ Target: .claude/settings.json\n▸ Fingerprint: [sha256:fafc79200f96]",
     ]);
     expect([allowed.status, rejected.status]).toEqual([204, 204]);
     expect(left).toEqual([]);

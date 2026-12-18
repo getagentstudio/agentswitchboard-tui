@@ -9,8 +9,10 @@ mod driving_routes;
 mod observation_order;
 mod observation_response;
 mod observation_tap;
+mod session_control_routes;
 mod tool_response_encoding;
 pub mod unix_gateway_server;
+mod workspace_ext_routes;
 
 type GatewayBody = UnsyncBoxBody<Bytes, Infallible>;
 type GatewayResponse = Response<GatewayBody>;

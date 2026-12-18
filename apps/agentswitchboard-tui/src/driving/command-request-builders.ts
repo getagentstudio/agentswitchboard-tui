@@ -1,3 +1,4 @@
+import type { PromptPart } from "#app/driving/prompt-parts-validation";
 import type { RouterCommandRequest } from "#gateway/transport/gateway-client";
 
 /**
@@ -38,7 +39,23 @@ export function mintCommandId(nowMs: number, randomBytes: (count: number) => Uin
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+export interface PromptSelection {
+  readonly modelId?: string;
+  readonly modeId?: string;
+  readonly variant?: string;
+  readonly supportsEffortInPrompt?: boolean;
+}
+function promptSettings(selection?: PromptSelection): Record<string, string> {
+  const settings: Record<string, string> = {};
+  if (selection?.modelId) settings.model = selection.modelId;
+  if (selection?.modeId) settings.mode = selection.modeId;
+  if (selection?.supportsEffortInPrompt && selection.variant && selection.variant !== "default")
+    settings.effort = selection.variant;
+  return settings;
+}
 export interface PromptRequestInput {
+  readonly parts?: readonly PromptPart[];
+  readonly selection?: PromptSelection;
   readonly commandId: string;
   readonly text: string;
   readonly delivery: PromptDelivery;
@@ -48,15 +65,21 @@ export interface PromptRequestInput {
 }
 
 /** A prompt: `autoPrompt` for Enter (D20, R45), `queuePrompt` for the queue key (R48). */
-export function promptRequest(input: PromptRequestInput): RouterCommandRequest {
+export function promptRequest(input: PromptRequestInput): RouterCommandRequest & {
+  readonly action: {
+    readonly kind: "autoPrompt" | "queuePrompt";
+    readonly parts: readonly PromptPart[];
+    readonly settings: Readonly<Record<string, string>>;
+  };
+} {
   return {
     requestId: input.commandId,
     displayAlias: input.displayAlias,
     expiresAtMs: input.nowMs + COMMAND_LIFETIME_MS,
     action: {
       kind: input.delivery === "queue" ? "queuePrompt" : "autoPrompt",
-      parts: [{ kind: "text", text: input.text }],
-      settings: {},
+      parts: input.parts ?? [{ kind: "text", text: input.text }],
+      settings: promptSettings(input.selection),
     },
   };
 }
@@ -83,17 +106,11 @@ export function renameRequest(commandId: string, title: string, nowMs: number): 
  * A fork of the whole session, or cut at one message (R57): the Router's `forkSession` with its
  * optional `cutItemId`. The Gateway passes it through unread.
  */
-export function forkRequest(
-  commandId: string,
-  cutMessageId: string | undefined,
-  nowMs: number,
-): RouterCommandRequest {
+export function forkRequest(commandId: string, cutMessageId: string | undefined, nowMs: number): RouterCommandRequest {
   return {
     requestId: commandId,
     expiresAtMs: nowMs + COMMAND_LIFETIME_MS,
-    action: cutMessageId === undefined
-      ? { kind: "forkSession" }
-      : { kind: "forkSession", cutItemId: cutMessageId },
+    action: cutMessageId === undefined ? { kind: "forkSession" } : { kind: "forkSession", cutItemId: cutMessageId },
   };
 }
 
@@ -147,4 +164,20 @@ function queueChangeRequest(
 /** The request's size as the Gateway measures it: its compact JSON in UTF-8 bytes. */
 export function encodedRequestBytes(request: RouterCommandRequest): number {
   return new TextEncoder().encode(JSON.stringify(request)).byteLength;
+}
+
+export function slashCommandRequest(
+  input: Omit<PromptRequestInput, "displayAlias" | "delivery"> & { readonly name: string },
+): RouterCommandRequest {
+  return {
+    requestId: input.commandId,
+    expiresAtMs: input.nowMs + COMMAND_LIFETIME_MS,
+    action: {
+      kind: "slashCommand",
+      name: input.name,
+      text: input.text,
+      parts: input.parts ?? [],
+      settings: promptSettings(input.selection),
+    },
+  };
 }

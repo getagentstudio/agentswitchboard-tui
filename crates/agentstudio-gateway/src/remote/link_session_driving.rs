@@ -43,7 +43,9 @@ impl LinkSessionSource {
         clock: Arc<dyn LinkClock>,
         connection: Option<ConnectionNumber>,
     ) -> Self {
-        let owner = LinkCommandOwner::start(self.commands.clone(), clock, connection);
+        let owner = LinkCommandOwner::new(self.commands.clone(), clock, connection)
+            .with_structured_staging(false)
+            .start();
         // Set once: a source given a second clock keeps its first owner.
         let _ = self.driving.set(owner);
         self
@@ -58,25 +60,8 @@ impl LinkSessionSource {
             .addresses
             .link_session(call.target())
             .ok_or(SessionSourceError::Denied)?;
+        let interrupt = matches!(&call, DrivingCall::Interrupt { .. });
         let (command_id, waiting, when) = match call {
-            DrivingCall::Submit { request, .. } | DrivingCall::Interrupt { request, .. }
-                if read_command_request(&request).is_err() =>
-            {
-                return Ok(not_taken(
-                    named_command_id(&request),
-                    CommandNotTakenReason::BadRequest,
-                ));
-            }
-            DrivingCall::Interrupt { request, .. }
-                if read_command_request(&request)
-                    .is_ok_and(|read| read.kind != DrivingKind::Interrupt) =>
-            {
-                // The stop tool takes only a stop: anything else would jump the line (R49).
-                return Ok(not_taken(
-                    named_command_id(&request),
-                    CommandNotTakenReason::BadRequest,
-                ));
-            }
             DrivingCall::Submit { request, .. } | DrivingCall::Interrupt { request, .. } => {
                 let Ok(read) = read_command_request(&request) else {
                     return Ok(not_taken(
@@ -84,6 +69,13 @@ impl LinkSessionSource {
                         CommandNotTakenReason::BadRequest,
                     ));
                 };
+                // Only a stop can jump the line (R49).
+                if interrupt && read.kind != DrivingKind::Interrupt {
+                    return Ok(not_taken(
+                        named_command_id(&request),
+                        CommandNotTakenReason::BadRequest,
+                    ));
+                }
                 let command_id = read.command_id;
                 let waiting = owner.submit(session, read, &request, DrivingTool::Command);
                 (command_id, waiting, AnswerWhen::Submitted)

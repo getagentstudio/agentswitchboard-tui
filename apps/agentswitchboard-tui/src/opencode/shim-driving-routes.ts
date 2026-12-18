@@ -1,3 +1,5 @@
+import type { DailyRoutes } from "#app/opencode/shim-daily-routes";
+import { validatePromptParts, formatPromptDisplayText, safeCommand } from "#app/driving/prompt-parts-validation";
 import { sanitizeTerminalText } from "#app/session/terminal-text-sanitizer";
 import type { SessionInboxUser, SessionInfo } from "#opencode-client";
 import { Schema } from "#gateway/effect-runtime";
@@ -5,19 +7,16 @@ import type { CompositionTrace } from "#app/launch/launch-transport";
 import type { OpenCodeStream } from "#app/opencode/open-code-stream";
 import { refuse } from "#app/opencode/shim-plugin-rpc";
 import type { PluginInterruptResponse } from "#app/plugins/generated-plugin-contract";
-import type {
-  CommandAnswer,
-  DrivingNotice,
-  SessionDrivingController,
-} from "#app/driving/session-driving-controller";
+import type { CommandAnswer, DrivingNotice, SessionDrivingController } from "#app/driving/session-driving-controller";
 
 /**
  * Every write the TUI makes to the shim (M4, gw/DEL-05 slice 3). The TUI's prompt, stop, rename
- * and fork go to the Router through the Gateway; its own model and agent selection is answered
- * only when it names the one Switchboard agent and model; rewind (R58), dangerous commands (R59)
- * and every other write are refused with a reason and nothing is forwarded.
+ * and fork go to the Gateway. Model and mode changes stay local until submission.
+ * Rewind, shell and unadvertised commands are refused before any command leaves the screen.
  */
 export interface DrivingRouteContext {
+  readonly daily: DailyRoutes;
+  readonly scheduleNotice?: (delayMs: number, show: () => void) => void;
   /** Absent where the screen is built without driving (read-only tests). */
   readonly driving: SessionDrivingController | undefined;
   readonly events: OpenCodeStream;
@@ -38,23 +37,25 @@ export interface DrivingRouteContext {
   readonly now: () => number;
 }
 
-const SWITCHBOARD = "switchboard";
-
 const mention = Schema.Struct({
   start: Schema.Number,
   end: Schema.Number,
   text: Schema.String,
 });
-const PromptBody = Schema.Struct({
+const promptFields = {
   id: Schema.optionalKey(Schema.NullOr(Schema.String)),
   text: Schema.String,
   files: Schema.optionalKey(Schema.Array(Schema.Unknown)),
-  agents: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String, mention: Schema.optionalKey(mention) }))),
+  agents: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ name: Schema.String, mention: Schema.optionalKey(mention) })),
+  ),
   skills: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   metadata: Schema.optionalKey(Schema.Unknown),
   delivery: Schema.optionalKey(Schema.Literals(["steer", "queue"])),
   resume: Schema.optionalKey(Schema.Unknown),
-});
+};
+const PromptBody = Schema.Struct(promptFields);
+const CommandBody = Schema.Struct({ ...promptFields, name: Schema.String });
 const UpdateBody = Schema.Struct({
   title: Schema.optionalKey(Schema.String),
   metadata: Schema.optionalKey(Schema.Unknown),
@@ -65,10 +66,10 @@ const ForkBody = Schema.Struct({ before: Schema.optionalKey(Schema.NullOr(Schema
 const InboxUpdateBody = Schema.Struct({ delivery: Schema.Literals(["steer", "queue"]) });
 const AgentBody = Schema.Struct({ agent: Schema.String });
 const ModelBody = Schema.Struct({
-  model: Schema.Struct({ id: Schema.String, providerID: Schema.String, variant: Schema.optionalKey(Schema.Unknown) }),
+  model: Schema.Struct({ id: Schema.String, providerID: Schema.String, variant: Schema.optionalKey(Schema.String) }),
 });
 
-const REWIND = "Rewind (undo, redo and \"revert to here\") is refused in M4; no file or history was changed";
+const REWIND = 'Rewind (undo, redo and "revert to here") is refused in M4; no file or history was changed';
 
 export async function answerScreenWrite(
   context: DrivingRouteContext,
@@ -96,16 +97,25 @@ export async function answerScreenWrite(
       return answerFork(context, sessionId, request);
     case "POST /agent": {
       const body = await readBody(request, AgentBody);
-      return body?.agent === SWITCHBOARD
+      return body && context.daily.chooseAgent(sessionId, body.agent)
         ? new Response(null, { status: 204 })
         : refused(context, 400, "This session's agent is chosen on its Mac, not from this screen", false);
     }
     case "POST /model": {
       const body = await readBody(request, ModelBody);
-      return body?.model.id === SWITCHBOARD && body.model.providerID === SWITCHBOARD
+      return body && context.daily.chooseModel(sessionId, body.model)
         ? new Response(null, { status: 204 })
         : refused(context, 400, "This session's model is chosen on its Mac, not from this screen", false);
     }
+    case "POST /compact":
+      return refused(context, 409, "Compaction is unavailable on this gateway", true);
+    case "GET /export": {
+      const message = "Whole transcript export and copy are unavailable. Use /copy for the last reply.";
+      const response = refused(context, 400, message, true);
+      return response;
+    }
+    case "POST /wait":
+      return refused(context, 400, REWIND, true);
     case "POST /revert/stage":
     case "DELETE /revert":
     case "POST /revert/commit":
@@ -114,11 +124,42 @@ export async function answerScreenWrite(
       return refused(context, 400, "Deleting a session is refused from this screen; the session was not removed", true);
     case "POST /shell":
       return refused(context, 400, "The shell is refused on this screen; nothing ran on either Mac", true);
-    case "POST /command":
-      return refused(context, 400, "Commands that run on the session's Mac are refused on this screen; nothing ran", true);
+    case "POST /command": {
+      const body = await readBody(request, CommandBody);
+      const cap = context.daily.capabilities(sessionId);
+      if (
+        !body ||
+        !safeCommand(body.name) ||
+        !cap?.supportsSlashCommands ||
+        !cap.commands.includes(body.name) ||
+        !context.driving
+      )
+        return refused(context, 400, "This command is not available on the remote agent", true);
+      try {
+        const content = validatePromptParts(body, cap);
+        const answer = await context.driving.sendSlash({
+          sessionId,
+          name: body.name,
+          text: body.text,
+          content,
+          selection: context.daily.selection(sessionId),
+          bounds: cap.sizeBounds ?? undefined,
+        });
+        if (answer.kind !== "recorded") return refused(context, 400, answer.reason, true);
+        context.trace({ kind: "slash-recorded", sessionId, name: body.name, receipt: answer.receipt.toString() });
+        return new Response(null, { status: 204 });
+      } catch (error) {
+        return refused(context, 400, error instanceof Error ? error.message : "Invalid command", true);
+      }
+    }
     case "POST /move":
     case "PUT /environment":
-      return refused(context, 400, "Changing the session's folder, worktree or environment is refused on this screen", true);
+      return refused(
+        context,
+        400,
+        "Changing the session's folder, worktree or environment is refused on this screen",
+        true,
+      );
     default: {
       const inbox = /^(PATCH|DELETE) \/inbox\/([^/]+)$/.exec(route);
       const rawInboxId = inbox?.[2];
@@ -128,7 +169,12 @@ export async function answerScreenWrite(
           ? answerInboxUpdate(context, sessionId, inboxId, request)
           : answerInboxDelete(context, sessionId, inboxId);
       }
-      return refused(context, 400, `${request.method} ${pathname} is not done from this screen in M4; nothing ran`, false);
+      return refused(
+        context,
+        400,
+        `${request.method} ${pathname} is not done from this screen in M4; nothing ran`,
+        false,
+      );
     }
   }
 }
@@ -183,18 +229,47 @@ async function answerInboxDelete(context: DrivingRouteContext, sessionId: string
 async function answerPrompt(context: DrivingRouteContext, sessionId: string, request: Request): Promise<Response> {
   const body = await readBody(request, PromptBody);
   if (body === undefined) return refused(context, 400, "The prompt could not be read", false);
-  if ((body.files?.length ?? 0) > 0 || (body.skills?.length ?? 0) > 0) {
-    return refused(context, 400, "Attachments and skills are not sent from this screen yet; send the text alone", false);
+  const cap = context.daily.capabilities(sessionId);
+  // The composer sends an unknown slash verb as plain text. Never pass it to the agent.
+  const slash = /^\/([a-zA-Z0-9][a-zA-Z0-9._:-]*)(?:\s|$)/.exec(body.text.trimStart());
+  if (slash && (!safeCommand(slash[1]) || !cap?.commands.includes(slash[1])))
+    return refused(context, 400, "This command is not available on the remote agent", true);
+  let content;
+  try {
+    content = validatePromptParts(body, cap);
+  } catch (error) {
+    return refused(context, 400, error instanceof Error ? error.message : "Invalid prompt parts", true);
   }
-  if (body.agents?.some((agent) => agent.name !== SWITCHBOARD) ?? false) {
-    return refused(context, 400, "Agent mentions are not sent from this screen yet", false);
-  }
+  const display = formatPromptDisplayText(content.parts);
   const driving = context.driving;
   if (driving === undefined) return refused(context, 400, "Driving is off on this screen", false);
   const rowId = body.id ?? undefined;
   if (rowId === undefined) return refused(context, 400, "The prompt carries no row id", false);
   const delivery = body.delivery === "queue" ? "queue" : "sendNow";
-  const answer = await driving.sendPrompt({ sessionId, rowId, text: body.text, delivery });
+  const selection = context.daily.selection(sessionId);
+  const answer = await driving.sendPrompt({
+    sessionId,
+    rowId,
+    text: body.text,
+    delivery,
+    content,
+    selection,
+    bounds: cap?.sizeBounds ?? undefined,
+  });
+  if (answer.kind === "recorded")
+    context.trace({
+      kind: "prompt-recorded",
+      sessionId,
+      commandId: answer.commandId,
+      receipt: answer.receipt.toString(),
+    });
+  // R44 returns only the text. Skills and attachments have to be selected again.
+  if (content.parts.length > 1 && answer.kind !== "recorded" && answer.kind !== "askBeforeLargeSend")
+    notify(context, {
+      title: "Check the composer",
+      message: "Only text can be restored. Select skills and attachments again.",
+      variant: "warning",
+    });
   switch (answer.kind) {
     case "recorded": {
       // The time the screen sent it, not after the Gateway answered: the queue bar (`/inbox`)
@@ -205,7 +280,7 @@ async function answerPrompt(context: DrivingRouteContext, sessionId: string, req
         sessionID: sessionId,
         time: { created },
         type: "user",
-        payload: { text: sanitizeTerminalText(body.text, { singleLine: delivery === "queue" }) },
+        payload: { text: sanitizeTerminalText(display, { singleLine: delivery === "queue" }) },
         delivery: body.delivery ?? "steer",
       } satisfies SessionInboxUser;
       // "Queued" under the TUI's own id, so its outbox settles (P10.1b), unless the Router's row
@@ -285,7 +360,12 @@ export async function answerPluginInterrupt(
 async function answerRename(context: DrivingRouteContext, sessionId: string, request: Request): Promise<Response> {
   const body = await readBody(request, UpdateBody);
   if (body === undefined) return refused(context, 400, "The change could not be read", false);
-  if (body.title === undefined || body.metadata !== undefined || body.permissions !== undefined || body.archived !== undefined) {
+  if (
+    body.title === undefined ||
+    body.metadata !== undefined ||
+    body.permissions !== undefined ||
+    body.archived !== undefined
+  ) {
     return refused(context, 400, "Only the session's title can be changed from this screen", true);
   }
   const driving = context.driving;
@@ -351,12 +431,19 @@ function commandFailure(context: DrivingRouteContext, answer: Exclude<CommandAns
 function refused(context: DrivingRouteContext, status: number, message: string, showNotice: boolean): Response {
   context.countRefusal();
   context.trace({ kind: "write-refused", status, message });
-  if (showNotice) notify(context, { title: "Refused on this screen", message, variant: "warning" });
+  if (showNotice) {
+    const show = (): void => notify(context, { title: "Refused on this screen", message, variant: "warning" });
+    show();
+    context.scheduleNotice?.(50, show);
+  }
   return refuse(status, status === 404 ? "NotFound" : status === 409 ? "Conflict" : "BadRequest", message);
 }
 
 function notify(context: DrivingRouteContext, notice: DrivingNotice): void {
-  context.events.showNotice({ ...notice, message: sanitizeTerminalText(notice.message, { singleLine: true }) }, context.now());
+  context.events.showNotice(
+    { ...notice, message: sanitizeTerminalText(notice.message, { singleLine: true }) },
+    context.now(),
+  );
 }
 
 async function readBody<S extends Schema.ConstraintDecoder<unknown>>(

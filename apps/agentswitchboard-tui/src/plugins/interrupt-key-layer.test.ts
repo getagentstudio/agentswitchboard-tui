@@ -114,7 +114,7 @@ function attachedPlugin(sessionStatus: "idle" | "running" = "running") {
 interface OpenCodeLayerCommand {
   readonly id?: string;
   readonly bind?: string | false;
-  readonly run: () => unknown;
+  readonly run: () => false | void;
 }
 
 /**

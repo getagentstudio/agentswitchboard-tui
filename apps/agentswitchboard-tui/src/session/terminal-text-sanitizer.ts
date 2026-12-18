@@ -3,6 +3,10 @@ import { createHash } from "node:crypto";
 export const DEFAULT_MAX_LINE_WIDTH = 4096;
 export const APPROVAL_MAX_LINE_WIDTH = 512;
 
+export const APPROVAL_WRAP_WIDTH = 72;
+export const APPROVAL_CONFUSABLE_GLYPHS =
+  /[\u25a0-\u25ff\u2190-\u21ff\u2794-\u27bf\u2b00-\u2bff\u2023\u2043\u23f4-\u23f7\u{1f780}-\u{1f8ff}\u276f-\u2771\u203a\u00bb\u22b3\u1405\u27f0-\u27ff\u2900-\u297f]|\uFE0F/gu;
+
 interface TextOptions {
   readonly maxLineWidth?: number;
   readonly singleLine?: boolean;
@@ -14,7 +18,8 @@ const controls = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200e\u
 
 // Scan control strings before removing individual controls. A missing terminator
 // discards the rest of that line, and a nested escape cannot expose the payload.
-const sequences = /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\n]*?(?:\x07|\x1b\\|\x9c|(?=\n|$))|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?|\x1b[@-Z\\-_]/gu;
+const sequences =
+  /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\n]*?(?:\x07|\x1b\\|\x9c|(?=\n|$))|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?|\x1b[@-Z\\-_]/gu;
 
 function truncateLine(line: string, width: number): string {
   if (width <= 0) return "";
@@ -59,18 +64,37 @@ export function sanitizeTerminalText(input: string, options: TextOptions = {}): 
   const width = requested > 0 ? Math.min(DEFAULT_MAX_LINE_WIDTH, requested) : DEFAULT_MAX_LINE_WIDTH;
   const text = input.replace(/\r\n/g, "\n").replace(sequences, "").replace(controls, "").replace(/\t/g, "  ");
   if (options.singleLine) return truncateLine(text.replace(/[\n\u2028\u2029]/gu, " "), width);
-  return text.split("\n").map((line) => wrapLine(line, width)).join("\n");
+  return text
+    .split("\n")
+    .map((line) => wrapLine(line, width))
+    .join("\n");
 }
 
 export function sanitizeCommandText(input: string, maxLineWidth = DEFAULT_MAX_LINE_WIDTH): string {
-  const visible = input.replace(invisible, (char) => "[U+" + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + "]");
+  const visible = input.replace(
+    invisible,
+    (char) => "[U+" + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + "]",
+  );
   return sanitizeTerminalText(visible, { maxLineWidth });
 }
 
+function escapeApprovalGlyphs(input: string): string {
+  const escape = (glyph: string): string =>
+    "[U+" + (glyph.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0") + "]";
+  return input
+    .replace(/[\u2028\u2029]/gu, "\n")
+    .replace(invisible, escape)
+    .replace(APPROVAL_CONFUSABLE_GLYPHS, escape);
+}
+
 export function sanitizeApprovalText(input: string, options: Pick<TextOptions, "maxLineWidth"> = {}): string {
-  const requested = Math.floor(options.maxLineWidth ?? APPROVAL_MAX_LINE_WIDTH);
-  const width = requested > 0 ? Math.min(APPROVAL_MAX_LINE_WIDTH, requested) : APPROVAL_MAX_LINE_WIDTH;
-  return sanitizeCommandText(input.replace(/[\u2028\u2029]/gu, "\n"), width);
+  const requested = Math.floor(options.maxLineWidth ?? APPROVAL_WRAP_WIDTH);
+  const maxLineWidth = requested > 0 ? Math.min(APPROVAL_MAX_LINE_WIDTH, requested) : APPROVAL_WRAP_WIDTH;
+  return sanitizeTerminalText(escapeApprovalGlyphs(input), { maxLineWidth });
+}
+
+export function sanitizeApprovalSingleLine(input: string): string {
+  return sanitizeTerminalText(escapeApprovalGlyphs(input), { singleLine: true, maxLineWidth: APPROVAL_MAX_LINE_WIDTH });
 }
 
 interface ApprovalFields {

@@ -7,7 +7,12 @@ import type { CompositionTrace, InProcessFetch } from "#app/launch/launch-transp
 import { openExtraSession } from "#app/opencode/extra-session-opening";
 import { createOpenCodeShimWithController } from "#app/opencode/open-code-shim";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
-import { LiveFollowHandoffs, monitorExtraSession, type ExtraSessionState } from "#app/opencode/render-monitors";
+import {
+  LiveFollowHandoffs,
+  sleepAbortable,
+  monitorExtraSession,
+  type ExtraSessionState,
+} from "#app/opencode/render-monitors";
 import { renderSessionGate } from "#app/opencode/render-session-gate";
 import { installPicker, type PickerState } from "#app/plugins/switchboard-stage1/picker-state";
 import type { GatewayEndpoint } from "#app/session/gateway-attachment";
@@ -82,7 +87,7 @@ export async function runSessionPicker(input: {
   let focused = picker.initialSession;
   const createGate = renderSessionGate({ events, now, trace, witness: () => ready });
 
-  async function attach(id: string): Promise<boolean> {
+  async function attach(id: string, createdEndpoint?: string): Promise<boolean> {
     const opened = await openExtraSession(port, id, createGate);
     const { session, state, gate } = opened;
     if (signal.aborted) {
@@ -92,7 +97,7 @@ export async function runSessionPicker(input: {
     }
     sessions.set(id, state);
     shim.registerAttachedSession(session, gate);
-    trace({ kind: "picker-attached", sessionId: id, endpoint: picker.endpointFor(id).endpointId });
+    trace({ kind: "picker-attached", sessionId: id, endpoint: createdEndpoint ?? picker.endpointFor(id).endpointId });
     const monitor = monitorExtraSession({
       extra: state,
       port,
@@ -129,11 +134,26 @@ export async function runSessionPicker(input: {
   }
 
   const shim = createOpenCodeShimWithController({
+    workspaceExt: port.workspaceExt,
+    scheduleNotice: (ms, show) => {
+      void sleepAbortable(ms, signal).then((active) => {
+        if (active) show();
+      });
+    },
+    openCreatedSession: async (target, screenId) => {
+      if (signal.aborted || monitors.size - handoffs.parkedCount + pending.size >= MAX_CONCURRENT_OBSERVATIONS)
+        return undefined;
+      return (await attach(screenId, target.endpoint.endpointId)) ? shim.attachedInfo(screenId) : undefined;
+    },
     initialListedSessions: picker.rows.map(({ id, title, endpoint }) => ({
       id,
       title: endpoint ? title : title + " (endpoint unavailable)",
       created: 0,
-      workspace: { directory: "/", projectId: "global", name: "Switchboard" },
+      workspace: {
+        directory: endpoint ? `/${endpoint}/${id}` : "/",
+        projectId: "global",
+        name: endpoint ?? "Switchboard",
+      },
     })),
     ensureSessionAttached,
     temporaryDirectory: input.temporary,

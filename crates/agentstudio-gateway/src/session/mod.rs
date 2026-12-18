@@ -11,3 +11,4 @@ pub mod router_item_view;
 #[cfg(test)]
 pub(crate) mod seeded_campaign;
 pub mod session_source;
+pub mod session_workspace_ext;

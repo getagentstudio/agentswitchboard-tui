@@ -9,7 +9,7 @@ describe("the TUI's auto-accept is off and cannot be turned on (R51 case 8)", ()
     // Act
     const initial = await config.get();
     const afterToggle = await config.update((draft) => {
-      draft.session = { ...draft.session, permissions: "autoaccept", verbosity: "high" };
+      draft.session = { ...draft.session, permissions: "autoaccept", new_location: "launch", verbosity: "high" };
     });
 
     // Assert: the display toggle stays; auto-accept is put back to prompt.
@@ -21,6 +21,8 @@ describe("the TUI's auto-accept is off and cannot be turned on (R51 case 8)", ()
         })
       ).plugins,
     ).toEqual([]);
+    expect(initial.session?.new_location).toBe("inherit");
+    expect(afterToggle.session?.new_location).toBe("inherit");
     expect(initial.session?.permissions).toBe("prompt");
     expect(afterToggle.session?.permissions).toBe("prompt");
     expect(afterToggle.session?.verbosity).toBe("high");

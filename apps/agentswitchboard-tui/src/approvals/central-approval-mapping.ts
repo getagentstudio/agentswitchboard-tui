@@ -1,20 +1,18 @@
-import { APPROVAL_MAX_LINE_WIDTH, approvalFingerprint, sanitizeApprovalText } from "#app/session/terminal-text-sanitizer";
-import type {
-  FormAnswer,
-  FormField,
-  FormInfo,
-  PermissionReply,
-  PermissionRequest,
-} from "#opencode-client";
-import type {
-  GatewayApprovalAnswerValue,
-  GatewayApprovalsReply,
-} from "#gateway/transport/gateway-client";
+import {
+  APPROVAL_WRAP_WIDTH,
+  sanitizeApprovalSingleLine,
+  approvalFingerprint,
+  sanitizeApprovalText,
+} from "#app/session/terminal-text-sanitizer";
+import type { FormAnswer, OpenCodeEvent, PermissionReply, PermissionRequest } from "#opencode-client";
+import type { GatewayApprovalAnswerValue, GatewayApprovalsReply } from "#gateway/transport/gateway-client";
 
 /** One request Central holds as waiting on a session, as the Gateway hands it to the screen. */
 export type WaitingRequest = Extract<GatewayApprovalsReply, { readonly status: "ready" }>["items"][number];
 export type WaitingApproval = Extract<WaitingRequest, { readonly kind: "providerApproval" }>;
 export type WaitingQuestion = Extract<WaitingRequest, { readonly kind: "providerQuestion" }>;
+type FormInfo = Extract<OpenCodeEvent, { type: "form.created" }>["data"]["form"];
+type FormField = FormInfo["fields"][number];
 type ApprovalOption = WaitingApproval["options"][number];
 type QuestionField = WaitingQuestion["fields"][number];
 
@@ -32,18 +30,19 @@ type QuestionField = WaitingQuestion["fields"][number];
  */
 export function toPermissionRequest(sessionId: string, approval: WaitingApproval): PermissionRequest {
   const title = sanitizeApprovalText(approval.title);
-  const target = sanitizeApprovalText(approval.subject ?? "");
-  const description = sanitizeApprovalText(approval.description ?? "");
+  const target = sanitizeApprovalSingleLine(approval.subject ?? "");
   const fingerprint = approvalFingerprint(approval);
-  const fields = [
-    presentedAction(title || "Approval"),
-    ...(target ? [`Target: ${target}`] : []),
-    ...(description ? [`Description: ${description}`] : []),
-  ].join(" — ");
-  const prompt = sanitizeApprovalText(`${fields} — `);
-  const tag = `[${fingerprint}]`;
-  const lastLine = prompt.slice(prompt.lastIndexOf("\n") + 1);
-  const summary = prompt + (Bun.stringWidth(lastLine + tag) > APPROVAL_MAX_LINE_WIDTH ? "\n" : "") + tag;
+  const field = (label: string, value: string): string => {
+    const prefix = "▸ " + label + ": ";
+    const wrapped = sanitizeApprovalText(value, { maxLineWidth: APPROVAL_WRAP_WIDTH - Bun.stringWidth(prefix) });
+    return prefix + wrapped.replaceAll("\n", "\n  | ");
+  };
+  const summary = [
+    field("Action", presentedAction(title ? approval.title : "Approval")),
+    ...(target ? [field("Target", approval.subject ?? "")] : []),
+    ...(approval.description ? [field("Description", approval.description)] : []),
+    "▸ Fingerprint: [" + fingerprint + "]",
+  ].join("\n");
   return {
     id: approval.requestId,
     sessionID: sessionId,
@@ -115,7 +114,7 @@ export function toFormInfo(sessionId: string, question: WaitingQuestion): FormIn
   return {
     id: question.requestId,
     sessionID: sessionId,
-    title: sanitizeApprovalText(question.prompt),
+    title: sanitizeApprovalSingleLine(question.prompt),
     fields: [first, ...rest],
     metadata: { centralRequestId: question.requestId },
   };
@@ -128,13 +127,13 @@ export function toFormInfo(sessionId: string, question: WaitingQuestion): FormIn
  */
 function fieldDescription(field: QuestionField): { readonly description?: string } {
   const description = typeof field.description === "string" ? field.description.trim() : "";
-  return description.length > 0 ? { description: sanitizeApprovalText(`${field.label} — ${description}`) } : {};
+  return description.length > 0 ? { description: sanitizeApprovalSingleLine(`${field.label} — ${description}`) } : {};
 }
 
 function toFormField(field: QuestionField): FormField {
   const common = {
     key: fieldKey(field.fieldId),
-    title: sanitizeApprovalText(field.label),
+    title: sanitizeApprovalSingleLine(field.label),
     required: field.required,
     ...fieldDescription(field),
   };
@@ -150,7 +149,10 @@ function toFormField(field: QuestionField): FormField {
         ...common,
         type: "string",
         custom: false,
-        options: field.options.map((option) => ({ value: String(option.optionId), label: sanitizeApprovalText(option.label) })),
+        options: field.options.map((option) => ({
+          value: String(option.optionId),
+          label: sanitizeApprovalSingleLine(option.label),
+        })),
       };
     case "multiChoice":
       return {
@@ -159,14 +161,19 @@ function toFormField(field: QuestionField): FormField {
         custom: false,
         minItems: field.min,
         maxItems: field.max,
-        options: field.options.map((option) => ({ value: String(option.optionId), label: sanitizeApprovalText(option.label) })),
+        options: field.options.map((option) => ({
+          value: String(option.optionId),
+          label: sanitizeApprovalSingleLine(option.label),
+        })),
       };
   }
 }
 
 /** Why an OpenCode form answer cannot be sent to Central. */
 export class UnmappableFormAnswer extends Error {
-  constructor(message: string) { super(sanitizeApprovalText(message)); }
+  constructor(message: string) {
+    super(sanitizeApprovalText(message));
+  }
 }
 
 /** OpenCode's form answer as Central's question answer; a field left out is not answered. */

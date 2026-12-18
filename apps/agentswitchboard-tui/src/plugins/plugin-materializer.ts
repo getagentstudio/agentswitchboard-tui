@@ -11,6 +11,7 @@ export const stage1PluginSourceFiles = [
   "canonical-projection.ts",
   "search-plugin.ts",
   "switchboard-stage1/plugin-logic.ts",
+  "switchboard-stage1/deferred-command-guards.ts",
   "switchboard-stage1/plugin-wire-guards.ts",
   "switchboard-stage1/interrupt-press-guard.ts",
   "switchboard-stage1/interrupt-key-layer.ts",

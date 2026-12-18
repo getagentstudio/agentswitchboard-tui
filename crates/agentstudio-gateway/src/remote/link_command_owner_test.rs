@@ -5,6 +5,7 @@ use std::sync::Mutex as StdMutex;
 
 use agentstudio_gateway_contract::session_command_wire::SessionCommandOutcome;
 use agentstudio_link_quiche::ManualLinkClock;
+use agentstudio_link_wire::{CommandCallKind, CommandReply, CommandWireOutcome, RouterReply};
 use serde_json::json;
 
 use super::*;
@@ -39,11 +40,12 @@ fn stop(n: u16) -> Map<String, Value> {
 fn owner() -> (Arc<LinkCommandOwner>, Arc<StdMutex<Vec<GatewayCommand>>>) {
     let sent = Arc::new(StdMutex::new(Vec::new()));
     let record = Arc::clone(&sent);
-    let owner = LinkCommandOwner::start(
+    let owner = LinkCommandOwner::new(
         Arc::new(move |command| record.lock().unwrap().push(command)),
         Arc::new(ManualLinkClock::at_unix_ms(1_800_000_000_000)),
         Some(ConnectionNumber(1)),
-    );
+    )
+    .start();
     (owner, sent)
 }
 
@@ -109,11 +111,12 @@ async fn the_same_id_sends_nothing_more_and_with_another_request_is_not_taken() 
 async fn nothing_is_sent_while_no_connection_admits_reads_and_the_command_waits() {
     let sent = Arc::new(StdMutex::new(Vec::new()));
     let record = Arc::clone(&sent);
-    let owner = LinkCommandOwner::start(
+    let owner = LinkCommandOwner::new(
         Arc::new(move |command| record.lock().unwrap().push(command)),
         Arc::new(ManualLinkClock::at_unix_ms(0)),
         None,
-    );
+    )
+    .start();
 
     let waiting = submit(&owner, &rename(1, "title"));
     let before = sent_kinds(&sent);
@@ -130,4 +133,112 @@ async fn nothing_is_sent_while_no_connection_admits_reads_and_the_command_waits(
         }
         other => panic!("one call on connection 3: {other:?}"),
     }
+}
+
+fn structured_request(payload: &str) -> Map<String, Value> {
+    json!({"requestId":command_id(20),"action":{"kind":"autoPrompt","parts":[
+        {"kind":"text","text":payload},{"kind":"fileRef","path":"src/main.rs"}
+    ],"settings":{"mode":"code"}}})
+    .as_object()
+    .unwrap()
+    .clone()
+}
+
+#[tokio::test]
+async fn default_owner_rejects_inline_and_large_structured_parts_before_sending() {
+    let (owner, sent) = owner();
+    assert!(!owner.supports_structured_staging());
+    for text in ["short".to_owned(), "x".repeat(384 * 1024)] {
+        let answer = submit(&owner, &structured_request(&text));
+        assert_eq!(
+            answer.borrow().outcome,
+            SessionCommandOutcome::NotTaken {
+                reason: CommandNotTakenReason::BadRequest
+            }
+        );
+        assert!(sent.lock().unwrap().is_empty());
+    }
+}
+
+fn answer(owner: &LinkCommandOwner, request_id: RequestId, reply: Value) {
+    owner.on_output(&GatewayOutput::CommandReply {
+        connection: ConnectionNumber(1),
+        reply: CommandReply {
+            request_id,
+            outcome: CommandWireOutcome::Answered(
+                RouterReply::new(reply.to_string().into_bytes()).unwrap(),
+            ),
+        },
+    });
+}
+
+#[tokio::test]
+async fn structured_parts_round_trip_through_begin_utf8_pieces_and_finalize() {
+    let sent = Arc::new(StdMutex::new(VecDeque::new()));
+    let record = sent.clone();
+    let owner = LinkCommandOwner::new(
+        Arc::new(move |command| record.lock().unwrap().push_back(command)),
+        Arc::new(ManualLinkClock::at_unix_ms(1_800_000_000_000)),
+        Some(ConnectionNumber(1)),
+    )
+    .with_structured_staging(true)
+    .start();
+    let next = || sent.lock().unwrap().pop_front().unwrap();
+    assert!(owner.supports_structured_staging());
+    let request = structured_request(&"€".repeat(140_000));
+    let expected = request["action"]["parts"].to_string();
+    let waiting = submit(&owner, &request);
+    let GatewayCommand::SendCommandCall { call, .. } = next() else {
+        panic!("missing stage begin")
+    };
+    assert_eq!(call.kind, CommandCallKind::StageBegin);
+    let manifest: Value = serde_json::from_slice(call.arguments.as_bytes()).unwrap();
+    assert_eq!(
+        manifest["mediaType"],
+        "application/vnd.switchboard.prompt+json"
+    );
+    assert_eq!(manifest["isText"], false);
+    assert_eq!(manifest["name"], "prompt-parts.json");
+    assert_eq!(manifest["settings"], json!({"mode":"code"}));
+    assert_eq!(manifest["encodedLen"], expected.len());
+    let staging = json!({"kind":"staging","stageId":"stage-1","expiresAtMs":1_800_000_060_000_u64});
+    answer(&owner, call.request_id, staging.clone());
+    let mut received = String::new();
+    let mut count = 0;
+    while received.len() < expected.len() {
+        let GatewayCommand::SendCommandPiece { piece, .. } = next() else {
+            panic!("missing piece")
+        };
+        assert_eq!(piece.stage_id, "stage-1");
+        assert_eq!(piece.stage_seq, count);
+        let text = std::str::from_utf8(piece.payload.as_bytes()).unwrap();
+        assert!((1..=16384).contains(&text.len()));
+        received.push_str(text);
+        count += 1;
+        answer(&owner, piece.request_id, staging.clone());
+    }
+    assert!(count > 24);
+    assert_eq!(received, expected);
+    assert_eq!(
+        manifest["sha256Hex"],
+        crate::session::command_requests::sha256_hex(received.as_bytes())
+    );
+    let GatewayCommand::SendCommandCall { call, .. } = next() else {
+        panic!("missing finalize")
+    };
+    assert_eq!(call.kind, CommandCallKind::StageFinalize);
+    assert_eq!(
+        serde_json::from_slice::<Value>(call.arguments.as_bytes()).unwrap(),
+        json!({"stageId":"stage-1"})
+    );
+    answer(
+        &owner,
+        call.request_id,
+        json!({"kind":"answered","ending":{"kind":"received","eventNumber":42}}),
+    );
+    assert_eq!(
+        waiting.borrow().outcome,
+        SessionCommandOutcome::OnRecord { receipt: 42 }
+    );
+    assert!(sent.lock().unwrap().is_empty());
 }

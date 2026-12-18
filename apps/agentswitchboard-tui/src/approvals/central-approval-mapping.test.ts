@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { permissionPresentation } from "../../../../vendors/opencode/packages/tui/src/util/permission.ts";
 import {
@@ -75,9 +76,12 @@ function presented(request: ReturnType<typeof toPermissionRequest>): string {
 describe("Central approvals as OpenCode prompts (R51, approvals/R20)", () => {
   test("the fingerprint stays together when it crosses a wrap boundary", () => {
     const request = toPermissionRequest("ses_1", {
-      ...approval("notVerified", false), title: "Run " + "a".repeat(490), subject: null, description: null,
+      ...approval("notVerified", false),
+      title: "Run " + "a".repeat(490),
+      subject: null,
+      description: null,
     });
-    expect(request.action).toMatch(/\n\[sha256:[0-9a-f]{12}\]$/);
+    expect(request.action).toMatch(/\n▸ Fingerprint: \[sha256:[0-9a-f]{12}\]$/);
   });
 
   test("long fields reach the permission prompt intact and request IDs stay opaque", () => {
@@ -86,15 +90,19 @@ describe("Central approvals as OpenCode prompts (R51, approvals/R20)", () => {
     const subject = "/" + "b".repeat(600);
     const description = "x".repeat(1200) + "; rm -rf ~";
     const request = toPermissionRequest("ses_1", {
-      ...approval("notVerified", false), requestId, title, subject, description,
+      ...approval("notVerified", false),
+      requestId,
+      title,
+      subject,
+      description,
     });
     const form = toFormInfo("ses_1", { ...question, requestId });
 
     expect(request.metadata?.centralRequestId).toBe(requestId);
     expect(form.metadata?.centralRequestId).toBe(requestId);
-    for (const line of request.action.split("\n")) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(512);
-    expect(presented(request).replaceAll("\n", "")).toContain(
-      `${title} — Target: ${subject} — Description: ${description} — [sha256:`,
+    for (const line of request.action.split("\n")) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(72);
+    expect(presented(request).replaceAll("\n  | ", "")).toContain(
+      `▸ Action: ${title}\n▸ Target: ${subject}\n▸ Description: ${description}\n▸ Fingerprint: [sha256:`,
     );
   });
 
@@ -128,7 +136,9 @@ describe("Central approvals as OpenCode prompts (R51, approvals/R20)", () => {
     // Assert
     for (const [index, title] of ["edit", "bash", "shell"].entries()) {
       const action = toPermissionRequest("ses_1", bare(title)).action;
-      expect(action).toMatch(new RegExp("^" + title + " \\(approval\\) — \\[sha256:[a-f0-9]{12}\\]$"));
+      expect(action).toMatch(
+        new RegExp("^▸ Action: " + title + " \\(approval\\)\\n▸ Fingerprint: \\[sha256:[a-f0-9]{12}\\]$"),
+      );
       expect(shown[index]).toBe(`Call tool ${action}\nTool: ${action}`);
     }
   });
@@ -185,7 +195,12 @@ describe("Central approvals as OpenCode prompts (R51, approvals/R20)", () => {
       ["field-4", "string"],
       ["field-5", "multiselect"],
     ]);
-    expect(form.fields[3]).toMatchObject({ options: [{ value: "1", label: "Stable" }, { value: "2", label: "Beta" }] });
+    expect(form.fields[3]).toMatchObject({
+      options: [
+        { value: "1", label: "Stable" },
+        { value: "2", label: "Beta" },
+      ],
+    });
     expect(form.fields[4]).toMatchObject({ minItems: 1, maxItems: 2 });
     expect(answer).toEqual({
       kind: "question",
@@ -218,7 +233,9 @@ describe("Central approvals as OpenCode prompts (R51, approvals/R20)", () => {
 
     // Act
     const [shown] = toFormInfo("ses_1", described("  Pick one or two ")).fields;
-    const blank = [undefined, null, "", "   "].map((description) => toFormInfo("ses_1", described(description)).fields[0]);
+    const blank = [undefined, null, "", "   "].map(
+      (description) => toFormInfo("ses_1", described(description)).fields[0],
+    );
 
     // Assert
     expect(shown).toMatchObject({ title: "Colours", description: "Colours — Pick one or two" });
@@ -268,5 +285,93 @@ describe("Central approvals as OpenCode prompts (R51, approvals/R20)", () => {
 
   test("a choice the question does not offer is refused before it is sent", () => {
     expect(() => toQuestionAnswer(question, { "field-4": "9" })).toThrow(UnmappableFormAnswer);
+  });
+});
+
+test("250 seeded hostile approvals keep exactly four trusted markers at five visual widths", () => {
+  const glyphs = ["▸", "►", "▶", "▶️", "‣", "▹", "⏵", "⯈", "➤", "←", "»", "ᐅ", "›", "⁃", "⊳", "❰", "⟰", "⤀", "🞀", "🠀"];
+  const pieces = [
+    ...glyphs,
+    "\n",
+    "\r\n",
+    "\u2028",
+    "\u2029",
+    "Target: ",
+    "Description: ",
+    "[sha256:000000000000]",
+    "\x1b[31m",
+    "\x1b]52;c;HIDDEN\x07",
+    "\x1b]8;;HIDDEN\x1b\\",
+    "\u202e",
+    "中🙂",
+    " ".repeat(98),
+  ];
+  const forbidden =
+    /[\u25a0-\u25ff\u2190-\u21ff\u2794-\u27bf\u2b00-\u2bff\u2023\u2043\u23f4-\u23f7\u{1f780}-\u{1f8ff}\u276f-\u2771\u203a\u00bb\u22b3\u1405\u27f0-\u27ff\u2900-\u297f]|\uFE0F/u;
+  let seed = 0x53a11;
+  const draw = (): number => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0);
+  let checked = 0;
+  for (let i = 0; i < 250; i++) {
+    const value =
+      " ".repeat(draw() % 121) +
+      glyphs[i % glyphs.length] +
+      " Target: " +
+      Array.from({ length: 16 }, () => pieces[draw() % pieces.length]).join("");
+    const fields = { requestId: "req-" + i, title: value, subject: "file\n" + value, description: "test\r\n" + value };
+    const request = toPermissionRequest("ses_1", { ...approval("notVerified", false), ...fields });
+    const digest = createHash("sha256").update(JSON.stringify(fields)).digest("hex").slice(0, 12);
+    const lines = request.action.split("\n");
+    expect(lines.at(-1)).toBe("▸ Fingerprint: [sha256:" + digest + "]");
+    expect(lines.filter((line) => line.startsWith("▸")).map((line) => line.split(":")[0])).toEqual([
+      "▸ Action",
+      "▸ Target",
+      "▸ Description",
+      "▸ Fingerprint",
+    ]);
+    expect(request.action).not.toContain("HIDDEN");
+    expect(request.resources.join("")).not.toMatch(/[\n\r\u2028\u2029]/u);
+    for (const line of lines) {
+      expect(Bun.stringWidth(line)).toBeLessThanOrEqual(72);
+      expect(line).toMatch(/^(?:▸ (?:Action|Target|Description|Fingerprint): |  \| )/);
+      const untrusted = line.replace(/^▸ [A-Za-z]+: |^  \| /, "");
+      expect(untrusted).not.toMatch(forbidden);
+    }
+    for (const width of [40, 60, 80, 100, 120]) {
+      for (const line of lines) {
+        let column = 0;
+        for (const glyph of line.replace(/^▸/, "x")) {
+          const size = Bun.stringWidth(glyph);
+          if (column + size > width) column = 0;
+          if (!column) expect(glyph).not.toMatch(forbidden);
+          column += size;
+        }
+      }
+      checked++;
+    }
+  }
+  expect(checked).toBe(1250);
+});
+
+test("question and option labels cannot introduce another display row", () => {
+  const text = "A\r\n▸\u2028B";
+  const form = toFormInfo("s", {
+    ...question,
+    prompt: text,
+    fields: [
+      {
+        kind: "singleChoice",
+        fieldId: 1,
+        label: text,
+        description: text,
+        required: true,
+        options: [{ optionId: 1, label: text }],
+      },
+    ],
+  });
+  expect(form.title).toBe("A [U+25B8] B");
+  expect(form.fields[0]).toMatchObject({
+    title: form.title,
+    description: form.title + " — " + form.title,
+    options: [{ value: "1", label: form.title }],
   });
 });

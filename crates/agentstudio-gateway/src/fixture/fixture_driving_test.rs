@@ -145,3 +145,58 @@ async fn a_fork_names_a_new_session_that_reads_under_its_own_id_with_the_parents
     );
     assert!(matches!(unknown, Err(SessionSourceError::Denied)));
 }
+
+#[tokio::test]
+async fn mixed_prompt_records_only_display_labels_and_slash_commands_are_notices() {
+    use agentstudio_gateway_contract::observation_records::{TranscriptEvent, TranscriptItemKind};
+    let source = Arc::new(FixtureSessionSource::from_records(1, vec![]));
+    submit(&source,1,json!({"kind":"autoPrompt","parts":[
+        {"kind":"text","text":"review"},{"kind":"skill","name":"code-review"},
+        {"kind":"fileRef","path":"src/main.rs"},{"kind":"inlineAttachment","name":"image.png","mediaType":"image/png","data":"YQ=="}]})).await;
+    submit(
+        &source,
+        2,
+        json!({"kind":"slashCommand","name":"review-diff","text":"now","parts":[]}),
+    )
+    .await;
+    let (_, records) = source.snapshot().unwrap();
+    let items: Vec<_> = records
+        .iter()
+        .map(|record| match &record.event {
+            TranscriptEvent::ItemStarted { item } => (item.kind, item.text.as_deref().unwrap()),
+            _ => panic!("expected a displayed item"),
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [
+            (
+                TranscriptItemKind::UserMessage,
+                "review\n[skill:code-review]\n[file:src/main.rs]\n[attachment:image.png]"
+            ),
+            (TranscriptItemKind::Notice, "fixture /review-diff")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn pulling_back_a_mixed_prompt_returns_only_composer_text() {
+    let source = Arc::new(FixtureSessionSource::default());
+    submit(
+        &source,
+        1,
+        json!({
+            "kind": "queuePrompt",
+            "parts": [{"kind":"text","text":"check"}, {"kind":"skill","name":"code-review"}]
+        }),
+    )
+    .await;
+
+    let action = queue_change("pullBackQueued", "01900000-0000-7000-8000-000000000001", 1);
+    let ending = submit(&source, 2, action).await;
+
+    assert_eq!(
+        ending["change"]["parts"],
+        json!([{"kind":"text","text":"check"}])
+    );
+}

@@ -6,6 +6,7 @@ pub mod central_session_list;
 mod follow_output_queue;
 pub mod gateway_link_reconnector;
 pub mod gateway_reconnect_plan;
+mod link_command_outbound;
 mod link_command_owner;
 mod link_command_views;
 pub mod link_follow_observations;

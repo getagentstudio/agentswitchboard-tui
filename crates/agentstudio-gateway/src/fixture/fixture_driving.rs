@@ -24,9 +24,7 @@ use agentstudio_gateway_contract::{
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::{
-    FIXTURE_SESSION_ID, FixtureSessionSource, FixtureUpdate, fixture_session, history_id, record,
-};
+use super::{FixtureSessionSource, FixtureUpdate, fixture_session, history_id, record};
 use crate::session::command_requests::{
     DrivingKind, named_command_id, not_taken, parse_command_id, read_body_range_request,
     read_command_request,
@@ -37,13 +35,17 @@ use crate::session::session_source::{DrivingCall, SessionSourceError};
 #[derive(Default)]
 pub(super) struct FixtureCommands(Mutex<BTreeMap<Uuid, (u64, SessionCommandResult)>>);
 
-/// The session's waiting list and the sessions its forks made.
+struct QueuedPrompt {
+    version: u32,
+    display: String,
+    composer: String,
+}
+
+/// Waiting prompts and the child sessions this fixture serves.
 #[derive(Default)]
 pub(super) struct FixtureDrivingState {
-    /// Each waiting prompt by its request id: its version and text.
-    waiting: Mutex<BTreeMap<String, (u32, String)>>,
-    /// Each fork's child session by its session id.
-    forks: Mutex<BTreeMap<String, Arc<FixtureSessionSource>>>,
+    waiting: Mutex<BTreeMap<String, QueuedPrompt>>,
+    children: Mutex<BTreeMap<String, Arc<FixtureSessionSource>>>,
 }
 
 /// What one queue change asks of the waiting entry it names.
@@ -55,23 +57,48 @@ enum QueueChange {
 }
 
 impl FixtureSessionSource {
-    /// The source holding the session `target` names: this one, or a child a fork made.
-    pub(super) fn session_named(
+    /// The source holding the session `target` names: this one, or a child created or forked here.
+    pub(in crate::fixture) fn session_named(
         self: &Arc<Self>,
         target: &SessionRef,
     ) -> Result<Arc<Self>, SessionSourceError> {
         if *target == fixture_session(&self.session_id) {
             return Ok(Arc::clone(self));
         }
-        let forks = self
+        let children = self
             .driving
-            .forks
+            .children
             .lock()
             .map_err(|_| SessionSourceError::Unavailable)?;
-        forks
+        children
             .values()
             .find_map(|child| child.session_named(target).ok())
             .ok_or(SessionSourceError::Denied)
+    }
+
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    pub(in crate::fixture) fn register_child(
+        &self,
+        id: &str,
+        clock: super::ReadClock,
+        assistant: Option<&str>,
+    ) -> Result<(), SessionSourceError> {
+        let mut sessions = self
+            .driving
+            .children
+            .lock()
+            .map_err(|_| SessionSourceError::Unavailable)?;
+        if sessions.contains_key(id) {
+            return Err(SessionSourceError::Denied);
+        }
+        let mut child =
+            Self::from_records(1, Vec::new()).with_timing(super::ReadTiming::default(), clock);
+        child.session_id = id.to_owned();
+        if let Some(message) = assistant {
+            child.append_message(TranscriptItemKind::AgentMessage, message)?;
+        }
+        sessions.insert(id.to_owned(), Arc::new(child));
+        Ok(())
     }
 
     /// Appends one message of `kind` at the next event number and tells every observer.
@@ -195,8 +222,14 @@ impl FixtureSessionSource {
         };
         let (cursor, ending) = match (kind, action_kind) {
             (DrivingKind::Prompt(prompt), "queuePrompt") => {
-                let text = prompt.text.clone().unwrap_or_default();
-                let order = self.enqueue(&id, text)?;
+                let order = self.enqueue(
+                    &id,
+                    QueuedPrompt {
+                        version: 1,
+                        display: display_text(prompt, action),
+                        composer: prompt.text.clone().unwrap_or_default(),
+                    },
+                )?;
                 let cursor =
                     self.append_message(TranscriptItemKind::Notice, "fixture queuePrompt")?;
                 let ending = json!({
@@ -205,8 +238,17 @@ impl FixtureSessionSource {
                 (cursor, ending)
             }
             (DrivingKind::Prompt(prompt), _) => {
-                let text = prompt.text.as_deref().unwrap_or_default();
-                let cursor = self.append_message(TranscriptItemKind::UserMessage, text)?;
+                let text = display_text(prompt, action);
+                let cursor = self.append_message(TranscriptItemKind::UserMessage, &text)?;
+                (cursor, received(cursor))
+            }
+            (_, "slashCommand") => {
+                let name = action
+                    .and_then(|v| v.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let cursor =
+                    self.append_message(TranscriptItemKind::Notice, &format!("fixture /{name}"))?;
                 (cursor, received(cursor))
             }
             (_, "sendQueuedNow") => self.change_queue(action, QueueChange::SendNow)?,
@@ -236,13 +278,13 @@ impl FixtureSessionSource {
     }
 
     /// Puts a prompt in the waiting list at version 1; answers its place in the list.
-    fn enqueue(&self, request_id: &str, text: String) -> Result<usize, SessionSourceError> {
+    fn enqueue(&self, request_id: &str, prompt: QueuedPrompt) -> Result<usize, SessionSourceError> {
         let mut waiting = self
             .driving
             .waiting
             .lock()
             .map_err(|_| SessionSourceError::Unavailable)?;
-        waiting.insert(request_id.to_owned(), (1, text));
+        waiting.insert(request_id.to_owned(), prompt);
         Ok(waiting.len())
     }
 
@@ -268,15 +310,12 @@ impl FixtureSessionSource {
                 .map_err(|_| SessionSourceError::Unavailable)?;
             match waiting.get(target) {
                 None => Err("unknownEntry"),
-                Some((held, _)) if Some(u64::from(*held)) != version => Err("versionMismatch"),
-                Some(_) => Ok(waiting
-                    .remove(target)
-                    .map(|(_, text)| text)
-                    .unwrap_or_default()),
+                Some(held) if Some(u64::from(held.version)) != version => Err("versionMismatch"),
+                Some(_) => waiting.remove(target).ok_or("unknownEntry"),
             }
         };
-        let text = match taken {
-            Ok(text) => text,
+        let prompt = match taken {
+            Ok(prompt) => prompt,
             Err(reason) => {
                 let cursor = self.append_message(
                     TranscriptItemKind::Notice,
@@ -291,7 +330,7 @@ impl FixtureSessionSource {
         };
         let (cursor, changed) = match change {
             QueueChange::SendNow => (
-                self.append_message(TranscriptItemKind::UserMessage, &text)?,
+                self.append_message(TranscriptItemKind::UserMessage, &prompt.display)?,
                 json!({ "kind": "released" }),
             ),
             QueueChange::Delete => (
@@ -300,7 +339,7 @@ impl FixtureSessionSource {
             ),
             QueueChange::PullBack => (
                 self.append_message(TranscriptItemKind::Notice, "fixture pullBackQueued")?,
-                json!({ "kind": "pulledBack", "parts": [{ "kind": "text", "text": text }] }),
+                json!({ "kind": "pulledBack", "parts": [{ "kind": "text", "text": prompt.composer }] }),
             ),
         };
         let ending =
@@ -312,11 +351,11 @@ impl FixtureSessionSource {
     fn fork(&self) -> Result<(Cursor, Value), SessionSourceError> {
         let cursor = self.append_message(TranscriptItemKind::Notice, "fixture forkSession")?;
         let (_, retained) = self.snapshot()?;
-        let session_id = format!("{FIXTURE_SESSION_ID}_fork_{}", cursor.sequence);
+        let session_id = format!("{}_fork_{}", self.session_id, cursor.sequence);
         let mut child = Self::from_records(cursor.sequence, retained);
         child.session_id.clone_from(&session_id);
         self.driving
-            .forks
+            .children
             .lock()
             .map_err(|_| SessionSourceError::Unavailable)?
             .insert(session_id.clone(), Arc::new(child));
@@ -332,6 +371,31 @@ impl FixtureSessionSource {
         });
         Ok((cursor, ending))
     }
+}
+
+/// R53. Append labels in part order. Neither inline bytes nor viewer source metadata are displayed.
+fn display_text(
+    prompt: &crate::session::command_requests::PromptRequest,
+    action: Option<&Value>,
+) -> String {
+    let mut text = prompt.text.clone().unwrap_or_default();
+    let parts = action
+        .and_then(|a| a.get("parts"))
+        .and_then(Value::as_array);
+    for part in parts.into_iter().flatten() {
+        let (label, field) = match part.get("kind").and_then(Value::as_str) {
+            Some("skill") => ("skill", "name"),
+            Some("fileRef") => ("file", "path"),
+            Some("inlineAttachment") => ("attachment", "name"),
+            _ => continue,
+        };
+        let value = part.get(field).and_then(Value::as_str).unwrap_or("unnamed");
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&format!("[{label}:{value}]"));
+    }
+    text
 }
 
 /// The Router's ending for a command it saved as received.

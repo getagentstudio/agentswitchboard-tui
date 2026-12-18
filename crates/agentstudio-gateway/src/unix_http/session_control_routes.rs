@@ -1,0 +1,161 @@
+//! Session discovery, inspection and focus on the Unix gateway.
+use super::{
+    GatewayResponse,
+    tool_response_encoding::{encode_source_error, encode_tool_response, refusal},
+};
+use crate::remote::central_session_list::{CentralListError, CentralSessionListSource};
+use crate::session::{
+    gateway_scope::GatewayScope,
+    page_service::PageService,
+    session_source::{SessionSource, SessionSourceError, SourceReadError},
+};
+use agentstudio_gateway_contract::{
+    local_gateway_wire::{EnvelopeCode, RequestId},
+    session_contract::InspectArguments,
+    session_focus_wire::SessionFocusArguments,
+    session_list_wire::SessionListArguments,
+    session_read_wire::{
+        ORDINARY_PAGE_MESSAGE_LIMIT, PageSelector, ReadPageArguments, SEARCH_HIT_LIMIT,
+        SEARCH_OPEN_MESSAGE_LIMIT, SearchArguments, SearchScope,
+    },
+};
+use tokio_util::sync::CancellationToken;
+
+pub(super) async fn answer_session_control<Source: SessionSource + 'static>(
+    tool: &str,
+    arguments: &str,
+    scope: &GatewayScope,
+    source: &Source,
+    session_list: Option<&dyn CentralSessionListSource>,
+    id: RequestId,
+    cancellation: CancellationToken,
+) -> GatewayResponse {
+    match tool {
+        "provider_session_inspect" => {
+            let Ok(arguments) = serde_json::from_str::<InspectArguments>(arguments) else {
+                return refusal(EnvelopeCode::InvalidFrame);
+            };
+            if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
+                return refusal(EnvelopeCode::ScopeDenied);
+            }
+            eprintln!("gateway-dispatch tool=provider_session_inspect request={id:?}");
+            match source.inspect(arguments).await {
+                Ok(result) => encode_tool_response(id, result, false),
+                Err(error) => encode_source_error(id, error),
+            }
+        }
+        "session_focus" => {
+            let Ok(arguments) = serde_json::from_str::<SessionFocusArguments>(arguments) else {
+                return refusal(EnvelopeCode::InvalidFrame);
+            };
+            if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
+                return refusal(EnvelopeCode::ScopeDenied);
+            }
+            // Switch numbers count from 1: a 0 is no switch the screen made.
+            if arguments.switch_number == 0 {
+                return refusal(EnvelopeCode::InvalidFrame);
+            }
+            eprintln!(
+                "gateway-dispatch tool=session_focus request={id:?} switch={}",
+                arguments.switch_number
+            );
+            match source
+                .switch_focus(arguments.target, arguments.switch_number)
+                .await
+            {
+                Ok(result) => encode_tool_response(id, result, false),
+                Err(error) => encode_source_error(id, error),
+            }
+        }
+        "session_list" => {
+            let Ok(arguments) = serde_json::from_str::<SessionListArguments>(arguments) else {
+                return refusal(EnvelopeCode::InvalidFrame);
+            };
+            if let Some(id) = &arguments.workspace_id
+                && !uuid::Uuid::try_parse(id).is_ok_and(|value| {
+                    value.get_version_num() == 7
+                        && value.get_variant() == uuid::Variant::RFC4122
+                        && value.to_string() == *id
+                })
+            {
+                return refusal(EnvelopeCode::InvalidFrame);
+            }
+            let Some(session_list) = session_list else {
+                return refusal(EnvelopeCode::ScopeDenied);
+            };
+            match session_list
+                .list(arguments.title_filter.as_ref(), cancellation)
+                .await
+            {
+                Ok(reply) => encode_tool_response(
+                    id,
+                    scope.filter_list(reply, arguments.workspace_id.as_deref()),
+                    false,
+                ),
+                Err(CentralListError::Cancelled) => {
+                    encode_source_error(id, SourceReadError::Cancelled)
+                }
+                Err(_) => encode_source_error(id, SessionSourceError::Unavailable),
+            }
+        }
+
+        _ => refusal(EnvelopeCode::ScopeDenied),
+    }
+}
+
+pub(super) async fn answer_search<Source: SessionSource + 'static>(
+    arguments: &str,
+    scope: &GatewayScope,
+    pages: &PageService<Source>,
+    id: RequestId,
+    cancellation: CancellationToken,
+) -> GatewayResponse {
+    let Ok(arguments) = serde_json::from_str::<SearchArguments>(arguments) else {
+        return refusal(EnvelopeCode::InvalidFrame);
+    };
+    let SearchScope::Workspace { endpoint } = &arguments.scope;
+    if !scope.allows_endpoint(endpoint) {
+        return refusal(EnvelopeCode::ScopeDenied);
+    }
+    if !(1..=SEARCH_HIT_LIMIT).contains(&arguments.limit) {
+        return refusal(EnvelopeCode::InvalidFrame);
+    }
+    eprintln!(
+        "gateway-dispatch tool=session_search request={id:?} word_bytes={}",
+        arguments.words.as_str().len()
+    );
+    match pages.search(arguments, scope, cancellation).await {
+        Ok(reply) => encode_tool_response(id, reply, false),
+        Err(error) => encode_source_error(id, error),
+    }
+}
+
+pub(super) async fn answer_page<Source: SessionSource + 'static>(
+    arguments: &str,
+    scope: &GatewayScope,
+    pages: &PageService<Source>,
+    id: RequestId,
+    cancellation: CancellationToken,
+) -> GatewayResponse {
+    let Ok(arguments) = serde_json::from_str::<ReadPageArguments>(arguments) else {
+        return refusal(EnvelopeCode::InvalidFrame);
+    };
+    if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
+        return refusal(EnvelopeCode::ScopeDenied);
+    }
+    let message_ceiling = match arguments.selector {
+        PageSelector::NewestThroughHit { .. } => SEARCH_OPEN_MESSAGE_LIMIT,
+        _ => ORDINARY_PAGE_MESSAGE_LIMIT,
+    };
+    if !(1..=message_ceiling).contains(&arguments.message_limit) || arguments.max_bytes == 0 {
+        return refusal(EnvelopeCode::InvalidFrame);
+    }
+    eprintln!(
+        "gateway-dispatch tool=session_read_page request={id:?} selector={:?} messages={}",
+        arguments.selector, arguments.message_limit
+    );
+    match pages.read_page(arguments, cancellation).await {
+        Ok(reply) => encode_tool_response(id, reply, false),
+        Err(error) => encode_source_error(id, error),
+    }
+}

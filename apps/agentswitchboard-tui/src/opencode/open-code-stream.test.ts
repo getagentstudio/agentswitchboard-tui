@@ -68,25 +68,20 @@ test("sends a pending warning after connected when the subscriber arrives late",
 test("R27: link drop keeps screen SSE stream alive with keepalives + RPC status, while screen-stream loss forces reconnect and reloads all open tabs", async (): Promise<void> => {
   const traces: string[] = [];
   let reconnectCallbacks = 0;
-  const events = new OpenCodeStream(
-    (ev) => traces.push(String(ev.kind)),
-    { directory },
-    [],
-    {
-      keepaliveIntervalMs: 25,
-      onReconnect: () => {
-        reconnectCallbacks += 1;
-        // Reload every open tab on screen-stream reconnect (R27).
-        for (const tabId of ["ses_tab_1", "ses_tab_2"]) {
-          events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", {
-            sessionId: tabId,
-            reason: "screen-stream-reconnected",
-            refreshNow: true,
-          });
-        }
-      },
+  const events = new OpenCodeStream((ev) => traces.push(String(ev.kind)), { directory }, [], {
+    keepaliveIntervalMs: 25,
+    onReconnect: () => {
+      reconnectCallbacks += 1;
+      // Reload every open tab on screen-stream reconnect (R27).
+      for (const tabId of ["ses_tab_1", "ses_tab_2"]) {
+        events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", {
+          sessionId: tabId,
+          reason: "screen-stream-reconnected",
+          refreshNow: true,
+        });
+      }
     },
-  );
+  });
 
   // Open raw SSE stream so we observe keepalive comments and exact stream liveness.
   const firstAbort = new AbortController();
@@ -157,7 +152,8 @@ test("R21: never emits session.text.delta or session.text.ended for an unloaded 
 
 test("F2 (R23 + R21): real gate + real SSE stream emits delta on append and full text on rewrite, non-last part, reconnect, and drops unloaded updates", async (): Promise<void> => {
   const events = new OpenCodeStream((): void => {}, { directory });
-  const gate = new SessionPublicationGate({ now: () => 0,
+  const gate = new SessionPublicationGate({
+    now: () => 0,
     sessionId: "ses_r23",
     sessionTitle: "R23 Live Delta",
     binding: {
@@ -229,11 +225,7 @@ test("F2 (R23 + R21): real gate + real SSE stream emits delta on append and full
   const e1 = await drainOne();
   const e2 = await drainOne();
   const e3 = await drainOne();
-  expect([e1.type, e2.type, e3.type]).toEqual([
-    "session.step.started",
-    "session.text.started",
-    "session.text.ended",
-  ]);
+  expect([e1.type, e2.type, e3.type]).toEqual(["session.step.started", "session.text.started", "session.text.ended"]);
   expect(e3.data.assistantMessageID).toBe("msg_live_1");
   expect(e3.data.text).toBe("Hello");
 
@@ -307,4 +299,22 @@ test("F2 (R23 + R21): real gate + real SSE stream emits delta on append and full
   expect(afterReconnectEv.type).toBe("session.text.ended");
   expect(afterReconnectEv.data.text).toBe("Goodbye world plus!");
   abort.abort();
+});
+
+test("a reused Router message ID on a new tab still retracts its own optimistic echo", async () => {
+  const { PromptEchoRows } = await import("#app/driving/prompt-echo-rows");
+  const echoRows = new PromptEchoRows();
+  const events = new OpenCodeStream(() => {}, { directory }, [], { echoRows });
+  events.publish("ses_a", {
+    kind: "entry",
+    cursor: { epoch: 1n, sequence: 1n },
+    entry: { id: "msg_local", kind: "user", text: "old", created: 1 },
+  });
+  echoRows.expect("ses_b", "msg_optimistic", "new");
+  events.publish("ses_b", {
+    kind: "entry",
+    cursor: { epoch: 1n, sequence: 1n },
+    entry: { id: "msg_local", kind: "user", text: "new", created: 1 },
+  });
+  expect(echoRows.waitingCount("ses_b")).toBe(0);
 });

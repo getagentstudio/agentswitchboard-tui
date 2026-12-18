@@ -65,6 +65,8 @@ impl GatewayScope {
         mut reply: SessionListReply,
         workspace: Option<&str>,
     ) -> SessionListReply {
+        let source_empty = reply.sessions.is_empty();
+        let source_has_workspace_ids = reply.sessions.iter().any(|row| row.workspace_id.is_some());
         reply.sessions.retain(|row| {
             if let Self::Single(target) = self
                 && target.session_id != row.session_id
@@ -76,7 +78,7 @@ impl GatewayScope {
                 .is_none_or(|ep| self.allows_endpoint(ep))
         });
         reply.workspace_filter_applied = workspace.map(|requested| {
-            let available = reply.sessions.iter().any(|row| row.workspace_id.is_some());
+            let available = source_empty || source_has_workspace_ids;
             if available {
                 reply
                     .sessions
