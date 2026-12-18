@@ -40,7 +40,19 @@ if [[ "$(uname -s)" != Darwin ]]; then
   exec "$@"
 fi
 
-readonly CACHE_VERSION="debug-runtime-v2"
+certificate_kind="Developer ID Application"
+if [[ -n "${APPLE_DEV_IDENTITY:-}" ]]; then
+  if [[ "${APPLE_DEV_IDENTITY_ALLOW_UNVERIFIED_OID:-}" != 1 ]]; then
+    echo "Apple Development requires APPLE_DEV_IDENTITY_ALLOW_UNVERIFIED_OID=1 until MC-1a. local-peer-auth requires Developer ID OID 1.2.840.113635.100.6.1.13." >&2
+    exit 1
+  fi
+  certificate_kind="Apple Development"
+fi
+signing_options=runtime
+if [[ "${CARGO_DEBUG_SIGNING_HARD_KILL:-}" == 1 ]]; then
+  signing_options=runtime,hard,kill
+fi
+readonly CACHE_VERSION="debug-v3:${certificate_kind}:${signing_options}"
 readonly DEVELOPER_ID_TEAM="974QD84WVC"
 
 debug_identifier_for() {
@@ -74,10 +86,15 @@ warn_unsigned() {
 # team's signature can carry the same identifier, so the identifier alone proves nothing.
 has_debug_identity() {
   local signature
-  signature="$(codesign -dv "$1" 2>&1)" || return 1
-  grep -qx "Identifier=$2" <<<"${signature}" &&
+  signature="$(codesign -dvvv "$1" 2>&1)" || return 1
+  if [[ "$signing_options" == runtime ]]; then
+    grep -Eq 'flags=0x[0-9a-f]+\(runtime\)' <<<"$signature" || return 1
+  else
+    grep -Eq 'flags=0x[0-9a-f]+\(hard,kill,runtime\)' <<<"$signature" || return 1
+  fi
+  grep -q "^Authority=${certificate_kind}:" <<<"$signature" &&
+    grep -Fxq "Identifier=$2" <<<"${signature}" &&
     grep -qx "TeamIdentifier=${DEVELOPER_ID_TEAM}" <<<"${signature}" &&
-    grep -Eq 'flags=0x[0-9a-f]+\(([^,)]*,)*runtime([,)]|$)' <<<"${signature}" &&
     ! grep -qx "Signature=adhoc" <<<"${signature}" &&
     codesign --verify --strict "$1" 2>/dev/null
 }
@@ -95,7 +112,7 @@ sign_with_debug_identity() {
   # later security writes or hide a failure after the first match.
   signing_identity="$(
     security find-identity -v -p codesigning |
-      awk -v team="(${DEVELOPER_ID_TEAM})\"" '!selected && index($0, "Developer ID Application") && index($0, team) { print $2; selected = 1 }'
+      awk -v kind="$certificate_kind:" -v team="(${DEVELOPER_ID_TEAM})\"" '!selected && index($0, kind) && index($0, team) { print $2; selected = 1 }'
   )"
   if [[ -z "${signing_identity}" ]]; then
     warn_unsigned "${executable}" "no Developer ID identity for team ${DEVELOPER_ID_TEAM}"
@@ -121,7 +138,7 @@ sign_with_debug_identity() {
     return 0
   fi
   # Debug builds skip Apple's timestamp server so signing works offline.
-  if ! signing_output="$(codesign --force --sign "${signing_identity}" --identifier "${debug_identifier}" --options runtime --timestamp=none "${signed_copy}" 2>&1)"; then
+  if ! signing_output="$(codesign --force --sign "${signing_identity}" --identifier "${debug_identifier}" --options "$signing_options" --timestamp=none "${signed_copy}" 2>&1)"; then
     rm -f "${signed_copy}"
     warn_unsigned "${executable}" "codesign failed: ${signing_output}"
     return 0

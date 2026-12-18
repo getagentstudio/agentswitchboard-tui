@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/agentstudio-router-broker",
     "crates/agstui-launcher",
     "crates/local-peer-auth",
     "crates/agentstudio-gateway-contract",
@@ -75,7 +76,7 @@ rustix = { version = "1", features = ["process", "fs"] }
 zeroize = { version = "1", features = ["alloc"] }
 schemars = { version = "1", features = ["derive"] }
 thiserror = "2"
-state-machine-core = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "68bcff9ec61ef34640e74fff2cbcbb2de82a8780" }
+state-machine-core = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "9f6111c1c085bd87b8afd4535fe37011008f3d9c" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "fs", "io-util"] }
 tokio-util = "0.7"
 # M3 link (gw/DEL-03): stock crates.io tokio-quiche, public interfaces only,
@@ -96,24 +97,25 @@ uuid = { version = "1", default-features = false, features = ["std", "v7"] }
 # (sessions/DEL-23), and the Router's session read calls, item payloads and
 # ids served on /mcp/session (mac-cutover/DEL-15), all at one exact revision
 # so the daemon and the Router read the same shapes (M2, D12).
-workspace-capability-ticket = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
-switchboard-session-calls = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
-switchboard-session-payloads = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
-workspace-ids = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
+workspace-capability-ticket = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "9f6111c1c085bd87b8afd4535fe37011008f3d9c" }
+switchboard-session-calls = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "9f6111c1c085bd87b8afd4535fe37011008f3d9c" }
+switchboard-session-payloads = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "9f6111c1c085bd87b8afd4535fe37011008f3d9c" }
+workspace-ids = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "9f6111c1c085bd87b8afd4535fe37011008f3d9c" }
 # Central's link frames (`sessions/DEL-22`, `sessions/DEL-23`): the daemon's
 # Machine-Link ticket authority feed and the gateway's Person-Link calls, at the
 # same revision as the ticket and session crates above.
-central-link-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
+central-link-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "9f6111c1c085bd87b8afd4535fe37011008f3d9c" }
 # The approval request shapes the Person-Link's approval calls carry (`approvals/DEL-01`),
 # named by the gateway's approval source (daemon-gateway-tui `M16`).
-approval-request-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
+approval-request-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "9f6111c1c085bd87b8afd4535fe37011008f3d9c" }
 # The call envelope and the organization and title types those calls name.
-fleet-rpc = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
-fleet-identity-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "e7e85e7c4d0fe1f67a79146583e31959a006b611" }
+fleet-rpc = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "9f6111c1c085bd87b8afd4535fe37011008f3d9c" }
+fleet-identity-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "9f6111c1c085bd87b8afd4535fe37011008f3d9c" }
 # The WebSocket client both Central links ride. TLS (`wss://`) goes through
 # rustls on the aws-lc-rs provider the workspace already carries, with the
-# platform's roots; no ring, no native-tls, no bundled root list.
-tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
+# platform verifier. Its trust sources vary by platform.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "__rustls-tls"] }
+rustls-platform-verifier = "0.7.1"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 
 # Test-only pins shared by every crate's Tier 2 (Hegel) and Tier 3 (Turmoil)

@@ -17,6 +17,9 @@ use workspace_capability_ticket::WorkspaceId;
 /// read it at all.
 pub trait SessionWorkspaceDirectory: Send + Sync + 'static {
     fn workspace_of(&self, session: &SessionRef) -> Option<WorkspaceId>;
+    fn subscribe_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
 }
 
 /// A fixed table of session ids to workspaces.

@@ -20,6 +20,7 @@ allow = [
     # datagram-socket, task-killswitch): the stock QUIC stack D2/D3 chose.
     "BSD-2-Clause",
     "BSD-3-Clause",
+    "CDLA-Permissive-2.0", # webpki-root-certs via rustls-platform-verifier (matches codex-router/deny.toml)
     "ISC",
     "MIT",
     "Unicode-3.0",

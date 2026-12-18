@@ -356,7 +356,13 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
                 ),
                 Err(error) => eprintln!("gateway-session-list-unread reason={error}"),
             }
-            server = server.with_central_session_list(list);
+            server = server
+                .with_central_session_list(list)
+                .with_workspace_ext_source(
+                    crate::remote::person_link_session_create::LinkWorkspaceExtSource(
+                        reader.client.clone(),
+                    ),
+                );
             let (refresh_now, refresh_rings) = mpsc::channel(1);
             let (reload_tx, reload_rx) =
                 watch::channel::<PendingProvider>(std::sync::Mutex::new(None));

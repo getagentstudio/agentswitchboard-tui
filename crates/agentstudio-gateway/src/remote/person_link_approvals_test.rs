@@ -195,21 +195,7 @@ pub(crate) fn central_answers(
                 state
                     .list_bodies
                     .push(serde_json::to_value(&envelope.body).unwrap());
-                let items: Vec<Value> = state
-                    .waiting
-                    .iter()
-                    .filter(|view| {
-                        envelope.body.session_id.as_ref().map(ToString::to_string)
-                            == view["sessionId"].as_str().map(str::to_owned)
-                    })
-                    .map(|view| {
-                        json!({
-                            "requestId": view["requestId"], "sessionId": view["sessionId"],
-                            "kind": view["kind"], "state": { "kind": "waiting" },
-                            "raisedAt": "2026-12-11T10:00:00Z", "deadline": "2026-12-11T11:00:00Z",
-                        })
-                    })
-                    .collect();
+                let items = &state.waiting;
                 let body: ApprovalListReply =
                     serde_json::from_value(json!({ "kind": "page", "items": items, "next": null }))
                         .unwrap();
@@ -325,10 +311,15 @@ async fn list_read_and_decide_round_trip_as_central_frames() {
     // the decide is saved as this person.
     let ApprovalListReply::Page { items, next } = listed;
     assert_eq!(items.len(), 2);
+    assert!(
+        items
+            .iter()
+            .all(|view| view.is_waiting() && view.provider_approval_offer().is_some())
+    );
     assert_eq!(next, None);
     assert_eq!(
         state.lock().unwrap().list_bodies,
-        vec![json!({ "filter": "waiting", "sessionId": CENTRAL_SESSION })]
+        vec![json!({ "filter": "waiting", "sessionId": CENTRAL_SESSION, "limit": 50 })]
     );
     let ApprovalReadReply::Request { view } = read else {
         panic!("not visible");

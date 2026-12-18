@@ -66,3 +66,13 @@ describe("cargo debug signing runner", () => {
     },
   );
 });
+
+test.skipIf(process.platform !== "darwin")("Apple Development requires explicit OID acknowledgement before identity lookup", (): void => {
+  const result = Bun.spawnSync(["bash", runner, "--sign-only"], {
+    env: { PATH: "/usr/bin:/bin", APPLE_DEV_IDENTITY: "1" },
+    stderr: "pipe",
+  });
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("APPLE_DEV_IDENTITY_ALLOW_UNVERIFIED_OID=1");
+  expect(result.stderr.toString()).toContain("1.2.840.113635.100.6.1.13");
+});

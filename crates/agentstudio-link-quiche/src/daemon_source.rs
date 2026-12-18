@@ -112,6 +112,17 @@ pub trait ScriptedSource: Send + 'static {
     ) -> Vec<SourceEvent> {
         self.follow_from_admitted(&follow.session, after, ticket)
     }
+    /// Pass the exact workspace captured at admission, even if the live directory
+    /// has moved on by the time the Router starts the follow.
+    fn follow_in_workspace(
+        &mut self,
+        follow: &FollowKey,
+        after: EventNumber,
+        ticket: Option<&WorkspaceTicketBytes>,
+        _admitted: Option<WorkspaceId>,
+    ) -> Vec<SourceEvent> {
+        self.follow_from_on(follow, after, ticket)
+    }
     /// The follow was stopped by the link: its stream was stopped, cut or
     /// replaced, or its connection closed. A follow the source ended itself
     /// is not reported back.

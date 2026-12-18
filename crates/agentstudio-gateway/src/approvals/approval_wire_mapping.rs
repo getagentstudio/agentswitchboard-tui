@@ -27,7 +27,7 @@ pub const fn allows_always(option: &OfferedOption) -> bool {
 /// The screen's form of a request Central still holds as waiting; `None` once it has ended.
 #[must_use]
 pub fn waiting_approval(view: &RequestView) -> Option<GatewayWaitingApproval> {
-    if !is_waiting(view) {
+    if !view.is_waiting() {
         return None;
     }
     let request_id = view.request_id().to_string();
@@ -36,17 +36,6 @@ pub fn waiting_approval(view: &RequestView) -> Option<GatewayWaitingApproval> {
     }
     view.provider_question_offer()
         .map(|offer| question(request_id, offer))
-}
-
-/// The view's state is not exposed by the protocol crate; its wire form names it.
-fn is_waiting(view: &RequestView) -> bool {
-    serde_json::to_value(view).is_ok_and(|value| {
-        value
-            .get("state")
-            .and_then(|state| state.get("kind"))
-            .and_then(serde_json::Value::as_str)
-            == Some("waiting")
-    })
 }
 
 fn approval(request_id: String, offer: &ApprovalOffer) -> GatewayWaitingApproval {

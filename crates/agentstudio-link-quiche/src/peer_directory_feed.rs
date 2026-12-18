@@ -46,6 +46,20 @@ impl PeerDirectory {
         verdict
     }
 
+    /// Losing a broker subscription invalidates every pin, including after a cursor reset.
+    pub fn reset_subscription(&self) {
+        *self.state() = PeerDirectoryState::new();
+        self.notify();
+    }
+
+    pub(crate) fn current_expiry(&self, pin: &PeerIdentity) -> u64 {
+        match self.state().machine(pin.machine_id()) {
+            Some(MachineFeedState::Ready(peer)) if peer.generation() == pin.generation() => {
+                peer.not_after_unix_ms()
+            }
+            _ => pin.not_after_unix_ms(),
+        }
+    }
     /// Rings every connection's wake: the UTC clock moved past a record's
     /// `not_after`, or anything else the connections must recheck.
     pub fn notify(&self) {

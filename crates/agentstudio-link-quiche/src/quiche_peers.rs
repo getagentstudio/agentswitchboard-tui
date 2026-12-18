@@ -14,15 +14,10 @@ use agentstudio_link_wire::{ConnectionNumber, WorkspaceTicketBytes};
 use futures_util::StreamExt;
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
-#[cfg(any(test, feature = "test-support"))]
-use tokio_quiche::QuicResult;
-use tokio_quiche::metrics::DefaultMetrics;
-#[cfg(any(test, feature = "test-support"))]
-use tokio_quiche::quic::connect_with_config;
-use tokio_quiche::settings::Hooks;
-#[cfg(any(test, feature = "test-support"))]
-use tokio_quiche::socket::Socket;
 use tokio_quiche::{ConnectionParams, listen};
+#[cfg(any(test, feature = "test-support"))]
+use tokio_quiche::{QuicResult, quic::connect_with_config, socket::Socket};
+use tokio_quiche::{metrics::DefaultMetrics, settings::Hooks};
 
 use crate::daemon_authority::DaemonAuthority;
 use crate::daemon_link::{
@@ -218,17 +213,11 @@ impl LinkSide for GatewaySide {
 
     fn next_wake_at(&self) -> Option<agentstudio_link_core::LinkInstant> {
         let link = lock(&self.link).next_deadline();
-        let expiry = self
-            .introduction
-            .as_ref()
-            .filter(|introduction| !introduction.cut)
-            .map(|introduction| {
-                instant_at_unix_ms(&*self.clock, introduction.pin.not_after_unix_ms())
-            });
-        match (link, expiry) {
-            (Some(link), Some(expiry)) => Some(link.min(expiry)),
-            (link, expiry) => link.or(expiry),
-        }
+        let Some(peer) = self.introduction.as_ref().filter(|peer| !peer.cut) else {
+            return link;
+        };
+        let expiry = instant_at_unix_ms(&*self.clock, peer.directory.current_expiry(&peer.pin));
+        Some(link.map_or(expiry, |deadline| deadline.min(expiry)))
     }
 
     fn wanted(&self) -> bool {
@@ -482,10 +471,24 @@ pub async fn start_daemon(
     identity: &MlDsa65DaemonIdentity,
     clock: Arc<dyn LinkClock>,
 ) -> Result<DaemonServer, PeerError> {
-    let hook = DaemonTlsHook::new(identity)?;
     let socket = UdpSocket::bind(bind).await?;
+    start_bound_daemon(socket, profile, handle, identity, clock)
+}
+
+/// Registration proves possession for this socket's actual port before QUIC listens.
+pub fn start_bound_daemon(
+    socket: UdpSocket,
+    profile: WindowProfile,
+    handle: DaemonHandle,
+    identity: &MlDsa65DaemonIdentity,
+    clock: Arc<dyn LinkClock>,
+) -> Result<DaemonServer, PeerError> {
+    let hook = DaemonTlsHook::new(identity)?;
     let local_addr = socket.local_addr()?;
-    let settings = link_quic_settings(profile, LinkEndpointRole::DaemonListener { bind });
+    let settings = link_quic_settings(
+        profile,
+        LinkEndpointRole::DaemonListener { bind: local_addr },
+    );
     let receipt = EffectiveQuicheConfigReceipt::read(profile, &settings);
     let params = ConnectionParams::new_server(
         settings,

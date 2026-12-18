@@ -74,6 +74,7 @@ pub(crate) type Answer =
 pub(crate) enum AfterReply {
     KeepOpen,
     Close,
+    DropCreateReply,
 }
 
 /// A loopback Central for the Person-Link: answers each call with `answer`.
@@ -117,7 +118,7 @@ impl FakePersonCentral {
                         let header = |name| request.headers().get(name);
                         let mut expected =
                             format!("{LINK_SUBPROTOCOL}, bearer.{}", *accepted.lock().unwrap());
-                        if after == AfterReply::Close && !seen.lock().unwrap().is_empty() {
+                        if after != AfterReply::KeepOpen && !seen.lock().unwrap().is_empty() {
                             expected.push_str(".1");
                         }
                         if header(SEC_WEBSOCKET_PROTOCOL).map(HeaderValue::as_bytes)
@@ -157,6 +158,11 @@ impl FakePersonCentral {
                             continue;
                         };
                         heard.lock().unwrap().push((*request).clone());
+                        if after == AfterReply::DropCreateReply
+                            && matches!(&*request, CentralCall::CreateSession(_))
+                        {
+                            return;
+                        }
                         let reply = LinkFrame::Data(DataFrame::CentralCallReply {
                             correlation_id,
                             result: Box::new(answer(&request)),

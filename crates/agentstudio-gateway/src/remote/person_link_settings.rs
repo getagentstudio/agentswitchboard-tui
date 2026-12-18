@@ -229,6 +229,8 @@ pub(crate) fn record_dial_outcome(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CredentialAcquisitionError {
+    #[error("rate-limited")]
+    RateLimited { retry_after_ms: u64 },
     #[error("waiting-for-fresh-credential")]
     WaitingForFreshCredential,
     #[error("already-spent")]

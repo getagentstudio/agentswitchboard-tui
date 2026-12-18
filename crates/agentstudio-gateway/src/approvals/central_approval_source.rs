@@ -1,5 +1,5 @@
 //! Approvals from Central's Person-Link (`R51`): the waiting list for one session is
-//! `listPersonApprovals(waiting, session)` followed by `readPersonApproval` for each item, and an
+//! `listPersonApprovals(waiting, session)`, and an
 //! answer is `decidePersonApproval` as the signed-in person. Nothing crosses the link.
 //!
 //! The screen names a session by its read address on the far Mac; Central's approval calls name
@@ -14,8 +14,7 @@ use agentstudio_gateway_contract::local_approval_wire::{
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use approval_request_protocol::{
-    ApprovalListFilter, ApprovalListReply, ApprovalReadReply, ApprovalRequestId,
-    ApprovalSummaryState, CentralSessionId,
+    ApprovalListFilter, ApprovalListReply, ApprovalReadReply, ApprovalRequestId, CentralSessionId,
 };
 use central_link_protocol::person_link_rpc::PersonSessionSummary;
 use futures_util::future::BoxFuture;
@@ -118,7 +117,7 @@ impl CentralPersonLinkApprovalSource {
         session: &SessionRef,
     ) -> Result<Vec<GatewayWaitingApproval>, ApprovalSourceError> {
         let central_session = self.central_session(session).await?;
-        let mut waiting_ids = Vec::new();
+        let mut waiting = Vec::new();
         let mut cursor = None;
         for _ in 0..MAX_WAITING_PAGES {
             let ApprovalListReply::Page { items, next } = self
@@ -130,28 +129,15 @@ impl CentralPersonLinkApprovalSource {
                 )
                 .await
                 .map_err(unavailable)?;
-            waiting_ids.extend(
+            waiting.extend(
                 items
-                    .into_iter()
-                    .filter(|summary| matches!(summary.state, ApprovalSummaryState::Waiting {}))
-                    .map(|summary| summary.request_id),
+                    .iter()
+                    .filter(|view| view.session_id() == &central_session)
+                    .filter_map(waiting_approval),
             );
             cursor = next;
             if cursor.is_none() {
                 break;
-            }
-        }
-        let mut waiting = Vec::with_capacity(waiting_ids.len());
-        for request_id in waiting_ids {
-            // A request answered or hidden between the list and its read is no longer waiting.
-            match self
-                .client
-                .read_person_approval(request_id)
-                .await
-                .map_err(unavailable)?
-            {
-                ApprovalReadReply::Request { view } => waiting.extend(waiting_approval(&view)),
-                ApprovalReadReply::NotVisible {} => {}
             }
         }
         Ok(waiting)

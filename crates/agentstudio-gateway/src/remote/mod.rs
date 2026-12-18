@@ -1,8 +1,12 @@
 //! The gateway's remote side: what it reads from Central and, through the
 //! link, from the daemon on the session's Mac.
 
+pub mod broker_credential_provider;
+pub mod broker_peer_directory_feed;
+
 pub mod central_person_link;
 pub mod central_session_list;
+mod central_tls;
 mod follow_output_queue;
 pub mod gateway_link_reconnector;
 pub mod gateway_reconnect_plan;
@@ -17,6 +21,7 @@ pub mod link_session_addresses;
 mod link_session_driving;
 pub mod link_session_source;
 pub mod person_link_approvals;
+pub mod person_link_session_create;
 pub mod person_link_session_list;
 pub mod person_link_settings;
 pub mod person_link_ticket_refresh;

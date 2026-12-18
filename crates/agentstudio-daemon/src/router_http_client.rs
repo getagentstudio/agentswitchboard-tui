@@ -11,7 +11,9 @@
 //! content and each follow frame are handed on as received, never re-encoded
 //! (R5).
 
+use agentstudio_router_broker::peer_transport::{BrokerEndpoint, LocalPeerAuthenticator};
 use std::net::SocketAddr;
+use std::{path::PathBuf, sync::Arc};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -270,16 +272,40 @@ fn parse_follow_event(data: &str) -> Result<FollowStreamEvent, RouterCallError> 
 /// Calls the Router at one address.
 #[derive(Clone, Debug)]
 pub struct RouterHttpClient {
-    address: SocketAddr,
+    transport: RouterTransport,
+}
+#[derive(Clone)]
+pub enum RouterTransport {
+    Tcp(SocketAddr),
+    UnixSocket {
+        path: PathBuf,
+        authenticator: Arc<dyn LocalPeerAuthenticator>,
+    },
+}
+impl std::fmt::Debug for RouterTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tcp(addr) => write!(f, "Tcp({addr})"),
+            Self::UnixSocket { .. } => f.write_str("UnixSocket"),
+        }
+    }
 }
 
 impl RouterHttpClient {
     pub fn new(address: SocketAddr) -> Self {
-        Self { address }
+        Self {
+            transport: RouterTransport::Tcp(address),
+        }
     }
 
-    pub fn address(&self) -> SocketAddr {
-        self.address
+    pub fn with_transport(transport: RouterTransport) -> Self {
+        Self { transport }
+    }
+    pub fn address(&self) -> Option<SocketAddr> {
+        match self.transport {
+            RouterTransport::Tcp(address) => Some(address),
+            RouterTransport::UnixSocket { .. } => None,
+        }
     }
 
     /// Calls a unary read tool with `arguments` (the tool's request object).
@@ -397,9 +423,51 @@ impl RouterHttpClient {
         credential: &RouterCredential,
         reader: &ReaderSessionId,
     ) -> Result<(hyper::Response<Incoming>, ConnectionDriver), RouterCallError> {
-        let stream = TcpStream::connect(self.address)
-            .await
-            .map_err(|error| RouterCallError::Unreachable(error.to_string()))?;
+        let unreachable = |error: std::io::Error| RouterCallError::Unreachable(error.to_string());
+        match &self.transport {
+            RouterTransport::Tcp(address) => {
+                let stream = TcpStream::connect(address).await.map_err(unreachable)?;
+                Self::send_on(
+                    stream,
+                    address.to_string(),
+                    request,
+                    body,
+                    credential,
+                    reader,
+                )
+                .await
+            }
+            RouterTransport::UnixSocket {
+                path,
+                authenticator,
+            } => {
+                let socket = BrokerEndpoint {
+                    path: path.clone(),
+                    authenticator: authenticator.clone(),
+                }
+                .connect()
+                .await
+                .map_err(unreachable)?;
+                Self::send_on(
+                    socket,
+                    "localhost".into(),
+                    request,
+                    body,
+                    credential,
+                    reader,
+                )
+                .await
+            }
+        }
+    }
+    async fn send_on(
+        stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        host: String,
+        request: hyper::http::request::Builder,
+        body: Bytes,
+        credential: &RouterCredential,
+        reader: &ReaderSessionId,
+    ) -> Result<(hyper::Response<Incoming>, ConnectionDriver), RouterCallError> {
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .map_err(|error| RouterCallError::Unreachable(error.to_string()))?;
@@ -407,7 +475,7 @@ impl RouterHttpClient {
             let _closed = connection.await;
         }));
         let request = request
-            .header(header::HOST, self.address.to_string())
+            .header(header::HOST, host)
             .header(header::ACCEPT, "application/json, text/event-stream")
             .header(header::AUTHORIZATION, credential.header_value())
             .header("mcp-session-id", reader.as_str())
