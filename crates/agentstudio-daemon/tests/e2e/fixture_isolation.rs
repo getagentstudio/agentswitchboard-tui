@@ -18,8 +18,10 @@ pub fn isolated_path(path: &Path) {
 }
 
 pub fn isolated_config(config: &DaemonCliConfig) {
-    assert!(config.router.ip().is_loopback());
-    assert_ne!(config.router.port(), 19742);
+    assert!(config.router_broker.is_none());
+    let router = config.router.unwrap();
+    assert!(router.ip().is_loopback());
+    assert_ne!(router.port(), 19742);
     for path in [
         &config.cert_pem_path,
         &config.key_pem_path,

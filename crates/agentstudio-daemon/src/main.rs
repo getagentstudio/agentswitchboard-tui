@@ -3,7 +3,7 @@
 //! the ticket authority its config names, bridges admitted reads to the Router, and prints
 //! `daemon-ready addr=<local UDP address>` to stderr once it listens.
 //!
-//! One Machine-Link or Person-Link supplies live authority. Static authority
+//! The Router broker or a direct Central link supplies authority. Static authority
 //! and file workspace bindings are limited to explicitly staged builds.
 //! SIGHUP never switches source, machine, organization or person.
 
@@ -20,7 +20,7 @@ use tokio::sync::watch;
 use agentstudio_daemon::central_machine_link::run_central_machine_link_with_updates;
 use agentstudio_daemon::daemon_bridge_server::{DaemonBridgeConfig, DaemonBridgeServer};
 use agentstudio_daemon::daemon_cli_config::{
-    DaemonAuthoritySource, DaemonSessionWorkspaceSource, read_daemon_config,
+    DaemonAuthoritySource, DaemonLaunchMode, DaemonSessionWorkspaceSource, read_daemon_config,
 };
 use agentstudio_daemon::session_log_workspace_directory::SessionLogWorkspaceDirectory;
 use agentstudio_daemon::session_workspace_directory::{
@@ -181,7 +181,60 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
         key_set,
         fence,
     );
-    let central = match launch.authority {
+    let direct = match launch.mode {
+        DaemonLaunchMode::Direct(settings) => settings,
+        DaemonLaunchMode::RouterBroker(broker) => {
+            use agentstudio_daemon::{
+                broker_peer_registration::DaemonPeerRegistrationClient,
+                daemon_bridge_server::RegisteredDaemonConfig,
+            };
+            use agentstudio_router_broker::peer_transport::{
+                BrokerEndpoint, MacOsPeerAuthenticator,
+            };
+            let paths = broker.socket_paths()?;
+            let registration = DaemonPeerRegistrationClient {
+                endpoint: BrokerEndpoint {
+                    path: paths.broker,
+                    authenticator: Arc::new(MacOsPeerAuthenticator::for_local_client()),
+                },
+                machine_id: uuid::Uuid::from_bytes(*launch.machine_id.as_bytes()),
+                organization_id: uuid::Uuid::from_bytes(*launch.organization_id.as_bytes()),
+            };
+            let stop = async {
+                loop {
+                    tokio::select! {
+                        _ = terminate.recv()=>break,
+                        _ = interrupt.recv()=>break,
+                        _ = hangup.recv()=>match read_daemon_config(&path) {
+                            Ok(next) if next.bind==launch.bind && next.machine_id==launch.machine_id
+                                && next.organization_id==launch.organization_id
+                                && matches!(&next.mode,DaemonLaunchMode::RouterBroker(settings) if settings==&broker) =>
+                                    eprintln!("daemon-reloaded unchanged"),
+                            Ok(_)=>eprintln!("daemon-reload-refused reason=the broker target changed"),
+                            Err(error)=>eprintln!("daemon-reload-refused reason={error}"),
+                        }
+                    }
+                }
+            };
+            let config = RegisteredDaemonConfig {
+                bind: launch.bind,
+                machine_id,
+                authority,
+                profile: WindowProfile::Narrow,
+                controls: NegativeControls::none(),
+            };
+            DaemonBridgeServer::serve_registered_with_ready(
+                config,
+                &identity,
+                registration,
+                stop,
+                |addr| eprintln!("daemon-ready addr={addr}"),
+            )
+            .await?;
+            return Ok(());
+        }
+    };
+    let central = match direct.authority {
         DaemonAuthoritySource::CentralMachineLink(initial) => {
             let (tx, rx) = tokio::sync::watch::channel(initial);
             let feed = FeedTask(tokio::spawn(run_central_machine_link_with_updates(
@@ -199,14 +252,14 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(feature = "staged-authority")]
         DaemonAuthoritySource::ConfigFile { .. } => ActiveFeed::Static,
     };
-    let (workspaces, directory) = ActiveSessionWorkspaces::start(launch.session_workspaces);
+    let (workspaces, directory) = ActiveSessionWorkspaces::start(direct.session_workspaces);
     let daemon = DaemonBridgeServer::start(
         DaemonBridgeConfig {
             bind: launch.bind,
-            router: launch.router,
+            router: direct.router,
             machine_id,
             authority: authority.clone(),
-            serving_generation: launch.serving_generation,
+            serving_generation: direct.serving_generation,
             directory,
             clock,
             profile: WindowProfile::Narrow,
@@ -218,7 +271,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = launch.peer_public_key_out {
         let diagnostic = agentstudio_daemon::peer_diagnostic::PeerDiagnostic::for_listener(
             daemon.address,
-            launch.serving_generation,
+            direct.serving_generation,
             uuid::Uuid::from_bytes(*launch.machine_id.as_bytes()),
             uuid::Uuid::from_bytes(*launch.organization_id.as_bytes()),
             &identity,
@@ -231,13 +284,19 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         tokio::select! {
             _ = hangup.recv() => match read_daemon_config(&path) {
-                Ok(next) => match (&central, next.authority) {
+                Ok(next) => {
+                    let DaemonLaunchMode::Direct(settings)=next.mode else {
+                        eprintln!("daemon-reload-refused reason=the authority source changed");
+                        continue;
+                    };
+                    let next_workspaces=settings.session_workspaces;
+                    match (&central, settings.authority) {
                     (ActiveFeed::Person(initial,tx,_task),DaemonAuthoritySource::CentralPersonAuthorityLink(settings))=>{
                         if initial!=&settings || next.machine_id!=launch.machine_id || next.organization_id!=launch.organization_id {
                             eprintln!("daemon-reload-refused reason=the central link target changed");
                             continue;
                         }
-                        if let Err(reason)=workspaces.reload(next.session_workspaces){
+                        if let Err(reason)=workspaces.reload(next_workspaces){
                             eprintln!("daemon-reload-refused reason={reason}");
                             continue;
                         }
@@ -252,7 +311,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
                             eprintln!("daemon-reload-refused reason=the central link target changed");
                             continue;
                         }
-                        let sessions = match workspaces.reload(next.session_workspaces) {
+                        let sessions = match workspaces.reload(next_workspaces) {
                             Ok(replaced) => replaced,
                             Err(reason) => {
                                 eprintln!("daemon-reload-refused reason={reason}");
@@ -277,7 +336,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
                             eprintln!("daemon-reload-refused reason=the central link target changed");
                             continue;
                         }
-                        let changed = match workspaces.reload(next.session_workspaces) {
+                        let changed = match workspaces.reload(next_workspaces) {
                             Ok(true) => "fences-and-sessions",
                             Ok(false) => "fences",
                             Err(reason) => {
@@ -291,7 +350,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
                         eprintln!("daemon-reloaded {changed}");
                     }
                     _ => eprintln!("daemon-reload-refused reason=the authority source changed"),
-                },
+                }},
                 Err(error) => eprintln!("daemon-reload-refused reason={error}"),
             },
             _ = terminate.recv() => break,

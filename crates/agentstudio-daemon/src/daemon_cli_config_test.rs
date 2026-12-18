@@ -22,7 +22,8 @@ fn one_key() -> String {
 fn config() -> DaemonCliConfig {
     DaemonCliConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
-        router: "127.0.0.1:4100".parse().unwrap(),
+        router: Some("127.0.0.1:4100".parse().unwrap()),
+        router_broker: None,
         machine_id: v7(0x41, 0),
         organization_id: v7(0x31, 0),
         serving_generation: 3,
@@ -76,13 +77,20 @@ fn central_link_config() -> DaemonCliConfig {
 /// The file's static authority, or the case fails.
 #[cfg(feature = "staged-authority")]
 fn static_authority(launch: &DaemonLaunch) -> (&ValidatedTicketKeySet, &AuthorityFenceState) {
-    match &launch.authority {
+    match &direct(launch).authority {
         DaemonAuthoritySource::ConfigFile { key_set, fence } => (key_set, fence),
         DaemonAuthoritySource::CentralMachineLink(_)
         | DaemonAuthoritySource::CentralPersonAuthorityLink(_) => {
             panic!("not the file's authority")
         }
     }
+}
+
+fn direct(launch: &DaemonLaunch) -> &DirectDaemonSettings {
+    let DaemonLaunchMode::Direct(settings) = &launch.mode else {
+        panic!("expected direct launch")
+    };
+    settings
 }
 
 fn text(config: &DaemonCliConfig) -> String {
@@ -118,14 +126,15 @@ fn a_whole_config_maps_field_for_field_onto_the_daemons_authority() {
     assert_eq!(key_set.generation(), 9);
     assert_eq!(key_set.len(), 1);
     assert_eq!(launch.machine_text(), v7(0x41, 0).hyphenated().to_string());
-    assert_eq!(launch.serving_generation, 3);
+    assert_eq!(direct(&launch).serving_generation, 3);
     assert_eq!(launch.utc_origin_unix_ms, Some(1_796_691_000_000));
     let session = agentstudio_link_wire::SessionRef {
         session_id: "s-forty".to_owned(),
         history: 1,
     };
     use crate::session_workspace_directory::SessionWorkspaceDirectory as _;
-    let DaemonSessionWorkspaceSource::ConfigSessions(table) = launch.session_workspaces else {
+    let DaemonSessionWorkspaceSource::ConfigSessions(table) = &direct(&launch).session_workspaces
+    else {
         panic!("expected the config's session table");
     };
     assert_eq!(table.workspace_of(&session), Some(workspace));
@@ -142,7 +151,7 @@ fn a_central_link_config_starts_the_daemon_fenced_and_names_its_link() {
     assert!(key_set.is_empty());
     assert_eq!(fence.feed_epoch, None);
     assert_eq!(fence.daemon_identity_generation, 3);
-    let DaemonAuthoritySource::CentralMachineLink(settings) = &launch.authority else {
+    let DaemonAuthoritySource::CentralMachineLink(settings) = &direct(&launch).authority else {
         panic!("not Central's link");
     };
     assert_eq!(
@@ -222,7 +231,7 @@ fn session_log_accepts_an_omitted_table() {
     value["session_log_path"] = "/router/session-log.sqlite".into();
 
     let launch = parse_daemon_config(&value.to_string()).unwrap();
-    assert!(matches!(launch.session_workspaces,
+    assert!(matches!(&direct(&launch).session_workspaces,
         DaemonSessionWorkspaceSource::SessionLog(path) if path == Path::new("/router/session-log.sqlite")));
 }
 
@@ -366,7 +375,8 @@ fn person_feed_starts_fenced_and_requires_exactly_one_source_and_a_canonical_sco
     let (keys, fence) = launch.starting_authority().unwrap();
     assert!(keys.is_empty());
     assert_eq!(fence.feed_epoch, None);
-    let DaemonAuthoritySource::CentralPersonAuthorityLink(settings) = launch.authority else {
+    let DaemonAuthoritySource::CentralPersonAuthorityLink(settings) = &direct(&launch).authority
+    else {
         panic!()
     };
     assert_eq!(settings.person_id.as_bytes(), v7(0x21, 0).as_bytes());
@@ -409,7 +419,9 @@ fn default_build_rejects_all_file_authority_and_has_no_session_bindings() {
     use crate::session_workspace_directory::SessionWorkspaceDirectory as _;
     let mut input = person_config();
     let launch = parse_daemon_config(&text(&input)).unwrap();
-    let DaemonSessionWorkspaceSource::ConfigSessions(directory) = launch.session_workspaces else {
+    let DaemonSessionWorkspaceSource::ConfigSessions(directory) =
+        &direct(&launch).session_workspaces
+    else {
         panic!()
     };
     assert_eq!(
@@ -465,4 +477,70 @@ fn only_loopback_is_available_before_retry_validation() {
     }
     input.bind = "[::1]:9000".parse().unwrap();
     assert!(parse_daemon_config(&text(&input)).is_ok());
+}
+
+#[test]
+fn broker_launch_starts_fenced_and_refuses_competing_sources() {
+    let value = serde_json::json!({
+        "bind":"127.0.0.1:0", "machine_id":v7(0x41,0), "organization_id":v7(0x31,0),
+        "router_broker":{}
+    });
+    let parse = |input: &serde_json::Value| parse_daemon_config(&input.to_string());
+    let launch = parse(&value).unwrap();
+    let (keys, fence) = launch.starting_authority().unwrap();
+    assert!(keys.is_empty());
+    assert_eq!(fence.feed_epoch, None);
+    assert_eq!(fence.daemon_identity_generation, 0);
+    let mut sources = serde_json::to_value(config()).unwrap();
+    sources["central_authority_link"] =
+        serde_json::to_value(central_link_config().central_authority_link).unwrap();
+    sources["central_person_authority_link"] =
+        serde_json::to_value(person_config().central_person_authority_link).unwrap();
+    sources["session_log_path"] = "/private/log".into();
+    for field in [
+        "router",
+        "central_authority_link",
+        "central_person_authority_link",
+        "key_set_generation",
+        "verifying_keys",
+        "authority_fence",
+        "sessions",
+        "session_log_path",
+        "serving_generation",
+    ] {
+        let mut input = value.clone();
+        input[field] = sources[field].clone();
+        let expected = match field {
+            "router" => DaemonConfigError::RouterSourceAmbiguous,
+            "serving_generation" => DaemonConfigError::BrokerGenerationConflict,
+            _ => DaemonConfigError::AuthoritySourceAmbiguous,
+        };
+        assert_eq!(
+            std::mem::discriminant(&parse(&input).unwrap_err()),
+            std::mem::discriminant(&expected),
+            "{field}"
+        );
+    }
+    let mut input = value.clone();
+    input["router_broker"] = serde_json::Value::Null;
+    assert!(matches!(
+        parse(&input),
+        Err(DaemonConfigError::RouterSourceAmbiguous)
+    ));
+    input = value.clone();
+    input["bind"] = "0.0.0.0:0".into();
+    assert!(matches!(
+        parse(&input),
+        Err(DaemonConfigError::NonLoopbackBindRefused)
+    ));
+    for field in ["machine_id", "organization_id"] {
+        input = value.clone();
+        input[field] = Uuid::nil().to_string().into();
+        assert!(matches!(parse(&input), Err(DaemonConfigError::NotUuidV7{field:f}) if f==field));
+    }
+    input = value;
+    input["router_broker"]["router_root"] = "/tmp/debug".into();
+    assert_eq!(parse(&input).is_ok(), cfg!(debug_assertions));
+    input["router_broker"]["router_root"] = "relative".into();
+    assert!(parse(&input).is_err());
 }

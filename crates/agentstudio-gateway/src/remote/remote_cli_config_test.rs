@@ -28,7 +28,8 @@ fn config() -> RemoteLinkConfig {
             endpoint_id: "far-mac-0051".to_owned(),
         },
         machine_id: v7(0x41),
-        peer: PeerRecordConfig {
+        router_broker: None,
+        peer: Some(PeerRecordConfig {
             address: "127.0.0.1:4433".parse().unwrap(),
             public_key_base64: base64::engine::general_purpose::STANDARD.encode([9_u8; 1952]),
             identity_key_id: v7(0x51),
@@ -36,7 +37,7 @@ fn config() -> RemoteLinkConfig {
             machine_id: v7(0x41),
             organization_id: v7(0x31),
             not_after_unix_ms: 1_796_694_600_000,
-        },
+        }),
         workspace_ticket: Some(WorkspaceTicketText(TICKET.to_owned())),
         central_person_link: None,
         central_session_list: Some("127.0.0.1:4200".parse().unwrap()),
@@ -66,7 +67,8 @@ fn central_config() -> RemoteLinkConfig {
 fn config_ticket(launch: &RemoteLinkLaunch) -> &WorkspaceTicketBytes {
     match &launch.ticket_source {
         GatewayTicketSource::ConfigFile(ticket) => ticket,
-        GatewayTicketSource::CentralPersonLink { .. } => panic!("not the config's ticket"),
+        GatewayTicketSource::BrokerPersonLink { .. }
+        | GatewayTicketSource::CentralPersonLink { .. } => panic!("not the config's ticket"),
     }
 }
 
@@ -80,10 +82,13 @@ fn a_whole_config_maps_onto_the_record_the_ticket_and_the_readable_sessions() {
     let launch = parse_remote_link_config(&text(&config())).unwrap();
 
     // Assert
-    assert_eq!(launch.peer.address, "127.0.0.1:4433".parse().unwrap());
-    assert_eq!(launch.peer.public_key, vec![9_u8; 1952]);
-    assert_eq!(launch.peer.generation, 2);
-    assert_eq!(launch.peer.not_after_unix_ms, 1_796_694_600_000);
+    let GatewayPeerSource::Static(peer) = &launch.peer_source else {
+        panic!("missing static peer")
+    };
+    assert_eq!(peer.address, "127.0.0.1:4433".parse().unwrap());
+    assert_eq!(peer.public_key, vec![9_u8; 1952]);
+    assert_eq!(peer.generation, 2);
+    assert_eq!(peer.not_after_unix_ms, 1_796_694_600_000);
     assert_eq!(launch.machine_id.as_bytes(), v7(0x41).as_bytes());
     assert_eq!(config_ticket(&launch).as_bytes(), TICKET.as_bytes());
     assert_eq!(launch.endpoint.endpoint_id, "far-mac-0051");
@@ -238,9 +243,10 @@ fn a_relative_socket_or_config_path_is_refused() {
 fn a_peer_record_that_is_not_a_daemon_identity_is_refused() {
     // Arrange: a key one byte short, and a v4 machine id in the record.
     let mut short = config();
-    short.peer.public_key_base64 = base64::engine::general_purpose::STANDARD.encode([9_u8; 1951]);
+    short.peer.as_mut().unwrap().public_key_base64 =
+        base64::engine::general_purpose::STANDARD.encode([9_u8; 1951]);
     let mut v4_machine = config();
-    v4_machine.peer.machine_id =
+    v4_machine.peer.as_mut().unwrap().machine_id =
         Uuid::from_bytes([0x11, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 0]);
 
     // Act

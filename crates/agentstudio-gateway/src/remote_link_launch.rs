@@ -16,9 +16,13 @@
 //! It serves nothing until the daemon accepted the ticket: a dial the handshake refuses (a
 //! record whose key the far end does not hold, R40) or a refused ticket ends the process
 //! with an error and no socket. After loss the gateway keeps serving its socket and retries
-//! through the latest introduction. `SIGHUP` may replace the peer for the original target.
+//! through the latest introduction. Only a staged pin can be replaced by SIGHUP.
+//! Broker peers follow the subscription for the life of the gateway.
 //! `SIGTERM` and `SIGINT` stop serving. Logs name events, never the ticket or bearer.
 
+#[path = "remote_broker_launch.rs"]
+mod remote_broker_launch;
+use remote_broker_launch::BrokerLaunch;
 use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
@@ -45,10 +49,13 @@ use crate::remote::gateway_reconnect_plan::{
 use crate::remote::link_session_addresses::{LinkSessionAddresses as _, ReplaceableLinkSessions};
 use crate::remote::link_session_source::LinkSessionSource;
 use crate::remote::person_link_session_list::PersonLinkSessionList;
-use crate::remote::person_link_settings::{PersonLinkUrl, PersonUpgradeCredentialProvider};
+use crate::remote::person_link_settings::{
+    PersonLinkSettings, PersonLinkUrl, PersonUpgradeCredentialProvider,
+};
 use crate::remote::person_link_ticket_refresh::{TicketScope, keep_ticket_fresh};
 use crate::remote::remote_cli_config::{
-    GatewayTicketSource, RemoteLinkConfigError, RemoteLinkLaunch, read_remote_link_config,
+    GatewayPeerSource, GatewayTicketSource, RemoteLinkConfigError, RemoteLinkLaunch,
+    RouterBrokerGatewayConfig, read_remote_link_config,
 };
 use crate::session::page_service::ReadLimits;
 use crate::unix_http::unix_gateway_server::GatewayServer;
@@ -73,6 +80,14 @@ enum ReloadRefusal {
     Peer(#[from] PeerReloadRefusal),
     #[error("gateway-reload-refused reason=the peer record was refused ({0})")]
     Directory(#[from] FeedApplyRefusal),
+}
+
+enum ActivePeer {
+    Static(Box<LivePeer>),
+    Broker {
+        broker: RouterBrokerGatewayConfig,
+        _feed: OwnedTask,
+    },
 }
 
 struct LivePeer {
@@ -138,11 +153,27 @@ impl TicketMode<CentralRefresh> {
     fn reload(
         &self,
         source: GatewayTicketSource,
-        peer: PeerIdentityRecord,
-        live_peer: &mut LivePeer,
+        peer: GatewayPeerSource,
+        live_peer: &mut ActivePeer,
         gateway: &GatewayHandle,
         wake: &watch::Sender<u64>,
     ) -> Result<(), ReloadRefusal> {
+        let (live_peer, peer) = match (live_peer, peer) {
+            (ActivePeer::Static(live), GatewayPeerSource::Static(peer)) => (live, peer),
+            (ActivePeer::Broker { broker, .. }, GatewayPeerSource::RouterBroker(next))
+                if *broker == next =>
+            {
+                return match (self, source) {
+                    (Self::Central(refresh), GatewayTicketSource::BrokerPersonLink { url, .. })
+                        if url == refresh.url =>
+                    {
+                        Ok(())
+                    }
+                    _ => Err(ReloadRefusal::CentralTarget),
+                };
+            }
+            _ => return Err(ReloadRefusal::CentralTarget),
+        };
         match (self, source) {
             (Self::Central(refresh), GatewayTicketSource::CentralPersonLink { settings, .. }) => {
                 if settings.url != refresh.url {
@@ -198,57 +229,94 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         routes,
         peer_auth,
         machine_id,
-        peer,
+        peer_source,
         ticket_source,
         central_session_list,
         sessions,
         ..
     } = launch;
-    let (ticket, mode, reconnect_tickets) = match ticket_source {
-        GatewayTicketSource::ConfigFile(ticket) => {
-            let (tx, rx) = watch::channel(ticket.clone());
-            (
-                ticket,
-                TicketMode::ConfigFile(tx),
-                ReconnectTicketSource::ConfigFile(rx),
-            )
-        }
-        GatewayTicketSource::CentralPersonLink {
-            settings,
+    let central_ticket = async |settings: PersonLinkSettings, workspace_ids| {
+        let url = settings.url.clone();
+        let client = Arc::new(CentralPersonLinkClient::new(settings, clock.clone()));
+        let scope = TicketScope {
+            machine_id: central_machine_id.clone(),
             workspace_ids,
-        } => {
-            let url = settings.url.clone();
-            let client = Arc::new(CentralPersonLinkClient::new(settings, clock.clone()));
-            let scope = TicketScope {
-                machine_id: central_machine_id.clone(),
+        };
+        let issued = match client
+            .issue_machine_capability_ticket(scope.machine_id.clone(), scope.workspace_ids.clone())
+            .await
+        {
+            Ok(issued) => issued,
+            Err(error) => {
+                eprintln!("gateway-link-refused stage=central reason={error}");
+                return Err("Central issued no workspace ticket");
+            }
+        };
+        eprintln!("gateway-central-ticket-issued");
+        let reader = CentralReader {
+            client,
+            url,
+            scope,
+            expires_at_ms: issued.expires_at_ms,
+        };
+        let tickets = ReconnectTicketSource::Central {
+            client: reader.client.clone(),
+            scope: reader.scope.clone(),
+        };
+        Ok((issued.ticket, TicketMode::Central(reader), tickets))
+    };
+    let directory = PeerDirectory::new();
+    let (mut live_peer, (ticket, mode, reconnect_tickets)) = match (peer_source, ticket_source) {
+        (
+            GatewayPeerSource::RouterBroker(target),
+            GatewayTicketSource::BrokerPersonLink {
+                broker,
+                url,
                 workspace_ids,
+            },
+        ) if target == broker => {
+            let (launch, settings) =
+                BrokerLaunch::prepare(&broker, url, machine_id, clock.clone())?;
+            let tickets = central_ticket(settings, workspace_ids).await?;
+            let live = ActivePeer::Broker {
+                broker,
+                _feed: launch.subscribe(&directory).await?,
             };
-            let issued = match client
-                .issue_machine_capability_ticket(
-                    scope.machine_id.clone(),
-                    scope.workspace_ids.clone(),
-                )
-                .await
-            {
-                Ok(issued) => issued,
-                Err(error) => {
-                    eprintln!("gateway-link-refused stage=central reason={error}");
-                    return Err("Central issued no workspace ticket".into());
+            (live, tickets)
+        }
+        (GatewayPeerSource::Static(peer), source) => {
+            let tickets = match source {
+                GatewayTicketSource::ConfigFile(ticket) => {
+                    let (tx, rx) = watch::channel(ticket.clone());
+                    (
+                        ticket,
+                        TicketMode::ConfigFile(tx),
+                        ReconnectTicketSource::ConfigFile(rx),
+                    )
+                }
+                GatewayTicketSource::CentralPersonLink {
+                    settings,
+                    workspace_ids,
+                } => central_ticket(settings, workspace_ids).await?,
+                GatewayTicketSource::BrokerPersonLink { .. } => {
+                    return Err("broker ticket with file pin".into());
                 }
             };
-            eprintln!("gateway-central-ticket-issued");
-            let reader = CentralReader {
-                client,
-                url,
-                scope,
-                expires_at_ms: issued.expires_at_ms,
-            };
-            let tickets = ReconnectTicketSource::Central {
-                client: reader.client.clone(),
-                scope: reader.scope.clone(),
-            };
-            (issued.ticket, TicketMode::Central(reader), tickets)
+            directory
+                .apply(DirectoryFeedEvent::Snapshot {
+                    cursor: 1,
+                    records: vec![peer.clone()],
+                })
+                .map_err(|refusal| format!("the peer record was refused: {refusal:?}"))?;
+            let live = ActivePeer::Static(Box::new(LivePeer {
+                initial: peer.clone(),
+                current: peer,
+                cursor: 1,
+                directory: directory.clone(),
+            }));
+            (live, tickets)
         }
+        _ => return Err("inconsistent peer and ticket sources".into()),
     };
 
     let (gateway, outputs) = GatewayHandle::new(clock.clone(), NegativeControls::none());
@@ -263,19 +331,6 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         first_answer,
         events,
     )));
-    let directory = PeerDirectory::new();
-    directory
-        .apply(DirectoryFeedEvent::Snapshot {
-            cursor: 1,
-            records: vec![peer.clone()],
-        })
-        .map_err(|refusal| format!("the peer record was refused: {refusal:?}"))?;
-    let mut live_peer = LivePeer {
-        initial: peer.clone(),
-        current: peer,
-        cursor: 1,
-        directory: directory.clone(),
-    };
     let initial_connection = match connect_gateway_introduced(
         &gateway,
         &directory,
@@ -429,7 +484,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
                     continue;
                 }
                 if let Err(refusal) = refresh.reload(
-                    next.ticket_source, next.peer, &mut live_peer, &gateway, &reconnect_wake,
+                    next.ticket_source, next.peer_source, &mut live_peer, &gateway, &reconnect_wake,
                 ) {
                     eprintln!("{refusal}");
                 }

@@ -145,7 +145,8 @@ impl CentralFeedsScene {
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let daemon_config = DaemonCliConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
-            router: router.address,
+            router: Some(router.address),
+            router_broker: None,
             machine_id: uuid_of(*central.machine.as_bytes()),
             organization_id: uuid_of(*central.organization.as_bytes()),
             serving_generation: 1,
@@ -231,7 +232,8 @@ impl CentralFeedsScene {
                 endpoint_id: endpoint.endpoint_id,
             },
             machine_id: uuid_of(*central.machine.as_bytes()),
-            peer: peer_config(&central.record(
+            router_broker: None,
+            peer: Some(peer_config(&central.record(
                 &crate::signed_process::diagnostic_key(
                     directory.path(),
                     daemon_address,
@@ -240,7 +242,7 @@ impl CentralFeedsScene {
                 ),
                 1,
                 daemon_address,
-            )),
+            ))),
             workspace_ticket: None,
             central_person_link: Some(CentralPersonLinkConfig {
                 url: feeds.person_link_url(&central),
@@ -293,7 +295,7 @@ impl CentralFeedsScene {
     }
 
     pub fn gateway_peer(&self) -> PeerRecordConfig {
-        self.gateway_config.peer.clone()
+        self.gateway_config.peer.clone().unwrap()
     }
 
     /// The first daemon has exited. Give its successor a separate Router call record,
@@ -307,7 +309,7 @@ impl CentralFeedsScene {
             self.guard,
         )
         .await;
-        self.daemon_config.router = self.router.address;
+        self.daemon_config.router = Some(self.router.address);
         crate::fixture_isolation::isolated_config(&self.daemon_config);
         replace_json(&self.daemon_config_path, &self.daemon_config);
         let (mut daemon, address) = launch_daemon(&self.daemon_config_path, &self.guard).await;
@@ -319,15 +321,15 @@ impl CentralFeedsScene {
     }
 
     pub async fn restart_same_address_new_ephemeral_key(&mut self) -> PeerRecordConfig {
-        self.daemon_config.bind = self.gateway_config.peer.address;
+        self.daemon_config.bind = self.gateway_peer().address;
         let replacement = self.launch_generation_two().await;
-        assert_eq!(replacement.address, self.gateway_config.peer.address);
+        assert_eq!(replacement.address, self.gateway_peer().address);
         replacement
     }
 
     pub async fn restart_rotated_peer(&mut self) -> PeerRecordConfig {
         // Reserve the old port until the OS assigns the replacement its ephemeral port.
-        let previous = UdpSocket::bind(self.gateway_config.peer.address).unwrap();
+        let previous = UdpSocket::bind(self.gateway_peer().address).unwrap();
         let replacement = self.launch_generation_two().await;
         assert_ne!(
             replacement.address.port(),
@@ -349,7 +351,7 @@ impl CentralFeedsScene {
             2,
             address,
         ));
-        assert!(replacement.public_key_base64 != self.gateway_config.peer.public_key_base64);
+        assert!(replacement.public_key_base64 != self.gateway_peer().public_key_base64);
         replacement
     }
 

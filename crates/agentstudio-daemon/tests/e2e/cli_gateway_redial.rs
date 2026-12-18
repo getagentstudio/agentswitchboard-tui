@@ -140,7 +140,7 @@ async fn assert_target_changes_refused(scene: &mut CentralFeedsScene) {
         (
             "gateway-reload-refused reason=the machine id changed",
             |config| {
-                config.machine_id = config.peer.identity_key_id;
+                config.machine_id = config.peer.as_ref().unwrap().identity_key_id;
             },
         ),
         (
@@ -160,7 +160,7 @@ async fn assert_target_changes_refused(scene: &mut CentralFeedsScene) {
     let guard = scene.guard;
     for (reason, change) in cases {
         scene.propose_gateway_reload(|config| {
-            config.peer.generation = 3;
+            config.peer.as_mut().unwrap().generation = 3;
             change(config);
         });
         scene.gateway().line_starting(reason, &guard).await;
@@ -190,7 +190,7 @@ async fn cli_gateway_redials_after_daemon_peer_rotation_and_refuses_generation_r
     let rotated = scene.restart_rotated_peer().await;
     assert_ne!(rotated.address.port(), original.address.port());
     assert!(rotated.public_key_base64 != original.public_key_base64);
-    scene.propose_gateway_reload(|config| config.peer = rotated.clone());
+    scene.propose_gateway_reload(|config| config.peer = Some(rotated.clone()));
     scene
         .gateway()
         .line_starting("gateway-peer-reloaded generation=2", &guard)
@@ -271,7 +271,7 @@ async fn cli_gateway_refuses_restarted_daemon_new_ephemeral_key_until_peer_pin_r
             || line.starts_with("gateway-peer-reloaded")
     }));
 
-    scene.propose_gateway_reload(|config| config.peer = rotated.clone());
+    scene.propose_gateway_reload(|config| config.peer = Some(rotated.clone()));
     scene
         .gateway()
         .line_starting("gateway-peer-reloaded generation=2", &guard)

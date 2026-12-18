@@ -143,11 +143,12 @@ async fn unconfigured_person_feed_listens_but_rejects_a_real_gateway_ticket() {
             endpoint_id: endpoint.endpoint_id,
         },
         machine_id: uuid::Uuid::from_bytes(*central.machine.as_bytes()),
-        peer: peer_config(&central.record(
+        router_broker: None,
+        peer: Some(peer_config(&central.record(
             &crate::signed_process::diagnostic_key(dir, address, 1, &central),
             1,
             address,
-        )),
+        ))),
         workspace_ticket: Some(WorkspaceTicketText(
             String::from_utf8(ticket.as_bytes().to_vec()).unwrap(),
         )),
