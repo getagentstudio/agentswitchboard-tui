@@ -48,7 +48,10 @@ jobs:
           set -euo pipefail
           mkdir bundle
           plist="$RUNNER_TEMP/jit.plist"
-          printf '%s\n' '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>' > "$plist"
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+            '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>' > "$plist"
           sign_binary() {
             set -euo pipefail
             local file="bundle/$1" id="dev.shravansunder.$1" receipt hash
@@ -60,7 +63,11 @@ jobs:
             grep -Fxq 'TeamIdentifier=974QD84WVC' <<< "$receipt"
             grep -q '^Authority=Developer ID Application:' <<< "$receipt"
             grep -Eq 'flags=.*hard.*kill.*runtime' <<< "$receipt"
-            codesign -d --entitlements - "$file" > "$RUNNER_TEMP/actual.plist"
+            codesign -d --xml --entitlements - "$file" > "$RUNNER_TEMP/actual.plist" 2> "$RUNNER_TEMP/entitlements.log"
+            if grep -qi 'invalid entitlements blob' "$RUNNER_TEMP/entitlements.log"; then
+              cat "$RUNNER_TEMP/entitlements.log" >&2
+              return 1
+            fi
             if [[ "$file" = bundle/agstui-ui ]]; then
               plutil -convert json -o - "$RUNNER_TEMP/actual.plist" | jq -e '. == {"com.apple.security.cs.allow-jit":true}' >&2
             elif [[ -s "$RUNNER_TEMP/actual.plist" ]]; then

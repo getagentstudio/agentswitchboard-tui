@@ -73,7 +73,7 @@ pub struct RouterReadBridge {
     directory: Arc<dyn SessionWorkspaceDirectory>,
     daemon: DaemonSlot,
     reads: HashMap<ReadKey, AbortHandle>,
-    follows: HashMap<FollowKey, AbortHandle>,
+    follows: HashMap<FollowKey, tokio::task::JoinHandle<FollowEnd>>,
     places: Places,
     pin_readers: RouterPinReaders,
     pub(crate) commands: CommandCalls,
@@ -263,8 +263,9 @@ impl RouterReadBridge {
                 end=relay_follow(&client,&body,&credential,&reader,&key,&daemon,&places)=>end
             };
             Self::send(&daemon, DaemonCommand::EndFollowOn { follow: key, end });
+            end
         });
-        if let Some(previous) = self.follows.insert(follow.clone(), task.abort_handle()) {
+        if let Some(previous) = self.follows.insert(follow.clone(), task) {
             previous.abort();
         }
     }

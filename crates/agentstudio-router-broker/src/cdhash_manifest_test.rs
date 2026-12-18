@@ -1,9 +1,8 @@
 use super::*;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
-pub(crate) fn signed_fixture() -> (Vec<u8>, Vec<u8>, [u8; 32]) {
-    let key = Ed25519KeyPair::from_seed_unchecked(&[17; 32]).unwrap();
-    let public = key.public_key().as_ref().try_into().unwrap();
-    let raw = serde_json::to_vec(&ManifestFile {
+
+fn manifest() -> ManifestFile {
+    ManifestFile {
         schema_version: 1,
         team_id: TEAM.into(),
         release_version: "0.1.0".into(),
@@ -14,16 +13,76 @@ pub(crate) fn signed_fixture() -> (Vec<u8>, Vec<u8>, [u8; 32]) {
             sha256_hex: "12".repeat(32),
             cdhash_hex: "ab".repeat(20),
         }],
-    })
-    .unwrap();
+    }
+}
+
+fn sign_manifest(file: &ManifestFile) -> (Vec<u8>, DetachedSignature, [u8; 32]) {
+    let key = Ed25519KeyPair::from_seed_unchecked(&[17; 32]).unwrap();
+    let public = key.public_key().as_ref().try_into().unwrap();
+    let raw = serde_json::to_vec(file).unwrap();
     let sig = DetachedSignature {
         schema_version: 1,
         algorithm: "ed25519".into(),
         key_id: key_id(&public),
         signature_base64: STANDARD.encode(key.sign(&signed_message(&raw)).as_ref()),
     };
+    (raw, sig, public)
+}
+
+pub(crate) fn signed_fixture() -> (Vec<u8>, Vec<u8>, [u8; 32]) {
+    let (raw, sig, public) = sign_manifest(&manifest());
     (raw, serde_json::to_vec(&sig).unwrap(), public)
 }
+
+#[test]
+fn rejects_invalid_detached_metadata_even_with_a_valid_signature() {
+    let (raw, detached, public) = signed_fixture();
+    let signature = || serde_json::from_slice::<DetachedSignature>(&detached).unwrap();
+    for invalid in [
+        DetachedSignature {
+            schema_version: 2,
+            ..signature()
+        },
+        DetachedSignature {
+            algorithm: "ed25519ph".into(),
+            ..signature()
+        },
+        DetachedSignature {
+            key_id: "0000000000000000".into(),
+            ..signature()
+        },
+    ] {
+        let detached = serde_json::to_vec(&invalid).unwrap();
+        assert!(CdhashManifest::verify(&raw, &detached, &public, MIN_TUI_RELEASE_VERSION).is_err());
+    }
+}
+
+#[test]
+fn rejects_signed_manifests_with_invalid_identity_or_entries() {
+    let mut duplicate = manifest();
+    duplicate.entries.extend(manifest().entries);
+    for invalid in [
+        ManifestFile {
+            schema_version: 2,
+            ..manifest()
+        },
+        ManifestFile {
+            team_id: "OTHERTEAM1".into(),
+            ..manifest()
+        },
+        ManifestFile {
+            entries: Vec::new(),
+            ..manifest()
+        },
+        duplicate,
+    ] {
+        // Sign the altered bytes to reach policy validation after signature verification.
+        let (raw, sig, public) = sign_manifest(&invalid);
+        let detached = serde_json::to_vec(&sig).unwrap();
+        assert!(CdhashManifest::verify(&raw, &detached, &public, MIN_TUI_RELEASE_VERSION).is_err());
+    }
+}
+
 #[test]
 fn authenticates_raw_bytes_and_enforces_floor() {
     let (mut raw, sig, public) = signed_fixture();

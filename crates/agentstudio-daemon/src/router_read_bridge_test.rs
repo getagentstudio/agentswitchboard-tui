@@ -22,6 +22,129 @@ fn bridge() -> RouterReadBridge {
     )
 }
 
+#[tokio::test]
+async fn removing_a_live_binding_ends_the_active_follow_as_not_admitted() {
+    use crate::router_workspace_binding::RouterWorkspaceBindingClient;
+    use agentstudio_link_quiche::ManualLinkClock;
+    use agentstudio_router_broker::{
+        MAX_BROKER_FEED_FRAME_BYTES,
+        broker_wire::{
+            Binding, BrokerOpeningRequest, WorkspaceBindingBrokerEvent, read_control, write_frame,
+        },
+        fresh_id,
+        peer_transport::{BrokerEndpoint, FixtureUidAuthenticator},
+    };
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixListener,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = root.path().canonicalize().unwrap().join("broker.sock");
+    let broker = UnixListener::bind(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let endpoint = BrokerEndpoint {
+        path,
+        authenticator: Arc::new(FixtureUidAuthenticator),
+    };
+    let machine = fresh_id(1000);
+    let broker_epoch = fresh_id(1001);
+    let workspace = fresh_id(1002);
+    let binding = Binding {
+        service_id: machine.to_string(),
+        endpoint_id: "codex-local".into(),
+        session_id: "active".into(),
+        attachment_generation: 1,
+        workspace_id: Some(workspace),
+    };
+    let directory = Arc::new(RouterWorkspaceBindingClient::default());
+    let mut changes = directory.subscribe_changes().unwrap();
+    let client = directory.clone();
+    let subscription = tokio::spawn(async move {
+        let clock = ManualLinkClock::at_unix_ms(1000);
+        client.subscribe_once(&endpoint, machine, &clock).await
+    });
+    let (mut feed, _) = broker.accept().await.unwrap();
+    assert!(matches!(read_control(&mut feed).await.unwrap(),
+        BrokerOpeningRequest::SubscribeSessionWorkspaceBindings { machine_id, protocol_version: 1 } if machine_id == machine));
+    let snapshot = WorkspaceBindingBrokerEvent::SnapshotChunk {
+        broker_epoch,
+        revision: 1,
+        chunk_index: 0,
+        last: true,
+        bindings: vec![binding.clone()],
+    };
+    write_frame(&mut feed, &snapshot, MAX_BROKER_FEED_FRAME_BYTES)
+        .await
+        .unwrap();
+    let key = FollowKey {
+        link: LinkSerial(1),
+        stream_id: 4,
+        session: session("active"),
+    };
+    while directory.workspace_of(&key.session).is_none() {
+        changes.changed().await.unwrap();
+    }
+    let admitted = directory.workspace_of(&key.session).unwrap();
+    assert_eq!(admitted.as_bytes(), workspace.as_bytes());
+
+    let router = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut bridge = bridge();
+    bridge.directory = directory.clone();
+    bridge.client = RouterHttpClient::new(router.local_addr().unwrap());
+    let ticket = WorkspaceTicketBytes::new(b"swt1.ticket-token".to_vec()).unwrap();
+    remember_page_history(&bridge.places, key.link, &key.session, PAGE_REPLY);
+    bridge.follow_in_workspace(&key, EventNumber(0), Some(&ticket), Some(admitted));
+    let task = bridge.follows.remove(&key).unwrap();
+    let (mut stream, _) = router.accept().await.unwrap();
+    let mut headers = Vec::new();
+    while !headers.ends_with(b"\r\n\r\n") {
+        headers.push(stream.read_u8().await.unwrap());
+    }
+    assert!(headers.starts_with(b"POST /mcp/session HTTP/1.1"));
+    stream
+        .write_all(
+            concat!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                "data: {\"method\":\"notifications/switchboard/session_follow_frame\",",
+                "\"params\":{\"frame\":{\"kind\":\"event\",\"position\":",
+                "{\"kind\":\"savedHistory\",\"historyId\":\"live\",\"event\":\"1\"}}}}\n\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+
+    // Wait for the bridge to consume a real SSE frame. Keep both sockets open
+    // so neither an upstream disconnect nor a broker EOF can end the follow.
+    let place = (key.link, key.session.clone());
+    let live = KnownPlace::SavedHistory {
+        history_id: "live".into(),
+    };
+    while lock(&bridge.places).get(&place) != Some(&live) {
+        assert!(!task.is_finished(), "follow stopped before its first event");
+        tokio::task::yield_now().await;
+    }
+    let removal = WorkspaceBindingBrokerEvent::BindingChanged {
+        broker_epoch,
+        revision: 2,
+        binding: Binding {
+            workspace_id: None,
+            ..binding
+        },
+    };
+    write_frame(&mut feed, &removal, MAX_BROKER_FEED_FRAME_BYTES)
+        .await
+        .unwrap();
+    assert_eq!(task.await.unwrap(), FollowEnd::NotAdmitted);
+    assert!(!subscription.is_finished());
+    assert_eq!(directory.workspace_of(&key.session), None);
+    drop(feed);
+    assert!(subscription.await.unwrap().is_err());
+}
+
 const PAGE_REPLY: &str = r#"{"body":{"historyId":"history-page"}}"#;
 
 #[test]
