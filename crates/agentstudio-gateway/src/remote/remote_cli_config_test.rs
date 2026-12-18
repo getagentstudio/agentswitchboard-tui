@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::remote::link_session_addresses::LinkSessionAddresses as _;
+use base64::Engine as _;
 
 /// A UUIDv7 from `tag` (synthetic fixture ids).
 fn v7(tag: u8) -> Uuid {
@@ -64,14 +65,6 @@ fn central_config() -> RemoteLinkConfig {
     }
 }
 
-fn config_ticket(launch: &RemoteLinkLaunch) -> &WorkspaceTicketBytes {
-    match &launch.ticket_source {
-        GatewayTicketSource::ConfigFile(ticket) => ticket,
-        GatewayTicketSource::BrokerPersonLink { .. }
-        | GatewayTicketSource::CentralPersonLink { .. } => panic!("not the config's ticket"),
-    }
-}
-
 fn text(config: &RemoteLinkConfig) -> String {
     serde_json::to_string(config).unwrap()
 }
@@ -82,15 +75,19 @@ fn a_whole_config_maps_onto_the_record_the_ticket_and_the_readable_sessions() {
     let launch = parse_remote_link_config(&text(&config())).unwrap();
 
     // Assert
-    let GatewayPeerSource::Static(peer) = &launch.peer_source else {
-        panic!("missing static peer")
+    let GatewayLinkMode::Static {
+        peer,
+        ticket_source: GatewayTicketSource::ConfigFile(ticket),
+    } = &launch.mode
+    else {
+        panic!("expected a static peer and config ticket")
     };
     assert_eq!(peer.address, "127.0.0.1:4433".parse().unwrap());
     assert_eq!(peer.public_key, vec![9_u8; 1952]);
     assert_eq!(peer.generation, 2);
     assert_eq!(peer.not_after_unix_ms, 1_796_694_600_000);
     assert_eq!(launch.machine_id.as_bytes(), v7(0x41).as_bytes());
-    assert_eq!(config_ticket(&launch).as_bytes(), TICKET.as_bytes());
+    assert_eq!(ticket.as_bytes(), TICKET.as_bytes());
     assert_eq!(launch.endpoint.endpoint_id, "far-mac-0051");
     assert_eq!(
         launch.central_session_list,
@@ -128,10 +125,14 @@ fn a_person_link_config_asks_central_for_the_ticket_and_never_prints_the_bearer(
     let launch = parse_remote_link_config(&text(&central_config())).unwrap();
 
     // Assert
-    let GatewayTicketSource::CentralPersonLink {
-        settings,
-        workspace_ids,
-    } = &launch.ticket_source
+    let GatewayLinkMode::Static {
+        ticket_source:
+            GatewayTicketSource::CentralPersonLink {
+                settings,
+                workspace_ids,
+            },
+        ..
+    } = &launch.mode
     else {
         panic!("not Central's Person-Link");
     };

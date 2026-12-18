@@ -19,6 +19,7 @@ pub mod central_machine_link;
 pub mod central_person_authority_link;
 mod central_tls;
 pub mod daemon_bridge_server;
+pub mod daemon_broker_reload;
 pub mod daemon_cli_config;
 pub mod machine_link_settings;
 pub mod paired_timing;

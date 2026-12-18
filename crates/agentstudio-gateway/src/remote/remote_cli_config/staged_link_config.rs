@@ -1,6 +1,16 @@
 //! Validation of file pins and synthetic credentials for staged builds.
-use super::*;
-use agentstudio_link_core::{PeerIdentity, PeerIdentityAlgorithm};
+use super::{
+    CentralPersonLinkConfig, GatewayTicketSource, PeerRecordConfig, RemoteLinkConfigError,
+    WorkspaceTicketText, checked_workspaces,
+};
+#[cfg(feature = "staged-authority")]
+use super::{StagedPeerAuth, StagedPeerPolicy};
+#[cfg(feature = "staged-authority")]
+use crate::peer_auth::GatewayPeerAuth;
+use crate::remote::person_link_settings::{PersonLinkSettings, PersonLinkUrl};
+use agentstudio_link_core::{PeerIdentity, PeerIdentityAlgorithm, PeerIdentityRecord};
+use agentstudio_link_wire::WorkspaceTicketBytes;
+use base64::Engine as _;
 
 #[cfg(feature = "staged-authority")]
 pub(super) fn staged_policy(
