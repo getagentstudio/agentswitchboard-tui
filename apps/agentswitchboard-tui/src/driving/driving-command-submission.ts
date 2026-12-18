@@ -90,7 +90,8 @@ export class DrivingCommandSubmission {
         reason: `The prompt is ${mebibytes(encodedBytes)} MiB; the largest this screen sends is ${mebibytes(COMMAND_REQUEST_MAX_BYTES)} MiB. Nothing was sent.`,
       };
     }
-    if (input.content || input.bounds) {
+    const hasStructuredParts = request.action.parts.some((part) => part.kind !== "text");
+    if (input.bounds || hasStructuredParts) {
       const reason = checkPromptAgainstSizeBounds(
         { encodedBytes, partCount: request.action.parts.length, attachmentBytes: input.content?.attachmentBytes ?? 0 },
         input.bounds,

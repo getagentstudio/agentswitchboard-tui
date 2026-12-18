@@ -120,6 +120,27 @@ export async function dailyRouteProbes(socketPath: string, enabled: boolean): Pr
       assert.equal((await request(prefix + "compact", {})).status, 409);
       assert.equal((await request("experimental/session/" + session.id + "/export")).status, 400);
       assert(!tools.slice(mark).some((tool) => tool === "session_create" || tool === "session_command_submit"));
+      if (!enabled) {
+        const beforePrompt = tools.length;
+        const body = { id: "msg_large_plain", text: "a".repeat(400_000) };
+        const ask = await request(prefix + "prompt", body);
+        assert.equal(ask.status, 409);
+        const refusal = await ask.json();
+        assert.equal(refusal._tag, "LargePrompt");
+        assert.match(refusal.message, /in pieces.*Press Enter again/);
+        assert.equal(tools.length, beforePrompt);
+
+        // The OpenCode prompt route returns its admitted inbox row. The fixture accepts it directly.
+        const confirmed = await request(prefix + "prompt", body);
+        assert.equal(confirmed.status, 200);
+        const { data } = await confirmed.json();
+        assert.equal(data.id, body.id);
+        assert.equal(data.sessionID, session.id);
+        assert.equal(data.type, "user");
+        assert.deepEqual(tools.slice(beforePrompt), ["session_command_submit"]);
+        assert(trace.some((e) => e.kind === "prompt-recorded" && e.sessionId === session.id));
+        checked.push("none-mode large plain-text ask-then-stage");
+      }
       return checked;
     } finally {
       shim.dispose();

@@ -4,6 +4,8 @@ use crate::fixture::{
     fixture_workspace_ext::FixtureWorkspaceExt,
     read_clock::ReadClock,
 };
+use agentstudio_gateway_contract::session_commands_ext_wire::{SessionFsEntry, SessionFsEntryType};
+use futures_util::future::BoxFuture;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -94,10 +96,23 @@ async fn scope_and_driver_override_an_extensions_claim() {
     );
 }
 
+fn valid_create_arguments() -> Value {
+    json!({
+        "operationId": "01938a3e-7c2d-7a11-8b22-334455667742",
+        "targetMachineId": "01938a3e-7c2d-7a11-8b22-334455667741",
+        "endpoint": fixture_target().endpoint,
+        "agentProgram": "claude",
+        "workingDirectory": "/workspace/demo",
+        "access": "writeRestricted",
+        "mode": "code",
+        "workRoots": [],
+        "delegate": false
+    })
+}
+
 #[tokio::test]
 async fn create_checks_identity_access_and_paths_before_dispatch() {
-    let valid = json!({"operationId":"01938a3e-7c2d-7a11-8b22-334455667742","targetMachineId":"01938a3e-7c2d-7a11-8b22-334455667741",
-    "endpoint":fixture_target().endpoint,"agentProgram":"claude","workingDirectory":"/workspace/demo","access":"writeRestricted","mode":"code","workRoots":[],"delegate":false});
+    let valid = valid_create_arguments();
     assert_eq!(
         call("session_create", valid.clone(), None, false).await.1["reason"],
         "capabilityUnavailable"
@@ -164,6 +179,139 @@ fn file_results_are_strictly_relative() {
         assert!(!relative_entry(path), "{path}");
     }
     assert!(relative_entry("src/main.rs"));
+}
+
+#[derive(Debug)]
+enum InvalidReply {
+    ForeignTarget,
+    ForeignProvider,
+    WrongUuidVersion,
+    TooManyEntries,
+    ParentPath,
+}
+
+impl SessionWorkspaceExtSource for InvalidReply {
+    fn create_session(
+        &self,
+        args: SessionCreateArguments,
+        _: CancellationToken,
+    ) -> BoxFuture<'_, SessionCreateReply> {
+        let mut target = fixture_target();
+        let mut provider_endpoint = args.endpoint;
+        let mut central_session_id = "01938a3e-7c2d-7a11-8b22-334455667743";
+        match self {
+            Self::ForeignTarget => target.endpoint.endpoint_id = "other".into(),
+            Self::ForeignProvider => provider_endpoint.endpoint_id = "other".into(),
+            Self::WrongUuidVersion => central_session_id = "01938a3e-7c2d-4a11-8b22-334455667743",
+            Self::TooManyEntries | Self::ParentPath => panic!("unexpected create"),
+        }
+        Box::pin(async move {
+            SessionCreateReply::Created {
+                target,
+                provider_endpoint,
+                central_session_id: central_session_id.into(),
+            }
+        })
+    }
+
+    fn capabilities(
+        &self,
+        _: SessionCapabilitiesArguments,
+        _: CancellationToken,
+    ) -> BoxFuture<'_, SessionCapabilitiesReply> {
+        panic!("unexpected capabilities call")
+    }
+
+    fn fs_find(
+        &self,
+        args: SessionFsFindArguments,
+        _: CancellationToken,
+    ) -> BoxFuture<'_, SessionFsFindReply> {
+        let paths = match self {
+            Self::TooManyEntries => (0..=args.limit).map(|i| format!("src/{i}.rs")).collect(),
+            Self::ParentPath => vec!["../secret".to_owned()],
+            Self::ForeignTarget | Self::ForeignProvider | Self::WrongUuidVersion => {
+                panic!("unexpected search")
+            }
+        };
+        Box::pin(async move {
+            SessionFsFindReply::Ready {
+                entries: paths
+                    .into_iter()
+                    .map(|path| SessionFsEntry {
+                        path,
+                        entry_type: SessionFsEntryType::File,
+                    })
+                    .collect(),
+                truncated: false,
+            }
+        })
+    }
+}
+
+async fn assert_envelope(reply: GatewayResponse, status: u16, code: EnvelopeCode) {
+    assert_eq!(reply.status().as_u16(), status);
+    let bytes = reply.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["envelopeError"]["code"], json!(code));
+    assert!(body.get("result").is_none());
+}
+
+#[tokio::test]
+async fn single_session_scope_denies_create_before_decoding_the_arguments() {
+    let response = answer_workspace_tool(
+        "session_create",
+        "{}",
+        &GatewayScope::Single(fixture_target()),
+        None,
+        false,
+        RequestId::Integer(1),
+        CancellationToken::new(),
+    )
+    .await;
+    assert_envelope(response, 403, EnvelopeCode::ScopeDenied).await;
+}
+
+#[tokio::test]
+async fn created_session_must_match_both_endpoints_and_have_a_v7_central_id() {
+    let scope = GatewayScope::Endpoint(fixture_target().endpoint);
+    let args = valid_create_arguments().to_string();
+    for source in [
+        InvalidReply::ForeignTarget,
+        InvalidReply::ForeignProvider,
+        InvalidReply::WrongUuidVersion,
+    ] {
+        let response = answer_workspace_tool(
+            "session_create",
+            &args,
+            &scope,
+            Some(&source),
+            false,
+            RequestId::Integer(1),
+            CancellationToken::new(),
+        )
+        .await;
+        assert_envelope(response, 502, EnvelopeCode::ProtocolError).await;
+    }
+}
+
+#[tokio::test]
+async fn file_search_rejects_excess_entries_and_parent_paths_in_source_replies() {
+    let scope = GatewayScope::Endpoint(fixture_target().endpoint);
+    let args = json!({"target":fixture_target(),"query":"","limit":1}).to_string();
+    for source in [InvalidReply::TooManyEntries, InvalidReply::ParentPath] {
+        let response = answer_workspace_tool(
+            "session_fs_find",
+            &args,
+            &scope,
+            Some(&source),
+            false,
+            RequestId::Integer(1),
+            CancellationToken::new(),
+        )
+        .await;
+        assert_envelope(response, 502, EnvelopeCode::ProtocolError).await;
+    }
 }
 
 #[tokio::test]

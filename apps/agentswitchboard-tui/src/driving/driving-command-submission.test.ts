@@ -20,9 +20,9 @@ test("plain text preserves the old request and effort needs an explicit non-defa
     expect(slashCommandRequest({ ...base, name: "review", selection }).action).toMatchObject({ settings });
   }
 });
-test("confirming a large prompt binds the selection, content and delivery but permits a new optimistic row", async () => {
-  const sent: RouterCommandRequest[] = [];
-  const driving = new SessionDrivingController({
+
+function recordingController(sent: RouterCommandRequest[]): SessionDrivingController {
+  return new SessionDrivingController({
     port: {
       submit: async (_, req) => {
         sent.push(req);
@@ -42,6 +42,54 @@ test("confirming a large prompt binds the selection, content and delivery but pe
     trace: () => {},
     notify: () => {},
   });
+}
+
+test("plain text without bounds asks once, while explicit and structured limits still apply", async () => {
+  const sent: RouterCommandRequest[] = [];
+  const driving = recordingController(sent);
+  const text = "a".repeat(400_000);
+  const input = {
+    sessionId: "s",
+    rowId: "msg_large",
+    delivery: "sendNow",
+    text,
+    content: { parts: [{ kind: "text", text }], attachmentBytes: 0 },
+    bounds: undefined,
+  } as const;
+
+  const first = await driving.sendPrompt(input);
+  expect(first.kind).toBe("askBeforeLargeSend");
+  expect(sent).toHaveLength(0);
+  const confirmed = await driving.sendPrompt(input);
+  expect(confirmed).toMatchObject({ kind: "recorded", receipt: 1n });
+  expect(sent).toHaveLength(1);
+  expect(sent[0].action).toEqual({ kind: "autoPrompt", parts: input.content.parts, settings: {} });
+  expect(first).toEqual({ kind: "askBeforeLargeSend", encodedBytes: Buffer.byteLength(JSON.stringify(sent[0])) });
+
+  const structured = await driving.sendPrompt({
+    ...input,
+    content: { parts: [...input.content.parts, { kind: "skill", name: "review" }], attachmentBytes: 0 },
+  });
+  const limited = await driving.sendPrompt({
+    ...input,
+    bounds: { maxPromptBytes: 393216, maxAttachmentBytes: 0, maxParts: 8, allowedMediaTypes: [], measured: true },
+  });
+  for (const answer of [structured, limited]) {
+    expect(answer).toMatchObject({ kind: "refused", reason: expect.stringContaining("393216 byte limit") });
+  }
+  const over = "x".repeat(4 * 1024 * 1024);
+  const oversized = await driving.sendPrompt({
+    ...input,
+    text: over,
+    content: { parts: [{ kind: "text", text: over }], attachmentBytes: 0 },
+  });
+  expect(oversized).toMatchObject({ kind: "refused", reason: expect.stringContaining("4.0 MiB") });
+  expect(sent).toHaveLength(1);
+});
+
+test("confirming a large prompt binds the selection, content and delivery but permits a new optimistic row", async () => {
+  const sent: RouterCommandRequest[] = [];
+  const driving = recordingController(sent);
   const base = {
     sessionId: "s",
     rowId: "a",

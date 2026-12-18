@@ -111,8 +111,7 @@ export async function answerScreenWrite(
       return refused(context, 409, "Compaction is unavailable on this gateway", true);
     case "GET /export": {
       const message = "Whole transcript export and copy are unavailable. Use /copy for the last reply.";
-      const response = refused(context, 400, message, true);
-      return response;
+      return refused(context, 400, message, true, true);
     }
     case "POST /wait":
       return refused(context, 400, REWIND, true);
@@ -428,13 +427,19 @@ function commandFailure(context: DrivingRouteContext, answer: Exclude<CommandAns
   }
 }
 
-function refused(context: DrivingRouteContext, status: number, message: string, showNotice: boolean): Response {
+function refused(
+  context: DrivingRouteContext,
+  status: number,
+  message: string,
+  showNotice: boolean,
+  repeatNotice = false,
+): Response {
   context.countRefusal();
   context.trace({ kind: "write-refused", status, message });
   if (showNotice) {
     const show = (): void => notify(context, { title: "Refused on this screen", message, variant: "warning" });
     show();
-    context.scheduleNotice?.(50, show);
+    if (repeatNotice) context.scheduleNotice?.(50, show);
   }
   return refuse(status, status === 404 ? "NotFound" : status === 409 ? "Conflict" : "BadRequest", message);
 }

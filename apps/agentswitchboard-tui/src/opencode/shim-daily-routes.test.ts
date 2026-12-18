@@ -2,6 +2,8 @@ import { currentPicker } from "#app/plugins/switchboard-stage1/picker-state";
 import { test, expect } from "bun:test";
 import { createGatewayClient } from "#gateway/transport/gateway-client";
 import { createGatewayAttachment } from "#app/session/gateway-attachment";
+import { PromptEchoRows } from "#app/driving/prompt-echo-rows";
+import { SessionDrivingController } from "#app/driving/session-driving-controller";
 import { fixtureEndpoint as endpoint, fixtureSession } from "#app/session/fixture-display";
 import { prepareSessionPicker, runSessionPicker } from "#app/opencode/session-picker-launch";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
@@ -281,6 +283,76 @@ test("loading siblings preserve a catalog, loaded disagreement falls back and wa
   routes.close();
 });
 
+test("an unavailable catalog still lets a large plain prompt reach the gateway once after confirmation", async () => {
+  const calls: string[] = [];
+  const text = "a".repeat(400_000);
+  const platformFetch = Object.assign(async (_url: unknown, init?: RequestInit): Promise<Response> => {
+    const { id, params } = JSON.parse(String(init?.body));
+    calls.push(params.name);
+    const data =
+      params.name === "session_capabilities"
+        ? { status: "unavailable", reason: "No workspace extension" }
+        : { commandId: params.arguments.request.requestId, outcome: { kind: "onRecord", receipt: 17 } };
+    if (params.name === "session_command_submit") {
+      expect(params.arguments.target).toEqual({ endpoint, sessionId: fixtureSession.id });
+      expect(params.arguments.request.action).toEqual({
+        kind: "autoPrompt",
+        parts: [{ kind: "text", text }],
+        settings: {},
+      });
+    }
+    return Response.json({
+      jsonrpc: "2.0",
+      id,
+      result: { isError: false, content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data },
+    });
+  }, globalThis.fetch);
+  const port = createGatewayAttachment(createGatewayClient({ socketPath: "/fake", platformFetch }), endpoint);
+  const echoRows = new PromptEchoRows();
+  const events = new OpenCodeStream(() => {}, fixtureSession.workspace, [], { echoRows });
+  const gate = renderSessionGate({ events, now: () => 1000, trace: () => {}, witness: () => false })(
+    fixtureSession,
+    1n,
+    fakeGatewayPages([]).reader,
+  );
+  const driving = new SessionDrivingController({
+    port: port.driving,
+    echoRows,
+    clock: { now: () => 1000, callBoundPassed: () => new Promise(() => {}) },
+    randomBytes: (n) => new Uint8Array(n),
+    lifetime: new AbortController().signal,
+    notify: () => {},
+    trace: () => {},
+  });
+  const shim = createOpenCodeShimWithController({
+    attached: fixtureSession,
+    publicationGate: gate,
+    temporaryDirectory: "/fixture",
+    events,
+    driving,
+    workspaceExt: port.workspaceExt,
+    trace: () => {},
+  });
+  try {
+    const request = api(shim.fetch);
+    const session = "session/" + fixtureSession.id;
+    await request(session);
+    const body = { id: "msg_large", text };
+    const first = await request(session + "/prompt", body);
+    expect(first.status).toBe(409);
+    expect(await first.json()).toMatchObject({ _tag: "LargePrompt", message: expect.stringContaining("in pieces") });
+    expect(calls).toEqual(["session_capabilities"]);
+
+    const confirmed = await request(session + "/prompt", body);
+    expect(confirmed.status).toBe(200);
+    expect((await confirmed.json()).data).toMatchObject({ id: body.id, sessionID: fixtureSession.id, type: "user" });
+    expect(calls).toEqual(["session_capabilities", "session_command_submit"]);
+    expect(driving.commandStates()).toMatchObject([{ state: "recorded" }]);
+  } finally {
+    shim.dispose();
+  }
+});
+
 test("built-in export refusal is repeated after the injected delay and compact refuses 409", async () => {
   const shown: string[] = [];
   const events = new OpenCodeStream(
@@ -308,7 +380,11 @@ test("built-in export refusal is repeated after the injected delay and compact r
   });
   const request = api(shim.fetch);
   expect((await request("session/ses_fixture/compact", {})).status).toBe(409);
+  expect(shown).toEqual(["Compaction is unavailable on this gateway"]);
+  expect(pending).toHaveLength(0);
   expect((await request("experimental/session/ses_fixture/export")).status).toBe(400);
+  expect(pending).toHaveLength(1);
+  expect(shown).toHaveLength(2);
   shown.push("generic error");
   pending.at(-1)?.();
   expect(shown.at(-1)).toContain("Whole transcript");
