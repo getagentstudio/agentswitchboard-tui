@@ -33,6 +33,7 @@ impl CentralPersonLinkClient {
         let request = ListPersonApprovalsRpc::request(Envelope {
             target: self.organization().clone(),
             body: ListPersonApprovals {
+                limit: Default::default(),
                 filter,
                 cursor,
                 session_id,

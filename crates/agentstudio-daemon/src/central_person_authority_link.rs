@@ -49,7 +49,16 @@ async fn open_person_authority_socket(
     );
     drop(bearer);
     // tokio-tungstenite performs one TLS/WebSocket handshake. Never follow Location.
-    match tokio_tungstenite::connect_async_with_config(request, Some(socket_config()), false).await
+    match tokio_tungstenite::connect_async_tls_with_config(
+        request,
+        Some(socket_config()),
+        false,
+        Some(
+            crate::central_tls::central_tls_connector()
+                .map_err(|_| Event::DialTransportOrTimeout)?,
+        ),
+    )
+    .await
     {
         Ok((socket, response)) => {
             let mut protocols = response.headers().get_all(SEC_WEBSOCKET_PROTOCOL).iter();

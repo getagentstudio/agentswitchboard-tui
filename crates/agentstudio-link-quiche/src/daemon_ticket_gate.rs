@@ -386,6 +386,16 @@ impl DaemonLink {
         }
     }
 
+    pub(super) fn admitted_workspace(
+        &self,
+        stream_id: u64,
+    ) -> Option<workspace_capability_ticket::WorkspaceId> {
+        match self.ticket_gate.as_ref()?.fences.get(&stream_id)? {
+            AdmittedFence::Read(read) => Some(read.workspace_id()),
+            AdmittedFence::Search(_) => None,
+        }
+    }
+
     /// The signed ticket behind the current grant, for the source.
     pub(super) fn admitting_ticket(&self) -> Option<&WorkspaceTicketBytes> {
         self.ticket_gate

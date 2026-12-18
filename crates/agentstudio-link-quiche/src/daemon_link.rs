@@ -464,7 +464,12 @@ impl DaemonLink {
             stream_id,
             session: request.session.clone(),
         };
-        for event in source.follow_from_on(&follow, after, self.admitting_ticket()) {
+        for event in source.follow_in_workspace(
+            &follow,
+            after,
+            self.admitting_ticket(),
+            self.admitted_workspace(stream_id),
+        ) {
             self.live(&request.session, event);
         }
     }

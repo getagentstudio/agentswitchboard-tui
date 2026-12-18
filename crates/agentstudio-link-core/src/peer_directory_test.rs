@@ -90,14 +90,16 @@ impl Model {
                 current_generation: current.generation(),
             });
         }
-        if current != pin {
+        let mut extended = pin.clone();
+        extended.not_after_unix_ms = extended.not_after_unix_ms.max(current.not_after_unix_ms());
+        if *current != extended {
             return Err(PeerIdentityNotCurrent::RecordDiffersFromCurrent {
                 generation: pin.generation(),
             });
         }
-        if now >= pin.not_after_unix_ms() {
+        if now >= current.not_after_unix_ms() {
             return Err(PeerIdentityNotCurrent::Expired {
-                not_after_unix_ms: pin.not_after_unix_ms(),
+                not_after_unix_ms: current.not_after_unix_ms(),
                 now_unix_ms: now,
             });
         }
@@ -480,5 +482,59 @@ fn a_row_naming_no_machine_makes_every_machine_syncing() {
         Err(PeerIdentityNotCurrent::MachineSyncing {
             machine_id: machine_id(0)
         })
+    );
+}
+
+#[test]
+fn renewal_extends_the_original_pin_until_expiry_or_withdrawal() {
+    let mut directory = PeerDirectoryState::new();
+    directory
+        .apply(DirectoryFeedEvent::Snapshot {
+            cursor: 1,
+            records: vec![record(0, 1, 100)],
+        })
+        .unwrap();
+    let machine_id = machine_id(0);
+    let pin = directory.dial_target(machine_id, 10).unwrap();
+    let renewal =
+        |generation, identity_key_id, not_after_unix_ms| DirectoryFeedEvent::PeerLeaseRenewed {
+            cursor: 2,
+            machine_id,
+            generation,
+            identity_key_id,
+            not_after_unix_ms,
+        };
+    for invalid in [
+        renewal(2, pin.identity_key_id(), 200),
+        renewal(1, v7(0x30), 200),
+        renewal(1, pin.identity_key_id(), 100),
+    ] {
+        let mut copy = directory.clone();
+        assert_eq!(
+            copy.apply(invalid),
+            Err(FeedApplyRefusal::LeaseRenewalMismatch)
+        );
+        assert!(matches!(
+            copy.check_current(&pin, 10),
+            Err(PeerIdentityNotCurrent::MachineSyncing { .. })
+        ));
+    }
+    directory
+        .apply(renewal(1, pin.identity_key_id(), 200))
+        .unwrap();
+    assert_eq!(directory.check_current(&pin, 199), Ok(()));
+    assert!(matches!(
+        directory.check_current(&pin, 200),
+        Err(PeerIdentityNotCurrent::Expired { .. })
+    ));
+    directory
+        .apply(DirectoryFeedEvent::PeerWithdrawn {
+            cursor: 3,
+            machine_id,
+        })
+        .unwrap();
+    assert_eq!(
+        directory.check_current(&pin, 150),
+        Err(PeerIdentityNotCurrent::UnknownMachine { machine_id })
     );
 }

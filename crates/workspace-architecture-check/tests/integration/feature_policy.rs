@@ -9,7 +9,8 @@ fn forbidden_feature(package: &CargoPackage) -> Option<&str> {
             (edge.trim_end_matches('?') == name).then_some(flag)
         });
         for flag in dep.features.iter().map(String::as_str).chain(forwarded) {
-            if (flag.starts_with("staged-") && dep.kind != Some(DependencyKind::Dev))
+            if ((flag.starts_with("staged-") || flag.starts_with("fixture-"))
+                && dep.kind != Some(DependencyKind::Dev))
                 || (dep.name == "tokio-quiche" && flag == "capture_keylogs")
             {
                 return Some(flag);
@@ -19,7 +20,7 @@ fn forbidden_feature(package: &CargoPackage) -> Option<&str> {
     let mut pending = vec!["default"];
     let mut visited = std::collections::BTreeSet::new();
     while let Some(feature) = pending.pop() {
-        if feature.starts_with("staged-") {
+        if feature.starts_with("staged-") || feature.starts_with("fixture-") {
             return Some(feature);
         }
         if visited.insert(feature)
@@ -64,6 +65,9 @@ fn production_edges_exclude_fixture_authority_and_tls_key_capture() {
 fn detects_direct_and_forwarded_features_even_under_aliases() {
     for (kind, name, flag, blocked) in [
         (None, "daemon", "staged-authority", true),
+        (None, "broker", "fixture-broker", true),
+        (Some("build"), "broker", "fixture-broker", true),
+        (Some("dev"), "broker", "fixture-broker", false),
         (Some("dev"), "daemon", "staged-bearer-file", false),
         (Some("dev"), "tokio-quiche", "capture_keylogs", true),
         (Some("build"), "daemon", "staged-bearer-file", true),

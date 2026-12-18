@@ -451,3 +451,18 @@ fn disk_identity_is_retired_even_for_absolute_paths() {
         }
     }
 }
+
+#[cfg(not(feature = "staged-authority"))]
+#[test]
+fn only_loopback_is_available_before_retry_validation() {
+    let mut input = central_link_config();
+    for bind in ["0.0.0.0:9000", "192.168.1.10:9000", "[::]:9000"] {
+        input.bind = bind.parse().unwrap();
+        assert!(matches!(
+            parse_daemon_config(&text(&input)),
+            Err(DaemonConfigError::NonLoopbackBindRefused)
+        ));
+    }
+    input.bind = "[::1]:9000".parse().unwrap();
+    assert!(parse_daemon_config(&text(&input)).is_ok());
+}

@@ -79,3 +79,12 @@ fn an_identity_is_never_written_over_an_existing_key() {
         matches!(second, Err(PeerError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
     );
 }
+
+#[test]
+fn the_tls_key_proves_possession_to_aws_lc() {
+    let identity = MlDsa65DaemonIdentity::generate_ephemeral().unwrap();
+    let key = UnparsedPublicKey::new(&ML_DSA_65, identity.raw_public_key().as_slice());
+    let proof = identity.sign_pop(b"challenge").unwrap();
+    key.verify(b"challenge", &proof).unwrap();
+    assert!(key.verify(b"another challenge", &proof).is_err());
+}

@@ -13,6 +13,15 @@ use crate::cargo_metadata_model::{
 /// From lowest to highest, the link layers are wire -> core -> quiche.
 const LAYER_POLICY: &[(&str, &[&str])] = &[
     ("local-peer-auth", &[]),
+    (
+        "agentstudio-router-broker",
+        &[
+            "local-peer-auth",
+            "agentstudio-gateway-contract",
+            "agentstudio-link-wire",
+            "agentstudio-link-core",
+        ],
+    ),
     ("agstui-launcher", &["local-peer-auth"]),
     ("agentstudio-gateway-contract", &[]),
     (
@@ -23,15 +32,18 @@ const LAYER_POLICY: &[(&str, &[&str])] = &[
             "agentstudio-link-wire",
             "agentstudio-link-core",
             "agentstudio-link-quiche",
+            "agentstudio-router-broker",
         ],
     ),
     (
         "agentstudio-daemon",
         &[
+            "local-peer-auth",
             "agentstudio-gateway-contract",
             "agentstudio-link-wire",
             "agentstudio-link-core",
             "agentstudio-link-quiche",
+            "agentstudio-router-broker",
         ],
     ),
     ("agentstudio-link-wire", &[]),

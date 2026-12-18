@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use agentstudio_link_quiche::{
     DaemonAuthority, DaemonHandle, LinkClock, MlDsa65DaemonIdentity, NegativeControls, PeerError,
-    ScriptedSource, WindowProfile, start_daemon,
+    ScriptedSource, WindowProfile, quiche_peers::start_bound_daemon,
 };
 
 use crate::router_http_client::RouterHttpClient;
@@ -55,10 +55,74 @@ impl DaemonBridgeServer {
         config: DaemonBridgeConfig,
         identity: &MlDsa65DaemonIdentity,
     ) -> Result<Self, PeerError> {
+        let socket = tokio::net::UdpSocket::bind(config.bind).await?;
+        let router = RouterHttpClient::new(config.router);
+        Self::start_bound(config, identity, socket, router)
+    }
+
+    /// The lease, authority feed and workspace projection belong to the same
+    /// serving interval. Losing the lease invalidates the generation before shutdown.
+    pub async fn serve_registered(
+        mut config: DaemonBridgeConfig,
+        identity: &MlDsa65DaemonIdentity,
+        registration: crate::broker_peer_registration::DaemonPeerRegistrationClient,
+        stop: impl Future<Output = ()>,
+    ) -> Result<(), PeerError> {
+        use crate::{
+            broker_authority_client::DaemonMachineLinkAuthorityClient,
+            router_http_client::RouterTransport,
+            router_workspace_binding::RouterWorkspaceBindingClient,
+        };
+        if !config.bind.ip().is_loopback()
+            || config.machine_id != registration.machine_id.to_string()
+        {
+            return Err(PeerError::Identity(
+                "broker registration target mismatch".into(),
+            ));
+        }
+        let socket = tokio::net::UdpSocket::bind(config.bind).await?;
+        let authority = config.authority.clone();
+        crate::central_authority_feed::fail_closed(&authority);
+        let lease = registration
+            .register(identity, socket.local_addr()?, &authority)
+            .await?;
+        config.serving_generation = lease.serving_generation();
+        config.clock = authority.clock().clone();
+        let bindings = Arc::new(RouterWorkspaceBindingClient::default());
+        config.directory = bindings.clone();
+        let machine_id = registration.machine_id;
+        let endpoint = registration.endpoint;
+        let router = RouterHttpClient::with_transport(RouterTransport::UnixSocket {
+            path: endpoint.path.with_file_name("mcp-session.sock"),
+            authenticator: endpoint.authenticator.clone(),
+        });
+        let client = DaemonMachineLinkAuthorityClient {
+            machine_id,
+            endpoint: endpoint.clone(),
+            authority: authority.clone(),
+        };
+        let server = Self::start_bound(config, identity, socket, router)?;
+        let outcome = tokio::select! {
+            biased;
+            () = stop => Ok(()),
+            loss = lease.wait_for_loss() => loss,
+            () = client.run() => Err(std::io::ErrorKind::ConnectionAborted.into()),
+            () = bindings.run(&endpoint,machine_id,authority.clock().as_ref()) => Err(std::io::ErrorKind::ConnectionAborted.into()),
+        };
+        server.shutdown().await;
+        outcome.map_err(PeerError::Io)
+    }
+
+    fn start_bound(
+        config: DaemonBridgeConfig,
+        identity: &MlDsa65DaemonIdentity,
+        socket: tokio::net::UdpSocket,
+        router: RouterHttpClient,
+    ) -> Result<Self, PeerError> {
         let slot = Arc::new(OnceLock::new());
         let bridge = RouterReadBridge::new(
             tokio::runtime::Handle::current(),
-            RouterHttpClient::new(config.router),
+            router,
             config.machine_id,
             config.directory,
             slot.clone(),
@@ -73,14 +137,13 @@ impl DaemonBridgeServer {
         );
         // The bridge answers through the daemon it is the source of.
         let _ = slot.set(handle.clone());
-        let server = start_daemon(
-            config.bind,
+        let server = start_bound_daemon(
+            socket,
             config.profile,
             handle.clone(),
             identity,
             config.clock,
-        )
-        .await?;
+        )?;
         Ok(Self {
             address: server.local_addr,
             server,

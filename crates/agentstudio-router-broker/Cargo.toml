@@ -1,0 +1,32 @@
+[package]
+name = "agentstudio-router-broker"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+fixture-broker = []
+
+[dependencies]
+local-peer-auth = { path = "../local-peer-auth" }
+aws-lc-rs.workspace = true
+base64.workspace = true
+central-link-protocol.workspace = true
+workspace-ids.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustix = { workspace = true, features = ["net"] }
+thiserror.workspace = true
+tokio.workspace = true
+uuid = { workspace = true, features = ["serde"] }
+zeroize = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+agentstudio-test-support.workspace = true
+hegel.workspace = true
+tempfile = "3"

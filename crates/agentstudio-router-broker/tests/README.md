@@ -1,0 +1,1 @@
+The golden files hold compact JSON frames with a trailing newline and one ML-DSA-65 verification vector. The private key was discarded. Run the sibling wire and proof tests with `cargo gc nextest run -p agentstudio-router-broker`. Real socket tests live with each consuming crate.

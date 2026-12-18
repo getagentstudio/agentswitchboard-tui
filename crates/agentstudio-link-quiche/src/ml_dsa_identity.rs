@@ -113,6 +113,12 @@ impl MlDsa65DaemonIdentity {
         })
     }
 
+    /// Boring 5.6.1 exposes ML-DSA via EVP. Use the TLS key directly for
+    /// empty-context, one-shot signing, without exporting its private bytes.
+    pub fn sign_pop(&self, transcript: &[u8]) -> Result<Vec<u8>, PeerError> {
+        Ok(boring::sign::Signer::new_without_digest(&self.private_key)?
+            .sign_oneshot_to_vec(transcript)?)
+    }
     pub fn raw_public_key(&self) -> &[u8; ML_DSA_65_PUBLIC_KEY_BYTES] {
         &self.raw_public_key
     }

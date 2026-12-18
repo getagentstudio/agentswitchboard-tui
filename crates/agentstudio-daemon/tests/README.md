@@ -138,3 +138,5 @@ for `sessions/DEL-22`).
   with the original key needs no signal to the gateway. Each case checks fresh ticket
   issuance, admitted page calls at the replacement daemon's own fake Router and both
   output streams of all three processes for leaked credentials.
+
+The `fixture-broker` integration target exercises the daemon against private Unix sockets and a manual clock. Run `cargo gc nextest run -p agentstudio-daemon --features fixture-broker --test integration broker_sockets`.

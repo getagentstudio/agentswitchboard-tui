@@ -1,0 +1,116 @@
+name: Sign macOS release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - name: Require a release tag and the detached signing key
+        env:
+          HAS_KEY: ${{ secrets.AGSTUI_MANIFEST_SIGNING_KEY_PEM != '' }}
+        run: |
+          test "$GITHUB_REF_TYPE" = tag
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$HAS_KEY" = true || { echo "Manifest signing key required" >&2; exit 1; }
+          test "$(uname -m)" = arm64
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.98.1
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: |
+          bun install --cwd vendors/opencode --frozen-lockfile
+          cargo build --release --locked -p agentstudio-router-broker --example sign_cdhash_manifest
+      - uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466
+        with:
+          p12-file-base64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      - name: Verify tag against the compiled rollback floor
+        run: |
+          set -euo pipefail
+          identity="$(security find-identity -v -p codesigning | awk '/Developer ID Application:.*\(974QD84WVC\)/ && !found {print $2;found=1}')"
+          [[ "$identity" =~ ^[A-F0-9]{40}$ ]]
+          echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          codesign --force --options runtime --timestamp --sign "$identity" target/release/examples/sign_cdhash_manifest
+          codesign --verify --strict target/release/examples/sign_cdhash_manifest
+          target/release/examples/sign_cdhash_manifest "$GITHUB_REF_NAME" --check-tag
+      - name: Build and verify the pinned executables in dependency order
+        run: |
+          set -euo pipefail
+          mkdir bundle
+          plist="$RUNNER_TEMP/jit.plist"
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+            '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>' > "$plist"
+          sign_binary() {
+            set -euo pipefail
+            local file="bundle/$1" id="dev.shravansunder.$1" receipt hash
+            shift
+            codesign --force --sign "$SIGN_IDENTITY" --identifier "$id" --options runtime,hard,kill --timestamp "$@" "$file" >&2
+            codesign --verify --strict "$file" >&2
+            receipt="$(codesign -dvvv "$file" 2>&1)"
+            grep -Fxq "Identifier=$id" <<< "$receipt"
+            grep -Fxq 'TeamIdentifier=974QD84WVC' <<< "$receipt"
+            grep -q '^Authority=Developer ID Application:' <<< "$receipt"
+            grep -Eq 'flags=.*hard.*kill.*runtime' <<< "$receipt"
+            codesign -d --xml --entitlements - "$file" > "$RUNNER_TEMP/actual.plist" 2> "$RUNNER_TEMP/entitlements.log"
+            if grep -qi 'invalid entitlements blob' "$RUNNER_TEMP/entitlements.log"; then
+              cat "$RUNNER_TEMP/entitlements.log" >&2
+              return 1
+            fi
+            if [[ "$file" = bundle/agstui-ui ]]; then
+              plutil -convert json -o - "$RUNNER_TEMP/actual.plist" | jq -e '. == {"com.apple.security.cs.allow-jit":true}' >&2
+            elif [[ -s "$RUNNER_TEMP/actual.plist" ]]; then
+              plutil -convert json -o - "$RUNNER_TEMP/actual.plist" | jq -e '. == {}' >&2
+            fi
+            hash="$(awk -F= '/^CDHash=/{print $2}' <<< "$receipt")"
+            [[ "$hash" =~ ^[a-f0-9]{40}$ ]]
+            printf '%s\n' "$hash"
+          }
+          cargo build --release --locked --no-default-features -p agentstudio-gateway
+          cp target/release/agentstudio-gateway bundle/
+          AGSTUI_GATEWAY_CDHASH="$(sign_binary agentstudio-gateway)"
+          cargo build --release --locked --no-default-features -p agentstudio-daemon
+          cp target/release/agentstudio-daemon bundle/
+          DAEMON_CDHASH="$(sign_binary agentstudio-daemon)"
+          bun apps/agentswitchboard-tui/build.ts "$PWD/bundle/agstui-ui" --mode fd3-release --sign-dylib-identity "$SIGN_IDENTITY"
+          AGSTUI_UI_CDHASH="$(sign_binary agstui-ui --entitlements "$plist")"
+          export AGSTUI_GATEWAY_CDHASH AGSTUI_UI_CDHASH
+          RUSTFLAGS="-C link-arg=-Wl,-dead_strip_dylibs" cargo build --release --locked -p agstui-launcher
+          cp target/release/agstui bundle/
+          strip -x bundle/agstui
+          LAUNCHER_CDHASH="$(sign_binary agstui)"
+          test "$(stat -f %z bundle/agstui)" -le 1572864
+          otool -L bundle/agstui | awk 'NR>1{print $1}' > "$RUNNER_TEMP/libs"
+          grep -Fxq /usr/lib/libSystem.B.dylib "$RUNNER_TEMP/libs"
+          while read -r lib; do
+            case "$lib" in
+              /usr/lib/libSystem.B.dylib|/System/Library/Frameworks/Security.framework/Versions/[A-Z]/Security|/System/Library/Frameworks/Security.framework/Security|/System/Library/Frameworks/CoreFoundation.framework/Versions/[A-Z]/CoreFoundation|/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation) ;;
+              *) exit 1 ;;
+            esac
+          done < "$RUNNER_TEMP/libs"
+          for variable in AGSTUI_GATEWAY_CDHASH DAEMON_CDHASH AGSTUI_UI_CDHASH LAUNCHER_CDHASH; do
+            echo "$variable=${!variable}" >> "$GITHUB_ENV"
+          done
+      - name: Sign and verify the raw manifest
+        env:
+          AGSTUI_MANIFEST_SIGNING_KEY_PEM: ${{ secrets.AGSTUI_MANIFEST_SIGNING_KEY_PEM }}
+        run: |
+          target/release/examples/sign_cdhash_manifest "$GITHUB_REF_NAME" bundle
+          (cd bundle && shasum -a 256 agstui agstui-ui agentstudio-gateway agentstudio-daemon cdhash-manifest*.json > SHA256SUMS)
+          tar -C bundle -czf release.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentswitchboard-tui-aarch64-apple-darwin
+          path: release.tar.gz
+          if-no-files-found: error

@@ -23,6 +23,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
           components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "ci-rust"
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest,cargo-deny,cargo-modules@0.28.0
@@ -36,13 +39,17 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Build both gateway variants for daemon process tests
+      - name: Preserve gateway variants for daemon process tests
         run: |
-          cargo build --locked --target-dir target/e2e-gateway-default -p agentstudio-gateway --no-default-features --bin agentstudio-gateway
-          cargo build --locked -p agentstudio-gateway --features fixture-gateway --bin agentstudio-gateway
-          cargo build --target-dir target/e2e-gateway-staged --locked -p agentstudio-gateway --features staged-bearer-file --bin agentstudio-gateway
-          echo "AGENTSTUDIO_GATEWAY_DEFAULT_BIN=$GITHUB_WORKSPACE/target/e2e-gateway-default/debug/agentstudio-gateway" >> "$GITHUB_ENV"
-          echo "AGENTSTUDIO_GATEWAY_STAGED_BIN=$GITHUB_WORKSPACE/target/e2e-gateway-staged/debug/agentstudio-gateway" >> "$GITHUB_ENV"
+          mkdir -p target/e2e-bins
+          cargo build --locked -p agentstudio-gateway --bin agentstudio-gateway --no-default-features
+          cp target/debug/agentstudio-gateway target/e2e-bins/default
+          cargo build --locked -p agentstudio-gateway --bin agentstudio-gateway --features staged-bearer-file
+          cp target/debug/agentstudio-gateway target/e2e-bins/staged
+          cargo build --locked -p agentstudio-gateway --bin agentstudio-gateway --features fixture-gateway
+          cp target/debug/agentstudio-gateway target/e2e-bins/fixture
+          echo "AGENTSTUDIO_GATEWAY_DEFAULT_BIN=$GITHUB_WORKSPACE/target/e2e-bins/default" >> "$GITHUB_ENV"
+          echo "AGENTSTUDIO_GATEWAY_STAGED_BIN=$GITHUB_WORKSPACE/target/e2e-bins/staged" >> "$GITHUB_ENV"
       - name: Workspace tests (includes source-file, layer, manifest and test-support checks)
         run: cargo nextest run --workspace --locked
       - name: Default gateway peer refusal
@@ -57,6 +64,12 @@ jobs:
           cargo nextest run -p agentstudio-daemon --features staged-bearer-file --locked
           cargo clippy -p agentstudio-gateway --features staged-bearer-file --all-targets --locked -- -D warnings
           cargo nextest run -p agentstudio-gateway --features staged-bearer-file --locked
+      - name: Broker protocol and socket fixtures
+        run: |
+          for crate in agentstudio-router-broker agentstudio-gateway agentstudio-daemon; do
+            cargo clippy -p "$crate" --features fixture-broker --all-targets --locked -- -D warnings
+            cargo nextest run -p "$crate" --features fixture-broker --locked --no-tests fail
+          done
       - name: Module-cycle ratchet
         run: cargo nextest run -p workspace-architecture-check --run-ignored only --locked
       - name: Dependency policy
@@ -79,6 +92,10 @@ jobs:
       # stage1-promoted-probes.test.ts builds and launches the real agentstudio-gateway with plain
       # `cargo build` when the cargo-gc plugin is absent (cargo-build-command.ts).
       - uses: dtolnay/rust-toolchain@1.98.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "ci-ts-gateway"
+          cache-on-failure: false
       - name: Build local gateway binary for promoted probes
         run: cargo build -p agentstudio-gateway --features fixture-gateway --bin agentstudio-gateway
       - name: Bun tests

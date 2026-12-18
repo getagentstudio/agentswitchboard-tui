@@ -73,7 +73,7 @@ pub struct RouterReadBridge {
     directory: Arc<dyn SessionWorkspaceDirectory>,
     daemon: DaemonSlot,
     reads: HashMap<ReadKey, AbortHandle>,
-    follows: HashMap<FollowKey, AbortHandle>,
+    follows: HashMap<FollowKey, tokio::task::JoinHandle<FollowEnd>>,
     places: Places,
     pin_readers: RouterPinReaders,
     pub(crate) commands: CommandCalls,
@@ -216,6 +216,7 @@ impl RouterReadBridge {
         follow: &FollowKey,
         after: EventNumber,
         ticket: Option<&WorkspaceTicketBytes>,
+        admitted: Option<WorkspaceId>,
     ) {
         let known = lock(&self.places)
             .get(&(follow.link, follow.session.clone()))
@@ -244,12 +245,27 @@ impl RouterReadBridge {
         let daemon = self.daemon.clone();
         let places = self.places.clone();
         let key = follow.clone();
+        let directory = self.directory.clone();
+        let updates = directory.subscribe_changes();
         let task = self.runtime.spawn(async move {
-            let end =
-                relay_follow(&client, &body, &credential, &reader, &key, &daemon, &places).await;
+            let revoked = async {
+                let Some(mut updates) = updates else {
+                    return std::future::pending::<()>().await;
+                };
+                while admitted.is_some() && directory.workspace_of(&key.session) == admitted {
+                    if updates.changed().await.is_err() {
+                        break;
+                    }
+                }
+            };
+            let end = tokio::select! {biased;
+                ()=revoked=>FollowEnd::NotAdmitted,
+                end=relay_follow(&client,&body,&credential,&reader,&key,&daemon,&places)=>end
+            };
             Self::send(&daemon, DaemonCommand::EndFollowOn { follow: key, end });
+            end
         });
-        if let Some(previous) = self.follows.insert(follow.clone(), task.abort_handle()) {
+        if let Some(previous) = self.follows.insert(follow.clone(), task) {
             previous.abort();
         }
     }
@@ -397,7 +413,23 @@ impl ScriptedSource for RouterReadBridge {
         after: EventNumber,
         ticket: Option<&WorkspaceTicketBytes>,
     ) -> Vec<SourceEvent> {
-        self.start_follow(follow, after, ticket);
+        self.start_follow(
+            follow,
+            after,
+            ticket,
+            self.directory.workspace_of(&follow.session),
+        );
+        Vec::new()
+    }
+
+    fn follow_in_workspace(
+        &mut self,
+        follow: &FollowKey,
+        after: EventNumber,
+        ticket: Option<&WorkspaceTicketBytes>,
+        admitted: Option<WorkspaceId>,
+    ) -> Vec<SourceEvent> {
+        self.start_follow(follow, after, ticket, admitted);
         Vec::new()
     }
 

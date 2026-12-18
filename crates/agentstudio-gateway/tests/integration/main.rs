@@ -13,3 +13,6 @@ mod driving_routes;
 #[cfg(feature = "fixture-gateway")]
 mod page_routes;
 mod peer_refusal;
+
+#[cfg(feature = "fixture-broker")]
+mod broker_sockets;

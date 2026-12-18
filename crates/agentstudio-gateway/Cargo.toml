@@ -10,12 +10,14 @@ workspace = true
 
 [features]
 default = []
+fixture-broker = []
 fixture-gateway = []
 staged-peer-pin = []
 staged-authority = ["staged-peer-pin", "fixture-gateway"]
 staged-bearer-file = ["staged-authority"]
 
 [dependencies]
+agentstudio-router-broker = { path = "../agentstudio-router-broker" }
 local-peer-auth = { path = "../local-peer-auth" }
 zeroize.workspace = true
 agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
@@ -31,6 +33,7 @@ central-link-protocol.workspace = true
 fleet-identity-protocol.workspace = true
 fleet-rpc.workspace = true
 rustls.workspace = true
+rustls-platform-verifier.workspace = true
 tokio-tungstenite.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 workspace-capability-ticket.workspace = true
@@ -50,6 +53,9 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+agentstudio-router-broker = { path = "../agentstudio-router-broker", features = ["fixture-broker"] }
+rcgen.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 agentstudio-test-support.workspace = true
 hegel.workspace = true
 tempfile = "3"

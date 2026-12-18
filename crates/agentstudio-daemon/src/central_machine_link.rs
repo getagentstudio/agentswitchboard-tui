@@ -66,7 +66,13 @@ async fn open_socket(settings: &MachineLinkSettings) -> Result<CentralSocket, Li
         .map_err(|_| LinkLoss::RequestRefused)?;
     bearer.set_sensitive(true);
     request.headers_mut().insert(AUTHORIZATION, bearer);
-    match tokio_tungstenite::connect_async_with_config(request, Some(socket_config()), false).await
+    match tokio_tungstenite::connect_async_tls_with_config(
+        request,
+        Some(socket_config()),
+        false,
+        Some(crate::central_tls::central_tls_connector().map_err(|_| LinkLoss::Unreachable)?),
+    )
+    .await
     {
         Ok((socket, _response)) => Ok(socket),
         Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {

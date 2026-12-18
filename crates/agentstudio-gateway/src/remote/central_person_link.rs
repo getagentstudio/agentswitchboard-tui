@@ -132,15 +132,9 @@ const fn ticket_refusal(reason: &IssueMachineCapabilityTicketRefusal) -> &'stati
     }
 }
 
-/// rustls needs one process-wide crypto provider; the workspace's is aws-lc-rs.
-fn install_tls_provider() {
-    let _already = rustls::crypto::aws_lc_rs::default_provider().install_default();
-}
-
 async fn open_socket(
     credential: ReservedUpgradeCredential,
 ) -> Result<PersonSocket, PersonLinkError> {
-    install_tls_provider();
     let (url, bearer) = credential.into_parts();
     let mut request = url
         .as_str()
@@ -152,7 +146,17 @@ async fn open_socket(
     request
         .headers_mut()
         .insert(SEC_WEBSOCKET_PROTOCOL, protocols);
-    let (socket, response) = match tokio_tungstenite::connect_async(request).await {
+    let (socket, response) = match tokio_tungstenite::connect_async_tls_with_config(
+        request,
+        None,
+        false,
+        Some(
+            super::central_tls::central_tls_connector()
+                .map_err(|_| PersonLinkError::RequestRefused)?,
+        ),
+    )
+    .await
+    {
         Ok(opened) => opened,
         Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
             return Err(PersonLinkError::UpgradeRefused {
@@ -221,6 +225,10 @@ pub struct CentralPersonLinkClient {
     dial: Mutex<DialOwner>,
 }
 
+pub(super) enum SendPhase {
+    BeforeSend,
+    Attempted,
+}
 struct DialOwner {
     provider: Box<dyn PersonUpgradeCredentialProvider>,
     socket: Option<PersonSocket>,
@@ -353,12 +361,34 @@ impl CentralPersonLinkClient {
     ) -> Result<CentralCallReply, PersonLinkError> {
         let mut dial = self.dial.lock().await;
         let reused = dial.socket.is_some();
-        match self.call_on(&mut dial, request.clone()).await {
+        match self
+            .call_on(&mut dial, request.clone(), &mut SendPhase::BeforeSend)
+            .await
+        {
             Err(error) if reused && error.ends_socket() && error != PersonLinkError::TimedOut => {
-                self.call_on(&mut dial, request).await
+                self.call_on(&mut dial, request, &mut SendPhase::BeforeSend)
+                    .await
             }
             outcome => outcome,
         }
+    }
+
+    /// Never replay creation on a second socket after losing a reply.
+    pub(super) async fn create_once(
+        &self,
+        request: CentralCall,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<CentralCallReply, SendPhase> {
+        let mut phase = SendPhase::BeforeSend;
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(PersonLinkError::Closed),
+            result = async {
+                let mut dial = self.dial.lock().await;
+                self.call_on(&mut dial,request,&mut phase).await
+            } => result,
+        };
+        result.map_err(|_| phase)
     }
 
     /// The socket is taken out of `socket` for the whole call and put back only when the call
@@ -368,6 +398,7 @@ impl CentralPersonLinkClient {
         &self,
         dial: &mut DialOwner,
         request: CentralCall,
+        phase: &mut SendPhase,
     ) -> Result<CentralCallReply, PersonLinkError> {
         let correlation_id = self.fresh_correlation_id();
         let call = encode_text(
@@ -391,6 +422,7 @@ impl CentralPersonLinkClient {
                 }?
             }
         };
+        *phase = SendPhase::Attempted;
         let call_limit = self.clock.sleep_until(self.clock.now().after(CALL_LIMIT));
         let outcome = tokio::select! {
             outcome = exchange(&mut open, call, &correlation_id) => outcome,

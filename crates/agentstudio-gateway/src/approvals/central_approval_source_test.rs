@@ -105,6 +105,9 @@ async fn a_session_on_a_later_page_of_centrals_list_is_found_and_its_approvals_l
     // Arrange: two pages of other Macs' sessions come before `s-forty`'s.
     let state = two_waiting();
     state.lock().unwrap().session_pages_before = 2;
+    let mut foreign = approval_view(OTHER_SESSIONS_REQUEST, json!({"kind":"notVerified"}));
+    foreign["sessionId"] = json!(OTHER_CENTRAL_SESSION);
+    state.lock().unwrap().waiting.push(foreign);
     let central = stand_in_central(state.clone()).await;
     let source = source_for(&central);
 
@@ -118,9 +121,13 @@ async fn a_session_on_a_later_page_of_centrals_list_is_found_and_its_approvals_l
 
     // Assert
     assert_eq!(listed.len(), 2);
+    assert!(!central.calls().iter().any(|call| matches!(
+        call,
+        central_link_protocol::CentralCall::ReadPersonApproval(_)
+    )));
     assert_eq!(
         state.lock().unwrap().list_bodies,
-        vec![json!({ "filter": "waiting", "sessionId": CENTRAL_SESSION })]
+        vec![json!({ "filter": "waiting", "sessionId": CENTRAL_SESSION, "limit": 50 })]
     );
 }
 
@@ -187,7 +194,7 @@ async fn the_waiting_list_is_centrals_for_this_session_with_always_only_where_ke
     // "Always" is offered only on the option kept in the agent's settings.
     assert_eq!(
         state.lock().unwrap().list_bodies,
-        vec![json!({ "filter": "waiting", "sessionId": CENTRAL_SESSION })]
+        vec![json!({ "filter": "waiting", "sessionId": CENTRAL_SESSION, "limit": 50 })]
     );
     let always: Vec<(String, Vec<bool>)> = listed
         .iter()

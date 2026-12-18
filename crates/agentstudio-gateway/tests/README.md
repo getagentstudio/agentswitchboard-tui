@@ -48,3 +48,5 @@ checks the URL and bearer. The `--remote-link` process itself is driven in `agen
 `unix_gateway_server::tests::real_gateway_and_effect_attachment_report_pre_cut_gap_without_committing_history`
 runs the gateway client under Bun and needs the `vendors/opencode` submodule checked out with its
 dependencies installed; without them it fails on the missing module, not on the gateway.
+
+The `fixture-broker` integration target exercises the gateway against private Unix sockets and a manual clock. Run `cargo gc nextest run -p agentstudio-gateway --features fixture-broker --test integration broker_sockets`.

@@ -132,6 +132,17 @@ impl PeerIdentity {
 /// One event of Central's directory feed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DirectoryFeedEvent {
+    PeerLeaseRenewed {
+        cursor: u64,
+        machine_id: MachineId,
+        generation: u64,
+        identity_key_id: Uuid,
+        not_after_unix_ms: u64,
+    },
+    PeerWithdrawn {
+        cursor: u64,
+        machine_id: MachineId,
+    },
     /// Every machine's current record, as of `cursor`.
     Snapshot {
         cursor: u64,
@@ -171,6 +182,8 @@ pub enum PeerIdentityNotCurrent {
 /// on a gap or an unreadable machine, every machine) syncing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FeedApplyRefusal {
+    #[error("lease renewal must extend the current identity")]
+    LeaseRenewalMismatch,
     #[error("a delta arrived before any snapshot")]
     FeedNotReady,
     #[error("expected cursor {expected}, received {received}")]
@@ -228,6 +241,39 @@ impl PeerDirectoryState {
     /// syncing.
     pub fn apply(&mut self, event: DirectoryFeedEvent) -> Result<(), FeedApplyRefusal> {
         match event {
+            DirectoryFeedEvent::PeerWithdrawn { cursor, machine_id } => {
+                self.check_cursor(cursor)?;
+                self.machines.remove(&machine_id);
+                self.cursor = Some(cursor);
+                self.applied_events += 1;
+                Ok(())
+            }
+            DirectoryFeedEvent::PeerLeaseRenewed {
+                cursor,
+                machine_id,
+                generation,
+                identity_key_id,
+                not_after_unix_ms,
+            } => {
+                self.check_cursor(cursor)?;
+                match self.machines.get_mut(&machine_id) {
+                    Some(MachineFeedState::Ready(peer))
+                        if peer.generation == generation
+                            && peer.identity_key_id == identity_key_id
+                            && peer.not_after_unix_ms < not_after_unix_ms =>
+                    {
+                        peer.not_after_unix_ms = not_after_unix_ms;
+                        self.cursor = Some(cursor);
+                        self.applied_events += 1;
+                        Ok(())
+                    }
+                    _ => {
+                        let last = self.ready_record(machine_id).ok().cloned();
+                        self.machine_syncing(machine_id, last);
+                        Err(FeedApplyRefusal::LeaseRenewalMismatch)
+                    }
+                }
+            }
             DirectoryFeedEvent::Snapshot { cursor, records } => self.snapshot(cursor, records),
             DirectoryFeedEvent::PeerIdentityChanged { cursor, record } => {
                 self.delta(cursor, record)
@@ -277,12 +323,12 @@ impl PeerDirectoryState {
         first_refusal.map_or(Ok(()), Err)
     }
 
-    fn delta(&mut self, cursor: u64, record: PeerIdentityRecord) -> Result<(), FeedApplyRefusal> {
+    fn check_cursor(&mut self, cursor: u64) -> Result<(), FeedApplyRefusal> {
         let Some(current_cursor) = self.cursor else {
             return Err(FeedApplyRefusal::FeedNotReady);
         };
         let expected = current_cursor.saturating_add(1);
-        if cursor != expected {
+        if cursor != expected || cursor == current_cursor {
             // Rows were lost, and any machine's could be among them.
             self.all_syncing();
             return Err(FeedApplyRefusal::CursorGap {
@@ -290,6 +336,10 @@ impl PeerDirectoryState {
                 received: cursor,
             });
         }
+        Ok(())
+    }
+    fn delta(&mut self, cursor: u64, record: PeerIdentityRecord) -> Result<(), FeedApplyRefusal> {
+        self.check_cursor(cursor)?;
         let Ok(machine_id) = MachineId::from_bytes(*record.machine_id.as_bytes()) else {
             self.all_syncing();
             return Err(FeedApplyRefusal::MalformedRecord(
@@ -367,12 +417,19 @@ impl PeerDirectoryState {
                 current_generation: current.generation,
             });
         }
-        if current != pin {
+        if current.algorithm != pin.algorithm
+            || current.machine_id != pin.machine_id
+            || current.organization_id != pin.organization_id
+            || current.identity_key_id != pin.identity_key_id
+            || current.public_key != pin.public_key
+            || current.address != pin.address
+            || current.not_after_unix_ms < pin.not_after_unix_ms
+        {
             return Err(PeerIdentityNotCurrent::RecordDiffersFromCurrent {
                 generation: pin.generation,
             });
         }
-        not_expired(pin, now_unix_ms)
+        not_expired(current, now_unix_ms)
     }
 
     fn ready_record(&self, machine_id: MachineId) -> Result<&PeerIdentity, PeerIdentityNotCurrent> {

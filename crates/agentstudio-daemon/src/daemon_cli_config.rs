@@ -213,6 +213,8 @@ impl DaemonLaunch {
 /// Why a config is not one the daemon starts or reloads with. No variant carries key bytes.
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonConfigError {
+    #[error("non-loopback bind addresses are refused until DEL-06 Retry validation ships")]
+    NonLoopbackBindRefused,
     #[error("the config path must be absolute")]
     ConfigPathNotAbsolute,
     #[error("{field} is retired, daemon identities are generated in memory")]
@@ -252,6 +254,10 @@ pub fn read_daemon_config(path: &Path) -> Result<DaemonLaunch, DaemonConfigError
 /// Checks the config `text`.
 pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError> {
     let config: DaemonCliConfig = serde_json::from_str(text)?;
+    #[cfg(not(feature = "staged-authority"))]
+    if !config.bind.ip().is_loopback() {
+        return Err(DaemonConfigError::NonLoopbackBindRefused);
+    }
     for (field, path) in [
         ("cert_pem_path", &config.cert_pem_path),
         ("key_pem_path", &config.key_pem_path),
