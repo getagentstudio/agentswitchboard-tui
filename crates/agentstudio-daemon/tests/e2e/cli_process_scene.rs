@@ -159,7 +159,8 @@ impl CliProcessScene {
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let daemon_config = DaemonCliConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
-            router: router.address,
+            router: Some(router.address),
+            router_broker: None,
             machine_id: uuid_of(*central.machine.as_bytes()),
             organization_id: uuid_of(*central.organization.as_bytes()),
             serving_generation: 1,
@@ -223,7 +224,8 @@ impl CliProcessScene {
                 endpoint_id: endpoint.endpoint_id,
             },
             machine_id: uuid_of(*central.machine.as_bytes()),
-            peer: peer_config(&central.record(&pinned_key, 1, daemon_address)),
+            router_broker: None,
+            peer: Some(peer_config(&central.record(&pinned_key, 1, daemon_address))),
             workspace_ticket: Some(ticket_text(&central, 0)),
             central_person_link: None,
             central_session_list: Some(central_list.address),

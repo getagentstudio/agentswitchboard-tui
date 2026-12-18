@@ -35,35 +35,84 @@ impl BrokerSocketPaths {
 }
 pub fn broker_socket_paths() -> io::Result<BrokerSocketPaths> {
     let home = local_peer_auth::current_user_home().map_err(|_| denied())?;
-    let root = home.join(".codex-router").join(if cfg!(debug_assertions) {
-        "broker-debug"
-    } else {
-        "broker"
-    });
-    private_parent(&root)?;
-    Ok(BrokerSocketPaths::under(&root))
+    checked_socket_paths(&default_router_root(&home))
 }
+
+fn default_router_root(home: &Path) -> PathBuf {
+    home.join(if cfg!(debug_assertions) {
+        ".codex-router-debug"
+    } else {
+        ".codex-router"
+    })
+}
+
+#[cfg(debug_assertions)]
+pub fn broker_socket_paths_for_router_root(router_root: &Path) -> io::Result<BrokerSocketPaths> {
+    checked_socket_paths(router_root)
+}
+
+fn checked_socket_paths(router_root: &Path) -> io::Result<BrokerSocketPaths> {
+    if !router_root.is_absolute() {
+        return Err(denied());
+    }
+    let broker = socket_path(router_root).join("broker");
+    private_parent(&broker)?;
+    Ok(BrokerSocketPaths::under(&broker))
+}
+
+// Only these system aliases may bypass the component-by-component no-follow walk.
+fn socket_path(path: &Path) -> PathBuf {
+    #[cfg(target_vendor = "apple")]
+    for alias in ["/tmp", "/var"] {
+        if let Ok(rest) = path.strip_prefix(alias) {
+            return Path::new("/private")
+                .join(alias.trim_start_matches('/'))
+                .join(rest);
+        }
+    }
+    path.to_owned()
+}
+
 fn denied() -> io::Error {
     io::Error::from(io::ErrorKind::PermissionDenied)
 }
 fn private_parent(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
+    let path = socket_path(path);
     if !path.is_absolute() {
         return Err(denied());
     }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut dir = openat(CWD, "/", flags, Mode::empty())?;
-    let mut components = path.components().skip(1).peekable();
-    if components.peek().is_none() {
+    let components = path.components().skip(1);
+    let depth = components.clone().count();
+    if depth == 0 {
+        return Err(denied());
+    }
+    let broker_leaf = path.ends_with("broker");
+    let root = path.parent().and_then(Path::file_name);
+    if (broker_leaf && root.is_none())
+        || root.is_some_and(|name| {
+            (name.eq_ignore_ascii_case(".codex-router") && (cfg!(debug_assertions) || !broker_leaf))
+                || (name.eq_ignore_ascii_case(".codex-router-debug") && !cfg!(debug_assertions))
+        })
+    {
         return Err(denied());
     }
     let mut private = false;
-    while let Some(component) = components.next() {
+    let private_depth = if broker_leaf {
+        depth.saturating_sub(2)
+    } else {
+        depth.saturating_sub(1)
+    };
+    for (index, component) in components.enumerate() {
         let Component::Normal(name) = component else {
             return Err(denied());
         };
         dir = openat(&dir, name, flags, Mode::empty())?;
         let st = fstat(&dir)?;
-        private |= name == ".codex-router" || components.peek().is_none();
+        private |= name.eq_ignore_ascii_case(".codex-router")
+            || name.eq_ignore_ascii_case(".codex-router-debug")
+            || index >= private_depth;
         if private && (st.st_uid != geteuid().as_raw() || st.st_mode & 0o777 != 0o700) {
             return Err(denied());
         }
@@ -151,23 +200,9 @@ pub struct BrokerEndpoint {
 }
 impl BrokerEndpoint {
     pub async fn connect(&self) -> io::Result<BrokerStream> {
-        let parent_path = self.path.parent().ok_or_else(denied)?;
-        if parent_path
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == ".codex-router")
-        {
-            let expected = if cfg!(debug_assertions) {
-                "broker-debug"
-            } else {
-                "broker"
-            };
-            if !parent_path.file_name().is_some_and(|name| name == expected) {
-                return Err(denied());
-            }
-        }
-        let parent = private_parent(self.path.parent().ok_or_else(denied)?)?;
-        let name = self.path.file_name().ok_or_else(denied)?;
+        let path = socket_path(&self.path);
+        let parent = private_parent(path.parent().ok_or_else(denied)?)?;
+        let name = path.file_name().ok_or_else(denied)?;
         let stat = statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::Socket
             || stat.st_uid != geteuid().as_raw()
@@ -175,7 +210,7 @@ impl BrokerEndpoint {
         {
             return Err(denied());
         }
-        let stream = UnixStream::connect(&self.path).await?;
+        let stream = UnixStream::connect(&path).await?;
         self.authenticator
             .verify_connected_peer(&stream, BrokerRole::RouterBroker)?;
         Ok(BrokerStream(stream))

@@ -7,9 +7,8 @@
 //! Person-Link for the reader (`sessions/DEL-22`, `sessions/DEL-23`): the gateway asks it for
 //! the ticket and for the session list, and refreshes the ticket from it. Otherwise the staged
 //! stand-in: `workspace_ticket` is given here and read again on `SIGHUP`, with the session
-//! list, if any, from `central_session_list`. The record is given in this file either way,
-//! until Central's introduction feed reaches the gateway. The ticket and the bearer are
-//! credentials: nothing here prints them.
+//! list, if any, from `central_session_list`. The Router broker supplies both the
+//! peer directory and single-use bearer. Static peer pins require a staged build.
 //!
 //! Untrusted text is parsed here, where it enters: unknown fields are refused, the socket
 //! path must be absolute, every id must be a UUIDv7, the record must be a well-formed
@@ -21,7 +20,6 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use agentstudio_gateway_contract::session_contract::EndpointRef;
-#[cfg(feature = "staged-peer-pin")]
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_link_core::{MalformedPeerIdentity, PeerIdentityRecord};
 use agentstudio_link_wire::WorkspaceTicketBytes;
@@ -31,15 +29,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use workspace_capability_ticket::MachineId;
 #[cfg(feature = "staged-peer-pin")]
+#[path = "staged_link_config.rs"]
+mod staged_link_config;
 use {
     super::person_link_settings::PersonLinkUrl,
-    agentstudio_link_core::{PeerIdentity, PeerIdentityAlgorithm},
-    agentstudio_link_wire::SessionRef as LinkSessionRef,
-    uuid::Variant,
+    agentstudio_link_wire::SessionRef as LinkSessionRef, uuid::Variant,
 };
 
 use crate::peer_auth::GatewayPeerAuth;
-#[cfg(feature = "staged-peer-pin")]
 use crate::session::gateway_scope::GatewayScope;
 use crate::session::gateway_scope::SessionRoutes;
 
@@ -83,7 +80,10 @@ pub struct RemoteLinkConfig {
     /// The machine whose directory record the gateway dials.
     pub machine_id: Uuid,
     /// The daemon's directory record, as Central introduced it.
-    pub peer: PeerRecordConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<PeerRecordConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_broker: Option<RouterBrokerGatewayConfig>,
     /// Stand-in: Central's signed workspace ticket, as Central issued it. Absent exactly when
     /// `central_person_link` is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,8 +167,27 @@ impl fmt::Debug for BearerTokenText {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RouterBrokerGatewayConfig {
+    pub person_id: Uuid,
+    #[cfg(debug_assertions)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_root: Option<PathBuf>,
+}
+
+pub enum GatewayPeerSource {
+    Static(PeerIdentityRecord),
+    RouterBroker(RouterBrokerGatewayConfig),
+}
+
 /// Where the gateway's workspace ticket comes from.
 pub enum GatewayTicketSource {
+    BrokerPersonLink {
+        url: PersonLinkUrl,
+        workspace_ids: Option<Vec<workspace_ids::WorkspaceId>>,
+        broker: RouterBrokerGatewayConfig,
+    },
     /// Stand-in: the config's ticket, read again on `SIGHUP`.
     ConfigFile(WorkspaceTicketBytes),
     /// Central's Person-Link, asked before the dial and again before each expiry.
@@ -185,7 +204,7 @@ pub struct RemoteLinkLaunch {
     pub routes: SessionRoutes,
     pub peer_auth: GatewayPeerAuth,
     pub machine_id: MachineId,
-    pub peer: PeerIdentityRecord,
+    pub peer_source: GatewayPeerSource,
     pub ticket_source: GatewayTicketSource,
     pub central_session_list: Option<SocketAddr>,
     pub sessions: FixedLinkSessions,
@@ -207,6 +226,10 @@ impl RemoteLinkLaunch {
 /// ticket.
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteLinkConfigError {
+    #[error("give exactly one of peer or router_broker")]
+    PeerSourceAmbiguous,
+    #[error("router_broker.router_root must be absolute")]
+    RouterRootNotAbsolute,
     #[error("{field} requires a staged build")]
     StagedFeatureRequired { field: &'static str },
     #[error("provide at most one bearer source and use absolute file paths")]
@@ -249,42 +272,94 @@ pub fn read_remote_link_config(path: &Path) -> Result<RemoteLinkLaunch, RemoteLi
 
 /// Checks the config `text`.
 pub fn parse_remote_link_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLinkConfigError> {
-    #[cfg(not(feature = "staged-peer-pin"))]
-    {
-        #[derive(Deserialize)]
-        struct PinPresence {
-            #[serde(rename = "peer")]
-            _peer: serde::de::IgnoredAny,
+    let config: RemoteLinkConfig = serde_json::from_str(text).map_err(|error| {
+        // A malformed staged pin still gets the established default-build refusal.
+        #[cfg(not(feature = "staged-peer-pin"))]
+        {
+            #[derive(Deserialize)]
+            struct PinPresence {
+                #[serde(rename = "peer")]
+                _peer: serde::de::IgnoredAny,
+            }
+            if serde_json::from_str::<PinPresence>(text).is_ok() {
+                return RemoteLinkConfigError::StagedFeatureRequired { field: "peer" };
+            }
         }
-        let _: PinPresence = serde_json::from_str(text)?;
-        Err(RemoteLinkConfigError::StagedFeatureRequired { field: "peer" })
-    }
-    #[cfg(feature = "staged-peer-pin")]
-    parse_staged_config(text)
-}
-#[cfg(feature = "staged-peer-pin")]
-fn parse_staged_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLinkConfigError> {
-    let config: RemoteLinkConfig = serde_json::from_str(text)?;
-    #[cfg(not(feature = "staged-authority"))]
-    for (field, present) in [
-        ("workspace_ticket", config.workspace_ticket.is_some()),
-        (
-            "central_session_list",
-            config.central_session_list.is_some(),
-        ),
-        ("sessions", !config.sessions.is_empty()),
-        (
-            "central_person_link.bearer_token",
-            config
-                .central_person_link
+        RemoteLinkConfigError::Malformed(error)
+    })?;
+    let (peer_source, ticket_source) = match (config.peer, config.router_broker) {
+        (None, Some(broker)) => {
+            if !is_v7(broker.person_id) {
+                return Err(RemoteLinkConfigError::NotUuidV7 {
+                    field: "router_broker.person_id",
+                });
+            }
+            #[cfg(debug_assertions)]
+            if broker
+                .router_root
                 .as_ref()
-                .is_some_and(|link| link.bearer_token.is_some()),
-        ),
-    ] {
-        if present {
-            return Err(RemoteLinkConfigError::StagedFeatureRequired { field });
+                .is_some_and(|root| !root.is_absolute())
+            {
+                return Err(RemoteLinkConfigError::RouterRootNotAbsolute);
+            }
+            if config.workspace_ticket.is_some()
+                || config.central_session_list.is_some()
+                || !config.sessions.is_empty()
+            {
+                return Err(RemoteLinkConfigError::TicketSourceAmbiguous);
+            }
+            let link = config
+                .central_person_link
+                .ok_or(RemoteLinkConfigError::TicketSourceAmbiguous)?;
+            if link.bearer_token.is_some() || link.bearer_file.is_some() {
+                return Err(RemoteLinkConfigError::InvalidBearerSource);
+            }
+            (
+                GatewayPeerSource::RouterBroker(broker.clone()),
+                GatewayTicketSource::BrokerPersonLink {
+                    url: PersonLinkUrl::parse(&link.url)?,
+                    workspace_ids: checked_workspaces(link.workspace_ids)?,
+                    broker,
+                },
+            )
         }
-    }
+        #[cfg(not(feature = "staged-peer-pin"))]
+        (Some(_), None) => {
+            return Err(RemoteLinkConfigError::StagedFeatureRequired { field: "peer" });
+        }
+        #[cfg(feature = "staged-peer-pin")]
+        (Some(peer), None) => {
+            #[cfg(not(feature = "staged-authority"))]
+            for (field, present) in [
+                ("workspace_ticket", config.workspace_ticket.is_some()),
+                (
+                    "central_session_list",
+                    config.central_session_list.is_some(),
+                ),
+                ("sessions", !config.sessions.is_empty()),
+                (
+                    "central_person_link.bearer_token",
+                    config
+                        .central_person_link
+                        .as_ref()
+                        .is_some_and(|link| link.bearer_token.is_some()),
+                ),
+            ] {
+                if present {
+                    return Err(RemoteLinkConfigError::StagedFeatureRequired { field });
+                }
+            }
+            (
+                GatewayPeerSource::Static(staged_link_config::peer_record(&peer)?),
+                staged_link_config::ticket_source(
+                    config.workspace_ticket,
+                    config.central_person_link,
+                    config.central_session_list.is_some(),
+                )?,
+            )
+        }
+        _ => return Err(RemoteLinkConfigError::PeerSourceAmbiguous),
+    };
     if !config.socket.is_absolute() {
         return Err(RemoteLinkConfigError::SocketNotAbsolute);
     }
@@ -298,12 +373,6 @@ fn parse_staged_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLinkConfigE
             field: "machine_id",
         }
     })?;
-    let peer = peer_record(&config.peer)?;
-    let ticket_source = ticket_source(
-        config.workspace_ticket,
-        config.central_person_link,
-        config.central_session_list.is_some(),
-    )?;
     let endpoint = EndpointRef {
         service_id: config.endpoint.service_id,
         endpoint_id: config.endpoint.endpoint_id,
@@ -337,7 +406,7 @@ fn parse_staged_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLinkConfigE
         session_endpoints: config.session_endpoints,
     };
     #[cfg(feature = "staged-authority")]
-    let peer_auth = staged_policy(config.peer_auth, config.staged_peer_policy)?;
+    let peer_auth = staged_link_config::staged_policy(config.peer_auth, config.staged_peer_policy)?;
     #[cfg(not(feature = "staged-authority"))]
     let peer_auth = GatewayPeerAuth::LauncherOnly;
     let sessions = FixedLinkSessions::new(config.sessions.into_iter().filter_map(
@@ -360,7 +429,7 @@ fn parse_staged_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLinkConfigE
         socket: config.socket,
         endpoint,
         machine_id,
-        peer,
+        peer_source,
         ticket_source,
         central_session_list: config.central_session_list,
         sessions,
@@ -368,124 +437,27 @@ fn parse_staged_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLinkConfigE
     })
 }
 
-#[cfg(feature = "staged-authority")]
-fn staged_policy(
-    auth: Option<StagedPeerAuth>,
-    pin: Option<StagedPeerPolicy>,
-) -> Result<GatewayPeerAuth, RemoteLinkConfigError> {
-    use RemoteLinkConfigError::InvalidPeerPolicy;
-    match (auth, pin) {
-        (None, None) => Ok(GatewayPeerAuth::LauncherOnly),
-        (Some(StagedPeerAuth::StagedUidOnly), None) => Ok(GatewayPeerAuth::FixtureUidOnly),
-        (None, Some(pin))
-            if !pin.identifier.is_empty()
-                && pin
-                    .identifier
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-                && pin.allowed_cdhash_hex.len() == 40
-                && pin.allowed_cdhash_hex.is_ascii() =>
-        {
-            let mut cdhash = [0; 20];
-            for (byte, pair) in cdhash
-                .iter_mut()
-                .zip(pin.allowed_cdhash_hex.as_bytes().as_chunks::<2>().0)
-            {
-                *byte = u8::from_str_radix(
-                    std::str::from_utf8(pair).map_err(|_| InvalidPeerPolicy)?,
-                    16,
-                )
-                .map_err(|_| InvalidPeerPolicy)?;
-            }
-            Ok(GatewayPeerAuth::StagedPin {
-                identifier: pin.identifier,
-                cdhash,
+fn checked_workspaces(
+    ids: Option<Vec<Uuid>>,
+) -> Result<Option<Vec<workspace_ids::WorkspaceId>>, RemoteLinkConfigError> {
+    ids.map(|ids| {
+        ids.into_iter()
+            .map(|id| {
+                is_v7(id)
+                    .then(|| id.to_string().parse().ok())
+                    .flatten()
+                    .ok_or(RemoteLinkConfigError::NotUuidV7 {
+                        field: "central_person_link.workspace_ids",
+                    })
             })
-        }
-        _ => Err(InvalidPeerPolicy),
-    }
-}
-
-/// Exactly one ticket source. Central's Person-Link also answers the session list, so it
-/// takes no HTTP stand-in list beside it.
-#[cfg(feature = "staged-peer-pin")]
-fn person_settings(
-    link: CentralPersonLinkConfig,
-) -> Result<PersonLinkSettings, RemoteLinkConfigError> {
-    use super::person_link_settings::{
-        PersonUpgradeCredentialProvider, UnconfiguredPersonProvider,
-    };
-    let url = PersonLinkUrl::parse(&link.url)?;
-    let provider: Box<dyn PersonUpgradeCredentialProvider> =
-        match (link.bearer_token, link.bearer_file) {
-            (None, None) => Box::new(UnconfiguredPersonProvider),
-            #[cfg(feature = "staged-authority")]
-            (Some(token), None) => {
-                use super::person_link_settings::{
-                    PersonBearerToken, PersonUpgradeCredential, SingleUseConfigBearerProvider,
-                };
-                let bearer =
-                    PersonBearerToken::from_bytes(zeroize::Zeroizing::new(token.0.into_bytes()))?;
-                Box::new(SingleUseConfigBearerProvider(Some(
-                    PersonUpgradeCredential::new(url.clone(), bearer),
-                )))
-            }
-            #[cfg(feature = "staged-bearer-file")]
-            (None, Some(path)) if path.is_absolute() => {
-                Box::new(super::staged_bearer_file::RuntimeFileSingleUseBearerProvider(path))
-            }
-            #[cfg(not(feature = "staged-bearer-file"))]
-            (None, Some(_)) => {
-                return Err(RemoteLinkConfigError::StagedFeatureRequired {
-                    field: "central_person_link.bearer_file",
-                });
-            }
-            _ => return Err(RemoteLinkConfigError::InvalidBearerSource),
-        };
-    Ok(PersonLinkSettings { url, provider })
-}
-
-#[cfg(feature = "staged-peer-pin")]
-fn ticket_source(
-    workspace_ticket: Option<WorkspaceTicketText>,
-    central_person_link: Option<CentralPersonLinkConfig>,
-    has_stand_in_list: bool,
-) -> Result<GatewayTicketSource, RemoteLinkConfigError> {
-    match (workspace_ticket, central_person_link) {
-        (Some(ticket), None) => Ok(GatewayTicketSource::ConfigFile(
-            WorkspaceTicketBytes::new(ticket.0.into_bytes())
-                .map_err(|_| RemoteLinkConfigError::TicketSize)?,
-        )),
-        (None, Some(mut link)) if !has_stand_in_list => {
-            let workspace_ids = link
-                .workspace_ids
-                .take()
-                .map(|ids| {
-                    ids.into_iter()
-                        .map(|id| {
-                            is_v7(id)
-                                .then(|| id.hyphenated().to_string().parse().ok())
-                                .flatten()
-                                .ok_or(RemoteLinkConfigError::NotUuidV7 {
-                                    field: "central_person_link.workspace_ids",
-                                })
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .transpose()?;
-            Ok(GatewayTicketSource::CentralPersonLink {
-                settings: person_settings(link)?,
-                workspace_ids,
-            })
-        }
-        _ => Err(RemoteLinkConfigError::TicketSourceAmbiguous),
-    }
+            .collect()
+    })
+    .transpose()
 }
 
 /// Whether a target on `endpoint` can pass the contract's `SessionRef::is_valid`, which is
 /// where the endpoint's rules live: a gateway serving an endpoint no target can name would
 /// refuse every call, so it is refused at startup instead. The session id is any valid one.
-#[cfg(feature = "staged-peer-pin")]
 fn endpoint_can_be_named(endpoint: &EndpointRef) -> bool {
     SessionRef {
         endpoint: endpoint.clone(),
@@ -494,29 +466,8 @@ fn endpoint_can_be_named(endpoint: &EndpointRef) -> bool {
     .is_valid()
 }
 
-#[cfg(feature = "staged-peer-pin")]
 fn is_v7(id: Uuid) -> bool {
     id.get_version_num() == 7 && id.get_variant() == Variant::RFC4122
-}
-
-/// The record, checked the way the directory checks a feed row before it is taken.
-#[cfg(feature = "staged-peer-pin")]
-fn peer_record(config: &PeerRecordConfig) -> Result<PeerIdentityRecord, RemoteLinkConfigError> {
-    let public_key = base64::engine::general_purpose::STANDARD
-        .decode(&config.public_key_base64)
-        .map_err(|_| RemoteLinkConfigError::PeerKeyNotBase64)?;
-    let record = PeerIdentityRecord {
-        algorithm: PeerIdentityAlgorithm::MlDsa65,
-        public_key,
-        identity_key_id: config.identity_key_id,
-        generation: config.generation,
-        machine_id: config.machine_id,
-        organization_id: config.organization_id,
-        address: config.address,
-        not_after_unix_ms: config.not_after_unix_ms,
-    };
-    PeerIdentity::try_from(record.clone())?;
-    Ok(record)
 }
 
 #[cfg(test)]

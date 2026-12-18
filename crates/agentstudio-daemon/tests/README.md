@@ -140,3 +140,5 @@ for `sessions/DEL-22`).
   output streams of all three processes for leaked credentials.
 
 The `fixture-broker` integration target exercises the daemon against private Unix sockets and a manual clock. Run `cargo gc nextest run -p agentstudio-daemon --features fixture-broker --test integration broker_sockets`.
+
+The broker launch case parses both CLI configs, starts the registered daemon and reads the introduced address, key and generation through the gateway directory feed. Stopping must withdraw the pin and clear the fence. The test rebinds the UDP port after the CLI runtime exits. The fixture uses same-UID authentication, so this case does not verify code signing or hosted Central.

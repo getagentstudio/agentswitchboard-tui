@@ -294,3 +294,170 @@ async fn lease_renewal_withdrawal_and_subscription_loss() -> Check {
     drop(next);
     Ok(())
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn broker_launch_advertises_the_bound_daemon_until_stop() -> Check {
+    // As in the CLI, the runtime that owns tokio-quiche's UDP router ends
+    // after the daemon has drained its accept loop and withdrawn its lease.
+    let address = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(registered_daemon_lifetime())?;
+    let _rebound = std::net::UdpSocket::bind(address)?;
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+async fn registered_daemon_lifetime() -> Result<std::net::SocketAddr, Box<dyn std::error::Error>> {
+    use agentstudio_daemon::{
+        daemon_bridge_server::{DaemonBridgeServer, RegisteredDaemonConfig},
+        daemon_cli_config::{DaemonLaunchMode, parse_daemon_config},
+    };
+    use agentstudio_gateway::remote::{
+        broker_peer_directory_feed::{BrokerPeerDirectoryFeed, wait_for_initial_peer},
+        remote_cli_config::{GatewayPeerSource, parse_remote_link_config},
+    };
+    use agentstudio_link_quiche::{NegativeControls, PeerDirectory, WindowProfile};
+    use tokio::sync::oneshot;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let leaf = root.join("broker");
+    std::fs::create_dir(&leaf)?;
+    for path in [&root, &leaf] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let clock = ManualLinkClock::at_unix_ms(1_796_691_000_000);
+    let machine = fresh_id(clock.now_unix_ms());
+    let organization = fresh_id(clock.now_unix_ms());
+    let person = fresh_id(clock.now_unix_ms());
+    let url = format!("wss://central.example/v1/organizations/{organization}/ws/cli");
+    let daemon = parse_daemon_config(
+        &serde_json::json!({
+            "bind":"127.0.0.1:0","machine_id":machine,"organization_id":organization,
+            "router_broker":{"router_root":root}
+        })
+        .to_string(),
+    )?;
+    let gateway=parse_remote_link_config(&serde_json::json!({
+        "socket":root.join("gateway.sock"),"machine_id":machine,
+        "endpoint":{"service_id":machine,"endpoint_id":"codex-local"},
+        "router_broker":{"router_root":root,"person_id":person},"central_person_link":{"url":url}
+    }).to_string())?;
+    let DaemonLaunchMode::RouterBroker(settings) = &daemon.mode else {
+        return Err("direct mode".into());
+    };
+    let GatewayPeerSource::RouterBroker(peer) = gateway.peer_source else {
+        return Err("file pin".into());
+    };
+    assert_eq!(peer.person_id, person);
+    let config = FixtureConfig {
+        machine,
+        organization,
+        person,
+        url,
+        authorized_targets: Default::default(),
+        bearers: Default::default(),
+        bindings: vec![],
+        keys: vec![],
+        floors: vec![],
+    };
+    let (broker, listeners) = FixtureBroker::bind(&leaf, config, fixture_clock(&clock))?;
+    let endpoint = |path| BrokerEndpoint {
+        path,
+        authenticator: Arc::new(FixtureUidAuthenticator),
+    };
+    let registration = DaemonPeerRegistrationClient {
+        endpoint: endpoint(settings.socket_paths()?.broker),
+        machine_id: uuid::Uuid::from_bytes(*daemon.machine_id.as_bytes()),
+        organization_id: uuid::Uuid::from_bytes(*daemon.organization_id.as_bytes()),
+    };
+    let (keys, fence) = daemon.starting_authority()?;
+    let authority = DaemonAuthority::new(
+        Arc::new(clock.clone()),
+        daemon.machine_id,
+        daemon.organization_id,
+        keys,
+        fence,
+    );
+    let listener = RegisteredDaemonConfig {
+        bind: daemon.bind,
+        machine_id: daemon.machine_text(),
+        authority: authority.clone(),
+        profile: WindowProfile::Narrow,
+        controls: NegativeControls::none(),
+    };
+    let identity = MlDsa65DaemonIdentity::generate_ephemeral()?;
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let serving = DaemonBridgeServer::serve_registered_with_ready(
+        listener,
+        &identity,
+        registration,
+        async {
+            let _ = stop_rx.await;
+        },
+        |address| {
+            let _ = ready_tx.send(address);
+        },
+    );
+    let directory = PeerDirectory::new();
+    let paths = agentstudio_router_broker::peer_transport::broker_socket_paths_for_router_root(
+        peer.router_root.as_deref().ok_or("missing isolated root")?,
+    )?;
+    let feed = BrokerPeerDirectoryFeed::new(
+        endpoint(paths.broker),
+        uuid::Uuid::from_bytes(*gateway.machine_id.as_bytes()),
+        Arc::new(clock.clone()),
+        directory.clone(),
+    );
+    let observe = async {
+        let address = ready_rx.await?;
+        assert!(address.ip().is_loopback());
+        assert_ne!(address.port(), 0);
+        assert!(
+            matches!(std::net::UdpSocket::bind(address),Err(e) if e.kind()==std::io::ErrorKind::AddrInUse)
+        );
+        wait_for_initial_peer(&directory, gateway.machine_id, &clock).await?;
+        let pin = directory
+            .dial_target(gateway.machine_id, clock.now_unix_ms())
+            .map_err(|_| "no peer")?;
+        assert_eq!(pin.address(), address);
+        assert_eq!(pin.public_key(), identity.raw_public_key());
+        assert_eq!(
+            pin.generation(),
+            authority.fence().daemon_identity_generation
+        );
+        assert_ne!(pin.generation(), 0);
+        let mut changes = directory.subscribe();
+        stop_tx
+            .send(())
+            .map_err(|()| "daemon stopped before signal")?;
+        while directory
+            .dial_target(gateway.machine_id, clock.now_unix_ms())
+            .is_ok()
+        {
+            changes.changed().await?;
+        }
+        assert!(
+            directory.cursor().is_some(),
+            "subscription lost instead of withdrawal"
+        );
+        Ok::<_, Box<dyn std::error::Error>>(address)
+    };
+    let run = async {
+        let ((), address) = tokio::try_join!(
+            async { serving.await.map_err(Box::<dyn std::error::Error>::from) },
+            observe
+        )?;
+        assert_eq!(authority.fence().daemon_identity_generation, 0);
+        assert!(authority.fence().feed_epoch.is_none());
+        Ok(address)
+    };
+    tokio::select! {
+        result=broker.serve(listeners)=>Err(format!("broker stopped early: {result:?}").into()),
+        ()=feed.run()=>Err("peer feed stopped early".into()),
+        result=run=>result,
+    }
+}

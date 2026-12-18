@@ -45,10 +45,14 @@ pub struct DaemonCliConfig {
     /// Where the daemon listens for the gateway (UDP).
     pub bind: SocketAddr,
     /// The Router's `/mcp/session` listener on this Mac.
-    pub router: SocketAddr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router: Option<SocketAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_broker: Option<RouterBrokerDaemonConfig>,
     pub machine_id: Uuid,
     pub organization_id: Uuid,
-    /// The identity generation the daemon's certificate carries.
+    /// Direct launches supply this. Registered launches take it from the lease.
+    #[serde(default)]
     pub serving_generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cert_pem_path: Option<PathBuf>,
@@ -166,17 +170,50 @@ pub enum DaemonSessionWorkspaceSource {
     SessionLog(PathBuf),
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RouterBrokerDaemonConfig {
+    #[cfg(debug_assertions)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_root: Option<PathBuf>,
+}
+
+impl RouterBrokerDaemonConfig {
+    pub fn socket_paths(
+        &self,
+    ) -> std::io::Result<agentstudio_router_broker::peer_transport::BrokerSocketPaths> {
+        #[cfg(debug_assertions)]
+        if let Some(root) = &self.router_root {
+            return agentstudio_router_broker::peer_transport::broker_socket_paths_for_router_root(
+                root,
+            );
+        }
+        agentstudio_router_broker::broker_socket_paths()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DirectDaemonSettings {
+    pub router: SocketAddr,
+    pub serving_generation: u64,
+    pub authority: DaemonAuthoritySource,
+    pub session_workspaces: DaemonSessionWorkspaceSource,
+}
+
+#[derive(Clone, Debug)]
+pub enum DaemonLaunchMode {
+    Direct(Box<DirectDaemonSettings>),
+    RouterBroker(RouterBrokerDaemonConfig),
+}
+
 /// The checked launch settings.
 #[derive(Clone, Debug)]
 pub struct DaemonLaunch {
     pub bind: SocketAddr,
-    pub router: SocketAddr,
+    pub mode: DaemonLaunchMode,
     pub machine_id: MachineId,
     pub organization_id: OrganizationId,
-    pub serving_generation: u64,
     pub peer_public_key_out: Option<PathBuf>,
-    pub authority: DaemonAuthoritySource,
-    pub session_workspaces: DaemonSessionWorkspaceSource,
     pub utc_origin_unix_ms: Option<u64>,
 }
 
@@ -193,26 +230,33 @@ impl DaemonLaunch {
     pub fn starting_authority(
         &self,
     ) -> Result<(ValidatedTicketKeySet, AuthorityFenceState), TicketKeySetError> {
-        Ok(match &self.authority {
-            #[cfg(feature = "staged-authority")]
-            DaemonAuthoritySource::ConfigFile { key_set, fence } => {
-                (key_set.clone(), fence.clone())
+        let generation = match &self.mode {
+            DaemonLaunchMode::RouterBroker(_) => 0,
+            DaemonLaunchMode::Direct(direct) => {
+                #[cfg(feature = "staged-authority")]
+                if let DaemonAuthoritySource::ConfigFile { key_set, fence } = &direct.authority {
+                    return Ok((key_set.clone(), fence.clone()));
+                }
+                direct.serving_generation
             }
-            DaemonAuthoritySource::CentralMachineLink(_)
-            | DaemonAuthoritySource::CentralPersonAuthorityLink(_) => (
-                ValidatedTicketKeySet::try_new(0, [])?,
-                AuthorityFenceState {
-                    daemon_identity_generation: self.serving_generation,
-                    ..AuthorityFenceState::default()
-                },
-            ),
-        })
+        };
+        Ok((
+            ValidatedTicketKeySet::try_new(0, [])?,
+            AuthorityFenceState {
+                daemon_identity_generation: generation,
+                ..AuthorityFenceState::default()
+            },
+        ))
     }
 }
 
 /// Why a config is not one the daemon starts or reloads with. No variant carries key bytes.
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonConfigError {
+    #[error("give exactly one of router or router_broker")]
+    RouterSourceAmbiguous,
+    #[error("router_broker assigns the serving generation")]
+    BrokerGenerationConflict,
     #[error("non-loopback bind addresses are refused until DEL-06 Retry validation ships")]
     NonLoopbackBindRefused,
     #[error("the config path must be absolute")]
@@ -253,9 +297,10 @@ pub fn read_daemon_config(path: &Path) -> Result<DaemonLaunch, DaemonConfigError
 
 /// Checks the config `text`.
 pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError> {
-    let config: DaemonCliConfig = serde_json::from_str(text)?;
-    #[cfg(not(feature = "staged-authority"))]
-    if !config.bind.ip().is_loopback() {
+    let mut config: DaemonCliConfig = serde_json::from_str(text)?;
+    if (!cfg!(feature = "staged-authority") || config.router_broker.is_some())
+        && !config.bind.ip().is_loopback()
+    {
         return Err(DaemonConfigError::NonLoopbackBindRefused);
     }
     for (field, path) in [
@@ -271,43 +316,82 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
             .then_some(path)
             .ok_or(DaemonConfigError::PathNotAbsolute { field })
     };
-    let authority = authority_source(&config)?;
-    #[cfg(not(feature = "staged-authority"))]
-    let session_workspaces = {
-        if config.session_log_path.is_some() {
-            return Err(DaemonConfigError::StagedFeatureRequired {
-                field: "session_log_path",
-            });
+    let mode = match (config.router, config.router_broker.take()) {
+        (None, Some(broker)) => {
+            if config.serving_generation != 0 {
+                return Err(DaemonConfigError::BrokerGenerationConflict);
+            }
+            if config.central_authority_link.is_some()
+                || config.central_person_authority_link.is_some()
+                || config.key_set_generation.is_some()
+                || config.verifying_keys.is_some()
+                || config.authority_fence.is_some()
+                || config.session_log_path.is_some()
+                || !config.sessions.is_empty()
+            {
+                return Err(DaemonConfigError::AuthoritySourceAmbiguous);
+            }
+            #[cfg(debug_assertions)]
+            if broker
+                .router_root
+                .as_ref()
+                .is_some_and(|root| !root.is_absolute())
+            {
+                return Err(DaemonConfigError::PathNotAbsolute {
+                    field: "router_broker.router_root",
+                });
+            }
+            DaemonLaunchMode::RouterBroker(broker)
         }
-        if !config.sessions.is_empty() {
-            return Err(DaemonConfigError::StagedFeatureRequired { field: "sessions" });
+        (Some(router), None) => {
+            let authority = authority_source(&config)?;
+            #[cfg(not(feature = "staged-authority"))]
+            let session_workspaces = {
+                if config.session_log_path.is_some() {
+                    return Err(DaemonConfigError::StagedFeatureRequired {
+                        field: "session_log_path",
+                    });
+                }
+                if !config.sessions.is_empty() {
+                    return Err(DaemonConfigError::StagedFeatureRequired { field: "sessions" });
+                }
+                DaemonSessionWorkspaceSource::ConfigSessions(FixedSessionWorkspaces::default())
+            };
+            #[cfg(feature = "staged-authority")]
+            let session_workspaces = match config.session_log_path {
+                Some(_) if !config.sessions.is_empty() => {
+                    return Err(DaemonConfigError::SessionWorkspaceSourceAmbiguous);
+                }
+                Some(path) => {
+                    DaemonSessionWorkspaceSource::SessionLog(absolute(path, "session_log_path")?)
+                }
+                None => {
+                    DaemonSessionWorkspaceSource::ConfigSessions(parse_sessions(&config.sessions)?)
+                }
+            };
+
+            DaemonLaunchMode::Direct(Box::new(DirectDaemonSettings {
+                router,
+                authority,
+                session_workspaces,
+                serving_generation: config.serving_generation,
+            }))
         }
-        DaemonSessionWorkspaceSource::ConfigSessions(FixedSessionWorkspaces::default())
-    };
-    #[cfg(feature = "staged-authority")]
-    let session_workspaces = match config.session_log_path {
-        Some(_) if !config.sessions.is_empty() => {
-            return Err(DaemonConfigError::SessionWorkspaceSourceAmbiguous);
-        }
-        Some(path) => DaemonSessionWorkspaceSource::SessionLog(absolute(path, "session_log_path")?),
-        None => DaemonSessionWorkspaceSource::ConfigSessions(parse_sessions(&config.sessions)?),
+        _ => return Err(DaemonConfigError::RouterSourceAmbiguous),
     };
     Ok(DaemonLaunch {
         bind: config.bind,
-        router: config.router,
+        mode,
         machine_id: v7_id(config.machine_id, "machine_id", MachineId::from_bytes)?,
         organization_id: v7_id(
             config.organization_id,
             "organization_id",
             OrganizationId::from_bytes,
         )?,
-        serving_generation: config.serving_generation,
         peer_public_key_out: config
             .peer_public_key_out
             .map(|p| absolute(p, "peer_public_key_out"))
             .transpose()?,
-        authority,
-        session_workspaces,
         utc_origin_unix_ms: config.utc_origin_unix_ms,
     })
 }

@@ -15,6 +15,33 @@ use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 use uuid::Uuid;
 use workspace_capability_ticket::MachineId;
 
+const PEER_DIRECTORY_INITIAL_WAIT: Duration = Duration::from_secs(10);
+
+/// Subscribe before checking the directory so a concurrent first snapshot cannot be lost.
+pub async fn wait_for_initial_peer(
+    directory: &PeerDirectory,
+    machine_id: MachineId,
+    clock: &dyn LinkClock,
+) -> Result<(), &'static str> {
+    let mut changes = directory.subscribe();
+    let mut limit = clock.sleep_until(clock.now().after(PEER_DIRECTORY_INITIAL_WAIT));
+    loop {
+        if directory
+            .dial_target(machine_id, clock.now_unix_ms())
+            .is_ok()
+        {
+            return Ok(());
+        }
+        tokio::select! {
+            biased;
+            () = &mut limit => break,
+            changed = changes.changed() => if changed.is_err() { break; },
+        }
+    }
+    eprintln!("gateway-link-refused stage=peer-directory reason=no-peer");
+    Err("the broker peer directory reported no current daemon peer")
+}
+
 pub struct BrokerPeerDirectoryFeed {
     endpoint: BrokerEndpoint,
     target: Uuid,

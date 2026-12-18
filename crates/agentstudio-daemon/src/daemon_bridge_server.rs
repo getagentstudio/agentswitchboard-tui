@@ -2,10 +2,8 @@
 //! the ticket authority it checks every read against, and the Router bridge
 //! behind the link.
 //!
-//! The authority (Central's key set and the fences its feed pushes) is given
-//! to the daemon. How the feed reaches an installed daemon is not designed in
-//! gw/DEL-02: the `agentstudio-daemon` binary reads it from its config file
-//! and again on `SIGHUP`, a staged stand-in (`daemon_cli_config`).
+//! A registered listener gets its generation, workspace bindings and authority
+//! from the same Router lease. Direct listeners take their inputs at startup.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -28,13 +26,34 @@ pub struct DaemonBridgeConfig {
     /// This Mac's machine id, as the Router's read addresses name it.
     pub machine_id: String,
     pub authority: DaemonAuthority,
-    /// The identity generation the daemon's certificate carries.
+    /// The generation used for ticket admission.
     pub serving_generation: u64,
     pub directory: Arc<dyn SessionWorkspaceDirectory>,
     pub clock: Arc<dyn LinkClock>,
     pub profile: WindowProfile,
     /// Wrong-build switches for negative controls; `none()` in a product.
     pub controls: NegativeControls,
+}
+
+/// A registered daemon has no TCP Router address, static directory or file generation.
+pub struct RegisteredDaemonConfig {
+    pub bind: SocketAddr,
+    pub machine_id: String,
+    pub authority: DaemonAuthority,
+    pub profile: WindowProfile,
+    pub controls: NegativeControls,
+}
+
+impl From<DaemonBridgeConfig> for RegisteredDaemonConfig {
+    fn from(config: DaemonBridgeConfig) -> Self {
+        Self {
+            bind: config.bind,
+            machine_id: config.machine_id,
+            authority: config.authority,
+            profile: config.profile,
+            controls: config.controls,
+        }
+    }
 }
 
 /// A running daemon.
@@ -57,17 +76,43 @@ impl DaemonBridgeServer {
     ) -> Result<Self, PeerError> {
         let socket = tokio::net::UdpSocket::bind(config.bind).await?;
         let router = RouterHttpClient::new(config.router);
-        Self::start_bound(config, identity, socket, router)
+        Self::start_bound(
+            RegisteredDaemonConfig {
+                bind: config.bind,
+                machine_id: config.machine_id,
+                authority: config.authority,
+                profile: config.profile,
+                controls: config.controls,
+            },
+            identity,
+            socket,
+            router,
+            config.directory,
+            config.serving_generation,
+            config.clock,
+        )
     }
 
     /// The lease, authority feed and workspace projection belong to the same
     /// serving interval. Losing the lease invalidates the generation before shutdown.
     pub async fn serve_registered(
-        mut config: DaemonBridgeConfig,
+        config: DaemonBridgeConfig,
         identity: &MlDsa65DaemonIdentity,
         registration: crate::broker_peer_registration::DaemonPeerRegistrationClient,
         stop: impl Future<Output = ()>,
     ) -> Result<(), PeerError> {
+        Self::serve_registered_with_ready(config, identity, registration, stop, |_| {}).await
+    }
+
+    /// Announce the bound address only after registration and listener startup succeed.
+    pub async fn serve_registered_with_ready(
+        config: impl Into<RegisteredDaemonConfig>,
+        identity: &MlDsa65DaemonIdentity,
+        registration: crate::broker_peer_registration::DaemonPeerRegistrationClient,
+        stop: impl Future<Output = ()>,
+        on_ready: impl FnOnce(SocketAddr),
+    ) -> Result<(), PeerError> {
+        let config = config.into();
         use crate::{
             broker_authority_client::DaemonMachineLinkAuthorityClient,
             router_http_client::RouterTransport,
@@ -86,10 +131,7 @@ impl DaemonBridgeServer {
         let lease = registration
             .register(identity, socket.local_addr()?, &authority)
             .await?;
-        config.serving_generation = lease.serving_generation();
-        config.clock = authority.clock().clone();
         let bindings = Arc::new(RouterWorkspaceBindingClient::default());
-        config.directory = bindings.clone();
         let machine_id = registration.machine_id;
         let endpoint = registration.endpoint;
         let router = RouterHttpClient::with_transport(RouterTransport::UnixSocket {
@@ -101,7 +143,16 @@ impl DaemonBridgeServer {
             endpoint: endpoint.clone(),
             authority: authority.clone(),
         };
-        let server = Self::start_bound(config, identity, socket, router)?;
+        let server = Self::start_bound(
+            config,
+            identity,
+            socket,
+            router,
+            bindings.clone(),
+            lease.serving_generation(),
+            authority.clock().clone(),
+        )?;
+        on_ready(server.address);
         let outcome = tokio::select! {
             biased;
             () = stop => Ok(()),
@@ -114,17 +165,20 @@ impl DaemonBridgeServer {
     }
 
     fn start_bound(
-        config: DaemonBridgeConfig,
+        config: RegisteredDaemonConfig,
         identity: &MlDsa65DaemonIdentity,
         socket: tokio::net::UdpSocket,
         router: RouterHttpClient,
+        directory: Arc<dyn SessionWorkspaceDirectory>,
+        serving_generation: u64,
+        clock: Arc<dyn LinkClock>,
     ) -> Result<Self, PeerError> {
         let slot = Arc::new(OnceLock::new());
         let bridge = RouterReadBridge::new(
             tokio::runtime::Handle::current(),
             router,
             config.machine_id,
-            config.directory,
+            directory,
             slot.clone(),
         );
         let counters = bridge.counters();
@@ -133,17 +187,11 @@ impl DaemonBridgeServer {
             source,
             config.controls,
             config.authority,
-            config.serving_generation,
+            serving_generation,
         );
         // The bridge answers through the daemon it is the source of.
         let _ = slot.set(handle.clone());
-        let server = start_bound_daemon(
-            socket,
-            config.profile,
-            handle.clone(),
-            identity,
-            config.clock,
-        )?;
+        let server = start_bound_daemon(socket, config.profile, handle.clone(), identity, clock)?;
         Ok(Self {
             address: server.local_addr,
             server,
