@@ -1,5 +1,5 @@
-use super::{ReloadRefusal, static_reload_target};
 use crate::remote::remote_cli_config::parse_remote_link_config;
+use crate::remote_reload_loop::{ReloadRefusal, static_reload_target};
 
 #[test]
 fn static_peer_refuses_switch_to_router_broker() {

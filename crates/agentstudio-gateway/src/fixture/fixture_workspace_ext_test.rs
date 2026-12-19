@@ -1,5 +1,5 @@
 use super::*;
-use crate::fixture::read_clock::ManualClock;
+use crate::clock_tracker::TrackedClock;
 use crate::session::session_source::{
     SessionSource, SourcePageOutcome, SourcePageRequest, SourcePageSelector,
 };
@@ -26,8 +26,7 @@ fn create_args() -> SessionCreateArguments {
 #[tokio::test]
 async fn replay_returns_the_same_empty_child_and_conflict_creates_nothing() {
     let source = Arc::new(FixtureSessionSource::default());
-    let ext = FixtureWorkspaceExt::new(source.clone(), ReadClock::Manual(ManualClock::default()))
-        .unwrap();
+    let ext = FixtureWorkspaceExt::new(source.clone(), Arc::new(TrackedClock::default())).unwrap();
     let mut args = create_args();
     let create = |args| ext.create_session(args, CancellationToken::new());
     let first = create(args.clone()).await;
@@ -76,7 +75,7 @@ async fn replay_returns_the_same_empty_child_and_conflict_creates_nothing() {
 async fn picker_sessions_have_distinct_create_targets_and_file_search_is_bounded() {
     let ext = FixtureWorkspaceExt::new(
         Arc::new(FixtureSessionSource::default()),
-        ReadClock::Manual(ManualClock::default()),
+        Arc::new(TrackedClock::default()),
     )
     .unwrap();
     let list = ext.list_sessions(None);

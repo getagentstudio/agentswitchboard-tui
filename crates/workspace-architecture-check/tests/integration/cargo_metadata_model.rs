@@ -99,3 +99,59 @@ pub fn read_metadata(root: &Path) -> Result<CargoMetadata, Box<dyn std::error::E
     }
     Ok(serde_json::from_slice(&output.stdout)?)
 }
+
+fn cargo_report(root: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+    let output = Command::new("cargo")
+        .args(args)
+        .current_dir(root)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo {args:?}: {} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    Ok(String::from_utf8(output.stdout)?)
+}
+pub fn read_metadata_for_platform(
+    root: &Path,
+    triple: &str,
+) -> Result<CargoMetadata, Box<dyn std::error::Error>> {
+    let report = cargo_report(
+        root,
+        &[
+            "metadata",
+            "--locked",
+            "--format-version",
+            "1",
+            "--filter-platform",
+            triple,
+        ],
+    )?;
+    Ok(serde_json::from_str(&report)?)
+}
+pub fn read_isolated_tree(
+    root: &Path,
+    package: &str,
+    triple: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    cargo_report(
+        root,
+        &[
+            "tree",
+            "--locked",
+            "--target",
+            triple,
+            "-e",
+            "normal,build",
+            "-p",
+            package,
+            "--prefix",
+            "none",
+            "--format",
+            "{p} [{f}]",
+        ],
+    )
+}

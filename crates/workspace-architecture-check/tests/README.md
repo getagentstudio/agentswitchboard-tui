@@ -10,6 +10,8 @@ cargo gc nextest run -p workspace-architecture-check --run-ignored only   # need
 - `crate_layers` — normal/build edges between workspace crates follow the layer
   table; every member has a row. Synthetic metadata covers upward, downward,
   dev, mixed dev+build edges and an unplaced crate.
+- `portable_core_policy` checks direct dependencies and locked normal/build closures on iOS, Linux and macOS, including isolated Tokio and UUID features.
+- `di_purity_policy` checks both cores for platform access, test attachment mistakes and build scripts. It checks external endpoint implementations for staged-only compilation.
 - `manifest_standards` — every member sets `[lints] workspace = true` and
   `autotests = false`.
 - `test_support_policy` — `*-test-support` dependencies are dev-only.

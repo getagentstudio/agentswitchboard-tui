@@ -10,6 +10,10 @@ use super::*;
 use crate::remote::central_person_link::tests::{
     AfterReply, FakePersonCentral, MACHINE, answers, bounded,
 };
+#[cfg(feature = "staged-authority")]
+use std::time::Duration;
+#[cfg(feature = "staged-authority")]
+use {agentstudio_link_wire::WorkspaceTicketBytes, std::sync::Arc, tokio::sync::mpsc};
 
 const START_MS: u64 = 1_796_691_000_000;
 
@@ -82,7 +86,7 @@ async fn a_fresh_ticket_is_presented_when_its_refresh_comes_due_and_again_when_a
         AfterReply::KeepOpen,
     )
     .await;
-    let client = Arc::new(CentralPersonLinkClient::new(
+    let client = Arc::new(crate::desktop_central_transport::desktop_client(
         central.settings(),
         Arc::new(clock.clone()),
     ));
@@ -90,6 +94,7 @@ async fn a_fresh_ticket_is_presented_when_its_refresh_comes_due_and_again_when_a
     let (presented, mut seen) = mpsc::channel(64);
     let refreshing = tokio::spawn(keep_ticket_fresh(
         client,
+        std::sync::Arc::new(crate::desktop_diagnostics::StderrDiagnosticSink),
         Arc::new(clock.clone()),
         TicketScope {
             machine_id: MACHINE.parse().unwrap(),
@@ -134,7 +139,7 @@ async fn a_ticket_that_is_already_due_waits_the_retry_delay_instead_of_asking_ag
         AfterReply::KeepOpen,
     )
     .await;
-    let client = Arc::new(CentralPersonLinkClient::new(
+    let client = Arc::new(crate::desktop_central_transport::desktop_client(
         central.settings(),
         Arc::new(clock.clone()),
     ));
@@ -142,6 +147,7 @@ async fn a_ticket_that_is_already_due_waits_the_retry_delay_instead_of_asking_ag
     let (presented, mut seen) = mpsc::channel(64);
     let refreshing = tokio::spawn(keep_ticket_fresh(
         client,
+        std::sync::Arc::new(crate::desktop_diagnostics::StderrDiagnosticSink),
         Arc::new(clock.clone()),
         TicketScope {
             machine_id: MACHINE.parse().unwrap(),

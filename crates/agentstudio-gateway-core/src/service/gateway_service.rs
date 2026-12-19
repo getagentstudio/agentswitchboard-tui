@@ -1,0 +1,248 @@
+use super::{
+    DispatchContext, GatewayCallOutcome,
+    approval_dispatch::answer_approval_tool,
+    driving_dispatch::{SUBMIT_TOOL, driving_call},
+    observation_stream::{ObservationLimits, encode_observation},
+    observation_tap::tap_observation,
+    session_control_dispatch::{answer_page, answer_search, answer_session_control},
+    tool_json_encoding::{encode_source_error, encode_tool_response, encode_within, refusal},
+    workspace_dispatch::answer_workspace_tool,
+};
+use crate::approvals::session_approval_source::SessionApprovalSource;
+use crate::ports::diagnostic_sink::{DiagnosticSink, NoopDiagnosticSink};
+use crate::remote::central_session_list::CentralSessionListSource;
+use crate::session::{
+    gateway_scope::GatewayScope,
+    page_service::{PageService, ReadLimits},
+    session_source::{SessionSource, SessionSourceError},
+    session_workspace_ext::SessionWorkspaceExtSource,
+};
+use agentstudio_gateway_contract::{
+    local_gateway_wire::{
+        COMMAND_REQUEST_BYTES, COMMAND_RESPONSE_BYTES, EnvelopeCode, REQUEST_BYTES, RESPONSE_BYTES,
+        RequestId,
+    },
+    session_contract::ObserveArguments,
+    session_read_wire::GatewayStatsArguments,
+};
+use agentstudio_link_core::LinkClock;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+
+pub struct GatewayToolCall {
+    pub id: RequestId,
+    pub tool_name: String,
+    pub raw_arguments: Box<serde_json::value::RawValue>,
+    pub accepts_event_stream: bool,
+    /// Original envelope length supplied by the adapter, always at least the argument bytes.
+    pub raw_request_bytes: usize,
+}
+pub const MAX_CONCURRENT_OBSERVATIONS: usize = 16;
+pub struct GatewayService<Source> {
+    clock: Arc<dyn LinkClock>,
+    diagnostics: Arc<dyn DiagnosticSink>,
+    observations: Arc<Semaphore>,
+    source: Arc<Source>,
+    pages: Arc<PageService<Source>>,
+    scope: GatewayScope,
+    /// Where `session_list` reads Central's list; without it the route is
+    /// outside this gateway's scope.
+    session_list: Option<Arc<dyn CentralSessionListSource>>,
+    workspace_ext: Option<Arc<dyn SessionWorkspaceExtSource>>,
+    approvals: Option<Arc<dyn SessionApprovalSource>>,
+}
+
+impl<Source: SessionSource + 'static> GatewayService<Source> {
+    pub fn new(
+        source: Source,
+        scope: GatewayScope,
+        read_limits: ReadLimits,
+        clock: Arc<dyn LinkClock>,
+    ) -> Self {
+        let source = Arc::new(source);
+        Self {
+            clock,
+            diagnostics: Arc::new(NoopDiagnosticSink),
+            observations: Arc::new(Semaphore::new(MAX_CONCURRENT_OBSERVATIONS)),
+            pages: Arc::new(PageService::new(source.clone(), read_limits)),
+            source,
+            scope,
+            session_list: None,
+            workspace_ext: None,
+            approvals: None,
+        }
+    }
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn LinkClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+    pub fn clock(&self) -> &Arc<dyn LinkClock> {
+        &self.clock
+    }
+    #[must_use]
+    pub fn with_diagnostics(mut self, sink: Arc<dyn DiagnosticSink>) -> Self {
+        self.diagnostics = sink;
+        self
+    }
+    /// Lists and answers approvals through `approvals`, never over the link (R51).
+    #[must_use]
+    pub fn with_approval_source(mut self, approvals: impl SessionApprovalSource + 'static) -> Self {
+        self.approvals = Some(Arc::new(approvals));
+        self
+    }
+
+    #[must_use]
+    pub fn with_workspace_ext_source(
+        mut self,
+        source: impl SessionWorkspaceExtSource + 'static,
+    ) -> Self {
+        self.workspace_ext = Some(Arc::new(source));
+        self
+    }
+
+    /// Answers `session_list` from Central's list, never over the link (R38).
+    #[must_use]
+    pub fn with_central_session_list(
+        mut self,
+        list: impl CentralSessionListSource + 'static,
+    ) -> Self {
+        self.session_list = Some(Arc::new(list));
+        self
+    }
+
+    pub async fn dispatch_tool_call(
+        &self,
+        call: GatewayToolCall,
+        cancellation: CancellationToken,
+    ) -> GatewayCallOutcome {
+        let cancel_on_drop = cancellation.clone().drop_guard();
+        let GatewayToolCall {
+            id,
+            tool_name,
+            raw_arguments,
+            accepts_event_stream,
+            raw_request_bytes,
+        } = call;
+        let bytes = raw_request_bytes.max(raw_arguments.get().len());
+        if bytes > COMMAND_REQUEST_BYTES || bytes > REQUEST_BYTES && tool_name != SUBMIT_TOOL {
+            return refusal(EnvelopeCode::FrameTooLarge);
+        }
+        let context = DispatchContext {
+            id: id.clone(),
+            diagnostics: self.diagnostics.as_ref(),
+        };
+        let scope = &self.scope;
+        let pages = self.pages.as_ref();
+        let source = self.source.as_ref();
+        let session_list = self.session_list.as_deref();
+        let approvals = self.approvals.as_deref();
+        let workspace_ext = self.workspace_ext.as_deref();
+        match tool_name.as_str() {
+            "events_observe" => {
+                let Ok(arguments) = serde_json::from_str::<ObserveArguments>(raw_arguments.get())
+                else {
+                    return refusal(EnvelopeCode::InvalidFrame);
+                };
+                if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
+                    return refusal(EnvelopeCode::ScopeDenied);
+                }
+                if arguments.timeout_seconds == 0
+                    || !(1..=4096).contains(&arguments.max_events)
+                    || !(1..=RESPONSE_BYTES).contains(&arguments.max_bytes)
+                    || arguments.after_sequence.is_some()
+                    || arguments.epoch.is_some()
+                    || !accepts_event_stream
+                {
+                    return refusal(EnvelopeCode::InvalidFrame);
+                }
+                let Ok(permit) = self.observations.clone().try_acquire_owned() else {
+                    return encode_source_error(id, SessionSourceError::Unavailable);
+                };
+                let limits = ObservationLimits {
+                    max_events: arguments.max_events,
+                    max_bytes: arguments.max_bytes,
+                };
+                let target = arguments.target.clone();
+                context.record(&tool_name, String::new());
+                match source.observe(arguments, cancellation.clone()).await {
+                    Ok(observation) => {
+                        cancel_on_drop.disarm();
+                        let tapped =
+                            tap_observation(observation, pages.cache().clone(), target.clone());
+                        // Keep the permit until the SSE body ends or the caller disconnects.
+                        let held = futures_util::stream::unfold(
+                            (tapped, permit),
+                            |(mut stream, permit)| async move {
+                                use futures_util::StreamExt as _;
+                                stream.next().await.map(|frame| (frame, (stream, permit)))
+                            },
+                        );
+                        GatewayCallOutcome::Observation(encode_observation(
+                            Box::pin(held),
+                            cancellation,
+                            id,
+                            target,
+                            limits,
+                            self.clock.clone(),
+                            self.diagnostics.clone(),
+                        ))
+                    }
+                    Err(error) => encode_source_error(id, error),
+                }
+            }
+            "session_read_page" => {
+                answer_page(raw_arguments.get(), scope, pages, context, cancellation).await
+            }
+            tool @ ("session_focus" | "session_list" | "provider_session_inspect") => {
+                answer_session_control(
+                    tool,
+                    raw_arguments.get(),
+                    scope,
+                    source,
+                    session_list,
+                    context,
+                    cancellation,
+                )
+                .await
+            }
+            "session_search" => {
+                answer_search(raw_arguments.get(), scope, pages, context, cancellation).await
+            }
+            tool @ ("session_create" | "session_capabilities" | "session_fs_find") => {
+                answer_workspace_tool(
+                    tool,
+                    raw_arguments.get(),
+                    scope,
+                    workspace_ext,
+                    source.supports_structured_staging(),
+                    context,
+                    cancellation,
+                )
+                .await
+            }
+            tool @ ("session_approvals_list" | "approval_decide") => {
+                let arguments = raw_arguments.get();
+                answer_approval_tool(tool, arguments, scope, approvals, context, cancellation).await
+            }
+            "gateway_stats" => {
+                if serde_json::from_str::<GatewayStatsArguments>(raw_arguments.get()).is_err() {
+                    return refusal(EnvelopeCode::InvalidFrame);
+                }
+                encode_tool_response(id, pages.counters(), false)
+            }
+            name => match driving_call(name, &raw_arguments, scope) {
+                Some(Ok(call)) => {
+                    context.record(&tool_name, String::new());
+                    match source.drive(call).await {
+                        Ok(result) => encode_within(id, result, false, COMMAND_RESPONSE_BYTES),
+                        Err(error) => encode_source_error(id, error),
+                    }
+                }
+                Some(Err(code)) => refusal(code),
+                None => refusal(EnvelopeCode::ScopeDenied),
+            },
+        }
+    }
+}

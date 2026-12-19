@@ -59,32 +59,33 @@ fn person_settings(
         PersonUpgradeCredentialProvider, UnconfiguredPersonProvider,
     };
     let url = PersonLinkUrl::parse(&link.url)?;
-    let provider: Box<dyn PersonUpgradeCredentialProvider> =
-        match (link.bearer_token, link.bearer_file) {
-            (None, None) => Box::new(UnconfiguredPersonProvider),
-            #[cfg(feature = "staged-authority")]
-            (Some(token), None) => {
-                use crate::remote::person_link_settings::{
-                    PersonBearerToken, PersonUpgradeCredential, SingleUseConfigBearerProvider,
-                };
-                let bearer =
-                    PersonBearerToken::from_bytes(zeroize::Zeroizing::new(token.0.into_bytes()))?;
-                Box::new(SingleUseConfigBearerProvider(Some(
-                    PersonUpgradeCredential::new(url.clone(), bearer),
-                )))
-            }
-            #[cfg(feature = "staged-bearer-file")]
-            (None, Some(path)) if path.is_absolute() => Box::new(
-                crate::remote::staged_bearer_file::RuntimeFileSingleUseBearerProvider(path),
-            ),
-            #[cfg(not(feature = "staged-bearer-file"))]
-            (None, Some(_)) => {
-                return Err(RemoteLinkConfigError::StagedFeatureRequired {
-                    field: "central_person_link.bearer_file",
-                });
-            }
-            _ => return Err(RemoteLinkConfigError::InvalidBearerSource),
-        };
+    let provider: Box<
+        dyn PersonUpgradeCredentialProvider<crate::remote::person_link_settings::PersonLinkUrl>,
+    > = match (link.bearer_token, link.bearer_file) {
+        (None, None) => Box::new(UnconfiguredPersonProvider),
+        #[cfg(feature = "staged-authority")]
+        (Some(token), None) => {
+            use crate::remote::person_link_settings::{
+                PersonBearerToken, PersonUpgradeCredential, SingleUseConfigBearerProvider,
+            };
+            let bearer =
+                PersonBearerToken::from_bytes(zeroize::Zeroizing::new(token.0.into_bytes()))?;
+            Box::new(SingleUseConfigBearerProvider(Some(
+                PersonUpgradeCredential::new(url.clone(), bearer),
+            )))
+        }
+        #[cfg(feature = "staged-bearer-file")]
+        (None, Some(path)) if path.is_absolute() => {
+            Box::new(crate::remote::staged_bearer_file::RuntimeFileSingleUseBearerProvider(path))
+        }
+        #[cfg(not(feature = "staged-bearer-file"))]
+        (None, Some(_)) => {
+            return Err(RemoteLinkConfigError::StagedFeatureRequired {
+                field: "central_person_link.bearer_file",
+            });
+        }
+        _ => return Err(RemoteLinkConfigError::InvalidBearerSource),
+    };
     Ok(PersonLinkSettings { url, provider })
 }
 

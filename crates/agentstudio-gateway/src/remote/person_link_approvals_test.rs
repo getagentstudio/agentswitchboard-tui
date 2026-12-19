@@ -16,9 +16,14 @@ use central_link_protocol::{CentralCall, LinkCallRefusal, TypedCallResult};
 use fleet_rpc::Envelope;
 use serde_json::{Value, json};
 
-use super::*;
 use crate::remote::central_person_link::LINK_SUBPROTOCOL;
 use crate::remote::central_person_link::tests::{AfterReply, FakePersonCentral, MACHINE, bounded};
+use crate::remote::central_person_link::{CentralPersonLinkClient, PersonLinkError};
+use approval_request_protocol::{Answer, ApprovalListFilter, CentralSessionId};
+use central_link_protocol::{
+    CentralLinkRpc,
+    person_link_rpc::{DecidePersonApprovalRpc, ListPersonApprovalsRpc, ReadPersonApprovalRpc},
+};
 
 pub(crate) const CENTRAL_SESSION: &str = "01938a3e-7c2d-7a11-8b22-3344556677c1";
 /// Another session the same person may see, on the same far Mac.
@@ -267,7 +272,7 @@ pub(crate) async fn stand_in_central(state: Arc<StdMutex<CentralApprovals>>) -> 
 }
 
 pub(crate) fn person_client(central: &FakePersonCentral) -> CentralPersonLinkClient {
-    CentralPersonLinkClient::new(
+    crate::desktop_central_transport::desktop_client(
         central.settings(),
         Arc::new(ManualLinkClock::at_unix_ms(1_796_691_000_000)),
     )
@@ -428,7 +433,7 @@ async fn an_unreachable_central_is_an_error_never_an_empty_list() {
         .unwrap(),
         provider: Box::new(crate::remote::central_person_link::tests::FreshCredentials::default()),
     };
-    let client = CentralPersonLinkClient::new(
+    let client = crate::desktop_central_transport::desktop_client(
         settings,
         Arc::new(ManualLinkClock::at_unix_ms(1_796_691_000_000)),
     );

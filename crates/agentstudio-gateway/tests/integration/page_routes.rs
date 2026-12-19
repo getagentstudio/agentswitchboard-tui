@@ -1,6 +1,9 @@
 //! The one page route and the one search route over the real Unix socket (`M14`, `R16`, `R30`,
 //! `R34`-`R37`), through the public `GatewayServer`.
 
+#[path = "../../src/clock_tracker_test.rs"]
+mod clock_tracker;
+use clock_tracker::TrackedClock;
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -12,7 +15,6 @@ use agentstudio_gateway::{
     fixture::{
         fixture_script::ReadTiming,
         fixture_session_source::{FixtureSessionSource, fixture_target},
-        read_clock::{ManualClock, ReadClock},
     },
     session::{copy_cache::CopyLimits, page_service::ReadLimits},
     unix_http::unix_gateway_server::{GatewayError, GatewayServer},
@@ -137,7 +139,7 @@ async fn until_counter(socket: &Path, counter: &str, value: u64) {
 }
 
 /// A causal wait on the source's clock, failing (never passing) at the deadline.
-async fn until_sleeping(clock: &ManualClock, count: usize) {
+async fn until_sleeping(clock: &TrackedClock, count: usize) {
     time::timeout(FAILURE_DEADLINE, clock.until_sleeping(count))
         .await
         .unwrap_or_else(|_| panic!("never {count} reads held"));
@@ -183,13 +185,13 @@ fn source_with(items: Vec<RawRouterItem>) -> FixtureSessionSource {
 }
 
 /// Recorded turns whose page reads are held `delay_ms` on a clock only the test advances.
-fn held_recorded_turns(clock: &ManualClock, delay_ms: u64) -> Arc<FixtureSessionSource> {
+fn held_recorded_turns(clock: &TrackedClock, delay_ms: u64) -> Arc<FixtureSessionSource> {
     Arc::new(FixtureSessionSource::recorded_turns().unwrap().with_timing(
         ReadTiming {
             page_read_delay_ms: delay_ms,
             ..ReadTiming::default()
         },
-        ReadClock::Manual(clock.clone()),
+        Arc::new(clock.clone()),
     ))
 }
 
@@ -345,7 +347,7 @@ async fn hit_depth_past_the_search_open_limit_is_refused_as_too_deep() {
 
 #[tokio::test]
 async fn client_going_away_cancels_the_held_source_read_and_frees_its_slot() {
-    let clock = ManualClock::default();
+    let clock = TrackedClock::default();
     let source = held_recorded_turns(&clock, 10_000);
     let running = serve(source.clone(), CopyLimits::CANDIDATE).await;
     let mut peer = tokio::net::UnixStream::connect(&running.socket)
@@ -373,7 +375,7 @@ async fn client_going_away_cancels_the_held_source_read_and_frees_its_slot() {
 
 #[tokio::test]
 async fn search_waits_for_a_slot_while_three_page_reads_hold_all_slots() {
-    let clock = ManualClock::default();
+    let clock = TrackedClock::default();
     let source = held_recorded_turns(&clock, 700);
     let running = serve(source.clone(), CopyLimits::CANDIDATE).await;
     let pages: Vec<_> = (0..3)

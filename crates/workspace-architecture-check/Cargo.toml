@@ -15,6 +15,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 proc-macro2 = "1"
+syn = { version = "2", features = ["full", "visit"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 tempfile = "3"
 

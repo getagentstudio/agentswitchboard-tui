@@ -12,20 +12,25 @@
 //! and queue a replacement bearer or file ticket.
 //! `SIGTERM` and `SIGINT` stop serving. Logs name events, never the ticket or bearer.
 
-use crate::remote_broker_launch::{
-    BrokerLaunch, BrokerReloadRefusal, OwnedTask, evaluate_broker_reload,
-};
+use crate::remote_broker_launch::{BrokerLaunch, OwnedTask};
 use std::{error::Error, path::Path, sync::Arc};
 
-use agentstudio_link_core::{DirectoryFeedEvent, FeedApplyRefusal, PeerIdentityRecord};
+use agentstudio_link_core::DirectoryFeedEvent;
 use agentstudio_link_quiche::{
     GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs, LinkClock, NegativeControls,
-    PeerDirectory, SystemLinkClock, TokioLinkClock, WindowProfile, connect_gateway_introduced,
+    PeerDirectory, SystemLinkClock, TokioLinkClock,
 };
-use agentstudio_link_wire::WorkspaceTicketBytes;
-use tokio::signal::unix::{SignalKind, signal};
+
+use crate::{
+    desktop_lifecycle::{ConfigSource, FileConfigSource, UnixSignalLifecycle},
+    desktop_link_dialer::{QuicheLinkDialer, QuichePeerDirectoryAdapter},
+    remote_reload_loop::{
+        ActivePeer, CentralRefresh, LivePeer, PendingProvider, RunningGateway, TicketMode,
+        config_refusal, run_central_bearer_reloader,
+    },
+};
+use agentstudio_gateway_core::ports::{link_dialer::LinkDialer, peer_directory::PeerDirectoryPort};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio_util::sync::CancellationToken;
 
 use crate::approvals::central_approval_source::CentralPersonLinkApprovalSource;
 use crate::remote::central_person_link::CentralPersonLinkClient;
@@ -33,86 +38,15 @@ use crate::remote::central_session_list::CentralSessionListClient;
 use crate::remote::gateway_link_reconnector::{
     LinkLifecycleEvent, ReconnectTicketSource, TICKET_ANSWER_LIMIT, run_link_reconnector,
 };
-use crate::remote::gateway_reconnect_plan::{
-    PeerReloadAction, PeerReloadRefusal, evaluate_peer_reload,
-};
+
 use crate::remote::link_session_addresses::{LinkSessionAddresses as _, ReplaceableLinkSessions};
 use crate::remote::link_session_source::LinkSessionSource;
 use crate::remote::person_link_session_list::PersonLinkSessionList;
-use crate::remote::person_link_settings::{
-    PersonLinkSettings, PersonLinkUrl, PersonUpgradeCredentialProvider,
-};
+use crate::remote::person_link_settings::{PersonLinkSettings, PersonLinkUrl};
 use crate::remote::person_link_ticket_refresh::{TicketScope, keep_ticket_fresh};
-use crate::remote::remote_cli_config::{
-    GatewayLinkMode, GatewayTicketSource, RemoteLinkConfigError, RemoteLinkLaunch,
-    RouterBrokerGatewayConfig, read_remote_link_config,
-};
+use crate::remote::remote_cli_config::{GatewayLinkMode, GatewayTicketSource, RemoteLinkLaunch};
 use crate::session::page_service::ReadLimits;
 use crate::unix_http::unix_gateway_server::GatewayServer;
-
-// A JSON type error can quote the offending value, including a credential.
-fn config_refusal(error: RemoteLinkConfigError) -> String {
-    match error {
-        RemoteLinkConfigError::Malformed(_) => {
-            "the config is not the gateway's remote-link config".to_owned()
-        }
-        other => other.to_string(),
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-enum ReloadRefusal {
-    #[error("{0}")]
-    Broker(#[from] BrokerReloadRefusal),
-    #[error("gateway-reload-refused reason=the peer source changed")]
-    PeerSource,
-    #[error("gateway-ticket-refresh-refused reason=the central link target changed")]
-    CentralTarget,
-    #[error("gateway-ticket-refresh-refused reason=the ticket source changed")]
-    TicketSource,
-    #[error("gateway-reload-refused reason={0}")]
-    Peer(#[from] PeerReloadRefusal),
-    #[error("gateway-reload-refused reason=the peer record was refused ({0})")]
-    Directory(#[from] FeedApplyRefusal),
-}
-
-enum ActivePeer {
-    Static(Box<LivePeer>),
-    Broker {
-        broker: RouterBrokerGatewayConfig,
-        _feed: OwnedTask,
-    },
-}
-
-struct LivePeer {
-    initial: PeerIdentityRecord,
-    current: PeerIdentityRecord,
-    cursor: u64,
-    directory: PeerDirectory,
-}
-
-impl LivePeer {
-    fn reload(
-        &mut self,
-        next: PeerIdentityRecord,
-        wake: &watch::Sender<u64>,
-    ) -> Result<(), ReloadRefusal> {
-        let action = evaluate_peer_reload(&self.initial, &self.current, &next, self.cursor)?;
-        let event = match action {
-            PeerReloadAction::Unchanged => return Ok(()),
-            PeerReloadAction::Delta(event) | PeerReloadAction::Snapshot(event) => event,
-        };
-        self.directory.apply(event)?;
-        self.cursor = self.cursor.saturating_add(1);
-        self.current = next;
-        eprintln!(
-            "gateway-peer-reloaded generation={}",
-            self.current.generation
-        );
-        wake.send_modify(|n| *n = n.wrapping_add(1));
-        Ok(())
-    }
-}
 
 /// The daemon's first answer to the presented ticket.
 enum TicketAnswer {
@@ -128,86 +62,12 @@ struct CentralReader {
     expires_at_ms: u64,
 }
 
-// The file watch lives from startup. Central's reader becomes a pair of refresh tasks
-// once the initial ticket has been accepted.
-enum TicketMode<Central> {
-    Central(Central),
-    ConfigFile(watch::Sender<WorkspaceTicketBytes>),
-}
-
-type PendingProvider = std::sync::Mutex<Option<Box<dyn PersonUpgradeCredentialProvider>>>;
-struct CentralRefresh {
-    url: PersonLinkUrl,
-    workspace_ids: Option<Vec<workspace_ids::WorkspaceId>>,
-    updates: watch::Sender<PendingProvider>,
-    _reloader: OwnedTask,
-    _refreshing: OwnedTask,
-}
-
-fn static_reload_target(
-    next: GatewayLinkMode,
-) -> Result<(PeerIdentityRecord, GatewayTicketSource), ReloadRefusal> {
-    match next {
-        GatewayLinkMode::Static {
-            peer,
-            ticket_source,
-        } => Ok((peer, ticket_source)),
-        GatewayLinkMode::RouterBroker { .. } => Err(ReloadRefusal::PeerSource),
-    }
-}
-
-impl TicketMode<CentralRefresh> {
-    fn reload(
-        &self,
-        next_mode: GatewayLinkMode,
-        live_peer: &mut ActivePeer,
-        gateway: &GatewayHandle,
-        wake: &watch::Sender<u64>,
-    ) -> Result<(), ReloadRefusal> {
-        let live_peer = match live_peer {
-            ActivePeer::Static(live) => live,
-            ActivePeer::Broker { broker, .. } => {
-                let Self::Central(refresh) = self else {
-                    return Err(ReloadRefusal::TicketSource);
-                };
-                evaluate_broker_reload(broker, &refresh.url, &refresh.workspace_ids, &next_mode)?;
-                eprintln!("gateway-reloaded unchanged");
-                return Ok(());
-            }
-        };
-        let (peer, source) = static_reload_target(next_mode)?;
-        match (self, source) {
-            (Self::Central(refresh), GatewayTicketSource::CentralPersonLink { settings, .. }) => {
-                if settings.url != refresh.url {
-                    return Err(ReloadRefusal::CentralTarget);
-                }
-                live_peer.reload(peer, wake)?;
-                refresh
-                    .updates
-                    .send_replace(std::sync::Mutex::new(Some(settings.provider)));
-                eprintln!("gateway-central-bearer-reload-queued");
-            }
-            (Self::ConfigFile(tx), GatewayTicketSource::ConfigFile(ticket)) => {
-                live_peer.reload(peer, wake)?;
-                let _ = tx.send(ticket.clone());
-                // Printed before the send, so the daemon's answer never precedes it.
-                eprintln!("gateway-ticket-refresh-sent");
-                gateway.send(GatewayCommand::RefreshWorkspaceTicket(ticket));
-                wake.send_modify(|n| *n = n.wrapping_add(1));
-            }
-            _ => return Err(ReloadRefusal::TicketSource),
-        }
-        Ok(())
-    }
-}
-
 /// Runs the gateway for the config at `config_path` until `SIGTERM` or `SIGINT`.
 pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
     // Installed first, so a SIGHUP while starting never ends the process.
-    let mut hangup = signal(SignalKind::hangup())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let launch = read_remote_link_config(config_path).map_err(config_refusal)?;
+    let signals = UnixSignalLifecycle::install()?;
+    let config = FileConfigSource(config_path);
+    let launch = config.read().map_err(config_refusal)?;
     // The process's one clock, made here and passed down.
     let clock: Arc<dyn LinkClock> = match launch.utc_origin_unix_ms {
         Some(origin) => Arc::new(TokioLinkClock::starting_now(origin)),
@@ -229,7 +89,10 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
     } = launch;
     let central_ticket = async |settings: PersonLinkSettings, workspace_ids| {
         let url = settings.url.clone();
-        let client = Arc::new(CentralPersonLinkClient::new(settings, clock.clone()));
+        let client = Arc::new(crate::desktop_central_transport::desktop_client(
+            settings,
+            clock.clone(),
+        ));
         let scope = TicketScope {
             machine_id: central_machine_id.clone(),
             workspace_ids,
@@ -257,8 +120,8 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         };
         Ok((issued.ticket, TicketMode::Central(reader), tickets))
     };
-    let directory = PeerDirectory::new();
-    let (mut live_peer, (ticket, mode, reconnect_tickets)) = match mode {
+    let directory = QuichePeerDirectoryAdapter(PeerDirectory::new());
+    let (live_peer, (ticket, mode, reconnect_tickets)) = match mode {
         GatewayLinkMode::RouterBroker {
             broker,
             url,
@@ -269,7 +132,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             let tickets = central_ticket(settings, workspace_ids).await?;
             let live = ActivePeer::Broker {
                 broker,
-                _feed: launch.subscribe(&directory).await?,
+                _feed: launch.subscribe(&directory.0).await?,
             };
             (live, tickets)
         }
@@ -319,16 +182,12 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         first_answer,
         events,
     )));
-    let initial_connection = match connect_gateway_introduced(
-        &gateway,
-        &directory,
-        machine_id,
-        ticket,
-        WindowProfile::Narrow,
-    )
-    .await
-    {
-        Ok(dial) => dial.connection,
+    let dialer = Arc::new(QuicheLinkDialer {
+        gateway: gateway.clone(),
+        directory,
+    });
+    let initial_connection = match dialer.dial_introduced(machine_id, ticket).await {
+        Ok(connection) => connection,
         Err(error) => {
             eprintln!("gateway-link-refused stage=dial reason={error}");
             return Err(error.into());
@@ -352,8 +211,11 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
     }
 
     let _reconnector = OwnedTask(tokio::spawn(run_link_reconnector(
-        gateway.clone(),
-        directory,
+        crate::remote::gateway_link_reconnector::ReconnectPorts {
+            gateway: dialer,
+            clock: clock.clone(),
+            diagnostics: Arc::new(crate::desktop_diagnostics::StderrDiagnosticSink),
+        },
         machine_id,
         reconnect_tickets,
         initial_connection,
@@ -373,10 +235,15 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         Arc::new(addresses.clone()),
     )
     .with_command_driving(clock.clone(), admitting);
-    let mut server =
-        GatewayServer::bind_scoped(&socket, source, routes.scope.clone(), ReadLimits::CANDIDATE)
-            .await?
-            .with_peer_auth(peer_auth.clone());
+    let mut server = GatewayServer::bind_on_clock(
+        &socket,
+        source,
+        routes.scope.clone(),
+        ReadLimits::CANDIDATE,
+        clock.clone(),
+    )
+    .await?
+    .with_peer_auth(peer_auth.clone());
     let refresh = match mode {
         TicketMode::Central(reader) => {
             // Approvals are listed and answered as the signed-in person over the same
@@ -419,6 +286,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             let workspace_ids = reader.scope.workspace_ids.clone();
             let refreshing = OwnedTask(tokio::spawn(keep_ticket_fresh(
                 reader.client,
+                std::sync::Arc::new(crate::desktop_diagnostics::StderrDiagnosticSink),
                 clock.clone(),
                 reader.scope,
                 reader.expires_at_ms,
@@ -443,75 +311,20 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             TicketMode::ConfigFile(tx)
         }
     };
-    let stop = CancellationToken::new();
-    let serving = server.serve(stop.clone());
-    tokio::pin!(serving);
-    loop {
-        tokio::select! {
-            result = &mut serving => return result.map_err(Into::into),
-            _ = hangup.recv() => {
-                let next = match read_remote_link_config(config_path) {
-                    Ok(next) => next,
-                    Err(error) => {
-                        eprintln!("gateway-ticket-refresh-refused reason={}", config_refusal(error));
-                        continue;
-                    }
-                };
-                if next.socket != socket {
-                    eprintln!("gateway-reload-refused reason=the gateway socket changed");
-                    continue;
-                }
-                if next.machine_id != machine_id {
-                    eprintln!("gateway-reload-refused reason=the machine id changed");
-                    continue;
-                }
-                if next.peer_auth != peer_auth {
-                    eprintln!("gateway-reload-refused reason=the peer policy changed");
-                    continue;
-                }
-                if next.endpoint != endpoint || next.routes != routes {
-                    eprintln!("gateway-reload-refused reason=the endpoint changed");
-                    continue;
-                }
-                if let Err(refusal) = refresh.reload(
-                    next.mode, &mut live_peer, &gateway, &reconnect_wake,
-                ) {
-                    eprintln!("{refusal}");
-                }
-            },
-            _ = terminate.recv() => break,
-            _ = interrupt.recv() => break,
-        }
+    RunningGateway {
+        socket,
+        machine_id,
+        peer_auth,
+        endpoint,
+        routes,
+        refresh,
+        live_peer,
+        gateway,
+        reconnect_wake,
     }
-    stop.cancel();
-    serving.await?;
-    Ok(())
+    .run_reload_loop(server, config, signals)
+    .await
 }
-
-/// Only this task waits for an in-flight call to release the Person-Link socket.
-/// Newer requests replace pending ones while the gateway keeps serving.
-async fn run_central_bearer_reloader(
-    client: Arc<CentralPersonLinkClient>,
-    mut updates: watch::Receiver<PendingProvider>,
-    refresh_now: mpsc::Sender<()>,
-    reconnect_wake: watch::Sender<u64>,
-) {
-    while updates.changed().await.is_ok() {
-        let next = updates
-            .borrow_and_update()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(provider) = next {
-            if client.update_provider(provider).await {
-                eprintln!("gateway-central-bearer-reloaded");
-            }
-            let _ = refresh_now.try_send(());
-            reconnect_wake.send_modify(|n| *n = n.wrapping_add(1));
-        }
-    }
-}
-
 /// Reads the link's outputs for the life of the process: names each link event on stderr,
 /// tells the launcher the daemon's first answer to the ticket, and hands every output on to
 /// the session source.
