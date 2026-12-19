@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { Schema } from "#gateway/effect-runtime";
 import {
   BoundedObservation,
@@ -12,6 +11,27 @@ import {
   SnapshotEndFrame,
 } from "#gateway/contract/generated-contract";
 import { decodeDecimalCursor, parseWireJson } from "#gateway/contract/exact-u64";
+
+/** Only JSON-shaped values and exact wire integers are eligible for replay. */
+export function deepStrictWireEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false;
+  const prototype = Object.getPrototypeOf(left);
+  if (prototype !== Object.getPrototypeOf(right)) return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (prototype !== Array.prototype || !Array.isArray(left) || !Array.isArray(right)) return false;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) {
+      if ((i in left) !== (i in right) || !deepStrictWireEqual(left[i], right[i])) return false;
+    }
+    return true;
+  }
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => Object.hasOwn(right, key) && deepStrictWireEqual(Reflect.get(left, key), Reflect.get(right, key)));
+}
 
 export interface GatewayCursor {
   readonly epoch: bigint;
@@ -62,7 +82,7 @@ export function decodeToolResult<ResultSchema extends Schema.ConstraintDecoder<u
   const response = Schema.decodeUnknownSync(resultEnvelope, strict)(wire);
   if (response.id !== requestId) throw new Error("Gateway result has a different request ID");
   if (
-    !isDeepStrictEqual(
+    !deepStrictWireEqual(
       parseWireJson(response.result.content[0].text),
       response.result.structuredContent,
     )
@@ -109,7 +129,7 @@ export async function* receiveGatewayFrames(
         }
         const previous = accepted.get(cursor.sequence);
         if (previous !== undefined && cursor.epoch === position?.epoch) {
-          if (!isDeepStrictEqual(previous, item.record))
+          if (!deepStrictWireEqual(previous, item.record))
             throw new Error("Divergent replay from Gateway");
           break;
         }
@@ -183,7 +203,7 @@ export async function* receiveGatewayFrames(
       case "result": {
         const result = decodeToolResult(value, requestId, BoundedObservation);
         if (
-          !isDeepStrictEqual(result.target, target) ||
+          !deepStrictWireEqual(result.target, target) ||
           !result.attached ||
           typeof result.epoch !== "bigint"
         ) {
@@ -202,7 +222,7 @@ export async function* receiveGatewayFrames(
             throw new Error("Malformed Gateway terminal record", { cause });
           }
           if (lastResultRecord && record.sequence <= lastResultRecord.sequence) {
-            if (isDeepStrictEqual(lastResultRecord, record)) continue;
+            if (deepStrictWireEqual(lastResultRecord, record)) continue;
             throw new Error("Gateway terminal records are unordered or divergent");
           }
           lastResultRecord = record;
@@ -211,7 +231,7 @@ export async function* receiveGatewayFrames(
           if (phase === "history") continue;
           const previous = accepted.get(record.sequence);
           if (previous !== undefined) {
-            if (!isDeepStrictEqual(previous, record))
+            if (!deepStrictWireEqual(previous, record))
               throw new Error("Divergent terminal replay from Gateway");
             continue;
           }

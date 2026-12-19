@@ -1,3 +1,5 @@
+import type { TuiClockScheduler } from "#app/launch/tui-runtime-ports";
+import { legacySystemClockScheduler } from "#app/launch/legacy-runtime-defaults";
 import type { SessionAliasMap } from "#app/opencode/shim-session-aliases";
 import { sanitizeTerminalText } from "#app/session/terminal-text-sanitizer";
 import { Effect } from "#gateway/effect-runtime";
@@ -24,7 +26,9 @@ export type GatewayEndpoint = GatewayTarget["endpoint"];
 export function createGatewayAttachment(
   client: GatewayClient,
   endpoint: GatewayEndpoint | ((sessionId: string) => GatewayEndpoint),
+  options: { readonly timeoutClock?: Pick<TuiClockScheduler, "createTimeoutSignal">; readonly openTimeoutMs?: number } = {},
 ): SessionAttachmentPort {
+  const timeoutClock = options.timeoutClock ?? legacySystemClockScheduler();
   let aliases: SessionAliasMap | undefined;
   const targetFor = (sessionId: string): GatewayTarget =>
     aliases?.targetFor(sessionId) ?? {
@@ -71,7 +75,12 @@ export function createGatewayAttachment(
       const observation = new AbortController();
       const endObservation = (): void => observation.abort();
       lifetime.signal.addEventListener("abort", endObservation, { once: true });
-      const openDeadline = AbortSignal.timeout(5_000);
+      const openTimeout = timeoutClock.createTimeoutSignal(options.openTimeoutMs ?? 5_000);
+      const openDeadline = openTimeout.signal;
+      const cancelOpening = (): void => {
+        openDeadline.removeEventListener("abort", opening);
+        openTimeout.cancel();
+      };
       const opening = (): void => lifetime.abort(openDeadline.reason);
       openDeadline.addEventListener("abort", opening, { once: true });
       try {
@@ -85,6 +94,7 @@ export function createGatewayAttachment(
           throw new Error("Gateway returned a different session");
         }
         if (inspect.history !== "available") {
+          cancelOpening();
           lifetime.abort();
           return { kind: "denied" };
         }
@@ -101,6 +111,7 @@ export function createGatewayAttachment(
               while (true) {
                 const next = await frames.next();
                 if (next.done) {
+                  cancelOpening();
                   controller.close();
                   return;
                 }
@@ -115,7 +126,7 @@ export function createGatewayAttachment(
                     projectRecord(frame.record, entries, routerGroups, created++);
                     continue;
                   case "snapshotEnd":
-                    openDeadline.removeEventListener("abort", opening);
+                    cancelOpening();
                     controller.enqueue({
                       kind: "snapshot",
                       snapshot: {
@@ -171,21 +182,21 @@ export function createGatewayAttachment(
                   case "ended":
                     controller.enqueue(frame);
                     controller.close();
-                    openDeadline.removeEventListener("abort", opening);
+                    cancelOpening();
                     observation.abort();
                     await frames.return(undefined);
                     return;
                 }
               }
             } catch (error) {
-              openDeadline.removeEventListener("abort", opening);
+              cancelOpening();
               observation.abort();
               await frames.return(undefined).catch((): void => {});
               controller.error(error);
             }
           },
           async cancel(): Promise<void> {
-            openDeadline.removeEventListener("abort", opening);
+            cancelOpening();
             observation.abort();
             await frames.return(undefined);
           },
@@ -219,13 +230,13 @@ export function createGatewayAttachment(
             pageReader,
             searchReader,
             close(): void {
-              openDeadline.removeEventListener("abort", opening);
+              cancelOpening();
               lifetime.abort();
             },
           },
         };
       } catch (error) {
-        openDeadline.removeEventListener("abort", opening);
+        cancelOpening();
         lifetime.abort();
         throw error;
       }

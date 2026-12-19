@@ -1,3 +1,5 @@
+import type { TuiClockScheduler } from "#app/launch/tui-runtime-ports";
+import { legacySystemClockScheduler } from "#app/launch/legacy-runtime-defaults";
 import type {
   FormAnswer,
   LocationPublicRef,
@@ -19,6 +21,7 @@ interface StreamListener {
 type AttachmentWarning = Extract<OpenCodeEvent, { type: "tui.toast.show" }>;
 
 export interface OpenCodeStreamOptions {
+  readonly clock?: Pick<TuiClockScheduler, "nowEpochMs" | "setInterval">;
   readonly keepaliveIntervalMs?: number;
   readonly onReconnect?: () => void;
   /** The TUI rows of prompts this screen sent, retracted when the Router's own row lands (R47). */
@@ -46,12 +49,15 @@ export class OpenCodeStream {
   private readonly onReconnect?: () => void;
   private readonly echoRows?: PromptEchoRows;
 
+  private readonly clock: NonNullable<OpenCodeStreamOptions["clock"]>;
+
   constructor(
     private readonly trace: CompositionTrace,
     private readonly location: LocationPublicRef,
     existingEntries: readonly { readonly id: string }[] = [],
     options?: OpenCodeStreamOptions,
   ) {
+    this.clock = options?.clock ?? legacySystemClockScheduler();
     this.seen = new Set(existingEntries.map((entry) => entry.id));
     this.keepaliveIntervalMs = options?.keepaliveIntervalMs ?? 15_000;
     this.onReconnect = options?.onReconnect;
@@ -112,13 +118,13 @@ export class OpenCodeStream {
           }
         };
         const listener: StreamListener = { send, close: stop };
-        const keepalive = setInterval((): void => {
+        const keepalive = this.clock.setInterval((): void => {
           send(": keepalive\n\n");
           this.trace({ kind: "sse-keepalive" });
         }, this.keepaliveIntervalMs);
 
         cleanup = (): void => {
-          clearInterval(keepalive);
+          keepalive.cancel();
           this.listeners.delete(listener);
           signal.removeEventListener("abort", stop);
           cleanup = (): void => {};
@@ -171,7 +177,7 @@ export class OpenCodeStream {
   emitRpcEvent(rpcId: string, eventName: string, data: unknown): void {
     const event = {
       id: `evt_rpc_${++this.sequence}`,
-      created: Date.now(),
+      created: this.clock.nowEpochMs(),
       type: `rpc.${rpcId}.${eventName}`,
       location: this.location,
       data,
@@ -189,7 +195,7 @@ export class OpenCodeStream {
     }
     this.send({
       id: `evt_delta_${++this.sequence}`,
-      created: Date.now(),
+      created: this.clock.nowEpochMs(),
       type: "session.text.delta",
       data: { sessionID: sessionId, assistantMessageID: assistantMessageId, ordinal: 0, delta },
     });
@@ -209,7 +215,7 @@ export class OpenCodeStream {
     const durable = { aggregateID: sessionId, seq: ++this.sequence, version: 1 } as const;
     this.send({
       id: `evt_full_${durable.seq}`,
-      created: Date.now(),
+      created: this.clock.nowEpochMs(),
       durable,
       type: "session.text.ended",
       data: { sessionID: sessionId, assistantMessageID: assistantMessageId, ordinal: 0, text },
@@ -222,7 +228,7 @@ export class OpenCodeStream {
     if (event.kind === "turn") {
       this.send({
         id: `evt_fixture_status_${++this.sequence}`,
-        created: Date.now(),
+        created: this.clock.nowEpochMs(),
         type: "session.status",
         data: { sessionID: sessionId, status: { type: event.status } },
       });
@@ -548,7 +554,7 @@ export class OpenCodeStream {
   reportUnavailable(message: string): void {
     this.warning = {
       id: `evt_fixture_error_${++this.sequence}`,
-      created: Date.now(),
+      created: this.clock.nowEpochMs(),
       type: "tui.toast.show",
       location: this.location,
       data: { title: "Gateway observation ended", message, variant: "warning" },

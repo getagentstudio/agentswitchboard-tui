@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { describe, expect, test } from "bun:test";
 import { OpenCode } from "#opencode-client";
 import type { GatewayRecord } from "#gateway/transport/gateway-frames";
@@ -58,7 +59,8 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
     const records = makeRecords(4);
     const { reader, calls } = makeGatewayPageReader(records);
     const events = new OpenCodeStream(trace, { directory: fixtureDirectory });
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -161,7 +163,8 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
     const staleEvents: string[] = [];
     const deliveredLive: string[] = [];
 
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -186,7 +189,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
         resolved = true;
         return res;
       });
-    await Bun.sleep(15);
+    await clock.tick(15);
     expect(resolved).toBe(false);
     expect(begins).toHaveLength(1);
 
@@ -208,7 +211,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
         accepted: true,
       }),
     ).toBe(false);
-    await Bun.sleep(5);
+    await clock.tick(5);
     expect(resolved).toBe(false);
 
     // Correct bound ACK releases the page body.
@@ -218,7 +221,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
     expect(page.data).toHaveLength(3);
 
     // Wait for marker check microtask; live event is STILL held until marker is witnessed!
-    await Bun.sleep(5);
+    await clock.tick(5);
     expect(checks).toHaveLength(1);
     expect(deliveredLive).toEqual([]);
     expect(gate.getConfirmedPosition()).toBe(0n);
@@ -263,7 +266,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
       rangeEnd: 15n,
       expectedSnapshot: expected.ok ? expected.snapshot : ({} as never),
     });
-    await Bun.sleep(5);
+    await clock.tick(5);
     const batchCheck = checks[1]!;
     expect(
       gate.receiveWitnessAnswer({
@@ -282,7 +285,8 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
     const records = makeRecords(2);
     const { reader } = makeGatewayPageReader(records);
     const staleReasons: string[] = [];
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -382,7 +386,8 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
       emitStale: () => {},
       publishLiveEvent: () => {},
     };
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -427,7 +432,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
       expect(secondBody.cursor.next).toBeUndefined();
 
       // 2. Same 97-part group alone (no preceding U0): history exhaustion proves whole message.
-      const soloGate = new SessionPublicationGate({ now: () => 0,
+      const soloGate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
         sessionId: fixtureSessionId,
         sessionTitle: fixtureSession.title,
         binding: defaultBinding,
@@ -444,7 +449,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
 
       // 3. Fail-closed control: when the Gateway refuses the newest message as too large to send
       // whole, the screen gets 503 and nothing of it (never a partial 200).
-      const cappedGate = new SessionPublicationGate({ now: () => 0,
+      const cappedGate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
         sessionId: fixtureSessionId,
         sessionTitle: fixtureSession.title,
         binding: defaultBinding,
@@ -475,7 +480,8 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
     const staleReasons: string[] = [];
     let checkEvents: PluginWitnessCheckEvent[] = [];
 
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -502,7 +508,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
 
     const page1 = await gate.handlePageRequest({ limit: 2, order: "desc" });
     expect(page1.status).toBe(200);
-    await Bun.sleep(5);
+    await clock.tick(5);
     expect(checkEvents).toHaveLength(1);
 
     // Enqueue live events on BOTH sides of the attempted cut (seq 4 <= cut 6, seq 9 > cut 6).
@@ -531,7 +537,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
       matched: false,
       actualDigest: "wrong",
     });
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(gate.isPositionFrozen()).toBe(true);
     expect(gate.getConfirmedPosition()).toBe(0n);
     expect(publishedLive).toEqual([]);
@@ -551,7 +557,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
     checkEvents = [];
     const repairPage = await gate.handlePageRequest({ limit: 2, order: "desc" });
     expect(repairPage.status).toBe(200);
-    await Bun.sleep(5);
+    await clock.tick(5);
     const repairCheck = checkEvents[0]!;
     gate.receiveWitnessAnswer({
       groupId: repairCheck.groupId,
@@ -564,7 +570,7 @@ describe("OpenCode shim + SessionPublicationGate (R20-R24, R28, R52, R53)", () =
       matched: true,
       actualDigest: repairCheck.expectDigest,
     });
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(gate.isPositionFrozen()).toBe(false);
     expect(gate.getConfirmedPosition()).toBe(6n);
     expect(publishedLive).toEqual([9n, 12n]);

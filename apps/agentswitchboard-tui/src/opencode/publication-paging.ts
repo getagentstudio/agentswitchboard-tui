@@ -7,7 +7,7 @@ import {
   type GatewayPageReply,
   type PageSelectorQuery,
   type ReadPageQuery,
-} from "#gateway/transport/gateway-client";
+} from "#gateway/transport/gateway-client-core";
 import type { GatewayRecord } from "#gateway/transport/gateway-frames";
 import {
   projectRouterItemsToOpenCodeMessages,

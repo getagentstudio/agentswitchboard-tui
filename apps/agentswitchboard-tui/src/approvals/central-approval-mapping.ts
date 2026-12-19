@@ -1,3 +1,4 @@
+import { portableTextMetrics, type TextMetrics } from "#app/session/text-width-metrics";
 import {
   APPROVAL_WRAP_WIDTH,
   sanitizeApprovalSingleLine,
@@ -28,13 +29,13 @@ type QuestionField = WaitingQuestion["fields"][number];
  * allow the following patterns for this project", which is not what any provider's kept option
  * grants (`approvals/R20`). Without it OpenCode offers only "Allow once" and "Reject" (`R51` case 3).
  */
-export function toPermissionRequest(sessionId: string, approval: WaitingApproval): PermissionRequest {
-  const title = sanitizeApprovalText(approval.title);
-  const target = sanitizeApprovalSingleLine(approval.subject ?? "");
+export function toPermissionRequest(sessionId: string, approval: WaitingApproval, metrics: TextMetrics = portableTextMetrics): PermissionRequest {
+  const title = sanitizeApprovalText(approval.title, { metrics });
+  const target = sanitizeApprovalSingleLine(approval.subject ?? "", { metrics });
   const fingerprint = approvalFingerprint(approval);
   const field = (label: string, value: string): string => {
     const prefix = "▸ " + label + ": ";
-    const wrapped = sanitizeApprovalText(value, { maxLineWidth: APPROVAL_WRAP_WIDTH - Bun.stringWidth(prefix) });
+    const wrapped = sanitizeApprovalText(value, { maxLineWidth: APPROVAL_WRAP_WIDTH - metrics.measureWidth(prefix), metrics });
     return prefix + wrapped.replaceAll("\n", "\n  | ");
   };
   const summary = [

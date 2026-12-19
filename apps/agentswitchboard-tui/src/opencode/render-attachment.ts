@@ -1,7 +1,6 @@
+import type { TuiRuntimePorts } from "#app/launch/tui-runtime-ports";
 import { renderSessionGate } from "#app/opencode/render-session-gate";
 import { runSessionPicker, type PickerLaunch } from "#app/opencode/session-picker-launch";
-import { Effect } from "../../../../vendors/opencode/packages/tui/node_modules/effect/dist/index.js";
-import { layer as nodeFileSystem } from "../../../../vendors/opencode/packages/cli/node_modules/@effect/platform-node/dist/NodeFileSystem.js";
 import type { TuiInput } from "#opencode-tui";
 import {
   installLaunchTransport,
@@ -23,19 +22,21 @@ import {
   type ExtraSessionState,
 } from "#app/opencode/render-monitors";
 import { type PluginApprovalState, type PluginLinkState } from "#app/plugins/generated-plugin-contract";
-import { materializeStage1Plugin } from "#app/plugins/plugin-materializer";
 import { SessionProjection } from "#app/session/session-projection";
 import type { AttachedSession, SessionAttachmentPort } from "#app/session/session-attachment";
-import { shimApprovalWiring } from "#app/approvals/shim-approval-routes";
+import { createPeriodicSync, shimApprovalWiring } from "#app/approvals/shim-approval-routes";
 import { createLaunchArgs, createLaunchConfig } from "#app/launch/launch-config";
 import type { LaunchProfile } from "#app/launch/launch-profile";
 
 type RenderOptions = (
   | { readonly sessionId: string; readonly picker?: never }
   | { readonly sessionId?: string; readonly picker: PickerLaunch }
+) & (
+  | { readonly port: SessionAttachmentPort; readonly createPort?: never }
+  | { readonly createPort: (platformFetch: typeof fetch) => SessionAttachmentPort; readonly port?: never }
 ) & {
+  readonly runtime: TuiRuntimePorts;
   readonly extraSessions?: readonly string[];
-  readonly createPort: (platformFetch: typeof fetch) => SessionAttachmentPort;
   readonly profile: LaunchProfile;
   readonly trace: CompositionTrace;
   readonly extraPlugins?: readonly PluginEntryDescriptor[];
@@ -49,12 +50,11 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
   const transport = installLaunchTransport((request) => route(request), options.trace);
 
   try {
-    const port = options.createPort(transport.platformFetch);
-    const pluginDirectory = materializeStage1Plugin(options.profile.temporary);
+    const { runtime } = options;
+    const port = options.port ?? options.createPort(transport.platformFetch);
+    const pluginDirectory = runtime.screenHost.materializePlugin(options.profile.temporary);
     if (pluginDirectory) options.trace({ kind: "plugin-materialized", path: pluginDirectory });
 
-    const { run } = await import("#opencode-tui");
-    const { Global } = await import("#opencode-global");
     const tuiInput: TuiInput = {
       app: { name: "AgentSwitchboard TUI", version: "0.1.0", channel: "composition" },
       server: { endpoint: { url: syntheticOrigin }, local: false },
@@ -74,16 +74,9 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       },
     };
 
-    const now = (): number => Date.now();
-    const runScreen = async (signal: AbortSignal): Promise<void> => {
-      await Effect.runPromise(
-        run(tuiInput).pipe(
-          Effect.provide(Global.layerWith({ home: options.profile.home, tmp: options.profile.temporary })),
-          Effect.provide(nodeFileSystem),
-        ),
-        { signal },
-      );
-    };
+    const now = (): number => runtime.clock.nowEpochMs();
+    const runScreen = (signal: AbortSignal): Promise<void> =>
+      runtime.screenHost.runScreen(tuiInput, options.profile, signal);
     if (options.picker) {
       return await runSessionPicker({
         picker: options.picker,
@@ -91,7 +84,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         trace: options.trace,
         runScreen,
         temporary: options.profile.temporary,
-        now,
+        runtime,
         installRoute: (fetch): void => {
           route = fetch;
         },
@@ -133,6 +126,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
 
       const echoRows = new PromptEchoRows();
       const events = new OpenCodeStream(options.trace, { directory: snapshot.session.workspace.directory }, [], {
+        clock: runtime.clock,
         onReconnect: (): void => {
           gateRef?.onScreenStreamReconnect();
           for (const extraGate of additionalGates.values()) {
@@ -142,6 +136,8 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         echoRows,
       });
       const driving = createScreenDriving({
+        sleep: (ms) => runtime.clock.sleep(ms),
+        randomBytes: (count) => runtime.entropy.randomBytes(count),
         port: port.driving,
         now,
         echoRows,
@@ -151,6 +147,8 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       });
 
       const createGateForSession = renderSessionGate({
+        scheduler: runtime.clock,
+        consumerId: `tui-${runtime.processId}`,
         trace: options.trace,
         now,
         events,
@@ -181,6 +179,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       const extraMonitoring: Promise<void>[] = [];
       const monitorExtra = (extra: ExtraSessionState): Promise<void> =>
         monitorExtraSession({
+          scheduler: runtime.clock,
           extra,
           port,
           status: shim.status,
@@ -221,10 +220,13 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         return info;
       };
       const shim = createOpenCodeShimWithController({
+        serverPid: runtime.processId,
+        randomBytes: (count) => runtime.entropy.randomBytes(count),
+        textMetrics: runtime.textMetrics,
         workspaceExt: port.workspaceExt,
         openCreatedSession: (_target, screenId) => openForkedSession(screenId),
         scheduleNotice: (ms, show) => {
-          void sleepAbortable(ms, renderer.signal).then((active) => {
+          void sleepAbortable(ms, renderer.signal, runtime.clock).then((active) => {
             if (active) show();
           });
         },
@@ -243,7 +245,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         now,
         openForkedSession,
         searchReader: () => activeAttachment.searchReader,
-        approvals: shimApprovalWiring(port.approvals, options.initialApprovalState),
+        approvals: shimApprovalWiring(port.approvals, options.initialApprovalState, createPeriodicSync(runtime.clock)),
         initialLinkState: { kind: "connected" },
         initialApprovalState: options.initialApprovalState ?? { kind: "none" },
         onPluginRpcCall: (method): void => {
@@ -270,17 +272,17 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
         options.trace({ kind: "sse-stream-reset-requested", signal: "SIGUSR2" });
         events.forceDisconnectClientStreams();
       };
-      process.on("SIGUSR2", onResetScreenStream);
+      const stopReset = runtime.signals.onResetScreenStream(onResetScreenStream);
 
       const attemptGatewayReconnect = async (initialReason: string): Promise<boolean> => {
         activeAttachment.close();
         await activeReader.cancel().catch((): void => {});
-        const asOfMs = Date.now();
+        const asOfMs = now();
         setLink({ kind: "reconnecting", asOfMs });
         let lastReason = initialReason;
         const delays = [120, 150, 150];
         for (const delayMs of delays) {
-          if (!(await sleepAbortable(delayMs, renderer.signal))) return false;
+          if (!(await sleepAbortable(delayMs, renderer.signal, runtime.clock))) return false;
           try {
             const nextAdmission = await port.open(options.sessionId);
             if (renderer.signal.aborted) {
@@ -380,7 +382,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
                   setLink({
                     kind: "lost",
                     reason: "Oversized gateway event",
-                    asOfMs: Date.now(),
+                    asOfMs: now(),
                   });
                   events.reportUnavailable("The Gateway stopped after an oversized event");
                   return;
@@ -404,7 +406,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
                 setLink({
                   kind: "lost",
                   reason: "Gateway observation ended",
-                  asOfMs: Date.now(),
+                  asOfMs: now(),
                 });
                 events.reportUnavailable("Live updates ended");
                 return;
@@ -418,7 +420,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
                 setLink({
                   kind: "lost",
                   reason: "Session cursor lost continuity",
-                  asOfMs: Date.now(),
+                  asOfMs: now(),
                 });
                 events.reportUnavailable("Session cursor lost continuity");
                 return;
@@ -437,7 +439,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
                 gate.onLiveEvent(applied.event);
                 if (replaceWait !== undefined) {
                   await replaceWait;
-                  await Bun.sleep(20);
+                  await runtime.clock.sleep(20);
                 }
                 if (
                   pluginWitnessActive &&
@@ -477,7 +479,7 @@ export async function renderAttachment(options: RenderOptions): Promise<void> {
       } finally {
         renderer.abort();
         shim.dispose();
-        process.off("SIGUSR2", onResetScreenStream);
+        stopReset();
         activeAttachment.close();
         await activeReader.cancel().catch((): void => {});
         for (const extra of extraAttachments) {

@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../support/manual-clock-scheduler.ts";
 import { expect, test } from "bun:test";
 import { Effect } from "#gateway/effect-runtime";
 import { OpenCode } from "#opencode-client";
@@ -38,7 +39,7 @@ test("the TUI's prompt, stop and rename reach the real Gateway once each, the pr
     trace: (): void => {},
     lifetime: lifetime.signal,
   });
-  const gate = new SessionPublicationGate({
+  const gate = new SessionPublicationGate({ scheduler: new ManualClockScheduler(),
     now: () => 0,
     sessionId: fixtureSession.id,
     sessionTitle: fixtureSession.title,
