@@ -1,14 +1,19 @@
 use aws_lc_rs::{
-    digest::{SHA256, digest},
-    signature::{ED25519, UnparsedPublicKey},
+    digest::{SHA512, digest},
+    signature::{ML_DSA_65, UnparsedPublicKey},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use zeroize::Zeroizing;
 
 pub const TEAM: &str = "974QD84WVC";
 pub const TUI_CDHASH_MANIFEST_FILE: &str = "tui-cdhash-manifest.json";
 pub const TUI_CDHASH_MANIFEST_SIG_FILE: &str = "tui-cdhash-manifest.sig.json";
+pub const ML_DSA_65_SEED_BYTES: usize = 32;
+pub const ML_DSA_65_PUBLIC_KEY_BYTES: usize = 1_952;
+pub const ML_DSA_65_SIGNATURE_BYTES: usize = 3_309;
+pub const MANIFEST_SIGNATURE_ALGORITHM: &str = "ml-dsa-65";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ReleaseVersion {
@@ -52,7 +57,7 @@ impl std::str::FromStr for ReleaseVersion {
 pub struct ManifestEntry {
     pub binary: String,
     pub identifier: String,
-    pub sha256_hex: String,
+    pub sha512_hex: String,
     pub cdhash_hex: String,
 }
 #[derive(Serialize, Deserialize)]
@@ -84,12 +89,33 @@ pub fn lowercase_hex(bytes: &[u8]) -> String {
     }
     text
 }
-pub fn key_id(public: &[u8; 32]) -> String {
-    lowercase_hex(digest(&SHA256, public).as_ref())
+pub fn key_id(public: &[u8; ML_DSA_65_PUBLIC_KEY_BYTES]) -> String {
+    lowercase_hex(digest(&SHA512, public).as_ref())
         .chars()
         .take(16)
         .collect()
 }
+
+pub fn parse_signing_seed_base64(
+    input: &str,
+) -> Result<Zeroizing<[u8; ML_DSA_65_SEED_BYTES]>, InvalidManifest> {
+    let trimmed = Zeroizing::new(input.trim_ascii().to_owned());
+    if trimmed.is_empty() {
+        return Err(InvalidManifest);
+    }
+    let decoded = Zeroizing::new(
+        STANDARD
+            .decode(trimmed.as_bytes())
+            .map_err(|_| InvalidManifest)?,
+    );
+    if decoded.len() != ML_DSA_65_SEED_BYTES {
+        return Err(InvalidManifest);
+    }
+    let mut seed = Zeroizing::new([0; ML_DSA_65_SEED_BYTES]);
+    seed.copy_from_slice(&decoded);
+    Ok(seed)
+}
+
 pub fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     if text.len() != N * 2
         || !text
@@ -112,13 +138,13 @@ impl CdhashManifest {
     pub fn verify(
         raw: &[u8],
         detached: &[u8],
-        public: &[u8; 32],
+        public: &[u8; ML_DSA_65_PUBLIC_KEY_BYTES],
         floor: ReleaseVersion,
     ) -> Result<Self, InvalidManifest> {
         let signature: DetachedSignature =
             serde_json::from_slice(detached).map_err(|_| InvalidManifest)?;
         if signature.schema_version != 1
-            || signature.algorithm != "ed25519"
+            || signature.algorithm != MANIFEST_SIGNATURE_ALGORITHM
             || signature.key_id != key_id(public)
         {
             return Err(InvalidManifest);
@@ -126,10 +152,10 @@ impl CdhashManifest {
         let bytes = STANDARD
             .decode(signature.signature_base64)
             .map_err(|_| InvalidManifest)?;
-        if bytes.len() != 64 {
+        if bytes.len() != ML_DSA_65_SIGNATURE_BYTES {
             return Err(InvalidManifest);
         }
-        UnparsedPublicKey::new(&ED25519, public)
+        UnparsedPublicKey::new(&ML_DSA_65, public.as_slice())
             .verify(&signed_message(raw), &bytes)
             .map_err(|_| InvalidManifest)?;
         let manifest: ManifestFile = serde_json::from_slice(raw).map_err(|_| InvalidManifest)?;
@@ -150,7 +176,7 @@ impl CdhashManifest {
                 || entry.identifier != format!("dev.shravansunder.{}", entry.binary)
                 || !names.insert(entry.binary)
                 || pins.insert(entry.identifier, pin).is_some()
-                || decode_hex::<32>(&entry.sha256_hex).is_none()
+                || decode_hex::<64>(&entry.sha512_hex).is_none()
             {
                 return Err(InvalidManifest);
             }

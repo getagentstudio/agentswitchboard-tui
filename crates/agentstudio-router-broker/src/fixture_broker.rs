@@ -64,7 +64,7 @@ struct State {
     revision: u64,
     changes: broadcast::Sender<Change>,
     deltas: Vec<AuthorityDelta>,
-    spent: BTreeSet<[u8; 32]>,
+    spent: BTreeSet<[u8; 64]>,
     available: bool,
 }
 #[derive(Clone)]
@@ -272,9 +272,9 @@ impl FixtureBroker {
             {
                 refuse(MintRefusalReason::TargetMismatch)
             } else if let Some(bearer) = state.config.bearers.pop_front() {
-                let mut digest = [0; 32];
+                let mut digest = [0; 64];
                 digest.copy_from_slice(
-                    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bearer.as_bytes())
+                    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA512, bearer.as_bytes())
                         .as_ref(),
                 );
                 if !state.spent.insert(digest) {
