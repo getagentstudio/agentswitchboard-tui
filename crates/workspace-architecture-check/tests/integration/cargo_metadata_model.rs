@@ -86,7 +86,15 @@ pub fn workspace_root() -> PathBuf {
 /// Resolved, locked metadata for the workspace at `root`.
 pub fn read_metadata(root: &Path) -> Result<CargoMetadata, Box<dyn std::error::Error>> {
     let output = Command::new("cargo")
-        .args(["metadata", "--locked", "--format-version", "1"])
+        .env("CARGO_TERM_COLOR", "never")
+        .args([
+            "metadata",
+            "--color",
+            "never",
+            "--locked",
+            "--format-version",
+            "1",
+        ])
         .current_dir(root)
         .output()?;
     if !output.status.success() {
@@ -102,6 +110,7 @@ pub fn read_metadata(root: &Path) -> Result<CargoMetadata, Box<dyn std::error::E
 
 fn cargo_report(root: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
     let output = Command::new("cargo")
+        .env("CARGO_TERM_COLOR", "never")
         .args(args)
         .current_dir(root)
         .output()?;
@@ -123,6 +132,8 @@ pub fn read_metadata_for_platform(
         root,
         &[
             "metadata",
+            "--color",
+            "never",
             "--locked",
             "--format-version",
             "1",
@@ -141,6 +152,8 @@ pub fn read_isolated_tree(
         root,
         &[
             "tree",
+            "--color",
+            "never",
             "--locked",
             "--target",
             triple,
