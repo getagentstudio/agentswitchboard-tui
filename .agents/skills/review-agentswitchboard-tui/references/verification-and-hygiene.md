@@ -16,6 +16,8 @@ Map the change's behavioural claims across all five tiers. Each tier is observed
 
 ## 2. Hegel campaign reachability and Turmoil
 
+- Require a reached boundary and an independent oracle. A 100-step campaign starting empty cannot prove eviction on insert 257. Inspect the first victim and surviving order independently of the production fold.
+
 - **Campaign reachability is mandatory.** Generators can starve rare transitions, so a green suite silently tests only trivial branches. A stateful or multi-branch campaign names its required branches in a `ReachTracker`, marks each after the step's assertions pass, and ends with `assert_all_reached()`; its `Debug` output is the receipt.
 - **Standalone witnesses never substitute for campaign reachability.** An example test is a targeted oracle, not proof that the campaign reaches that state.
 - **H1–H12.** Every property suite is checked against the 12 numbered checks in `sunstack-dev:hegel-review`: narrowed generators, fixed inputs, missing direction, several properties per test, evidence-free properties, tolerance hacks, weakened oracles, `should_panic`/ignored tests, fixed config, untested variants, silent-triage residue, resource bounds in the drawn domain.
@@ -23,6 +25,9 @@ Map the change's behavioural claims across all five tiers. Each tier is observed
 - **Local fixtures stay local.** Tiers 1–3 over fixture sources and loopback links never prove a remote machine, a hosted service or a live provider.
 
 ## 3. Behavioural red/restore for added or modified high-risk guards
+
+- Match the test list and executed names to each feature combination. An outer negative `cfg` can hide the positive refusal case. Demand release evidence with `--release --no-default-features` where the refusal lives there.
+- Record a separate failing observation and restored pass per guard, including socket ownership, mode, symlink rejection and cleanup when touched. A single failure can mask the remaining checks.
 
 - Static and stored-literal checks (`workspace-architecture-check`, constant-equality tests, `generate-contract.ts --check`) prove structure, not runtime rejection.
 - For each distinct added or modified high-risk guard (wire admission, framing and size limits, version checks, observation order and terminal rules, cancellation and lease retirement, publication gating), require an observed behavioural red at the expected assertion (a mutant that keeps schemas intact and breaks the runtime check) and a green restore. A setup error, compile error, wrong assertion or zero executed tests is not a red.
@@ -33,11 +38,15 @@ Check against `AGENTS.md` ("Rust Test Layout", "Test Ownership And Proof"): sibl
 
 ## 5. Review and verification apparatus upkeep
 
+- With no `OPENROUTER_API_KEY`, run `env -u OPENROUTER_API_KEY pnpm --dir review run check` and repeat for `lint`, `format:check` and `test` separately. Report keyed nudges as unavailable and follow the combined-policy rule in `REVIEW.md`. Never wait on a key or count apparatus tests as nudges.
+
 - Edits to `REVIEW.md` or `review/**` preserve the R001–R003 markers, statements and examples (unless revised through `REVIEW.md#adding-a-rule`) and pass, credential-free: `pnpm --dir review install --frozen-lockfile`, `run check`, `run lint`, `run format:check`, `run test`.
 - `scripts/verification/tui/**` is Verifier-owned apparatus. Its tests run under `bun test`; they prove harness hygiene only.
 - When a runnable journey or driver changes, its row in `verify-agentswitchboard-tui` changes in the same PR. Never drop or falsely close a draft or open journey.
 
 ## 6. Three-surface public hygiene, skills and leftovers
+
+- Match counts and timings to the exact PR head. Inspect the diff, every commit message and the PR body including screenshots for private repository or deployment names, organization identifiers and local hostnames. Redact before publishing.
 
 - Inspect added diff lines (`git diff <merge-base>..<target> -U0`), commit messages (`git log --format=fuller <merge-base>..<target>`) and the proposed PR description (record it as an open check if not yet supplied). A regex scan is a lead generator; the manual read decides:
 

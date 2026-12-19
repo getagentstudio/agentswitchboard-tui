@@ -5,24 +5,24 @@ description: "Repository review criteria for agentswitchboard-tui diffs and PRs:
 
 # Review an agentswitchboard-tui change
 
-This skill supplies the repository-specific criteria for reviewing an `agentswitchboard-tui` change. It does not own the review.
+Every reviewer (Claude, OpenAI, Gemini or human) must load the full rubric from `<merge-base>` before judging a diff. Use the commit defined in [Where the rules are read from](../../../REVIEW.md#where-the-rules-are-read-from) and report its SHA.
 
-- **Who owns what.** The commissioned review procedure (for agents, `role-reviewer`) retains check selection, reviewer independence and the final report. This skill, `AGENTS.md`, [REVIEW.md](../../../REVIEW.md), `.agents/skills/sunstack-review-checks/**`, [references/verification-and-hygiene.md](references/verification-and-hygiene.md), `review/sunstack.lint.json` and `review/rules/review.rules.json`, all read from the trusted base revision (`<merge-base>`), are extra source criteria for that procedure.
+- **Who owns what.** The commissioned review procedure (for agents, `role-reviewer`) retains check selection, reviewer independence and the final report. This skill, `AGENTS.md`, [REVIEW.md](../../../REVIEW.md), `.agents/skills/sunstack-review-checks/**`, [DI and portability](references/di-and-cross-platform.md), [references/verification-and-hygiene.md](references/verification-and-hygiene.md), `review/sunstack.lint.json` and `review/rules/review.rules.json`, all read from the trusted base revision (`<merge-base>`), are extra source criteria for that procedure.
 - **Automated checks.** Running `node review/src/review-checks.ts` (R001–R003) and the mechanical `workspace-architecture-check` gate belongs to [sunstack-review-checks](../sunstack-review-checks/SKILL.md).
 - **Live verification.** Driving declared-target journeys belongs to [verify-agentswitchboard-tui](../verify-agentswitchboard-tui/SKILL.md). This skill judges whether the reported proof covers the claim.
 - **Conflicts.** When this skill, `REVIEW.md`, `AGENTS.md` and the commissioned procedure disagree, report the conflict and the sources on each side.
 
 ## Inputs
 
-- The commissioned `<target>` and `<merge-base>` revision IDs (derive `<merge-base>` with `git merge-base origin/main <target>` when not supplied; never rely on ambient `HEAD`).
-- The governing rubric read from `<merge-base>` with `git show <merge-base>:<path>`. If `<target>` edits `AGENTS.md`, `REVIEW.md`, `review/**`, `.agents/skills/**` or `crates/workspace-architecture-check/**`, review those edits separately as proposed policy; a candidate never lowers its own bar. When no rubric exists at `<merge-base>` (the first introduction), evaluate the proposed rubric under the governing commission and the owner's sunstack-dev standards.
+- The commissioned `<target>` and `<merge-base>` revision IDs as resolved by the commissioned procedure. Never substitute ambient `HEAD`.
+- Every reviewer (Claude, OpenAI, Gemini or human) reads `AGENTS.md`, `REVIEW.md`, this skill, all its references and the automated rubric files listed above from `<merge-base>` with `git show <merge-base>:<path>`. If `<target>` edits `AGENTS.md`, `REVIEW.md`, `review/**`, `.agents/skills/**` or `crates/workspace-architecture-check/**`, review those edits separately as proposed policy. A candidate never lowers its own bar. When no rubric exists at `<merge-base>` (the first introduction), evaluate the proposed rubric under the governing commission and the owner's sunstack-dev standards.
 - The governing spec, plan or commission for the change.
 - The author's proof report and public metadata (commit messages and proposed PR description; record PR-description inspection as open if not yet supplied).
 
 ## Workflow
 
 1. **List the surface.** `git diff --no-renames --name-only <merge-base>..<target>`; match every path to all matching rows of the routing table in `REVIEW.md` (fallback row for anything else, so no path goes unchecked).
-2. **Load the reference the surface needs.** Every behavioural or guarded product change, every test or test-support change, and every `review/**`, `.agents/**`, `scripts/**` or fallback path loads [references/verification-and-hygiene.md](references/verification-and-hygiene.md) from `<merge-base>`.
+2. **Apply every matching checklist.** Load [DI and cross-platform checks](references/di-and-cross-platform.md) from `<merge-base>` for `crates/agentstudio-gateway/**`, `crates/agentstudio-gateway-contract/**`, `crates/agentstudio-link-*/**`, `crates/agentstudio-router-broker/**`, `crates/agentstudio-daemon/**`, `crates/agstui-launcher/**`, `crates/local-peer-auth/**`, `apps/agentswitchboard-tui/**`, `packages/agentstudio-gateway-client/**`, `Cargo.toml`, `Cargo.lock`, `.cargo/**` or any cryptographic change. Every behavioural or guarded product change, every test or test-support change, and every `review/**`, `REVIEW.md`, `.agents/**`, `.claude/**`, `scripts/**` or fallback path loads [references/verification-and-hygiene.md](references/verification-and-hygiene.md) from `<merge-base>`.
 3. **Rebuild the obligation.** Locate the governing spec, plan or commission. Write down what must be true afterwards; the author's checklist is evidence, not the obligation.
 4. **Open the source on `<target>`** for every check you apply. A path, crate, script or literal named here must still exist; if it moved, follow it; if it is gone, report a stale criterion.
 5. **Run or audit the automated checks** through `sunstack-review-checks` (or, on combined policy + Rust edits, the trusted-base receipt `REVIEW.md` describes). Every nudge or unevaluated piece gets a decision.
@@ -31,6 +31,8 @@ This skill supplies the repository-specific criteria for reviewing an `agentswit
 8. **Report checked and unchecked surfaces**, including anything you could not run or open.
 
 ## Area checklists
+
+For gateway, link, daemon, broker, launcher and terminal changes, use [DI and cross-platform checks](references/di-and-cross-platform.md). Report which clients can still run (D175), which signing and trust boundaries changed (D130) and the proof for each.
 
 - **Contract crate** (`crates/agentstudio-gateway-contract/**`): declarative only (no IO, runtime or Tokio; no workspace dependency); closed wire shapes; exact `u64` positions; `contract/**` JSON and the generated TypeScript (`packages/agentstudio-gateway-client/src/contract/generated-contract.ts`, `apps/agentswitchboard-tui/src/plugins/generated-plugin-contract.ts`) regenerated, never hand-edited, and `generate-contract.ts --check` clean.
 - **Gateway** (`crates/agentstudio-gateway/**`): observation order and terminal rules stay in `unix_http/observation_order.rs`; cancellation retires the source; frames stay bounded; no new system-clock reads (R001–R003).
@@ -41,15 +43,20 @@ This skill supplies the repository-specific criteria for reviewing an `agentswit
 
 ## Evidence rules
 
+- On each correction, reopen the changed lines, their callers and affected proofs at the new target. Check for new failures even when the original finding closes. Treat actual credential disclosure and staging controls that escape their authorized scope as Blocking.
+
 - Cite only files, symbols and commands verified on `<target>` or `<merge-base>`. Never cite an unmerged branch path as present.
 - Keep evidence classes distinct: structural checks (`workspace-architecture-check`, `cargo deny`, `generate-contract.ts --check`) prove structure, not runtime behaviour; automated nudges are leads, never verdicts; unit, Hegel and Turmoil suites prove local deterministic behaviour only; apparatus tests (`review/`, `scripts/verification/tui/*.test.ts`) prove harness hygiene, not product behaviour.
 - Keep review scratch and receipts outside Git. Quote no secrets, private identifiers, machine names or local user paths.
 
 ## Keep the criteria current
 
+Keep the D175 dependency and D130 signing checks until the protected path retires or a required gate proves the same refusals on every affected platform. A host-only compile leaves the runtime checks open.
+
 | If the diff changes | Re-check |
 | --- | --- |
 | `review/sunstack.lint.json`, `review/rules/review.rules.json`, or R001–R003 in `REVIEW.md` | Rulebook pointers and `review/` test contracts |
+| `Cargo.toml`, `.cargo/config.toml`, `cdhash_manifest.rs`, `ml_dsa_identity.rs`, `peer_pop.rs` or `thin_launcher_policy.rs` | Recheck native linkage, identity and manifest algorithms, port boundaries and launcher obligations in the DI checklist |
 | `Cargo.toml` workspace members or lints | Layer table in `crate_layers.rs`; routing tables in `REVIEW.md` and this skill |
 | `crates/workspace-architecture-check/src/source_file_policy.rs` | File-size and naming statements in `AGENTS.md`, `REVIEW.md` and this skill |
 | `architecture/module-cycle-baseline.json` | Ratchet statements in `AGENTS.md` and `architecture/README.md` |

@@ -108,6 +108,36 @@ Review rules R001–R003 in [REVIEW.md](REVIEW.md#time) flag the most visible
 breaks. Existing gateway code that predates this rule is debt to retire when
 its module is next changed, not a pattern to copy.
 
+## Dependency injection and cross-platform portability (D175)
+
+Keep the `agentstudio-gateway` core and `agentstudio-link-*` protocols portable
+across iOS (embedded in the OpenCode app), Linux and macOS. Keep `agstui`
+usable in any terminal. Each platform's composition root supplies identity
+storage, TLS trust, transport and IPC, peer authentication, launch, clocks,
+environment, paths, signals and entropy through explicit ports. Keep Unix
+servers (`unix_http`), desktop brokers, `local-peer-auth`, `agstui-launcher`,
+macOS APIs (SecCode, LOCAL_PEERTOKEN and POSIX_SPAWN_START_SUSPENDED)
+and direct `std::fs` key reads out of the core. Never weaken a security check
+to satisfy a size cap. Split the code or raise the conflict with the owner.
+Enforce explicit security policy even when a dependency or port is unavailable; fail closed rather than falling back.
+
+## Post-quantum cryptography (D130)
+
+Use ML-DSA-65 (32-byte FIPS 204 seeds and explicit `alg` and `kid` headers),
+ML-KEM-768 in hybrid TLS 1.3 (`X25519MLKEM768`), AES-256-GCM and SHA-512,
+HKDF-SHA512 and HMAC-SHA512 on Switchboard-controlled surfaces. Reject new
+Ed25519/EdDSA, ECDSA (P-256/P-384), RSA, SHA-256 signing or integrity digests,
+and `ring`. Limit exceptions to documented OS or external protocol
+requirements. A macOS SecCode CDHash never dictates how we sign a manifest.
+
+## Reviews
+
+Before judging any diff, every reviewer (Claude, OpenAI, Gemini or human) must load
+`AGENTS.md`, [REVIEW.md](REVIEW.md) and the entire
+[review-agentswitchboard-tui](.agents/skills/review-agentswitchboard-tui/SKILL.md) skill, including its references,
+from the destination commit before the change's own commits (`<merge-base>`).
+Follow “Where the rules are read from” in that copy of `REVIEW.md`.
+
 ## Module Cycle Ratchet
 
 With cargo-modules 0.28.0 installed, run
