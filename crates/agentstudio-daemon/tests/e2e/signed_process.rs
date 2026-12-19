@@ -4,6 +4,7 @@ use agentstudio_gateway::remote::remote_cli_config::PeerRecordConfig;
 use agentstudio_link_core::PeerIdentityRecord;
 use agentstudio_link_quiche::{LinkClock, TokioLinkClock};
 use base64::Engine as _;
+#[cfg(feature = "staged-authority")]
 use rustix::process::{Pid, Signal, kill_process};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader};
@@ -155,6 +156,7 @@ impl RunningProcess {
         }
     }
 
+    #[cfg(feature = "staged-authority")]
     pub fn signal(&self, signal: Signal) {
         kill_process(Pid::from_child(&self.child), signal).unwrap();
     }
@@ -282,6 +284,7 @@ pub fn write_json(path: &Path, value: &impl serde::Serialize) {
 }
 
 /// Only the test operator reads the daemon diagnostic and stages a synthetic pin.
+#[cfg(feature = "staged-authority")]
 pub fn diagnostic_key(
     dir: &Path,
     address: std::net::SocketAddr,

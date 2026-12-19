@@ -86,6 +86,7 @@ fn static_authority(launch: &DaemonLaunch) -> (&ValidatedTicketKeySet, &Authorit
     }
 }
 
+#[cfg(feature = "staged-authority")]
 fn direct(launch: &DaemonLaunch) -> &DirectDaemonSettings {
     let DaemonLaunchMode::Direct(settings) = &launch.mode else {
         panic!("expected direct launch")
@@ -140,6 +141,7 @@ fn a_whole_config_maps_field_for_field_onto_the_daemons_authority() {
     assert_eq!(table.workspace_of(&session), Some(workspace));
 }
 
+#[cfg(feature = "staged-authority")]
 #[test]
 fn a_central_link_config_starts_the_daemon_fenced_and_names_its_link() {
     // Act
@@ -170,6 +172,7 @@ fn a_central_link_config_starts_the_daemon_fenced_and_names_its_link() {
     assert!(!printed.contains("machine.token-1"), "{printed}");
 }
 
+#[cfg(feature = "staged-authority")]
 #[test]
 fn both_authority_sources_or_neither_or_a_wrong_link_is_refused() {
     // Arrange
@@ -272,6 +275,7 @@ fn an_unknown_field_is_refused() {
     );
 }
 
+#[cfg(feature = "staged-authority")]
 #[test]
 fn a_relative_identity_path_is_refused() {
     let mut relative = central_link_config();
@@ -368,6 +372,7 @@ fn person_config() -> DaemonCliConfig {
         ..central_link_config()
     }
 }
+#[cfg(feature = "staged-authority")]
 #[test]
 fn person_feed_starts_fenced_and_requires_exactly_one_source_and_a_canonical_scope() {
     let mut input = person_config();
@@ -415,46 +420,61 @@ fn person_feed_starts_fenced_and_requires_exactly_one_source_and_a_canonical_sco
 
 #[cfg(not(feature = "staged-authority"))]
 #[test]
-fn default_build_rejects_all_file_authority_and_has_no_session_bindings() {
-    use crate::session_workspace_directory::SessionWorkspaceDirectory as _;
+fn default_build_refuses_direct_router_with_any_authority() {
+    for mut input in [config(), central_link_config(), person_config()] {
+        input.utc_origin_unix_ms = None;
+        assert!(matches!(
+            parse_daemon_config(&text(&input)),
+            Err(DaemonConfigError::StagedFeatureRequired { field: "router" })
+        ));
+    }
+}
+
+#[cfg(all(feature = "staged-authority", not(feature = "staged-bearer-file")))]
+#[test]
+fn staged_authority_alone_refuses_a_bearer_file() {
     let mut input = person_config();
-    let launch = parse_daemon_config(&text(&input)).unwrap();
-    let DaemonSessionWorkspaceSource::ConfigSessions(directory) =
-        &direct(&launch).session_workspaces
-    else {
-        panic!()
-    };
-    assert_eq!(
-        directory.workspace_of(&agentstudio_link_wire::SessionRef {
-            session_id: "s-forty".into(),
-            history: 1
-        }),
-        None
-    );
-    let refused = |input: &DaemonCliConfig, expected: &str| {
-        assert!(
-            matches!(parse_daemon_config(&text(input)),Err(DaemonConfigError::StagedFeatureRequired{field}) if field==expected)
-        );
-    };
-    refused(&config(), "ConfigFile authority");
-    input.sessions = config().sessions;
-    refused(&input, "sessions");
-    input.sessions.clear();
-    input.session_log_path = Some("/fixture/db".into());
-    refused(&input, "session_log_path");
-    input.session_log_path = None;
     input
         .central_person_authority_link
         .as_mut()
         .unwrap()
         .bearer_file = Some("/fixture/token".into());
-    refused(&input, "central_person_authority_link.bearer_file");
+    assert!(matches!(
+        parse_daemon_config(&text(&input)),
+        Err(DaemonConfigError::StagedFeatureRequired {
+            field: "central_person_authority_link.bearer_file"
+        })
+    ));
+}
+
+fn broker_config() -> serde_json::Value {
+    serde_json::json!({
+        "bind":"127.0.0.1:0", "machine_id":v7(0x41,0), "organization_id":v7(0x31,0),
+        "router_broker":{}
+    })
+}
+
+#[test]
+fn broker_clock_override_requires_debug_or_staging() {
+    let mut input = broker_config();
+    input["utc_origin_unix_ms"] = 0.into();
+    let result = parse_daemon_config(&input.to_string());
+    if cfg!(any(debug_assertions, feature = "staged-authority")) {
+        assert_eq!(result.unwrap().utc_origin_unix_ms, Some(0));
+    } else {
+        assert!(matches!(
+            result,
+            Err(DaemonConfigError::StagedFeatureRequired {
+                field: "utc_origin_unix_ms"
+            })
+        ));
+    }
 }
 
 #[test]
 fn disk_identity_is_retired_even_for_absolute_paths() {
     for name in ["cert_pem_path", "key_pem_path"] {
-        let mut input = serde_json::to_value(central_link_config()).unwrap();
+        let mut input = broker_config();
         for path in ["daemon.key", "/private/daemon.key"] {
             input[name] = path.into();
             assert!(
@@ -467,24 +487,21 @@ fn disk_identity_is_retired_even_for_absolute_paths() {
 #[cfg(not(feature = "staged-authority"))]
 #[test]
 fn only_loopback_is_available_before_retry_validation() {
-    let mut input = central_link_config();
+    let mut input = broker_config();
     for bind in ["0.0.0.0:9000", "192.168.1.10:9000", "[::]:9000"] {
-        input.bind = bind.parse().unwrap();
+        input["bind"] = bind.into();
         assert!(matches!(
-            parse_daemon_config(&text(&input)),
+            parse_daemon_config(&input.to_string()),
             Err(DaemonConfigError::NonLoopbackBindRefused)
         ));
     }
-    input.bind = "[::1]:9000".parse().unwrap();
-    assert!(parse_daemon_config(&text(&input)).is_ok());
+    input["bind"] = "[::1]:9000".into();
+    assert!(parse_daemon_config(&input.to_string()).is_ok());
 }
 
 #[test]
 fn broker_launch_starts_fenced_and_refuses_competing_sources() {
-    let value = serde_json::json!({
-        "bind":"127.0.0.1:0", "machine_id":v7(0x41,0), "organization_id":v7(0x31,0),
-        "router_broker":{}
-    });
+    let value = broker_config();
     let parse = |input: &serde_json::Value| parse_daemon_config(&input.to_string());
     let launch = parse(&value).unwrap();
     let (keys, fence) = launch.starting_authority().unwrap();

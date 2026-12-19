@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const TEAM: &str = "974QD84WVC";
+pub const TUI_CDHASH_MANIFEST_FILE: &str = "tui-cdhash-manifest.json";
+pub const TUI_CDHASH_MANIFEST_SIG_FILE: &str = "tui-cdhash-manifest.sig.json";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ReleaseVersion {
     pub major: u64,

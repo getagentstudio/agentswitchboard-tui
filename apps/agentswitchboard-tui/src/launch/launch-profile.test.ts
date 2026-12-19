@@ -1,9 +1,45 @@
 import { test, expect } from "bun:test";
-import { statSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { realpathSync, statSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { isolateLaunchProfile } from "#app/launch/launch-profile";
 import os from "node:os";
+
+for (const mode of [0o700, 0o755, 0o777, "/var/tmp", "/tmp", "link", "missing", "relative"] as const) {
+  test(`launch profile parent for TMPDIR ${mode}`, (): void => {
+    const env = { ...process.env };
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "profile-parent-")));
+    const candidate = join(home, "temp");
+    try {
+      process.env.HOME = home;
+      process.env.TMPDIR = candidate;
+      if (typeof mode === "number") {
+        mkdirSync(candidate);
+        chmodSync(candidate, mode);
+      } else if (mode === "link") {
+        const target = join(home, "shared");
+        mkdirSync(target);
+        chmodSync(target, 0o755);
+        symlinkSync(target, candidate);
+      } else if (mode === "relative") {
+        mkdirSync(candidate, { mode: 0o700 });
+        process.env.TMPDIR = relative(process.cwd(), candidate);
+      } else if (mode !== "missing") process.env.TMPDIR = mode;
+
+      const profile = isolateLaunchProfile();
+      try {
+        const cache = join(home, ".cache", "agentswitchboard-tui", "profiles");
+        expect(dirname(profile.root)).toBe(mode === 0o700 ? candidate : cache);
+      } finally {
+        profile.close();
+      }
+    } finally {
+      for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
+      Object.assign(process.env, env);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
 
 for (const mode of ["missing", 0o700, 0o755, 0o775, 0o707, "link", "file", "app", "profiles"] as const) {
   test("fallback profile cache " + String(mode), (): void => {

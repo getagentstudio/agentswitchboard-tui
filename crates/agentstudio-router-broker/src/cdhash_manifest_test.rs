@@ -18,6 +18,13 @@ fn manifest() -> ManifestFile {
 
 fn sign_manifest(file: &ManifestFile) -> (Vec<u8>, DetachedSignature, [u8; 32]) {
     let key = Ed25519KeyPair::from_seed_unchecked(&[17; 32]).unwrap();
+    sign_with_key(file, &key)
+}
+
+fn sign_with_key(
+    file: &ManifestFile,
+    key: &Ed25519KeyPair,
+) -> (Vec<u8>, DetachedSignature, [u8; 32]) {
     let public = key.public_key().as_ref().try_into().unwrap();
     let raw = serde_json::to_vec(file).unwrap();
     let sig = DetachedSignature {
@@ -32,6 +39,18 @@ fn sign_manifest(file: &ManifestFile) -> (Vec<u8>, DetachedSignature, [u8; 32]) 
 pub(crate) fn signed_fixture() -> (Vec<u8>, Vec<u8>, [u8; 32]) {
     let (raw, sig, public) = sign_manifest(&manifest());
     (raw, serde_json::to_vec(&sig).unwrap(), public)
+}
+
+#[test]
+fn detached_tui_files_round_trip_under_the_router_names() {
+    assert_eq!(TUI_CDHASH_MANIFEST_FILE, "tui-cdhash-manifest.json");
+    assert_eq!(TUI_CDHASH_MANIFEST_SIG_FILE, "tui-cdhash-manifest.sig.json");
+    let file = manifest();
+    let (raw, signature, public) = sign_with_key(&file, &Ed25519KeyPair::generate().unwrap());
+    let detached = serde_json::to_vec(&signature).unwrap();
+    let verified =
+        CdhashManifest::verify(&raw, &detached, &public, MIN_TUI_RELEASE_VERSION).unwrap();
+    assert_eq!(verified.pin(&file.entries[0].identifier), Some(&[0xab; 20]));
 }
 
 #[test]

@@ -48,6 +48,7 @@ fn broker_reload_refuses_a_different_router_root() {
     assert_reload(&changed, Err("the broker target changed"));
 }
 
+#[cfg(feature = "staged-authority")]
 #[test]
 fn broker_reload_refuses_direct_authority() {
     let mut changed = broker_config();
