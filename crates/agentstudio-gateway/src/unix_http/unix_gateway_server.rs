@@ -1,9 +1,12 @@
 #[cfg(test)]
 use agentstudio_gateway_contract::session_contract::InspectArguments;
+use rustix::fs::{AtFlags, FileType, Mode, chmodat, statat, unlinkat};
+#[cfg(test)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     convert::Infallible,
     io,
-    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    os::fd::OwnedFd,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -34,6 +37,7 @@ use super::{
     observation_response::{ObservationLimits, encode_observation},
     observation_tap::tap_observation,
     session_control_routes::{answer_page, answer_search, answer_session_control},
+    socket_parent_path::validate_private_socket_parent,
     tool_response_encoding::{encode_source_error, encode_tool_response, encode_within, refusal},
     workspace_ext_routes::answer_workspace_tool,
 };
@@ -181,25 +185,37 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
         scope: GatewayScope,
         read_limits: ReadLimits,
     ) -> Result<Self, GatewayError> {
-        let directory = socket_path
-            .parent()
-            .ok_or(GatewayError::PrivateDirectoryRequired)?;
-        let metadata = tokio::fs::symlink_metadata(directory).await?;
-        if !socket_path.is_absolute()
-            || !metadata.is_dir()
-            || metadata.mode() & 0o777 != 0o700
-            || metadata.uid() != rustix::process::geteuid().as_raw()
-        {
+        let path = socket_path.to_owned();
+        let (path, directory, name) =
+            tokio::task::spawn_blocking(move || validate_private_socket_parent(&path))
+                .await
+                .map_err(io::Error::other)?
+                .map_err(|error| match error.kind() {
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput => {
+                        GatewayError::PrivateDirectoryRequired
+                    }
+                    _ => GatewayError::SocketIo(error),
+                })?;
+        let listener = UnixListener::bind(&path)?;
+        let entry =
+            statat(&directory, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(io::Error::from)?;
+        if FileType::from_raw_mode(entry.st_mode) != FileType::Socket {
             return Err(GatewayError::PrivateDirectoryRequired);
         }
-        let listener = UnixListener::bind(socket_path)?;
-        let metadata_socket = tokio::fs::symlink_metadata(socket_path).await?;
         let socket = OwnedSocket {
-            path: socket_path.into(),
-            device: metadata_socket.dev(),
-            inode: metadata_socket.ino(),
+            path,
+            directory,
+            name,
+            device: entry.st_dev,
+            inode: entry.st_ino,
         };
-        tokio::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600)).await?;
+        chmodat(
+            &socket.directory,
+            &socket.name,
+            Mode::from_raw_mode(0o600),
+            AtFlags::empty(),
+        )
+        .map_err(io::Error::from)?;
         let source = Arc::new(source);
         Ok(Self {
             clock: ReadClock::Process,
@@ -299,18 +315,20 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
 
 struct OwnedSocket {
     path: PathBuf,
-    device: u64,
+    directory: OwnedFd,
+    name: std::ffi::OsString,
+    device: rustix::fs::Dev,
     inode: u64,
 }
 
 impl Drop for OwnedSocket {
     fn drop(&mut self) {
-        if std::fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
-            metadata.file_type().is_socket()
-                && metadata.dev() == self.device
-                && metadata.ino() == self.inode
+        if statat(&self.directory, &self.name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|entry| {
+            FileType::from_raw_mode(entry.st_mode) == FileType::Socket
+                && entry.st_dev == self.device
+                && entry.st_ino == self.inode
         }) {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = unlinkat(&self.directory, &self.name, AtFlags::empty());
         }
     }
 }

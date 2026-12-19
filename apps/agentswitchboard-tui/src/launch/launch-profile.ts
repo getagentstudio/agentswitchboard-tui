@@ -9,10 +9,17 @@ export interface LaunchProfile {
   close(): void;
 }
 
+function isPrivateDirectory(path: string): boolean {
+  try {
+    const info = lstatSync(path);
+    return info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0;
+  } catch {
+    return false;
+  }
+}
+
 function checkPrivate(path: string): void {
-  const info = lstatSync(path);
-  if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
-    throw new Error("A private, user-owned profile directory is required");
+  if (!isPrivateDirectory(path)) throw new Error("A private, user-owned profile directory is required");
 }
 
 // HOME is supplied by the launcher. Only its shared cache parent may be world-readable.
@@ -23,8 +30,15 @@ function checkCacheParent(path: string): void {
 }
 
 function profileParent(): string {
-  const temporary = process.env.TMPDIR && realpathSync(process.env.TMPDIR);
-  if (temporary && temporary !== "/tmp" && temporary !== "/private/tmp") return temporary;
+  const temporary = process.env.TMPDIR;
+  if (temporary && isAbsolute(temporary)) {
+    try {
+      const resolved = realpathSync(temporary);
+      if (resolved !== "/tmp" && resolved !== "/private/tmp" && isPrivateDirectory(resolved)) return resolved;
+    } catch {
+      // An unavailable TMPDIR falls back to the checked profile cache.
+    }
+  }
   let parent = process.env.HOME;
   if (!parent || !isAbsolute(parent)) throw new Error("An absolute HOME is required");
   for (const name of [".cache", "agentswitchboard-tui", "profiles"]) {

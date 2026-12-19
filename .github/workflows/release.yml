@@ -107,7 +107,7 @@ jobs:
           AGSTUI_MANIFEST_SIGNING_KEY_PEM: ${{ secrets.AGSTUI_MANIFEST_SIGNING_KEY_PEM }}
         run: |
           target/release/examples/sign_cdhash_manifest "$GITHUB_REF_NAME" bundle
-          (cd bundle && shasum -a 256 agstui agstui-ui agentstudio-gateway agentstudio-daemon cdhash-manifest*.json > SHA256SUMS)
+          (cd bundle && shasum -a 256 agstui agstui-ui agentstudio-gateway agentstudio-daemon tui-cdhash-manifest.json tui-cdhash-manifest.sig.json > SHA256SUMS)
           tar -C bundle -czf release.tar.gz .
       - uses: actions/upload-artifact@v4
         with:

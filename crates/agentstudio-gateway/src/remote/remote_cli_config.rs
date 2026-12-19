@@ -286,6 +286,16 @@ pub fn parse_remote_link_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLi
         }
         RemoteLinkConfigError::Malformed(error)
     })?;
+    #[cfg(not(any(
+        debug_assertions,
+        feature = "staged-authority",
+        feature = "staged-peer-pin"
+    )))]
+    if config.utc_origin_unix_ms.is_some() {
+        return Err(RemoteLinkConfigError::StagedFeatureRequired {
+            field: "utc_origin_unix_ms",
+        });
+    }
     let mode = match (config.peer, config.router_broker) {
         (None, Some(broker)) => {
             if !is_v7(broker.person_id) {
@@ -469,6 +479,6 @@ fn is_v7(id: Uuid) -> bool {
 #[path = "remote_cli_config_test.rs"]
 mod tests;
 
-#[cfg(all(test, not(feature = "staged-authority")))]
+#[cfg(test)]
 #[path = "remote_refusals_test.rs"]
 mod refusal_tests;

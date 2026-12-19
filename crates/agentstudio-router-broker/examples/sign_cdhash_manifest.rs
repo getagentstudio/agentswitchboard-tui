@@ -1,6 +1,7 @@
 use agentstudio_router_broker::cdhash_manifest::{
     CdhashManifest, DetachedSignature, MIN_TUI_RELEASE_VERSION, ManifestEntry, ManifestFile,
-    ReleaseVersion, TEAM, key_id, lowercase_hex, signed_message,
+    ReleaseVersion, TEAM, TUI_CDHASH_MANIFEST_FILE, TUI_CDHASH_MANIFEST_SIG_FILE, key_id,
+    lowercase_hex, signed_message,
 };
 use aws_lc_rs::{
     digest::{SHA256, digest},
@@ -72,7 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         signature_base64: STANDARD.encode(key.sign(&signed_message(&raw)).as_ref()),
     })?;
     CdhashManifest::verify(&raw, &signature, &public, MIN_TUI_RELEASE_VERSION)?;
-    fs::write(root.join("cdhash-manifest.json"), raw)?;
-    fs::write(root.join("cdhash-manifest.sig.json"), signature)?;
+    fs::write(root.join(TUI_CDHASH_MANIFEST_FILE), raw)?;
+    fs::write(root.join(TUI_CDHASH_MANIFEST_SIG_FILE), signature)?;
     Ok(())
 }

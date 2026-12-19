@@ -14,9 +14,9 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use crate::person_authority_settings::{
-    InvalidPersonUrl, PersonAuthoritySettings, PersonAuthorityUrl,
-};
+#[cfg(feature = "staged-authority")]
+use crate::person_authority_settings::PersonAuthorityUrl;
+use crate::person_authority_settings::{InvalidPersonUrl, PersonAuthoritySettings};
 #[cfg(feature = "staged-authority")]
 use agentstudio_link_core::AuthorityFeedEpoch;
 use agentstudio_link_core::AuthorityFenceState;
@@ -26,16 +26,16 @@ use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant};
 #[cfg(feature = "staged-authority")]
 use workspace_capability_ticket::{
-    KeyAlgorithm, KeyPurpose, KeyState, KeyValidationStatus, TicketKeyEntry, TicketKeyId,
+    KeyAlgorithm, KeyPurpose, KeyState, KeyValidationStatus, PersonId, TicketKeyEntry, TicketKeyId,
     WorkspaceId,
 };
 use workspace_capability_ticket::{
-    MachineId, OrganizationId, PersonId, TicketKeySetError, ValidatedTicketKeySet,
+    MachineId, OrganizationId, TicketKeySetError, ValidatedTicketKeySet,
 };
 
-use crate::machine_link_settings::{
-    MachineBearerToken, MachineLinkSettingError, MachineLinkSettings, MachineLinkUrl,
-};
+#[cfg(feature = "staged-authority")]
+use crate::machine_link_settings::{MachineBearerToken, MachineLinkUrl};
+use crate::machine_link_settings::{MachineLinkSettingError, MachineLinkSettings};
 use crate::session_workspace_directory::FixedSessionWorkspaces;
 
 /// The config file as written.
@@ -302,6 +302,12 @@ pub fn read_daemon_config(path: &Path) -> Result<DaemonLaunch, DaemonConfigError
 /// Checks the config `text`.
 pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError> {
     let mut config: DaemonCliConfig = serde_json::from_str(text)?;
+    #[cfg(not(any(debug_assertions, feature = "staged-authority")))]
+    if config.utc_origin_unix_ms.is_some() {
+        return Err(DaemonConfigError::StagedFeatureRequired {
+            field: "utc_origin_unix_ms",
+        });
+    }
     if (!cfg!(feature = "staged-authority") || config.router_broker.is_some())
         && !config.bind.ip().is_loopback()
     {
@@ -315,6 +321,7 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
             return Err(DaemonConfigError::DiskIdentityRetired { field });
         }
     }
+    #[cfg(feature = "staged-authority")]
     let absolute = |path: PathBuf, field| {
         path.is_absolute()
             .then_some(path)
@@ -350,21 +357,13 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
             }
             DaemonLaunchMode::RouterBroker(broker)
         }
+        #[cfg(not(feature = "staged-authority"))]
+        (Some(_), None) => {
+            return Err(DaemonConfigError::StagedFeatureRequired { field: "router" });
+        }
+        #[cfg(feature = "staged-authority")]
         (Some(router), None) => {
             let authority = authority_source(&config)?;
-            #[cfg(not(feature = "staged-authority"))]
-            let session_workspaces = {
-                if config.session_log_path.is_some() {
-                    return Err(DaemonConfigError::StagedFeatureRequired {
-                        field: "session_log_path",
-                    });
-                }
-                if !config.sessions.is_empty() {
-                    return Err(DaemonConfigError::StagedFeatureRequired { field: "sessions" });
-                }
-                DaemonSessionWorkspaceSource::ConfigSessions(FixedSessionWorkspaces::default())
-            };
-            #[cfg(feature = "staged-authority")]
             let session_workspaces = match config.session_log_path {
                 Some(_) if !config.sessions.is_empty() => {
                     return Err(DaemonConfigError::SessionWorkspaceSourceAmbiguous);
@@ -403,6 +402,7 @@ pub fn parse_daemon_config(text: &str) -> Result<DaemonLaunch, DaemonConfigError
     })
 }
 
+#[cfg(feature = "staged-authority")]
 fn authority_source(config: &DaemonCliConfig) -> Result<DaemonAuthoritySource, DaemonConfigError> {
     use DaemonConfigError::{AuthoritySourceAmbiguous, NotUuidV7};
     let machine = || {
@@ -460,17 +460,12 @@ fn authority_source(config: &DaemonCliConfig) -> Result<DaemonAuthoritySource, D
                 },
             ))
         }
-        #[cfg(feature = "staged-authority")]
         (None, None, Some(generation), Some(keys), Some(fences)) => {
             Ok(DaemonAuthoritySource::ConfigFile {
                 key_set: key_set(generation, keys)?,
                 fence: fence(fences)?,
             })
         }
-        #[cfg(not(feature = "staged-authority"))]
-        (None, None, Some(_), Some(_), Some(_)) => Err(DaemonConfigError::StagedFeatureRequired {
-            field: "ConfigFile authority",
-        }),
         _ => Err(AuthoritySourceAmbiguous),
     }
 }

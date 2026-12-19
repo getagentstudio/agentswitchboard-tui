@@ -8,7 +8,7 @@ fn default_refuses_peer_before_decoding_it() {
         Err(RemoteLinkConfigError::StagedFeatureRequired { field: "peer" })
     ));
 }
-#[cfg(feature = "staged-peer-pin")]
+#[cfg(all(feature = "staged-peer-pin", not(feature = "staged-authority")))]
 #[test]
 fn peer_only_does_not_enable_authority() {
     let mut config = serde_json::json!({"socket":"/private/gateway.sock","endpoint":{"service_id":"service","endpoint_id":"endpoint"},"machine_id":Uuid::nil(),"peer":{"address":"127.0.0.1:0","public_key_base64":"","identity_key_id":Uuid::nil(),"generation":1,"machine_id":Uuid::nil(),"organization_id":Uuid::nil(),"not_after_unix_ms":1}});
@@ -25,14 +25,40 @@ fn peer_only_does_not_enable_authority() {
     }
 }
 
-#[test]
-fn broker_launch_requires_a_person_link_without_file_credentials_or_static_authority() {
+fn broker_config() -> serde_json::Value {
     let id = "01900000-0000-7000-8000-000000000050";
-    let value = serde_json::json!({
+    serde_json::json!({
         "socket":"/private/gateway.sock", "endpoint":{"service_id":id,"endpoint_id":"codex-local"},
         "machine_id":id, "router_broker":{"person_id":id},
         "central_person_link":{"url":format!("wss://central.example/v1/organizations/{id}/ws/cli"),"workspace_ids":[id]}
-    });
+    })
+}
+
+#[test]
+fn broker_clock_override_requires_debug_or_staging() {
+    let mut input = broker_config();
+    input["utc_origin_unix_ms"] = 1.into();
+    let result = parse_remote_link_config(&input.to_string());
+    if cfg!(any(
+        debug_assertions,
+        feature = "staged-authority",
+        feature = "staged-peer-pin"
+    )) {
+        assert_eq!(result.unwrap().utc_origin_unix_ms, Some(1));
+    } else {
+        assert!(matches!(
+            result,
+            Err(RemoteLinkConfigError::StagedFeatureRequired {
+                field: "utc_origin_unix_ms"
+            })
+        ));
+    }
+}
+
+#[test]
+fn broker_launch_requires_a_person_link_without_file_credentials_or_static_authority() {
+    let value = broker_config();
+    let id = "01900000-0000-7000-8000-000000000050";
     let parse = |input: &serde_json::Value| parse_remote_link_config(&input.to_string());
     let launch = parse(&value).unwrap();
     assert_eq!(launch.central_machine_id().unwrap().as_str(), id);

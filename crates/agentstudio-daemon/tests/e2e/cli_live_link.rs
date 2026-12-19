@@ -446,3 +446,106 @@ async fn cli_r40_a_gateway_pinned_to_another_key_serves_nothing_and_the_router_r
     assert!(!scene.socket.exists());
     assert!(scene.router.snapshot().calls.is_empty());
 }
+
+#[cfg(all(feature = "staged-authority", not(feature = "staged-bearer-file")))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unconfigured_person_feed_listens_but_rejects_a_real_gateway_ticket() {
+    use crate::central_ticket_fixture::{Central, UTC_START_MS, workspace};
+    use crate::fixture_isolation::isolated_config;
+    use crate::signed_process::{RunningProcess, fresh_gateway_program, peer_config, write_json};
+    use agentstudio_gateway::remote::remote_cli_config::{
+        RemoteEndpointConfig, RemoteLinkConfig, WorkspaceTicketText,
+    };
+    use agentstudio_link_quiche::TokioLinkClock;
+    use rustix::process::Signal;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let central = Central::new();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let input = json!({
+        "router":"127.0.0.1:0","bind":"127.0.0.1:0",
+        "organization_id":central.organization.to_string(),"machine_id":central.machine_text(),
+        "serving_generation":1,"utc_origin_unix_ms":UTC_START_MS,
+        "peer_public_key_out":dir.canonicalize().unwrap().join("daemon-peer.pub.json"),
+        "central_person_authority_link":{
+            "url":format!("wss://127.0.0.1:1/v1/organizations/{}/ws/cli",central.organization),
+            "person_id":central.persons[0].to_string()
+        }
+    });
+    isolated_config(&serde_json::from_value(input.clone()).unwrap());
+    let daemon_path = dir.join("daemon.json");
+    write_json(&daemon_path, &input);
+    let guard = TokioLinkClock::starting_now(UTC_START_MS);
+    let mut daemon = RunningProcess::spawn_with_env(
+        "agentstudio-daemon",
+        Path::new(env!("CARGO_BIN_EXE_agentstudio-daemon")),
+        &["--config", daemon_path.to_str().unwrap()],
+        &[("NO_PROXY", "*")],
+    );
+    let address = daemon
+        .line_starting("daemon-ready addr=", &guard)
+        .await
+        .parse()
+        .unwrap();
+    assert_eq!(
+        daemon.printed("daemon-build staged=", &guard).await,
+        "staged-authority"
+    );
+    daemon
+        .printed(
+            "daemon-central-credential reason=waiting-for-fresh-credential",
+            &guard,
+        )
+        .await;
+    let endpoint = target(FORTY).endpoint;
+    let path = dir.join("gateway.json");
+    let ticket = central.ticket(&[workspace(0)], UTC_START_MS);
+    let config = RemoteLinkConfig {
+        extra_endpoints: vec![],
+        session_endpoints: Default::default(),
+        peer_auth: None,
+        staged_peer_policy: None,
+        socket: dir.join("gw.sock"),
+        endpoint: RemoteEndpointConfig {
+            service_id: endpoint.service_id,
+            endpoint_id: endpoint.endpoint_id,
+        },
+        machine_id: uuid::Uuid::from_bytes(*central.machine.as_bytes()),
+        router_broker: None,
+        peer: Some(peer_config(&central.record(
+            &crate::signed_process::diagnostic_key(dir, address, 1, &central),
+            1,
+            address,
+        ))),
+        workspace_ticket: Some(WorkspaceTicketText(
+            String::from_utf8(ticket.as_bytes().to_vec()).unwrap(),
+        )),
+        central_person_link: None,
+        central_session_list: None,
+        sessions: std::collections::BTreeMap::from([(FORTY.to_string(), 1)]),
+        utc_origin_unix_ms: Some(UTC_START_MS),
+    };
+    write_json(&path, &config);
+    let mut gateway = RunningProcess::spawn(
+        "agentstudio-gateway",
+        &fresh_gateway_program(),
+        &["--remote-link", path.to_str().unwrap()],
+    );
+    let refusal = gateway
+        .line_starting("gateway-link-refused stage=ticket", &guard)
+        .await;
+    assert!(refusal.contains("AuthorityUnavailable"));
+    assert!(!gateway.exit_status(&guard).await.success());
+    assert!(!config.socket.exists());
+    daemon.signal(Signal::TERM);
+    assert!(daemon.exit_status(&guard).await.success());
+    assert!(
+        !daemon
+            .seen
+            .iter()
+            .any(|line| line.contains("authority-ready"))
+    );
+}
