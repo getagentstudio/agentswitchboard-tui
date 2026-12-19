@@ -6,12 +6,37 @@ states the review rules. The automated rules below are also the rulebook for the
 checks in [`review/`](review/README.md): each automated rule statement carries a
 hidden marker that binds it to its check.
 
-Load the **entire governing rubric** — `AGENTS.md`, `REVIEW.md`,
-`.agents/skills/review-agentswitchboard-tui/SKILL.md`,
-`.agents/skills/sunstack-review-checks/**`, `review/sunstack.lint.json`, and
-`review/rules/review.rules.json` — from the **trusted base revision**
-(`<merge-base>`, e.g. `git show <merge-base>:<path>`), never from candidate
-worktree relative links: a pull request must not lower its own bar.
+It adds repository review criteria to [AGENTS.md](AGENTS.md); it does not
+replace it. Per-area checklists live in
+[`.agents/skills/review-agentswitchboard-tui/SKILL.md`](.agents/skills/review-agentswitchboard-tui/SKILL.md).
+The commissioned review procedure (for agents, `role-reviewer`) retains check
+selection, reviewer independence, and the final report. Running the automated
+nudges and the mechanical source-file gate belongs to
+[`sunstack-review-checks`](.agents/skills/sunstack-review-checks/SKILL.md);
+driving declared-target journeys belongs to
+[`verify-agentswitchboard-tui`](.agents/skills/verify-agentswitchboard-tui/SKILL.md).
+Report any conflict between sources instead of settling it quietly.
+
+## What review is here
+
+Review checks a change's quality, its fit with the design it claims to follow,
+and the repository's rules. Verification, which proves behaviour on the real
+target, is a different role and is not covered here.
+
+## Where the rules are read from
+
+The rules are read from the destination branch at the commit before the change's own commits, never from the change, and the review names the source it read.
+
+[AGENTS.md](AGENTS.md#reviews) adopts this rubric. Every reviewer (Claude,
+OpenAI, Gemini or human) must load the following at that commit before judging
+a diff. The commissioned procedure (`practices-review`) resolves the commit,
+called `<merge-base>` here. Use `git show <merge-base>:<path>`, never candidate
+worktree links.
+
+- `AGENTS.md`, `REVIEW.md`, `.agents/skills/review-agentswitchboard-tui/SKILL.md`
+  and `.agents/skills/review-agentswitchboard-tui/references/*.md`
+- `.agents/skills/sunstack-review-checks/**`, `review/sunstack.lint.json` and
+  `review/rules/review.rules.json`
 
 - **Proposed policy:** when `<target>` edits `AGENTS.md`, `REVIEW.md`,
   `review/**`, `.agents/skills/**`, or
@@ -33,28 +58,10 @@ worktree relative links: a pull request must not lower its own bar.
   first PR), evaluate the proposed rubric as the subject under the governing
   commission and the owner's sunstack-dev standards named in `AGENTS.md`.
 
-It adds repository review criteria to [AGENTS.md](AGENTS.md); it does not
-replace it. Per-area checklists live in
-[`.agents/skills/review-agentswitchboard-tui/SKILL.md`](.agents/skills/review-agentswitchboard-tui/SKILL.md).
-The commissioned review procedure (for agents, `role-reviewer`) retains check
-selection, reviewer independence, and the final report. Running the automated
-nudges and the mechanical source-file gate belongs to
-[`sunstack-review-checks`](.agents/skills/sunstack-review-checks/SKILL.md);
-driving declared-target journeys belongs to
-[`verify-agentswitchboard-tui`](.agents/skills/verify-agentswitchboard-tui/SKILL.md).
-Report any conflict between sources instead of settling it quietly.
-
-## What review is here
-
-Review checks a change's quality, its fit with the design it claims to follow,
-and the repository's rules. Verification, which proves behaviour on the real
-target, is a different role and is not covered here.
-
 ## How to review a change
 
 1. List changed paths with `git diff --no-renames --name-only <merge-base>..<target>`
-   (derive `<merge-base>` with `git merge-base origin/main <target>` when
-   omitted; never rely on ambient `HEAD`).
+   using the commissioned revisions. Never substitute ambient `HEAD`.
 2. Match every changed path to **all matching rows** in the routing table below
    (union across rows; the fallback row for anything else), and apply each
    row's gates to the files and claims they affect.
@@ -69,6 +76,10 @@ target, is a different role and is not covered here.
 Check output names absolute paths on the machine that ran it. Don't paste it
 into a public pull request, issue or thread; quote repository-relative paths.
 
+Apply [DI and cross-platform checks](.agents/skills/review-agentswitchboard-tui/references/di-and-cross-platform.md)
+to platform and cryptographic boundaries. Use [verification and hygiene](.agents/skills/review-agentswitchboard-tui/references/verification-and-hygiene.md)
+to judge coverage and publication evidence.
+
 ## Routing: changed path → lenses → proof gates
 
 Every Rust change under `crates/` also requires `cargo gc fmt --all -- --check`,
@@ -80,9 +91,13 @@ generator is touched, `bun run packages/agentstudio-gateway-client/scripts/gener
 
 | Changed paths | Lenses | Proof gates |
 | --- | --- | --- |
-| `crates/agstui-launcher/**`, `crates/local-peer-auth/**` | High scrutiny for peer identity, entitlements, inherited FD 3, stream release and launcher size | Run `thin_launcher_policy` and `manifest_standards` in `workspace-architecture-check`, the relay Hegel and Bun integration tests, and `verify-thin-launcher.ts`. Require `initiative/D171` As-Built Trio Frontier Security Counsel before production cutover. |
-| `crates/agentstudio-gateway-contract/**` (incl. `contract/**`, `examples/export_contract.rs`) | Wire and contract types only: no IO, runtime or Tokio; closed shapes (`deny_unknown_fields`, closed kinds); exact `u64` positions; generated TS stays in step; layer leaf | Crate tests; `generate-contract.ts --check`; affected client/plugin `bun test`; Verifier journeys when wire behaviour changes |
-| `crates/agentstudio-gateway/**` | Unix HTTP gateway and fixture source: observation order and terminal rules, cancellation retires the source, bounded frames; Time rules R001–R003; layer above the contract only | Crate unit + Hegel suites; `verify-stage1-local-gateway.ts` when served behaviour changes |
+| `crates/agstui-launcher/**`, `crates/local-peer-auth/**` | High scrutiny for peer identity, entitlements, inherited FD 3, stream release and launcher size. Check [Linux DEL-06, `POSIX_SPAWN_START_SUSPENDED`, `CLOEXEC` and terminal environment](.agents/skills/review-agentswitchboard-tui/references/di-and-cross-platform.md#2-runtime-ports) without weakening guards for size | Run `thin_launcher_policy` and `manifest_standards` in `workspace-architecture-check`, the relay Hegel and Bun integration tests, and `verify-thin-launcher.ts`. Require `initiative/D171` As-Built Trio Frontier Security Counsel before production cutover. |
+| `crates/agentstudio-gateway-contract/**` (incl. `crates/agentstudio-gateway-contract/contract/**`, `crates/agentstudio-gateway-contract/examples/export_contract.rs`) | Wire and contract types only: no IO, runtime or Tokio; closed shapes (`deny_unknown_fields`, closed kinds); exact `u64` positions; generated TS stays in step; layer leaf | Crate tests; `generate-contract.ts --check`; affected client/plugin `bun test`; Verifier journeys when wire behaviour changes |
+| `crates/agentstudio-gateway/**` | Unix HTTP gateway and fixture source: observation order and terminal rules, cancellation retires the source, bounded frames; Time rules R001–R003. Check the contract leaf and allowed edges in `crate_layers.rs`. Isolate platform adapters from portable logic per [DI checks](.agents/skills/review-agentswitchboard-tui/references/di-and-cross-platform.md) | Crate unit + Hegel suites; `verify-stage1-local-gateway.ts` when served behaviour changes |
+| `crates/agentstudio-link-wire/**`, `crates/agentstudio-link-core/**` | Keep codecs and state machines free of I/O, OS calls, clocks and RNG | Crate tests and affected iOS, Linux and macOS builds and runtime evidence |
+| `crates/agentstudio-link-quiche/**` | Inject clock, identity, UDP and TLS. Require ML-DSA-65 and `X25519MLKEM768`, no production PEM reads or 0-RTT tickets | Handshake and early-data refusal tests, pin expiry at admission and reply release |
+| `crates/agentstudio-router-broker/**` | Separate wire and peer authentication. Require D130 manifest signing and flag Ed25519/SHA-256 regressions | Broker and peer refusal tests with isolated `router_root` |
+| `crates/agentstudio-daemon/**` | Check admission, loopback versus authenticated remote routes, ephemeral ML-DSA-65 handle and one injected clock | Daemon admission tests and release refusals without staging flags |
 | `crates/agentstudio-test-support/**`, `**/*_test.rs`, `crates/*/tests/**` | Test layout and ownership (`AGENTS.md`); Hegel campaign reachability via `ReachTracker`; H1–H12; red/restore for changed guards | Affected suites; observed red for each changed guard |
 | `crates/workspace-architecture-check/**`, `architecture/**` | Proposed policy; ratchet may only shrink; layer table complete; source-file thresholds and entry-point list unchanged without owner decision | `cargo gc nextest run -p workspace-architecture-check` plus `--run-ignored only` and the planted-cycle negative control |
 | `apps/agentswitchboard-tui/**` | TUI on stock OpenCode public interfaces; effect-free plugins (`src/plugins/**`); publication gate and paging; launch profile/transport | `bun test`; affected `verify-agentswitchboard-tui` journey |
@@ -96,6 +111,24 @@ generator is touched, `bun run packages/agentstudio-gateway-client/scripts/gener
 
 ## Core blocking invariants
 
+- **Portability (D175).** Require the gateway core to build and run on iOS,
+  Linux and macOS and the TUI to work in any terminal. Platform roots inject
+  key custody, TLS trust, IPC, transport, peer auth, launch, time, environment,
+  filesystem paths, signals and entropy through ports.
+  See [AGENTS.md § Dependency injection and cross-platform portability](AGENTS.md#dependency-injection-and-cross-platform-portability-d175).
+- **Cryptography (D130).** Use ML-DSA-65 (32-byte FIPS 204 seeds and explicit `alg` and `kid`
+  headers), ML-KEM-768 in hybrid TLS 1.3 (`X25519MLKEM768`), AES-256-GCM
+  and SHA-512, HKDF-SHA512 and HMAC-SHA512 on Switchboard-controlled
+  surfaces. Reject new Ed25519/EdDSA, ECDSA (P-256/P-384), RSA, SHA-256
+  signing or integrity digests, and `ring`. Limit exceptions to documented
+  OS or external protocol requirements. A macOS SecCode CDHash never
+  dictates how we sign a manifest.
+  See [AGENTS.md § Post-quantum cryptography](AGENTS.md#post-quantum-cryptography-d130).
+- **Enforcement.** Apply explicit policy even when a dependency is missing.
+  Preserve every security check under size limits and require evidence that
+  release and feature-gated refusal tests compiled and ran. See
+  [AGENTS.md § Dependency injection and cross-platform portability (D175)](AGENTS.md#dependency-injection-and-cross-platform-portability-d175)
+  and [D130 signing and refusal checks, §§4–5](.agents/skills/review-agentswitchboard-tui/references/di-and-cross-platform.md#4-post-quantum-cryptography-d130).
 - **Time (R001–R003).** Tests never wait on real time; production code never
   makes its own clock source or times its own state from the system clock.
 - **Architecture ratchet.** Module cycles never grow
