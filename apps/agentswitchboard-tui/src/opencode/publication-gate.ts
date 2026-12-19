@@ -2,7 +2,7 @@ import {
   PAGE_MAX_BYTES,
   type GatewayPageReply,
   type PageSelectorQuery,
-} from "#gateway/transport/gateway-client";
+} from "#gateway/transport/gateway-client-core";
 import type {
   PluginOpenHitOutcome,
   PluginOpenHitRequest,

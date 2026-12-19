@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { portableTextMetrics, type TextMetrics } from "./text-width-metrics.ts";
+import { portableSha256Hex } from "./portable-sha256-digest.ts";
 
 export const DEFAULT_MAX_LINE_WIDTH = 4096;
 export const APPROVAL_MAX_LINE_WIDTH = 512;
@@ -8,6 +9,7 @@ export const APPROVAL_CONFUSABLE_GLYPHS =
   /[\u25a0-\u25ff\u2190-\u21ff\u2794-\u27bf\u2b00-\u2bff\u2023\u2043\u23f4-\u23f7\u{1f780}-\u{1f8ff}\u276f-\u2771\u203a\u00bb\u22b3\u1405\u27f0-\u27ff\u2900-\u297f]|\uFE0F/gu;
 
 interface TextOptions {
+  readonly metrics?: TextMetrics;
   readonly maxLineWidth?: number;
   readonly singleLine?: boolean;
 }
@@ -21,21 +23,21 @@ const controls = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200e\u
 const sequences =
   /(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\n]*?(?:\x07|\x1b\\|\x9c|(?=\n|$))|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?|\x1b[@-Z\\-_]/gu;
 
-function truncateLine(line: string, width: number): string {
+function truncateLine(line: string, width: number, metrics: TextMetrics): string {
   if (width <= 0) return "";
-  if (Bun.stringWidth(line) <= width) return line;
+  if (metrics.measureWidth(line) <= width) return line;
   let result = "";
   let columns = 0;
   for (const { segment } of graphemes.segment(line)) {
-    columns += Bun.stringWidth(segment);
+    columns += metrics.measureWidth(segment);
     if (columns >= width) break;
     result += segment;
   }
   return result + "…";
 }
 
-function wrapLine(line: string, width: number): string {
-  if (Bun.stringWidth(line) <= width) return line;
+function wrapLine(line: string, width: number, metrics: TextMetrics): string {
+  if (metrics.measureWidth(line) <= width) return line;
   const lines: string[] = [];
   // Long ASCII payloads have one column per character and no grapheme joins.
   if (/^[\x20-\x7e]+$/.test(line)) {
@@ -47,7 +49,7 @@ function wrapLine(line: string, width: number): string {
   let start = 0;
   let columns = 0;
   for (const { segment, index } of graphemes.segment(line)) {
-    const size = Bun.stringWidth(segment);
+    const size = metrics.measureWidth(segment);
     if (columns > 0 && columns + size > width) {
       lines.push(line.slice(start, index));
       start = index;
@@ -63,10 +65,11 @@ export function sanitizeTerminalText(input: string, options: TextOptions = {}): 
   const requested = Math.floor(options.maxLineWidth ?? DEFAULT_MAX_LINE_WIDTH);
   const width = requested > 0 ? Math.min(DEFAULT_MAX_LINE_WIDTH, requested) : DEFAULT_MAX_LINE_WIDTH;
   const text = input.replace(/\r\n/g, "\n").replace(sequences, "").replace(controls, "").replace(/\t/g, "  ");
-  if (options.singleLine) return truncateLine(text.replace(/[\n\u2028\u2029]/gu, " "), width);
+  const metrics = options.metrics ?? portableTextMetrics;
+  if (options.singleLine) return truncateLine(text.replace(/[\n\u2028\u2029]/gu, " "), width, metrics);
   return text
     .split("\n")
-    .map((line) => wrapLine(line, width))
+    .map((line) => wrapLine(line, width, metrics))
     .join("\n");
 }
 
@@ -87,14 +90,14 @@ function escapeApprovalGlyphs(input: string): string {
     .replace(APPROVAL_CONFUSABLE_GLYPHS, escape);
 }
 
-export function sanitizeApprovalText(input: string, options: Pick<TextOptions, "maxLineWidth"> = {}): string {
+export function sanitizeApprovalText(input: string, options: Pick<TextOptions, "maxLineWidth" | "metrics"> = {}): string {
   const requested = Math.floor(options.maxLineWidth ?? APPROVAL_WRAP_WIDTH);
   const maxLineWidth = requested > 0 ? Math.min(APPROVAL_MAX_LINE_WIDTH, requested) : APPROVAL_WRAP_WIDTH;
-  return sanitizeTerminalText(escapeApprovalGlyphs(input), { maxLineWidth });
+  return sanitizeTerminalText(escapeApprovalGlyphs(input), { ...options, maxLineWidth });
 }
 
-export function sanitizeApprovalSingleLine(input: string): string {
-  return sanitizeTerminalText(escapeApprovalGlyphs(input), { singleLine: true, maxLineWidth: APPROVAL_MAX_LINE_WIDTH });
+export function sanitizeApprovalSingleLine(input: string, options: Pick<TextOptions, "metrics"> = {}): string {
+  return sanitizeTerminalText(escapeApprovalGlyphs(input), { ...options, singleLine: true, maxLineWidth: APPROVAL_MAX_LINE_WIDTH });
 }
 
 interface ApprovalFields {
@@ -106,7 +109,7 @@ interface ApprovalFields {
 
 // Fixed order, with absent optionals represented by null. Hash the original
 // Central fields before wrapping or visualizing invisible characters.
-export function approvalFingerprint({ requestId, title, subject, description }: ApprovalFields): string {
+export function approvalFingerprint({ requestId, title, subject, description }: ApprovalFields, digestHex: (text: string) => string = portableSha256Hex): string {
   const canonical = JSON.stringify({ requestId, title, subject: subject ?? null, description: description ?? null });
-  return "sha256:" + createHash("sha256").update(canonical).digest("hex").slice(0, 12);
+  return "sha256:" + digestHex(canonical).slice(0, 12);
 }

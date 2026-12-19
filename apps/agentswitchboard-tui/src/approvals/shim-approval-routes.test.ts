@@ -1,3 +1,4 @@
+import { ManualClockScheduler, createDeterministicEntropyPort } from "../../tests/support/manual-clock-scheduler.ts";
 import { describe, expect, test } from "bun:test";
 import type { WaitingRequest } from "#app/approvals/central-approval-mapping";
 import {
@@ -59,7 +60,7 @@ describe("the shim's approvals end with the renderer (R51, review F3)", () => {
     const status = createShimStatusController({ events, trace: () => {}, refusedWriteCount: () => 0 });
     const approvals = createShimApprovals(
       { gateway: gateway.port, scheduleSync: scheduler.schedule },
-      { events, trace: () => {}, now: () => 0 },
+      { events, trace: () => {}, now: () => 0, randomBytes: createDeterministicEntropyPort().randomBytes },
       status,
     );
     await approvals.controller.permissions(SESSION, new AbortController().signal);
@@ -115,7 +116,7 @@ async function statusAfterTheScreenReads(
     decide: () => Promise.reject(new Error("no decision is made in this test")),
   };
   const events = new OpenCodeStream(() => {}, { directory: fixtureDirectory });
-  const gate = new SessionPublicationGate({
+  const gate = new SessionPublicationGate({ scheduler: new ManualClockScheduler(),
     now: () => 0,
     sessionId: fixtureSessionId,
     sessionTitle: fixtureSession.title,
@@ -135,6 +136,7 @@ async function statusAfterTheScreenReads(
     publicationGate: gate,
     events,
     trace: () => {},
+    randomBytes: createDeterministicEntropyPort().randomBytes,
     approvals: shimApprovalWiring(central, namedStatus, scheduler.schedule),
     initialApprovalState: namedStatus ?? { kind: "none" },
   });
@@ -219,7 +221,7 @@ test("background list results cannot clear the focused session's approval", asyn
       decide: async () => { throw new Error("unexpected decision"); },
     },
     scheduleSync: controlledScheduler().schedule,
-  }, { events, trace: () => {}, now: () => 0 }, status);
+  }, { events, trace: () => {}, now: () => 0, randomBytes: createDeterministicEntropyPort().randomBytes }, status);
   try {
     for (const id of [SESSION, "empty", "offline"]) {
       await approvals.controller.sync(id, signal);

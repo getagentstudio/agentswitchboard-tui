@@ -1,3 +1,4 @@
+import type { TextMetrics } from "#app/session/text-width-metrics";
 import type {
   FormAnswer,
   FormInfo,
@@ -43,6 +44,7 @@ export interface ApprovalPromptEvents {
 }
 
 export interface SessionApprovalControllerOptions {
+  readonly textMetrics?: TextMetrics;
   readonly gateway: ApprovalGatewayPort;
   readonly events: ApprovalPromptEvents;
   readonly trace: CompositionTrace;
@@ -168,7 +170,7 @@ export function createSessionApprovalController(
 
   const showRequest = (sessionId: string, item: WaitingRequest): void => {
     if (item.kind === "providerApproval") {
-      told.permissionAsked(toPermissionRequest(sessionId, item));
+      told.permissionAsked(toPermissionRequest(sessionId, item, options.textMetrics));
     } else {
       told.formCreated(toFormInfo(sessionId, item));
     }
@@ -323,7 +325,7 @@ export function createSessionApprovalController(
   return {
     async permissions(sessionId, signal): Promise<Response> {
       await sync(sessionId, signal);
-      const served = waitingOf(sessionId, "providerApproval").map((item) => toPermissionRequest(sessionId, item));
+      const served = waitingOf(sessionId, "providerApproval").map((item) => toPermissionRequest(sessionId, item, options.textMetrics));
       // OpenCode's store takes the served list whole (`data.ts` permission.sync).
       promptsOf(sessionId).storeHeld.permissions = served;
       return Response.json({ data: served });

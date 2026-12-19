@@ -107,3 +107,14 @@ test("noncanonical base64, excess aggregate bytes and unavailable capabilities f
     expect(safeCommand(name)).toBe(false);
   expect(safeCommand("review-diff")).toBe(true);
 });
+
+test("canonical padding bits and aggregate raw byte count are independently enforced", (): void => {
+  const sizeBounds = cap.sizeBounds;
+  if (!sizeBounds) throw new Error("Expected attachment bounds");
+  const check = (data: string): number => validatePromptParts({
+    text: "x", files: [{ uri: "data:image/png;base64,YQ==" }, { uri: "data:image/png;base64," + data }],
+  }, { ...cap, sizeBounds: { ...sizeBounds, maxAttachmentBytes: 3 } }).attachmentBytes;
+  expect(check("YWI=")).toBe(3);
+  expect(() => check("YWJ=")).toThrow("Invalid base64 attachment");
+  expect(() => check("YWJj")).toThrow("Attachments exceed the raw byte limit");
+});

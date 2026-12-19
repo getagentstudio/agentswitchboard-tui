@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { describe, expect, test } from "bun:test";
 import type { PluginWitnessCheckEvent } from "#app/plugins/generated-plugin-contract";
 import { SessionPublicationGate } from "#app/opencode/publication-gate";
@@ -40,7 +41,7 @@ async function witnessedGate(options: {
     firstCheck = resolve;
   });
   const pages = fakeGatewayPages(records, options);
-  const gate = new SessionPublicationGate({
+  const gate = new SessionPublicationGate({ scheduler: new ManualClockScheduler(),
     now: () => 0,
     sessionId: "ses_retry",
     sessionTitle: "Retry",
