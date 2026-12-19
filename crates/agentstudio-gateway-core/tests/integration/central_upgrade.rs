@@ -126,8 +126,8 @@ async fn upgrade_requires_101_and_one_exact_echo_before_sending() {
     assert_eq!(transport.sends.load(Ordering::SeqCst), 1);
 }
 #[tokio::test]
-async fn a_refused_upgrade_spends_the_sha256_digest_before_redial() {
-    use sha2::{Digest, Sha256};
+async fn a_refused_upgrade_spends_the_sha512_digest_before_redial() {
+    use sha2::{Digest, Sha512};
     let (reader, transport) = client(101, vec![]).unwrap();
     let credential = Provider
         .acquire(reader.target(), UpgradeAttemptOutcome::Initial)
@@ -135,7 +135,7 @@ async fn a_refused_upgrade_spends_the_sha256_digest_before_redial() {
         .unwrap();
     assert_eq!(
         credential.digest().as_slice(),
-        Sha256::digest(b"abc").as_slice()
+        Sha512::digest(b"abc").as_slice()
     );
     assert_eq!(
         reader.list_person_sessions(None).await.unwrap_err(),

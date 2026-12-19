@@ -219,7 +219,7 @@ impl PersonUpgradeCredentialProvider<StagedLoopbackPersonLinkUrl>
                 .ok_or(CredentialAcquisitionError::WaitingForFreshCredential)
         })
     }
-    fn configured_digest(&self) -> Option<[u8; 32]> {
+    fn configured_digest(&self) -> Option<[u8; 64]> {
         self.0.as_ref().map(|cred| cred.digest())
     }
 }

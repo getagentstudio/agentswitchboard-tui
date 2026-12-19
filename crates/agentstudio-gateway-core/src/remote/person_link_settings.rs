@@ -127,9 +127,9 @@ impl PersonBearerToken {
         }
         Ok(Self(bytes))
     }
-    fn digest(&self) -> [u8; 32] {
-        use sha2::{Digest, Sha256};
-        Sha256::digest(&*self.0).into()
+    fn digest(&self) -> [u8; 64] {
+        use sha2::{Digest, Sha512};
+        Sha512::digest(&*self.0).into()
     }
     pub(crate) fn protocol_header_bytes(&self) -> Zeroizing<Vec<u8>> {
         let mut bytes = Zeroizing::new(Vec::with_capacity(32 + self.0.len()));
@@ -147,10 +147,10 @@ impl fmt::Debug for PersonBearerToken {
 pub struct PersonUpgradeCredential<T = PersonLinkUrl> {
     url: T,
     bearer: PersonBearerToken,
-    digest: [u8; 32],
+    digest: [u8; 64],
 }
 impl<T: Eq> PersonUpgradeCredential<T> {
-    pub fn digest(&self) -> [u8; 32] {
+    pub fn digest(&self) -> [u8; 64] {
         self.digest
     }
     pub fn new(url: T, bearer: PersonBearerToken) -> Self {
@@ -174,11 +174,11 @@ impl<T> ReservedUpgradeCredential<T> {
 const MAX_SPENT_BEARER_DIGESTS: usize = 4096;
 #[derive(Default)]
 pub(crate) struct SpentBearerLedger {
-    seen: HashSet<[u8; 32]>,
-    order: VecDeque<[u8; 32]>,
+    seen: HashSet<[u8; 64]>,
+    order: VecDeque<[u8; 64]>,
 }
 impl SpentBearerLedger {
-    pub(crate) fn contains(&self, digest: &[u8; 32]) -> bool {
+    pub(crate) fn contains(&self, digest: &[u8; 64]) -> bool {
         self.seen.contains(digest)
     }
     pub(crate) fn reserve_for_dial<T>(
@@ -267,7 +267,7 @@ pub trait PersonUpgradeCredentialProvider<T = PersonLinkUrl>: Send {
         url: &'a T,
         previous: UpgradeAttemptOutcome,
     ) -> CredentialFuture<'a, T>;
-    fn configured_digest(&self) -> Option<[u8; 32]> {
+    fn configured_digest(&self) -> Option<[u8; 64]> {
         None
     }
 }

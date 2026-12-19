@@ -139,7 +139,7 @@ fn a_person_link_config_asks_central_for_the_ticket_and_never_prints_the_bearer(
     assert_eq!(settings.url.organization().as_str(), v7(0x31).to_string());
     assert_eq!(
         settings.provider.configured_digest().unwrap().as_slice(),
-        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, BEARER.as_bytes()).as_ref()
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA512, BEARER.as_bytes()).as_ref()
     );
     assert_eq!(
         workspace_ids
