@@ -15,14 +15,25 @@ The root `package.json` maps #opencode-tui, #opencode-client and
 Switchboard TUI also uses packages installed with the submodule. Preserve the
 license and copyright notices supplied with each package.
 
-- **@opentui/solid** supplies the JSX runtime for
+- **solid-js** (MIT License, Copyright (c) 2016-2025 Ryan Carniato,
+  [solidjs/solid](https://github.com/solidjs/solid)) supplies the reactive
+  runtime imported in `apps/agentswitchboard-tui/src/plugins/switchboard-stage1/tui.tsx`,
+  resolved in `apps/agentswitchboard-tui/build.ts` and
+  `apps/agentswitchboard-tui/src/plugins/plugin-materializer.test.ts`, and
+  used by the verification harness in `scripts/verification/tui/v12-compiled-schedules.ts`.
+- **@opentui/solid** (MIT License, Copyright (c) 2025 opentui,
+  [anomalyco/opentui](https://github.com/anomalyco/opentui)) supplies the JSX runtime for
   `apps/agentswitchboard-tui/src/plugins/switchboard-stage1/tui.tsx` and
   the build transform used in `apps/agentswitchboard-tui/build.ts` and
   `apps/agentswitchboard-tui/src/plugins/plugin-materializer.test.ts`.
-- **@opentui/keymap** supplies the test keymap and add-ons used in
+- **@opentui/keymap** (MIT License, Copyright (c) 2025 opentui,
+  [anomalyco/opentui](https://github.com/anomalyco/opentui)) supplies the test keymap and add-ons used in
   `apps/agentswitchboard-tui/src/plugins/interrupt-key-layer.test.ts`.
-- **effect** provides the runtime used in
-  `packages/agentstudio-gateway-client/src/effect-runtime.ts` and
-  `apps/agentswitchboard-tui/src/opencode/render-attachment.ts`.
-- **@effect/platform-node** supplies the Node file system layer in
+- **effect** (MIT License, Copyright (c) 2023 Effectful Technologies Inc,
+  [Effect-TS/effect](https://github.com/Effect-TS/effect)) provides the runtime used in
+  `packages/agentstudio-gateway-client/src/effect-runtime.ts`,
+  `apps/agentswitchboard-tui/src/opencode/render-attachment.ts`, and
+  `scripts/verification/tui/verify-stage1-local-gateway.ts`.
+- **@effect/platform-node** (MIT License, Copyright (c) 2023 Effectful Technologies Inc,
+  [Effect-TS/effect](https://github.com/Effect-TS/effect)) supplies the Node file system layer in
   `apps/agentswitchboard-tui/src/opencode/render-attachment.ts`.

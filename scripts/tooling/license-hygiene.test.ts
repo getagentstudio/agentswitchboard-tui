@@ -29,6 +29,7 @@ I have read and agree to the [Contributor License Agreement](/CLA.md). I underst
      Keeping it intact constitutes your agreement. -->`;
 
 const secCodeException = "The OS exception covers only the SHA-256 CDHash format SecCode supplies.";
+// DEL-LC-1 guards the pre-license state until DEL-LC-2 stamps repository and package licenses.
 const prematureLicense = /FSL-1\.1-ALv2/i;
 const privatePatterns = [
   /\/(?:Users|home)\//i,
@@ -69,6 +70,7 @@ function checkManifest(source: string): string[] {
   if (!("private" in manifest) || manifest.private !== true) issues.push("package must be private");
   if (!("author" in manifest) || manifest.author !== author) issues.push("incorrect author");
   if ("publishConfig" in manifest) issues.push("unexpected publishConfig");
+  // DEL-LC-2 replaces this DEL-LC-1 absence check with the required package license.
   if ("license" in manifest) issues.push("unexpected license");
   if (prematureLicense.test(source)) issues.push("premature license");
   return issues;
@@ -76,6 +78,12 @@ function checkManifest(source: string): string[] {
 
 export function checkLicenseFile(root: string, path: string, source: string): string[] {
   const issues: string[] = [];
+  if (
+    [cla, template, contributing, notices].includes(path) &&
+    privatePatterns.some((pattern) => pattern.test(source))
+  ) {
+    issues.push("private identifier");
+  }
   switch (path) {
     case cla: {
       const grants = `**1. License Grant**
@@ -105,14 +113,18 @@ ${patentGrant}
       break;
     case notices:
       if (!source.includes("## OpenCode")) issues.push("missing OpenCode");
-      for (const name of ["@opentui/solid", "@opentui/keymap", "effect", "@effect/platform-node"]) {
+      for (const name of [
+        "solid-js",
+        "@opentui/solid",
+        "@opentui/keymap",
+        "effect",
+        "@effect/platform-node",
+      ]) {
         if (!source.includes(`**${name}**`)) issues.push(`missing ${name}`);
       }
       for (const match of source.matchAll(/`([^`]+)`/g)) {
         if (!validNoticePath(root, match[1] ?? "")) issues.push("invalid notice path");
       }
-      if (privatePatterns.some((pattern) => pattern.test(source)))
-        issues.push("private identifier");
       break;
     case rubric:
       if (
@@ -199,6 +211,7 @@ describe("contribution terms", () => {
 describe("third-party notices", () => {
   for (const name of [
     "OpenCode",
+    "solid-js",
     "@opentui/solid",
     "@opentui/keymap",
     "effect",
@@ -223,7 +236,9 @@ describe("third-party notices", () => {
       rejectsChange(notices, (source) => source + "\n`" + path + "`", "invalid notice path");
     });
   }
+});
 
+describe("public Markdown privacy", () => {
   for (const example of [
     "/Users/example/project",
     "/home/example/project",
@@ -232,9 +247,11 @@ describe("third-party notices", () => {
     "https://admin.example.invalid",
     "00000000-0000-0000-0000-000000000000",
   ]) {
-    test(`rejects private identifier like ${example}`, () => {
-      rejectsChange(notices, (source) => source + "\n" + example, "private identifier");
-    });
+    for (const path of [cla, template, contributing, notices] as const) {
+      test(`${path} rejects private identifier like ${example}`, () => {
+        rejectsChange(path, (source) => example + "\n" + source, "private identifier");
+      });
+    }
   }
 });
 

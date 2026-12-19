@@ -12,7 +12,9 @@ Run the checks for the affected paths from the repository root. See
 - For Rust, run `cargo fmt --all -- --check` and
   `cargo clippy --workspace --all-targets -- -D warnings`. Start with
   `cargo nextest run -p <package>` and run the workspace suite before submitting.
-  Locally, use the repository's `cargo gc` wrapper for these commands.
+  On Apple Silicon, local debug test binaries run through the repository's
+  signed debug runner (see [AGENTS.md](AGENTS.md)); when the external `cargo-gc`
+  plugin is installed, prefix `cargo` commands with `cargo gc`.
 - For TypeScript, run `bun test`.
 - For review tooling, unset `OPENROUTER_API_KEY` and run
   `pnpm --dir review run check`, `pnpm --dir review run lint`,
