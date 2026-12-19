@@ -13,7 +13,7 @@ jobs:
     steps:
       - name: Require a release tag and the detached signing key
         env:
-          HAS_KEY: ${{ secrets.AGSTUI_MANIFEST_SIGNING_KEY_PEM != '' }}
+          HAS_KEY: ${{ secrets.AGSTUI_MANIFEST_SIGNING_SEED_B64 != '' }}
         run: |
           test "$GITHUB_REF_TYPE" = tag
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -104,10 +104,10 @@ jobs:
           done
       - name: Sign and verify the raw manifest
         env:
-          AGSTUI_MANIFEST_SIGNING_KEY_PEM: ${{ secrets.AGSTUI_MANIFEST_SIGNING_KEY_PEM }}
+          AGSTUI_MANIFEST_SIGNING_SEED_B64: ${{ secrets.AGSTUI_MANIFEST_SIGNING_SEED_B64 }}
         run: |
           target/release/examples/sign_cdhash_manifest "$GITHUB_REF_NAME" bundle
-          (cd bundle && shasum -a 256 agstui agstui-ui agentstudio-gateway agentstudio-daemon tui-cdhash-manifest.json tui-cdhash-manifest.sig.json > SHA256SUMS)
+          (cd bundle && shasum -a 512 agstui agstui-ui agentstudio-gateway agentstudio-daemon tui-cdhash-manifest.json tui-cdhash-manifest.sig.json > SHA512SUMS)
           tar -C bundle -czf release.tar.gz .
       - uses: actions/upload-artifact@v4
         with:
