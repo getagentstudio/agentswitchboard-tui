@@ -8,6 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 const LINK: &str = "agentstudio-link-core";
 const GATEWAY: &str = "agentstudio-gateway-core";
 const PROJECTION: &str = "agstui-projection";
+const DRIVING: &str = "agstui-driving-core";
+const DRIVING_DIRECT: &[&str] = &[
+    "agentstudio-gateway-contract",
+    "agentstudio-link-core",
+    "futures-util",
+    "serde",
+    "serde_json",
+    "thiserror",
+];
 const PROJECTION_DIRECT: &[&str] = &[
     "agentstudio-gateway-contract",
     "switchboard-session-payloads",
@@ -85,7 +94,7 @@ fn banned(core: &str, name: &str) -> bool {
         || ["rustls-", "boring-", "aws-lc-", "hyper-"]
             .iter()
             .any(|p| name.starts_with(p))
-        || matches!(core, LINK | PROJECTION) && LINK_BANS.contains(&name)
+        || matches!(core, LINK | PROJECTION | DRIVING) && LINK_BANS.contains(&name)
 }
 fn check_direct(package: &CargoPackage) -> Result<(), String> {
     if package
@@ -127,6 +136,9 @@ fn check_direct(package: &CargoPackage) -> Result<(), String> {
     if package.name == PROJECTION && names != PROJECTION_DIRECT.iter().copied().collect() {
         return Err(format!("unexpected projection direct set {names:?}"));
     }
+    if package.name == DRIVING && names != DRIVING_DIRECT.iter().copied().collect() {
+        return Err(format!("unexpected driving direct set {names:?}"));
+    }
     Ok(())
 }
 fn isolated_packages<'a>(core: &str, tree: &'a str) -> Result<BTreeSet<&'a str>, String> {
@@ -146,7 +158,7 @@ fn isolated_packages<'a>(core: &str, tree: &'a str) -> Result<BTreeSet<&'a str>,
         for feature in features.split(',').filter(|f| !f.is_empty()) {
             // Tokio's empty default and implicit proc-macro edge are present in Cargo's feature output.
             if name == "tokio" && !matches!(feature, "default" | "sync" | "macros" | "tokio-macros")
-                || matches!(core, LINK | PROJECTION)
+                || matches!(core, LINK | PROJECTION | DRIVING)
                     && name == "uuid"
                     && matches!(feature, "v7" | "v4" | "rng")
             {
@@ -233,7 +245,7 @@ fn locked_portable_closures() -> Result<(), Box<dyn std::error::Error>> {
         "x86_64-pc-windows-msvc",
     ] {
         let metadata = read_metadata_for_platform(&root, triple)?;
-        for core in [LINK, GATEWAY, PROJECTION] {
+        for core in [LINK, GATEWAY, PROJECTION, DRIVING] {
             let tree = read_isolated_tree(&root, core, triple)?;
             check_graph(&metadata, core, &tree).map_err(|e| format!("{triple} {core}: {e}"))?;
         }
@@ -274,7 +286,7 @@ fn build_only_dependencies_cannot_hide_behind_a_dev_edge() {
 #[test]
 fn transitive_desktop_dependencies_fail_for_all_cores() {
     for name in DESKTOP {
-        for core in [LINK, GATEWAY, PROJECTION] {
+        for core in [LINK, GATEWAY, PROJECTION, DRIVING] {
             let tree = format!("{core} v1 []\nintermediate v1 []\n{name} v1 [] (*)");
             assert!(isolated_packages(core, &tree).unwrap_err().contains(name))
         }
@@ -389,6 +401,66 @@ fn projection_rejects_transitive_time_entropy_and_platform_edges() {
         let tree = format!("{PROJECTION} v1 []\nuuid v1 [std,{flag}]");
         assert!(
             isolated_packages(PROJECTION, &tree)
+                .unwrap_err()
+                .contains(flag)
+        );
+    }
+}
+
+#[test]
+fn driving_rejects_missing_and_extra_direct_edges() {
+    let mut graph = fixture().unwrap();
+    let package = graph.packages.first_mut().unwrap();
+    package.name = DRIVING.into();
+    package.dependencies = [
+        "agentstudio-link-core",
+        "agentstudio-gateway-contract",
+        "futures-util",
+        "serde",
+        "serde_json",
+        "thiserror",
+    ]
+    .into_iter()
+    .map(|name| crate::cargo_metadata_model::ManifestDependency {
+        name: name.into(),
+        rename: None,
+        features: vec![],
+        kind: None,
+    })
+    .collect();
+    check_direct(package).unwrap();
+    let edge = package.dependencies.pop().unwrap();
+    assert!(check_direct(package).is_err());
+    package.dependencies.push(edge);
+    package
+        .dependencies
+        .push(crate::cargo_metadata_model::ManifestDependency {
+            name: "agstui-projection".into(),
+            rename: None,
+            features: vec![],
+            kind: None,
+        });
+    assert!(check_direct(package).is_err());
+}
+#[test]
+fn driving_rejects_transitive_time_entropy_and_platform_edges() {
+    for name in
+        LINK_BANS
+            .iter()
+            .copied()
+            .chain(["rustls-new", "boring-new", "hyper-new", "aws-lc-new"])
+    {
+        let tree = format!("{DRIVING} v1 []\n{name} v1 []");
+        assert!(
+            isolated_packages(DRIVING, &tree)
+                .unwrap_err()
+                .contains(name)
+        );
+    }
+    for flag in ["v4", "v7", "rng"] {
+        let tree = format!("{DRIVING} v1 []\nuuid v1 [std,{flag}]");
+        assert!(
+            isolated_packages(DRIVING, &tree)
                 .unwrap_err()
                 .contains(flag)
         );

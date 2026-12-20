@@ -62,7 +62,11 @@ const LAYER_POLICY: &[(&str, &[&str])] = &[
         "agentstudio-link-quiche",
         &["agentstudio-link-wire", "agentstudio-link-core"],
     ),
-    ("agentstudio-test-support", &[]),
+    ("agentstudio-test-support", &["agentstudio-link-core"]),
+    (
+        "agstui-driving-core",
+        &["agentstudio-gateway-contract", "agentstudio-link-core"],
+    ),
     ("workspace-architecture-check", &[]),
 ];
 
@@ -375,6 +379,36 @@ fn projection_can_only_reach_the_gateway_contract() {
                 fixture_metadata(&[source, destination], source, destination, &[Some(kind)]);
             let result = WorkspaceEdges::from_metadata(&graph).check_layers(LAYER_POLICY);
             if *destination == "agentstudio-gateway-contract" {
+                assert_eq!(result, Ok(()));
+            } else {
+                assert_eq!(
+                    result,
+                    Err(LayerViolation::UpwardEdge {
+                        source_name: source.into(),
+                        destination_name: (*destination).into(),
+                        kind
+                    })
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn driving_can_only_reach_the_contract_and_link_core() {
+    let source = "agstui-driving-core";
+    for (destination, _) in LAYER_POLICY {
+        if *destination == source {
+            continue;
+        }
+        for kind in [DependencyKind::Normal, DependencyKind::Build] {
+            let graph =
+                fixture_metadata(&[source, destination], source, destination, &[Some(kind)]);
+            let result = WorkspaceEdges::from_metadata(&graph).check_layers(LAYER_POLICY);
+            if matches!(
+                *destination,
+                "agentstudio-gateway-contract" | "agentstudio-link-core"
+            ) {
                 assert_eq!(result, Ok(()));
             } else {
                 assert_eq!(

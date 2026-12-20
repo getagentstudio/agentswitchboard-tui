@@ -42,8 +42,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Portable core iOS compile and clippy check
         run: |
-          cargo check --locked -p agentstudio-link-core -p agentstudio-gateway-core -p agstui-projection --target aarch64-apple-ios
-          cargo clippy --locked -p agentstudio-link-core -p agentstudio-gateway-core -p agstui-projection --target aarch64-apple-ios -- -D warnings
+          cargo check --locked -p agentstudio-link-core -p agentstudio-gateway-core -p agstui-projection -p agstui-driving-core --target aarch64-apple-ios
+          cargo clippy --locked -p agentstudio-link-core -p agentstudio-gateway-core -p agstui-projection -p agstui-driving-core --target aarch64-apple-ios -- -D warnings
       - name: Preserve gateway variants for daemon process tests
         run: |
           mkdir -p target/e2e-bins
