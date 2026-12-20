@@ -11,6 +11,7 @@ use adapter_api::{
 };
 use agentstudio_test_support::ManualLinkClock;
 use futures_util::StreamExt;
+use std::time::Duration;
 
 fn setup() -> (SwitchboardTransport, Arc<Backend>) {
     setup_with_backend(Backend::default())
@@ -77,6 +78,147 @@ async fn open(t: &SwitchboardTransport) {
 
 #[path = "opencode_transport_focus_test.rs"]
 mod focus_tests;
+
+#[path = "opencode_transport_paging_test.rs"]
+mod paging_tests;
+
+#[tokio::test]
+async fn quiet_home_and_attached_streams_keep_the_same_decoder_active() {
+    for attached in [false, true] {
+        let (mut t, backend) = setup();
+        let clock = Arc::new(ManualLinkClock::new());
+        t.clock = clock.clone();
+        if attached {
+            *backend.observation.lock().unwrap() = Some(futures_util::stream::pending().boxed());
+            open(&t).await;
+        }
+        let response = send(&t, "event", None).await;
+        assert_eq!(response.status, 200);
+        let activity = Arc::new(AtomicU64::new(0));
+        let counter = activity.clone();
+        let body = response.body.enumerate().map(|(index, chunk)| {
+            if (1..=4).contains(&index) {
+                assert_eq!(chunk.as_ref().unwrap().as_ref(), b": keepalive\n\n");
+            }
+            chunk
+        });
+        let mut decoded = Box::pin(adapter_api::sse::events::<V2Event, _, _>(body, move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(
+            decoded.next().await.unwrap().unwrap().tag(),
+            "server.connected"
+        );
+        for tick in 1..=4 {
+            clock.advance(Duration::from_secs(14));
+            assert!(futures_util::poll!(decoded.next()).is_pending());
+            assert_eq!(activity.load(Ordering::SeqCst), tick);
+            clock.advance(Duration::from_secs(1));
+            assert!(futures_util::poll!(decoded.next()).is_pending());
+            assert_eq!(
+                activity.load(Ordering::SeqCst),
+                tick + 1,
+                "attached={attached}"
+            );
+        }
+        get(&t, "session").await;
+        assert_eq!(
+            decoded.next().await.unwrap().unwrap().tag(),
+            "session.created"
+        );
+        assert_eq!(activity.load(Ordering::SeqCst), 6);
+    }
+}
+
+#[tokio::test]
+async fn real_event_restarts_the_keepalive_interval() {
+    use futures_util::FutureExt;
+    let (mut t, _) = setup();
+    let clock = Arc::new(ManualLinkClock::new());
+    t.clock = clock.clone();
+    let mut events = send(&t, "event", None).await;
+    event(&mut events, "server.connected").await;
+    assert!(futures_util::poll!(events.body.next()).is_pending());
+    clock.advance(Duration::from_secs(10));
+    get(&t, "session").await;
+    event(&mut events, "session.created").await;
+    for seconds in [5, 9] {
+        clock.advance(Duration::from_secs(seconds));
+        assert!(futures_util::poll!(events.body.next()).is_pending());
+    }
+    clock.advance(Duration::from_secs(1));
+    let comment = events
+        .body
+        .next()
+        .now_or_never()
+        .expect("keepalive due at 25s");
+    assert_eq!(comment.unwrap().unwrap().as_ref(), b": keepalive\n\n");
+}
+
+#[tokio::test]
+async fn overlapping_permission_and_form_refreshes_publish_both_results() {
+    let (t, backend) = setup_with_backend(Backend {
+        first_approval_release: Some(Default::default()),
+        observation: std::sync::Mutex::new(Some(futures_util::stream::pending().boxed())),
+        ..Default::default()
+    });
+    open(&t).await;
+    let mut events = send(&t, "event", None).await;
+    event(&mut events, "server.connected").await;
+    let mut pair = Box::pin(async {
+        tokio::join!(send(&t, "permission/request", None), send(&t, "form", None))
+    });
+    assert!(futures_util::poll!(&mut pair).is_pending());
+    backend
+        .first_approval_release
+        .as_ref()
+        .unwrap()
+        .notify_one();
+    let (permission, form) = pair.await;
+    for (response, id) in [(permission, "per_demo"), (form, "frm_demo")] {
+        assert_eq!(response.status, 200, "{id}");
+        let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(body["data"][0]["id"], id);
+    }
+    assert_eq!(backend.approval_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        event(&mut events, "permission.asked").await["data"]["id"],
+        "per_demo"
+    );
+    assert_eq!(
+        event(&mut events, "form.created").await["data"]["form"]["id"],
+        "frm_demo"
+    );
+}
+
+#[tokio::test]
+async fn changing_focus_rejects_in_flight_and_queued_approval_reads() {
+    let (t, backend) = setup_with_backend(Backend {
+        first_approval_release: Some(Default::default()),
+        extra_sessions: 1,
+        ..Default::default()
+    });
+    open(&t).await;
+    let mut pair = Box::pin(async {
+        tokio::join!(send(&t, "permission/request", None), send(&t, "form", None))
+    });
+    assert!(futures_util::poll!(&mut pair).is_pending());
+    assert!(t.open_session("ses_1").await);
+    backend
+        .first_approval_release
+        .as_ref()
+        .unwrap()
+        .notify_one();
+    let (permission, form) = pair.await;
+    for response in [permission, form] {
+        assert_eq!(response.status, 409);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
+            json!({"error":"session changed"})
+        );
+    }
+    assert_eq!(backend.approval_calls.load(Ordering::SeqCst), 1);
+}
 
 #[tokio::test]
 async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {

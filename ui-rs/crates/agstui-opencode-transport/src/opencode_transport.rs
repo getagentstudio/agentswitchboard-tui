@@ -6,7 +6,7 @@ use adapter_api::{
 use agentstudio_gateway_contract::{
     session_contract::SessionRef,
     session_list_wire::{ListedSession, SessionListArguments},
-    session_read_wire::SearchHitRef,
+    session_read_wire::{DecimalPosition, SearchHitRef},
 };
 use agentstudio_link_core::LinkClock;
 use agstui_driving_core::{
@@ -15,6 +15,7 @@ use agstui_driving_core::{
 use agstui_projection::{ProjectionLimits, SanitizedText, SessionProjection};
 use bytes::Bytes;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
@@ -30,6 +31,8 @@ pub(crate) struct Attachment {
     pub target: SessionRef,
     pub projection: SessionProjection,
     pub cursor: Option<String>,
+    pub newer_cursors: VecDeque<String>,
+    pub older_cursors: VecDeque<(String, DecimalPosition)>,
     pub jump: Option<SearchJump>,
 }
 
@@ -38,6 +41,7 @@ pub(crate) struct Screen {
     pub core: DrivingCore,
     pub attachment: Option<Attachment>,
     pub generation: u64,
+    pub focus_revision: Arc<()>,
     pub focused: Option<SessionRef>,
 }
 
@@ -54,6 +58,7 @@ pub struct SwitchboardTransport {
     pub(crate) events: broadcast::Sender<Bytes>,
     pub(crate) attached: watch::Sender<Option<(u64, SessionRef)>>,
     pub(crate) follow: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) approval_refresh: Arc<tokio::sync::Mutex<()>>,
     session_navigation: Arc<tokio::sync::Mutex<()>>,
     initial_workspace_filter: Option<String>,
     serial: Arc<AtomicU64>,
@@ -88,6 +93,7 @@ impl SwitchboardTransport {
             events: broadcast::channel(64).0,
             attached: watch::channel(None).0,
             follow: Arc::default(),
+            approval_refresh: Arc::default(),
             session_navigation: Arc::default(),
             initial_workspace_filter: None,
             serial: Arc::default(),

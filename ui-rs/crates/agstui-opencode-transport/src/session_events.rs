@@ -6,11 +6,20 @@ use agentstudio_gateway_contract::{
 };
 use agstui_driving_core::{METADATA_CALL_BUDGET, run_with_budget};
 use agstui_projection::ObservationDelta;
+use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use serde_json::json;
+use std::time::Duration;
 use tokio::sync::{broadcast::error::RecvError, watch};
 
+pub(crate) const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+
 impl SwitchboardTransport {
+    fn keepalive_timer(&self) -> agentstudio_link_core::LinkSleep {
+        self.clock
+            .sleep_until(self.clock.now().after(SSE_KEEPALIVE_INTERVAL))
+    }
+
     pub(crate) fn event_stream(&self) -> Response {
         let hello = self.event("server.connected", json!({}));
         let mut updates = self.attached.subscribe();
@@ -24,9 +33,10 @@ impl SwitchboardTransport {
             transport.follow_sessions(updates).await
         });
         let events = stream::try_unfold(
-            (receiver, producer, self.clone()),
-            |(mut rx, mut producer, transport)| async move {
+            (receiver, producer, self.clone(), self.keepalive_timer()),
+            |(mut rx, mut producer, transport, mut keepalive)| async move {
                 let frame = tokio::select! {
+                    biased;
                     result = &mut producer => { result?; return Ok(None); }
                     event = rx.recv() => match event {
                         Ok(frame) => frame,
@@ -36,8 +46,10 @@ impl SwitchboardTransport {
                         }
                         Err(RecvError::Closed) => return Ok(None),
                     },
+                    () = &mut keepalive => Bytes::from_static(b": keepalive\n\n"),
                 };
-                Ok(Some((frame, (rx, producer, transport))))
+                let keepalive = transport.keepalive_timer();
+                Ok(Some((frame, (rx, producer, transport, keepalive))))
             },
         );
         Response {
@@ -110,7 +122,6 @@ impl SwitchboardTransport {
         let Some(a) = state.attachment.as_mut() else {
             return Ok(());
         };
-        let id = &a.target.session_id;
         let projection = &mut a.projection;
         let prior = if matches!(observation, Event::LivePiece { .. }) {
             projection
@@ -129,6 +140,19 @@ impl SwitchboardTransport {
         let delta = projection
             .apply_observation(generation, observation)
             .map_err(|e| e.to_string())?;
+        if projection.revoked()
+            || matches!(
+                delta,
+                ObservationDelta::StreamEnded {
+                    reason: EndReason::StartAgain,
+                    ..
+                }
+            )
+        {
+            a.clear_page_cursors();
+        }
+        let id = &a.target.session_id;
+        let projection = &a.projection;
         // Stream termination can clear the running turn or revoke the session.
         // Text deltas alone do not change the plugin's controls.
         let controls_changed = was_trimmed != projection.newer_trimmed()

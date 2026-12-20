@@ -32,6 +32,11 @@ use std::sync::{
 
 #[derive(Default)]
 pub struct Backend {
+    pub newest_order: AtomicUsize,
+    pub expire_pin: AtomicBool,
+    pub page_calls: AtomicUsize,
+    pub first_approval_release: Option<tokio::sync::Notify>,
+    pub approval_calls: AtomicUsize,
     pub extra_sessions: usize,
     pub focus_calls: AtomicUsize,
     pub stall_focus: AtomicBool,
@@ -113,10 +118,44 @@ impl GatewayBackendPort for Backend {
         args: ReadPageArguments,
     ) -> BoxFuture<'_, Result<ReadPageReply, BackendError>> {
         Box::pin(async move {
-            let page = json!({
+            self.page_calls.fetch_add(1, Ordering::SeqCst);
+            let mut page = json!({
                 "messages":[],"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"},
                 "pinId":"test","asOf":{"kind":"savedHistory","historyId":"h","event":"0"}
             });
+            let newest = self.newest_order.load(Ordering::SeqCst);
+            if newest > 0 {
+                use agentstudio_gateway_contract::session_read_wire::{
+                    PageSelector, StartAgainReason,
+                };
+                let end = match args.selector {
+                    PageSelector::OlderThan { before, .. } => {
+                        if self.expire_pin.load(Ordering::SeqCst) {
+                            return Ok(ReadPageReply::StartAgain {
+                                target: args.target,
+                                reason: StartAgainReason::PinExpired,
+                            });
+                        }
+                        usize::try_from(before.0).unwrap() - 1
+                    }
+                    PageSelector::Newest
+                    | PageSelector::Around { .. }
+                    | PageSelector::NewestThroughHit { .. } => newest,
+                };
+                let start = end.saturating_sub(1).max(1);
+                page["messages"] = (start..=end)
+                    .map(|order| {
+                        json!({"items":[{
+                            "id":format!("m{order}"), "order":order.to_string(), "firstSeenAtMs":10,
+                            "body":{"kind":"user","body":{"kind":"message","sender":"reader",
+                                "text":{"text":"row","cut":false}}}
+                        }]})
+                    })
+                    .collect();
+                if start > 1 {
+                    page["older"] = json!({"kind":"more","from":start.to_string()});
+                }
+            }
             Ok(ReadPageReply::Ok {
                 target: args.target,
                 page: serde_json::from_value(page).unwrap(),
@@ -173,6 +212,11 @@ impl GatewayBackendPort for Backend {
         _args: SessionApprovalsArguments,
     ) -> BoxFuture<'_, Result<SessionApprovalsReply, BackendError>> {
         Box::pin(async move {
+            if self.approval_calls.fetch_add(1, Ordering::SeqCst) == 0
+                && let Some(release) = &self.first_approval_release
+            {
+                release.notified().await;
+            }
             let items = json!([
                 {
                     "kind":"providerApproval","requestId":"per_demo","title":"Read",

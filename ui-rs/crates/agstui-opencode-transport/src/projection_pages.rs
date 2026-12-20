@@ -4,12 +4,155 @@ use crate::{
     opencode_transport::{Attachment, Reply, Screen},
 };
 use adapter_api::transport::Response;
-use agentstudio_gateway_contract::session_read_wire::ReadPageArguments;
+use agentstudio_gateway_contract::session_read_wire::{DecimalPosition, ReadPageArguments};
 use agstui_driving_core::{DriveEvent, METADATA_CALL_BUDGET, run_with_budget};
 use agstui_projection::{
-    OlderEdge, PageTicket, ProjectedItem, ProjectedMessage, SessionProjection, WindowDelta,
+    OlderEdge, PageTicket, ProjectedItem, ProjectedMessage, ProjectionNotice, SessionProjection,
+    WindowDelta,
 };
 use serde_json::{Value, json};
+
+// OpenCode retains at most CUT_LIMIT edges for a session.
+const MAX_CURSORS: usize = 64;
+const MAX_RESYNC_STEPS: usize = 8;
+
+enum PageRead {
+    Gateway {
+        request: (PageTicket, ReadPageArguments),
+        resume_before: Option<DecimalPosition>,
+    },
+    Ready(Response),
+}
+
+fn remember_cursor<T>(history: &mut std::collections::VecDeque<T>, entry: T) {
+    if history.len() == MAX_CURSORS {
+        history.pop_front();
+    }
+    history.push_back(entry);
+}
+
+impl Attachment {
+    pub(crate) fn clear_page_cursors(&mut self) {
+        self.cursor = None;
+        self.older_cursors.clear();
+        self.newer_cursors.clear();
+    }
+
+    fn record_older_edge(&mut self, ticket: &PageTicket) {
+        self.cursor = if let OlderEdge::PinnedMore { before, .. } = self.projection.older() {
+            let token = format!("{}-{}-{}", ticket.open_id, ticket.epoch, ticket.sequence);
+            remember_cursor(&mut self.older_cursors, (token.clone(), *before));
+            Some(token)
+        } else {
+            None
+        };
+    }
+
+    fn page_response(&mut self, rows: Vec<Value>, cursor: Option<&str>) -> PageRead {
+        let previous = cursor.map(|value| {
+            let token = format!("latest-{value}");
+            remember_cursor(&mut self.newer_cursors, token.clone());
+            token
+        });
+        PageRead::Ready(json_response(
+            200,
+            json!({
+                "data":rows, "cursor":{"next":self.cursor,"previous":previous},
+                "newerTrimmed":self.projection.newer_trimmed()
+            }),
+        ))
+    }
+
+    fn read_from_cursor(&mut self, cursor: &str) -> Result<PageRead, Response> {
+        if self.newer_cursors.iter().any(|issued| issued == cursor) {
+            // A short newer page makes OpenCode request a fresh head.
+            return Ok(PageRead::Ready(json_response(
+                200,
+                json!({
+                    "data": [], "cursor": {"next": null, "previous": null},
+                    "newerTrimmed": self.projection.newer_trimmed()
+                }),
+            )));
+        }
+        if self.cursor.as_deref() == Some(cursor) {
+            return self.request_older_page(None);
+        }
+        // OpenCode can keep a prefix across a head refresh. Only the
+        // boundary survives. Every read must use the gateway's current pin.
+        let before = self
+            .older_cursors
+            .iter()
+            .find_map(|(issued, before)| (issued == cursor).then_some(*before))
+            .ok_or_else(|| refusal(409, "stale cursor"))?;
+        let rows: Vec<_> = self
+            .projection
+            .messages()
+            .iter()
+            .rev()
+            .filter(|m| m.position < before)
+            .map(message_row)
+            .collect();
+        if !rows.is_empty() || matches!(self.projection.older(), OlderEdge::Exhausted) {
+            return Ok(self.page_response(rows, Some(cursor)));
+        }
+        self.request_older_page(Some(before))
+    }
+
+    fn request_older_page(
+        &mut self,
+        resume_before: Option<DecimalPosition>,
+    ) -> Result<PageRead, Response> {
+        let request = self
+            .projection
+            .request_older()
+            .ok_or_else(|| refusal(409, "no older pin"))?;
+        Ok(PageRead::Gateway {
+            request,
+            resume_before,
+        })
+    }
+
+    fn published_page(
+        &mut self,
+        ticket: &PageTicket,
+        delta: WindowDelta,
+        cursor: Option<&str>,
+        resume_before: Option<DecimalPosition>,
+        steps: usize,
+    ) -> Result<PageRead, Response> {
+        let count = match delta {
+            WindowDelta::Replaced { .. } => self.projection.messages().len(),
+            WindowDelta::PrependedOlder { added_count, .. } => added_count,
+            WindowDelta::IgnoredStale => return Err(refusal(409, "superseded page")),
+            WindowDelta::Notice(notice) => {
+                if matches!(notice, ProjectionNotice::StartAgain { .. }) {
+                    self.clear_page_cursors();
+                }
+                return Err(refusal(409, &format!("{notice:?}")));
+            }
+        };
+        self.record_older_edge(ticket);
+        let rows: Vec<_> = self
+            .projection
+            .messages()
+            .iter()
+            .take(count)
+            .rev()
+            .filter(|m| resume_before.is_none_or(|before| m.position < before))
+            .map(message_row)
+            .collect();
+        if resume_before.is_some()
+            && rows.is_empty()
+            && !matches!(self.projection.older(), OlderEdge::Exhausted)
+        {
+            if steps >= MAX_RESYNC_STEPS {
+                return Err(refusal(409, "stale cursor"));
+            }
+            return self.request_older_page(resume_before);
+        }
+        Ok(self.page_response(rows, cursor))
+    }
+}
 
 // A cancelled HTTP future also retires its projection ticket.
 struct PendingRead<'a> {
@@ -26,6 +169,7 @@ impl Drop for PendingRead<'_> {
 
 impl SwitchboardTransport {
     pub(crate) fn detach_locked(&self, state: &mut Screen) {
+        state.focus_revision = Default::default();
         if let Some(a) = state.attachment.take() {
             let target = a.projection.detach();
             state.core.apply(DriveEvent::SessionDetached { target });
@@ -58,11 +202,7 @@ impl SwitchboardTransport {
     pub fn with_projection<T>(&self, read: impl FnOnce(&SessionProjection) -> T) -> Option<T> {
         self.lock().attachment.as_ref().map(|a| read(&a.projection))
     }
-    fn begin_page(
-        &self,
-        id: &str,
-        cursor: Option<&str>,
-    ) -> Result<(PageTicket, ReadPageArguments), Response> {
+    fn begin_page(&self, id: &str, cursor: Option<&str>) -> Result<PageRead, Response> {
         let mut state = self.lock();
         let target = state
             .focused
@@ -75,24 +215,25 @@ impl SwitchboardTransport {
                 return Err(refusal(403, "attachment unavailable"));
             }
             if let Some(cursor) = cursor {
-                if a.cursor.as_deref() != Some(cursor) {
-                    return Err(refusal(409, "stale cursor"));
-                }
-                return a
-                    .projection
-                    .request_older()
-                    .ok_or_else(|| refusal(409, "no older pin"));
+                return a.read_from_cursor(cursor);
             }
-            return Ok(match a.jump.take() {
+            if a.jump.is_some() {
+                a.clear_page_cursors();
+            }
+            let request = match a.jump.take() {
                 Some(SearchJump::Around(hit)) => a.projection.request_around(hit),
                 Some(SearchJump::NewestThroughHit(hit)) => {
                     a.projection.request_newest_through_hit(hit)
                 }
                 None => a.projection.refresh_newest(),
+            };
+            return Ok(PageRead::Gateway {
+                request,
+                resume_before: None,
             });
         }
         if cursor.is_some() {
-            return Err(refusal(409, "missing attachment"));
+            return Err(refusal(409, "stale cursor"));
         }
         state.generation = state
             .generation
@@ -105,73 +246,69 @@ impl SwitchboardTransport {
             target: target.clone(),
             projection,
             cursor: None,
+            newer_cursors: Default::default(),
+            older_cursors: Default::default(),
             jump: None,
         });
         self.attached.send_replace(Some((state.generation, target)));
-        Ok((ticket, args))
+        Ok(PageRead::Gateway {
+            request: (ticket, args),
+            resume_before: None,
+        })
     }
     pub(crate) async fn page(&self, id: &str, cursor: Option<&str>) -> Reply {
-        let (ticket, args) = self.begin_page(id, cursor)?;
-        let pending = PendingRead {
-            transport: self,
-            ticket,
-        };
-        let answer = run_with_budget(
-            self.clock.as_ref(),
-            METADATA_CALL_BUDGET,
-            self.backend.read_page(args),
-        )
-        .await;
-        let mut state = self.lock();
-        let a = state
-            .attachment
-            .as_mut()
-            .ok_or_else(|| refusal(409, "detached"))?;
-        let reply = answer.map_err(|err| {
-            a.projection
-                .fail_in_flight(pending.ticket.clone(), err.to_string());
-            refusal(502, "page unavailable")
-        })?;
-        let was_trimmed = a.projection.newer_trimmed();
-        let delta = a
-            .projection
-            .publish(pending.ticket.clone(), reply)
-            .map_err(|_| refusal(502, "invalid page"))?;
-        let messages = a.projection.messages();
-        let count = match delta {
-            WindowDelta::Replaced { .. } => messages.len(),
-            WindowDelta::PrependedOlder { added_count, .. } => added_count,
-            WindowDelta::IgnoredStale => return Err(refusal(409, "superseded page")),
-            WindowDelta::Notice(notice) => return Err(refusal(409, &format!("{notice:?}"))),
-        };
-        a.cursor = matches!(a.projection.older(), OlderEdge::PinnedMore { .. }).then(|| {
-            format!(
-                "{}-{}-{}",
-                pending.ticket.open_id, pending.ticket.epoch, pending.ticket.sequence
+        let mut read = self.begin_page(id, cursor)?;
+        let mut steps = 0;
+        loop {
+            let ((ticket, args), resume_before) = match read {
+                PageRead::Ready(response) => return Ok(response),
+                PageRead::Gateway {
+                    request,
+                    resume_before,
+                } => (request, resume_before),
+            };
+            steps += 1;
+            let target = args.target.clone();
+            let pending = PendingRead {
+                transport: self,
+                ticket,
+            };
+            let answer = run_with_budget(
+                self.clock.as_ref(),
+                METADATA_CALL_BUDGET,
+                self.backend.read_page(args),
             )
-        });
-        let rows = messages
-            .iter()
-            .take(count)
-            .rev()
-            .map(message_row)
-            .collect::<Vec<_>>();
-        let newer_trimmed = a.projection.newer_trimmed();
-        let response = json_response(
-            200,
-            // OpenCode needs a reverse cut to evict newer pages. Returning to
-            // the live tail is an explicit fresh cut via message_latest.
-            json!({
-                "data":rows,
-                "cursor":{"next":a.cursor,"previous":cursor.map(|v|format!("latest-{v}"))},
-                "newerTrimmed":newer_trimmed
-            }),
-        );
-        drop(state);
-        if was_trimmed != newer_trimmed {
-            self.notify_change();
+            .await;
+            let mut state = self.lock();
+            if state.focused.as_ref() != Some(&target) || state.generation != pending.ticket.open_id
+            {
+                return Err(refusal(409, "session changed"));
+            }
+            let a = state
+                .attachment
+                .as_mut()
+                .ok_or_else(|| refusal(409, "detached"))?;
+            if a.target != target || a.projection.revoked() {
+                return Err(refusal(403, "attachment unavailable"));
+            }
+            let reply = answer.map_err(|err| {
+                a.projection
+                    .fail_in_flight(pending.ticket.clone(), err.to_string());
+                refusal(502, "page unavailable")
+            })?;
+            let was_trimmed = a.projection.newer_trimmed();
+            let delta = a
+                .projection
+                .publish(pending.ticket.clone(), reply)
+                .map_err(|_| refusal(502, "invalid page"))?;
+            let next = a.published_page(&pending.ticket, delta, cursor, resume_before, steps);
+            let newer_trimmed = a.projection.newer_trimmed();
+            drop(state);
+            if was_trimmed != newer_trimmed {
+                self.notify_change();
+            }
+            read = next?;
         }
-        Ok(response)
     }
 }
 
