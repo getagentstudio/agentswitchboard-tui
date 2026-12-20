@@ -6,8 +6,11 @@ use agstui_opencode_transport::{
 };
 use agstui_switchboard_plugin::{PLUGIN_ID, plugin, with_bound_state};
 use opencode_local::cli_config::Resolved;
-use opencode_tui::{Args, Deps, Route, Tui};
-use opentui::app::App;
+use opencode_tui::{Args, Deps, Route, Tui, routes::session::form::FORM_MODE};
+use opentui::{
+    app::App,
+    keymap::{Binding, Condition, Disposer, Layer},
+};
 use std::{rc::Rc, sync::Arc};
 
 pub fn mount_switchboard_shell(
@@ -68,6 +71,20 @@ fn mount_with_transport(
     Ok(tui)
 }
 
+// A plugin's global key layer is limited to base mode. The inline question
+// can own input before a permission arrives, or for the whole request.
+fn bind_form_approvals(tui: &Tui) -> Disposer {
+    let weak = tui.weak();
+    tui.keymap.keymap().register_layer(
+        Layer::new()
+            .enabled(Condition::when(move || {
+                weak.upgrade()
+                    .is_some_and(|tui| !tui.dialogs.is_open() && tui.keymap.mode() == FORM_MODE)
+            }))
+            .binding(Binding::new("f7").cmd("switchboard.approvals")),
+    )
+}
+
 pub(crate) fn run_shell(
     app: &App,
     transport: Arc<SwitchboardTransport>,
@@ -80,6 +97,7 @@ pub(crate) fn run_shell(
     with_bound_state(handle.clone(), || {
         let home = route == Route::Home;
         let tui = mount_switchboard_shell(app, transport.clone(), route)?;
+        let _form_approvals = bind_form_approvals(&tui);
         desktop_actions::install(&tui, transport, clock, handle);
         if home {
             let weak = tui.weak();

@@ -40,6 +40,52 @@ mod native_shell {
     fn gateway_error_is_a_refreshable_picker() {
         exercise_shell(true);
     }
+
+    #[test]
+    fn f7_opens_approvals_while_an_inline_form_owns_input() {
+        use adapter_api::generated::V2Event;
+        use opencode_tui::routes::session::form::{FORM_MODE, FormPrompt};
+        use opentui::widget::Container;
+        use relay_server::SESSION;
+
+        let (ui, relay) = UnixStream::pair().unwrap();
+        let server = std::thread::spawn(move || relay_server::serve(relay, Arc::default(), false));
+        let options = CliOptions {
+            session: Some(SESSION.parse().unwrap()),
+            workspace: Some(WORKSPACE.parse().unwrap()),
+        };
+        let result = run_with_stream(
+            App::headless(Default::default()).unwrap(),
+            ui,
+            options,
+            Arc::new(ManualLinkClock::new()),
+            |tui| {
+                // Hold the question-first ordering until F7 has been routed.
+                let question: V2Event = serde_json::from_value(serde_json::json!({
+                    "id":"evt_question", "created":1, "type":"form.created",
+                    "location":{"directory":"/"},
+                    "data":{"form":{"id":"frm_question","sessionID":SESSION,
+                        "title":"Which notebook?","fields":[{"key":"name","type":"string","title":"Name"}]}}
+                })).unwrap();
+                tui.data.apply([question]);
+                let form = tui.data.read(|state| state.forms(SESSION, None)[0].clone());
+                let prompt = FormPrompt::new(tui, form);
+                tui.app.root().add(prompt.root());
+                assert_eq!(tui.keymap.mode(), FORM_MODE);
+                assert!(!tui.dialogs.is_open());
+                tui.app
+                    .dispatch(Event::Key(KeyEvent::from_shortcut("f7").unwrap()));
+                assert_eq!(
+                    tui.dialogs.key().as_deref(),
+                    Some("switchboard.agstui/switchboard.approvals")
+                );
+                tui.app.defer(|cx| cx.quit());
+            },
+        );
+        assert_eq!(result, Ok(()));
+        server.join().unwrap();
+    }
+
     fn exercise_shell(error: bool) {
         let app = App::headless(Default::default()).unwrap();
         let (ui, relay) = UnixStream::pair().unwrap();
@@ -70,10 +116,16 @@ mod native_shell {
                 {
                     &["enter"]
                 }
-                (false, 1) if screen.contains("Native transcript") => &["f7"],
+                (false, 1)
+                    if screen.contains("Native transcript")
+                        && screen.contains("F7 Review requests") =>
+                {
+                    &["f7"]
+                }
                 (false, 2)
-                    if screen.contains("Read notebook")
-                        && screen.contains("Allow once")
+                    if screen.contains("Approval 1/2")
+                        && screen.contains("Read notebook")
+                        && screen.contains("[a] Allow once")
                         && !screen.contains("Allow always") =>
                 {
                     &["right"]
