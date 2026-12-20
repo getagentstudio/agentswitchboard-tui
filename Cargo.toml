@@ -112,11 +112,11 @@ approval-request-protocol = { git = "https://github.com/agent-collaboration/agen
 fleet-rpc = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "9f6111c1c085bd87b8afd4535fe37011008f3d9c" }
 fleet-identity-protocol = { git = "https://github.com/agent-collaboration/agent-collaboration", rev = "9f6111c1c085bd87b8afd4535fe37011008f3d9c" }
 # The WebSocket client both Central links ride. TLS (`wss://`) goes through
-# rustls on the aws-lc-rs provider the workspace already carries, with the
-# platform verifier. Its trust sources vary by platform.
+# rustls on the aws-lc-rs provider (preferring X25519MLKEM768 per D130, never
+# ring or FIPS) with the platform verifier. Its trust sources vary by platform.
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "__rustls-tls"] }
 rustls-platform-verifier = "0.7.1"
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 
 # Test-only pins shared by every crate's Tier 2 (Hegel) and Tier 3 (Turmoil)
 # tests. Crates take them as dev-dependencies: `hegel.workspace = true`

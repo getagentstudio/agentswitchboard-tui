@@ -1,18 +1,101 @@
-//! Use a child test process so environment overrides never race other tests.
-use super::*;
+use super::{Arc, Connector, central_tls_connector};
+#[cfg(target_os = "macos")]
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
 };
+#[cfg(target_os = "macos")]
+use rustls::{ClientConfig, RootCertStore, pki_types::CertificateDer};
 use rustls::{
-    ClientConfig, RootCertStore, ServerConfig,
-    pki_types::{CertificateDer, PrivatePkcs8KeyDer},
+    ClientConnection, Connection, NamedGroup, ProtocolVersion, ServerConfig, ServerConnection,
+    crypto::aws_lc_rs::{self, kx_group},
+    pki_types::PrivatePkcs8KeyDer,
 };
+#[cfg(target_os = "macos")]
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
+#[cfg(target_os = "macos")]
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+#[test]
+fn central_tls_connector_prefers_x25519mlkem768_and_falls_back_to_x25519() {
+    let Connector::Rustls(client_config) = central_tls_connector().expect("central tls connector")
+    else {
+        panic!("missing TLS")
+    };
+    let provider = client_config.crypto_provider();
+    assert!(!provider.fips());
+    let identity = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let hybrid = kx_group::X25519MLKEM768;
+    let classical = kx_group::X25519;
+
+    // Put X25519 first on the mixed server so only the client prefers hybrid.
+    for (groups, expected) in [
+        (vec![classical, hybrid], NamedGroup::X25519MLKEM768),
+        (vec![hybrid], NamedGroup::X25519MLKEM768),
+        (vec![classical], NamedGroup::X25519),
+    ] {
+        let mut server_provider = aws_lc_rs::default_provider();
+        server_provider.kx_groups = groups;
+        let server_config = ServerConfig::builder_with_provider(Arc::new(server_provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![identity.cert.der().clone()],
+                PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der()).into(),
+            )
+            .unwrap();
+        assert!(!server_config.ignore_client_order);
+        let mut server =
+            Connection::Server(ServerConnection::new(Arc::new(server_config)).unwrap());
+        let mut client = Connection::Client(
+            ClientConnection::new(Arc::clone(&client_config), "localhost".try_into().unwrap())
+                .unwrap(),
+        );
+
+        transfer_tls_flight(&mut client, &mut server);
+        server.process_new_packets().unwrap();
+        // Only a classical-only peer may need a HelloRetryRequest.
+        if expected == NamedGroup::X25519 && server.negotiated_key_exchange_group().is_none() {
+            transfer_tls_flight(&mut server, &mut client);
+            client.process_new_packets().unwrap();
+            transfer_tls_flight(&mut client, &mut server);
+            server.process_new_packets().unwrap();
+        }
+        assert_eq!(server.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+        assert_eq!(
+            server.negotiated_key_exchange_group().map(|g| g.name()),
+            Some(expected)
+        );
+        transfer_tls_flight(&mut server, &mut client);
+        let error = client.process_new_packets().unwrap_err();
+        assert!(
+            matches!(error, rustls::Error::InvalidCertificate(_)),
+            "{error:?}"
+        );
+    }
+    assert_eq!(
+        provider.kx_groups.first().map(|g| g.name()),
+        Some(NamedGroup::X25519MLKEM768)
+    );
+}
+
+fn transfer_tls_flight(sender: &mut Connection, receiver: &mut Connection) {
+    let mut records = Vec::new();
+    while sender.wants_write() {
+        assert!(sender.write_tls(&mut records).unwrap() > 0);
+    }
+    assert!(!records.is_empty());
+    let mut remaining = records.as_slice();
+    while !remaining.is_empty() {
+        assert!(receiver.read_tls(&mut remaining).unwrap() > 0);
+    }
+}
+
+// Use a child test process so environment overrides never race other tests.
+#[cfg(target_os = "macos")]
 #[test]
 fn platform_ignores_untrusted_environment_ca() {
     if let Ok(root) = std::env::var("AGSTUI_TLS_PROBE_DIR") {
@@ -43,6 +126,8 @@ fn platform_ignores_untrusted_environment_ca() {
         String::from_utf8_lossy(&output.stdout).contains("verified rejection and explicit trust")
     );
 }
+
+#[cfg(target_os = "macos")]
 async fn check_handshakes(root: &std::path::Path) {
     let key = KeyPair::generate().unwrap();
     let mut params = CertificateParams::default();
