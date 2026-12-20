@@ -1,9 +1,10 @@
+import { legacySystemEntropyPort } from "#app/launch/legacy-runtime-defaults";
 /**
  * A canonical lowercase UUIDv7 for one decision attempt (`approvals/R2`): 48 bits of the
  * screen's clock in milliseconds, then version 7, then random bits under the RFC 9562 variant.
  * The clock is the launch's one clock, passed in.
  */
-export function mintOperationId(nowMs: number, random: Uint8Array = crypto.getRandomValues(new Uint8Array(10))): string {
+export function mintOperationId(nowMs: number, random: Uint8Array = legacySystemEntropyPort().randomBytes(10)): string {
   if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new Error("An operation id needs a whole millisecond time");
   if (random.length < 10) throw new Error("An operation id needs 10 random bytes");
   const bytes = new Uint8Array(16);

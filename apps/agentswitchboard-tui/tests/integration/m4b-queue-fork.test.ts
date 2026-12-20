@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../support/manual-clock-scheduler.ts";
 import { expect, test } from "bun:test";
 import { OpenCode } from "#opencode-client";
 import { PromptEchoRows } from "#app/driving/prompt-echo-rows";
@@ -43,7 +44,7 @@ test("queue, send now, delete, fork-and-open and the plugin's named stop each re
     lifetime: lifetime.signal,
   });
   const gateFor = (session: AttachedSession, _epoch: bigint, pageReader: GatewayPageReader): SessionPublicationGate =>
-    new SessionPublicationGate({
+    new SessionPublicationGate({ scheduler: new ManualClockScheduler(),
       now: () => 0,
       sessionId: session.id,
       sessionTitle: session.title,
@@ -168,7 +169,7 @@ test("a prompt past the call bound and a change to an entry the screen does not 
     lifetime: lifetime.signal,
   });
   const main = await openExtraSession(port, fixtureSession.id, (session, _epoch, pageReader) =>
-    new SessionPublicationGate({
+    new SessionPublicationGate({ scheduler: new ManualClockScheduler(),
       now: () => 0,
       sessionId: session.id,
       sessionTitle: session.title,

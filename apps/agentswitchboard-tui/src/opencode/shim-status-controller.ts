@@ -9,6 +9,7 @@ import {
   type PluginStatusResponse,
 } from "#app/plugins/generated-plugin-contract";
 import type { ScreenFocusAnswer } from "#app/session/session-attachment";
+import { staleReasonEvicts, type StaleReason } from "#app/plugins/switchboard-stage1/stale-reasons";
 
 /** The stale reason for a session that changed while another session was on the screen (`R39`). */
 export const CHANGED_WHILE_AWAY = "changed-while-away";
@@ -23,7 +24,7 @@ export type ScreenFocusGateway = (
 export interface ShimStatusController {
   setLinkState(link: PluginLinkState): void;
   setApprovalState(approval: PluginApprovalState, sessionId?: string): void;
-  markSessionStale(sessionId: string, reason: string, refreshNow?: boolean): void;
+  markSessionStale(sessionId: string, reason: StaleReason, refreshNow?: boolean): void;
   clearSessionStale(sessionId: string): void;
   /**
    * The screen now shows `sessionId` (`M13`). A different session takes the next switch number,
@@ -58,6 +59,7 @@ export interface ShimStatusOptions {
   readonly initialSessionId?: string;
   readonly initialApprovalState?: PluginApprovalState;
   readonly refusedWriteCount: () => number;
+  readonly onSessionStale?: (sessionId: string, reason: StaleReason) => void;
   readonly focusGateway?: ScreenFocusGateway;
   /** Moves the link's one live follow to the session now on the screen (Gap C). */
   readonly moveLiveFollow?: (sessionId: string) => Promise<void>;
@@ -151,7 +153,9 @@ export function createShimStatusController(options: ShimStatusOptions): ShimStat
     },
     markSessionStale(sessionId, reason, refreshNow = false): void {
       staleIds.add(sessionId);
-      events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", { sessionId, reason, refreshNow });
+      const effectiveRefreshNow = refreshNow || (staleReasonEvicts(reason) && onScreen === sessionId);
+      options.onSessionStale?.(sessionId, reason);
+      events.emitRpcEvent(SWITCHBOARD_PLUGIN_RPC_ID, "stale", { sessionId, reason, refreshNow: effectiveRefreshNow });
       broadcastStatus();
     },
     clearSessionStale(sessionId): void {

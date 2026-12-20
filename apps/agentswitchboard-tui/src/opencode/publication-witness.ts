@@ -1,3 +1,4 @@
+import type { TimerHandle, TuiClockScheduler } from "#app/launch/tui-runtime-ports";
 import {
   computeOwnedProjection,
   type OwnedSessionSnapshot,
@@ -9,6 +10,7 @@ import type {
   PluginWitnessCheckEvent,
 } from "#app/plugins/generated-plugin-contract";
 import type { TranscriptEvent } from "#app/session/session-attachment";
+import type { StaleReason } from "#app/plugins/switchboard-stage1/stale-reasons";
 
 export const DEFAULT_WITNESS_TIMEOUT_MS = 600; // A14
 export const DEFAULT_FALLBACK_PAUSE_MS = 30; // A15
@@ -25,7 +27,7 @@ export interface WitnessChannel {
   readonly enabled: () => boolean;
   readonly emitBegin: (event: PluginWitnessBeginEvent) => void;
   readonly emitCheck: (event: PluginWitnessCheckEvent) => void;
-  readonly emitStale: (sessionId: string, reason: string, refreshNow: boolean) => void;
+  readonly emitStale: (sessionId: string, reason: StaleReason, refreshNow: boolean) => void;
   readonly publishLiveEvent: (sessionId: string, event: TranscriptEvent) => void;
 }
 
@@ -37,17 +39,18 @@ interface OutstandingMarker {
   readonly rangeEnd: bigint;
   readonly expectDigest: string;
   readonly resolve: (accepted: boolean) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
+  readonly timer: TimerHandle;
 }
 
 interface PendingAck {
   readonly groupId: string;
   readonly generation: number;
   readonly resolve: (accepted: boolean) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
+  readonly timer: TimerHandle;
 }
 
 export interface WitnessTrackerOptions {
+  readonly scheduler: Pick<TuiClockScheduler, "setTimeout" | "sleep">;
   readonly sessionId: string;
   readonly binding: WitnessBinding;
   readonly channel: WitnessChannel;
@@ -121,7 +124,7 @@ export class WitnessTracker {
     for (const [nonce, marker] of [...this.outstandingMarkers.entries()]) {
       if (marker.groupId === groupId) {
         this.outstandingMarkers.delete(nonce);
-        clearTimeout(marker.timer);
+        marker.timer.cancel();
         marker.resolve(false);
       }
     }
@@ -135,13 +138,13 @@ export class WitnessTracker {
     if (!this.options.channel.enabled()) {
       // Fallback pause when no witness plugin is connected (A15: 30 ms).
       if (this.fallbackPauseMs > 0) {
-        await Bun.sleep(this.fallbackPauseMs);
+        await this.options.scheduler.sleep(this.fallbackPauseMs);
       }
       return true;
     }
 
     return new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
+      const timer = this.options.scheduler.setTimeout(() => {
         if (this.pendingAck?.groupId === group.id) {
           this.pendingAck = undefined;
           resolve(false);
@@ -184,7 +187,7 @@ export class WitnessTracker {
     ) {
       return false;
     }
-    clearTimeout(pending.timer);
+    pending.timer.cancel();
     this.pendingAck = undefined;
     pending.resolve(ack.accepted);
     return true;
@@ -213,7 +216,7 @@ export class WitnessTracker {
     ) {
       return false;
     }
-    clearTimeout(marker.timer);
+    marker.timer.cancel();
     this.outstandingMarkers.delete(marker.nonce);
 
     const validYes = answer.matched && answer.actualDigest === marker.expectDigest;
@@ -273,7 +276,7 @@ export class WitnessTracker {
   }): Promise<boolean> {
     const nonce = `mk_${this.generation}_${++this.nextNonceCounter}`;
     return new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
+      const timer = this.options.scheduler.setTimeout(() => {
         const active = this.outstandingMarkers.get(nonce);
         if (active) {
           this.outstandingMarkers.delete(nonce);
@@ -317,14 +320,14 @@ export class WitnessTracker {
     if (!this.pendingAck) return;
     const pending = this.pendingAck;
     this.pendingAck = undefined;
-    clearTimeout(pending.timer);
+    pending.timer.cancel();
     pending.resolve(accepted);
   }
 
   private cancelAllOutstandingMarkers(accepted: boolean): void {
     for (const [nonce, marker] of [...this.outstandingMarkers.entries()]) {
       this.outstandingMarkers.delete(nonce);
-      clearTimeout(marker.timer);
+      marker.timer.cancel();
       marker.resolve(accepted);
     }
   }

@@ -8,7 +8,7 @@ import {
   SessionFsFindReply,
   SessionRef,
 } from "#gateway/contract/generated-contract";
-import type { GatewayCallError } from "#gateway/transport/gateway-client";
+import type { GatewayCallError } from "#gateway/transport/gateway-client-core";
 import { decodeToolResult, type GatewayTarget } from "#gateway/transport/gateway-frames";
 
 export interface GatewayExtCalls {

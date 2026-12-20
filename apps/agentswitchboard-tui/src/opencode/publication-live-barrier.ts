@@ -1,3 +1,4 @@
+import type { TuiClockScheduler } from "#app/launch/tui-runtime-ports";
 import type { SessionMessageInfo } from "#opencode-client";
 import type { TranscriptEntry, TranscriptEvent } from "#app/session/session-attachment";
 
@@ -195,6 +196,8 @@ export function applyLiveEntryToScreenMessages(
  * replacement event (Probe 3 / F2).
  */
 export class MessageReplacementTracker {
+  constructor(private readonly scheduler: Pick<TuiClockScheduler, "setTimeout">) {}
+
   private readonly waiters = new Map<string, Set<() => void>>();
 
   waitFor(messageId: string, timeoutMs = 400): Promise<boolean> {
@@ -203,14 +206,14 @@ export class MessageReplacementTracker {
       const done = (replaced: boolean): void => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        timer.cancel();
         const set = this.waiters.get(messageId);
         set?.delete(onReplace);
         if (set && set.size === 0) this.waiters.delete(messageId);
         resolve(replaced);
       };
       const onReplace = (): void => done(true);
-      const timer = setTimeout(() => done(false), timeoutMs);
+      const timer = this.scheduler.setTimeout(() => done(false), timeoutMs);
       let set = this.waiters.get(messageId);
       if (!set) {
         set = new Set();
