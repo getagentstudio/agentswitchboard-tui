@@ -220,12 +220,12 @@ async function jumpWithTimeline(terminal: TerminalHarness, pane: Terminal, label
   terminal.sendKeys(pane, "-l", filter);
   await Bun.sleep(400);
   terminal.sendKeys(pane, "Enter");
-  await terminal.visible(pane, `${label}-actions`, "Message Actions", "Jump to view message in session");
+  await terminal.visible(pane, `${label}-actions`, "Search actions", "Jump to view message in session");
   terminal.sendKeys(pane, "Enter");
   try {
     await until(`${label}-landed`, (): true | undefined => {
       const screen = terminal.screen(pane);
-      return screen.includes(row) && !screen.includes("Search timeline") && !screen.includes("Message Actions") ? true : undefined;
+      return screen.includes(row) && !screen.includes("Search timeline") && !screen.includes("Search actions") ? true : undefined;
     });
   } finally {
     terminal.save(`${pane.name}-${label}-landed.txt`, terminal.screen(pane));

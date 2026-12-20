@@ -303,7 +303,7 @@ export async function runCompiledV14Journey(
     await Bun.sleep(400);
     terminal.sendKeys(pane, "Enter");
     // OpenCode's timeline selection opens Message Actions; its first action is Jump.
-    await terminal.visible(pane, "v14-message-actions", "Message Actions", "Jump to view message in session");
+    await terminal.visible(pane, "v14-message-actions", "Search actions", "Jump to view message in session");
     terminal.sendKeys(pane, "Enter");
     // Landed = the hit drawn as a transcript row (the ┃ gutter) with both dialogs closed;
     // the dialog's own filtered list also shows the text, so plain visibility proves nothing.
@@ -312,7 +312,7 @@ export async function runCompiledV14Journey(
         const screen = terminal?.screen(pane) ?? "";
         return screen.includes("┃  target alpha shallow enough") &&
           !screen.includes("Search timeline") &&
-          !screen.includes("Message Actions")
+          !screen.includes("Search actions")
           ? true
           : undefined;
       });
