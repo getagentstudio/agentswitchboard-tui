@@ -75,6 +75,77 @@ async fn open(t: &SwitchboardTransport) {
 }
 
 #[tokio::test]
+async fn repeated_session_read_preserves_accepted_focus_until_detach_or_switch() {
+    let (transport, backend) = setup_with_backend(Backend {
+        extra_sessions: 1,
+        ..Default::default()
+    });
+    let focus_state = || {
+        let accepted = transport.with_driving_core(
+            |core| matches!(core.focus_result(), Some(Ok(result)) if result.accepted),
+        );
+        (backend.focus_calls.load(Ordering::SeqCst), accepted)
+    };
+    get(&transport, "session").await;
+    let initial = get(&transport, "session/ses_demo").await;
+    assert_eq!(focus_state(), (1, true));
+
+    // Hold a redundant RPC open so a transient loss of focus is observable.
+    backend.stall_focus.store(true, Ordering::SeqCst);
+    let mut duplicate = Box::pin(get(&transport, "session/ses_demo"));
+    let response = futures_util::poll!(&mut duplicate);
+    assert_eq!(
+        focus_state(),
+        (1, true),
+        "repeat GET must preserve accepted focus"
+    );
+    assert_eq!(response, std::task::Poll::Ready(initial.clone()));
+    backend.stall_focus.store(false, Ordering::SeqCst);
+
+    transport.detach();
+    assert_eq!(get(&transport, "session/ses_demo").await, initial);
+    assert_eq!(focus_state(), (2, true));
+    assert_eq!(
+        get(&transport, "session/ses_1").await["data"]["id"],
+        "ses_1"
+    );
+    assert_eq!(focus_state(), (3, true));
+}
+
+#[tokio::test]
+async fn screen_listener_reads_settled_focus_and_approvals_after_unlock() {
+    use agstui_driving_core::ApprovalListState;
+
+    let (transport, _) = setup();
+    let client = transport.clone();
+    get(&client, "session").await;
+    let screen = Arc::downgrade(&transport.screen);
+    let (send, changes) = std::sync::mpsc::channel();
+    transport.set_on_change(Arc::new(move || {
+        let screen = screen.upgrade().unwrap();
+        let state = screen.try_lock().expect("listener ran with screen locked");
+        let target = state.focused.as_ref().unwrap();
+        assert_eq!(state.core.active_focus(), Some(target));
+        assert!(matches!(state.core.focus_result(), Some(Ok(r)) if r.accepted));
+        let approvals = state.core.approvals(target).map(|slot| slot.state.clone());
+        send.send((target.session_id.clone(), approvals)).unwrap();
+    }));
+
+    get(&client, "session/ses_demo").await;
+    assert_eq!(
+        changes.try_recv().expect("missing focus wake"),
+        ("ses_demo".into(), None)
+    );
+    get(&client, "permission/request").await;
+    let (id, approvals) = changes.try_recv().expect("missing approvals wake");
+    assert_eq!(id, "ses_demo");
+    assert!(
+        matches!(approvals, Some(ApprovalListState::Ready { items, .. })
+        if items.iter().any(|item| item.request_id() == "per_demo"))
+    );
+}
+
+#[tokio::test]
 async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {
     let (t, _) = setup();
     let url = Url::parse("https://example.org/pty?auth_token=ignored").unwrap();

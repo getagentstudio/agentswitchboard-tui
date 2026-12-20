@@ -36,7 +36,6 @@ impl SwitchboardTransport {
                 self.backend.list_approvals(arguments),
             )
             .await;
-            let mut state = self.lock();
             let event = match response {
                 Ok(reply) => DriveEvent::ApprovalsAnswered {
                     target: target.clone(),
@@ -49,31 +48,34 @@ impl SwitchboardTransport {
                     cause: err.to_string(),
                 },
             };
-            state.core.apply(event);
-            if state.focused.as_ref() != Some(&target) {
-                return Err(refusal(409, "session changed"));
-            }
-            let Some(ApprovalListState::Ready {
-                items,
-                generation: current,
-            }) = state.core.approvals(&target).map(|s| &s.state)
-            else {
-                return Err(refusal(502, "approvals unavailable"));
-            };
-            if *current != generation {
-                return Err(refusal(409, "superseded refresh"));
-            }
-            for item in items {
-                let (is_form, row) = describe(&target.session_id, item);
-                if is_form == form {
-                    if form {
-                        self.emit("form.created", json!({"form":row}))
-                    } else {
-                        self.emit("permission.asked", row.clone())
-                    }
-                    data.push(row);
+            self.update_screen(|state| {
+                state.core.apply(event);
+                if state.focused.as_ref() != Some(&target) {
+                    return Err(refusal(409, "session changed"));
                 }
-            }
+                let Some(ApprovalListState::Ready {
+                    items,
+                    generation: current,
+                }) = state.core.approvals(&target).map(|s| &s.state)
+                else {
+                    return Err(refusal(502, "approvals unavailable"));
+                };
+                if *current != generation {
+                    return Err(refusal(409, "superseded refresh"));
+                }
+                for item in items {
+                    let (is_form, row) = describe(&target.session_id, item);
+                    if is_form == form {
+                        if form {
+                            self.emit("form.created", json!({"form":row}))
+                        } else {
+                            self.emit("permission.asked", row.clone())
+                        }
+                        data.push(row);
+                    }
+                }
+                Ok(())
+            })?;
         }
         Ok(json_response(
             200,

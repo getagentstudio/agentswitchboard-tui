@@ -86,6 +86,7 @@ impl SwitchboardTransport {
                 cause: "status unavailable".into(),
             },
         });
+        self.notify_change();
     }
     pub(crate) async fn command(&self, id: &str, body: Option<&[u8]>) -> Reply {
         self.send_command(id, body, None).await
@@ -231,12 +232,14 @@ impl<'a> PendingEffect<'a> {
     pub fn finish(&mut self, reply: DriveEvent) {
         self.failure = None;
         self.owner.lock().core.apply(reply);
+        self.owner.notify_change();
     }
 }
 impl Drop for PendingEffect<'_> {
     fn drop(&mut self) {
         if let Some(failure) = self.failure.take() {
             self.owner.lock().core.apply(failure);
+            self.owner.notify_change();
         }
     }
 }

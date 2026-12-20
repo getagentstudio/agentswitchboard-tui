@@ -53,6 +53,7 @@ impl SwitchboardTransport {
     }
     pub fn detach(&self) {
         self.detach_locked(&mut self.lock());
+        self.notify_change();
     }
     pub fn with_projection<T>(&self, read: impl FnOnce(&SessionProjection) -> T) -> Option<T> {
         self.lock().attachment.as_ref().map(|a| read(&a.projection))
@@ -131,6 +132,7 @@ impl SwitchboardTransport {
                 .fail_in_flight(pending.ticket.clone(), err.to_string());
             refusal(502, "page unavailable")
         })?;
+        let was_trimmed = a.projection.newer_trimmed();
         let delta = a
             .projection
             .publish(pending.ticket.clone(), reply)
@@ -154,16 +156,22 @@ impl SwitchboardTransport {
             .rev()
             .map(message_row)
             .collect::<Vec<_>>();
-        Ok(json_response(
+        let newer_trimmed = a.projection.newer_trimmed();
+        let response = json_response(
             200,
             // OpenCode needs a reverse cut to evict newer pages. Returning to
             // the live tail is an explicit fresh cut via message_latest.
             json!({
                 "data":rows,
                 "cursor":{"next":a.cursor,"previous":cursor.map(|v|format!("latest-{v}"))},
-                "newerTrimmed":a.projection.newer_trimmed()
+                "newerTrimmed":newer_trimmed
             }),
-        ))
+        );
+        drop(state);
+        if was_trimmed != newer_trimmed {
+            self.notify_change();
+        }
+        Ok(response)
     }
 }
 

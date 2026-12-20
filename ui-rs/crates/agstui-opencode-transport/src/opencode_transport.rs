@@ -40,6 +40,9 @@ pub(crate) struct Screen {
     pub generation: u64,
     pub focused: Option<SessionRef>,
 }
+
+type ChangeListener = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Clone)]
 pub struct SwitchboardTransport {
     pub(crate) backend: Arc<dyn GatewayBackendPort>,
@@ -47,6 +50,7 @@ pub struct SwitchboardTransport {
     pub(crate) next_id: Arc<dyn Fn() -> String + Send + Sync>,
     pub(crate) limits: ProjectionLimits,
     pub(crate) screen: Arc<Mutex<Screen>>,
+    on_change: Arc<Mutex<Option<ChangeListener>>>,
     pub(crate) events: broadcast::Sender<Bytes>,
     pub(crate) attached: watch::Sender<Option<(u64, SessionRef)>>,
     pub(crate) follow: Arc<tokio::sync::Mutex<()>>,
@@ -79,6 +83,7 @@ impl SwitchboardTransport {
             next_id,
             limits,
             screen: Arc::default(),
+            on_change: Arc::default(),
             events: broadcast::channel(64).0,
             attached: watch::channel(None).0,
             follow: Arc::default(),
@@ -113,6 +118,30 @@ impl SwitchboardTransport {
     }
     pub fn with_driving_core<T>(&self, read: impl FnOnce(&DrivingCore) -> T) -> T {
         read(&self.lock().core)
+    }
+    /// Shared by all transport clones. The listener may read back the screen.
+    pub fn set_on_change(&self, listener: ChangeListener) {
+        *self
+            .on_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
+    }
+    pub(crate) fn notify_change(&self) {
+        let listener = self
+            .on_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(listener) = listener {
+            listener();
+        }
+    }
+    // A failed reply can also change what the plugin displays. Finish the entire
+    // update (including any error return) and release the screen before waking it.
+    pub(crate) fn update_screen<T>(&self, update: impl FnOnce(&mut Screen) -> T) -> T {
+        let result = update(&mut self.lock());
+        self.notify_change();
+        result
     }
     pub fn backend(&self) -> &Arc<dyn GatewayBackendPort> {
         &self.backend
@@ -188,50 +217,61 @@ impl SwitchboardTransport {
             self.backend.list_sessions(arguments),
         )
         .await;
-        let mut state = self.lock();
-        state.core.apply(DriveEvent::SessionListAnswered {
-            generation,
-            reply: reply.map_err(|e| e.to_string()),
-        });
-        let SessionListViewState::Loaded {
-            sessions,
-            partial,
-            generation: current,
-            ..
-        } = state.core.session_list()
-        else {
-            return Err(refusal(502, "session list unavailable"));
-        };
-        if *current != generation {
-            return Err(refusal(409, "superseded list"));
-        }
-        let rows: Vec<_> = sessions.iter().map(session_info).collect();
-        for row in &rows {
-            self.emit(
-                "session.created",
-                json!({
-                    "sessionID":row.get("id"), "projectID":"switchboard",
-                    "location":{"directory":"/"}, "slug":row.get("id"),
-                    "title":row.get("title"), "version":"1"
-                }),
-            );
-        }
-        Ok(json_response(
-            200,
-            json!({"data":rows,"cursor":{},"partial":partial}),
-        ))
+        self.update_screen(|state| {
+            state.core.apply(DriveEvent::SessionListAnswered {
+                generation,
+                reply: reply.map_err(|e| e.to_string()),
+            });
+            let SessionListViewState::Loaded {
+                sessions,
+                partial,
+                generation: current,
+                ..
+            } = state.core.session_list()
+            else {
+                return Err(refusal(502, "session list unavailable"));
+            };
+            if *current != generation {
+                return Err(refusal(409, "superseded list"));
+            }
+            let rows: Vec<_> = sessions.iter().map(session_info).collect();
+            for row in &rows {
+                self.emit(
+                    "session.created",
+                    json!({
+                        "sessionID":row.get("id"), "projectID":"switchboard",
+                        "location":{"directory":"/"}, "slug":row.get("id"),
+                        "title":row.get("title"), "version":"1"
+                    }),
+                );
+            }
+            Ok(json_response(
+                200,
+                json!({"data":rows,"cursor":{},"partial":partial}),
+            ))
+        })
     }
 
     async fn focus(&self, id: &str) -> Reply {
         let (target, session) = self.listed(id)?;
-        let Some(DriveEffect::FocusSession { arguments, budget }) = self
-            .lock()
-            .core
-            .apply(DriveEvent::FocusSession {
-                target: target.clone(),
-            })
-            .pop()
-        else {
+        let effect = {
+            let mut state = self.lock();
+            // OpenCode reads session metadata again while the view mounts.
+            // Starting another switch would hide approvals until its reply.
+            if state.focused.as_ref() == Some(&target)
+                && state.core.active_focus() == Some(&target)
+                && matches!(state.core.focus_result(), Some(Ok(result)) if result.accepted)
+            {
+                return Ok(json_response(200, json!({"data":session_info(&session)})));
+            }
+            state
+                .core
+                .apply(DriveEvent::FocusSession {
+                    target: target.clone(),
+                })
+                .pop()
+        };
+        let Some(DriveEffect::FocusSession { arguments, budget }) = effect else {
             return Err(refusal(409, "focus rejected"));
         };
         let switch_number = arguments.switch_number;
@@ -244,22 +284,24 @@ impl SwitchboardTransport {
         let accepted = result
             .as_ref()
             .is_ok_and(|r| r.accepted && r.current_switch_number == switch_number);
-        let mut state = self.lock();
-        state.core.apply(DriveEvent::FocusAnswered {
-            switch_number,
-            result: result.map_err(|e| e.to_string()),
-        });
-        if !accepted
-            || state.core.active_focus() != Some(&target)
-            || !matches!(state.core.focus_result(), Some(Ok(result)) if result.current_switch_number == switch_number)
-        {
-            return Err(refusal(409, "focus unavailable"));
-        }
-        if state.focused.as_ref() != Some(&target) {
-            self.detach_locked(&mut state);
-            state.focused = Some(target);
-        }
-        Ok(json_response(200, json!({"data":session_info(&session)})))
+        self.update_screen(|state| {
+            state.core.apply(DriveEvent::FocusAnswered {
+                switch_number,
+                result: result.map_err(|e| e.to_string()),
+            });
+            let current = matches!(
+                state.core.focus_result(),
+                Some(Ok(reply)) if reply.current_switch_number == switch_number
+            );
+            if !accepted || !current || state.core.active_focus() != Some(&target) {
+                return Err(refusal(409, "focus unavailable"));
+            }
+            if state.focused.as_ref() != Some(&target) {
+                self.detach_locked(state);
+                state.focused = Some(target);
+            }
+            Ok(json_response(200, json!({"data":session_info(&session)})))
+        })
     }
 
     async fn dispatch(&self, request: Request) -> Reply {

@@ -10,8 +10,14 @@ use opentui::app::App;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 struct Dispatch(RefCell<Option<PluginAction>>);
+struct Refresh;
 
 pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
+    // Keep the plugin handle on the UI thread. Its snapshot owns the transport.
+    let refresh = app.proxy();
+    transport.set_on_change(Arc::new(move || {
+        let _ = refresh.send(Refresh);
+    }));
     let proxy = app.proxy();
     PluginHandle::new(SwitchboardPluginState::from_transport(
         transport,
@@ -34,6 +40,9 @@ pub fn install(
     clock: Arc<dyn LinkClock>,
     handle: PluginHandle,
 ) {
+    let listener = handle.clone();
+    tui.app
+        .on_message(move |_, _: &Refresh| listener.state().refresh());
     let weak = tui.weak();
     tui.app.on_message(move |_, message: &Dispatch| {
         let Some(tui) = weak.upgrade() else {
