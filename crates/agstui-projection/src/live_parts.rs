@@ -51,24 +51,15 @@ impl LiveParts {
         let existing = self
             .iter()
             .position(|p| p.item_id == item_id && p.part_id == part_id);
-        // Empty parts also consume space. Bound their number independently of text length.
         let used = self.iter().map(|p| p.raw_byte_len).sum::<usize>();
-        let previous = existing.and_then(|idx| self.0.get(idx)).map(|(p, _)| p);
-        let replacement = if offset.is_none() {
-            previous.map_or(0, |p| p.raw_byte_len)
-        } else {
-            0
-        };
-        if used - replacement + text.len() > limit
-            || (existing.is_none()
-                && self.0.len() >= limit.div_ceil(std::mem::size_of::<EphemeralLivePart>()))
-        {
-            return Err("live piece budget exceeded");
-        }
         if let Some(from) = offset {
-            let (part, parser) = existing
-                .and_then(|idx| self.0.get_mut(idx))
-                .ok_or("addition without open text")?;
+            // A fresh cut can clear the part while its stream continues.
+            let Some((part, parser)) = existing.and_then(|idx| self.0.get_mut(idx)) else {
+                return Ok(ObservationDelta::Ignored);
+            };
+            if used + text.len() > limit {
+                return Err("live piece budget exceeded");
+            }
             if revision != part.part_revision
                 || usize::try_from(from).ok() != Some(part.raw_byte_len)
                 || part.cut
@@ -78,6 +69,15 @@ impl LiveParts {
             parser.append(&mut part.text, &text);
             part.raw_byte_len += text.len();
         } else {
+            let previous = existing.and_then(|idx| self.0.get(idx)).map(|(p, _)| p);
+            let replacement = previous.map_or(0, |p| p.raw_byte_len);
+            // Empty parts also consume space. Bound their number independently of text length.
+            if used - replacement + text.len() > limit
+                || (existing.is_none()
+                    && self.0.len() >= limit.div_ceil(std::mem::size_of::<EphemeralLivePart>()))
+            {
+                return Err("live piece budget exceeded");
+            }
             if previous.is_some_and(|p| revision < p.part_revision) {
                 return Err("obsolete live revision");
             }

@@ -123,6 +123,9 @@ fn raw_offsets_and_split_escape_state_are_independent_of_the_saved_cursor() {
 #[test]
 fn revision_offset_aggregate_budget_and_gap_invalidate_overlays() {
     for event in [
+        piece(
+            json!({"kind":"openText","ordinal":2,"partRevision":1,"itemId":"i5","partId":"p","text":bounded("old")}),
+        ),
         addition("i5", 3, 2, "x"),
         addition("i5", 2, 1, "x"),
         addition("i5", 2, 2, &"x".repeat(1023)),
@@ -284,6 +287,10 @@ fn fresh_cut_survives_streaming_live_pieces_and_replays_newer_live_items() {
     assert_eq!(positions(&p), [99, 100, 101]);
     assert!(matches!(delta,WindowDelta::Replaced{retained,..} if retained==p.retained()));
     assert!(!p.needs_fresh_cut());
+    let chunk = addition("i5", 2, 2, "c");
+    assert_eq!(p.apply_observation(1, chunk), Ok(ObservationDelta::Ignored));
+    assert!(!p.needs_fresh_cut());
+    assert!(p.request_older().is_some());
     p.apply_observation(1, live(user(102, "next"))).unwrap();
     assert_eq!(positions(&p), [99, 100, 101, 102]);
 }
@@ -377,15 +384,18 @@ fn gap_during_in_flight_fresh_cut_keeps_needs_fresh_cut_after_publish() {
 }
 
 #[test]
-fn text_addition_without_open_text_when_idle_requests_fresh_cut() {
-    let mut p = loaded(ProjectionLimits::default(), users(4, 5));
-    assert_eq!(
-        p.apply_observation(1, addition("i5", 2, 1, "b")),
-        Ok(ObservationDelta::NeedsFreshCut {
-            reason: "addition without open text"
-        })
-    );
-    assert!(p.needs_fresh_cut() && p.request_older().is_none());
+fn text_addition_for_untracked_part_is_ignored_without_refresh_storm() {
+    let limits = ProjectionLimits::new(4, 4096, 2, 4096, 600, 1024).unwrap();
+    let mut p = loaded(limits, users(4, 5));
+    let before = format!("{p:?}");
+    for chunk in [
+        addition("i5", 2, 1, "b"),
+        addition("i5", 2, 2, &"c".repeat(1025)),
+    ] {
+        assert_eq!(p.apply_observation(1, chunk), Ok(ObservationDelta::Ignored));
+        assert!(!p.needs_fresh_cut());
+        assert_eq!(format!("{p:?}"), before);
+    }
 }
 
 #[test]

@@ -15,6 +15,7 @@ use hegel::generators as gs;
 use std::ops::Range;
 
 const LABELS: &[&str] = &[
+    "untracked_addition_after_fresh_cut_ignored",
     "fresh_cut_ignores_live_piece",
     "fresh_cut_replays_live_item",
     "fresh_cut_failure_keeps_dirty",
@@ -215,6 +216,17 @@ impl Walk {
             ));
             self.check();
         }
+        let stale = outcome == 4;
+        let streaming = !self.dirty && !stale;
+        if streaming {
+            let open = open_text("part", "safe");
+            let delta = self.projection.apply_observation(self.open_id, open);
+            assert!(matches!(
+                delta.unwrap(),
+                ObservationDelta::LivePieceUpdated { .. }
+            ));
+            self.check();
+        }
         let around = selector == 1;
         let end = self.book.len() - usize::from(around);
         let start = end - self.page_size;
@@ -243,7 +255,7 @@ impl Walk {
                 from: DecimalPosition(self.book[end - 1].order),
             };
         }
-        for frame in [addition("pending", 2, 1, "b"), open_text("pending", "a")] {
+        for frame in [addition("part", 2, 4, "b"), open_text("part", "safeb")] {
             assert_eq!(
                 self.projection.apply_observation(self.open_id, frame),
                 Ok(ObservationDelta::Ignored)
@@ -295,7 +307,6 @@ impl Walk {
             reach.mark("fresh_cut_failure_keeps_dirty");
             return;
         }
-        let stale = outcome == 4;
         if stale {
             assert!(matches!(
                 self.projection.apply_observation(self.open_id, gap()),
@@ -317,6 +328,14 @@ impl Walk {
             start.max(tail.saturating_sub(self.limits.max_retained_messages()))..tail
         };
         self.check();
+        if streaming {
+            let chunk = addition("part", 2, 5, "c");
+            let delta = self.projection.apply_observation(self.open_id, chunk);
+            assert_eq!(delta, Ok(ObservationDelta::Ignored));
+            assert!(!self.projection.needs_fresh_cut());
+            self.check();
+            reach.mark("untracked_addition_after_fresh_cut_ignored");
+        }
         if stale {
             assert_eq!(self.projection.older(), &OlderEdge::Exhausted);
             reach.mark("gap_during_fresh_cut");

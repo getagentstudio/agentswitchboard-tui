@@ -227,10 +227,7 @@ impl RetainedWindow {
                 return Ok(LiveChange::TooLarge);
             }
             if let Some(old) = message.items.iter_mut().find(|i| i.item_id() == item_id) {
-                // Equal lengths alone do not identify duplicate observations.
-                if old_bytes != decoded.place.bytes || *old != decoded.item {
-                    *old = decoded.item;
-                }
+                *old = decoded.item;
             } else {
                 let at = message.items.partition_point(|i| {
                     self.places
