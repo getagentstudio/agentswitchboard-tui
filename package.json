@@ -8,5 +8,10 @@
     "#opencode-client": "./vendors/opencode/packages/client/src/promise/index.ts",
     "#opencode-global": "./vendors/opencode/packages/util/src/global.ts",
     "#gateway/*": "./packages/agentstudio-gateway-client/src/*.ts"
+  },
+  "dependencies": {
+    "@wterm/core": "0.6.1",
+    "@wterm/dom": "0.6.1",
+    "@wterm/ghostty": "0.6.1"
   }
 }

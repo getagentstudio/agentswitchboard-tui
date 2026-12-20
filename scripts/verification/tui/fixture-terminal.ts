@@ -1,3 +1,12 @@
+import { encodeBracketedPaste, encodeTerminalKeys } from "./wterm-key-encoder.ts";
+import {
+  checkedDimensions,
+  gridText,
+  snapshotGrid,
+  type GridDimensions,
+  type TerminalResize,
+} from "./wterm-terminal-core.ts";
+import { ManagedPty } from "./wterm-pty-session.ts";
 import { spawnSync } from "node:child_process";
 import {
   closeSync,
@@ -83,7 +92,11 @@ export async function until<Value>(
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-export function startProcess(binary: Executable, argv: readonly string[], log: string): Bun.Subprocess {
+export function startProcess(
+  binary: Executable,
+  argv: readonly string[],
+  log: string,
+): Bun.Subprocess {
   const descriptor = openSync(log, "wx", 0o600);
   try {
     return Bun.spawn([binary.path, ...argv], {
@@ -108,93 +121,123 @@ export async function stopProcess(child: Bun.Subprocess): Promise<void> {
   }
 }
 
-function shellWord(text: string): string {
-  return `'${text.replaceAll("'", "'\\''")}'`;
+interface LaunchOptions {
+  readonly env?: Record<string, string>;
+  readonly columns?: number;
+  readonly rows?: number;
 }
 
 export class TerminalHarness {
-  private readonly socket: string;
-  private readonly tmuxPath: string;
+  private readonly sessions = new Map<Terminal, ManagedPty>();
   private readonly lsofPath: string;
+  private readonly defaults: GridDimensions;
 
   constructor(
     private readonly app: Executable,
     private readonly temporary: string,
     private readonly evidence: string,
+    options: Partial<GridDimensions> = {},
   ) {
-    this.socket = join(temporary, "tmux.sock");
-    const tmux = Bun.which("tmux");
+    this.defaults = checkedDimensions(options.columns ?? 130, options.rows ?? 40);
     const lsof = Bun.which("lsof");
-    if (!tmux || !lsof) throw new Error("tmux and lsof are required");
-    this.tmuxPath = tmux;
+    if (!lsof) throw new Error("lsof is required");
     this.lsofPath = lsof;
-    mkdirSync(evidence, { mode: 0o700 });
-    this.tmux("new-session", "-d", "-s", "fixture", "-x", "130", "-y", "40", "read keep");
+    mkdirSync(evidence, { recursive: true, mode: 0o700 });
+  }
+
+  private session(terminal: Terminal): ManagedPty {
+    const session = this.sessions.get(terminal);
+    if (!session) throw new Error("Unknown or stopped terminal: " + terminal.name);
+    return session;
   }
 
   launch(name: string, socket: string, extraArgs: readonly string[] = []): Terminal {
-    const pane = `fixture:${name}`;
-    const traceFile = join(this.evidence, `${name}.jsonl`);
-    const exitFile = join(this.evidence, `${name}.exit`);
-    const invoke = [
-      "/usr/bin/env",
-      "-i",
-      `HOME=${this.temporary}`,
-      `TMPDIR=${this.temporary}`,
-      "PATH=/usr/bin:/bin",
-      "TERM=xterm-256color",
+    return this.launchCommand(name, [
       this.app.path,
       "--gateway-socket",
       socket,
       "--session",
       "ses_fixture",
       "--trace",
-      traceFile,
+      join(this.evidence, name + ".jsonl"),
       ...extraArgs,
-    ]
-      .map(shellWord)
-      .join(" ");
-    this.tmux(
-      "new-window",
-      "-d",
-      "-t",
-      "fixture",
-      "-n",
-      name,
-      `${invoke}; printf '%s\\n' "$?" > ${shellWord(exitFile)}; read keep`,
-    );
-    return { name, pane, traceFile, exitFile };
+    ]);
   }
 
   launchRelay(name: string, relay: string, socket: string, home: string): Terminal {
-    const traceFile = join(this.evidence, name + ".jsonl");
-    const exitFile = join(this.evidence, name + ".exit");
-    this.tmux(
-      "new-window",
-      "-d",
-      "-t",
-      "fixture",
-      "-n",
+    return this.launchCommand(
       name,
-      "/usr/bin/env",
-      "-i",
-      "PATH=/usr/bin:/bin",
-      "HOME=" + home,
-      "TERM=xterm-256color",
-      relay,
-      socket,
-      this.app.path,
-      home,
-      traceFile,
+      [relay, socket, this.app.path, home, join(this.evidence, name + ".jsonl")],
+      {
+        env: { PATH: "/usr/bin:/bin", HOME: home, TERM: "xterm-256color" },
+      },
     );
-    return { name, pane: "fixture:" + name, traceFile, exitFile };
+  }
+
+  launchCommand(name: string, argv: readonly string[], options: LaunchOptions = {}): Terminal {
+    const initial = checkedDimensions(
+      options.columns ?? this.defaults.columns,
+      options.rows ?? this.defaults.rows,
+    );
+    const env = options.env ?? {
+      HOME: this.temporary,
+      TMPDIR: this.temporary,
+      PATH: "/usr/bin:/bin",
+      TERM: "xterm-256color",
+    };
+    const terminal = {
+      name,
+      pane: "fixture:" + name,
+      traceFile: join(this.evidence, name + ".jsonl"),
+      exitFile: join(this.evidence, name + ".exit"),
+    };
+    this.sessions.set(
+      terminal,
+      new ManagedPty({ argv, env, initial, exitFile: terminal.exitFile }),
+    );
+    return terminal;
+  }
+
+  async ready(terminal: Terminal): Promise<void> {
+    await this.session(terminal).corePromise;
   }
 
   sendKeys(terminal: Terminal, ...keys: string[]): void {
-    this.tmux("send-keys", "-t", terminal.pane, ...keys);
+    const session = this.session(terminal);
+    session.pty.write(encodeTerminalKeys(keys, { cursorKeysApp: session.core?.cursorKeysApp() }));
+  }
+
+  paste(terminal: Terminal, text: string): void {
+    const session = this.session(terminal);
+    session.pty.write(encodeBracketedPaste(text, session.core?.bracketedPaste() ?? true));
+  }
+
+  resize(terminal: Terminal, columns: number, rows: number): void {
+    this.session(terminal).resize(checkedDimensions(columns, rows));
+  }
+
+  dimensions(terminal: Terminal): GridDimensions {
+    return { ...this.session(terminal).current };
+  }
+
+  initialDimensions(terminal: Terminal): GridDimensions {
+    return { ...this.session(terminal).initial };
+  }
+
+  rawBytes(terminal: Terminal): Uint8Array {
+    return this.session(terminal).rawBytes();
+  }
+
+  resizeHistory(terminal: Terminal): readonly TerminalResize[] {
+    return this.session(terminal).resizes.map((entry) => ({ ...entry }));
+  }
+
+  usingAltScreen(terminal: Terminal): boolean {
+    return this.session(terminal).core?.usingAltScreen() === true;
   }
 
   async visible(terminal: Terminal, label: string, ...required: string[]): Promise<string> {
+    await this.ready(terminal);
     try {
       const screen = await until(label, (): string | undefined => {
         const visible = this.screen(terminal);
@@ -213,22 +256,32 @@ export class TerminalHarness {
   }
 
   screen(terminal: Terminal): string {
-    return this.tmux("capture-pane", "-p", "-t", terminal.pane);
+    const core = this.session(terminal).core;
+    return core ? gridText(snapshotGrid(core)) : "";
   }
 
-  async exited(terminal: Terminal, expected: number): Promise<void> {
-    const exit = await until("terminal exit", (): string | undefined =>
-      existsSync(terminal.exitFile) ? readFileSync(terminal.exitFile, "utf8").trim() : undefined,
+  async exited(
+    terminal: Terminal,
+    expected: number,
+    options: { readonly requireProfileClosed?: boolean } = {},
+  ): Promise<void> {
+    const session = this.session(terminal);
+    await until(
+      "terminal exit",
+      () => session.proc.exitCode ?? session.proc.signalCode ?? undefined,
     );
-    must(Number(exit) === expected, `Unexpected terminal exit ${terminal.name}: ${exit}`);
-    must(
-      appTrace(terminal).some((event) => event.kind === "profile-closed"),
-      "App profile did not close",
-    );
+    const exit = await session.exitReceipt;
+    must(exit === expected, `Unexpected terminal exit ${terminal.name}: ${exit}`);
+    if (options.requireProfileClosed !== false) {
+      must(
+        appTrace(terminal).some((event) => event.kind === "profile-closed"),
+        "App profile did not close",
+      );
+    }
   }
 
   async detach(terminal: Terminal): Promise<void> {
-    this.tmux("send-keys", "-t", terminal.pane, "C-c");
+    this.sendKeys(terminal, "C-c");
     await this.exited(terminal, 0);
   }
 
@@ -237,16 +290,16 @@ export class TerminalHarness {
       encoding: "utf8",
       timeout: 4_000,
     });
-    must(image.status === 0 && image.stdout.split("\n").includes(`n${binary.path}`), "Wrong process image");
+    must(
+      image.status === 0 && image.stdout.split("\n").includes(`n${binary.path}`),
+      "Wrong process image",
+    );
   }
 
   verifyRunning(terminal: Terminal): number {
     const entry = appTrace(terminal)[0];
     if (!entry) throw new Error("No app launch receipt");
-    must(
-      this.tmux("display-message", "-p", "-t", terminal.pane, "#{alternate_on}").trim() === "1",
-      "No alternate screen",
-    );
+    must(this.usingAltScreen(terminal), "No alternate screen");
     this.verifyImage(entry.pid, this.app);
     must(
       appTrace(terminal).every((event) => event.pid === entry.pid),
@@ -260,16 +313,8 @@ export class TerminalHarness {
   }
 
   stop(): void {
-    this.tmux("kill-server");
-  }
-
-  private tmux(...args: string[]): string {
-    const reply = spawnSync(this.tmuxPath, ["-f", "/dev/null", "-S", this.socket, ...args], {
-      encoding: "utf8",
-      timeout: 4_000,
-    });
-    if (reply.status !== 0) throw new Error(`tmux ${args.join(" ")}: ${reply.error ?? reply.stderr}`);
-    return reply.stdout;
+    for (const session of this.sessions.values()) session.stop();
+    this.sessions.clear();
   }
 }
 
