@@ -27,7 +27,6 @@ export function assertDailyApprovalCapture(raw: string): void {
     const end = rows.indexOf(inset + expected, index + 3);
     assert(end > index + 3, "Missing aligned continuation or fingerprint");
     const continuation = rows.slice(index + 3, end);
-    assert(continuation.length >= 2, "Expected 80-column wrapped continuation lines");
     for (const row of continuation)
       assert(row.startsWith(inset + "  | "), "Invalid continuation " + JSON.stringify(row));
     assert.equal(

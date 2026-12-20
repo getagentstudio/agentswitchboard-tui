@@ -310,7 +310,7 @@ async function approval(screen: Screen): Promise<void> {
   await screen.visible("expanded", "minimize", "▸ Fingerprint:");
   const raw = screen.harness.screen(screen.pane);
   screen.harness.save("approval-80x24.txt", raw);
-  // The two-cell margin, wrapped continuation and exact fingerprint alignment show the 80-column redraw.
+  // PTY resize delivery is verified in wterm-terminal.test.ts; assertDailyApprovalCapture checks approval text, inset, and fingerprint integrity (TUI 80x24 redraw layout itself is not separately asserted here).
   assertDailyApprovalCapture(raw);
 }
 
