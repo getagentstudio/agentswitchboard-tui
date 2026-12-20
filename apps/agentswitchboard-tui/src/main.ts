@@ -155,9 +155,20 @@ async function main(): Promise<void> {
   }
 }
 
+async function flushRedirectedOutput(stream: NodeJS.WriteStream): Promise<void> {
+  if (stream.isTTY || stream.writableEnded || stream.destroyed) return;
+  await new Promise<void>((resolve) => stream.end(() => resolve()));
+}
+
+let exitCode = 0;
 try {
   await main();
+  if (typeof process.exitCode === "number") exitCode = process.exitCode;
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-  process.exitCode = 1;
+  exitCode = 1;
 }
+
+// Renderer workers can outlive the profile. Drain pipe output before exiting the CLI.
+await Promise.all([flushRedirectedOutput(process.stdout), flushRedirectedOutput(process.stderr)]);
+process.exit(exitCode);

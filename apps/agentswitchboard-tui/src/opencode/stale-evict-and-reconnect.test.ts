@@ -15,6 +15,7 @@ import { renderSessionGate } from "#app/opencode/render-session-gate";
 import { switchboardPluginRpcContract } from "#app/plugins/generated-plugin-contract";
 import { SearchController, startFreshFirstLoad } from "#app/plugins/search-plugin";
 import { attachStage1PluginWithHandle, type PluginHostContext } from "#app/plugins/switchboard-stage1/plugin-logic";
+import { staleReasonEvicts } from "#app/plugins/switchboard-stage1/stale-reasons";
 import {
   isPluginFocusResponse, isPluginStaleEvent, isPluginStatusResponse,
 } from "#app/plugins/switchboard-stage1/plugin-wire-guards";
@@ -47,7 +48,10 @@ class TabScreen {
   readonly echoRows = new PromptEchoRows();
   readonly events = new OpenCodeStream(() => {}, { directory }, [], { clock: this.clock, echoRows: this.echoRows });
   readonly records: GatewayRecord[] = [];
-  readonly pages = fakeGatewayPages(this.records);
+  pageBarrier?: Promise<void>;
+  checkBarrier?: Promise<void>;
+  answerBarrier?: Promise<void>;
+  readonly pages = fakeGatewayPages(this.records, { beforeReply: () => this.pageBarrier });
   readonly traces: Readonly<Record<string, unknown>>[] = [];
   readonly acks: Record<string, unknown>[] = [];
   readonly stale: string[] = [];
@@ -134,8 +138,13 @@ class TabScreen {
       this.acks.push(input);
       return Schema.decodeUnknownSync(PluginWitnessAckResponse)(await this.client.witnessAck(input));
     },
-    witnessAnswer: async (input) =>
-      Schema.decodeUnknownSync(PluginWitnessAnswerResponse)(await this.client.witnessAnswer(input)),
+    witnessAnswer: async (input) => {
+      if (input.groupId === "F3" && this.answerBarrier) {
+        this.trace({ kind: "answer-held", matched: input.matched });
+        await this.answerBarrier;
+      }
+      return Schema.decodeUnknownSync(PluginWitnessAnswerResponse)(await this.client.witnessAnswer(input));
+    },
     openHit: async (input) => {
       const reply = await this.client.openHit(input);
       if (typeof reply === "object" && reply && "outcome" in reply) {
@@ -214,6 +223,7 @@ class TabScreen {
         if (event.type === "rpc.switchboard.stage1.stale" && isPluginStaleEvent(event.data)) {
           this.stale.push(event.data.reason);
         }
+        if (event.type === "rpc.switchboard.stage1.witnessCheck" && this.checkBarrier) await this.checkBarrier;
         this.listeners.get(event.type)?.(event);
       }
     } catch (error) {
@@ -405,6 +415,46 @@ for (const stale of [false, true]) {
     expect(screen.mismatches()).toBe(0);
   });
 }
+
+test("V14 a search armed during F3 waits for its witness answer before evicting for F4", async () => {
+  using screen = new TabScreen({ count: 600 });
+  await screen.openTwoPages();
+  const page = Promise.withResolvers<void>();
+  const check = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  screen.pageBarrier = page.promise;
+  screen.checkBarrier = check.promise;
+  screen.answerBarrier = answer.promise;
+  screen.session.message.invalidate(B);
+  const refresh = screen.session.message.sync(B);
+  await screen.until(() => screen.pages.calls.length === 3);
+  const opening = screen.openHit(100);
+  await screen.until(() => screen.search.open.kind === "opening");
+  page.resolve();
+  await refresh;
+  await screen.clock.tick(0);
+  check.resolve();
+  await screen.until(() => screen.traces.some((event) => event.kind === "answer-held"));
+  expect(screen.traces.find((event) => event.kind === "answer-held")?.matched).toBe(true);
+  expect(screen.ids()).toEqual(rowIds(561, 600));
+  expect(screen.acks).toHaveLength(3);
+  screen.answerBarrier = undefined;
+  answer.resolve();
+  await opening;
+
+  expect(screen.answers().slice(2)).toMatchObject([
+    { groupId: "F3", matched: true, accepted: true },
+    { groupId: "F4", matched: true, accepted: true },
+  ]);
+  expect(screen.pages.calls.slice(2).map((call) => call.selector.kind)).toEqual(["newest", "newestThroughHit"]);
+  expect(screen.gate.getGeneration()).toBe(1);
+  expect(screen.mismatches()).toBe(0);
+  expect(screen.ids()).toEqual(rowIds(501, 600));
+});
+
+test("an unknown wire reason never evicts the transcript", () => {
+  expect(staleReasonEvicts("unknown-wire-reason")).toBe(false);
+});
 
 test("A30 the first eviction without session.evict parks the tab without retries", async () => {
   using screen = new TabScreen({ withoutEvict: true });
