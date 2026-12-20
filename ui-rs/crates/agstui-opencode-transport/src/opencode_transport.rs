@@ -1,0 +1,285 @@
+use crate::{
+    SearchJump,
+    opencode_route_table::{Route, json_response, refusal, route},
+};
+use adapter_api::{
+    client::Auth,
+    transport::{BoxFuture, Request, Response, Transport},
+};
+use agentstudio_gateway_contract::{
+    session_contract::SessionRef, session_list_wire::ListedSession,
+};
+use agentstudio_link_core::LinkClock;
+use agstui_driving_core::{
+    DriveEffect, DriveEvent, DrivingCore, GatewayBackendPort, SessionListViewState, run_with_budget,
+};
+use agstui_projection::{ProjectionLimits, SanitizedText, SessionProjection};
+use bytes::Bytes;
+use serde_json::{Value, json};
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicU64, Ordering},
+};
+use tokio::sync::{broadcast, watch};
+use url::Url;
+
+pub(crate) struct Attachment {
+    pub target: SessionRef,
+    pub projection: SessionProjection,
+    pub cursor: Option<String>,
+    pub jump: Option<SearchJump>,
+}
+
+#[derive(Default)]
+pub(crate) struct Screen {
+    pub core: DrivingCore,
+    pub attachment: Option<Attachment>,
+    pub generation: u64,
+    pub focused: Option<SessionRef>,
+}
+#[derive(Clone)]
+pub struct SwitchboardTransport {
+    pub(crate) backend: Arc<dyn GatewayBackendPort>,
+    pub(crate) clock: Arc<dyn LinkClock>,
+    pub(crate) next_id: Arc<dyn Fn() -> String + Send + Sync>,
+    pub(crate) limits: ProjectionLimits,
+    pub(crate) screen: Arc<Mutex<Screen>>,
+    pub(crate) events: broadcast::Sender<Bytes>,
+    pub(crate) attached: watch::Sender<Option<(u64, SessionRef)>>,
+    pub(crate) follow: Arc<tokio::sync::Mutex<()>>,
+    serial: Arc<AtomicU64>,
+    origin: Url,
+}
+
+pub(crate) type Reply = Result<Response, Response>;
+pub(crate) fn session_info(session: &ListedSession) -> Value {
+    json!({
+        "id":session.session_id, "title":SanitizedText::sanitize(&session.title).as_str(),
+        "projectID":"switchboard", "location":{"directory":"/"},
+        "cost":0, "time":{"created":0,"updated":0},
+        "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+    })
+}
+
+impl SwitchboardTransport {
+    /// The desktop composition root supplies a fresh UUIDv7 per command or decision.
+    pub fn new(
+        backend: Arc<dyn GatewayBackendPort>,
+        clock: Arc<dyn LinkClock>,
+        next_id: Arc<dyn Fn() -> String + Send + Sync>,
+        limits: ProjectionLimits,
+    ) -> Result<Self, url::ParseError> {
+        Ok(Self {
+            backend,
+            clock,
+            next_id,
+            limits,
+            screen: Arc::default(),
+            events: broadcast::channel(64).0,
+            attached: watch::channel(None).0,
+            follow: Arc::default(),
+            serial: Arc::default(),
+            origin: Url::parse("http://switchboard.invalid")?,
+        })
+    }
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Screen> {
+        self.screen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    pub fn with_driving_core<T>(&self, read: impl FnOnce(&DrivingCore) -> T) -> T {
+        read(&self.lock().core)
+    }
+    pub fn backend(&self) -> &Arc<dyn GatewayBackendPort> {
+        &self.backend
+    }
+    pub(crate) fn event(&self, kind: &str, data: Value) -> Bytes {
+        let sequence = self.serial.fetch_add(1, Ordering::Relaxed);
+        let mut value = json!({
+            "id":format!("evt_{sequence}"), "type":kind,
+            "created":self.clock.now_unix_ms(), "location":{"directory":"/"}, "data":data
+        });
+        if matches!(
+            kind,
+            "session.created"
+                | "session.message.content.updated"
+                | "session.step.started"
+                | "session.inbox.enqueued"
+                | "session.inbox.delivered"
+        ) && let Some(fields) = value.as_object_mut()
+        {
+            fields.insert(
+                "durable".into(),
+                json!({"aggregateID":data.get("sessionID"),"seq":sequence,"version":1}),
+            );
+        }
+        Bytes::from(format!("data: {value}\n\n"))
+    }
+    pub(crate) fn emit(&self, kind: &str, data: Value) {
+        let _ = self.events.send(self.event(kind, data));
+    }
+    pub(crate) fn listed(&self, id: &str) -> Result<(SessionRef, ListedSession), Response> {
+        let state = self.lock();
+        let SessionListViewState::Loaded { sessions, .. } = state.core.session_list() else {
+            return Err(refusal(409, "session list unavailable"));
+        };
+        let mut matches = sessions.iter().filter(|s| s.session_id == id);
+        let session = matches
+            .next()
+            .ok_or_else(|| refusal(404, "unknown session"))?;
+        if matches.next().is_some() {
+            return Err(refusal(409, "ambiguous session"));
+        }
+        let target = SessionRef {
+            session_id: id.into(),
+            endpoint: session
+                .endpoint
+                .clone()
+                .ok_or_else(|| refusal(409, "missing session endpoint"))?,
+        };
+        if !target.is_valid() {
+            return Err(refusal(400, "invalid session reference"));
+        }
+        Ok((target, session.clone()))
+    }
+    async fn sessions(&self) -> Reply {
+        let Some(DriveEffect::ListSessions {
+            generation,
+            arguments,
+            budget,
+        }) = self
+            .lock()
+            .core
+            .apply(DriveEvent::RequestSessionList {
+                arguments: Default::default(),
+                now_ms: self.clock.now_unix_ms(),
+            })
+            .pop()
+        else {
+            return Err(refusal(409, "list rejected"));
+        };
+        let reply = run_with_budget(
+            self.clock.as_ref(),
+            budget,
+            self.backend.list_sessions(arguments),
+        )
+        .await;
+        let mut state = self.lock();
+        state.core.apply(DriveEvent::SessionListAnswered {
+            generation,
+            reply: reply.map_err(|e| e.to_string()),
+        });
+        let SessionListViewState::Loaded {
+            sessions,
+            partial,
+            generation: current,
+            ..
+        } = state.core.session_list()
+        else {
+            return Err(refusal(502, "session list unavailable"));
+        };
+        if *current != generation {
+            return Err(refusal(409, "superseded list"));
+        }
+        let rows: Vec<_> = sessions.iter().map(session_info).collect();
+        for row in &rows {
+            self.emit(
+                "session.created",
+                json!({
+                    "sessionID":row.get("id"), "projectID":"switchboard",
+                    "location":{"directory":"/"}, "slug":row.get("id"),
+                    "title":row.get("title"), "version":"1"
+                }),
+            );
+        }
+        Ok(json_response(
+            200,
+            json!({"data":rows,"cursor":{},"partial":partial}),
+        ))
+    }
+
+    async fn focus(&self, id: &str) -> Reply {
+        let (target, session) = self.listed(id)?;
+        let Some(DriveEffect::FocusSession { arguments, budget }) = self
+            .lock()
+            .core
+            .apply(DriveEvent::FocusSession {
+                target: target.clone(),
+            })
+            .pop()
+        else {
+            return Err(refusal(409, "focus rejected"));
+        };
+        let switch_number = arguments.switch_number;
+        let result = run_with_budget(
+            self.clock.as_ref(),
+            budget,
+            self.backend.focus_session(arguments),
+        )
+        .await;
+        let accepted = result
+            .as_ref()
+            .is_ok_and(|r| r.accepted && r.current_switch_number == switch_number);
+        let mut state = self.lock();
+        state.core.apply(DriveEvent::FocusAnswered {
+            switch_number,
+            result: result.map_err(|e| e.to_string()),
+        });
+        if !accepted
+            || state.core.active_focus() != Some(&target)
+            || !matches!(state.core.focus_result(), Some(Ok(result)) if result.current_switch_number == switch_number)
+        {
+            return Err(refusal(409, "focus unavailable"));
+        }
+        if state.focused.as_ref() != Some(&target) {
+            self.detach_locked(&mut state);
+            state.focused = Some(target);
+        }
+        Ok(json_response(200, json!({"data":session_info(&session)})))
+    }
+
+    async fn dispatch(&self, request: Request) -> Reply {
+        let body = request.body.as_deref().unwrap_or_default();
+        match route(request.method, request.url.path()) {
+            Route::Static(response) => Ok(response),
+            Route::Events => Ok(self.event_stream()),
+            Route::Sessions => self.sessions().await,
+            Route::Focus(id) => self.focus(id).await,
+            Route::Messages(id) => {
+                let cursor = request
+                    .url
+                    .query_pairs()
+                    .find(|(key, _)| key == "cursor")
+                    .map(|(_, v)| v.into_owned());
+                self.page(id, cursor.as_deref()).await
+            }
+            Route::Prompt(id) => self.command(id, Some(body)).await,
+            Route::Interrupt(id) => self.command(id, None).await,
+            Route::Approvals { form } => self.approvals(form).await,
+            Route::Decision {
+                session,
+                request,
+                form,
+            } => self.decide(session, request, form, body).await,
+        }
+    }
+}
+impl Transport for SwitchboardTransport {
+    fn route(&self, _: Url) -> Url {
+        self.origin.clone()
+    }
+    fn endpoint(&self, _: Url, _: Option<&Auth>) -> (Url, Option<Auth>) {
+        (self.origin.clone(), None)
+    }
+    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
+        Box::pin(async move {
+            Ok(self
+                .dispatch(request)
+                .await
+                .unwrap_or_else(|response| response))
+        })
+    }
+}
+#[cfg(test)]
+#[path = "opencode_transport_test.rs"]
+mod tests;

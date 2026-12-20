@@ -1,0 +1,32 @@
+[package]
+name = "agstui-opencode-transport"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+agstui-projection.workspace = true
+agstui-driving-core.workspace = true
+agentstudio-gateway-contract.workspace = true
+agentstudio-link-core.workspace = true
+adapter-api.workspace = true
+opencode-store.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+agentstudio-test-support.workspace = true
+hegel.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

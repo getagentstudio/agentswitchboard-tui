@@ -1,0 +1,190 @@
+//! Exercise both public adapters with a framed socket and an HTTP peer.
+#![cfg(unix)]
+#[cfg(test)]
+mod relay_fixture;
+mod store_paging;
+
+use agentstudio_gateway_contract::{
+    observation_records::SessionObservation, session_focus_wire::SessionFocusArguments,
+};
+use agstui_driving_core::GatewayBackendPort;
+use futures_util::StreamExt;
+use relay_fixture::{Fixture, target};
+
+#[tokio::test]
+async fn multiplexed_loopback_cancels_only_the_live_observation() {
+    let mut fixture = Fixture::start().await;
+    let backend = &fixture.backend;
+    let session = target("ses_one");
+    let (events, list, focus) = tokio::join!(
+        backend.observe(session.clone()),
+        backend.list_sessions(Default::default()),
+        backend.focus_session(SessionFocusArguments {
+            target: session,
+            switch_number: 9
+        })
+    );
+    assert!(list.unwrap().partial);
+    assert_eq!(focus.unwrap().current_switch_number, 9);
+    let mut stream = events.unwrap();
+    assert!(
+        matches!(stream.next().await.unwrap().unwrap(),SessionObservation::SnapshotEnd(cursor) if cursor.sequence==9007199254740993)
+    );
+    assert!(
+        matches!(stream.next().await.unwrap().unwrap(),SessionObservation::Live{record,..} if record.sequence==9007199254740994)
+    );
+    drop(stream);
+    assert_eq!(
+        fixture.cancelled.recv().await,
+        Some("events_observe".into())
+    );
+    assert_eq!(
+        backend
+            .list_sessions(Default::default())
+            .await
+            .unwrap()
+            .sessions
+            .len(),
+        2
+    );
+    fixture.shutdown().await;
+}
+#[tokio::test]
+async fn page_reply_preserves_raw_router_items() {
+    use agentstudio_gateway_contract::session_read_wire::{
+        PageSelector, ReadPageArguments, ReadPageReply,
+    };
+    let fixture = Fixture::start().await;
+    let reply = fixture
+        .backend
+        .read_page(ReadPageArguments {
+            target: target("ses_one"),
+            selector: PageSelector::Newest,
+            message_limit: 100,
+            max_bytes: 409600,
+        })
+        .await
+        .unwrap();
+    let ReadPageReply::Ok { page, .. } = reply else {
+        panic!("expected a page")
+    };
+    assert_eq!(page.messages.len(), 100);
+    assert!(page.messages[0].items[0].as_str().contains("row 4901"));
+    fixture.shutdown().await;
+}
+#[tokio::test]
+async fn every_driving_tool_uses_its_gateway_contract() {
+    use agentstudio_gateway_contract::{
+        local_approval_wire::{
+            ApprovalDecideArguments, ApprovalDecideReply, GatewayApprovalAnswer,
+            SessionApprovalsArguments, SessionApprovalsReply,
+        },
+        session_command_wire::{
+            SessionBodyRangeArguments, SessionCommandArguments, SessionCommandOutcome,
+            SessionCommandStatusArguments,
+        },
+        session_commands_ext_wire::{
+            SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateRefusalReason,
+            SessionCreateReply,
+        },
+        session_read_wire::{SearchArguments, SearchReply, SearchScope},
+    };
+    use serde_json::json;
+    let fixture = Fixture::start().await;
+    let backend = &fixture.backend;
+    let target = target("ses_one");
+    let uuid = "00000000-0000-7000-8000-000000000001";
+    let search = SearchArguments {
+        scope: SearchScope::Workspace {
+            endpoint: target.endpoint.clone(),
+        },
+        words: "needle".to_owned().try_into().unwrap(),
+        limit: 20,
+    };
+    assert_eq!(
+        backend.search(search).await.unwrap(),
+        SearchReply::Ok {
+            hits: vec![],
+            truncated: true
+        }
+    );
+    let args = |action| SessionCommandArguments {
+        target: target.clone(),
+        request: serde_json::from_value(json!({"requestId":uuid,"action":action})).unwrap(),
+    };
+    let prompt = backend
+        .submit_command(args(
+            json!({"kind":"autoPrompt","parts":[{"kind":"text","text":"hello"}]}),
+        ))
+        .await
+        .unwrap();
+    let stop = backend
+        .interrupt_command(args(json!({"kind":"interruptTurn","targetTurnId":"t"})))
+        .await
+        .unwrap();
+    for result in [prompt, stop] {
+        assert_eq!(result.command_id, uuid);
+        assert_eq!(
+            result.outcome,
+            SessionCommandOutcome::OnRecord {
+                receipt: 9007199254740993
+            }
+        );
+    }
+    let status = backend
+        .command_status(SessionCommandStatusArguments {
+            command_id: uuid.into(),
+            target: target.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(status.outcome, SessionCommandOutcome::UnknownCommand);
+    let range = backend
+        .read_body_range(SessionBodyRangeArguments {
+            command_id: uuid.into(),
+            target: target.clone(),
+            request: serde_json::from_value(json!({"start":10})).unwrap(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(range.outcome, SessionCommandOutcome::Read);
+    assert_eq!(
+        backend
+            .list_approvals(SessionApprovalsArguments {
+                target: target.clone()
+            })
+            .await
+            .unwrap(),
+        SessionApprovalsReply::Unavailable {
+            reason: "offline".into()
+        }
+    );
+    let decision = ApprovalDecideArguments {
+        target: target.clone(),
+        request_id: "req".into(),
+        operation_id: uuid.into(),
+        answer: GatewayApprovalAnswer::Approval { option_id: 7 },
+    };
+    assert_eq!(
+        backend.decide_approval(decision).await.unwrap(),
+        ApprovalDecideReply::SavedDecision {}
+    );
+    let create=serde_json::from_value(json!({"operationId":uuid,"targetMachineId":uuid,"endpoint":target.endpoint,"agentProgram":"codex","workingDirectory":"/","access":"workspaceWrite","mode":"default","workRoots":[],"delegate":false})).unwrap();
+    assert_eq!(
+        backend.create_session(create).await.unwrap(),
+        SessionCreateReply::Refused {
+            reason: SessionCreateRefusalReason::MachineOffline,
+            detail: "offline".into()
+        }
+    );
+    assert_eq!(
+        backend
+            .session_capabilities(SessionCapabilitiesArguments { target })
+            .await
+            .unwrap(),
+        SessionCapabilitiesReply::Unavailable {
+            reason: "offline".into()
+        }
+    );
+    fixture.shutdown().await;
+}

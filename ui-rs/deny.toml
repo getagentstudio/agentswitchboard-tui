@@ -1,0 +1,54 @@
+[graph]
+all-features = true
+
+[advisories]
+# Unmaintained, with no safe upgrade, and reached only through tokio-quiche's
+# `foundations` dependency (D2, D3: stock tokio-quiche, no fork). Revisit
+# when tokio-quiche drops or replaces `foundations`.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono, via tokio-quiche -> foundations -> slog-term; no safe upgrade" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime, via tokio-quiche -> foundations; no safe upgrade" },
+    { id = "RUSTSEC-2024-0320", reason = "yaml-rust, via tokio-quiche -> foundations -> serde_yaml; no safe upgrade" },
+]
+
+[licenses]
+# Every workspace crate is `publish = false`; only dependencies need a license.
+private = { ignore = true }
+allow = [
+    "Apache-2.0",
+    # tokio-quiche, quiche and their sibling crates (octets, qlog,
+    # datagram-socket, task-killswitch): the stock QUIC stack D2/D3 chose.
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0", # webpki-root-certs via rustls-platform-verifier (matches codex-router/deny.toml)
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+# Owner Decision 1b (2A), ADVISOR-LICENSE-STRATEGY-AUDIT.md. UI only.
+# Stock OpenTUI is for development/evaluation. Distribution requires the
+# verified zig build -Dvideo=false artifact and release gates L1–L8.
+exceptions = [
+    { crate = "notify@=8.2.2", allow = ["CC0-1.0"] },
+    { crate = "tree-sitter-clojure-orchard@=0.2.9", allow = ["CC0-1.0"] },
+    { crate = "opentui-sys@=0.9.18", allow = ["LGPL-2.1-or-later"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies between private workspace crates carry no version.
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+allow-git = [
+    # Decision 1b (2A). CI verifies the exact commit in the UI lockfile.
+    "https://github.com/tree-sitter-grammars/tree-sitter-hcl?rev=fad991865fee927dd1de5e172fb3f08ac674d914",
+    # state-machine-core is pinned to an exact revision in Cargo.toml.
+    "https://github.com/agent-collaboration/agent-collaboration",
+]
+unknown-registry = "deny"
+unknown-git = "deny"

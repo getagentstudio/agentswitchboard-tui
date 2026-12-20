@@ -1,0 +1,37 @@
+//! Desktop OpenCode adapter for the inherited launcher relay.
+//!
+//! Drive the future returned by `Fd3MuxClient::new` on the desktop runtime.
+//! Compose `SwitchboardTransport` with the resulting gateway backend, an
+//! injected clock and UUIDv7 source. Install both refusing connectors when
+//! mounting the shell directly. This library starts no discovery worker.
+
+mod approval_forms;
+mod approval_routes;
+mod command_routes;
+mod fd3_gateway_backend;
+mod fd3_http_client;
+mod fd3_mux_client;
+mod fd3_mux_protocol;
+mod gateway_envelope;
+mod gateway_events;
+mod opencode_route_table;
+mod opencode_transport;
+mod projection_pages;
+mod projection_store_bridge;
+mod refusing_connectors;
+mod session_events;
+
+#[cfg(test)]
+#[path = "route_backend_test.rs"]
+mod route_backend;
+
+pub use fd3_gateway_backend::Fd3GatewayBackend;
+pub use fd3_http_client::{Fd3HttpClient, HttpResponse, MAX_HEADER_BYTES, Method};
+pub use fd3_mux_client::{Fd3MuxClient, RelayStream};
+pub use fd3_mux_protocol::{
+    MAX_CHUNK_BYTES, MAX_CONCURRENT_STREAMS, MAX_STREAM_BUFFER_BYTES, RelayError,
+};
+pub use opencode_transport::SwitchboardTransport;
+pub use projection_pages::SearchJump;
+pub use projection_store_bridge::{BridgeError, ProjectionStoreBridge};
+pub use refusing_connectors::{RefusingClientMcpConnector, RefusingPtyConnector};

@@ -120,3 +120,28 @@ jobs:
           pnpm --dir review run lint
           pnpm --dir review run format:check
           pnpm --dir review run test
+
+  rust-ui:
+    name: Rust desktop adapter
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ui-rs
+          shared-key: ci-rust-ui
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny
+      - run: cargo fmt --manifest-path ui-rs/Cargo.toml --all -- --check
+      - run: cargo clippy --manifest-path ui-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
+      - run: cargo nextest run --manifest-path ui-rs/Cargo.toml --workspace --locked
+      - name: UI dependency policy
+        run: |
+          awk '/^source = "git\+.*tree-sitter-hcl/ && !/#fad991865fee927dd1de5e172fb3f08ac674d914"$/ {exit 1}' ui-rs/Cargo.lock
+          cargo deny --manifest-path ui-rs/Cargo.toml check

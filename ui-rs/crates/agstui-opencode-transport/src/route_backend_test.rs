@@ -1,0 +1,241 @@
+use agentstudio_gateway_contract::local_approval_wire::{
+    ApprovalDecideArguments, ApprovalDecideReply, SessionApprovalsArguments, SessionApprovalsReply,
+};
+use agentstudio_gateway_contract::session_command_wire::{
+    SessionBodyRangeArguments, SessionCommandArguments, SessionCommandResult,
+    SessionCommandStatusArguments,
+};
+use agentstudio_gateway_contract::session_commands_ext_wire::{
+    SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
+    SessionCreateReply,
+};
+use agentstudio_gateway_contract::session_contract::SessionRef;
+use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
+use agentstudio_gateway_contract::session_list_wire::{SessionListArguments, SessionListReply};
+use agentstudio_gateway_contract::session_read_wire::{
+    ReadPageArguments, ReadPageReply, SearchArguments, SearchReply,
+};
+use futures_util::future::BoxFuture;
+
+use agentstudio_gateway_contract::observation_records::{
+    Cursor, OrderedRecord, SessionObservation, TranscriptEvent,
+};
+use agstui_driving_core::{BackendError, GatewayBackendPort, ObservationStream};
+use futures_util::{StreamExt, stream};
+use serde_json::json;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Default)]
+pub struct Backend {
+    pub fail: AtomicBool,
+    pub stall: AtomicBool,
+    pub answers: Mutex<Vec<ApprovalDecideArguments>>,
+    pub commands: Mutex<Vec<SessionCommandArguments>>,
+}
+fn offline() -> BackendError {
+    BackendError::Transport {
+        message: "offline".into(),
+    }
+}
+impl Backend {
+    fn record_command(
+        &self,
+        args: SessionCommandArguments,
+        kind: &str,
+    ) -> Result<SessionCommandResult, BackendError> {
+        if args
+            .request
+            .get("action")
+            .and_then(|a| a.get("kind"))
+            .and_then(serde_json::Value::as_str)
+            != Some(kind)
+        {
+            return Err(offline());
+        }
+        let id = args
+            .request
+            .get("requestId")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(offline)?
+            .to_owned();
+        self.commands.lock().map_err(|_| offline())?.push(args);
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(offline());
+        }
+        Ok(SessionCommandResult{
+            command_id:id,
+            outcome:agentstudio_gateway_contract::session_command_wire::SessionCommandOutcome::OnRecord{receipt:1},
+            returned_text:None,
+            router_reply:None
+        })
+    }
+}
+impl GatewayBackendPort for Backend {
+    fn list_sessions(
+        &self,
+        _args: SessionListArguments,
+    ) -> BoxFuture<'_, Result<SessionListReply, BackendError>> {
+        Box::pin(async move {
+            let session = json!({
+                "sessionId":"ses_demo", "machineId":"m", "title":"Demo",
+                "endpoint":{"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"}
+            });
+            Ok(SessionListReply {
+                partial: true,
+                workspace_filter_applied: None,
+                sessions: vec![serde_json::from_value(session).unwrap()],
+            })
+        })
+    }
+    fn read_page(
+        &self,
+        args: ReadPageArguments,
+    ) -> BoxFuture<'_, Result<ReadPageReply, BackendError>> {
+        Box::pin(async move {
+            let page = json!({
+                "messages":[],"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"},
+                "pinId":"test","asOf":{"kind":"savedHistory","historyId":"h","event":"0"}
+            });
+            Ok(ReadPageReply::Ok {
+                target: args.target,
+                page: serde_json::from_value(page).unwrap(),
+            })
+        })
+    }
+    fn search(&self, _args: SearchArguments) -> BoxFuture<'_, Result<SearchReply, BackendError>> {
+        Box::pin(async move { Err(offline()) })
+    }
+    fn focus_session(
+        &self,
+        args: SessionFocusArguments,
+    ) -> BoxFuture<'_, Result<SessionFocusResult, BackendError>> {
+        Box::pin(async move {
+            Ok(SessionFocusResult {
+                accepted: true,
+                current_switch_number: args.switch_number,
+            })
+        })
+    }
+    fn submit_command(
+        &self,
+        args: SessionCommandArguments,
+    ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
+        Box::pin(async move { self.record_command(args, "autoPrompt") })
+    }
+    fn interrupt_command(
+        &self,
+        args: SessionCommandArguments,
+    ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
+        Box::pin(async move {
+            assert_eq!(args.request["action"]["targetTurnId"], "turn-a");
+            self.record_command(args, "interruptTurn")
+        })
+    }
+    fn command_status(
+        &self,
+        _args: SessionCommandStatusArguments,
+    ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
+        Box::pin(async move { Err(offline()) })
+    }
+    fn read_body_range(
+        &self,
+        _args: SessionBodyRangeArguments,
+    ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
+        Box::pin(async move { Err(offline()) })
+    }
+    fn list_approvals(
+        &self,
+        _args: SessionApprovalsArguments,
+    ) -> BoxFuture<'_, Result<SessionApprovalsReply, BackendError>> {
+        Box::pin(async move {
+            let items = json!([
+                {
+                    "kind":"providerApproval","requestId":"per_demo","title":"Read",
+                    "options":[{"id":4,"label":"Once","effect":"allow","lasts":"thisRequest","allowAlways":false}]
+                },
+                {
+                    "kind":"providerQuestion","requestId":"frm_demo","prompt":"Name?",
+                    "fields":[{"kind":"text","fieldId":2,"label":"Name","required":true}]
+                }
+            ]);
+            Ok(SessionApprovalsReply::Ready {
+                items: serde_json::from_value(items).unwrap(),
+            })
+        })
+    }
+    fn decide_approval(
+        &self,
+        args: ApprovalDecideArguments,
+    ) -> BoxFuture<'_, Result<ApprovalDecideReply, BackendError>> {
+        Box::pin(async move {
+            self.answers.lock().unwrap().push(args);
+            if self.stall.load(Ordering::SeqCst) {
+                return std::future::pending().await;
+            }
+            if self.fail.load(Ordering::SeqCst) {
+                Err(offline())
+            } else {
+                Ok(ApprovalDecideReply::SavedDecision {})
+            }
+        })
+    }
+    fn create_session(
+        &self,
+        _args: SessionCreateArguments,
+    ) -> BoxFuture<'_, Result<SessionCreateReply, BackendError>> {
+        Box::pin(async move { Err(offline()) })
+    }
+    fn session_capabilities(
+        &self,
+        _args: SessionCapabilitiesArguments,
+    ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
+        Box::pin(async move { Err(offline()) })
+    }
+    fn observe(&self, _: SessionRef) -> BoxFuture<'_, Result<ObservationStream, BackendError>> {
+        Box::pin(async {
+            let turn = SessionObservation::Live {
+                cursor: Cursor {
+                    epoch: 9,
+                    sequence: 1,
+                },
+                record: OrderedRecord {
+                    sequence: 1,
+                    event: TranscriptEvent::TurnStarted {
+                        turn_id: "turn-a".into(),
+                        input_id: "i".into(),
+                    },
+                },
+            };
+            let item=serde_json::from_str(r#"{"id":"m2","order":"2","firstSeenAtMs":10,"body":{"kind":"user","body":{"kind":"message","sender":"reader","text":{"text":"new text","cut":false}}}}"#).unwrap();
+            let row = SessionObservation::Live {
+                cursor: Cursor {
+                    epoch: 9,
+                    sequence: 2,
+                },
+                record: OrderedRecord {
+                    sequence: 2,
+                    event: TranscriptEvent::SessionItem { item },
+                },
+            };
+            let piece = |value: serde_json::Value| {
+                Ok(SessionObservation::LivePiece {
+                    frame: serde_json::from_str(&value.to_string()).unwrap(),
+                })
+            };
+            let opened = piece(json!({
+                "kind":"openText","ordinal":1,"partRevision":2,"itemId":"m3",
+                "partId":"p","text":{"text":"live","cut":false}
+            }));
+            let added = piece(json!({
+                "kind":"textAddition","ordinal":2,"partRevision":2,"itemId":"m3",
+                "partId":"p","fromByte":4,"text":" text"
+            }));
+            Ok(stream::iter([Ok(turn), Ok(row), opened, added])
+                .chain(stream::pending())
+                .boxed())
+        })
+    }
+}

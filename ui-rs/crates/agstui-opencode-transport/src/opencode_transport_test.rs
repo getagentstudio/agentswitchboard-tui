@@ -1,0 +1,256 @@
+use super::{
+    Arc, AtomicU64, Auth, Ordering, Request, Response, SwitchboardTransport, Transport, Url, Value,
+    json,
+};
+use crate::{RefusingClientMcpConnector, RefusingPtyConnector, route_backend::Backend};
+use adapter_api::{
+    client::Client,
+    client_mcp,
+    generated::{SessionPromptInput, V2Event},
+    pty,
+};
+use agentstudio_test_support::ManualLinkClock;
+use futures_util::StreamExt;
+
+fn setup() -> (SwitchboardTransport, Arc<Backend>) {
+    let backend = Arc::new(Backend::default());
+    let serial = AtomicU64::new(0);
+    let ids = move || {
+        format!(
+            "00000000-0000-7000-8000-{:012x}",
+            serial.fetch_add(1, Ordering::SeqCst)
+        )
+    };
+    (
+        SwitchboardTransport::new(
+            backend.clone(),
+            Arc::new(ManualLinkClock::new()),
+            Arc::new(ids),
+            Default::default(),
+        )
+        .unwrap(),
+        backend,
+    )
+}
+async fn send(t: &SwitchboardTransport, path: &str, input: Option<Value>) -> Response {
+    let method = if input.is_some() { "POST" } else { "GET" };
+    let url = Url::parse(&format!("http://switchboard.invalid/api/{path}")).unwrap();
+    t.send(Request {
+        url,
+        method,
+        headers: vec![],
+        body: input.map(|s| s.to_string().into()),
+    })
+    .await
+    .unwrap()
+}
+async fn get(t: &SwitchboardTransport, path: &str) -> Value {
+    let response = send(t, path, None).await;
+    assert_eq!(response.status, 200, "{path}");
+    serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
+}
+async fn event(response: &mut Response, kind: &str) -> Value {
+    let bytes = response.body.next().await.unwrap().unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    let value: Value = serde_json::from_str(text.strip_prefix("data: ").unwrap().trim()).unwrap();
+    assert_eq!(value["type"], kind);
+    if !kind.starts_with("switchboard.") {
+        assert_eq!(
+            serde_json::from_value::<V2Event>(value.clone())
+                .unwrap()
+                .tag(),
+            kind
+        );
+    }
+    value
+}
+async fn open(t: &SwitchboardTransport) {
+    assert_eq!(get(t, "session").await["partial"], true);
+    assert_eq!(get(t, "session/ses_demo").await["data"]["id"], "ses_demo");
+    assert_eq!(get(t, "session/ses_demo/message").await["data"], json!([]));
+}
+
+#[tokio::test]
+async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {
+    let (t, _) = setup();
+    let url = Url::parse("https://example.org/pty?auth_token=ignored").unwrap();
+    let (origin, auth) = t.endpoint(url.clone(), Some(&Auth::password("unused")));
+    assert_eq!(origin.as_str(), "http://switchboard.invalid/");
+    assert!(auth.is_none());
+    assert_eq!(t.route(url.clone()), origin);
+    assert!(
+        client_mcp::Connector::open(&RefusingClientMcpConnector, url.clone(), vec![])
+            .await
+            .is_err()
+    );
+    assert!(
+        pty::Connector::open(&RefusingPtyConnector, url)
+            .await
+            .is_err()
+    );
+    let client = Client::with_transport(origin.as_str(), Arc::new(t.clone())).unwrap();
+    assert_eq!(
+        client
+            .server_info()
+            .await
+            .unwrap()
+            .capabilities
+            .unwrap()
+            .persistent_pty,
+        Some(false)
+    );
+    client.location_get(&Default::default()).await.unwrap();
+    client.agent_list(&Default::default()).await.unwrap();
+    client.model_list(&Default::default()).await.unwrap();
+    client.command_list(&Default::default()).await.unwrap();
+    client.config_get(&Default::default()).await.unwrap();
+    client.provider_list(&Default::default()).await.unwrap();
+    client.project_list(&Default::default()).await.unwrap();
+    client.vcs_get(&Default::default()).await.unwrap();
+    client.plugin_list(&Default::default()).await.unwrap();
+    client.skill_list(&Default::default()).await.unwrap();
+    client.shell_list(&Default::default()).await.unwrap();
+    client.mcp_list(&Default::default()).await.unwrap();
+    client
+        .mcp_resource_catalog(&Default::default())
+        .await
+        .unwrap();
+    client.reference_list(&Default::default()).await.unwrap();
+    client.integration_list(&Default::default()).await.unwrap();
+    client
+        .experimental_job_list(&Default::default())
+        .await
+        .unwrap();
+    client.session_active().await.unwrap();
+    client
+        .session_inbox_list(&adapter_api::generated::SessionInboxListInput {
+            session_id: "ses_demo".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        send(&t, "rpc/opencode.goal/get", Some(json!({})))
+            .await
+            .status,
+        200
+    );
+    for (path, status) in [
+        ("pty/ticket", 403),
+        ("session/ses_demo/model", 501),
+        ("session/ses_demo/surprise", 404),
+    ] {
+        assert_eq!(send(&t, path, Some(json!({}))).await.status, status);
+    }
+}
+
+#[tokio::test]
+async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
+    let (t, backend) = setup();
+    let mut events = send(&t, "event", None).await;
+    event(&mut events, "server.connected").await;
+    open(&t).await;
+    event(&mut events, "session.created").await;
+    event(&mut events, "switchboard.turn.changed").await;
+    let item = event(&mut events, "session.inbox.enqueued").await;
+    assert_eq!(item["data"]["item"]["payload"]["text"], "new text");
+    let delivered = event(&mut events, "session.inbox.delivered").await;
+    assert_eq!(delivered["data"]["inboxID"], "saved:h:item:m2");
+    assert_eq!(
+        event(&mut events, "session.text.delta").await["data"]["delta"],
+        "live"
+    );
+    assert_eq!(
+        event(&mut events, "session.text.delta").await["data"]["delta"],
+        " text"
+    );
+    assert_eq!(
+        get(&t, "permission/request").await["data"][0]["id"],
+        "per_demo"
+    );
+    event(&mut events, "permission.asked").await;
+    assert_eq!(get(&t, "form").await["data"][0]["id"], "frm_demo");
+    event(&mut events, "form.created").await;
+    let permission = "session/ses_demo/permission/per_demo/reply";
+    let form = "session/ses_demo/form/frm_demo/reply";
+    let once = json!({"decision":"once"});
+    assert_eq!(
+        send(&t, permission, Some(json!({"decision":"always"})))
+            .await
+            .status,
+        400
+    );
+    assert!(backend.answers.lock().unwrap().is_empty());
+    backend.fail.store(true, Ordering::SeqCst);
+    for (path, input) in [
+        ("session/ses_demo/prompt", json!({"text":"draft"})),
+        ("session/ses_demo/abort", json!({})),
+        (permission, once.clone()),
+        (form, json!({"answer":{"2":"test"}})),
+    ] {
+        assert_eq!(send(&t, path, Some(input)).await.status, 502, "{path}");
+    }
+    assert_eq!(backend.commands.lock().unwrap().len(), 2);
+    assert_eq!(t.with_driving_core(|c| c.pending_decisions().len()), 2);
+    backend.fail.store(false, Ordering::SeqCst);
+    assert_eq!(send(&t, permission, Some(once)).await.status, 204);
+    event(&mut events, "permission.replied").await;
+    assert_eq!(
+        send(&t, form, Some(json!({"answer":{"2":"test"}})))
+            .await
+            .status,
+        204
+    );
+    event(&mut events, "form.replied").await;
+    {
+        let answers = backend.answers.lock().unwrap();
+        assert_eq!(answers.len(), 4);
+        assert_eq!(answers[0], answers[2]);
+        assert_eq!(answers[1], answers[3]);
+        assert_ne!(answers[0].operation_id, answers[1].operation_id);
+    }
+    let client = Client::with_transport("http://switchboard.invalid", Arc::new(t)).unwrap();
+    let prompt = SessionPromptInput {
+        session_id: "ses_demo".into(),
+        text: "sent".into(),
+        ..Default::default()
+    };
+    let reply = client.session_prompt(&prompt).await.unwrap();
+    assert_eq!(reply.payload.text, "sent");
+    assert_eq!(
+        backend.commands.lock().unwrap()[2].request["action"]["parts"][0]["text"],
+        "sent"
+    );
+}
+#[tokio::test]
+async fn one_decision_keeps_its_operation_id_across_timeout_and_cancellation() {
+    use std::time::Duration;
+    let (mut transport, backend) = setup();
+    let clock = Arc::new(ManualLinkClock::new());
+    transport.clock = clock.clone();
+    open(&transport).await;
+    get(&transport, "permission/request").await;
+    backend.stall.store(true, Ordering::SeqCst);
+    let answer = || {
+        send(
+            &transport,
+            "session/ses_demo/permission/per_demo/reply",
+            Some(json!({"decision":"once"})),
+        )
+    };
+    let mut attempt = Box::pin(answer());
+    assert!(futures_util::poll!(&mut attempt).is_pending());
+    clock.advance(Duration::from_secs(64));
+    assert!(futures_util::poll!(&mut attempt).is_pending());
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(attempt.await.status, 502);
+    let mut retry = Box::pin(answer());
+    assert!(futures_util::poll!(&mut retry).is_pending());
+    assert_eq!(answer().await.status, 409);
+    drop(retry);
+    backend.stall.store(false, Ordering::SeqCst);
+    assert_eq!(answer().await.status, 204);
+    assert_eq!(answer().await.status, 404);
+    let attempts = backend.answers.lock().unwrap();
+    assert_eq!(attempts.len(), 3);
+    assert!(attempts.iter().all(|args| args == &attempts[0]));
+}
