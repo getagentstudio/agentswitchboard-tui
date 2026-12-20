@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Drive compiled agstui in private tmux panes from the repository root.
+ * Drive compiled agstui in direct PTY terminals (@wterm 0.6.1) from the repository root.
  * bun scripts/verification/tui/verify-reliability-journeys.ts --mode all --output <new absolute dir>
  * Checks queued prompt order and witnesses, three saved approvals and eleven sequential attaches.
  * See --help for prerequisites, fixture and external targets, binary pins and evidence.
@@ -25,7 +25,7 @@ const usage = `bun scripts/verification/tui/verify-reliability-journeys.ts [--mo
       Use an existing private gateway for J6 only. Its process and logs remain external.
   --no-sign   UNQUALIFIED RUN for sandbox apparatus only. Never launch unsigned builds on macOS.
   --help      show usage
-Requires Bun, tmux, lsof, vendor dependencies and Developer ID signing.
+Requires Bun, lsof, vendor dependencies and Developer ID signing.
 Missing required binaries are built locally (Cargo with cargo-gc for fixture gateway).
 Omit --output to discard temporary evidence. PASS lines and exit 0 require every selected check.`;
 
