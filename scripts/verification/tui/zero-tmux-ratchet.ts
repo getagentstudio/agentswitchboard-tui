@@ -18,7 +18,7 @@ export function findForbiddenTmuxMatches(
   content: string,
 ): readonly TmuxViolation[] {
   if (ratchetFiles.has(relativePath)) return [];
-  const product = /^(apps|packages)\//.test(relativePath);
+  const product = /^(apps|packages|crates)\//.test(relativePath);
   const violations: TmuxViolation[] = [];
   for (const [index, text] of content.split(/\r?\n/).entries()) {
     if (!/tmux/i.test(text)) continue;
@@ -46,6 +46,7 @@ export function scanRepositoryForTmux(repoRoot: string): readonly TmuxViolation[
       }
     }
   }
-  for (const directory of ["scripts", "packages", "apps", ".github"]) visitDirectory(directory);
+  for (const directory of ["scripts", "packages", "apps", "crates", ".github"])
+    visitDirectory(directory);
   return violations;
 }

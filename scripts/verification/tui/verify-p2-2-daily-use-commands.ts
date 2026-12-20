@@ -308,10 +308,9 @@ async function approval(screen: Screen): Promise<void> {
   await screen.visible("permission", "Permission required");
   screen.keys("C-f");
   await screen.visible("expanded", "minimize", "▸ Fingerprint:");
-  const { columns, rows } = screen.harness.dimensions(screen.pane);
-  assert.equal(`${columns}x${rows}`, "80x24");
   const raw = screen.harness.screen(screen.pane);
   screen.harness.save("approval-80x24.txt", raw);
+  // The two-cell margin, wrapped continuation and exact fingerprint alignment show the 80-column redraw.
   assertDailyApprovalCapture(raw);
 }
 

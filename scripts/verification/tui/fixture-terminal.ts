@@ -129,7 +129,6 @@ interface LaunchOptions {
 
 export class TerminalHarness {
   private readonly sessions = new Map<Terminal, ManagedPty>();
-  private readonly lsofPath: string;
   private readonly defaults: GridDimensions;
 
   constructor(
@@ -139,9 +138,6 @@ export class TerminalHarness {
     options: Partial<GridDimensions> = {},
   ) {
     this.defaults = checkedDimensions(options.columns ?? 130, options.rows ?? 40);
-    const lsof = Bun.which("lsof");
-    if (!lsof) throw new Error("lsof is required");
-    this.lsofPath = lsof;
     mkdirSync(evidence, { recursive: true, mode: 0o700 });
   }
 
@@ -217,7 +213,9 @@ export class TerminalHarness {
   }
 
   dimensions(terminal: Terminal): GridDimensions {
-    return { ...this.session(terminal).current };
+    const session = this.session(terminal);
+    const core = session.core;
+    return core ? { columns: core.getCols(), rows: core.getRows() } : { ...session.current };
   }
 
   initialDimensions(terminal: Terminal): GridDimensions {
@@ -286,7 +284,9 @@ export class TerminalHarness {
   }
 
   verifyImage(pid: number, binary: Executable): void {
-    const image = spawnSync(this.lsofPath, ["-nP", "-a", "-p", String(pid), "-d", "txt", "-Fn"], {
+    const lsofPath = Bun.which("lsof", { PATH: process.env.PATH ?? "" });
+    if (!lsofPath) throw new Error("lsof is required");
+    const image = spawnSync(lsofPath, ["-nP", "-a", "-p", String(pid), "-d", "txt", "-Fn"], {
       encoding: "utf8",
       timeout: 4_000,
     });

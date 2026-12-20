@@ -37,6 +37,16 @@ test("approval capture checks both text insets and refuses whitespace shifts, sp
     expect(() => assertDailyApprovalCapture(bad)).toThrow();
 });
 
+test("approval capture rejects an unwrapped continuation from a wide terminal", () => {
+  const { raw } = approvalPanel();
+  const prefix = "  ┃      " + "  | ";
+  const wrapped = prefix + "x".repeat(57) + "\n" + prefix + "x".repeat(15);
+  const unwrapped = raw.replace(wrapped, prefix + "x".repeat(72));
+  expect(() => assertDailyApprovalCapture(unwrapped)).toThrow(
+    "Expected 80-column wrapped continuation lines",
+  );
+});
+
 test("the 80x24 terminal preserves approval insets and exact continuation text", async () => {
   const core = await createTerminalCore(80, 24);
   try {

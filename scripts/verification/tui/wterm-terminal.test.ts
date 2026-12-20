@@ -137,6 +137,21 @@ function openHarness(directory: string): TerminalHarness {
   });
 }
 
+test("only process image verification requires lsof", () => {
+  const directory = mkdtempSync(join(tmpdir(), "no-lsof-"));
+  const originalPath = process.env.PATH;
+  const app = { path: "/bin/sh", sha256: "0".repeat(64) };
+  try {
+    process.env.PATH = "";
+    const harness = new TerminalHarness(app, directory, directory);
+    expect(() => harness.verifyImage(process.pid, app)).toThrow("lsof is required");
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("direct launches keep the default viewport and pass fixture and relay arguments literally", async () => {
   const directory = mkdtempSync(join(tmpdir(), "launch-"));
   const app = { path: "/bin/echo", sha256: "0".repeat(64) };
