@@ -11,7 +11,7 @@ use agentstudio_gateway_contract::session_command_wire::{
 };
 use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::generators as gs;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::VecDeque;
 
 const REQUIRED: &[&str] = &[
@@ -25,6 +25,8 @@ const REQUIRED: &[&str] = &[
     "double poll after reply first",
     "wire poll policy",
     "status refused",
+    "status pollable",
+    "status answered",
     "late failure",
     "detach",
     "range",
@@ -134,23 +136,46 @@ fn submit(id: &'static str, turn: Option<String>) -> Step {
     })
 }
 
-fn poll() -> Step {
-    Step::new(E::PollUnknownCommands { target: target() }, "poll", |m| {
-        m.commands.get_mut("p").unwrap().lifecycle = Life::Wire(Outcome::CheckingStatus);
+fn expected_poll(id: &'static str, rule: ReplyRule, label: &'static str) -> Step {
+    let event = E::PollUnknownCommands { target: target() };
+    if rule != ReplyRule::Poll {
+        return Step::ignored(event, label);
+    }
+    Step::new(event, label, move |m| {
+        m.commands.get_mut(id).unwrap().lifecycle = Life::Wire(Outcome::CheckingStatus);
     })
     .emits(Fx::CheckCommandStatus {
         arguments: SessionCommandStatusArguments {
             target: target(),
-            command_id: "p".into(),
+            command_id: id.into(),
         },
         budget: COMMAND,
     })
 }
 
+fn status_answer(id: &'static str, outcome: Outcome, payload: Value, label: &'static str) -> Step {
+    let mut reply = result(id, outcome.clone());
+    reply.router_reply = Some(payload.clone());
+    Step::new(
+        E::CommandAnswered {
+            target: target(),
+            origin: Origin::StatusCheck,
+            result: reply,
+        },
+        label,
+        move |m| {
+            let command = m.commands.get_mut(id).unwrap();
+            command.lifecycle = Life::Wire(outcome);
+            command.router_reply = Some(payload);
+        },
+    )
+}
+
 struct PollRace {
     late: u8,
     failure_first: bool,
-    status_failed: bool,
+    status_kind: u8,
+    pollable_index: usize,
 }
 
 fn failure(origin: Origin) -> E {
@@ -163,7 +188,7 @@ fn failure(origin: Origin) -> E {
 }
 
 fn race_poll(steps: &mut VecDeque<Step>, race: PollRace) {
-    steps.push_back(poll());
+    steps.push_back(expected_poll("p", ReplyRule::Poll, "poll"));
     let (outcome, label) = match race.late {
         0 => (
             Outcome::Unknown {
@@ -199,10 +224,9 @@ fn race_poll(steps: &mut VecDeque<Step>, race: PollRace) {
             "double poll after reply first"
         },
     ));
-    let (event, label, cause) = if race.status_failed {
-        (failure(Origin::StatusCheck), "status failed", "lost")
-    } else {
-        (
+    let (event, label, cause) = match race.status_kind {
+        0 => (failure(Origin::StatusCheck), "status failed", "lost"),
+        1 => (
             E::CommandAnswered {
                 target: target(),
                 origin: Origin::StatusCheck,
@@ -210,7 +234,21 @@ fn race_poll(steps: &mut VecDeque<Step>, race: PollRace) {
             },
             "status refused",
             "status check not taken: NoRoom",
-        )
+        ),
+        _ => {
+            let (_, outcome, _) = outcomes()
+                .into_iter()
+                .filter(|(_, _, rule)| *rule == ReplyRule::Poll)
+                .nth(race.pollable_index)
+                .unwrap();
+            steps.push_back(status_answer(
+                "p",
+                outcome,
+                json!({"status": "pollable"}),
+                "status pollable",
+            ));
+            return;
+        }
     };
     steps.push_back(Step::new(event, label, move |m| {
         m.commands.get_mut("p").unwrap().lifecycle = Life::UncertainTransport {
@@ -221,6 +259,7 @@ fn race_poll(steps: &mut VecDeque<Step>, race: PollRace) {
 
 fn commands(
     index: usize,
+    status_index: usize,
     turn: String,
     races: Vec<PollRace>,
     detach_first: bool,
@@ -265,7 +304,7 @@ fn commands(
     for race in races {
         race_poll(&mut steps, race);
     }
-    steps.push_back(poll());
+    steps.push_back(expected_poll("p", ReplyRule::Poll, "poll"));
     let settlement = Step::new(
         E::CommandAnswered {
             target: target(),
@@ -274,8 +313,9 @@ fn commands(
         },
         "submit settled during check",
         |m| {
-            m.commands.get_mut("p").unwrap().lifecycle =
-                Life::Wire(Outcome::OnRecord { receipt: 7 });
+            let command = m.commands.get_mut("p").unwrap();
+            command.lifecycle = Life::Wire(Outcome::OnRecord { receipt: 7 });
+            command.router_reply = None;
         },
     );
     let label = if detach_first {
@@ -318,25 +358,7 @@ fn commands(
             command.router_reply = Some(json!({"refusal":index}));
         },
     ));
-    let mut check = Step::new(
-        E::PollUnknownCommands { target: target() },
-        "wire poll policy",
-        move |m| {
-            if rule == ReplyRule::Poll {
-                m.commands.get_mut("wire").unwrap().lifecycle = Life::Wire(Outcome::CheckingStatus);
-            }
-        },
-    );
-    if rule == ReplyRule::Poll {
-        check = check.emits(Fx::CheckCommandStatus {
-            arguments: SessionCommandStatusArguments {
-                target: target(),
-                command_id: "wire".into(),
-            },
-            budget: COMMAND,
-        });
-    }
-    steps.push_back(check);
+    steps.push_back(expected_poll("wire", rule, "wire poll policy"));
     if rule == ReplyRule::Terminal {
         steps.push_back(Step::new(
             E::CommandCallFailed {
@@ -356,6 +378,35 @@ fn commands(
             },
         )),
     );
+    // A separate failed submission lets every status result start from a live poll.
+    steps.push_back(submit("status", None));
+    steps.push_back(Step::new(
+        E::CommandCallFailed {
+            target: target(),
+            command_id: "status".into(),
+            origin: Origin::Submit,
+            cause: "lost".into(),
+        },
+        "failure",
+        |m| {
+            m.commands.get_mut("status").unwrap().lifecycle = Life::UncertainTransport {
+                cause: "lost".into(),
+            };
+        },
+    ));
+    steps.push_back(expected_poll("status", ReplyRule::Poll, "poll"));
+    let (_, outcome, rule) = outcomes()
+        .into_iter()
+        .filter(|(_, outcome, _)| !matches!(outcome, Outcome::NotTaken { .. }))
+        .nth(status_index)
+        .unwrap();
+    steps.push_back(status_answer(
+        "status",
+        outcome,
+        json!({"status_reply": status_index}),
+        "status answered",
+    ));
+    steps.push_back(expected_poll("status", rule, "wire poll policy"));
     steps
 }
 
@@ -365,8 +416,10 @@ fn interleaved_calls_match_the_model_after_every_event() {
     let mut labels = outcomes().map(|(label, _, _)| label).to_vec();
     labels.extend_from_slice(REQUIRED);
     let mut reach = ReachTracker::new(&labels);
+    let mut status_counts = [0usize; 13];
     hegel::Hegel::new(|case| {
         let wire = case.draw(gs::integers::<usize>().max_value(13));
+        let status_index = case.draw(gs::integers::<usize>().max_value(12));
         let turn = case.draw(gs::integers::<u64>()).to_string();
         let retries = case.draw(gs::integers::<u64>().min_value(1).max_value(4));
         let choice = case.draw(gs::integers::<u8>().min_value(1).max_value(15));
@@ -376,7 +429,8 @@ fn interleaved_calls_match_the_model_after_every_event() {
             .map(|_| PollRace {
                 late: case.draw(gs::integers::<u8>().max_value(3)),
                 failure_first: case.draw(gs::booleans()),
-                status_failed: case.draw(gs::booleans()),
+                status_kind: case.draw(gs::integers::<u8>().max_value(2)),
+                pollable_index: case.draw(gs::integers::<usize>().max_value(2)),
             })
             .collect();
         let detach_first = case.draw(gs::booleans());
@@ -385,7 +439,7 @@ fn interleaved_calls_match_the_model_after_every_event() {
         let refusal = case.draw(gs::integers::<u8>().max_value(2));
         let refresh_first = case.draw(gs::booleans());
         let mut queues = vec![
-            commands(wire, turn, races, detach_first),
+            commands(wire, status_index, turn, races, detach_first),
             approvals(
                 choice,
                 attempts,
@@ -407,6 +461,9 @@ fn interleaved_calls_match_the_model_after_every_event() {
             let step = queues[selected].pop_front().unwrap();
             let label = step.run(&mut model, &mut core);
             reach.mark(label);
+            if label == "status answered" {
+                status_counts[status_index] += 1;
+            }
             if queues[selected].is_empty() {
                 queues.swap_remove(selected);
             }
@@ -416,4 +473,9 @@ fn interleaved_calls_match_the_model_after_every_event() {
     .run();
     eprintln!("{reach:?}");
     reach.assert_all_reached();
+    eprintln!("status answers in fixture order excluding NotTaken: {status_counts:?}");
+    assert!(
+        status_counts.iter().all(|&count| count > 0),
+        "{status_counts:?}"
+    );
 }

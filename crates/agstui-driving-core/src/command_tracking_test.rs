@@ -6,6 +6,7 @@ use crate::{
 };
 use agentstudio_gateway_contract::session_command_wire::{
     SessionBodyRangeArguments, SessionCommandOutcome as Outcome, SessionCommandStatusArguments,
+    UnknownCommandCause,
 };
 use serde_json::json;
 
@@ -204,6 +205,10 @@ fn lost_submit_and_refused_status_keep_draft_until_a_definitive_answer() {
         origin: Origin::StatusCheck,
         result: result("p", Outcome::UnknownCommand),
     });
+    assert_eq!(
+        core.commands()["p"].lifecycle,
+        Life::Wire(Outcome::UnknownCommand)
+    );
     assert_eq!(core.commands()["p"].returned_text.as_deref(), Some("draft"));
     assert!(core.apply(poll()).is_empty());
 }
@@ -320,6 +325,50 @@ fn polling_prompt() -> DrivingCore {
         Life::Wire(Outcome::CheckingStatus)
     );
     core
+}
+
+#[test]
+fn status_check_answer_settles_or_requeues_a_polled_command() {
+    let mut core = polling_prompt();
+    let mut recorded = result("p", Outcome::OnRecord { receipt: 9 });
+    recorded.router_reply = Some(json!({"receipt": 9}));
+    core.apply(Event::CommandAnswered {
+        target: target(),
+        origin: Origin::StatusCheck,
+        result: recorded,
+    });
+    assert_eq!(
+        core.commands()["p"].lifecycle,
+        Life::Wire(Outcome::OnRecord { receipt: 9 })
+    );
+    assert_eq!(
+        core.commands()["p"].router_reply,
+        Some(json!({"receipt": 9}))
+    );
+    assert_eq!(core.commands()["p"].returned_text.as_deref(), Some("draft"));
+    assert!(core.apply(poll()).is_empty());
+
+    let mut core = polling_prompt();
+    let unknown = Outcome::Unknown {
+        cause: UnknownCommandCause::LinkDropped,
+    };
+    let mut dropped = result("p", unknown.clone());
+    dropped.router_reply = Some(json!({"cause": "dropped"}));
+    core.apply(Event::CommandAnswered {
+        target: target(),
+        origin: Origin::StatusCheck,
+        result: dropped,
+    });
+    assert_eq!(core.commands()["p"].lifecycle, Life::Wire(unknown));
+    assert_eq!(
+        core.commands()["p"].router_reply,
+        Some(json!({"cause": "dropped"}))
+    );
+    assert_eq!(core.apply(poll()), vec![status()]);
+    assert_eq!(
+        core.commands()["p"].lifecycle,
+        Life::Wire(Outcome::CheckingStatus)
+    );
 }
 
 #[test]
