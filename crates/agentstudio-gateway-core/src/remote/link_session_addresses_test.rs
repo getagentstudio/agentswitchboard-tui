@@ -50,6 +50,72 @@ fn machine() -> workspace_ids::MachineId {
     MACHINE.parse().unwrap()
 }
 
+// Leave machine isolation entirely to the address table.
+struct PermissiveResolver;
+
+impl SessionEndpointResolver for PermissiveResolver {
+    fn endpoint_for(
+        &self,
+        _: &PersonSessionSummary,
+        _: &workspace_ids::MachineId,
+    ) -> Option<EndpointRef> {
+        Some(endpoint())
+    }
+
+    fn endpoint_for_session_id(&self, _: &str) -> Option<EndpointRef> {
+        Some(endpoint())
+    }
+}
+
+#[test]
+fn the_table_filters_foreign_sessions_even_when_the_resolver_accepts_them() {
+    let table = ReplaceableLinkSessions::default();
+    let resolver = PermissiveResolver;
+
+    table.replace_from_summaries(
+        &resolver,
+        &machine(),
+        &[
+            summary(MACHINE, "s-local", 3),
+            summary(OTHER_MACHINE, "s-foreign", 1),
+        ],
+        true,
+    );
+
+    assert_eq!(table.link_session(&target("s-foreign")), None);
+    assert_eq!(
+        table.readable_sessions(),
+        vec![(
+            target("s-local"),
+            LinkSessionRef {
+                session_id: "s-local".to_owned(),
+                history: 3,
+            },
+        )]
+    );
+
+    table.replace_from_summaries(
+        &resolver,
+        &machine(),
+        &[summary(MACHINE, "s-shared", 5)],
+        true,
+    );
+    table.replace_from_summaries(
+        &resolver,
+        &machine(),
+        &[summary(OTHER_MACHINE, "s-shared", 9)],
+        false,
+    );
+
+    assert_eq!(
+        table.link_session(&target("s-shared")),
+        Some(LinkSessionRef {
+            session_id: "s-shared".to_owned(),
+            history: 5,
+        })
+    );
+}
+
 #[test]
 fn a_complete_list_becomes_the_table_with_only_the_far_macs_sessions_at_their_generations() {
     // Arrange: the config seeded a session Central no longer lists.
