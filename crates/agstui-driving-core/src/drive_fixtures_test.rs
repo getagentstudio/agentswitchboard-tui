@@ -1,7 +1,8 @@
 use crate::{DriveEvent as Event, ValidatedCommandRequest, ValidatedInterruptRequest};
 use agentstudio_gateway_contract::{
     local_approval_wire::{
-        GatewayApprovalAnswer, GatewayApprovalOption, GatewayOptionEffect, GatewayOptionLifetime,
+        GatewayApprovalAnswer, GatewayApprovalOption, GatewayFieldAnswer, GatewayFieldValue,
+        GatewayOptionEffect, GatewayOptionLifetime, GatewayQuestionAnswer, GatewayQuestionField,
         GatewayWaitingApproval,
     },
     session_command_wire::{
@@ -200,4 +201,28 @@ pub fn capabilities() -> Box<SessionCapabilities> {
         commands: vec![],
         size_bounds: None,
     })
+}
+
+pub fn question(id: &str) -> GatewayWaitingApproval {
+    GatewayWaitingApproval::ProviderQuestion {
+        request_id: id.into(),
+        prompt: "Select a branch".into(),
+        fields: vec![GatewayQuestionField::Text {
+            field_id: 1,
+            label: "Branch".into(),
+            description: None,
+            required: true,
+        }],
+    }
+}
+
+pub fn question_answer(text: &str) -> GatewayApprovalAnswer {
+    GatewayApprovalAnswer::Question {
+        answer: GatewayQuestionAnswer::Answered {
+            fields: vec![GatewayFieldAnswer {
+                field_id: 1,
+                value: GatewayFieldValue::Text { value: text.into() },
+            }],
+        },
+    }
 }

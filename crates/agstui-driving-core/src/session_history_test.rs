@@ -40,6 +40,13 @@ pub fn ranges(success: bool) -> VecDeque<Step> {
             },
         )),
     ]);
+    steps.push_back(Step::ignored(
+        E::BodyRangeAnswered {
+            target: other(),
+            result: result("range", Outcome::Read),
+        },
+        "foreign range",
+    ));
     steps.push_back(if success {
         Step::new(
             E::BodyRangeAnswered {
@@ -189,6 +196,14 @@ pub fn metadata() -> VecDeque<Step> {
             }),
         );
     }
+    steps.push_back(Step::ignored(
+        E::CapabilitiesCallFailed {
+            target: other(),
+            generation: 2,
+            cause: "other session".into(),
+        },
+        "foreign capabilities",
+    ));
     steps.push_back(Step::new(
         E::CapabilitiesAnswered {
             target: target(),

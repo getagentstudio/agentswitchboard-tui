@@ -99,11 +99,11 @@ fn poll() -> Event {
     Event::PollUnknownCommands { target: target() }
 }
 
-fn failed() -> Event {
+fn failed(origin: Origin) -> Event {
     Event::CommandCallFailed {
         target: target(),
         command_id: "p".into(),
-        origin: Origin::Submit,
+        origin,
         cause: "lost".into(),
     }
 }
@@ -146,13 +146,18 @@ fn all_fourteen_submit_replies_have_distinct_poll_and_settlement_rules() {
             assert!(effects.is_empty());
         }
         assert!(core.apply(poll()).is_empty());
-        core.apply(Event::CommandAnswered {
-            target: target(),
-            origin: Origin::StatusCheck,
-            result: result("p", Outcome::Waiting),
-        });
-        core.apply(failed());
+        let origin = if rule == ReplyRule::Poll || reply.outcome == Outcome::CheckingStatus {
+            Origin::StatusCheck
+        } else {
+            Origin::Submit
+        };
+        core.apply(failed(origin));
         if rule == ReplyRule::Terminal {
+            core.apply(Event::CommandAnswered {
+                target: target(),
+                origin: Origin::Submit,
+                result: result("p", Outcome::Waiting),
+            });
             assert_eq!(core.commands()["p"], before);
         } else {
             assert_eq!(
@@ -173,7 +178,7 @@ fn all_fourteen_submit_replies_have_distinct_poll_and_settlement_rules() {
 fn lost_submit_and_refused_status_keep_draft_until_a_definitive_answer() {
     let mut core = DrivingCore::new();
     core.apply(prompt("p"));
-    core.apply(failed());
+    core.apply(failed(Origin::Submit));
     assert_eq!(core.apply(poll()), vec![status()]);
     core.apply(Event::CommandAnswered {
         target: target(),
@@ -303,4 +308,121 @@ fn poll_batches_uncertain_prompts_and_interrupts_for_only_one_target() {
     assert!(
         matches!(core.apply(poll()).as_slice(),[Effect::CheckCommandStatus{arguments,..}] if arguments.command_id=="i")
     );
+}
+
+fn polling_prompt() -> DrivingCore {
+    let mut core = DrivingCore::new();
+    core.apply(prompt("p"));
+    core.apply(failed(Origin::Submit));
+    assert_eq!(core.apply(poll()), vec![status()]);
+    assert_eq!(
+        core.commands()["p"].lifecycle,
+        Life::Wire(Outcome::CheckingStatus)
+    );
+    core
+}
+
+#[test]
+fn late_submit_failure_cannot_restart_an_active_poll() {
+    let mut core = polling_prompt();
+    let checking = core.commands()["p"].clone();
+    core.apply(failed(Origin::Submit));
+    assert!(core.apply(poll()).is_empty());
+    assert_eq!(core.commands()["p"], checking);
+
+    core.apply(failed(Origin::StatusCheck));
+    assert_eq!(core.commands()["p"].returned_text.as_deref(), Some("draft"));
+    assert_eq!(core.apply(poll()), vec![status()]);
+}
+
+#[test]
+fn late_submit_without_a_definitive_result_cannot_replace_poll_or_draft() {
+    for (name, outcome, _) in outcomes() {
+        if matches!(
+            outcome,
+            Outcome::OnRecord { .. }
+                | Outcome::NotAdmitted
+                | Outcome::Refused { .. }
+                | Outcome::Cancelled
+                | Outcome::Read
+        ) {
+            continue;
+        }
+        let mut core = polling_prompt();
+        let checking = core.commands()["p"].clone();
+        let mut reply = result("p", outcome);
+        reply.returned_text = Some("stale".into());
+        reply.router_reply = Some(json!("stale"));
+        core.apply(Event::CommandAnswered {
+            target: target(),
+            origin: Origin::Submit,
+            result: reply,
+        });
+        assert_eq!(core.commands()["p"], checking, "{name}");
+        assert!(core.apply(poll()).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn definitive_submit_settles_even_during_a_poll() {
+    for (name, outcome, _) in outcomes() {
+        if !matches!(
+            outcome,
+            Outcome::OnRecord { .. }
+                | Outcome::NotAdmitted
+                | Outcome::Refused { .. }
+                | Outcome::Cancelled
+                | Outcome::Read
+        ) {
+            continue;
+        }
+        let mut core = polling_prompt();
+        let mut reply = result("p", outcome.clone());
+        reply.router_reply = Some(json!({"receipt": 42}));
+        core.apply(Event::CommandAnswered {
+            target: target(),
+            origin: Origin::Submit,
+            result: reply,
+        });
+        core.apply(failed(Origin::StatusCheck));
+        assert_eq!(
+            core.commands()["p"].lifecycle,
+            Life::Wire(outcome),
+            "{name}"
+        );
+        assert_eq!(
+            core.commands()["p"].router_reply,
+            Some(json!({"receipt": 42}))
+        );
+        assert!(core.apply(poll()).is_empty());
+    }
+}
+
+#[test]
+fn status_failure_requires_an_active_check() {
+    let mut core = DrivingCore::new();
+    core.apply(prompt("p"));
+    core.apply(failed(Origin::StatusCheck));
+    assert_eq!(core.commands()["p"].lifecycle, Life::Submitting);
+    assert!(core.apply(poll()).is_empty());
+    core.apply(Event::CommandAnswered {
+        target: target(),
+        origin: Origin::Submit,
+        result: result("p", Outcome::Waiting),
+    });
+    core.apply(failed(Origin::StatusCheck));
+    assert_eq!(core.commands()["p"].lifecycle, Life::Wire(Outcome::Waiting));
+}
+
+#[test]
+fn premature_status_reply_cannot_settle_a_submitting_command() {
+    let mut core = DrivingCore::new();
+    core.apply(prompt("p"));
+    let before = core.commands()["p"].clone();
+    core.apply(Event::CommandAnswered {
+        target: target(),
+        origin: Origin::StatusCheck,
+        result: result("p", Outcome::OnRecord { receipt: 5 }),
+    });
+    assert_eq!(core.commands()["p"], before);
 }

@@ -116,9 +116,9 @@ impl DrivingCore {
             DriveEvent::CommandCallFailed {
                 target,
                 command_id,
+                origin,
                 cause,
-                ..
-            } => self.commands.fail(&target, &command_id, cause),
+            } => self.commands.fail(&target, &command_id, origin, cause),
             DriveEvent::PollUnknownCommands { target } => return self.commands.poll(&target),
             DriveEvent::RequestBodyRange { arguments } => {
                 return vec![self.commands.read(arguments)];

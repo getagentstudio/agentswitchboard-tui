@@ -29,7 +29,11 @@ use futures_util::future::BoxFuture;
 use std::{
     future::Future,
     pin::pin,
-    task::{Context, Poll, Waker},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Poll, Wake, Waker},
     time::Duration,
 };
 
@@ -153,19 +157,35 @@ fn budgets_leave_room_for_gateway_and_person_link_delays() {
     assert_eq!(METADATA_CALL_BUDGET, Duration::from_secs(65));
 }
 
+#[derive(Default)]
+struct WakeCount(AtomicUsize);
+
+impl Wake for WakeCount {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 fn at_boundary<T>(
     clock: &ManualLinkClock,
     call: BoxFuture<'_, Result<T, BackendError>>,
     budget: Duration,
     seconds: u64,
 ) -> Poll<Result<T, BackendError>> {
-    let mut cx = Context::from_waker(Waker::noop());
+    let wakes = Arc::new(WakeCount::default());
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
     let mut future = pin!(run_with_budget(clock, budget, call));
     let tick = Duration::from_millis(1);
     assert!(future.as_mut().poll(&mut cx).is_pending());
     clock.advance(Duration::from_secs(seconds) - tick);
     assert!(future.as_mut().poll(&mut cx).is_pending());
+    let before = wakes.0.load(Ordering::SeqCst);
     clock.advance(tick);
+    assert!(
+        wakes.0.load(Ordering::SeqCst) > before,
+        "no wake at {seconds}s"
+    );
     future.as_mut().poll(&mut cx)
 }
 

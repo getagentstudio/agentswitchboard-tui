@@ -68,6 +68,11 @@ impl Step {
             update: Box::new(update),
         }
     }
+    /// The full snapshot must survive a stale or mismatched completion unchanged.
+    pub fn ignored(event: Event, label: &'static str) -> Self {
+        Self::new(event, label, |_| {})
+    }
+
     pub fn emits(mut self, effect: Effect) -> Self {
         self.effect = Some(effect);
         self

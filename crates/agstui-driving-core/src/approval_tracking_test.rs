@@ -1,10 +1,10 @@
 use crate::{
     APPROVAL_CALL_BUDGET, ApprovalListState as List, DecisionKey, DriveEffect as Effect,
     DriveEvent as Event, DriveRejection as Reject, DrivingCore,
-    fixtures::{decision, other, target, waiting},
+    fixtures::{decision, other, question, question_answer, target, waiting},
 };
 use agentstudio_gateway_contract::local_approval_wire::{
-    ApprovalDecideReply as Reply, SessionApprovalsReply,
+    ApprovalDecideArguments, ApprovalDecideReply as Reply, SessionApprovalsReply,
 };
 
 fn answer(attempt: u64, reply: Reply) -> Event {
@@ -166,14 +166,11 @@ fn retry_keeps_identity_and_only_current_attempt_can_settle() {
 }
 
 #[test]
-fn every_terminal_decision_removes_the_item_and_blocks_list_resurrection() {
+fn settled_requests_stay_hidden_and_reject_resubmission() {
     for reply in [
         Reply::SavedDecision {},
         Reply::AlreadyDecided { reason: "a".into() },
         Reply::TooLate { reason: "b".into() },
-        Reply::Invalid { reason: "c".into() },
-        Reply::NotVisible { reason: "d".into() },
-        Reply::OperationConflict { reason: "e".into() },
     ] {
         let mut core = DrivingCore::new();
         core.apply(Event::RefreshApprovals { target: target() });
@@ -196,6 +193,84 @@ fn every_terminal_decision_removes_the_item_and_blocks_list_resurrection() {
                 }
             );
         }
+        assert_eq!(
+            core.apply(decision(2)),
+            vec![Effect::Rejected(Reject::PendingDecisionConflict {
+                target: target(),
+                request_id: "r".into()
+            })]
+        );
+    }
+}
+
+#[test]
+fn failed_operations_leave_questions_visible_for_a_fresh_answer() {
+    for reply in [
+        Reply::Invalid {
+            reason: "required".into(),
+        },
+        Reply::OperationConflict {
+            reason: "reused".into(),
+        },
+        Reply::NotVisible {
+            reason: "visibility".into(),
+        },
+    ] {
+        let mut core = DrivingCore::new();
+        let items = vec![question("r"), waiting("s")];
+        let refresh = |core: &mut DrivingCore, generation| {
+            core.apply(Event::RefreshApprovals { target: target() });
+            core.apply(Event::ApprovalsAnswered {
+                target: target(),
+                generation,
+                reply: SessionApprovalsReply::Ready {
+                    items: items.clone(),
+                },
+            });
+        };
+        refresh(&mut core, 1);
+        let submit = |operation_id: &str, text: &str| Event::SubmitDecision {
+            target: target(),
+            request_id: "r".into(),
+            operation_id: operation_id.into(),
+            answer: question_answer(text),
+        };
+        assert!(matches!(
+            core.apply(submit("op", "")).as_slice(),
+            [Effect::DecideApproval { attempt: 1, .. }]
+        ));
+        core.apply(answer(1, reply));
+        assert!(core.pending_decisions().is_empty());
+        for generation in [1, 2] {
+            if generation == 2 {
+                refresh(&mut core, 2);
+            }
+            let slot = core.approvals(&target()).unwrap();
+            assert!(slot.terminally_decided.is_empty());
+            assert_eq!(
+                slot.state,
+                List::Ready {
+                    generation,
+                    items: items.clone()
+                }
+            );
+        }
+        assert_eq!(
+            core.apply(submit("fresh", "main")),
+            vec![Effect::DecideApproval {
+                arguments: ApprovalDecideArguments {
+                    target: target(),
+                    request_id: "r".into(),
+                    operation_id: "fresh".into(),
+                    answer: question_answer("main")
+                },
+                attempt: 1,
+                budget: APPROVAL_CALL_BUDGET
+            }]
+        );
+        let fresh = core.pending_decisions().clone();
+        core.apply(answer(1, Reply::SavedDecision {}));
+        assert_eq!(core.pending_decisions(), &fresh);
     }
 }
 

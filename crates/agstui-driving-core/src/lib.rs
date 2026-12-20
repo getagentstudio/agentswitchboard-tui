@@ -27,6 +27,10 @@ pub use driving_core::DrivingCore;
 mod fixtures;
 
 #[cfg(test)]
+#[path = "approval_history_test.rs"]
+mod approval_history;
+
+#[cfg(test)]
 #[path = "drive_history_test.rs"]
 mod history;
 

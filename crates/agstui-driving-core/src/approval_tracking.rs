@@ -136,12 +136,15 @@ impl Approvals {
                 pending.in_flight = false;
                 pending.last_error = Some(reason);
             }
-            ApprovalDecideReply::SavedDecision {}
-            | ApprovalDecideReply::AlreadyDecided { .. }
-            | ApprovalDecideReply::TooLate { .. }
-            | ApprovalDecideReply::Invalid { .. }
+            ApprovalDecideReply::Invalid { .. }
             | ApprovalDecideReply::NotVisible { .. }
             | ApprovalDecideReply::OperationConflict { .. } => {
+                // This operation ended. The request may still need a corrected answer.
+                self.pending.remove(&key);
+            }
+            ApprovalDecideReply::SavedDecision {}
+            | ApprovalDecideReply::AlreadyDecided { .. }
+            | ApprovalDecideReply::TooLate { .. } => {
                 self.pending.remove(&key);
                 let slot = self.slot(key.target);
                 if let ApprovalListState::Ready { items, .. } = &mut slot.state {

@@ -47,8 +47,28 @@ fn command_progress(entry: &TrackedCommand) -> Progress {
         },
     }
 }
+
 fn is_unresolved(entry: &TrackedCommand) -> bool {
     !matches!(command_progress(entry), Progress::Settled)
+}
+
+fn checking_status(entry: &TrackedCommand) -> bool {
+    matches!(
+        entry.lifecycle,
+        CommandLifecycle::Wire(Outcome::CheckingStatus)
+    )
+}
+
+// Only a definitive result from the original submission can supersede a live poll.
+fn definitive_submit(outcome: &Outcome) -> bool {
+    matches!(
+        outcome,
+        Outcome::OnRecord { .. }
+            | Outcome::NotAdmitted
+            | Outcome::Refused { .. }
+            | Outcome::Cancelled
+            | Outcome::Read
+    )
 }
 
 impl CommandBook {
@@ -121,6 +141,17 @@ impl CommandBook {
         let Some(entry) = self.unresolved(target, &result.command_id) else {
             return;
         };
+        match origin {
+            CommandReplyOrigin::Submit
+                if checking_status(entry) && !definitive_submit(&result.outcome) =>
+            {
+                return;
+            }
+            CommandReplyOrigin::StatusCheck if entry.lifecycle == CommandLifecycle::Submitting => {
+                return;
+            }
+            _ => {}
+        }
         // A refused status query says nothing about the original submission.
         if let (CommandReplyOrigin::StatusCheck, Outcome::NotTaken { reason }) =
             (origin, &result.outcome)
@@ -137,8 +168,21 @@ impl CommandBook {
         entry.lifecycle = CommandLifecycle::Wire(result.outcome);
     }
 
-    pub fn fail(&mut self, target: &SessionRef, id: &str, cause: String) {
-        if let Some(entry) = self.unresolved(target, id) {
+    pub fn fail(
+        &mut self,
+        target: &SessionRef,
+        id: &str,
+        origin: CommandReplyOrigin,
+        cause: String,
+    ) {
+        let Some(entry) = self.unresolved(target, id) else {
+            return;
+        };
+        let applies = match origin {
+            CommandReplyOrigin::Submit => !checking_status(entry),
+            CommandReplyOrigin::StatusCheck => checking_status(entry),
+        };
+        if applies {
             entry.lifecycle = CommandLifecycle::UncertainTransport { cause };
         }
     }

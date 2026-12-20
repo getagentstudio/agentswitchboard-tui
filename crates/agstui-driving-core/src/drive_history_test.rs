@@ -1,20 +1,13 @@
 use crate::{
-    ApprovalListState, ApprovalSlot, CommandKind, CommandLifecycle as Life,
-    CommandReplyOrigin as Origin, DecisionKey, DriveEffect as Fx, DriveEvent as E,
-    DriveRejection as Reject, DrivingCore, PendingDecision, TrackedCommand,
-    fixtures::{
-        ReplyRule, decision, interrupt, outcomes, prompt, result, status_refusal, target, waiting,
-    },
-    oracle::{COMMAND, METADATA, Model, Step},
+    CommandKind, CommandLifecycle as Life, CommandReplyOrigin as Origin, DriveEffect as Fx,
+    DriveEvent as E, DriveRejection as Reject, DrivingCore, TrackedCommand,
+    approval_history::approvals,
+    fixtures::{ReplyRule, interrupt, other, outcomes, prompt, result, status_refusal, target},
+    oracle::{COMMAND, Model, Step},
 };
-use agentstudio_gateway_contract::{
-    local_approval_wire::{
-        ApprovalDecideArguments, ApprovalDecideReply, GatewayApprovalAnswer,
-        SessionApprovalsArguments, SessionApprovalsReply,
-    },
-    session_command_wire::{
-        SessionCommandArguments, SessionCommandOutcome as Outcome, SessionCommandStatusArguments,
-    },
+use agentstudio_gateway_contract::session_command_wire::{
+    SessionCommandArguments, SessionCommandOutcome as Outcome, SessionCommandStatusArguments,
+    UnknownCommandCause,
 };
 use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::generators as gs;
@@ -29,6 +22,7 @@ const REQUIRED: &[&str] = &[
     "failure",
     "poll",
     "double poll",
+    "double poll after reply first",
     "wire poll policy",
     "status refused",
     "late failure",
@@ -48,7 +42,32 @@ const REQUIRED: &[&str] = &[
     "retry",
     "stale attempt",
     "settled",
+    "wire unavailable",
+    "foreign decision",
+    "already decided",
+    "too late",
+    "settled resubmit",
+    "question",
+    "invalid",
+    "operation conflict",
+    "not visible",
+    "corrected question",
+    "old operation",
+    "foreign command",
+    "foreign range",
+    "foreign capabilities",
+    "premature status failure",
+    "premature status reply",
+    "late submit failure",
+    "late unknown",
+    "late in flight",
+    "late cannot tell",
+    "late not taken",
+    "status failed",
+    "submit settled during check",
+    "detach after settlement",
     "filtered",
+    "filtered after correction",
     "create",
     "create lost",
     "create retry",
@@ -128,9 +147,103 @@ fn poll() -> Step {
     })
 }
 
-fn commands(index: usize, turn: String, rounds: u64) -> VecDeque<Step> {
+struct PollRace {
+    late: u8,
+    failure_first: bool,
+    status_failed: bool,
+}
+
+fn failure(origin: Origin) -> E {
+    E::CommandCallFailed {
+        target: target(),
+        command_id: "p".into(),
+        origin,
+        cause: "lost".into(),
+    }
+}
+
+fn race_poll(steps: &mut VecDeque<Step>, race: PollRace) {
+    steps.push_back(poll());
+    let (outcome, label) = match race.late {
+        0 => (
+            Outcome::Unknown {
+                cause: UnknownCommandCause::LinkDropped,
+            },
+            "late unknown",
+        ),
+        1 => (Outcome::InFlight, "late in flight"),
+        2 => (Outcome::CannotTellYet, "late cannot tell"),
+        _ => (status_refusal(), "late not taken"),
+    };
+    let mut stale = result("p", outcome);
+    stale.returned_text = Some("wrong draft".into());
+    let reply = Step::ignored(
+        E::CommandAnswered {
+            target: target(),
+            origin: Origin::Submit,
+            result: stale,
+        },
+        label,
+    );
+    let failed = Step::ignored(failure(Origin::Submit), "late submit failure");
+    if race.failure_first {
+        steps.extend([failed, reply]);
+    } else {
+        steps.extend([reply, failed]);
+    }
+    steps.push_back(Step::ignored(
+        E::PollUnknownCommands { target: target() },
+        if race.failure_first {
+            "double poll"
+        } else {
+            "double poll after reply first"
+        },
+    ));
+    let (event, label, cause) = if race.status_failed {
+        (failure(Origin::StatusCheck), "status failed", "lost")
+    } else {
+        (
+            E::CommandAnswered {
+                target: target(),
+                origin: Origin::StatusCheck,
+                result: result("p", status_refusal()),
+            },
+            "status refused",
+            "status check not taken: NoRoom",
+        )
+    };
+    steps.push_back(Step::new(event, label, move |m| {
+        m.commands.get_mut("p").unwrap().lifecycle = Life::UncertainTransport {
+            cause: cause.into(),
+        };
+    }));
+}
+
+fn commands(
+    index: usize,
+    turn: String,
+    races: Vec<PollRace>,
+    detach_first: bool,
+) -> VecDeque<Step> {
     let mut steps = VecDeque::from([
         submit("p", None),
+        Step::ignored(failure(Origin::StatusCheck), "premature status failure"),
+        Step::ignored(
+            E::CommandAnswered {
+                target: target(),
+                origin: Origin::StatusCheck,
+                result: result("p", Outcome::Cancelled),
+            },
+            "premature status reply",
+        ),
+        Step::ignored(
+            E::CommandAnswered {
+                target: other(),
+                origin: Origin::Submit,
+                result: result("p", Outcome::Cancelled),
+            },
+            "foreign command",
+        ),
         submit("i", Some(turn.clone())),
         Step::new(interrupt(target(), "j", &turn), "turn guard", |_| {}).emits(Fx::Rejected(
             Reject::DuplicateInFlightInterrupt {
@@ -143,56 +256,49 @@ fn commands(index: usize, turn: String, rounds: u64) -> VecDeque<Step> {
                 command_id: "i".into(),
             },
         )),
-        Step::new(
-            E::CommandCallFailed {
-                target: target(),
-                command_id: "p".into(),
-                origin: Origin::Submit,
+        Step::new(failure(Origin::Submit), "failure", |m| {
+            m.commands.get_mut("p").unwrap().lifecycle = Life::UncertainTransport {
                 cause: "lost".into(),
-            },
-            "failure",
-            |m| {
-                m.commands.get_mut("p").unwrap().lifecycle = Life::UncertainTransport {
-                    cause: "lost".into(),
-                }
-            },
-        ),
+            }
+        }),
     ]);
-    for _ in 0..rounds {
-        steps.push_back(poll());
-        steps.push_back(Step::new(
-            E::PollUnknownCommands { target: target() },
-            "double poll",
-            |_| {},
-        ));
-        steps.push_back(Step::new(
-            E::CommandAnswered {
-                target: target(),
-                origin: Origin::StatusCheck,
-                result: result("p", status_refusal()),
-            },
-            "status refused",
-            |m| {
-                m.commands.get_mut("p").unwrap().lifecycle = Life::UncertainTransport {
-                    cause: "status check not taken: NoRoom".into(),
-                }
-            },
-        ));
+    for race in races {
+        race_poll(&mut steps, race);
     }
-    steps.push_back(Step::new(
-        E::SessionDetached { target: target() },
-        "detach",
-        |m| {
-            for entry in m.commands.values_mut() {
-                entry.detached_reconciling = true;
-            }
-            if m.focus == Some(target()) {
-                m.focus = None;
-                m.ack = None;
-            }
-        },
-    ));
     steps.push_back(poll());
+    let settlement = Step::new(
+        E::CommandAnswered {
+            target: target(),
+            origin: Origin::Submit,
+            result: result("p", Outcome::OnRecord { receipt: 7 }),
+        },
+        "submit settled during check",
+        |m| {
+            m.commands.get_mut("p").unwrap().lifecycle =
+                Life::Wire(Outcome::OnRecord { receipt: 7 });
+        },
+    );
+    let label = if detach_first {
+        "detach"
+    } else {
+        "detach after settlement"
+    };
+    let detach = Step::new(E::SessionDetached { target: target() }, label, move |m| {
+        m.commands.get_mut("i").unwrap().detached_reconciling = true;
+        if detach_first {
+            m.commands.get_mut("p").unwrap().detached_reconciling = true;
+        }
+        if m.focus == Some(target()) {
+            m.focus = None;
+            m.ack = None;
+        }
+    });
+    if detach_first {
+        steps.extend([detach, settlement]);
+    } else {
+        steps.extend([settlement, detach]);
+    }
+    steps.push_back(Step::ignored(failure(Origin::StatusCheck), "late failure"));
     // Vary the wire outcome on a separate, fresh submission. Status NotTaken
     // has different semantics and was exercised above.
     steps.push_back(submit("wire", None));
@@ -253,192 +359,6 @@ fn commands(index: usize, turn: String, rounds: u64) -> VecDeque<Step> {
     steps
 }
 
-fn approvals(option_id: u8, attempts: u64) -> VecDeque<Step> {
-    let mut steps = VecDeque::new();
-    for generation in 1..=2 {
-        steps.push_back(
-            Step::new(
-                E::RefreshApprovals { target: target() },
-                "refresh",
-                move |m| {
-                    m.approvals = Some(ApprovalSlot {
-                        latest_generation: generation,
-                        state: ApprovalListState::Unknown,
-                        terminally_decided: Default::default(),
-                    });
-                },
-            )
-            .emits(Fx::ListApprovals {
-                generation,
-                arguments: SessionApprovalsArguments { target: target() },
-                budget: METADATA,
-            }),
-        );
-    }
-    let ready = |generation| E::ApprovalsAnswered {
-        target: target(),
-        generation,
-        reply: SessionApprovalsReply::Ready {
-            items: vec![waiting("r"), waiting("s")],
-        },
-    };
-    steps.push_back(Step::new(
-        E::ApprovalsCallFailed {
-            target: target(),
-            generation: 2,
-            cause: "offline".into(),
-        },
-        "unavailable",
-        |m| {
-            m.approvals.as_mut().unwrap().state = ApprovalListState::Unavailable {
-                generation: 2,
-                reason: "offline".into(),
-            }
-        },
-    ));
-    steps.push_back(Step::new(ready(1), "stale list", |_| {}));
-    steps.push_back(
-        Step::new(E::RefreshApprovals { target: target() }, "refresh", |m| {
-            m.approvals.as_mut().unwrap().latest_generation = 3
-        })
-        .emits(Fx::ListApprovals {
-            generation: 3,
-            arguments: SessionApprovalsArguments { target: target() },
-            budget: METADATA,
-        }),
-    );
-    steps.push_back(Step::new(ready(3), "offered", |m| {
-        m.approvals.as_mut().unwrap().state = ApprovalListState::Ready {
-            generation: 3,
-            items: vec![waiting("r"), waiting("s")],
-        };
-    }));
-    let saved = |attempt| E::DecisionAnswered {
-        target: target(),
-        request_id: "r".into(),
-        operation_id: "op".into(),
-        attempt,
-        reply: ApprovalDecideReply::SavedDecision {},
-    };
-    for attempt in 1..=attempts {
-        let (event, label) = if attempt == 1 {
-            (decision(option_id), "decision")
-        } else {
-            (
-                E::RetryPendingDecision {
-                    target: target(),
-                    request_id: "r".into(),
-                },
-                "retry",
-            )
-        };
-        let answer = GatewayApprovalAnswer::Approval { option_id };
-        let arguments = ApprovalDecideArguments {
-            target: target(),
-            request_id: "r".into(),
-            operation_id: "op".into(),
-            answer: answer.clone(),
-        };
-        steps.push_back(
-            Step::new(event, label, move |m| {
-                let key = DecisionKey {
-                    target: target(),
-                    request_id: "r".into(),
-                };
-                m.decisions.insert(
-                    key.clone(),
-                    PendingDecision {
-                        key,
-                        operation_id: "op".into(),
-                        answer,
-                        attempt,
-                        in_flight: true,
-                        last_error: None,
-                    },
-                );
-            })
-            .emits(Fx::DecideApproval {
-                attempt,
-                arguments,
-                budget: METADATA,
-            }),
-        );
-        if attempt == 1 {
-            steps.push_back(
-                Step::new(E::RefreshApprovals { target: target() }, "refresh", |m| {
-                    m.approvals.as_mut().unwrap().latest_generation = 4;
-                })
-                .emits(Fx::ListApprovals {
-                    generation: 4,
-                    arguments: SessionApprovalsArguments { target: target() },
-                    budget: METADATA,
-                }),
-            );
-            steps.push_back(
-                Step::new(decision(16), "conflict", |_| {}).emits(Fx::Rejected(
-                    Reject::PendingDecisionConflict {
-                        target: target(),
-                        request_id: "r".into(),
-                    },
-                )),
-            );
-        } else {
-            steps.push_back(Step::new(saved(attempt - 1), "stale attempt", |_| {}));
-        }
-        if attempt < attempts {
-            let (event, label) = if attempt % 2 == 1 {
-                (
-                    E::DecisionCallFailed {
-                        target: target(),
-                        request_id: "r".into(),
-                        operation_id: "op".into(),
-                        attempt,
-                        cause: "lost".into(),
-                    },
-                    "decision lost",
-                )
-            } else {
-                (
-                    E::DecisionAnswered {
-                        target: target(),
-                        request_id: "r".into(),
-                        operation_id: "op".into(),
-                        attempt,
-                        reply: ApprovalDecideReply::Unavailable {
-                            reason: "lost".into(),
-                        },
-                    },
-                    "decision unavailable",
-                )
-            };
-            steps.push_back(Step::new(event, label, |m| {
-                let p = m.decisions.values_mut().next().unwrap();
-                p.in_flight = false;
-                p.last_error = Some("lost".into());
-            }));
-        }
-    }
-    steps.push_back(Step::new(saved(attempts), "settled", |m| {
-        m.decisions.clear();
-        m.approvals.as_mut().unwrap().state = ApprovalListState::Ready {
-            generation: 3,
-            items: vec![waiting("s")],
-        };
-        m.approvals
-            .as_mut()
-            .unwrap()
-            .terminally_decided
-            .insert("r".into());
-    }));
-    steps.push_back(Step::new(ready(4), "filtered", |m| {
-        m.approvals.as_mut().unwrap().state = ApprovalListState::Ready {
-            generation: 4,
-            items: vec![waiting("s")],
-        }
-    }));
-    steps
-}
-
 #[test]
 fn interleaved_calls_match_the_model_after_every_event() {
     use crate::session_history::{creates, focus, lists, metadata, ranges};
@@ -452,9 +372,28 @@ fn interleaved_calls_match_the_model_after_every_event() {
         let choice = case.draw(gs::integers::<u8>().min_value(1).max_value(15));
         let attempts = case.draw(gs::integers::<u64>().min_value(2).max_value(5));
         let flags = case.draw(gs::integers::<u8>().max_value(15));
+        let races = (0..retries)
+            .map(|_| PollRace {
+                late: case.draw(gs::integers::<u8>().max_value(3)),
+                failure_first: case.draw(gs::booleans()),
+                status_failed: case.draw(gs::booleans()),
+            })
+            .collect();
+        let detach_first = case.draw(gs::booleans());
+        let direct_unavailable = case.draw(gs::booleans());
+        let settlement = case.draw(gs::integers::<u8>().max_value(2));
+        let refusal = case.draw(gs::integers::<u8>().max_value(2));
+        let refresh_first = case.draw(gs::booleans());
         let mut queues = vec![
-            commands(wire, turn, retries),
-            approvals(choice, attempts),
+            commands(wire, turn, races, detach_first),
+            approvals(
+                choice,
+                attempts,
+                direct_unavailable,
+                settlement,
+                refusal,
+                refresh_first,
+            ),
             focus(),
             lists(flags & 1 != 0, flags & 2 != 0),
             creates(flags & 4 != 0),
