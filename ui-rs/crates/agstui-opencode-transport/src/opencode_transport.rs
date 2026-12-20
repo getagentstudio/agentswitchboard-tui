@@ -54,7 +54,7 @@ pub struct SwitchboardTransport {
     pub(crate) events: broadcast::Sender<Bytes>,
     pub(crate) attached: watch::Sender<Option<(u64, SessionRef)>>,
     pub(crate) follow: Arc<tokio::sync::Mutex<()>>,
-    focus_request: Arc<tokio::sync::Mutex<()>>,
+    session_navigation: Arc<tokio::sync::Mutex<()>>,
     initial_workspace_filter: Option<String>,
     serial: Arc<AtomicU64>,
     origin: Url,
@@ -88,7 +88,7 @@ impl SwitchboardTransport {
             events: broadcast::channel(64).0,
             attached: watch::channel(None).0,
             follow: Arc::default(),
-            focus_request: Arc::default(),
+            session_navigation: Arc::default(),
             initial_workspace_filter: None,
             serial: Arc::default(),
             origin: Url::parse("http://switchboard.invalid")?,
@@ -108,8 +108,9 @@ impl SwitchboardTransport {
         self.sessions().await.is_ok()
     }
     pub async fn open_session(&self, id: &str) -> bool {
-        // A native route change and its first transcript read can arrive together.
-        let _request = self.focus_request.lock().await;
+        // A tab mount can refresh the list while requesting focus. Resolve
+        // the target only after the refresh has settled, never from stale data.
+        let _request = self.session_navigation.lock().await;
         self.focus(id).await.is_ok()
     }
     pub async fn refresh_approvals(&self) {
@@ -200,6 +201,7 @@ impl SwitchboardTransport {
         Ok((target, session.clone()))
     }
     async fn sessions(&self) -> Reply {
+        let _refresh = self.session_navigation.lock().await;
         let Some(DriveEffect::ListSessions {
             generation,
             arguments,
@@ -321,14 +323,7 @@ impl SwitchboardTransport {
             Route::Sessions => self.sessions().await,
             Route::SessionMetadata(id) => self.session_metadata(id),
             Route::Messages(id) => {
-                let focused = self
-                    .lock()
-                    .focused
-                    .as_ref()
-                    .is_some_and(|target| target.session_id == id);
-                if !focused && !self.open_session(id).await {
-                    return Err(refusal(409, "session focus unavailable"));
-                }
+                // Only explicit navigation changes focus. The page checks the active session.
                 let cursor = request
                     .url
                     .query_pairs()

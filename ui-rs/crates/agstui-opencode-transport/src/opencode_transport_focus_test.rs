@@ -202,26 +202,45 @@ async fn lagged_listener_keeps_the_same_gateway_observation() {
 }
 
 #[tokio::test]
-async fn message_read_switches_to_a_listed_session_only_once() {
+async fn unfocused_message_read_preserves_focus_approvals_and_attachment() {
+    use agstui_driving_core::ApprovalListState;
+
     let (transport, backend) = setup_with_backend(Backend {
         extra_sessions: 1,
         ..Default::default()
     });
     open(&transport).await;
-    assert_ne!(
-        send(&transport, "session/unknown/message", None)
-            .await
-            .status,
-        200
-    );
-    assert_eq!(backend.focus_calls.load(Ordering::SeqCst), 1);
-    for _ in 0..2 {
-        get(&transport, "session/ses_1/message").await;
-        assert_eq!(backend.focus_calls.load(Ordering::SeqCst), 2);
-        assert_eq!(
-            transport.lock().focused.as_ref().unwrap().session_id,
-            "ses_1"
+    get(&transport, "permission/request").await;
+    let (target, approvals) = transport.with_driving_core(|core| {
+        let target = core.active_focus().unwrap();
+        let approvals = core.approvals(target).unwrap();
+        assert_eq!(target.session_id, "ses_demo");
+        assert!(
+            matches!(&approvals.state, ApprovalListState::Ready { items, .. }
+            if items.iter().any(|item| item.request_id() == "per_demo"))
         );
+        (target.clone(), approvals.clone())
+    });
+    let attachment = transport.attached.subscribe();
+    assert_eq!(
+        attachment.borrow().as_ref().map(|(_, id)| id),
+        Some(&target)
+    );
+
+    for path in ["session/ses_1/message", "session/unknown/message"] {
+        let response = send(&transport, path, None).await;
+        assert_eq!(response.status, 409, "{path}");
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(body["error"], "session is not focused");
+        assert_eq!(backend.focus_calls.load(Ordering::SeqCst), 1);
+        assert!(!attachment.has_changed().unwrap());
+        assert_eq!(transport.lock().focused.as_ref(), Some(&target));
+        transport.with_driving_core(|core| {
+            assert_eq!(core.active_focus(), Some(&target));
+            assert!(matches!(core.focus_result(), Some(Ok(result)) if result.accepted));
+            assert_eq!(core.approvals(&target), Some(&approvals));
+        });
     }
 }
 

@@ -13,36 +13,8 @@ const FORBIDDEN: &[&str] = &[
     "XDG_*",
 ];
 
-/// A boolean lookup cannot enumerate names. Probe case variants of the fixed
-/// patterns only. Process startup can instead fold each incoming name once.
-pub fn check_forbidden_env(lookup: impl Fn(&str) -> bool) -> Result<(), StartupError> {
-    fn matches_case(lookup: &impl Fn(&str) -> bool, prefix: &mut String, rest: &[u8]) -> bool {
-        let Some((&next, tail)) = rest.split_first() else {
-            return lookup(prefix);
-        };
-        prefix.push(char::from(next.to_ascii_uppercase()));
-        let found = matches_case(lookup, prefix, tail);
-        prefix.pop();
-        if found || !next.is_ascii_alphabetic() {
-            return found;
-        }
-        prefix.push(char::from(next.to_ascii_lowercase()));
-        let found = matches_case(lookup, prefix, tail);
-        prefix.pop();
-        found
-    }
-
-    let mut prefix = String::new();
-    if FORBIDDEN
-        .iter()
-        .any(|key| matches_case(&lookup, &mut prefix, key.as_bytes()))
-    {
-        return Err(StartupError::Environment);
-    }
-    Ok(())
-}
-
-pub(crate) fn check_environment_names(
+/// Reject TLS, proxy and configuration overrides regardless of ASCII case.
+pub fn check_environment_names(
     names: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<(), StartupError> {
     for name in names {

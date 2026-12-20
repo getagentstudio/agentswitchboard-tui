@@ -7,7 +7,6 @@ mod shell_assembly;
 mod shutdown_guard;
 pub use cli_arguments::CliOptions;
 pub use fd3_runtime::run_with_stream;
-pub use process_hardening::check_forbidden_env;
 pub use shell_assembly::mount_switchboard_shell;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

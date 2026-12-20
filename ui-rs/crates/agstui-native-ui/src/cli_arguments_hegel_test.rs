@@ -74,7 +74,21 @@ fn launcher_accepts_only_valid_flag_sequences() {
 
 #[test]
 fn environment_rejection_is_independent_of_other_keys() {
-    let labels = ["upper", "lower", "opencode", "xdg", "no proxy", "unrelated"];
+    use crate::{StartupError, process_hardening::check_environment_names};
+
+    let labels = [
+        "upper",
+        "lower",
+        "mixed",
+        "opencode",
+        "xdg",
+        "mixed opencode",
+        "mixed xdg",
+        "NO_PROXY",
+        "no_proxy",
+        "No_Proxy",
+        "unrelated",
+    ];
     let mut reach = ReachTracker::new(&labels);
     Hegel::new(|case| {
         let suffix = case.draw(draw::integers::<u64>());
@@ -87,27 +101,33 @@ fn environment_rejection_is_independent_of_other_keys() {
             "ALL_PROXY",
         ];
         let bad = choices[case.draw(draw::integers::<usize>().max_value(choices.len() - 1))];
-        let index = case.draw(draw::integers::<usize>().max_value(5));
-        let candidate = match index {
-            0 => bad.to_owned(),
-            1 => bad.to_lowercase(),
-            2 => format!("OPENCODE_{suffix}"),
-            3 => format!("XDG_{suffix}"),
-            4 => "NO_PROXY".to_owned(),
-            _ => format!("SAFE_{suffix}"),
-        };
-        let actual = crate::check_forbidden_env(|key| {
-            key.strip_suffix('*')
-                .map_or(key == candidate, |prefix| candidate.starts_with(prefix))
-                || key == "TERM"
-        });
-        assert_eq!(
-            actual,
-            if index < 4 {
-                Err(crate::StartupError::Environment)
-            } else {
-                Ok(())
+        let index = case.draw(draw::integers::<usize>().max_value(labels.len() - 1));
+        let forbidden = Err(StartupError::Environment);
+        let (candidate, expected) = match index {
+            0 => (bad.to_owned(), forbidden),
+            1 => (bad.to_ascii_lowercase(), forbidden),
+            2 => {
+                let split = case.draw(
+                    draw::integers::<usize>()
+                        .min_value(1)
+                        .max_value(bad.len() - 1),
+                );
+                let (upper, lower) = bad.split_at(split);
+                (format!("{upper}{}", lower.to_ascii_lowercase()), forbidden)
             }
+            3 => (format!("OPENCODE_{suffix}"), forbidden),
+            4 => (format!("XDG_{suffix}"), forbidden),
+            5 => (format!("OpEnCoDe_{suffix}"), forbidden),
+            6 => (format!("XdG_{suffix}"), forbidden),
+            7..=9 => (labels[index].to_owned(), Ok(())),
+            _ => (format!("SAFE_{suffix}"), Ok(())),
+        };
+        let other = format!("UNRELATED_{suffix}");
+        let names = ["TERM", &candidate, &other];
+        assert_eq!(
+            check_environment_names(names.into_iter().map(Into::into)),
+            expected,
+            "{candidate}"
         );
         reach.mark(labels[index]);
     })

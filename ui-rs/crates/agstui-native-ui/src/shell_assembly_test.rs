@@ -191,40 +191,6 @@ fn mounted_terminal_refuses_without_dialing() {
     assert!(failure.contains("remote PTY disabled"), "{failure}");
 }
 
-#[test]
-fn shell_rejects_mixed_case_overrides_before_mount() {
-    use crate::{StartupError, process_hardening::check_environment_names};
-    for name in [
-        "Http_Proxy",
-        "Opencode_Drive",
-        "XdG_Data_Home",
-        "SslKeyLogFile",
-        "aLL_pROXY",
-        "Https_proxy",
-    ] {
-        assert_eq!(
-            crate::check_forbidden_env(|pattern| pattern
-                .strip_suffix('*')
-                .map_or(name == pattern, |prefix| name.starts_with(prefix))),
-            Err(StartupError::Environment),
-            "{name}"
-        );
-        assert_eq!(
-            check_environment_names(["TERM", name].into_iter().map(Into::into)),
-            Err(StartupError::Environment),
-            "{name}"
-        );
-    }
-    assert_eq!(
-        check_environment_names(
-            ["NO_PROXY", "no_proxy", "No_Proxy"]
-                .into_iter()
-                .map(Into::into)
-        ),
-        Ok(())
-    );
-}
-
 const FIRST: &str = "ses_one";
 const SECOND: &str = "ses_two";
 
@@ -367,6 +333,10 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
         tui.app.on_headless_frame(move |cx, frame| {
             let tui = weak.upgrade().unwrap();
             let text = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
+            assert!(
+                !text.contains("UnexpectedStatus: 409"),
+                "foreground tab read failed in phase {phase}"
+            );
             match phase {
                 0 if text.contains("Transcript ses_one") => {
                     phase = 1;
