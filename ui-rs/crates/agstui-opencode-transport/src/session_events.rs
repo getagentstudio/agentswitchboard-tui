@@ -8,7 +8,7 @@ use agstui_driving_core::{METADATA_CALL_BUDGET, run_with_budget};
 use agstui_projection::ObservationDelta;
 use futures_util::{StreamExt, stream};
 use serde_json::json;
-use tokio::sync::watch;
+use tokio::sync::{broadcast::error::RecvError, watch};
 
 impl SwitchboardTransport {
     pub(crate) fn event_stream(&self) -> Response {
@@ -24,12 +24,20 @@ impl SwitchboardTransport {
             transport.follow_sessions(updates).await
         });
         let events = stream::try_unfold(
-            (receiver, producer),
-            |(mut rx, mut producer)| async move {
-                tokio::select! {
-                    result = &mut producer => { result?; Ok(None) },
-                    event = rx.recv() => Ok(Some((event.map_err(|e| e.to_string())?, (rx, producer))))
-                }
+            (receiver, producer, self.clone()),
+            |(mut rx, mut producer, transport)| async move {
+                let frame = tokio::select! {
+                    result = &mut producer => { result?; return Ok(None); }
+                    event = rx.recv() => match event {
+                        Ok(frame) => frame,
+                        // Only this receiver missed events. Keep its observation alive.
+                        Err(RecvError::Lagged(skipped)) => {
+                            transport.event("switchboard.events.lagged", json!({"skipped": skipped}))
+                        }
+                        Err(RecvError::Closed) => return Ok(None),
+                    },
+                };
+                Ok(Some((frame, (rx, producer, transport))))
             },
         );
         Response {

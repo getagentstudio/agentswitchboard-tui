@@ -3,6 +3,7 @@ use crate::{
     gateway_envelope::{WireRecord, decode_result, transport},
 };
 use agentstudio_gateway_contract::{
+    local_gateway_wire::ProtocolErrorFrame,
     observation_records::{
         Cursor, EndReason, GapReason, OrderedRecord, RawRouterFollowFrame, ResultReason,
         SessionObservation as Event, TranscriptEvent,
@@ -235,6 +236,10 @@ pub(crate) fn observations(
                     }
                     "ended" => Event::Ended(parse::<Ended>(&data)?.reason),
                     "result" => order.result(decode_result(data.as_bytes(), &id)?, &target)?,
+                    "protocolError" => {
+                        let ProtocolErrorFrame { message, .. } = parse(&data)?;
+                        return Err(transport(format!("gateway protocol error: {message}")));
+                    }
                     _ => return Err(transport("unknown or invalid gateway event")),
                 };
                 let terminal = matches!(
@@ -252,3 +257,7 @@ pub(crate) fn observations(
         },
     ))
 }
+
+#[cfg(test)]
+#[path = "gateway_events_test.rs"]
+mod tests;

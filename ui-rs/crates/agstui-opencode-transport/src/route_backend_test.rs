@@ -11,7 +11,9 @@ use agentstudio_gateway_contract::session_commands_ext_wire::{
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
-use agentstudio_gateway_contract::session_list_wire::{SessionListArguments, SessionListReply};
+use agentstudio_gateway_contract::session_list_wire::{
+    ListedSession, SessionListArguments, SessionListReply,
+};
 use agentstudio_gateway_contract::session_read_wire::{
     ReadPageArguments, ReadPageReply, SearchArguments, SearchReply,
 };
@@ -30,6 +32,8 @@ use std::sync::{
 
 #[derive(Default)]
 pub struct Backend {
+    pub extra_sessions: usize,
+    pub observation: Mutex<Option<ObservationStream>>,
     pub fail: AtomicBool,
     pub stall: AtomicBool,
     pub command_reply: Option<(SessionCommandOutcome, Option<serde_json::Value>)>,
@@ -89,10 +93,16 @@ impl GatewayBackendPort for Backend {
                 "sessionId":"ses_demo", "machineId":"m", "title":"Demo",
                 "endpoint":{"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"}
             });
+            let demo: ListedSession = serde_json::from_value(session).unwrap();
+            let mut sessions = vec![demo.clone()];
+            sessions.extend((1..=self.extra_sessions).map(|index| ListedSession {
+                session_id: format!("ses_{index}"),
+                ..demo.clone()
+            }));
             Ok(SessionListReply {
                 partial: true,
                 workspace_filter_applied: None,
-                sessions: vec![serde_json::from_value(session).unwrap()],
+                sessions,
             })
         })
     }
@@ -204,6 +214,9 @@ impl GatewayBackendPort for Backend {
         Box::pin(async move { Err(offline()) })
     }
     fn observe(&self, _: SessionRef) -> BoxFuture<'_, Result<ObservationStream, BackendError>> {
+        if let Some(stream) = self.observation.lock().unwrap().take() {
+            return Box::pin(async move { Ok(stream) });
+        }
         Box::pin(async {
             let turn = SessionObservation::Live {
                 cursor: Cursor {

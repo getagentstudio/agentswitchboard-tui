@@ -257,6 +257,8 @@ async fn serve(
             );
             assert_eq!(headers["accept"], "text/event-stream");
             let data = concat!(
+                "event: item\ndata: {\"phase\":\"history\",\"cursor\":{\"epoch\":\"9\",\"sequence\":\"9007199254740993\"},",
+                "\"record\":{\"sequence\":9007199254740993,\"event\":{\"kind\":\"itemCompleted\",\"itemId\":\"earlier\"}}}\n\n",
                 "event: snapshotEnd\ndata: {\"cursor\":{\"epoch\":\"9\",\"sequence\":\"9007199254740993\"}}\n\n",
                 "event: item\ndata: {\"phase\":\"live\",\"cursor\":{\"epoch\":\"9\",\"sequence\":\"9007199254740994\"},\"record\":{\"sequence\":9007199254740994,\"event\":{\"kind\":\"turnStarted\",\"turnId\":\"turn-a\",\"inputId\":\"user\"}}}\n\n"
             );

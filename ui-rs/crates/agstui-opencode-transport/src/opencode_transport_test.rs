@@ -148,6 +148,85 @@ async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {
 }
 
 #[tokio::test]
+async fn lagged_listener_keeps_the_same_gateway_observation() {
+    use agentstudio_gateway_contract::observation_records::{
+        Cursor, OrderedRecord, SessionObservation, TranscriptEvent,
+    };
+    use futures_util::stream;
+    use tokio::sync::mpsc;
+
+    let (updates, receiver) = mpsc::channel(1);
+    let observation = stream::unfold(receiver, |mut rx| async move {
+        rx.recv().await.map(|item| (Ok(item), rx))
+    });
+    let (transport, _) = setup_with_backend(Backend {
+        extra_sessions: 69,
+        observation: std::sync::Mutex::new(Some(observation.boxed())),
+        ..Default::default()
+    });
+    let turn = |sequence| SessionObservation::Live {
+        cursor: Cursor { epoch: 9, sequence },
+        record: OrderedRecord {
+            sequence,
+            event: TranscriptEvent::TurnStarted {
+                turn_id: format!("turn-{sequence}"),
+                input_id: format!("input-{sequence}"),
+            },
+        },
+    };
+    open(&transport).await;
+    let mut events = send(&transport, "event", None).await;
+    event(&mut events, "server.connected").await;
+    updates.try_send(turn(1)).unwrap();
+    assert_eq!(
+        event(&mut events, "switchboard.turn.changed").await["data"]["turnID"],
+        "turn-1"
+    );
+
+    // Leave the receiver idle through the 70-row refresh and one later event.
+    let list = get(&transport, "session").await;
+    assert_eq!(list["data"].as_array().unwrap().len(), 70);
+    get(&transport, "permission/request").await;
+    let lag = event(&mut events, "switchboard.events.lagged").await;
+    assert_eq!(lag["data"]["skipped"], 7);
+    for index in 7..70 {
+        let created = event(&mut events, "session.created").await;
+        assert_eq!(created["data"]["sessionID"], format!("ses_{index}"));
+    }
+    assert_eq!(
+        event(&mut events, "permission.asked").await["data"]["id"],
+        "per_demo"
+    );
+
+    // Only the original observation owns this receiver. A reconnect cannot pass.
+    updates.try_send(turn(2)).unwrap();
+    assert_eq!(
+        event(&mut events, "switchboard.turn.changed").await["data"]["turnID"],
+        "turn-2"
+    );
+    assert!(!updates.is_closed());
+    drop(events);
+    assert!(updates.is_closed());
+}
+
+#[tokio::test]
+async fn interrupt_alias_targets_the_observed_turn() {
+    let (transport, backend) = setup();
+    open(&transport).await;
+    let mut events = send(&transport, "event", None).await;
+    event(&mut events, "server.connected").await;
+    event(&mut events, "switchboard.turn.changed").await;
+    let response = send(&transport, "session/ses_demo/interrupt", Some(json!({}))).await;
+    assert_eq!(response.status, 200);
+    let commands = backend.commands.lock().unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].request["action"],
+        json!({"kind":"interruptTurn","targetTurnId":"turn-a"})
+    );
+}
+
+#[tokio::test]
 async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
     let (t, backend) = setup();
     let mut events = send(&t, "event", None).await;

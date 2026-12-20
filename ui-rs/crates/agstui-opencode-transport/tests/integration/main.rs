@@ -155,12 +155,24 @@ async fn multiplexed_loopback_cancels_only_the_live_observation() {
     assert!(list.unwrap().partial);
     assert_eq!(focus.unwrap().current_switch_number, 9);
     let mut stream = events.unwrap();
-    assert!(
-        matches!(stream.next().await.unwrap().unwrap(),SessionObservation::SnapshotEnd(cursor) if cursor.sequence==9007199254740993)
-    );
-    assert!(
-        matches!(stream.next().await.unwrap().unwrap(),SessionObservation::Live{record,..} if record.sequence==9007199254740994)
-    );
+    let SessionObservation::History {
+        cursor: history,
+        record,
+    } = stream.next().await.unwrap().unwrap()
+    else {
+        panic!("expected history before the nonzero snapshot cut");
+    };
+    assert_eq!(history.epoch, 9);
+    assert_eq!(history.sequence, 9_007_199_254_740_993);
+    assert_eq!(record.sequence, history.sequence);
+    assert!(matches!(stream.next().await.unwrap().unwrap(),
+        SessionObservation::SnapshotEnd(cursor) if cursor == history));
+    let SessionObservation::Live { cursor, record } = stream.next().await.unwrap().unwrap() else {
+        panic!("expected live item after snapshot cut");
+    };
+    assert_eq!(cursor.epoch, history.epoch);
+    assert_eq!(cursor.sequence, 9_007_199_254_740_994);
+    assert_eq!(record.sequence, cursor.sequence);
     drop(stream);
     assert_eq!(
         fixture.cancelled.recv().await,
