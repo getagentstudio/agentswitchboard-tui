@@ -15,6 +15,14 @@ pub fn mount_switchboard_shell(
     transport: Arc<SwitchboardTransport>,
     route: Route,
 ) -> Result<Rc<Tui>, StartupError> {
+    mount_with_transport(app, transport, route)
+}
+
+fn mount_with_transport(
+    app: &App,
+    transport: Arc<dyn adapter_api::transport::Transport>,
+    route: Route,
+) -> Result<Rc<Tui>, StartupError> {
     let client = Client::with_transport("http://switchboard.invalid", transport)
         .map_err(|_| StartupError::Shell)?;
     let config = Resolved::new(Default::default(), |_| None);
@@ -91,3 +99,7 @@ pub(crate) fn run_shell(
         result
     })
 }
+
+#[cfg(test)]
+#[path = "shell_assembly_test.rs"]
+mod tests;

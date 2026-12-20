@@ -70,6 +70,7 @@ agentstudio-link-core = { path = "../crates/agentstudio-link-core" }
 agentstudio-test-support = { path = "../crates/agentstudio-test-support" }
 bytes = "1"
 futures-util = "0.3"
+log = { version = "0.4", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 thiserror = "2"

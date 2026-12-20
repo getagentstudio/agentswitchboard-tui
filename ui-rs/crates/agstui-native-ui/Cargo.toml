@@ -34,6 +34,7 @@ tokio.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+log.workspace = true
 hegel.workspace = true
 agentstudio-test-support.workspace = true
 serde_json.workspace = true

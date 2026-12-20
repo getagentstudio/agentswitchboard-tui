@@ -68,6 +68,7 @@ dependencies = [
  "futures-timer",
  "hegeltest",
  "local-peer-auth",
+ "log",
  "opencode-api",
  "opencode-local",
  "opencode-plugin",

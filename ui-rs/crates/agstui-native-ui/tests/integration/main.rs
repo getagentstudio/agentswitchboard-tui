@@ -49,6 +49,7 @@ mod native_shell {
         let server = std::thread::spawn(move || relay_server::serve(relay, sent, error));
         let seen = Rc::new(Cell::new(false));
         let observed = seen.clone();
+        let timed_out = Rc::new(Cell::new(false));
         let mut retained = None;
         let mut phase = 0;
         app.on_headless_frame(move |cx, frame| {
@@ -144,7 +145,9 @@ mod native_shell {
                         .any(|e| e.id == agstui_switchboard_plugin::PLUGIN_ID && e.active)
                 );
                 retained = Some(tui.clone());
-                let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| {
+                let timed_out = timed_out.clone();
+                let _watchdog = tui.app.set_timeout(Duration::from_secs(5), move |cx| {
+                    timed_out.set(true);
                     let frame = cx.app().capture().unwrap();
                     for row in 0..frame.height {
                         eprintln!("{}", frame.row(row));
@@ -152,6 +155,10 @@ mod native_shell {
                     cx.quit();
                 });
             },
+        );
+        assert!(
+            !timed_out.get(),
+            "shell hung until watchdog timeout instead of quitting promptly on FD 3 EOF"
         );
         assert_eq!(result, Err(StartupError::Relay));
         assert!(seen.get());
