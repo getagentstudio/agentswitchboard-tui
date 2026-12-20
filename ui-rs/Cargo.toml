@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/agstui-opencode-transport", "crates/agstui-switchboard-plugin"]
+members = ["crates/agstui-native-ui", "crates/agstui-opencode-transport", "crates/agstui-switchboard-plugin"]
 resolver = "3"
 
 [workspace.package]
@@ -48,16 +48,26 @@ unreachable = "deny"
 unwrap_used = "deny"
 
 [workspace.dependencies]
+# Cargo 1.98 caches the enclosing root when resolving path dependencies.
+# Sort the vendored API before agentstudio-* so cli-rs inherits its own workspace.
+adapter-api = { package = "opencode-api", path = "../vendors/opencode/packages/cli-rs/crates/api", default-features = false }
+opencode-local = { path = "../vendors/opencode/packages/cli-rs/crates/local", default-features = false }
+opencode-plugin = { path = "../vendors/opencode/packages/cli-rs/crates/plugin", default-features = false }
 opencode-plugin-abi = { path = "../vendors/opencode/packages/cli-rs/crates/plugin-abi", default-features = false }
+opencode-store = { path = "../vendors/opencode/packages/cli-rs/crates/store", default-features = false }
+opencode-tui = { path = "../vendors/opencode/packages/cli-rs/crates/tui", default-features = false }
+opentui = "=0.9.18"
+futures-timer = "3"
+local-peer-auth = { path = "../crates/local-peer-auth" }
+uuid = { version = "1", features = ["v7"] }
+rustix = { version = "1", features = ["process", "termios", "fs", "time"] }
+agstui-opencode-transport = { path = "crates/agstui-opencode-transport" }
+agstui-switchboard-plugin = { path = "crates/agstui-switchboard-plugin" }
 agstui-projection = { path = "../crates/agstui-projection" }
 agstui-driving-core = { path = "../crates/agstui-driving-core" }
 agentstudio-gateway-contract = { path = "../crates/agentstudio-gateway-contract" }
 agentstudio-link-core = { path = "../crates/agentstudio-link-core" }
 agentstudio-test-support = { path = "../crates/agentstudio-test-support" }
-# Cargo 1.98 caches the enclosing root when resolving path dependencies.
-# Sort the vendored API before agentstudio-* so cli-rs inherits its own workspace.
-adapter-api = { package = "opencode-api", path = "../vendors/opencode/packages/cli-rs/crates/api", default-features = false }
-opencode-store = { path = "../vendors/opencode/packages/cli-rs/crates/store", default-features = false }
 bytes = "1"
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

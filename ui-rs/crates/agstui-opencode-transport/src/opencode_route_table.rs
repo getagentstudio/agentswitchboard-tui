@@ -91,6 +91,10 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
                 | "reference" | "integration",
             ],
         ) => catalog(json!([])),
+        // This in-memory adapter has no OpenCode V1 database to migrate.
+        ("GET", ["", "api", "experimental", "migration", "v1"]) => {
+            reply(json!({"status":"completed"}))
+        }
         ("GET", ["", "api", "experimental", "job"]) => reply(json!({"data":[]})),
         ("POST", ["", "api", "rpc", "opencode.goal", "get"]) => reply(json!({"data":null})),
         ("POST", ["", "api", "session", _, "model"]) => {

@@ -125,6 +125,10 @@ async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {
         .experimental_job_list(&Default::default())
         .await
         .unwrap();
+    assert_eq!(
+        json!(client.experimental_migration_v1_status().await.unwrap()),
+        json!({"status":"completed"})
+    );
     client.session_active().await.unwrap();
     client
         .session_inbox_list(&adapter_api::generated::SessionInboxListInput {

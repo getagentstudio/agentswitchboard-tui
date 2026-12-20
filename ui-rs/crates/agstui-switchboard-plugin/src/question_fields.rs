@@ -165,9 +165,10 @@ impl QuestionForm {
                 return None;
             }
         }
+        self.index = 0;
         Some(GatewayApprovalAnswer::Question {
             answer: GatewayQuestionAnswer::Answered {
-                fields: self.answered.clone(),
+                fields: std::mem::take(&mut self.answered),
             },
         })
     }

@@ -1,0 +1,242 @@
+#[test]
+#[ignore = "release-only, requires the pinned video-disabled archive"]
+fn decoder_reports_unavailable() {
+    let app = opentui::app::App::headless(Default::default()).unwrap();
+    let video = opentui::widget::VideoView::new(&app);
+    assert!(video.open("unavailable.mp4").is_err());
+    assert_eq!(
+        video.last_error().as_deref(),
+        Some("video decoding is unavailable on this target")
+    );
+}
+
+#[cfg(test)]
+mod relay_server;
+#[cfg(test)]
+mod native_shell {
+    use super::relay_server;
+    use agentstudio_test_support::ManualLinkClock;
+    use agstui_native_ui::{CliOptions, StartupError, run_with_stream};
+    use opentui::app::App;
+    use opentui::input::{Event, KeyEvent};
+    use relay_server::WORKSPACE;
+    use std::{
+        cell::Cell,
+        net::Shutdown,
+        os::unix::net::UnixStream,
+        rc::Rc,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+
+    #[test]
+    fn list_before_mount_and_close_on_relay_eof() {
+        exercise_shell(false);
+    }
+    #[test]
+    fn gateway_error_is_a_refreshable_picker() {
+        exercise_shell(true);
+    }
+    fn exercise_shell(error: bool) {
+        let app = App::headless(Default::default()).unwrap();
+        let (ui, relay) = UnixStream::pair().unwrap();
+        let end = relay.try_clone().unwrap();
+        let ready = Arc::new(AtomicBool::new(false));
+        let sent = ready.clone();
+        let server = std::thread::spawn(move || relay_server::serve(relay, sent, error));
+        let seen = Rc::new(Cell::new(false));
+        let observed = seen.clone();
+        let mut retained = None;
+        let mut phase = 0;
+        app.on_headless_frame(move |cx, frame| {
+            let screen = (0..frame.height)
+                .map(|y| frame.row(y))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let keys: &[&str] = match (error, phase) {
+                (true, 0)
+                    if screen.contains("Sessions unavailable") && screen.contains("Refresh") =>
+                {
+                    &[]
+                }
+                (false, 0)
+                    if screen.contains("Partial list")
+                        && screen.contains("Native test")
+                        && screen.contains(WORKSPACE) =>
+                {
+                    &["enter"]
+                }
+                (false, 1) if screen.contains("Native transcript") => &["f7"],
+                (false, 2)
+                    if screen.contains("Read notebook")
+                        && screen.contains("Allow once")
+                        && !screen.contains("Allow always") =>
+                {
+                    &["right"]
+                }
+                (false, 3)
+                    if screen.contains("Which notebook?") && screen.contains("Tab edit #1") =>
+                {
+                    &["escape", "f6"]
+                }
+                (false, 4) if screen.contains("Partial list") && screen.contains("Native test") => {
+                    &["escape", "ctrl+f"]
+                }
+                (false, 5) if screen.contains("Search sessions") => {
+                    &["tab", "n", "e", "e", "d", "l", "e"]
+                }
+                (false, 6) if screen.contains("needle") => &["enter"],
+                (false, 7) if screen.contains("match in history") => &["enter"],
+                (false, 8) if screen.contains("Earlier passage") => &["ctrl+f"],
+                (false, 9)
+                    if screen.contains("Jump to latest") && screen.contains("Search sessions") =>
+                {
+                    &["ctrl+l", "escape"]
+                }
+                (false, 10)
+                    if screen.contains("Native transcript")
+                        && !screen.contains("Jump to latest") =>
+                {
+                    &[]
+                }
+                _ => return,
+            };
+            eprintln!("observed native frame {phase}");
+            phase += 1;
+            if keys.is_empty() {
+                observed.set(true);
+                end.shutdown(Shutdown::Both).unwrap();
+            } else {
+                cx.app().defer(move |cx| {
+                    for key in keys {
+                        cx.app()
+                            .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                    }
+                });
+            }
+        });
+        let result = run_with_stream(
+            app,
+            ui,
+            CliOptions {
+                session: None,
+                workspace: Some(WORKSPACE.parse().unwrap()),
+            },
+            Arc::new(ManualLinkClock::new()),
+            |tui| {
+                assert!(
+                    ready.load(Ordering::SeqCst),
+                    "mounted before the first reply"
+                );
+                assert!(!tui.client_mcp.connected() && !tui.rich_media());
+                assert!(
+                    tui.storage().is_none()
+                        && tui.state_dir().is_none()
+                        && tui.cache_dir().is_none()
+                );
+                assert!(
+                    tui.plugins
+                        .entries()
+                        .iter()
+                        .any(|e| e.id == agstui_switchboard_plugin::PLUGIN_ID && e.active)
+                );
+                retained = Some(tui.clone());
+                let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| {
+                    let frame = cx.app().capture().unwrap();
+                    for row in 0..frame.height {
+                        eprintln!("{}", frame.row(row));
+                    }
+                    cx.quit();
+                });
+            },
+        );
+        assert_eq!(result, Err(StartupError::Relay));
+        assert!(seen.get());
+        assert!(
+            !retained
+                .unwrap()
+                .plugins
+                .entries()
+                .iter()
+                .any(|e| e.id == agstui_switchboard_plugin::PLUGIN_ID && e.active)
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stalling_relay_cannot_enter_the_shell() {
+        let (ui, mut peer) = UnixStream::pair().unwrap();
+        let clock = Arc::new(ManualLinkClock::new());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let client = std::thread::spawn(move || {
+            run_with_stream(
+                App::headless(Default::default()).unwrap(),
+                ui,
+                Default::default(),
+                clock,
+                move |tui| {
+                    tx.send(()).unwrap();
+                    tui.app.quit();
+                },
+            )
+        });
+        use std::io::Read;
+        let mut head = [0; 9];
+        peer.read_exact(&mut head).unwrap();
+        assert_eq!(head, [1, 0, 0, 0, 1, 0, 0, 0, 0]);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        drop(peer);
+        assert_eq!(client.join().unwrap(), Err(StartupError::Relay));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn stalled_list_timeout_allows_shell_on_a_live_relay() {
+        use std::io::Read;
+        let (ui, mut peer) = UnixStream::pair().unwrap();
+        let clock = Arc::new(ManualLinkClock::new());
+        let advance = clock.clone();
+        let (release, hold) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut head = [0; 9];
+            peer.read_exact(&mut head).unwrap();
+            assert_eq!(head, [1, 0, 0, 0, 1, 0, 0, 0, 0]);
+            advance.advance(Duration::from_secs(25));
+            let _ = hold.recv();
+        });
+        let mut mounted = false;
+        let result = run_with_stream(
+            App::headless(Default::default()).unwrap(),
+            ui,
+            Default::default(),
+            clock,
+            |tui| {
+                mounted = true;
+                tui.app.defer(|cx| cx.quit());
+            },
+        );
+        drop(release);
+        server.join().unwrap();
+        assert!(mounted);
+        assert_eq!(result, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn desktop_connectors_refuse_remote_connections() {
+        use adapter_api::{client_mcp, pty};
+        use agstui_opencode_transport::{RefusingClientMcpConnector, RefusingPtyConnector};
+        let url = url::Url::parse("ws://switchboard.invalid").unwrap();
+        assert!(
+            matches!(client_mcp::Connector::open(&RefusingClientMcpConnector,url.clone(),vec![]).await,Err(e) if e=="client MCP disabled")
+        );
+        assert!(
+            matches!(pty::Connector::open(&RefusingPtyConnector,url).await,Err(e) if e=="remote PTY disabled")
+        );
+    }
+}

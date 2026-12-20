@@ -138,7 +138,16 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest,cargo-deny
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Stage development-only OpenTUI
+        run: |
+          bun run vendors/opencode/packages/cli-rs/script/opentui-native.ts --dest "$RUNNER_TEMP/opentui"
+          echo "OPENTUI_LIB_DIR=$RUNNER_TEMP/opentui" >> "$GITHUB_ENV"
       - run: cargo fmt --manifest-path ui-rs/Cargo.toml --all -- --check
+      - run: cargo check --manifest-path ui-rs/Cargo.toml -p agstui-switchboard-plugin --locked
+      - run: bun run scripts/tooling/verify-release-licenses.ts --mode ci
       - run: cargo clippy --manifest-path ui-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --manifest-path ui-rs/Cargo.toml --workspace --locked
       - name: UI dependency policy

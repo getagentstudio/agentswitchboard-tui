@@ -89,3 +89,56 @@ pub fn spawn_with_fd3(command: &mut Command, child_fd: OwnedFd) -> io::Result<Ch
     }
     command.spawn()
 }
+
+/// Claim the launcher's exclusively inherited socket once at process entry,
+/// before starting threads or opening any other descriptors.
+pub fn adopt_fd3_socket() -> io::Result<std::os::unix::net::UnixStream> {
+    use std::os::{fd::FromRawFd, unix::net::UnixStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static CLAIMED: AtomicBool = AtomicBool::new(false);
+    if CLAIMED.swap(true, Ordering::AcqRel) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let mut address_len =
+        libc::socklen_t::try_from(size_of::<libc::sockaddr_storage>()).map_err(io::Error::other)?;
+    let mut type_len =
+        libc::socklen_t::try_from(size_of::<libc::c_int>()).map_err(io::Error::other)?;
+    let mut kind: libc::c_int = 0;
+    #[expect(
+        unsafe_code,
+        reason = "initialized stack outputs with exact buffer sizes, checked before use"
+    )]
+    unsafe {
+        let mut stat: libc::stat = std::mem::zeroed();
+        let mut address: libc::sockaddr_storage = std::mem::zeroed();
+        if libc::fstat(3, &mut stat) != 0
+            || stat.st_mode & libc::S_IFMT != libc::S_IFSOCK
+            || libc::getsockname(3, ptr::from_mut(&mut address).cast(), &mut address_len) != 0
+            || i32::from(address.ss_family) != libc::AF_UNIX
+            || libc::getsockopt(
+                3,
+                libc::SOL_SOCKET,
+                libc::SO_TYPE,
+                ptr::from_mut(&mut kind).cast(),
+                &mut type_len,
+            ) != 0
+            || kind != libc::SOCK_STREAM
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[expect(
+        unsafe_code,
+        reason = "spawn_with_fd3 transfers exclusive ownership at exec, claimed exactly once before runtime startup"
+    )]
+    let fd = unsafe { OwnedFd::from_raw_fd(3) };
+    let stream = UnixStream::from(fd);
+    stream.set_nonblocking(true)?;
+    Ok(stream)
+}
+#[cfg(test)]
+#[path = "lib_test.rs"]
+mod tests;

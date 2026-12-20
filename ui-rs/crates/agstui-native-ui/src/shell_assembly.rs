@@ -1,0 +1,93 @@
+use crate::{StartupError, desktop_actions, shutdown_guard::ShutdownGuard};
+use adapter_api::client::Client;
+use agentstudio_link_core::LinkClock;
+use agstui_opencode_transport::{
+    RefusingClientMcpConnector, RefusingPtyConnector, SwitchboardTransport,
+};
+use agstui_switchboard_plugin::{PLUGIN_ID, plugin, with_bound_state};
+use opencode_local::cli_config::Resolved;
+use opencode_tui::{Args, Deps, Route, Tui};
+use opentui::app::App;
+use std::{rc::Rc, sync::Arc};
+
+pub fn mount_switchboard_shell(
+    app: &App,
+    transport: Arc<SwitchboardTransport>,
+    route: Route,
+) -> Result<Rc<Tui>, StartupError> {
+    let client = Client::with_transport("http://switchboard.invalid", transport)
+        .map_err(|_| StartupError::Shell)?;
+    let config = Resolved::new(Default::default(), |_| None);
+    if config.info.experiment("client-mcp")
+        || opencode_tui::media::rich_media(&config.info, "test", None)
+    {
+        return Err(StartupError::Shell);
+    }
+    let deps = Deps {
+        client,
+        directory: "/".into(),
+        config,
+        roots: None,
+        route,
+        continue_: false,
+        events: true,
+        builtins: vec![opencode_plugin::Builtin::from(plugin())],
+    };
+    let tui = opencode_tui::app::mount_with(
+        app,
+        deps,
+        Args {
+            no_plugins: true,
+            flags: Some("-rich_media".into()),
+            ..Default::default()
+        },
+    );
+    if tui.client_mcp.connected()
+        || tui.rich_media()
+        || !tui
+            .plugins
+            .entries()
+            .iter()
+            .any(|e| e.id == PLUGIN_ID && e.status == opencode_plugin::Status::Active)
+    {
+        tui.plugins.deactivate_all();
+        return Err(StartupError::Shell);
+    }
+    tui.client_mcp
+        .set_connector(Arc::new(RefusingClientMcpConnector));
+    tui.terminals.set_connector(Arc::new(RefusingPtyConnector));
+    app.defer(|_| opencode_plugin::contain::filter_panics());
+    Ok(tui)
+}
+
+pub(crate) fn run_shell(
+    app: &App,
+    transport: Arc<SwitchboardTransport>,
+    clock: Arc<dyn LinkClock>,
+    route: Route,
+    guard: &ShutdownGuard,
+    mounted: impl FnOnce(&Rc<Tui>),
+) -> Result<(), StartupError> {
+    let handle = desktop_actions::bind(app, transport.clone());
+    with_bound_state(handle.clone(), || {
+        let home = route == Route::Home;
+        let tui = mount_switchboard_shell(app, transport.clone(), route)?;
+        desktop_actions::install(&tui, transport, clock, handle);
+        if home {
+            let weak = tui.weak();
+            app.defer(move |_| {
+                if let Some(tui) = weak.upgrade() {
+                    let _ = tui.keymap.dispatch("switchboard.sessions", None);
+                }
+            });
+        }
+        mounted(&tui);
+        let result = if guard.disconnected() {
+            Err(StartupError::Relay)
+        } else {
+            app.clone().run().map_err(|_| StartupError::TerminalSetup)
+        };
+        tui.plugins.deactivate_all();
+        result
+    })
+}

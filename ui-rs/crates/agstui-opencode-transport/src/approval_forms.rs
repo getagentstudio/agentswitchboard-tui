@@ -1,7 +1,8 @@
 use agentstudio_gateway_contract::local_approval_wire::{
-    GatewayApprovalAnswer as Answer, GatewayChoiceOption, GatewayFieldAnswer, GatewayFieldValue,
-    GatewayOptionEffect as Effect, GatewayOptionLifetime as Lifetime, GatewayQuestionAnswer,
-    GatewayQuestionField as Field, GatewayWaitingApproval as Offer,
+    GatewayApprovalAnswer as Answer, GatewayApprovalOption, GatewayChoiceOption,
+    GatewayFieldAnswer, GatewayFieldValue, GatewayOptionEffect as Effect,
+    GatewayOptionLifetime as Lifetime, GatewayQuestionAnswer, GatewayQuestionField as Field,
+    GatewayWaitingApproval as Offer,
 };
 use agstui_projection::SanitizedText;
 use serde_json::{Value, json};
@@ -143,6 +144,20 @@ pub(crate) fn answer(item: &Offer, form: bool, input: &Value) -> Option<Answer> 
     match (item, form) {
         (Offer::ProviderApproval { options, .. }, false) => {
             let decision = input.get("decision")?.as_str()?;
+            let short = |o: &GatewayApprovalOption| {
+                matches!(
+                    o.lasts,
+                    Lifetime::ThisRequest | Lifetime::ThisTurn | Lifetime::ThisSession
+                )
+            };
+            let refusal = if options
+                .iter()
+                .any(|o| o.effect == Effect::Decline && short(o))
+            {
+                Effect::Decline
+            } else {
+                Effect::Abort
+            };
             let mut matches = options.iter().filter(|o| match decision {
                 "once" => {
                     o.effect == Effect::Allow && o.lasts == Lifetime::ThisRequest && !o.allow_always
@@ -152,14 +167,14 @@ pub(crate) fn answer(item: &Offer, form: bool, input: &Value) -> Option<Answer> 
                         && o.allow_always
                         && o.lasts == Lifetime::KeptUntilChanged
                 }
-                "reject" => o.effect == Effect::Decline,
+                "reject" => o.effect == refusal && short(o),
                 _ => false,
             });
             let option_id = matches.next()?.id;
-            matches
-                .next()
-                .is_none()
-                .then_some(Answer::Approval { option_id })
+            ((1..=16).contains(&option_id)
+                && options.iter().filter(|o| o.id == option_id).count() == 1
+                && matches.next().is_none())
+            .then_some(Answer::Approval { option_id })
         }
         (Offer::ProviderQuestion { fields, .. }, true) => {
             let values = input.get("answer")?.as_object()?;
@@ -185,3 +200,7 @@ pub(crate) fn answer(item: &Offer, form: bool, input: &Value) -> Option<Answer> 
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "approval_forms_test.rs"]
+mod tests;

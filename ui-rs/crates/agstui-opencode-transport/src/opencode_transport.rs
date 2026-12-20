@@ -1,13 +1,12 @@
-use crate::{
-    SearchJump,
-    opencode_route_table::{Route, json_response, refusal, route},
-};
+use crate::opencode_route_table::{Route, json_response, refusal, route};
 use adapter_api::{
     client::Auth,
     transport::{BoxFuture, Request, Response, Transport},
 };
 use agentstudio_gateway_contract::{
-    session_contract::SessionRef, session_list_wire::ListedSession,
+    session_contract::SessionRef,
+    session_list_wire::{ListedSession, SessionListArguments},
+    session_read_wire::SearchHitRef,
 };
 use agentstudio_link_core::LinkClock;
 use agstui_driving_core::{
@@ -23,6 +22,10 @@ use std::sync::{
 use tokio::sync::{broadcast, watch};
 use url::Url;
 
+pub enum SearchJump {
+    Around(SearchHitRef),
+    NewestThroughHit(SearchHitRef),
+}
 pub(crate) struct Attachment {
     pub target: SessionRef,
     pub projection: SessionProjection,
@@ -47,6 +50,7 @@ pub struct SwitchboardTransport {
     pub(crate) events: broadcast::Sender<Bytes>,
     pub(crate) attached: watch::Sender<Option<(u64, SessionRef)>>,
     pub(crate) follow: Arc<tokio::sync::Mutex<()>>,
+    initial_workspace_filter: Option<String>,
     serial: Arc<AtomicU64>,
     origin: Url,
 }
@@ -78,9 +82,29 @@ impl SwitchboardTransport {
             events: broadcast::channel(64).0,
             attached: watch::channel(None).0,
             follow: Arc::default(),
+            initial_workspace_filter: None,
             serial: Arc::default(),
             origin: Url::parse("http://switchboard.invalid")?,
         })
+    }
+    pub fn with_workspace_filter(mut self, initial_workspace_filter: Option<String>) -> Self {
+        self.initial_workspace_filter = initial_workspace_filter;
+        self
+    }
+    pub fn list_arguments(&self) -> SessionListArguments {
+        SessionListArguments {
+            workspace_id: self.initial_workspace_filter.clone(),
+            ..Default::default()
+        }
+    }
+    pub async fn refresh_sessions(&self) -> bool {
+        self.sessions().await.is_ok()
+    }
+    pub async fn open_session(&self, id: &str) -> bool {
+        self.focus(id).await.is_ok()
+    }
+    pub async fn refresh_approvals(&self) {
+        let _ = self.approvals(false).await;
     }
     pub(crate) fn lock(&self) -> MutexGuard<'_, Screen> {
         self.screen
@@ -151,7 +175,7 @@ impl SwitchboardTransport {
             .lock()
             .core
             .apply(DriveEvent::RequestSessionList {
-                arguments: Default::default(),
+                arguments: self.list_arguments(),
                 now_ms: self.clock.now_unix_ms(),
             })
             .pop()

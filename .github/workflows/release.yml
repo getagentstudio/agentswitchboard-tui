@@ -27,8 +27,24 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      - run: |
-          bun install --cwd vendors/opencode --frozen-lockfile
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny
+      - name: Check dependency policy and build video-disabled OpenTUI
+        run: |
+          set -euo pipefail
+          rustup component add rust-docs
+          bun run scripts/tooling/verify-release-licenses.ts --mode ci
+          bun test scripts/tooling/verify-release-licenses.test.ts
+          zig=zig-aarch64-macos-0.17.1
+          curl -fsSL --retry 3 "https://ziglang.org/download/0.17.1/$zig.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
+          echo "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d  $RUNNER_TEMP/zig.tar.xz" | shasum -a 256 -c -
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          export OPENTUI_LIB_DIR="$RUNNER_TEMP/opentui-novideo"
+          ZIG_BIN="$RUNNER_TEMP/$zig/zig" bun run scripts/tooling/build-opentui-novideo.ts "$OPENTUI_LIB_DIR"
+          echo "OPENTUI_LIB_DIR=$OPENTUI_LIB_DIR" >> "$GITHUB_ENV"
+          bun run scripts/tooling/verify-release-licenses.ts --mode archive
+          cargo nextest run --manifest-path ui-rs/Cargo.toml --locked -p agstui-native-ui --test integration --run-ignored only --no-tests fail decoder_reports_unavailable
           cargo build --release --locked -p agentstudio-router-broker --example sign_cdhash_manifest
       - uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466
         with:
@@ -47,11 +63,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir bundle
-          plist="$RUNNER_TEMP/jit.plist"
-          printf '%s\n' \
-            '<?xml version="1.0" encoding="UTF-8"?>' \
-            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
-            '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>' > "$plist"
           sign_binary() {
             set -euo pipefail
             local file="bundle/$1" id="dev.shravansunder.$1" receipt hash
@@ -68,9 +79,7 @@ jobs:
               cat "$RUNNER_TEMP/entitlements.log" >&2
               return 1
             fi
-            if [[ "$file" = bundle/agstui-ui ]]; then
-              plutil -convert json -o - "$RUNNER_TEMP/actual.plist" | jq -e '. == {"com.apple.security.cs.allow-jit":true}' >&2
-            elif [[ -s "$RUNNER_TEMP/actual.plist" ]]; then
+            if [[ -s "$RUNNER_TEMP/actual.plist" ]]; then
               plutil -convert json -o - "$RUNNER_TEMP/actual.plist" | jq -e '. == {}' >&2
             fi
             hash="$(awk -F= '/^CDHash=/{print $2}' <<< "$receipt")"
@@ -83,8 +92,10 @@ jobs:
           cargo build --release --locked --no-default-features -p agentstudio-daemon
           cp target/release/agentstudio-daemon bundle/
           DAEMON_CDHASH="$(sign_binary agentstudio-daemon)"
-          bun apps/agentswitchboard-tui/build.ts "$PWD/bundle/agstui-ui" --mode fd3-release --sign-dylib-identity "$SIGN_IDENTITY"
-          AGSTUI_UI_CDHASH="$(sign_binary agstui-ui --entitlements "$plist")"
+          cargo rustc --manifest-path ui-rs/Cargo.toml --release --locked -p agstui-native-ui --bin agstui-ui -- -C "link-arg=-Wl,-map,$RUNNER_TEMP/agstui-ui.linkmap"
+          cp ui-rs/target/release/agstui-ui bundle/
+          bun run scripts/tooling/verify-release-licenses.ts --mode binary --binary bundle/agstui-ui --link-map "$RUNNER_TEMP/agstui-ui.linkmap"
+          AGSTUI_UI_CDHASH="$(sign_binary agstui-ui)"
           export AGSTUI_GATEWAY_CDHASH AGSTUI_UI_CDHASH
           RUSTFLAGS="-C link-arg=-Wl,-dead_strip_dylibs" cargo build --release --locked -p agstui-launcher
           cp target/release/agstui bundle/
@@ -107,8 +118,19 @@ jobs:
           AGSTUI_MANIFEST_SIGNING_SEED_B64: ${{ secrets.AGSTUI_MANIFEST_SIGNING_SEED_B64 }}
         run: |
           target/release/examples/sign_cdhash_manifest "$GITHUB_REF_NAME" bundle
-          (cd bundle && shasum -a 512 agstui agstui-ui agentstudio-gateway agentstudio-daemon tui-cdhash-manifest.json tui-cdhash-manifest.sig.json > SHA512SUMS)
-          tar -C bundle -czf release.tar.gz .
+      - name: Bind notices and verify the extracted release
+        run: |
+          set -euo pipefail
+          bun run scripts/tooling/generate-release-notices.ts bundle
+          (cd bundle && find . -type f ! -name SHA512SUMS | sed 's|^./||' | LC_ALL=C sort | while IFS= read -r file; do shasum -a 512 "$file"; done > SHA512SUMS)
+          COPYFILE_DISABLE=1 tar -C bundle -czf release.tar.gz .
+          extract="$(mktemp -d "$RUNNER_TEMP/release.XXXXXX")"
+          tar -xzf release.tar.gz -C "$extract"
+          (cd "$extract" && shasum -a 512 -c SHA512SUMS)
+          bun run scripts/tooling/verify-release-licenses.ts --extracted "$extract" --manifest "$extract/licenses/distribution-manifest.json"
+          # Homebrew keeps all four siblings and both manifests in libexec,
+          # links the three public commands into bin, installs licenses in
+          # prefix/licenses, and tests the manifest and agstui --version.
       - uses: actions/upload-artifact@v4
         with:
           name: agentswitchboard-tui-aarch64-apple-darwin

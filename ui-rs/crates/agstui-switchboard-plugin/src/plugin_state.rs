@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// Effects run on the desktop owner's executor. A jump must focus its target
 /// before passing the hit to ProjectionStoreBridge::jump.
 pub enum PluginAction {
+    RefreshSessions,
     Focus(ListedSession),
     Decide {
         key: DecisionKey,
@@ -73,6 +74,13 @@ impl Default for ScreenSnapshot {
 
 impl ScreenSnapshot {
     pub fn from_core(core: &DrivingCore) -> Self {
+        Self::from_filtered_core(core, Default::default(), None)
+    }
+    pub fn from_filtered_core(
+        core: &DrivingCore,
+        filters: SessionListArguments,
+        machine_filter: Option<String>,
+    ) -> Self {
         let active = core
             .active_focus()
             .filter(|_| matches!(core.focus_result(), Some(Ok(result)) if result.accepted))
@@ -97,7 +105,8 @@ impl ScreenSnapshot {
         Self {
             sessions: core.session_list().clone(),
             active,
-            ..Default::default()
+            filters,
+            machine_filter,
         }
     }
 
@@ -130,6 +139,7 @@ pub(crate) struct Interaction {
     pub interrupted: Option<(SessionRef, String)>,
     pub reconnect: Option<SessionRef>,
     pub waker: Option<Waker>,
+    refusals: std::collections::BTreeMap<DecisionKey, String>,
 }
 
 pub struct SwitchboardPluginState {
@@ -180,6 +190,31 @@ impl SwitchboardPluginState {
         if let Some(wake) = wake {
             wake.wake();
         }
+    }
+    pub fn finish_decision(
+        &self,
+        key: DecisionKey,
+        reply: &agentstudio_gateway_contract::local_approval_wire::ApprovalDecideReply,
+    ) {
+        use agentstudio_gateway_contract::local_approval_wire::ApprovalDecideReply as Reply;
+        let mut ui = self.interaction();
+        match reply {
+            Reply::Invalid { reason }
+            | Reply::OperationConflict { reason }
+            | Reply::NotVisible { reason } => {
+                let safe = agstui_projection::SanitizedText::sanitize(reason);
+                ui.refusals
+                    .insert(key, format!("Decision refused: {}", safe.as_str()));
+            }
+            _ => {
+                ui.refusals.remove(&key);
+            }
+        }
+        drop(ui);
+        self.refresh();
+    }
+    pub(crate) fn take_refusal(&self, key: &DecisionKey) -> Option<String> {
+        self.interaction().refusals.remove(key)
     }
     pub fn finish_search(&self, generation: u64, result: Result<SearchReply, String>) {
         let mut ui = self.interaction();

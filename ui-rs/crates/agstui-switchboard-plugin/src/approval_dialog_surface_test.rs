@@ -222,3 +222,102 @@ fn question_validates_choices_and_keeps_input_separate_from_commands() {
         })
     );
 }
+
+#[test]
+fn decline_never_selects_a_persistent_or_unknown_option() {
+    for (effect, lasts, offered) in [
+        ("decline", "keptUntilChanged", false),
+        ("decline", "notVerified", false),
+        ("abort", "thisTurn", true),
+        ("abort", "notVerified", false),
+        ("decline", "thisSession", true),
+    ] {
+        let fixture = fixture_for(
+            serde_json::from_value(
+                json!({"kind":"providerApproval","requestId":"r","title":"Read",
+            "options":[{"id":3,"effect":effect,"label":"No","lasts":lasts,"allowAlways":false}]}),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            text(&fixture.view(NAME, (48, 12))).contains("[d] Decline"),
+            offered
+        );
+        fixture.key(NAME, "d");
+        let action = fixture.actions.try_recv();
+        if offered {
+            assert!(matches!(
+                action,
+                Ok(PluginAction::Decide {
+                    answer: Answer::Approval { option_id: 3 },
+                    ..
+                })
+            ));
+        } else {
+            assert!(action.is_err());
+        }
+    }
+}
+
+#[test]
+fn invalid_reply_reopens_question_for_correction() {
+    use agentstudio_gateway_contract::local_approval_wire::ApprovalDecideReply;
+    let fixture = fixture_for(
+        serde_json::from_value(
+            json!({"kind":"providerQuestion","requestId":"q","prompt":"Name?",
+        "fields":[{"kind":"text","fieldId":1,"label":"Name","required":true}]}),
+        )
+        .unwrap(),
+    );
+    fixture.view(NAME, (48, 12));
+    fixture.event(NAME, json!({"type":"submit","node":"answer","text":"old"}));
+    let PluginAction::Decide { key, answer } = fixture.actions.try_recv().unwrap() else {
+        panic!("missing first submission")
+    };
+    fixture
+        .screen
+        .lock()
+        .unwrap()
+        .active
+        .as_mut()
+        .unwrap()
+        .pending
+        .push(PendingDecision {
+            key: key.clone(),
+            operation_id: "first".into(),
+            attempt: 1,
+            answer,
+            in_flight: true,
+            last_error: None,
+        });
+    assert!(text(&fixture.view(NAME, (48, 12))).contains("Decision pending"));
+    fixture
+        .screen
+        .lock()
+        .unwrap()
+        .active
+        .as_mut()
+        .unwrap()
+        .pending
+        .clear();
+    fixture.handle.state().finish_decision(
+        key,
+        &ApprovalDecideReply::Invalid {
+            reason: "\x1b[31mname taken".into(),
+        },
+    );
+    let frame = text(&fixture.view(NAME, (48, 12)));
+    assert!(
+        frame.contains("name taken") && !frame.contains('\x1b') && frame.contains("Tab edit #1")
+    );
+    fixture.key(NAME, "enter");
+    assert!(fixture.actions.try_recv().is_err());
+    fixture.event(NAME, json!({"type":"submit","node":"answer","text":"new"}));
+    let PluginAction::Decide { answer, .. } = fixture.actions.try_recv().unwrap() else {
+        panic!("missing correction")
+    };
+    assert_eq!(
+        json!(answer)["answer"]["fields"],
+        json!([{"fieldId":1,"value":{"kind":"text","value":"new"}}])
+    );
+}

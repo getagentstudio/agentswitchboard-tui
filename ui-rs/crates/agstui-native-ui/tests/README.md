@@ -1,0 +1,1 @@
+The integration suite runs the native shell on a headless OpenTUI host with a real Unix socket pair. The release-only decoder check requires the pinned video-disabled archive. Signed terminal and live staging evidence are separate gates.

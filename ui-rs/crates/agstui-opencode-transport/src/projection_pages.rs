@@ -1,20 +1,16 @@
 use crate::{
-    SwitchboardTransport,
+    SearchJump, SwitchboardTransport,
     opencode_route_table::{json_response, refusal},
     opencode_transport::{Attachment, Reply, Screen},
 };
 use adapter_api::transport::Response;
-use agentstudio_gateway_contract::session_read_wire::{ReadPageArguments, SearchHitRef};
+use agentstudio_gateway_contract::session_read_wire::ReadPageArguments;
 use agstui_driving_core::{DriveEvent, METADATA_CALL_BUDGET, run_with_budget};
 use agstui_projection::{
     OlderEdge, PageTicket, ProjectedItem, ProjectedMessage, SessionProjection, WindowDelta,
 };
 use serde_json::{Value, json};
 
-pub enum SearchJump {
-    Around(SearchHitRef),
-    NewestThroughHit(SearchHitRef),
-}
 // A cancelled HTTP future also retires its projection ticket.
 struct PendingRead<'a> {
     transport: &'a SwitchboardTransport,
@@ -38,6 +34,22 @@ impl SwitchboardTransport {
             state.core.apply(DriveEvent::SessionDetached { target });
         }
         state.focused = None;
+    }
+    pub fn set_jump(
+        &self,
+        target: &agentstudio_gateway_contract::session_contract::SessionRef,
+        jump: Option<SearchJump>,
+    ) -> bool {
+        let mut state = self.lock();
+        let Some(active) = state
+            .attachment
+            .as_mut()
+            .filter(|a| &a.target == target && !a.projection.revoked())
+        else {
+            return false;
+        };
+        active.jump = jump;
+        true
     }
     pub fn detach(&self) {
         self.detach_locked(&mut self.lock());

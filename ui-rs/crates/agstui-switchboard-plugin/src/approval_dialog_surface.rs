@@ -19,10 +19,24 @@ pub const NAME: &str = "switchboard.approvals";
 const CHOICES: [(&str, &str); 3] = [("a", "Allow once"), ("w", "Allow always"), ("d", "Decline")];
 
 fn option_id(options: &[GatewayApprovalOption], key: &str) -> Option<u8> {
+    let short = |o: &GatewayApprovalOption| {
+        matches!(
+            o.lasts,
+            Lifetime::ThisRequest | Lifetime::ThisTurn | Lifetime::ThisSession
+        )
+    };
+    let refusal = if options
+        .iter()
+        .any(|o| o.effect == Effect::Decline && short(o))
+    {
+        Effect::Decline
+    } else {
+        Effect::Abort
+    };
     let mut choices = options.iter().filter(|o| match key {
         "a" => o.effect == Effect::Allow && o.lasts == Lifetime::ThisRequest && !o.allow_always,
         "w" => o.effect == Effect::Allow && o.lasts == Lifetime::KeptUntilChanged && o.allow_always,
-        "d" => o.effect == Effect::Decline,
+        "d" => o.effect == refusal && short(o),
         _ => false,
     });
     let id = choices.next()?.id;
@@ -54,6 +68,8 @@ struct ApprovalDialog {
     index: usize,
     shown: Option<(DecisionKey, Offer)>,
     form: QuestionForm,
+    was_pending: bool,
+    refusal: Option<String>,
 }
 
 fn pending_for<'a>(session: &'a ActiveSession, key: &DecisionKey) -> Option<&'a PendingDecision> {
@@ -61,7 +77,12 @@ fn pending_for<'a>(session: &'a ActiveSession, key: &DecisionKey) -> Option<&'a 
 }
 
 impl ApprovalDialog {
-    fn render(&mut self, active: Option<&ActiveSession>, grid: Grid<'_>) -> Node {
+    fn render(
+        &mut self,
+        active: Option<&ActiveSession>,
+        state_handle: &crate::SwitchboardPluginState,
+        grid: Grid<'_>,
+    ) -> Node {
         let state = active
             .and_then(|s| s.approvals.as_ref())
             .map(|slot| &slot.state);
@@ -84,8 +105,24 @@ impl ApprovalDialog {
                     {
                         self.scroll = Cursor::default();
                         self.form = QuestionForm::default();
+                        self.was_pending = false;
+                        self.refusal = None;
                     }
                     let pending = pending_for(session, &key);
+                    if pending.is_some() {
+                        self.refusal = None;
+                    } else if let Some(reason) = state_handle
+                        .take_refusal(&key)
+                        .or_else(|| self.was_pending.then(|| "Decision not saved".to_owned()))
+                    {
+                        self.form = QuestionForm::default();
+                        self.scroll = Cursor::default();
+                        self.refusal = Some(reason);
+                    }
+                    self.was_pending = pending.is_some();
+                    if let Some(reason) = &self.refusal {
+                        lines.extend(grid.wrap(reason));
+                    }
                     let kind = match item {
                         Offer::ProviderApproval {
                             title,
@@ -199,6 +236,7 @@ impl ApprovalDialog {
             Offer::ProviderQuestion { fields, .. } if key == "enter" => self.form.answer(fields)?,
             Offer::ProviderQuestion { .. } => return None,
         };
+        self.refusal = None;
         Some(PluginAction::Decide {
             key: seen.clone(),
             answer,
@@ -220,6 +258,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         Surface::new(NAME, Place::Dialog(NAME.into()), move |view| {
             renderer.borrow_mut().render(
                 source.state().snapshot().active.as_ref(),
+                source.state(),
                 Grid::dialog(view),
             )
         })
