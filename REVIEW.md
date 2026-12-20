@@ -72,6 +72,8 @@ worktree links.
 5. Report each finding with its repository-relative `path:line`, its rule and
    source, the wrong behaviour or exposure that results, and its severity
    (`Blocking` or `Non-blocking`). A missing proof gate is a finding, not a pass.
+   Report triggered watch-item observations separately under
+   `Advisory (watch: <ID>)` (see [Watch items](#watch-items-non-blocking-until-adopted) below).
 
 Check output names absolute paths on the machine that ran it. Don't paste it
 into a public pull request, issue or thread; quote repository-relative paths.
@@ -337,6 +339,9 @@ frame.observed_at = clock.utc_now();
 #### Watch items (non-blocking until adopted)
 
 Report watch-item observations under `Advisory (watch: <ID>)`, separate from `Blocking` and `Non-blocking` findings; advisory watch items never block merge.
+A watch item never downgrades a finding another rule makes `Blocking` or
+`Non-blocking`. When both apply to the same gap, report the finding under
+its rule and the observation under `Advisory (watch: <ID>)`.
 
 ##### TUI-WSS-01 · Hosted Central `wss://` staging cutover and release features
 
@@ -346,12 +351,19 @@ Report watch-item observations under `Advisory (watch: <ID>)`, separate from `Bl
   `crates/agentstudio-router-broker/src/peer_transport.rs`,
   `crates/agstui-launcher/src/**`, `crates/agentstudio-daemon/src/**`, or
   transport, launch or release-flag files in `apps/agentswitchboard-tui/src/**`,
-  `packages/agentstudio-gateway-client/src/**` or a future native Rust UI crate.
-- Check. Before cutover, record whether the PR proof report lists
-  “Hosted Central `wss://` (`staging-wss-cutover.md`)” as unverified unless it
-  documents a live staging run. At release or cutover, once
+  `packages/agentstudio-gateway-client/src/**` or a planned native Rust UI crate
+  (such as `packages/cli-rs`). Any PR that changes release flags or
+  `.github/workflows/release.yml`, or claims release or cutover proof,
+  triggers release or cutover review.
+- Check. For ordinary pre-cutover PRs with no release or cutover proof claim,
+  record whether the proof report lists “Hosted Central `wss://` (`staging-wss-cutover.md`)”
+  as unverified unless it documents a live staging run. Accept equivalent
+  wording that explicitly names hosted Central `wss://` as unverified.
+
+  At release or cutover, while
   [staging-wss-cutover.md](.agents/skills/verify-agentswitchboard-tui/references/staging-wss-cutover.md)
-  moves from `draft` to `operable`, record whether the delivery ran it.
+  is `draft`, record the open gaps. Once it is `operable`, record whether
+  the delivery ran it.
   Look for exact release flags and resolved features excluding `fixture-gateway`,
   `fixture-broker` and all `staged-*`, an active fixture refusal, artifact SHA-256
   fingerprints and strict Developer ID signature checks (team `974QD84WVC`).
@@ -362,10 +374,11 @@ Report watch-item observations under `Advisory (watch: <ID>)`, separate from `Bl
 - Basis. The 2026-12-19 cutover exposed two misses. The `wss://` connection hit
   the 10s `CONNECT_LIMIT` with `rxbytes=0, txbytes=0`. On the release path,
   `SessionRoutes::endpoint_for` returned `None` for `GatewayScope::Machine`
-  (see `gateway_scope.rs:89-111` for the staged lookup and lines 113-114 for
-  the release branch).
+  (see `crates/agentstudio-gateway/src/session/gateway_scope.rs:93-112` for
+  the staged lookup and lines `113-114` for the release branch).
 - Adoption. Keep this advisory until the owner adopts it or a second qualifying
-  miss occurs. Cite any adopting owner decision as `Source`.
+  miss occurs. When promoted to a `Blocking` or `Non-blocking` rule, cite the
+  adopting owner decision next to the promoted rule.
 - What does not satisfy it. `staged=none` alone misses independent fixture
   features (`crates/agentstudio-gateway/Cargo.toml:11-17`).
   `scripts/verification/tui/signed-binary-gate.ts:38` builds with
@@ -377,12 +390,13 @@ Report watch-item observations under `Advisory (watch: <ID>)`, separate from `Bl
 
 ##### TUI-WTERM-01 · Compiled TUI interaction and six-grid visual checks
 
-- Trigger. The diff adds or changes screen verification drivers, skills or
-  recipes in `scripts/verification/tui/**` or
-  `.agents/skills/verify-agentswitchboard-tui/**`, or claims visual readiness
-  for a compiled TUI change. The PTY byte stream is the same boundary for
-  TypeScript (`apps/agentswitchboard-tui`) and native Rust
-  (`packages/cli-rs` / `opencode-tui`) binaries.
+- Trigger. Any change under `scripts/verification/tui/**` or
+  `.agents/skills/verify-agentswitchboard-tui/**`, or any visual readiness
+  claim, triggers this item. When a verify-skill edit adds no screen driver
+  or visual claim, record `Advisory (watch: TUI-WTERM-01): N/A (non-screen verify edit)`.
+  The PTY byte boundary applies to the TypeScript frontend
+  (`apps/agentswitchboard-tui`) and the planned native Rust frontend
+  (`packages/cli-rs` / `opencode-tui`).
 - Check. Record whether the run uses zero `tmux` anywhere and drives the
   compiled binary directly from Rust with `portable-pty`. Look for
   `@wterm/core`, `@wterm/ghostty` and `@wterm/dom` at `0.6.1`, headless Chrome
@@ -397,8 +411,10 @@ Report watch-item observations under `Advisory (watch: <ID>)`, separate from `Bl
   The owner chose six grids without `tmux` and approved the upgrade from
   `0.5.7` to `0.6.1` for flush box drawing (#311), dark/light theme queries
   (`CSI ? 996 n`, #277) and reflow (#240).
-- Adoption. The owner rule governs new and cutover verification. Review
-  observations stay advisory until formal rubric adoption.
+- Adoption. The owner's zero-`tmux` rule governs new and cutover verification.
+  Until formal rubric adoption into `AGENTS.md`, report a new `tmux` driver
+  under `Advisory (watch: TUI-WTERM-01)`. Any false visual or cutover proof
+  claim remains `Blocking` under the proof-pyramid rules.
 - What does not satisfy it. Legacy `tmux` captures earn no live or visual
   cutover credit. Exclude `@xterm/headless`, `kitty`, reconstructed cell images,
   four-grid runs missing `48×24` or `40×24`, startup bytes and exit-0 smokes.

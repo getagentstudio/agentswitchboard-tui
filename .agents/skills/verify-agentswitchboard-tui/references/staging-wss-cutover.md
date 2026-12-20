@@ -16,10 +16,12 @@ Never record the bearer.
 
 The gateway accepts a well-formed
 `wss://<staging-central-host>/v1/organizations/<org>/ws/cli` URL without a
-fixed host list (`crates/agentstudio-gateway/src/remote/person_link_settings.rs:41-80`).
-The broker URL must match the pin exactly (`&parsed == pinned`, see
-`crates/agentstudio-gateway/src/remote/broker_credential_provider.rs:78-79`).
-Lines 80-87 also check the organization, person and machine.
+fixed host list. The broker credential provider rejects any URL that does
+not match the pin (`&parsed != pinned` in
+`crates/agentstudio-gateway/src/remote/broker_credential_provider.rs:78-79`,
+checked alongside `PersonLinkUrl::parse` at
+`crates/agentstudio-gateway/src/remote/person_link_settings.rs:41-80`).
+The provider also checks the organization, person and machine on lines 80-87.
 
 Choose the route before collecting evidence.
 
@@ -28,14 +30,17 @@ Choose the route before collecting evidence.
   staging code identity with verified isolation of its sockets and Keychain
   access. Leave this route open until that isolation is demonstrated. Never
   start a second release-signed Router on the owner's account by changing only
-  `$HOME`. Release broker paths ignore `$HOME` and use the effective user's
-  `pw_dir` from `libc::getpwuid_r` (`crates/local-peer-auth/src/lib.rs:58-72`
-  and `crates/agentstudio-router-broker/src/peer_transport.rs:36-51`).
+  `$HOME`. Release broker paths ignore `$HOME`. The `broker_socket_paths`
+  function (`crates/agentstudio-router-broker/src/peer_transport.rs:36-52`)
+  calls `current_user_home` (`crates/local-peer-auth/src/lib.rs:58-72`),
+  which reads the effective user's `pw_dir` through `libc::getpwuid_r`.
 - Debug-broker staging uses a debug-signed Router with `--router-root` and a
-  debug gateway with matching `router_root`. Both the config field and the
-  socket override require `#[cfg(debug_assertions)]`
-  (`crates/agentstudio-gateway/src/remote/remote_cli_config.rs:169-174`,
-  `crates/agentstudio-router-broker/src/peer_transport.rs:49-51`).
+  debug gateway with matching `router_root`. Both the field on
+  `RouterBrokerGatewayConfig`
+  (`crates/agentstudio-gateway/src/remote/remote_cli_config.rs:169-174`)
+  and the `broker_socket_paths_for_router_root` override
+  (`crates/agentstudio-router-broker/src/peer_transport.rs:49-52`)
+  require `#[cfg(debug_assertions)]`.
   Label this evidence `debug-broker`. Release-build proof stays open.
 
 ## Identify the release binaries
@@ -66,11 +71,11 @@ the tree. Require zero `fixture-gateway`, zero `fixture-broker` and zero
 
 ## Drive the compiled screen
 
-The Rust `portable-pty` driver is pending `TUI-RS-DEL-2`. Drive the compiled
-binary directly at the PTY byte boundary for both TypeScript
-(`apps/agentswitchboard-tui`) and native Rust (`packages/cli-rs` /
-`opencode-tui`) frontends. Use zero `tmux` anywhere. Neither `@xterm/headless`
-nor `kitty` qualifies.
+The Rust `portable-pty` driver is pending the planned direct-PTY harness
+deliverable (`TUI-RS-DEL-2`). Drive the compiled binary directly at the PTY
+byte boundary for the TypeScript frontend (`apps/agentswitchboard-tui`) and
+the planned native Rust frontend (`packages/cli-rs` / `opencode-tui`).
+Use zero `tmux` anywhere. Neither `@xterm/headless` nor `kitty` qualifies.
 
 Use `@wterm/core`, `@wterm/ghostty` and `@wterm/dom` at `0.6.1` for flush box
 drawing (#311), dark/light theme queries (`CSI ? 996 n`, #277) and reflow
@@ -92,18 +97,20 @@ transcript. Correlate the following observations in one private receipt.
    mode `0600`.
 3. At each grid, count rendered live session rows for that machine. Require
    `>= 1` with a valid endpoint and zero `(endpoint unavailable)` or fallback
-   errors. Checking only for errors lets an empty picker pass. The staged
-   endpoint map in `crates/agentstudio-gateway/src/session/gateway_scope.rs:89-111`
-   can mask the release failure. Without `staged-authority`, `endpoint_for`
-   returns `None` for `GatewayScope::Machine` (lines 113-114).
+   errors. Checking only for errors lets an empty picker pass.
+   `SessionRoutes::endpoint_for` uses the staged map in
+   `crates/agentstudio-gateway/src/session/gateway_scope.rs:93-112`.
+   Without `staged-authority`, the release branch returns `None` for
+   `GatewayScope::Machine` (lines `113-114`).
 4. Press `Enter` on a real row. Confirm the selected session opens and
    renders its non-empty transcript. Press `F6` and confirm the picker returns.
    Capture the picker, open transcript and return at each grid and after resize.
 5. On success or failure, stop only the process group this run started and
-   verify zero surviving PIDs from that group. Preserve the captures. Have a
-   fresh reviewer inspect all six grids and the resize for clipped content,
-   broken borders, theme errors and reflow. Keep the inspection result with
-   the commands, exit codes, counts and artifact identities.
+   verify zero surviving PIDs from that group. Include the six-grid and resize
+   captures in the handback so an independent 🔎 Reviewer (separate from the
+   🐒 Implementer) can inspect them for clipped content, broken borders,
+   theme errors and reflow. Keep the inspection result with the commands,
+   exit codes, counts and artifact identities.
 
 ## Calibrate before promotion
 
@@ -119,9 +126,10 @@ calibrate a check.
 
 While this journey is `draft`, or when staging cannot reproduce a defect
 specific to the production edge, a read-only smoke requires an explicit
-per-action owner grant naming the production target under the external
-release procedure (`RELEASE.md` §0.1). A staging grant never extends to
-production. Without that grant, stop before contacting production.
+per-action owner grant naming the production target under the cross-repo
+release procedure (`RELEASE.md` §0.1 in the `agent-collaboration` repository).
+A staging grant never extends to production. Without that grant, stop before
+contacting production.
 
 Use the owner's existing production Router `mint.sock` and signed-in identity.
 Limit the smoke to listing sessions and reading a single existing session.

@@ -65,17 +65,24 @@ Check against `AGENTS.md` ("Rust Test Layout", "Test Ownership And Proof"): sibl
 Match the diff to the [watch items in REVIEW.md](../../../../REVIEW.md#watch-items-non-blocking-until-adopted).
 Report each observation under `Advisory (watch: <ID>)`, separate from
 `Blocking` and `Non-blocking` findings. Watch items never block merge.
+A watch item never downgrades a finding another rule makes `Blocking` or
+`Non-blocking`. When both apply, report both.
 
 ### TUI-WSS-01
 
-For changes to the gateway, broker, daemon, launcher or UI paths listed in the
-rubric, check the PR proof report before cutover. Does it list
-“Hosted Central `wss://` (`staging-wss-cutover.md`)” as unverified or give
-evidence from live staging?
+Use release or cutover review for PRs that change release flags or
+`.github/workflows/release.yml`, or claim release or cutover proof.
+Other PRs that trigger this item fall under pre-cutover review.
+
+Pre-cutover, unless the PR proof report documents a live staging run, record
+whether it lists “Hosted Central `wss://` (`staging-wss-cutover.md`)” as
+unverified. Accept equivalent wording that explicitly names hosted Central
+`wss://` as unverified.
 
 At release or cutover, check the status of
 [staging-wss-cutover.md](../../verify-agentswitchboard-tui/references/staging-wss-cutover.md).
-While it is `draft`, record the gaps. Once `operable`, look for a run on the
+While it is `draft`, record the open gaps. Once it is `operable`, record
+whether the delivery ran it. Look for a run on the
 release artifacts with SHA-256 fingerprints, strict Developer ID verification
 (team `974QD84WVC`), exact feature flags excluding all fixtures and `staged-*`,
 and active fixture refusal.
@@ -85,6 +92,11 @@ Check for `rxbytes > 0` and `txbytes > 0` on `/ws/cli`,
 `gateway.sock` and the live picker round trip below. Loopback leaves this open.
 
 ### TUI-WTERM-01
+
+Any change under `scripts/verification/tui/**` or
+`.agents/skills/verify-agentswitchboard-tui/**`, or any visual readiness
+claim, triggers this item. When a verify-skill edit adds no screen driver
+or visual claim, record `Advisory (watch: TUI-WTERM-01): N/A (non-screen verify edit)`.
 
 For screen verification changes or visual readiness claims, check that a Rust
 `portable-pty` driver runs the compiled TUI directly with zero `tmux` anywhere.
