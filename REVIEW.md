@@ -323,7 +323,7 @@ Good: a timestamp from the injected clock that records when something happened.
 frame.observed_at = clock.utc_now();
 ```
 
-### Manual rules (no automated check)
+### Manual rules and watch items (no automated check)
 
 - **Contract crate stays declarative.** `agentstudio-gateway-contract` declares
   wire and contract types and their validation; it holds no IO, runtime or
@@ -333,6 +333,78 @@ frame.observed_at = clock.utc_now();
 - **Names and size.** The mechanical floor is enforced by tests; the reviewer
   also judges the "2–3 words" upper bound and whether a split follows
   responsibility rather than line count.
+
+#### Watch items (non-blocking until adopted)
+
+Report watch-item observations under `Advisory (watch: <ID>)`, separate from `Blocking` and `Non-blocking` findings; advisory watch items never block merge.
+
+##### TUI-WSS-01 · Hosted Central `wss://` staging cutover and release features
+
+- Trigger. The diff touches
+  `crates/agentstudio-gateway/src/remote/{central_tls,central_person_link,person_link_settings,broker_credential_provider,remote_cli_config}.rs`,
+  `crates/agentstudio-gateway/src/session/gateway_scope.rs`,
+  `crates/agentstudio-router-broker/src/peer_transport.rs`,
+  `crates/agstui-launcher/src/**`, `crates/agentstudio-daemon/src/**`, or
+  transport, launch or release-flag files in `apps/agentswitchboard-tui/src/**`,
+  `packages/agentstudio-gateway-client/src/**` or a future native Rust UI crate.
+- Check. Before cutover, record whether the PR proof report lists
+  “Hosted Central `wss://` (`staging-wss-cutover.md`)” as unverified unless it
+  documents a live staging run. At release or cutover, once
+  [staging-wss-cutover.md](.agents/skills/verify-agentswitchboard-tui/references/staging-wss-cutover.md)
+  moves from `draft` to `operable`, record whether the delivery ran it.
+  Look for exact release flags and resolved features excluding `fixture-gateway`,
+  `fixture-broker` and all `staged-*`, an active fixture refusal, artifact SHA-256
+  fingerprints and strict Developer ID signature checks (team `974QD84WVC`).
+  Follow the live `wss://` upgrade on `/ws/cli` (`rxbytes > 0`, `txbytes > 0`)
+  through `IssueMachineCapabilityTicket` and the `gateway.sock` bind (`0600`).
+  Check that a real session opens from a non-empty picker, renders a non-empty
+  transcript and returns to the picker with `F6`.
+- Basis. The 2026-12-19 cutover exposed two misses. The `wss://` connection hit
+  the 10s `CONNECT_LIMIT` with `rxbytes=0, txbytes=0`. On the release path,
+  `SessionRoutes::endpoint_for` returned `None` for `GatewayScope::Machine`
+  (see `gateway_scope.rs:89-111` for the staged lookup and lines 113-114 for
+  the release branch).
+- Adoption. Keep this advisory until the owner adopts it or a second qualifying
+  miss occurs. Cite any adopting owner decision as `Source`.
+- What does not satisfy it. `staged=none` alone misses independent fixture
+  features (`crates/agentstudio-gateway/Cargo.toml:11-17`).
+  `scripts/verification/tui/signed-binary-gate.ts:38` builds with
+  `--features fixture-gateway`. Neither that binary nor `staged-authority`,
+  `ws://127.0.0.1` loopback, unit or Turmoil suites, ANSI startup bytes or exit
+  code 0 establish live release behaviour.
+- Retires when an automated cutover gate runs the operable live staging
+  `wss://` journey on binaries built with the release features.
+
+##### TUI-WTERM-01 · Compiled TUI interaction and six-grid visual checks
+
+- Trigger. The diff adds or changes screen verification drivers, skills or
+  recipes in `scripts/verification/tui/**` or
+  `.agents/skills/verify-agentswitchboard-tui/**`, or claims visual readiness
+  for a compiled TUI change. The PTY byte stream is the same boundary for
+  TypeScript (`apps/agentswitchboard-tui`) and native Rust
+  (`packages/cli-rs` / `opencode-tui`) binaries.
+- Check. Record whether the run uses zero `tmux` anywhere and drives the
+  compiled binary directly from Rust with `portable-pty`. Look for
+  `@wterm/core`, `@wterm/ghostty` and `@wterm/dom` at `0.6.1`, headless Chrome
+  DevTools screenshots (`original-wterm-dom-png`) at `120×36`, `76×30`, `48×24`,
+  `48×12`, `40×24` and `32×24`, a resize of the same child and a fresh
+  reviewer's inspection of all six grids. Look for a positive count of rendered
+  live session rows (`>= 1`) with valid endpoints and zero
+  `(endpoint unavailable)` or fallback errors. Check that `Enter` opens the
+  selected session, the screen shows a non-empty transcript and `F6` returns
+  to the picker.
+- Basis. The live picker failed visual and functional checks on 2026-12-19.
+  The owner chose six grids without `tmux` and approved the upgrade from
+  `0.5.7` to `0.6.1` for flush box drawing (#311), dark/light theme queries
+  (`CSI ? 996 n`, #277) and reflow (#240).
+- Adoption. The owner rule governs new and cutover verification. Review
+  observations stay advisory until formal rubric adoption.
+- What does not satisfy it. Legacy `tmux` captures earn no live or visual
+  cutover credit. Exclude `@xterm/headless`, `kitty`, reconstructed cell images,
+  four-grid runs missing `48×24` or `40×24`, startup bytes and exit-0 smokes.
+  An empty picker passes a check that only looks for error strings.
+- Retires when the legacy `tmux` verification files are gone and CI or the
+  verifier enforces the operable six-grid `@wterm 0.6.1` harness.
 
 ## What a nudge means
 

@@ -59,3 +59,40 @@ Check against `AGENTS.md` ("Rust Test Layout", "Test Ownership And Proof"): sibl
   Blocking: local user paths, credential URIs, private keys, tokens, real machine names, internal session IDs, or raw `review-checks.ts` output in any surface. Synthetic fixture IDs and the public signing team ID already in `AGENTS.md` are acceptable.
 - Every skill under `.agents/skills/<name>` has a relative symlink `.claude/skills/<name>` → `../../.agents/skills/<name>` resolving inside the repository; an absolute link, an escaping link or a copied directory is Blocking. `SKILL.md` frontmatter parses, `name` matches the folder, and every cited path exists.
 - `/target/`, `/.nextest/`, `/tmp/`, `.hegel/`, `node_modules/` and `*.log` stay out of Git (`.gitignore`).
+
+## Watch items (advisory — non-blocking until adopted)
+
+Match the diff to the [watch items in REVIEW.md](../../../../REVIEW.md#watch-items-non-blocking-until-adopted).
+Report each observation under `Advisory (watch: <ID>)`, separate from
+`Blocking` and `Non-blocking` findings. Watch items never block merge.
+
+### TUI-WSS-01
+
+For changes to the gateway, broker, daemon, launcher or UI paths listed in the
+rubric, check the PR proof report before cutover. Does it list
+“Hosted Central `wss://` (`staging-wss-cutover.md`)” as unverified or give
+evidence from live staging?
+
+At release or cutover, check the status of
+[staging-wss-cutover.md](../../verify-agentswitchboard-tui/references/staging-wss-cutover.md).
+While it is `draft`, record the gaps. Once `operable`, look for a run on the
+release artifacts with SHA-256 fingerprints, strict Developer ID verification
+(team `974QD84WVC`), exact feature flags excluding all fixtures and `staged-*`,
+and active fixture refusal.
+`staged=none` alone cannot exclude `fixture-gateway` or `fixture-broker`.
+Check for `rxbytes > 0` and `txbytes > 0` on `/ws/cli`,
+`IssueMachineCapabilityTicket`, a `0600`
+`gateway.sock` and the live picker round trip below. Loopback leaves this open.
+
+### TUI-WTERM-01
+
+For screen verification changes or visual readiness claims, check that a Rust
+`portable-pty` driver runs the compiled TUI directly with zero `tmux` anywhere.
+Look for `@wterm/{core,dom,ghostty} 0.6.1`, same-child resize and a fresh
+reviewer's inspection of headless Chrome DevTools `original-wterm-dom-png`
+captures at `120×36`, `76×30`, `48×24`, `48×12`, `40×24` and `32×24`.
+Check for at least one rendered live session with a valid endpoint and no
+`(endpoint unavailable)` or fallback errors. Checking only for errors lets an
+empty picker pass.
+Look for `Enter` opening the selected session, a non-empty rendered transcript
+and `F6` returning to the picker.
