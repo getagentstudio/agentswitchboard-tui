@@ -90,8 +90,7 @@ pub fn spawn_with_fd3(command: &mut Command, child_fd: OwnedFd) -> io::Result<Ch
     command.spawn()
 }
 
-/// Claim the launcher's exclusively inherited socket once at process entry,
-/// before starting threads or opening any other descriptors.
+/// Duplicate the launcher's socket once at process entry without taking ownership of FD 3.
 pub fn adopt_fd3_socket() -> io::Result<std::os::unix::net::UnixStream> {
     use std::os::{fd::FromRawFd, unix::net::UnixStream};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,29 +98,34 @@ pub fn adopt_fd3_socket() -> io::Result<std::os::unix::net::UnixStream> {
     if CLAIMED.swap(true, Ordering::AcqRel) {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    let mut address_len =
-        libc::socklen_t::try_from(size_of::<libc::sockaddr_storage>()).map_err(io::Error::other)?;
-    let mut type_len =
-        libc::socklen_t::try_from(size_of::<libc::c_int>()).map_err(io::Error::other)?;
-    let mut kind: libc::c_int = 0;
+    #[expect(unsafe_code, reason = "duplicate FD 3 atomically")]
+    let raw = unsafe { libc::fcntl(3, libc::F_DUPFD_CLOEXEC, 4) };
+    if raw < 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     #[expect(
         unsafe_code,
-        reason = "initialized stack outputs with exact buffer sizes, checked before use"
+        reason = "F_DUPFD_CLOEXEC returned a freshly allocated exclusively owned descriptor"
     )]
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let num = fd.as_raw_fd();
+    let mut address_len = size_of::<libc::sockaddr_storage>()
+        .try_into()
+        .map_err(io::Error::other)?;
+    let mut type_len = size_of::<libc::c_int>()
+        .try_into()
+        .map_err(io::Error::other)?;
+    let mut kind: libc::c_int = 0;
+    #[expect(unsafe_code, reason = "sized outputs, checked flags")]
     unsafe {
         let mut stat: libc::stat = std::mem::zeroed();
         let mut address: libc::sockaddr_storage = std::mem::zeroed();
-        if libc::fstat(3, &mut stat) != 0
+        let value = ptr::from_mut(&mut kind).cast();
+        if libc::fstat(num, &mut stat) != 0
             || stat.st_mode & libc::S_IFMT != libc::S_IFSOCK
-            || libc::getsockname(3, ptr::from_mut(&mut address).cast(), &mut address_len) != 0
+            || libc::getsockname(num, ptr::from_mut(&mut address).cast(), &mut address_len) != 0
             || i32::from(address.ss_family) != libc::AF_UNIX
-            || libc::getsockopt(
-                3,
-                libc::SOL_SOCKET,
-                libc::SO_TYPE,
-                ptr::from_mut(&mut kind).cast(),
-                &mut type_len,
-            ) != 0
+            || libc::getsockopt(num, libc::SOL_SOCKET, libc::SO_TYPE, value, &mut type_len) != 0
             || kind != libc::SOCK_STREAM
         {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -130,11 +134,6 @@ pub fn adopt_fd3_socket() -> io::Result<std::os::unix::net::UnixStream> {
             return Err(io::Error::last_os_error());
         }
     }
-    #[expect(
-        unsafe_code,
-        reason = "spawn_with_fd3 transfers exclusive ownership at exec, claimed exactly once before runtime startup"
-    )]
-    let fd = unsafe { OwnedFd::from_raw_fd(3) };
     let stream = UnixStream::from(fd);
     stream.set_nonblocking(true)?;
     Ok(stream)

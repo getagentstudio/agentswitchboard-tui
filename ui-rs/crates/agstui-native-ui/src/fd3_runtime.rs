@@ -1,4 +1,3 @@
-use crate::system_link_clock::SystemLinkClock;
 use crate::{CliOptions, StartupError, shell_assembly, shutdown_guard::ShutdownGuard};
 use agentstudio_link_core::LinkClock;
 use agstui_opencode_transport::{
@@ -8,18 +7,6 @@ use opencode_tui::{Route, Tui};
 use opentui::app::App;
 use std::{os::unix::net::UnixStream, rc::Rc, sync::Arc};
 use uuid::Uuid;
-
-pub fn run_native_ui(options: CliOptions) -> Result<(), StartupError> {
-    let stream = local_peer_auth::adopt_fd3_socket().map_err(|_| StartupError::Relay)?;
-    let app = App::new(opencode_tui::app::options()).map_err(|_| StartupError::TerminalSetup)?;
-    run_with_stream(
-        app,
-        stream,
-        options,
-        Arc::new(SystemLinkClock::starting_now()),
-        |_| {},
-    )
-}
 
 /// The caller owns terminal selection. The mounted hook runs on the UI thread
 /// after the gateway readiness exchange, before the first terminal frame.

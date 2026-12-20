@@ -12,5 +12,4 @@ mod portable_syntax;
 mod source_file_limits;
 mod test_support_policy;
 mod thin_launcher_policy;
-#[cfg(test)]
 mod ui_rs_policy;

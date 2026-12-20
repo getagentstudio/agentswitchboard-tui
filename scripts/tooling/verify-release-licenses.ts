@@ -124,6 +124,38 @@ export function checkArchive(digest256: string, members: string, symbols: string
 function hasVideoSymbols(text: string) {
   return /_(?:avcodec|avformat|av_frame|avutil|sws_|swr_|ff_)/.test(text);
 }
+export function checkAppleSystemLibs(binaryPath: string, output: string) {
+  const [header, ...libraries] = output.trimEnd().split("\n");
+  requireGate(header === binaryPath + ":" && libraries.length > 0, "L6 invalid otool listing");
+  for (const line of libraries) {
+    const path = line
+      .trim()
+      .match(/^(\S+) \(compatibility version [\d.]+, current version [\d.]+(?:, weak)?\)$/)?.[1];
+    requireGate(
+      !!path &&
+        (path.startsWith("/System/Library/Frameworks/") || path.startsWith("/usr/lib/")) &&
+        resolve(path) === path,
+      "L6 unexpected linked library " + line.trim(),
+    );
+  }
+}
+
+function assertAppleSystemLibs(binaryPath: string) {
+  checkAppleSystemLibs(binaryPath, run(["otool", "-L", binaryPath]));
+}
+
+export function checkSigningIdentity(details: string) {
+  const lines = details.split("\n");
+  const teams = lines.filter((line) => line.startsWith("TeamIdentifier="));
+  requireGate(teams.length === 1 && teams[0] === "TeamIdentifier=974QD84WVC", "L6 signing team");
+  const directories = lines.filter((line) => line.startsWith("CodeDirectory "));
+  const flags = directories[0]?.match(/ flags=0x[\da-f]+\(([^)]*)\)/i)?.[1]?.split(",");
+  requireGate(
+    directories.length === 1 && ["hard", "kill", "runtime"].every((flag) => flags?.includes(flag)),
+    "L6 signing flags",
+  );
+}
+
 function verifyNative(directory: string, binary?: string, map?: string) {
   const archive = join(directory, "libopentui.a");
   checkArchive(digest(archive, "sha256"), run(["ar", "-t", archive]), run(["nm", archive]));
@@ -133,6 +165,7 @@ function verifyNative(directory: string, binary?: string, map?: string) {
     "L3 receipt mismatch",
   );
   if (binary && map) {
+    assertAppleSystemLibs(binary);
     const linked = read(map);
     const symbols = run(["nm", binary]);
     requireGate(
@@ -221,7 +254,11 @@ function verifyBundle(root: string, directory: string, version: string, manifest
     for (const source of row.sources) requireGate(queries.includes(source), "L5 query " + source);
   for (const file of binaries) {
     const path = join(root, file);
+    assertAppleSystemLibs(path);
     run(["codesign", "--verify", "--strict", path]);
+    const details = Bun.spawnSync(["codesign", "-dv", "--verbose=4", path]);
+    requireGate(details.exitCode === 0, "L6 signature read");
+    checkSigningIdentity(details.stderr.toString());
     const result = Bun.spawnSync(["codesign", "-d", "--xml", "--entitlements", "-", path]);
     requireGate(
       result.exitCode === 0 && !/invalid entitlements/i.test(result.stderr.toString()),

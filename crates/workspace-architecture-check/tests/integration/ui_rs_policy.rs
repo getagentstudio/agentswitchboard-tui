@@ -107,7 +107,18 @@ fn ui_rs_crate_layer_boundaries() {
                 }
             }
             "agstui-native-ui" => {
-                assert!(deps.contains("opencode-tui") && deps.contains("opencode-plugin"))
+                assert!(deps.contains("opencode-tui") && deps.contains("opencode-plugin"));
+                for forbidden in [
+                    "agentstudio-link-quiche",
+                    "agentstudio-router-broker",
+                    "security-framework",
+                    "keyring",
+                    "reqwest",
+                    "aws-lc-rs",
+                    "boring",
+                ] {
+                    assert!(!deps.contains(forbidden), "{forbidden}");
+                }
             }
             name => panic!("unclassified UI crate {name}"),
         }
@@ -115,34 +126,62 @@ fn ui_rs_crate_layer_boundaries() {
     assert_eq!(checked, BTreeSet::from(["opencode-tui", "opencode-plugin"]));
 }
 
-fn check_source(path: &Path, env_allowed: bool) {
-    let source = fs::read_to_string(path).unwrap();
-    let syntax = syn::parse_file(&source).unwrap();
+fn check_source(path: &Path, native_src: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let source = fs::read_to_string(path)?;
+    let syntax = syn::parse_file(&source)?;
     let mut policy = Purity {
-        env_allowed,
+        env_allowed: ["main.rs", "process_hardening.rs", "cli_arguments.rs"]
+            .iter()
+            .any(|file| path == native_src.join(file)),
+        clock_allowed: path == native_src.join("system_link_clock.rs"),
         violations: vec![],
     };
     syn::visit::Visit::visit_file(&mut policy, &syntax);
-    assert!(
-        policy.violations.is_empty(),
-        "{}: {:?}",
-        path.display(),
-        policy.violations
-    );
+    if !policy.violations.is_empty() {
+        return Err(format!("{}: {:?}", path.display(), policy.violations).into());
+    }
+    Ok(())
 }
 struct Purity {
     env_allowed: bool,
+    clock_allowed: bool,
     violations: Vec<String>,
 }
 impl Purity {
     fn check(&mut self, path: String) {
-        if path.contains("SystemTime::now")
-            || path.contains("Instant::now")
-            || path.contains("tokio::time::sleep")
-            || path.split("::").any(|s| s == "ring")
-            || (!self.env_allowed && path.contains("std::env"))
+        let parts: Vec<_> = path.split("::").collect();
+        let pair = |a, b| parts.windows(2).any(|w| w == [a, b]);
+        if pair("SystemTime", "now")
+            || pair("Instant", "now")
+            || pair("time", "sleep")
+            || pair("thread", "sleep")
+            || parts.contains(&"ring")
+            || (!self.clock_allowed
+                && (parts.contains(&"clock_gettime") || pair("futures_timer", "Delay")))
+            || (!self.env_allowed && pair("std", "env"))
         {
             self.violations.push(path);
+        }
+    }
+    fn macro_paths(&mut self, tokens: proc_macro2::TokenStream) {
+        use proc_macro2::TokenTree;
+        let mut path = String::new();
+        for token in tokens {
+            match token {
+                TokenTree::Ident(name) => {
+                    if !path.ends_with("::") {
+                        path.clear();
+                    }
+                    path.push_str(&name.to_string());
+                    self.check(path.clone());
+                }
+                TokenTree::Punct(p) if p.as_char() == ':' => path.push(':'),
+                TokenTree::Group(group) => {
+                    path.clear();
+                    self.macro_paths(group.stream());
+                }
+                _ => path.clear(),
+            }
         }
     }
     fn imports(&mut self, prefix: &str, tree: &syn::UseTree) {
@@ -160,6 +199,10 @@ impl Purity {
     }
 }
 impl<'ast> syn::visit::Visit<'ast> for Purity {
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.macro_paths(mac.tokens.clone());
+        syn::visit::visit_macro(self, mac);
+    }
     fn visit_path(&mut self, path: &'ast syn::Path) {
         self.check(
             path.segments
@@ -175,30 +218,104 @@ impl<'ast> syn::visit::Visit<'ast> for Purity {
     }
 }
 
+fn check_tree(path: &Path, native_src: &Path) -> Result<usize, Box<dyn std::error::Error>> {
+    let kind = path.symlink_metadata()?.file_type();
+    if kind.is_symlink() {
+        return Err(format!("symlink at {}", path.display()).into());
+    }
+    if kind.is_dir() {
+        return fs::read_dir(path)?
+            .map(|e| check_tree(&e?.path(), native_src))
+            .sum();
+    }
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("invalid source filename")?;
+    if name.ends_with(".rs") && !name.ends_with("_test.rs") {
+        check_source(path, native_src)?;
+        return Ok(1);
+    }
+    Ok(0)
+}
+
 #[test]
 fn ui_rs_di_purity_and_no_direct_ring() {
-    for package in fs::read_dir(workspace().join("crates")).unwrap() {
-        let package = package.unwrap().path();
-        if !package.is_dir() {
-            continue;
+    let crates = workspace().join("crates");
+    let native_src = crates.join("agstui-native-ui/src");
+    for package in fs::read_dir(crates).unwrap() {
+        let package = package.unwrap();
+        let kind = package.file_type().unwrap();
+        assert!(
+            !kind.is_symlink(),
+            "symlink at {}",
+            package.path().display()
+        );
+        if kind.is_dir() {
+            assert!(check_tree(&package.path().join("src"), &native_src).unwrap() > 0);
         }
-        let mut count = 0;
-        for entry in fs::read_dir(package.join("src")).unwrap() {
-            let path = entry.unwrap().path();
-            let name = path.file_name().and_then(|v| v.to_str()).unwrap();
-            if !name.ends_with(".rs") || name.ends_with("_test.rs") {
-                continue;
-            }
-            let env_allowed = package.ends_with("agstui-native-ui")
-                && matches!(
-                    name,
-                    "main.rs" | "process_hardening.rs" | "cli_arguments.rs"
-                );
-            check_source(&path, env_allowed);
-            count += 1;
-        }
-        assert!(count > 0);
     }
+}
+
+#[test]
+fn ui_rs_forbidden_paths_include_nested_macro_arguments() {
+    for path in [
+        "std::thread::sleep",
+        "thread::sleep",
+        "tokio::time::sleep",
+        "time::sleep",
+        "SystemTime::now",
+        "Instant::now",
+        "ring",
+        "rustix::time::clock_gettime",
+        "clock_gettime",
+        "futures_timer::Delay",
+    ] {
+        for body in [
+            format!("{path}();"),
+            format!("tokio::select! {{ _ = outer!({path}()) => {{}} }}"),
+        ] {
+            let syntax = syn::parse_file(&format!("fn example() {{ {body} }}")).unwrap();
+            let mut policy = Purity {
+                env_allowed: false,
+                clock_allowed: false,
+                violations: vec![],
+            };
+            syn::visit::Visit::visit_file(&mut policy, &syntax);
+            assert!(policy.violations.iter().any(|p| p == path), "{body}");
+        }
+    }
+}
+
+#[test]
+fn ui_rs_nested_source_cannot_borrow_the_clock_exception() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(
+        nested.join("system_link_clock.rs"),
+        "fn read() { clock_gettime(); }",
+    )
+    .unwrap();
+    assert!(
+        check_tree(dir.path(), dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("clock_gettime")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ui_rs_refuses_nested_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(dir.path(), dir.path().join("loop")).unwrap();
+    assert!(
+        check_tree(dir.path(), dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("symlink at")
+    );
 }
 
 #[test]

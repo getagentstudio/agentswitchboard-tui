@@ -13,10 +13,12 @@ fn inherited_descriptor_contract() {
         let result = adopt_fd3_socket();
         if case == "stream" {
             let mut socket = result.unwrap();
-            assert_eq!(socket.as_raw_fd(), 3);
-            #[expect(unsafe_code, reason = "query flags of the live owned descriptor")]
-            let flags = unsafe { libc::fcntl(3, libc::F_GETFD) };
-            assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
+            assert!(socket.as_raw_fd() >= 4);
+            for fd in [3, socket.as_raw_fd()] {
+                #[expect(unsafe_code, reason = "F_GETFD only inspects the descriptor flags")]
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0, "fd {fd}");
+            }
             socket.write_all(b"ok").unwrap();
             assert_eq!(
                 adopt_fd3_socket().unwrap_err().kind(),
@@ -32,6 +34,14 @@ fn inherited_descriptor_contract() {
                 ErrorKind::InvalidInput,
                 "{case}"
             );
+            if case != "missing" {
+                #[expect(
+                    unsafe_code,
+                    reason = "F_GETFD checks that rejection preserved the original"
+                )]
+                let flags = unsafe { libc::fcntl(3, libc::F_GETFD) };
+                assert_eq!(flags, 0, "{case} must leave FD 3 open and unchanged");
+            }
             assert_eq!(
                 adopt_fd3_socket().unwrap_err().kind(),
                 ErrorKind::AlreadyExists

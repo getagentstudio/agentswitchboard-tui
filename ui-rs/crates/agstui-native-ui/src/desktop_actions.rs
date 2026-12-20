@@ -1,12 +1,15 @@
-use agentstudio_gateway_contract::session_contract::SessionRef;
+use agentstudio_gateway_contract::{
+    local_approval_wire::GatewayApprovalAnswer, session_contract::SessionRef,
+};
 use agentstudio_link_core::LinkClock;
-use agstui_driving_core::{METADATA_CALL_BUDGET, run_with_budget};
+use agstui_driving_core::{DecisionKey, METADATA_CALL_BUDGET, run_with_budget};
 use agstui_opencode_transport::{SearchJump, SwitchboardTransport};
 use agstui_switchboard_plugin::{
     PluginAction, PluginHandle, ScreenSnapshot, SwitchboardPluginState,
 };
-use opencode_tui::Tui;
+use opencode_tui::{Route, Tui};
 use opentui::app::App;
+use opentui::keymap::Disposer;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 struct Dispatch(RefCell<Option<PluginAction>>);
@@ -32,6 +35,40 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
             let _ = proxy.send(Dispatch(RefCell::new(Some(action))));
         },
     ))
+}
+
+// OpenCode installs the new view's key layers after publishing its route.
+// A retained transcript can skip both the picker and the message request.
+pub fn watch_session_route(
+    tui: &Tui,
+    transport: Arc<SwitchboardTransport>,
+    handle: PluginHandle,
+) -> Disposer {
+    let previous = RefCell::new(tui.route());
+    let weak = tui.weak();
+    tui.keymap.keymap().on_state(move || {
+        let Some(tui) = weak.upgrade() else { return };
+        let route = tui.route();
+        if *previous.borrow() == route {
+            return;
+        }
+        previous.replace(route.clone());
+        let Route::Session { id } = &*route else {
+            return;
+        };
+        if !transport.with_driving_core(|core| {
+            core.active_focus()
+                .is_some_and(|t| t.session_id == id.as_str())
+        }) {
+            focus(
+                &tui,
+                transport.clone(),
+                handle.clone(),
+                id.as_str().to_owned(),
+                None,
+            );
+        }
+    })
 }
 
 pub fn install(
@@ -78,60 +115,90 @@ pub fn install(
                 Some(SearchJump::NewestThroughHit(hit)),
             ),
             PluginAction::JumpLatest(target) => jump(&tui, transport, handle, target, None),
-            other => {
+            PluginAction::RefreshSessions => {
                 tui.app.spawn(
                     async move {
-                        match other {
-                            PluginAction::RefreshSessions => {
-                                transport.refresh_sessions().await;
-                            }
-                            PluginAction::Search {
-                                generation,
-                                arguments,
-                            } => {
-                                let result = run_with_budget(
-                                    clock.as_ref(),
-                                    METADATA_CALL_BUDGET,
-                                    transport.backend().search(arguments),
-                                )
-                                .await;
-                                handle.state().finish_search(
-                                    generation,
-                                    result.map_err(|_| "Search unavailable".to_owned()),
-                                );
-                            }
-                            PluginAction::Interrupt { target, turn_id } => {
-                                transport.interrupt_turn(&target, &turn_id).await;
-                                handle.state().finish_interrupt(&target, &turn_id);
-                            }
-                            PluginAction::CheckCommandStatus(args) => {
-                                transport.check_status(args).await
-                            }
-                            PluginAction::Decide { key, answer } => {
-                                if let Some(reply) =
-                                    transport.submit_answer(key.clone(), answer, None).await
-                                {
-                                    handle.state().finish_decision(key, &reply);
-                                }
-                            }
-                            PluginAction::RetryPendingDecision(p) => {
-                                if let Some(reply) = transport
-                                    .submit_answer(p.key.clone(), p.answer, Some(p.operation_id))
-                                    .await
-                                {
-                                    handle.state().finish_decision(p.key, &reply);
-                                }
-                            }
-                            _ => return,
-                        }
-                        handle.state().refresh();
+                        transport.refresh_sessions().await;
+                    },
+                    move |_, _| handle.state().refresh(),
+                );
+            }
+            PluginAction::Search {
+                generation,
+                arguments,
+            } => {
+                tui.app.spawn(
+                    async move {
+                        run_with_budget(
+                            clock.as_ref(),
+                            METADATA_CALL_BUDGET,
+                            transport.backend().search(arguments),
+                        )
+                        .await
+                    },
+                    move |_, result| {
+                        handle.state().finish_search(
+                            generation,
+                            result.map_err(|_| "Search unavailable".to_owned()),
+                        )
+                    },
+                );
+            }
+            PluginAction::Interrupt { target, turn_id } => {
+                tui.app.spawn(
+                    async move {
+                        transport.interrupt_turn(&target, &turn_id).await;
+                        handle.state().finish_interrupt(&target, &turn_id);
                     },
                     |_, _| {},
                 );
             }
+            PluginAction::CheckCommandStatus(args) => {
+                tui.app.spawn(
+                    async move { transport.check_status(args).await },
+                    move |_, _| handle.state().refresh(),
+                );
+            }
+            PluginAction::Decide { key, answer } => {
+                submit_decision(&tui, transport, handle, key, answer, None)
+            }
+            PluginAction::RetryPendingDecision(p) => submit_decision(
+                &tui,
+                transport,
+                handle,
+                p.key,
+                p.answer,
+                Some(p.operation_id),
+            ),
         }
     });
 }
+
+fn submit_decision(
+    tui: &Tui,
+    transport: Arc<SwitchboardTransport>,
+    handle: PluginHandle,
+    key: DecisionKey,
+    answer: GatewayApprovalAnswer,
+    retry: Option<String>,
+) {
+    let weak = tui.weak();
+    tui.app.spawn(
+        async move {
+            let reply = transport.submit_answer(key.clone(), answer, retry).await;
+            (key, reply)
+        },
+        move |_, (key, reply)| {
+            if let Some(reply) = reply {
+                handle.state().finish_decision(key, &reply);
+            } else if let Some(tui) = weak.upgrade() {
+                tui.toasts.error("Approval decision could not be submitted");
+            }
+            handle.state().refresh();
+        },
+    );
+}
+
 fn focus(
     tui: &Tui,
     transport: Arc<SwitchboardTransport>,
@@ -140,6 +207,7 @@ fn focus(
     jump: Option<(SessionRef, SearchJump)>,
 ) {
     let weak = tui.weak();
+    let route = tui.route();
     let next = transport.clone();
     tui.app.spawn(
         async move {
@@ -152,13 +220,22 @@ fn focus(
             let Some(tui) = weak.upgrade() else {
                 return;
             };
+            // A later tab switch owns the screen even if this RPC finishes late.
+            if !Rc::ptr_eq(&route, &tui.route()) {
+                return;
+            }
             let Some(id) = id else {
                 tui.toasts.error("Session unavailable");
                 return;
             };
+            let already_mounted = matches!(&*route,Route::Session{id:shown} if shown.as_str()==id);
             let session = id.into();
-            tui.data.evict_session(&session);
-            tui.show_session(session.clone());
+            if !already_mounted || !tui.data.read(|s| s.messages_loading(&session)) {
+                tui.data.evict_session(&session);
+            }
+            if !already_mounted {
+                tui.show_session(session.clone());
+            }
             let read = tui.data.message_sync(&session);
             tui.app.spawn(
                 async move {

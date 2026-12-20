@@ -190,3 +190,258 @@ fn mounted_terminal_refuses_without_dialing() {
     });
     assert!(failure.contains("remote PTY disabled"), "{failure}");
 }
+
+#[test]
+fn shell_rejects_mixed_case_overrides_before_mount() {
+    use crate::{StartupError, process_hardening::check_environment_names};
+    for name in [
+        "Http_Proxy",
+        "Opencode_Drive",
+        "XdG_Data_Home",
+        "SslKeyLogFile",
+        "aLL_pROXY",
+        "Https_proxy",
+    ] {
+        assert_eq!(
+            crate::check_forbidden_env(|pattern| pattern
+                .strip_suffix('*')
+                .map_or(name == pattern, |prefix| name.starts_with(prefix))),
+            Err(StartupError::Environment),
+            "{name}"
+        );
+        assert_eq!(
+            check_environment_names(["TERM", name].into_iter().map(Into::into)),
+            Err(StartupError::Environment),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        check_environment_names(
+            ["NO_PROXY", "no_proxy", "No_Proxy"]
+                .into_iter()
+                .map(Into::into)
+        ),
+        Ok(())
+    );
+}
+
+const FIRST: &str = "ses_one";
+const SECOND: &str = "ses_two";
+
+#[derive(Default, Debug)]
+struct TabCalls {
+    focus: Vec<String>,
+    observations: Vec<String>,
+    pages: Vec<String>,
+    attempts: Vec<String>,
+}
+
+fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
+    let args = &rpc["params"]["arguments"];
+    let session = || args["target"]["sessionId"].as_str().unwrap();
+    let result = match rpc["params"]["name"].as_str().unwrap() {
+        "session_list" => {
+            let sessions = [FIRST,SECOND].map(|id|json!({
+                "sessionId": id,"machineId":"desktop","title":id,
+                "endpoint":{"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"}
+            }));
+            json!({"partial":false,"sessions":sessions})
+        }
+        "session_focus" => {
+            calls.focus.push(session().into());
+            json!({"accepted":true,"currentSwitchNumber":args["switchNumber"]})
+        }
+        "session_read_page" => {
+            calls.pages.push(session().into());
+            let text = format!("Transcript {}", session());
+            let item = json!({"id":"m1","order":"1","firstSeenAtMs":10,
+                "body":{"kind":"user","body":{"kind":"message","sender":"reader","text":{"text":text,"cut":false}}}});
+            json!({"kind":"ok","target":args["target"],"page":{
+                "asOf":{"kind":"savedHistory","historyId":"book","event":"1"},"pinId":"pin",
+                "messages":[{"items":[item]}],"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"}}})
+        }
+        "session_approvals_list" => json!({"status":"ready","items":[
+            {"kind":"providerApproval","requestId":session(),"title":format!("Approve {}",session()),
+             "options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]}
+        ]}),
+        "approval_decide" => {
+            calls
+                .attempts
+                .push(args["operationId"].as_str().unwrap().into());
+            return "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".into();
+        }
+        "events_observe" => {
+            calls.observations.push(session().into());
+            let event =
+                "event: snapshotEnd\ndata: {\"cursor\":{\"epoch\":\"9\",\"sequence\":\"1\"}}\n\n";
+            return format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{event}\r\n",
+                event.len()
+            );
+        }
+        unexpected => panic!("unexpected tab RPC {unexpected}"),
+    };
+    let body=json!({"jsonrpc":"2.0","id":rpc["id"],"result":{"content":[{"type":"text","text":result.to_string()}],"structuredContent":result,"isError":false}}).to_string();
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+async fn serve_tabs(mut relay: tokio::io::DuplexStream, calls: Arc<std::sync::Mutex<TabCalls>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut requests = std::collections::HashMap::<u32, Vec<u8>>::new();
+    while let Ok(id) = relay.read_u32_le().await {
+        let op = relay.read_u8().await.unwrap();
+        let mut chunk = vec![0; usize::try_from(relay.read_u32_le().await.unwrap()).unwrap()];
+        relay.read_exact(&mut chunk).await.unwrap();
+        if op != 2 {
+            continue;
+        }
+        let request = requests.entry(id).or_default();
+        request.extend(chunk);
+        let Some(offset) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
+        let Ok(rpc) = serde_json::from_slice(&request[offset + 4..]) else {
+            continue;
+        };
+        requests.remove(&id);
+        let reply = tab_response(&rpc, &mut calls.lock().unwrap());
+        let mut frame = id.to_le_bytes().to_vec();
+        frame.push(2);
+        frame.extend(u32::try_from(reply.len()).unwrap().to_le_bytes());
+        frame.extend(reply.as_bytes());
+        if !reply.contains("text/event-stream") {
+            frame.extend(id.to_le_bytes());
+            frame.extend([3, 0, 0, 0, 0]);
+        }
+        if relay.write_all(&frame).await.is_err() {
+            break;
+        }
+    }
+}
+
+#[test]
+fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
+    use super::{ShutdownGuard, SwitchboardTransport, run_shell};
+    use agentstudio_test_support::ManualLinkClock;
+    use agstui_opencode_transport::{Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient};
+    use opentui::input::{Event, KeyEvent};
+
+    let app = App::headless(Default::default()).unwrap();
+    let runtime = app.runtime();
+    let (stream, relay) = tokio::io::duplex(65536);
+    let calls = Arc::new(std::sync::Mutex::new(TabCalls::default()));
+    let server = runtime.spawn(serve_tabs(relay, calls.clone()));
+    let (mux, driver) = Fd3MuxClient::new(stream);
+    let guard = ShutdownGuard::monitor(&runtime, app.proxy(), driver);
+    let backend = Fd3GatewayBackend::new(Arc::new(Fd3HttpClient::new(mux)));
+    let clock = Arc::new(ManualLinkClock::new());
+    let transport = Arc::new(
+        SwitchboardTransport::new(
+            Arc::new(backend),
+            clock.clone(),
+            Arc::new(|| uuid::Uuid::now_v7().to_string()),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    assert!(runtime.block_on(transport.refresh_sessions()));
+    assert!(runtime.block_on(transport.open_session(FIRST)));
+    let finished = Rc::new(Cell::new(false));
+    let done = finished.clone();
+    let evidence = calls.clone();
+    let client = transport.clone();
+    let route = Route::Session { id: FIRST.into() };
+    app.set_timeout(WATCHDOG, |cx| {
+        let frame = cx.app().capture().unwrap();
+        for y in 0..frame.height {
+            eprintln!("{}", frame.row(y));
+        }
+        cx.quit();
+    });
+    run_shell(&app, transport.clone(), clock, route, &guard, |tui| {
+        let weak = tui.weak();
+        let mut phase = 0;
+        tui.app.on_headless_frame(move |cx, frame| {
+            let tui = weak.upgrade().unwrap();
+            let text = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
+            match phase {
+                0 if text.contains("Transcript ses_one") => {
+                    phase = 1;
+                    cx.app().defer(move |_| tui.show_session(SECOND.into()));
+                }
+                1 if text.contains("Transcript ses_two") => {
+                    assert!(tui.data.read(|s| s.messages_read(&FIRST.into())));
+                    phase = 2;
+                    cx.app().defer(move |_| tui.show_session(FIRST.into()));
+                }
+                2 if text.contains("Transcript ses_one")
+                    && text.contains("F7 Review requests")
+                    && evidence.lock().unwrap().focus == [FIRST, SECOND, FIRST] =>
+                {
+                    phase = 3;
+                    let transport = client.clone();
+                    cx.app().spawn(
+                        async move {
+                            let mut statuses = vec![];
+                            for path in ["session/ses_two", "session/ses_one/message"] {
+                                let request = Request {
+                                    url: Url::parse(&format!(
+                                        "http://switchboard.invalid/api/{path}"
+                                    ))
+                                    .unwrap(),
+                                    method: "GET",
+                                    headers: vec![],
+                                    body: None,
+                                };
+                                statuses.push(transport.send(request).await.unwrap().status);
+                            }
+                            statuses
+                        },
+                        move |cx, statuses| {
+                            assert_eq!(statuses, [200, 200]);
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("f7").unwrap()));
+                        },
+                    );
+                }
+                3 if text.contains("Approval 1/1") && text.contains("Approve ses_one") => {
+                    assert!(!text.contains("Approve ses_two"));
+                    phase = 4;
+                    cx.app().defer(|cx| {
+                        cx.app()
+                            .dispatch(Event::Key(KeyEvent::from_shortcut("a").unwrap()))
+                    });
+                }
+                4 if text.contains("Approval decision could not be submitted")
+                    && text.contains("Retry decision") =>
+                {
+                    phase = 5;
+                    cx.app().defer(|cx| {
+                        cx.app()
+                            .dispatch(Event::Key(KeyEvent::from_shortcut("r").unwrap()))
+                    });
+                }
+                5 if evidence.lock().unwrap().attempts.len() == 2
+                    && text.contains("Retry decision") =>
+                {
+                    done.set(true);
+                    cx.quit();
+                }
+                _ => {}
+            }
+        });
+    })
+    .unwrap();
+    guard.stop(&runtime).unwrap();
+    server.abort();
+    let calls = calls.lock().unwrap();
+    assert!(finished.get(), "{calls:?}");
+    assert_eq!(calls.attempts.len(), 2);
+    assert_eq!(calls.attempts[0], calls.attempts[1]);
+    assert_eq!(calls.focus, [FIRST, SECOND, FIRST]);
+    assert_eq!(calls.observations, [FIRST, SECOND, FIRST]);
+    transport.with_driving_core(|c| assert_eq!(c.active_focus().unwrap().session_id, FIRST));
+}

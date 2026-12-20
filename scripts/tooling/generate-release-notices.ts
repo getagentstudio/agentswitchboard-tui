@@ -114,7 +114,8 @@ async function packageTexts(pkg: Package, apache: string) {
     const overrides: Record<string, string> = {
       "tree-sitter-diff@0.1.0":
         "tree-sitter-grammars/tree-sitter-diff/4867e8470e1b0ad7364c4e3ffab762c361bbb635",
-      "tree-sitter-vim@0.4.0": "tree-sitter-grammars/tree-sitter-vim/v0.4.0",
+      "tree-sitter-vim@0.4.0":
+        "tree-sitter-grammars/tree-sitter-vim/052279cd5e1d73b075640c64cef97e7bdcd32611",
     };
     const source = overrides[pkg.name + "@" + pkg.version] || (commit && repo ? repo + "/" + commit : null);
     if (source) texts.push(...(await remoteTexts("https://raw.githubusercontent.com/" + source)));

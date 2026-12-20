@@ -1,3 +1,6 @@
+// Clippy uses test context for the relay fixture's assertion helpers.
+#![cfg(test)]
+
 #[test]
 #[ignore = "release-only, requires the pinned video-disabled archive"]
 fn decoder_reports_unavailable() {
@@ -10,9 +13,7 @@ fn decoder_reports_unavailable() {
     );
 }
 
-#[cfg(test)]
 mod relay_server;
-#[cfg(test)]
 mod native_shell {
     use super::relay_server;
     use agentstudio_test_support::ManualLinkClock;

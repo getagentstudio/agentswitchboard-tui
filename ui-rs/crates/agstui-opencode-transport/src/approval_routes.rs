@@ -5,7 +5,9 @@ use crate::{
     opencode_route_table::{json_response, refusal},
     opencode_transport::Reply,
 };
-use agentstudio_gateway_contract::local_approval_wire::ApprovalDecideReply;
+use agentstudio_gateway_contract::local_approval_wire::{
+    ApprovalDecideReply, GatewayApprovalAnswer, GatewayWaitingApproval,
+};
 use agstui_driving_core::{
     ApprovalListState, DecisionKey, DriveEffect, DriveEvent, run_with_budget,
 };
@@ -154,7 +156,7 @@ impl SwitchboardTransport {
     pub async fn submit_answer(
         &self,
         key: DecisionKey,
-        answer: agentstudio_gateway_contract::local_approval_wire::GatewayApprovalAnswer,
+        answer: GatewayApprovalAnswer,
         retry: Option<String>,
     ) -> Option<ApprovalDecideReply> {
         let effect = {
@@ -171,7 +173,24 @@ impl SwitchboardTransport {
             else {
                 return None;
             };
-            if !items.iter().any(|item| item.request_id() == key.request_id) {
+            let mut matching = items
+                .iter()
+                .filter(|item| item.request_id() == key.request_id);
+            let offered = match (matching.next()?, &answer) {
+                (
+                    GatewayWaitingApproval::ProviderApproval { options, .. },
+                    GatewayApprovalAnswer::Approval { option_id },
+                ) => {
+                    (1..=16).contains(option_id)
+                        && options.iter().filter(|o| o.id == *option_id).count() == 1
+                }
+                (
+                    GatewayWaitingApproval::ProviderQuestion { .. },
+                    GatewayApprovalAnswer::Question { .. },
+                ) => true,
+                _ => false,
+            };
+            if !offered || matching.next().is_some() {
                 return None;
             }
             let operation_id = match (state.core.pending_decisions().get(&key), retry) {

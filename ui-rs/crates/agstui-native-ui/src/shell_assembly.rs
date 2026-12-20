@@ -98,6 +98,7 @@ pub(crate) fn run_shell(
         let home = route == Route::Home;
         let tui = mount_switchboard_shell(app, transport.clone(), route)?;
         let _form_approvals = bind_form_approvals(&tui);
+        let _route = desktop_actions::watch_session_route(&tui, transport.clone(), handle.clone());
         desktop_actions::install(&tui, transport, clock, handle);
         if home {
             let weak = tui.weak();

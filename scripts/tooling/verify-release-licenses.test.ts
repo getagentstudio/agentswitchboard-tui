@@ -4,6 +4,8 @@ import { stockDigest } from "./build-opentui-novideo";
 import { inventory, opencodeCommit } from "./generate-release-notices";
 import {
   checkArchive,
+  checkAppleSystemLibs,
+  checkSigningIdentity,
   checkInventory,
   checkLicense,
   checkOpenCode,
@@ -59,4 +61,34 @@ test("L6 requires every distributed notice and checksum", () => {
       sums.filter((p) => !p.endsWith("LICENSE-ZIG")),
     ),
   ).toThrow("L6 SHA512SUMS");
+});
+
+test("L6 checks every linked library and refuses incomplete otool output", () => {
+  const entry = (path: string) => "\n\t" + path + " (compatibility version 1.0.0, current version 1.2.3)";
+  const valid =
+    "ui:" +
+    entry("/usr/lib/libSystem.B.dylib") +
+    entry("/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit");
+  checkAppleSystemLibs("ui", valid);
+  for (const path of [
+    "/opt/homebrew/lib/x.dylib",
+    "@rpath/x",
+    "/usr/lib/../../opt/x",
+    "/usr/libexec/x",
+    "/System/Library/PrivateFrameworks/X",
+  ])
+    expect(() => checkAppleSystemLibs("ui", valid + entry(path))).toThrow("L6 unexpected");
+  for (const output of ["", "ui:", "other:" + entry("/usr/lib/x"), valid + "\nunparsed"])
+    expect(() => checkAppleSystemLibs("ui", output)).toThrow("L6");
+});
+
+test("L6 requires the expected team and all three CodeDirectory flags", () => {
+  const signed =
+    "CodeDirectory v=20500 size=100 flags=0x10300(hard,kill,runtime) hashes=1\nTeamIdentifier=974QD84WVC\n";
+  checkSigningIdentity(signed);
+  for (const team of ["", "OTHER", "974QD84WVC1"])
+    expect(() => checkSigningIdentity(signed.replace("974QD84WVC", team))).toThrow("L6 signing team");
+  for (const flag of ["hard", "kill", "runtime"])
+    expect(() => checkSigningIdentity(signed.replace(flag, "no" + flag))).toThrow("L6 signing flags");
+  expect(() => checkSigningIdentity(signed.replace("CodeDirectory", "Other"))).toThrow("L6 signing flags");
 });
