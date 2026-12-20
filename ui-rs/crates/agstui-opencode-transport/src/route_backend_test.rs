@@ -2,8 +2,8 @@ use agentstudio_gateway_contract::local_approval_wire::{
     ApprovalDecideArguments, ApprovalDecideReply, SessionApprovalsArguments, SessionApprovalsReply,
 };
 use agentstudio_gateway_contract::session_command_wire::{
-    SessionBodyRangeArguments, SessionCommandArguments, SessionCommandResult,
-    SessionCommandStatusArguments,
+    SessionBodyRangeArguments, SessionCommandArguments, SessionCommandOutcome,
+    SessionCommandResult, SessionCommandStatusArguments,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
     SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
@@ -32,6 +32,8 @@ use std::sync::{
 pub struct Backend {
     pub fail: AtomicBool,
     pub stall: AtomicBool,
+    pub command_reply: Option<(SessionCommandOutcome, Option<serde_json::Value>)>,
+    pub decision_reply: Option<ApprovalDecideReply>,
     pub answers: Mutex<Vec<ApprovalDecideArguments>>,
     pub commands: Mutex<Vec<SessionCommandArguments>>,
 }
@@ -65,11 +67,15 @@ impl Backend {
         if self.fail.load(Ordering::SeqCst) {
             return Err(offline());
         }
-        Ok(SessionCommandResult{
-            command_id:id,
-            outcome:agentstudio_gateway_contract::session_command_wire::SessionCommandOutcome::OnRecord{receipt:1},
-            returned_text:None,
-            router_reply:None
+        let (outcome, router_reply) = self
+            .command_reply
+            .clone()
+            .unwrap_or((SessionCommandOutcome::OnRecord { receipt: 1 }, None));
+        Ok(SessionCommandResult {
+            command_id: id,
+            outcome,
+            returned_text: None,
+            router_reply,
         })
     }
 }
@@ -178,7 +184,10 @@ impl GatewayBackendPort for Backend {
             if self.fail.load(Ordering::SeqCst) {
                 Err(offline())
             } else {
-                Ok(ApprovalDecideReply::SavedDecision {})
+                Ok(self
+                    .decision_reply
+                    .clone()
+                    .unwrap_or(ApprovalDecideReply::SavedDecision {}))
             }
         })
     }

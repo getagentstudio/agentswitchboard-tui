@@ -7,9 +7,137 @@ mod store_paging;
 use agentstudio_gateway_contract::{
     observation_records::SessionObservation, session_focus_wire::SessionFocusArguments,
 };
-use agstui_driving_core::GatewayBackendPort;
+use agstui_driving_core::{BackendError, GatewayBackendPort};
 use futures_util::StreamExt;
 use relay_fixture::{Fixture, target};
+use serde_json::json;
+
+const COMMAND_ID: &str = "00000000-0000-7000-8000-000000000001";
+
+fn rejection(message: &str) -> BackendError {
+    BackendError::Transport {
+        message: message.into(),
+    }
+}
+
+#[tokio::test]
+async fn rejects_reply_for_another_command() {
+    use agentstudio_gateway_contract::session_command_wire::SessionCommandStatusArguments;
+
+    let fixture = Fixture::with_reply_edit(|result| {
+        result["commandId"] = json!("00000000-0000-7000-8000-000000000002");
+    })
+    .await;
+    let reply = fixture
+        .backend
+        .command_status(SessionCommandStatusArguments {
+            target: target("ses_one"),
+            command_id: COMMAND_ID.into(),
+        })
+        .await;
+    assert_eq!(reply, Err(rejection("command id mismatch")));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn rejects_page_for_another_session() {
+    use agentstudio_gateway_contract::session_read_wire::{PageSelector, ReadPageArguments};
+
+    let fixture = Fixture::with_reply_edit(|result| {
+        result["target"] = json!(target("ses_two"));
+    })
+    .await;
+    let reply = fixture
+        .backend
+        .read_page(ReadPageArguments {
+            target: target("ses_one"),
+            selector: PageSelector::Newest,
+            message_limit: 100,
+            max_bytes: 409600,
+        })
+        .await;
+    assert_eq!(reply, Err(rejection("page target mismatch")));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn rejects_daemon_owned_fields_before_opening_a_stream() {
+    use agentstudio_gateway_contract::session_command_wire::{
+        SessionBodyRangeArguments, SessionCommandArguments,
+    };
+    use agstui_opencode_transport::{Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, duplex};
+
+    let (io, mut peer) = duplex(4096);
+    let (mux, driver) = Fd3MuxClient::new(io);
+    let backend = Fd3GatewayBackend::new(Arc::new(Fd3HttpClient::new(mux)));
+    let task = tokio::spawn(driver);
+    let check = async {
+        for (field, value) in [
+            ("address", json!({"sessionId":"other"})),
+            ("readVersion", json!(1)),
+        ] {
+            let command = |action| SessionCommandArguments {
+                target: target("ses_one"),
+                request: serde_json::from_value(json!({
+                    "requestId":COMMAND_ID, "action":action, (field):value
+                }))
+                .unwrap(),
+            };
+            let prompt =
+                command(json!({"kind":"autoPrompt","parts":[{"kind":"text","text":"hello"}]}));
+            let interrupt = command(json!({"kind":"interruptTurn","targetTurnId":"turn-a"}));
+            let range = SessionBodyRangeArguments {
+                target: target("ses_one"),
+                command_id: COMMAND_ID.into(),
+                request: serde_json::from_value(json!({"start":10,(field):value})).unwrap(),
+            };
+            let denied = Err(rejection("daemon-owned command field"));
+            assert_eq!(
+                backend.submit_command(prompt).await,
+                denied,
+                "submit {field}"
+            );
+            assert_eq!(
+                backend.interrupt_command(interrupt).await,
+                denied,
+                "interrupt {field}"
+            );
+            assert_eq!(
+                backend.read_body_range(range).await,
+                denied,
+                "range {field}"
+            );
+        }
+    };
+    tokio::select! {
+        () = check => {}
+        byte = peer.read_u8() => panic!("daemon-owned field reached the relay: {byte:?}"),
+    }
+    drop(backend);
+    task.await.unwrap().unwrap();
+    assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn rejects_invalid_command_and_observation_ids() {
+    use agentstudio_gateway_contract::session_command_wire::SessionCommandStatusArguments;
+    let fixture = Fixture::start().await;
+    let invalid = fixture
+        .backend
+        .command_status(SessionCommandStatusArguments {
+            target: target("ses_one"),
+            command_id: "not-a-uuid".into(),
+        })
+        .await;
+    assert_eq!(invalid, Err(rejection("invalid command id")));
+    assert_eq!(
+        fixture.backend.observe(target("")).await.err(),
+        Some(rejection("invalid observation target"))
+    );
+    fixture.shutdown().await;
+}
 
 #[tokio::test]
 async fn multiplexed_loopback_cancels_only_the_live_observation() {
@@ -89,11 +217,10 @@ async fn every_driving_tool_uses_its_gateway_contract() {
         },
         session_read_wire::{SearchArguments, SearchReply, SearchScope},
     };
-    use serde_json::json;
     let fixture = Fixture::start().await;
     let backend = &fixture.backend;
     let target = target("ses_one");
-    let uuid = "00000000-0000-7000-8000-000000000001";
+    let uuid = COMMAND_ID;
     let search = SearchArguments {
         scope: SearchScope::Workspace {
             endpoint: target.endpoint.clone(),

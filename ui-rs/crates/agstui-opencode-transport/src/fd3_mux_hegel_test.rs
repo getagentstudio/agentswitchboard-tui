@@ -177,9 +177,14 @@ fn malformed_frames_fail_all_channels() {
             let mut first = client.request(&[]).await.unwrap();
             let mut second = client.request(&[]).await.unwrap();
             let job = tokio::spawn(driver);
+            // Drain both OPENs so dropping the peer cannot race a pending write.
+            control(&mut peer, 1, 1).await;
+            control(&mut peer, 2, 1).await;
             peer.write_u32_le(id).await.unwrap();
             peer.write_u8(op).await.unwrap();
             peer.write_u32_le(len).await.unwrap();
+            let _ = peer.shutdown().await;
+            drop(peer);
             assert_eq!(job.await.unwrap(), Err(RelayError::Malformed));
             assert_eq!(first.recv().await, Err(RelayError::Malformed));
             assert_eq!(second.recv().await, Err(RelayError::Malformed));

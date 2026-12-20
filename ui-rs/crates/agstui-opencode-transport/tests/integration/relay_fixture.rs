@@ -39,6 +39,11 @@ pub struct Fixture {
 }
 impl Fixture {
     pub async fn start() -> Self {
+        Self::with_reply_edit(|_| {}).await
+    }
+
+    // Edit before encoding either MCP content copy, preserving the JSON-RPC ID.
+    pub async fn with_reply_edit(edit: fn(&mut Value)) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (ui, launcher) = UnixStream::pair().unwrap();
@@ -51,7 +56,7 @@ impl Fixture {
             loop {
                 tokio::select! {
                     accepted = listener.accept() => {
-                        calls.spawn(serve(accepted.unwrap().0, count.clone(), tx.clone()));
+                        calls.spawn(serve(accepted.unwrap().0, count.clone(), tx.clone(), edit));
                     }
                     Some(result) = calls.join_next() => result.unwrap(),
                 }
@@ -172,7 +177,12 @@ async fn relay(socket: UnixStream, addr: SocketAddr) {
     readers.shutdown().await;
 }
 
-async fn serve(socket: TcpStream, count: Arc<AtomicUsize>, cancelled: mpsc::Sender<String>) {
+async fn serve(
+    socket: TcpStream,
+    count: Arc<AtomicUsize>,
+    cancelled: mpsc::Sender<String>,
+    edit: fn(&mut Value),
+) {
     let mut socket = BufReader::new(socket);
     let mut line = String::new();
     socket.read_line(&mut line).await.unwrap();
@@ -198,7 +208,7 @@ async fn serve(socket: TcpStream, count: Arc<AtomicUsize>, cancelled: mpsc::Send
     assert_eq!(request["jsonrpc"], "2.0");
     let tool = request["params"]["name"].as_str().unwrap();
     let args = &request["params"]["arguments"];
-    let result = match tool {
+    let mut result = match tool {
         "session_list" => {
             json!({"partial":true,"sessions":(["ses_one","ses_two"].map(|id|json!({"sessionId":id,"machineId":"m","title":"title","endpoint":target(id).endpoint})))})
         }
@@ -258,6 +268,7 @@ async fn serve(socket: TcpStream, count: Arc<AtomicUsize>, cancelled: mpsc::Send
         _ => panic!("unexpected tool {tool}"),
     };
     assert_eq!(headers["accept"], "application/json");
+    edit(&mut result);
     let body = json!({
         "jsonrpc":"2.0","id":request["id"],
         "result":{"content":[{"type":"text","text":result.to_string()}],

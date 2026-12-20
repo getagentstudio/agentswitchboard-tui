@@ -13,7 +13,11 @@ use agentstudio_test_support::ManualLinkClock;
 use futures_util::StreamExt;
 
 fn setup() -> (SwitchboardTransport, Arc<Backend>) {
-    let backend = Arc::new(Backend::default());
+    setup_with_backend(Backend::default())
+}
+
+fn setup_with_backend(backend: Backend) -> (SwitchboardTransport, Arc<Backend>) {
+    let backend = Arc::new(backend);
     let serial = AtomicU64::new(0);
     let ids = move || {
         format!(
@@ -221,6 +225,106 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
         "sent"
     );
 }
+#[tokio::test]
+async fn unconfirmed_commands_never_acknowledge_a_prompt_or_interrupt() {
+    use agentstudio_gateway_contract::session_command_wire::{
+        CommandRefusalCause, SessionCommandOutcome, UnknownCommandCause,
+    };
+
+    for (outcome, router_reply) in [
+        (
+            SessionCommandOutcome::Refused {
+                reason: CommandRefusalCause::NotAdmitted,
+            },
+            None,
+        ),
+        (
+            SessionCommandOutcome::Unknown {
+                cause: UnknownCommandCause::LinkDropped,
+            },
+            None,
+        ),
+        (
+            SessionCommandOutcome::OnRecord { receipt: 7 },
+            Some(json!({"kind":"answered","ending":{"kind":"refused","reason":"turnEnded"}})),
+        ),
+    ] {
+        let (transport, backend) = setup_with_backend(Backend {
+            command_reply: Some((outcome.clone(), router_reply.clone())),
+            ..Default::default()
+        });
+        let mut events = send(&transport, "event", None).await;
+        event(&mut events, "server.connected").await;
+        open(&transport).await;
+        event(&mut events, "session.created").await;
+        event(&mut events, "switchboard.turn.changed").await;
+        for (path, input) in [
+            ("session/ses_demo/prompt", json!({"text":"draft"})),
+            ("session/ses_demo/abort", json!({})),
+        ] {
+            let response = send(&transport, path, Some(input)).await;
+            assert_eq!(response.status, 409, "{path} {outcome:?}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
+                json!({"error":"command not confirmed"})
+            );
+        }
+        assert_eq!(backend.commands.lock().unwrap().len(), 2);
+        transport.with_driving_core(|core| {
+            assert_eq!(core.commands().len(), 2);
+            for command in core.commands().values() {
+                assert_eq!(
+                    command.lifecycle,
+                    agstui_driving_core::CommandLifecycle::Wire(outcome.clone())
+                );
+                assert_eq!(command.router_reply, router_reply);
+            }
+        });
+    }
+}
+
+#[tokio::test]
+async fn unsaved_decisions_never_acknowledge_a_permission_or_form() {
+    use agentstudio_gateway_contract::local_approval_wire::ApprovalDecideReply;
+    for reply in [
+        ApprovalDecideReply::AlreadyDecided {
+            reason: "answered elsewhere".into(),
+        },
+        ApprovalDecideReply::Unavailable {
+            reason: "offline".into(),
+        },
+        ApprovalDecideReply::Invalid {
+            reason: "invalid answer".into(),
+        },
+    ] {
+        let (transport, backend) = setup_with_backend(Backend {
+            decision_reply: Some(reply.clone()),
+            ..Default::default()
+        });
+        open(&transport).await;
+        get(&transport, "permission/request").await;
+        get(&transport, "form").await;
+        for (path, input) in [
+            (
+                "session/ses_demo/permission/per_demo/reply",
+                json!({"decision":"once"}),
+            ),
+            (
+                "session/ses_demo/form/frm_demo/reply",
+                json!({"answer":{"2":"test"}}),
+            ),
+        ] {
+            let response = send(&transport, path, Some(input)).await;
+            assert_eq!(response.status, 409, "{path} {reply:?}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
+                json!({"error":"decision not saved"})
+            );
+        }
+        assert_eq!(backend.answers.lock().unwrap().len(), 2);
+    }
+}
+
 #[tokio::test]
 async fn one_decision_keeps_its_operation_id_across_timeout_and_cancellation() {
     use std::time::Duration;
