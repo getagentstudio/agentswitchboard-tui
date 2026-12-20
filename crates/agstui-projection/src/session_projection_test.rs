@@ -1,6 +1,8 @@
 use super::*;
 use crate::fixtures::*;
-use agentstudio_gateway_contract::session_read_wire::{HitMatch, StartAgainReason};
+use agentstudio_gateway_contract::session_read_wire::{
+    DecimalPosition, HitMatch, StartAgainReason,
+};
 
 #[test]
 fn target_validation_precedes_stale_check_and_matching_ticket_is_single_use() {

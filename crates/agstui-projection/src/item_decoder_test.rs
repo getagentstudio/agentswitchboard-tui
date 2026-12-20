@@ -228,3 +228,145 @@ fn structural_and_ordering_errors_are_atomic() {
         assert_eq!(format!("{projection:?}"), before);
     }
 }
+
+#[test]
+fn every_tool_action_and_state_sanitizes_display_fields_and_preserves_metadata() {
+    use crate::{ProjectedBoundedText, SanitizedText};
+    use switchboard_session_payloads::SearchOver;
+    let dirty = |label: &str| {
+        format!("\x1b[31m\x1b]8;;https://example.invalid\x07{label}\u{202e}\x1b]8;;\x1b\\\x1b[0m")
+    };
+    let cut = |label: &str| json!({"text":dirty(label),"cut":true,"fullBytes":"1000"});
+    let plain = SanitizedText::sanitize;
+    let kept = |label: &str| ProjectedBoundedText {
+        text: plain(label),
+        cut: true,
+        full_bytes: Some(1000),
+    };
+    // JSON escapes C0 bytes before display. Bidi text remains literal until sanitized.
+    let value = json!({"field":dirty("value")});
+    let escaped = json!({"field":dirty("value").replace('\u{202e}',"")}).to_string();
+    let actions = [
+        (
+            json!({"kind":"notReported"}),
+            ProjectedToolAction::NotReported,
+        ),
+        (
+            json!({"kind":"shell","command":cut("command"),"folder":cut("folder")}),
+            ProjectedToolAction::Shell {
+                command: kept("command"),
+                folder: Some(kept("folder")),
+            },
+        ),
+        (
+            json!({"kind":"fileChange","changes":[
+            {"path":cut("a"),"change":{"kind":"added"}},
+            {"path":cut("b"),"change":{"kind":"changed"}}],"omittedChanges":"19"}),
+            ProjectedToolAction::FileChange {
+                changed_paths: vec![kept("a"), kept("b")],
+                omitted_changes: Some(19),
+            },
+        ),
+        (
+            json!({"kind":"fileRead","path":dirty("read"),"lines":{"firstLine":14,"lineCount":3}}),
+            ProjectedToolAction::FileRead {
+                path: plain("read"),
+                first_line: Some(14),
+                line_count: Some(3),
+            },
+        ),
+        (
+            json!({"kind":"search","query":dirty("query"),"over":"fileContents"}),
+            ProjectedToolAction::Search {
+                query: plain("query"),
+                over: SearchOver::FileContents,
+            },
+        ),
+        (
+            json!({"kind":"fetch","url":dirty("https://example.org")}),
+            ProjectedToolAction::Fetch {
+                url: plain("https://example.org"),
+            },
+        ),
+        (
+            json!({"kind":"subAgent","description":dirty("child"),"child":{"machineId":"01234567-1234-789a-8abc-0123456789ab","sessionId":"child-id"}}),
+            ProjectedToolAction::SubAgent {
+                description: Some(plain("child")),
+                child_session_id: Some("child-id".into()),
+            },
+        ),
+        (
+            json!({"kind":"other","input":{"kind":"notReported"}}),
+            ProjectedToolAction::Other {
+                summary: plain("Input not reported"),
+                truncated_bytes: None,
+            },
+        ),
+        (
+            json!({"kind":"other","input":{"kind":"tooLarge","bytes":"9007199254740993"}}),
+            ProjectedToolAction::Other {
+                summary: plain("Input too large"),
+                truncated_bytes: Some(9007199254740993),
+            },
+        ),
+        (
+            json!({"kind":"other","input":{"kind":"value","value":value}}),
+            ProjectedToolAction::Other {
+                summary: plain(&escaped),
+                truncated_bytes: None,
+            },
+        ),
+    ];
+    let states = [
+        (json!({"kind":"pending"}), ProjectedToolState::Pending),
+        (
+            json!({"kind":"running","outputSoFar":cut("partial")}),
+            ProjectedToolState::Running {
+                output_so_far: Some(kept("partial")),
+            },
+        ),
+        (
+            json!({"kind":"completed","output":cut("done"),"exitCode":-4}),
+            ProjectedToolState::Completed {
+                output: Some(kept("done")),
+                exit_code: Some(-4),
+            },
+        ),
+        (
+            json!({"kind":"failed","output":cut("log"),"message":cut("error"),"exitCode":12}),
+            ProjectedToolState::Failed {
+                output: Some(kept("log")),
+                message: Some(kept("error")),
+                exit_code: Some(12),
+            },
+        ),
+        (
+            json!({"kind":"declined","message":cut("declined")}),
+            ProjectedToolState::Declined {
+                message: Some(kept("declined")),
+            },
+        ),
+    ];
+    for (action, expected_action) in actions {
+        for (state, expected_state) in &states {
+            let raw = assistant(
+                11,
+                10,
+                json!({"kind":"toolCall","call":{
+                    "kind":"other","action":action,"state":state,"sourceName":cut("source"),"title":cut("title"),
+                    "locations":[{"path":cut("location"),"line":2}],"omittedLocations":"7"
+                }}),
+            );
+            let ProjectedItem::ToolCall(call) = DecodedItem::decode(&raw).unwrap().item else {
+                panic!("tool fell back for {action} / {state}")
+            };
+            assert_eq!(call.action, expected_action);
+            assert_eq!(&call.state, expected_state);
+            assert_eq!(call.source_name, Some(kept("source")));
+            assert_eq!(call.title, Some(kept("title")));
+            assert_eq!(call.locations[0].path, kept("location"));
+            assert_eq!(call.locations[0].line, Some(2));
+            assert_eq!(call.omitted_locations, Some(7));
+        }
+    }
+}

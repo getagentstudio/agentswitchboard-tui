@@ -40,6 +40,7 @@ pub(crate) struct ItemPlace {
     pub bytes: usize,
 }
 
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) struct DecodedItem {
     pub place: ItemPlace,
     pub group: Option<String>,

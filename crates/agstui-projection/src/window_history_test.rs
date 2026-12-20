@@ -1,20 +1,24 @@
 //! The model addresses whole messages by ordinal in an append-only book.
 //! It does not decode wire JSON or infer a retained range from the projection.
 use crate::{
-    ObservationDelta, OlderEdge, PageTicket, ProjectedItem, ProjectedToolAction,
-    ProjectedToolState, ProjectionLimits, SessionProjection, UnsupportedRole, WindowDelta,
+    ObservationDelta, OlderEdge, PageTicket, ProjectedItem, ProjectionLimits, SessionProjection,
+    WindowDelta,
     fixtures::*,
+    window_oracle::{Row, check_text, row},
 };
 use agentstudio_gateway_contract::{
     observation_records::{EndReason, SessionObservation},
-    session_read_wire::{DecimalPosition, MessageGroup, PageEdge, PageSelector},
+    session_read_wire::{DecimalPosition, PageEdge, PageSelector, ReadPageReply, SessionPosition},
 };
 use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::generators as gs;
-use serde_json::json;
 use std::ops::Range;
 
 const LABELS: &[&str] = &[
+    "fresh_cut_ignores_live_piece",
+    "fresh_cut_replays_live_item",
+    "fresh_cut_failure_keeps_dirty",
+    "gap_during_fresh_cut",
     "open",
     "newest",
     "around",
@@ -39,39 +43,6 @@ const LABELS: &[&str] = &[
     "notice",
     "user",
 ];
-
-struct Row {
-    id: String,
-    order: u64,
-    group: MessageGroup,
-}
-
-fn row(index: usize, flavor: u8, text: &str) -> Row {
-    let order = u64::try_from(index).unwrap() * 10 + 10;
-    let group = match flavor {
-        0 => single(user(order, text)),
-        1 => MessageGroup {
-            items: vec![
-                assistant(order, order, json!({"kind":"message","text":bounded(text)})),
-                assistant(
-                    order + 1,
-                    order,
-                    json!({"kind":"thinking","text":bounded(text)}),
-                ),
-                usage(order + 2),
-            ],
-        },
-        2 => single(tool(order, order, text)),
-        3 => single(session(order, json!({"kind":"notice","text":text}))),
-        _ => single(item(order, json!({"kind":"future\u{202e}\r"}))),
-    };
-    let id = if matches!(flavor, 1 | 2) {
-        format!("saved:h:group:g{order}")
-    } else {
-        format!("saved:h:item:i{order}")
-    };
-    Row { id, order, group }
-}
 
 struct Walk {
     projection: SessionProjection,
@@ -164,13 +135,13 @@ impl Walk {
             assert!(matches!(delta, WindowDelta::PrependedOlder { .. }));
         } else {
             assert!(matches!(delta, WindowDelta::Replaced { .. }));
+            self.dirty = false;
         }
         self.check();
     }
 
     fn newest(&mut self, reach: &mut ReachTracker) {
         let (ticket, args) = self.projection.refresh_newest();
-        self.dirty = false;
         assert_eq!(args.selector, PageSelector::Newest);
         self.check();
         self.publish_range(
@@ -228,6 +199,129 @@ impl Walk {
             reach.mark("live_evicted_blocks_older");
         } else {
             self.check();
+        }
+    }
+
+    fn interleave_fresh(&mut self, selector: u8, outcome: u8, reach: &mut ReachTracker) {
+        let failed = matches!(outcome, 1..=3);
+        if failed {
+            // A gap actually loses a row. Clearing dirty on request would let
+            // the next live append jump across this row after a failed cut.
+            self.book.push(row(self.book.len(), 0, "safe"));
+            self.dirty = true;
+            assert!(matches!(
+                self.projection.apply_observation(self.open_id, gap()),
+                Ok(ObservationDelta::NeedsFreshCut { .. })
+            ));
+            self.check();
+        }
+        let around = selector == 1;
+        let end = self.book.len() - usize::from(around);
+        let start = end - self.page_size;
+        let hit = hit(self.book[start].order);
+        let (ticket, _) = match selector {
+            0 => self.projection.refresh_newest(),
+            1 => self.projection.request_around(hit),
+            _ => self.projection.request_newest_through_hit(hit),
+        };
+        self.check();
+        let mut snapshot = page(
+            self.book[start].order,
+            self.book[start..end]
+                .iter()
+                .map(|r| r.group.clone())
+                .collect(),
+        );
+        // A group occupies at most three orders in the generated ten-order stride.
+        let cut = self.book.last().unwrap().order + 2;
+        snapshot.as_of = SessionPosition::SavedHistory {
+            history_id: "h".into(),
+            event: DecimalPosition(cut),
+        };
+        if around {
+            snapshot.newer = PageEdge::More {
+                from: DecimalPosition(self.book[end - 1].order),
+            };
+        }
+        for frame in [addition("pending", 2, 1, "b"), open_text("pending", "a")] {
+            assert_eq!(
+                self.projection.apply_observation(self.open_id, frame),
+                Ok(ObservationDelta::Ignored)
+            );
+            assert_eq!(self.projection.in_flight(), Some(&ticket));
+            assert_eq!(self.projection.live_parts().len(), 0);
+            self.check();
+        }
+        reach.mark("fresh_cut_ignores_live_piece");
+        let next = row(self.book.len(), 0, "safe");
+        assert!(next.order > cut);
+        let mut event = live(next.group.items[0].clone());
+        if let SessionObservation::Live { cursor, record } = &mut event {
+            cursor.sequence = next.order;
+            record.sequence = next.order;
+        }
+        self.book.push(next);
+        assert_eq!(
+            self.projection.apply_observation(self.open_id, event),
+            Ok(ObservationDelta::Ignored)
+        );
+        self.check();
+        if failed {
+            match outcome {
+                1 => assert!(self.projection.cancel_in_flight(ticket.clone())),
+                2 => assert!(matches!(
+                    self.projection
+                        .fail_in_flight(ticket.clone(), "lost".into()),
+                    WindowDelta::Notice(crate::ProjectionNotice::TransportFailed { .. })
+                )),
+                _ => assert_eq!(
+                    self.projection.publish(
+                        ticket.clone(),
+                        ReadPageReply::HitExpired { target: target() }
+                    ),
+                    Ok(WindowDelta::Notice(crate::ProjectionNotice::HitExpired))
+                ),
+            }
+            self.check();
+            self.stale(ticket, reach);
+            let after = row(self.book.len(), 0, "safe");
+            let event = live(after.group.items[0].clone());
+            self.book.push(after);
+            assert_eq!(
+                self.projection.apply_observation(self.open_id, event),
+                Ok(ObservationDelta::Ignored)
+            );
+            self.check();
+            reach.mark("fresh_cut_failure_keeps_dirty");
+            return;
+        }
+        let stale = outcome == 4;
+        if stale {
+            assert!(matches!(
+                self.projection.apply_observation(self.open_id, gap()),
+                Ok(ObservationDelta::NeedsFreshCut { .. })
+            ));
+            self.dirty = true;
+            assert_eq!(self.projection.in_flight(), Some(&ticket));
+            self.check();
+        }
+        let delta = self.projection.publish(ticket, reply(snapshot)).unwrap();
+        assert!(
+            matches!(delta,WindowDelta::Replaced{retained,..} if retained==self.projection.retained())
+        );
+        self.dirty = stale;
+        self.visible = if stale || around {
+            start..end
+        } else {
+            let tail = self.book.len();
+            start.max(tail.saturating_sub(self.limits.max_retained_messages()))..tail
+        };
+        self.check();
+        if stale {
+            assert_eq!(self.projection.older(), &OlderEdge::Exhausted);
+            reach.mark("gap_during_fresh_cut");
+        } else if !around {
+            reach.mark("fresh_cut_replays_live_item");
         }
     }
 
@@ -331,63 +425,6 @@ impl Walk {
     }
 }
 
-fn check_text(item: &ProjectedItem) {
-    match item {
-        ProjectedItem::UserMessage {
-            text,
-            sender,
-            display_alias,
-            ..
-        } => {
-            assert_eq!(sender.as_str(), "reader");
-            assert!(display_alias.is_none());
-            assert_eq!(text.text.as_str(), "safe");
-        }
-        ProjectedItem::AssistantMessage { text, .. }
-        | ProjectedItem::AssistantThinking { text, .. } => assert_eq!(text.text.as_str(), "safe"),
-        ProjectedItem::ToolCall(call) => {
-            let ProjectedToolAction::Shell {
-                command,
-                folder: Some(folder),
-            } = &call.action
-            else {
-                panic!("missing shell")
-            };
-            let ProjectedToolState::Failed {
-                output: Some(output),
-                message: Some(message),
-                ..
-            } = &call.state
-            else {
-                panic!("missing failure")
-            };
-            for field in [
-                command,
-                folder,
-                output,
-                message,
-                &call.locations[0].path,
-                call.title.as_ref().unwrap(),
-                call.source_name.as_ref().unwrap(),
-            ] {
-                assert_eq!(field.text.as_str(), "safe");
-            }
-        }
-        ProjectedItem::SessionNotice { text, .. } => assert_eq!(text.as_str(), "safe"),
-        ProjectedItem::Usage { .. } => {}
-        ProjectedItem::Unsupported {
-            source_kind,
-            role: UnsupportedRole::Unknown(kind),
-            text: None,
-            ..
-        } => {
-            assert_eq!(source_kind.as_str(), "future");
-            assert_eq!(kind.as_str(), "future");
-        }
-        _ => panic!("unexpected projection {item:?}"),
-    }
-}
-
 #[test]
 fn generated_window_matches_an_unbroken_slice_after_each_step() {
     let mut reach = ReachTracker::new(LABELS);
@@ -437,7 +474,7 @@ fn generated_window_matches_an_unbroken_slice_after_each_step() {
                 let end = walk.book.len();
                 walk.publish_range(ticket, end - size..end, None, false);
             }
-            let choice = case.draw(gs::integers::<u8>().max_value(15));
+            let choice = case.draw(gs::integers::<u8>().max_value(21));
             match choice {
                 0..=6 => walk.interleave(choice, &mut reach),
                 7 => {
@@ -447,7 +484,6 @@ fn generated_window_matches_an_unbroken_slice_after_each_step() {
                             .max_value(walk.book.len() - size - 1),
                     );
                     let (ticket, _) = walk.projection.request_around(hit(walk.book[start].order));
-                    walk.dirty = false;
                     walk.check();
                     walk.publish_range(ticket, start..start + size, None, false);
                     assert!(walk.projection.request_older().is_none());
@@ -456,7 +492,6 @@ fn generated_window_matches_an_unbroken_slice_after_each_step() {
                 }
                 8..=10 => {
                     let (old, _) = walk.projection.refresh_newest();
-                    walk.dirty = false;
                     walk.check();
                     match choice {
                         8 => {
@@ -475,8 +510,12 @@ fn generated_window_matches_an_unbroken_slice_after_each_step() {
                             reach.mark("fail");
                         }
                         _ => {
-                            walk.projection.refresh_newest();
+                            let (replacement, _) = walk.projection.refresh_newest();
                             walk.check();
+                            walk.stale(old, &mut reach);
+                            assert!(walk.projection.cancel_in_flight(replacement));
+                            walk.check();
+                            continue;
                         }
                     }
                     walk.stale(old, &mut reach);
@@ -502,10 +541,16 @@ fn generated_window_matches_an_unbroken_slice_after_each_step() {
                         .projection
                         .request_newest_through_hit(hit(walk.book[10].order));
                     assert_eq!(args.message_limit, 600);
-                    walk.dirty = false;
                     walk.check();
                     walk.publish_range(ticket, 10..610, Some(600), false);
                     reach.mark("depth_600");
+                }
+                13..=18 => {
+                    // HitExpired belongs only to the two search selectors.
+                    let min_selector = u8::from(choice == 16);
+                    let selector =
+                        case.draw(gs::integers::<u8>().min_value(min_selector).max_value(2));
+                    walk.interleave_fresh(selector, choice - 13, &mut reach);
                 }
                 _ if !walk.dirty => walk.append(&mut reach),
                 _ => walk.newest(&mut reach),

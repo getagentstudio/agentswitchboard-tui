@@ -4,23 +4,17 @@ use crate::{
     WindowDelta,
     item_decoder::DecodedItem,
     live_parts::LiveParts,
+    pending_page::{PendingLive, PendingPage, PendingRead},
     retained_window::{LiveChange, RetainedWindow},
 };
 use agentstudio_gateway_contract::{
     observation_records::{Cursor, EndReason, SessionObservation, TranscriptEvent},
     session_contract::SessionRef,
     session_read_wire::{
-        AssembledPage, DecimalPosition, PageEdge, PageSelector, ReadPageArguments, ReadPageReply,
-        SearchHitRef, SessionPosition,
+        AssembledPage, PageEdge, PageSelector, ReadPageArguments, ReadPageReply, SearchHitRef,
+        SessionPosition,
     },
 };
-
-#[derive(Debug, Eq, PartialEq)]
-struct PendingPage {
-    ticket: PageTicket,
-    before: Option<DecimalPosition>,
-    around_item: Option<String>,
-}
 
 /// Owns the transcript for one open attachment. Callers assign a distinct nonzero
 /// open ID on each attachment, even when reopening the same session.
@@ -150,22 +144,20 @@ impl SessionProjection {
     }
 
     fn request(&mut self, selector: PageSelector) -> (PageTicket, ReadPageArguments) {
-        let (selector_kind, requested_pin, before) = match &selector {
-            PageSelector::Newest => (PageSelectorKind::Newest, None, None),
-            PageSelector::Around { .. } => (PageSelectorKind::Around, None, None),
-            PageSelector::NewestThroughHit { .. } => {
-                (PageSelectorKind::NewestThroughHit, None, None)
+        let (selector_kind, requested_pin) = match &selector {
+            PageSelector::Newest => (PageSelectorKind::Newest, None),
+            PageSelector::Around { .. } => (PageSelectorKind::Around, None),
+            PageSelector::NewestThroughHit { .. } => (PageSelectorKind::NewestThroughHit, None),
+            PageSelector::OlderThan { pin_id, .. } => {
+                (PageSelectorKind::OlderThan, Some(pin_id.clone()))
             }
-            PageSelector::OlderThan { pin_id, before } => (
-                PageSelectorKind::OlderThan,
-                Some(pin_id.clone()),
-                Some(*before),
-            ),
         };
-        if before.is_none() {
+        if selector_kind != PageSelectorKind::OlderThan {
             self.epoch += 1;
             self.parts = LiveParts::default();
-            self.needs_fresh_cut = false;
+            if let Some(previous) = self.pending.take() {
+                self.needs_fresh_cut |= previous.has_unpublished_events();
+            }
         }
         self.sequence += 1;
         let ticket = PageTicket {
@@ -176,14 +168,7 @@ impl SessionProjection {
             requested_pin,
         };
         if !self.revoked {
-            self.pending = Some(PendingPage {
-                ticket: ticket.clone(),
-                before,
-                around_item: match &selector {
-                    PageSelector::Around { hit } => Some(hit.item_id.clone()),
-                    _ => None,
-                },
-            });
+            self.pending = Some(PendingPage::new(ticket.clone(), &selector));
         }
         let message_limit = if selector_kind == PageSelectorKind::NewestThroughHit {
             self.limits.search_open_message_limit()
@@ -201,7 +186,11 @@ impl SessionProjection {
         )
     }
     pub fn cancel_in_flight(&mut self, ticket: PageTicket) -> bool {
-        self.pending.take_if(|p| p.ticket == ticket).is_some()
+        let Some(pending) = self.pending.take_if(|p| p.ticket == ticket) else {
+            return false;
+        };
+        self.needs_fresh_cut |= pending.has_unpublished_events();
+        true
     }
     pub fn fail_in_flight(&mut self, ticket: PageTicket, cause: String) -> WindowDelta {
         if self.cancel_in_flight(ticket) {
@@ -211,6 +200,8 @@ impl SessionProjection {
         }
     }
 
+    /// Invalid pages leave the ticket available for correction or cancellation,
+    /// but discard observations collected against the rejected cut.
     pub fn publish(
         &mut self,
         ticket: PageTicket,
@@ -229,18 +220,28 @@ impl SessionProjection {
                 actual: Box::new(actual.clone()),
             });
         }
-        let Some(pending) = self.pending.as_ref().filter(|p| p.ticket == ticket) else {
+        let Some(mut pending) = self.pending.take_if(|p| p.ticket == ticket) else {
             return Ok(WindowDelta::IgnoredStale);
         };
-        let before = pending.before;
+        let unpublished = pending.has_unpublished_events();
         let delta = match reply {
-            ReadPageReply::Ok { page, .. } => self.publish_page(ticket, before, page)?,
+            ReadPageReply::Ok { page, .. } => {
+                let result = self.publish_page(&mut pending, page);
+                if result.is_err() {
+                    if let Some(live) = pending.fresh_live() {
+                        *live = PendingLive::default();
+                    }
+                    self.pending = Some(pending);
+                    self.needs_fresh_cut |= unpublished;
+                }
+                return result;
+            }
             ReadPageReply::MessageTooLarge {
                 needed_bytes,
                 limit_bytes,
                 ..
             } => {
-                if before.is_some() {
+                if matches!(pending.read, PendingRead::Older { .. }) {
                     self.older = OlderEdge::BlockedTooLarge {
                         needed_bytes,
                         limit_bytes,
@@ -260,16 +261,16 @@ impl SessionProjection {
                 WindowDelta::Notice(ProjectionNotice::StartAgain { reason })
             }
         };
-        self.pending = None;
+        self.needs_fresh_cut |= unpublished;
         Ok(delta)
     }
 
     fn publish_page(
         &mut self,
-        ticket: PageTicket,
-        before: Option<DecimalPosition>,
+        pending: &mut PendingPage,
         page: AssembledPage,
     ) -> Result<WindowDelta, PublishError> {
+        let ticket = &pending.ticket;
         let kind = ticket.selector_kind;
         let mut incoming = RetainedWindow::decode(page.messages, &page.as_of)?;
         let count = incoming.messages.len();
@@ -305,35 +306,38 @@ impl SessionProjection {
                 }
             }
         };
-        if let Some(before) = before {
-            let pin = Some(page.pin_id.as_str());
-            let oldest = self
-                .messages()
-                .first()
-                .ok_or(PublishError::InvalidPage("missing pinned window"))?
-                .position;
-            if self.pin_id() != pin
-                || ticket.requested_pin.as_deref() != pin
-                || self.as_of() != Some(&page.as_of)
-                || incoming
-                    .messages
-                    .iter()
-                    .any(|m| m.position >= before || m.position >= oldest)
-            {
-                return Err(PublishError::InvalidPage("older page outside pinned range"));
+        let (around_item, live) = match &mut pending.read {
+            PendingRead::Fresh { around_item, live } => (around_item, live),
+            PendingRead::Older { before } => {
+                let before = *before;
+                let pin = Some(page.pin_id.as_str());
+                let oldest = self
+                    .messages()
+                    .first()
+                    .ok_or(PublishError::InvalidPage("missing pinned window"))?
+                    .position;
+                if self.pin_id() != pin
+                    || ticket.requested_pin.as_deref() != pin
+                    || self.as_of() != Some(&page.as_of)
+                    || incoming
+                        .messages
+                        .iter()
+                        .any(|m| m.position >= before || m.position >= oldest)
+                {
+                    return Err(PublishError::InvalidPage("older page outside pinned range"));
+                }
+                self.window.prepend(incoming)?;
+                let evicted_newest_count = self.window.trim_newest(self.limits);
+                self.older = older;
+                return Ok(WindowDelta::PrependedOlder {
+                    added_count: count,
+                    evicted_newest_count,
+                    retained: self.retained(),
+                });
             }
-            self.window.prepend(incoming)?;
-            let evicted_newest_count = self.window.trim_newest(self.limits);
-            self.older = older;
-            return Ok(WindowDelta::PrependedOlder {
-                added_count: count,
-                evicted_newest_count,
-                retained: self.retained(),
-            });
-        }
+        };
         incoming.newer_trimmed = matches!(page.newer, PageEdge::More { .. });
-        let around_item = self.pending.as_ref().and_then(|p| p.around_item.as_deref());
-        let evicted_newest_count = if let Some(hit) = around_item {
+        let evicted_newest_count = if let Some(hit) = around_item.as_deref() {
             let (evicted, shifted) = incoming.trim_around(self.limits, hit)?;
             if shifted && let Some(first) = incoming.messages.first() {
                 older = OlderEdge::UnpinnedAround {
@@ -344,12 +348,23 @@ impl SessionProjection {
         } else {
             incoming.trim_newest(self.limits)
         };
+        let resync = std::mem::take(live).replay(
+            &mut incoming,
+            &page.as_of,
+            &mut older,
+            self.limits,
+            around_item.is_some(),
+        )?;
         self.window = incoming;
         self.parts = LiveParts::default();
         self.pin_epoch = self.epoch;
         self.older = older;
         self.as_of = Some(page.as_of.clone());
-        self.needs_fresh_cut = false;
+        if let Some(reason) = resync {
+            self.resync(reason);
+        } else {
+            self.needs_fresh_cut = false;
+        }
         Ok(WindowDelta::Replaced {
             as_of: page.as_of,
             retained: self.retained(),
@@ -362,7 +377,11 @@ impl SessionProjection {
     fn invalidate(&mut self) {
         self.older = OlderEdge::Exhausted;
         self.parts = LiveParts::default();
-        self.pending = None;
+        if let Some(live) = self.pending.as_mut().and_then(PendingPage::fresh_live) {
+            *live = PendingLive::Stale;
+        } else {
+            self.pending = None;
+        }
         self.needs_fresh_cut = true;
     }
     fn resync(&mut self, reason: &'static str) -> ObservationDelta {
@@ -392,7 +411,12 @@ impl SessionProjection {
                 ObservationDelta::SnapshotEnded { cursor }
             }
             SessionObservation::LivePiece { frame } => {
-                if self.needs_fresh_cut {
+                if self.needs_fresh_cut
+                    || matches!(
+                        self.pending.as_ref().map(|p| &p.read),
+                        Some(PendingRead::Fresh { .. })
+                    )
+                {
                     return Ok(ObservationDelta::Ignored);
                 }
                 self.parts
@@ -415,6 +439,10 @@ impl SessionProjection {
             | TranscriptEvent::ItemCompleted { .. }
             | TranscriptEvent::ItemUpdated { .. } => return Ok(ObservationDelta::Ignored),
             TranscriptEvent::SessionItem { item } => {
+                if let Some(live) = self.pending.as_mut().and_then(PendingPage::fresh_live) {
+                    live.push(DecodedItem::decode(&item)?, self.limits);
+                    return Ok(ObservationDelta::Ignored);
+                }
                 let Some(as_of) = &self.as_of else {
                     return Ok(self.resync("live item before initial cut"));
                 };

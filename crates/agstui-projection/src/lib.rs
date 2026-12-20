@@ -1,6 +1,7 @@
 //! Portable, bounded transcript projection for one gateway attachment.
 mod item_decoder;
 mod live_parts;
+mod pending_page;
 mod projected_item;
 mod projection_events;
 mod projection_limits;
@@ -33,3 +34,7 @@ mod fixtures;
 #[cfg(test)]
 #[path = "window_history_test.rs"]
 mod window_history;
+
+#[cfg(test)]
+#[path = "window_oracle_test.rs"]
+mod window_oracle;
