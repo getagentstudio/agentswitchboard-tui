@@ -10,6 +10,7 @@ import type {
   PluginWitnessCheckEvent,
 } from "#app/plugins/generated-plugin-contract";
 import type { TranscriptEvent } from "#app/session/session-attachment";
+import type { StaleReason } from "#app/plugins/switchboard-stage1/stale-reasons";
 
 export const DEFAULT_WITNESS_TIMEOUT_MS = 600; // A14
 export const DEFAULT_FALLBACK_PAUSE_MS = 30; // A15
@@ -26,7 +27,7 @@ export interface WitnessChannel {
   readonly enabled: () => boolean;
   readonly emitBegin: (event: PluginWitnessBeginEvent) => void;
   readonly emitCheck: (event: PluginWitnessCheckEvent) => void;
-  readonly emitStale: (sessionId: string, reason: string, refreshNow: boolean) => void;
+  readonly emitStale: (sessionId: string, reason: StaleReason, refreshNow: boolean) => void;
   readonly publishLiveEvent: (sessionId: string, event: TranscriptEvent) => void;
 }
 

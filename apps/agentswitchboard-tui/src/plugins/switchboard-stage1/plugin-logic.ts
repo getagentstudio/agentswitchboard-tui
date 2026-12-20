@@ -1,4 +1,5 @@
 import { guardDeferredCommands } from "./deferred-command-guards.ts";
+import { StaleReloadHandler } from "./stale-reload-handler.ts";
 import {
   switchboardPluginRpcContract,
   type PluginFocusResponse,
@@ -33,6 +34,7 @@ export interface TrackedLoad {
 export interface PluginHostData {
   readonly on: (event: string, listener: (payload: { readonly data: unknown }) => void) => (() => void) | void;
   readonly session: {
+    readonly evict?: (id: string) => void;
     readonly get?: (id: string) => { readonly id: string; readonly title: string; readonly revert?: unknown } | undefined;
     readonly message: {
       readonly list: (id: string) => readonly { readonly id: string }[];
@@ -42,7 +44,10 @@ export interface PluginHostData {
       readonly invalidate?: (id: string) => void;
     };
     readonly status: (id: string) => unknown;
-    readonly pending: { readonly list: (id: string) => readonly unknown[] };
+    readonly pending: {
+      readonly list: (id: string) => readonly unknown[];
+      readonly sync?: (id: string) => Promise<unknown>;
+    };
     readonly permission?: { readonly list: (id: string) => readonly unknown[] };
     readonly form?: { readonly list: (id: string) => readonly unknown[] };
   };
@@ -160,6 +165,7 @@ export function attachStage1PluginWithHandle(
 ): Stage1PluginHandle {
   const rpc = context.client.rpc(switchboardPluginRpcContract);
   const msg = context.data.session.message;
+  const staleHandler = new StaleReloadHandler(context.data.session);
 
   // A30 fail-closed runtime capability checks.
   const canObserveOlderLoads =
@@ -234,15 +240,7 @@ export function attachStage1PluginWithHandle(
       if (!isPluginStaleEvent(event.data)) return;
       const payload = event.data;
       callbacks.onStaleAdded(payload.sessionId);
-      // OpenCode's data layer already invalidated cached reads on SSE disconnect;
-      // avoid re-invalidating an in-flight reconnect reload so sync() joins it
-      // while still starting reloads for any background open tabs.
-      if (payload.reason !== "screen-stream-reconnected") {
-        msg.invalidate?.(payload.sessionId);
-      }
-      if (payload.refreshNow) {
-        void msg.sync?.(payload.sessionId).catch((): void => {});
-      }
+      void staleHandler.handleStaleEvent(payload).catch((): void => {});
     }),
   );
 
@@ -251,7 +249,8 @@ export function attachStage1PluginWithHandle(
       if (!isPluginWitnessBeginEvent(event.data)) return;
       const begin = event.data;
       // Decided on receipt, before any await, so ordering against the plugin's own load holds.
-      const loadToken = begin.kind === "first" ? callbacks.loadTokenFor?.(begin) : undefined;
+      const parked = begin.kind === "first" && staleHandler.isEvictUnavailable(begin.sessionId);
+      const loadToken = begin.kind === "first" && !parked ? callbacks.loadTokenFor?.(begin) : undefined;
       void (async (): Promise<void> => {
         const tracked: TrackedLoad = {
           groupId: begin.groupId,
@@ -279,6 +278,11 @@ export function attachStage1PluginWithHandle(
         };
 
         if (begin.kind === "first") {
+          if (parked) {
+            tracked.state = "declined";
+            sendAck(false, "a30-evict-unavailable");
+            return;
+          }
           if (!canAttachFirstLoad || !msg.sync) {
             tracked.state = "declined";
             sendAck(false, "a30-sync-unavailable");
@@ -376,6 +380,7 @@ export function attachStage1PluginWithHandle(
           return;
         }
 
+        await context.data.session.pending.sync?.(check.sessionId)?.catch(() => undefined);
         const capture = readStoreOwnedProjection(
           {
             session: {
@@ -563,8 +568,8 @@ export function attachStage1PluginWithHandle(
       }
       // A later switch may have left this session while its focus was answered: the reload then
       // waits for the screen's return, whose own focus answer asks for it.
-      if (answer.staleReload && reportedScreenSession === sessionId) {
-        await msg.sync?.(sessionId).catch((): void => {});
+      if (answer.staleReload && screenSession === sessionId && reportedScreenSession === sessionId) {
+        await staleHandler.reloadSession(sessionId).catch((): void => {});
       }
       return answer;
     },

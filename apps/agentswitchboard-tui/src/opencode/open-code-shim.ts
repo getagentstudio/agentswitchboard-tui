@@ -35,6 +35,7 @@ import {
   type PluginLinkState,
 } from "#app/plugins/generated-plugin-contract";
 import type { AttachedSession } from "#app/session/session-attachment";
+import { staleReasonEvicts } from "#app/plugins/switchboard-stage1/stale-reasons";
 
 export interface PluginEntryDescriptor {
   readonly id: string;
@@ -195,6 +196,9 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     initialApprovalState: options.initialApprovalState,
     initialSessionId: attached?.id,
     refusedWriteCount: (): number => refusedWriteCount,
+    onSessionStale: (sessionId, reason): void => {
+      if (staleReasonEvicts(reason)) gatesById.get(sessionId)?.markHistoryEvicted();
+    },
     focusGateway: options.focusGateway,
     moveLiveFollow: options.moveLiveFollow,
     markStaleOnBackgroundChange: options.markStaleOnBackgroundChange,

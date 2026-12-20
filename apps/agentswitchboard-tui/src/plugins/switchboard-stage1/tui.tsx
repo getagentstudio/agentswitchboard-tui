@@ -150,7 +150,12 @@ export default {
       showSession: (sessionID) => context.ui.router.navigate({ type: "session", sessionID }),
       startNativeLoad: (sessionId, beforeLoad) =>
         startFreshFirstLoad(
-          context.data.session.message,
+          {
+            evict: context.data.session.evict,
+            pendingSync: context.data.session.pending.sync,
+            invalidate: context.data.session.message.invalidate,
+            sync: context.data.session.message.sync,
+          },
           (id) => handle?.firstLoadsSettled(id) ?? Promise.resolve(),
           sessionId,
           beforeLoad,
