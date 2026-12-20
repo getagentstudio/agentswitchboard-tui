@@ -257,6 +257,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
                 addresses,
                 routes.clone(),
                 central_machine_id,
+                clock.clone(),
             );
             // Once now, so a target is readable before the screen lists anything.
             match list.refresh(None).await {

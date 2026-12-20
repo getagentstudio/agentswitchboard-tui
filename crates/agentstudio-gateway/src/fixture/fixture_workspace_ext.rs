@@ -296,6 +296,7 @@ impl FixtureWorkspaceExt {
         }
         SessionListReply {
             sessions,
+            partial: false,
             workspace_filter_applied: None,
         }
     }

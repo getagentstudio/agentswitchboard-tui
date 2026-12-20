@@ -1,6 +1,6 @@
 use agentstudio_gateway_core::ports::central_transport::{
     CentralSocketError, CentralTextSocket, CentralTransportError, CentralUpgradeResponse,
-    CentralWebSocketTransport,
+    CentralWebSocketTransport, DialStageSlot, TransportDialStage,
 };
 #[cfg(feature = "staged-authority")]
 use agentstudio_gateway_core::remote::person_link_settings::{
@@ -10,7 +10,7 @@ use agentstudio_gateway_core::remote::person_link_settings::{
 use futures_util::{SinkExt, StreamExt, future::BoxFuture};
 use hyper::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 use tokio_tungstenite::{
-    Connector,
+    Connector, MaybeTlsStream,
     tungstenite::{Error, Message, client::IntoClientRequest, error::ProtocolError},
 };
 use zeroize::Zeroizing;
@@ -61,6 +61,7 @@ impl CentralWebSocketTransport for TungsteniteCentralTransport {
         &'a self,
         url: &'a str,
         protocol: Zeroizing<Vec<u8>>,
+        stage: &'a DialStageSlot,
     ) -> BoxFuture<'a, Result<CentralUpgradeResponse, CentralTransportError>> {
         Box::pin(async move {
             let mut request = url
@@ -69,22 +70,70 @@ impl CentralWebSocketTransport for TungsteniteCentralTransport {
             request
                 .headers_mut()
                 .insert(SEC_WEBSOCKET_PROTOCOL, sensitive_protocol(&protocol)?);
-            let (socket, response) = tokio_tungstenite::connect_async_tls_with_config(
-                request,
-                None,
-                false,
-                Some(self.0.connector()?),
-            )
-            .await
-            .map_err(|error| match error {
-                Error::Http(response) => {
-                    CentralTransportError::HttpStatus(response.status().as_u16())
+            let uri = request.uri();
+            let is_tls = match uri.scheme_str() {
+                Some("wss") => true,
+                Some("ws") => false,
+                _ => return Err(CentralTransportError::RequestRefused),
+            };
+            let host = uri
+                .host()
+                .ok_or(CentralTransportError::RequestRefused)?
+                .trim_matches(['[', ']']);
+            let port = uri.port_u16().unwrap_or(if is_tls { 443 } else { 80 });
+            // Resolve trust and identity before any DNS or TCP work.
+            let tls = if is_tls {
+                let Connector::Rustls(config) = self.0.connector()? else {
+                    return Err(CentralTransportError::RequestRefused);
+                };
+                let name = rustls::pki_types::ServerName::try_from(host.to_owned())
+                    .map_err(|_| CentralTransportError::RequestRefused)?;
+                Some((tokio_rustls::TlsConnector::from(config), name))
+            } else {
+                None
+            };
+
+            stage.record_transport_stage(TransportDialStage::DnsResolve);
+            let addrs: Vec<_> = tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|_| CentralTransportError::Unreachable)?
+                .collect();
+            if addrs.is_empty() {
+                return Err(CentralTransportError::Unreachable);
+            }
+            stage.record_transport_stage(TransportDialStage::TcpConnect);
+            let mut connected = None;
+            for address in addrs {
+                if let Ok(stream) = tokio::net::TcpStream::connect(address).await {
+                    connected = Some(stream);
+                    break;
                 }
-                Error::Protocol(ProtocolError::SecWebSocketSubProtocolError(_)) => {
-                    CentralTransportError::SubprotocolProtocolError
-                }
-                _ => CentralTransportError::Unreachable,
-            })?;
+            }
+            let tcp = connected.ok_or(CentralTransportError::Unreachable)?;
+            let stream = if let Some((connector, name)) = tls {
+                stage.record_transport_stage(TransportDialStage::TlsHandshake);
+                MaybeTlsStream::Rustls(
+                    connector
+                        .connect(name, tcp)
+                        .await
+                        .map_err(|_| CentralTransportError::Unreachable)?,
+                )
+            } else {
+                MaybeTlsStream::Plain(tcp)
+            };
+            stage.record_transport_stage(TransportDialStage::WebSocketUpgrade);
+            let (socket, response) =
+                tokio_tungstenite::client_async_with_config(request, stream, None)
+                    .await
+                    .map_err(|error| match error {
+                        Error::Http(response) => {
+                            CentralTransportError::HttpStatus(response.status().as_u16())
+                        }
+                        Error::Protocol(ProtocolError::SecWebSocketSubProtocolError(_)) => {
+                            CentralTransportError::SubprotocolProtocolError
+                        }
+                        _ => CentralTransportError::Unreachable,
+                    })?;
             Ok(CentralUpgradeResponse {
                 status_code: response.status().as_u16(),
                 subprotocol_headers: response
@@ -169,8 +218,45 @@ pub struct StagedSessionRoutes {
     pub session_endpoints: std::collections::BTreeMap<String, String>,
 }
 #[cfg(feature = "staged-authority")]
-impl StagedSessionRoutes {
-    pub fn endpoint_for(
+impl agentstudio_gateway_core::session::gateway_scope::SessionEndpointResolver
+    for StagedSessionRoutes
+{
+    fn endpoint_for(
+        &self,
+        summary: &central_link_protocol::person_link_rpc::PersonSessionSummary,
+        scoped_machine_id: &workspace_ids::MachineId,
+    ) -> Option<agentstudio_gateway_contract::session_contract::EndpointRef> {
+        use agentstudio_gateway_core::session::gateway_scope::{GatewayScope, SessionRoutes};
+        use central_link_protocol::person_link_rpc::PersonSessionState;
+        if &summary.read_address.machine_id != scoped_machine_id
+            || summary.session_state == PersonSessionState::Detached
+        {
+            return None;
+        }
+        if let GatewayScope::Machine {
+            service_id,
+            endpoints,
+            ..
+        } = &self.scope
+            && let Some(id) = self
+                .session_endpoints
+                .get(summary.read_address.session_id.as_str())
+            && endpoints.contains(id)
+        {
+            return Some(
+                agentstudio_gateway_contract::session_contract::EndpointRef {
+                    service_id: service_id.clone(),
+                    endpoint_id: id.clone(),
+                },
+            );
+        }
+        SessionRoutes {
+            scope: self.scope.clone(),
+        }
+        .endpoint_for(summary, scoped_machine_id)
+    }
+
+    fn endpoint_for_session_id(
         &self,
         id: &str,
     ) -> Option<agentstudio_gateway_contract::session_contract::EndpointRef> {
@@ -186,18 +272,7 @@ impl StagedSessionRoutes {
         SessionRoutes {
             scope: self.scope.clone(),
         }
-        .endpoint_for(id)
-    }
-}
-#[cfg(feature = "staged-authority")]
-impl agentstudio_gateway_core::session::gateway_scope::SessionEndpointResolver
-    for StagedSessionRoutes
-{
-    fn endpoint_for(
-        &self,
-        id: &str,
-    ) -> Option<agentstudio_gateway_contract::session_contract::EndpointRef> {
-        self.endpoint_for(id)
+        .endpoint_for_session_id(id)
     }
 }
 #[cfg(feature = "staged-authority")]

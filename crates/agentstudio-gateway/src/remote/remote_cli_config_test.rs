@@ -323,7 +323,7 @@ fn staged_machine_routes_and_exact_peer_pin_are_checked_together() {
             .endpoint_id,
         "antigravity-local"
     );
-    assert_eq!(launch.routes.endpoint_for("unknown"), None);
+    assert_eq!(launch.routes.endpoint_for_session_id("unknown"), None);
     assert!(
         matches!(launch.peer_auth,GatewayPeerAuth::StagedPin { cdhash,.. } if cdhash==[0xab;20])
     );

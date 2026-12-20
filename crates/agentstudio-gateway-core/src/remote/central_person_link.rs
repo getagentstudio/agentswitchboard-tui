@@ -18,6 +18,8 @@ use super::person_link_settings::{
     PersonUpgradeCredentialProvider, ReservedUpgradeCredential, SpentBearerLedger,
     UpgradeAttemptOutcome, record_dial_outcome,
 };
+use crate::ports::central_transport::DialStageSlot;
+pub use crate::ports::central_transport::{DialStage, TransportDialStage};
 use crate::ports::{
     central_endpoint::CentralEndpointTarget,
     central_transport::{
@@ -61,6 +63,8 @@ pub enum PersonLinkError {
     UpgradeRefused { status: u16 },
     #[error("Central's 101 did not name switchboard.v1")]
     SubprotocolNotEchoed,
+    #[error("Central dial timed out during {stage}")]
+    DialTimedOut { stage: DialStage },
     #[error("Central did not answer in time")]
     TimedOut,
     #[error("Central closed the link")]
@@ -91,7 +95,11 @@ impl PersonLinkError {
     fn ends_socket(&self) -> bool {
         matches!(
             self,
-            Self::TimedOut | Self::Closed | Self::Transport | Self::MalformedReply
+            Self::TimedOut
+                | Self::DialTimedOut { .. }
+                | Self::Closed
+                | Self::Transport
+                | Self::MalformedReply
         )
     }
 }
@@ -143,10 +151,11 @@ const fn ticket_refusal(reason: &IssueMachineCapabilityTicketRefusal) -> &'stati
 async fn open_socket<T: CentralEndpointTarget>(
     transport: &dyn CentralWebSocketTransport,
     credential: ReservedUpgradeCredential<T>,
+    stage: &DialStageSlot,
 ) -> Result<PersonSocket, PersonLinkError> {
     let (url, bearer) = credential.into_parts();
     let response = transport
-        .connect(url.as_str(), bearer.protocol_header_bytes())
+        .connect(url.as_str(), bearer.protocol_header_bytes(), stage)
         .await
         .map_err(|error| match error {
             CentralTransportError::RequestRefused => PersonLinkError::RequestRefused,
@@ -252,16 +261,22 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         true
     }
 
-    async fn dial_once(&self, dial: &mut DialOwner<T>) -> Result<PersonSocket, PersonLinkError> {
-        let previous = std::mem::replace(&mut dial.previous, UpgradeAttemptOutcome::Initial);
-        let credential = dial.provider.acquire(&self.url, previous).await?;
+    async fn dial_once(
+        &self,
+        dial: &mut DialOwner<T>,
+        stage: &DialStageSlot,
+    ) -> Result<PersonSocket, PersonLinkError> {
+        // A cancelled acquisition has no outcome and must not erase the last one.
+        let acquired = dial.provider.acquire(&self.url, dial.previous).await;
+        dial.previous = UpgradeAttemptOutcome::Initial;
+        let credential = acquired?;
         if !credential.matches_url(&self.url) {
             return Err(CredentialAcquisitionError::TargetMismatch.into());
         }
         let reserved = dial.ledger.reserve_for_dial(credential)?;
         // Cancellation consumes the reservation and leaves the pessimistic outcome.
         dial.previous = UpgradeAttemptOutcome::TransportOrTimeout;
-        let result = open_socket(self.transport.as_ref(), reserved).await;
+        let result = open_socket(self.transport.as_ref(), reserved, stage).await;
         let outcome = match &result {
             Ok(_) => DialAttemptResult::Connected,
             Err(PersonLinkError::UpgradeRefused { status }) => {
@@ -349,7 +364,14 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             .call_on(&mut dial, request.clone(), &mut SendPhase::BeforeSend)
             .await
         {
-            Err(error) if reused && error.ends_socket() && error != PersonLinkError::TimedOut => {
+            Err(error)
+                if reused
+                    && error.ends_socket()
+                    && !matches!(
+                        error,
+                        PersonLinkError::TimedOut | PersonLinkError::DialTimedOut { .. }
+                    ) =>
+            {
                 self.call_on(&mut dial, request, &mut SendPhase::BeforeSend)
                     .await
             }
@@ -396,13 +418,14 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         let mut open = match dial.socket.take() {
             Some(open) => open,
             None => {
+                let dial_stage = DialStageSlot::new_acquire();
                 let connect_limit = self
                     .clock
                     .sleep_until(self.clock.now().after(CONNECT_LIMIT));
                 // Boxed: the TLS and WebSocket handshake state is large.
                 tokio::select! {
-                    opened = Box::pin(self.dial_once(dial)) => opened,
-                    () = connect_limit => Err(PersonLinkError::TimedOut),
+                    opened = Box::pin(self.dial_once(dial, &dial_stage)) => opened,
+                    () = connect_limit => Err(PersonLinkError::DialTimedOut { stage: dial_stage.current() }),
                 }?
             }
         };
@@ -423,3 +446,7 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         self.issuer.next_correlation_id(self.clock.now_unix_ms())
     }
 }
+
+#[cfg(test)]
+#[path = "dial_budget_test.rs"]
+mod budget_tests;

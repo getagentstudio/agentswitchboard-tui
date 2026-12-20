@@ -167,10 +167,20 @@ fn launch_gateway() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "staged-bearer-file")]
     let features = "staged-authority,staged-bearer-file";
     eprintln!("gateway-build staged={features}");
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()?
-        .block_on(serve_gateway())
+        .build()?;
+    run_with_background_shutdown(runtime, serve_gateway())
+}
+
+fn run_with_background_shutdown<F, T>(runtime: tokio::runtime::Runtime, future: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    let outcome = runtime.block_on(future);
+    // A cancelled DNS lookup can still have a worker blocked in the OS resolver.
+    runtime.shutdown_background();
+    outcome
 }
 
 async fn serve_gateway() -> Result<(), Box<dyn std::error::Error>> {
@@ -271,3 +281,7 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
     serving.await?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "main_test.rs"]
+mod tests;

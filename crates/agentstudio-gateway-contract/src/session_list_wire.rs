@@ -96,6 +96,9 @@ pub struct ListedSession {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionListReply {
     pub sessions: Vec<ListedSession>,
+    /// More pages may exist beyond this refresh's deadline, cursor or page limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_filter_applied: Option<bool>,
 }

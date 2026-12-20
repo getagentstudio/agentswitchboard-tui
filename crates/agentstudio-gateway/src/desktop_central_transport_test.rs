@@ -76,6 +76,69 @@ fn staged_machine_routes_use_the_configured_endpoint_only() {
         session_endpoints: [("known".into(), "mac-two".into())].into(),
     };
     let routes: &dyn SessionEndpointResolver = &staged;
-    assert_eq!(routes.endpoint_for("known").unwrap().endpoint_id, "mac-two");
-    assert_eq!(routes.endpoint_for("unknown"), None);
+    assert_eq!(
+        routes.endpoint_for_session_id("known").unwrap().endpoint_id,
+        "mac-two"
+    );
+    assert_eq!(routes.endpoint_for_session_id("unknown"), None);
+}
+
+#[test]
+fn gateway_endpoint_names_match_router_providers() {
+    use agentstudio_gateway_core::session::gateway_scope::canonical_endpoint_id;
+    use collaboration_protocol::ProviderKind;
+    use fleet_identity_protocol::HarnessKind;
+    for provider in ProviderKind::ALL {
+        let harness = match provider {
+            ProviderKind::Antigravity => HarnessKind::Antigravity,
+            ProviderKind::ClaudeCode => HarnessKind::Claude,
+            ProviderKind::Cursor => HarnessKind::Cursor,
+        };
+        assert_eq!(
+            canonical_endpoint_id(harness),
+            provider.canonical_endpoint_id()
+        );
+    }
+    // Router host literal in codex-router-host/src/collaboration_runtime/startup_composition.rs:293.
+    assert_eq!(canonical_endpoint_id(HarnessKind::Codex), "codex-local");
+}
+
+#[cfg(feature = "staged-authority")]
+#[tokio::test]
+async fn bad_tls_configuration_never_opens_tcp() {
+    use super::{CentralTransportError, TlsConnectorFactory, TungsteniteCentralTransport};
+    use crate::remote::central_person_link::{
+        CentralPersonLinkClient, PersonLinkError,
+        tests::{FreshCredentials, ORG},
+    };
+    use crate::remote::person_link_settings::{PersonLinkSettings, PersonLinkUrl};
+    use std::sync::Arc;
+    struct RefusedTls;
+    impl TlsConnectorFactory for RefusedTls {
+        fn connector(&self) -> Result<tokio_tungstenite::Connector, CentralTransportError> {
+            Err(CentralTransportError::RequestRefused)
+        }
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = PersonLinkUrl::parse(&format!(
+        "wss://{}/v1/organizations/{ORG}/ws/cli",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    let client = CentralPersonLinkClient::new(
+        PersonLinkSettings {
+            url,
+            provider: Box::new(FreshCredentials::default()),
+        },
+        Arc::new(agentstudio_link_quiche::ManualLinkClock::at_unix_ms(1)),
+        Arc::new(TungsteniteCentralTransport(Box::new(RefusedTls))),
+        Arc::new(crate::desktop_clock::UuidV7CorrelationIssuer),
+    );
+    let error = client.list_person_sessions(None).await.unwrap_err();
+    assert_eq!(error, PersonLinkError::RequestRefused);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

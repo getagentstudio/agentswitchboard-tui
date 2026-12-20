@@ -1,7 +1,10 @@
 //! Routing scope. The daemon independently authorizes the link session and history
 //! against the workspace capability ticket.
 use agentstudio_gateway_contract::session_list_wire::SessionListReply;
+use central_link_protocol::person_link_rpc::{PersonSessionState, PersonSessionSummary};
+use fleet_identity_protocol::HarnessKind;
 use std::collections::BTreeSet;
+use workspace_ids::MachineId;
 
 use agentstudio_gateway_contract::session_contract::{EndpointRef, SessionRef};
 
@@ -95,17 +98,58 @@ pub struct SessionRoutes {
     pub scope: GatewayScope,
 }
 
-/// Security extension point. Only staged desktop builds may supply a session map.
-pub trait SessionEndpointResolver: Send + Sync + 'static {
-    fn endpoint_for(&self, id: &str) -> Option<EndpointRef>;
-}
-impl SessionEndpointResolver for SessionRoutes {
-    fn endpoint_for(&self, id: &str) -> Option<EndpointRef> {
-        self.endpoint_for(id)
+/// Router's built-in endpoints. Codex is registered by the host in
+/// `collaboration_runtime/startup_composition.rs`, outside the ACP provider set.
+pub const fn canonical_endpoint_id(program: HarnessKind) -> &'static str {
+    match program {
+        HarnessKind::Antigravity => "antigravity-local",
+        HarnessKind::Claude => "claude-local",
+        HarnessKind::Codex => "codex-local",
+        HarnessKind::Cursor => "cursor-local",
     }
 }
-impl SessionRoutes {
-    pub fn endpoint_for(&self, id: &str) -> Option<EndpointRef> {
+
+/// Security extension point. Only staged desktop builds may supply a session map.
+pub trait SessionEndpointResolver: Send + Sync + 'static {
+    fn endpoint_for(
+        &self,
+        summary: &PersonSessionSummary,
+        scoped_machine_id: &MachineId,
+    ) -> Option<EndpointRef>;
+
+    /// Static and legacy lists carry no authoritative harness.
+    fn endpoint_for_session_id(&self, id: &str) -> Option<EndpointRef>;
+}
+
+impl SessionEndpointResolver for SessionRoutes {
+    fn endpoint_for(
+        &self,
+        summary: &PersonSessionSummary,
+        scoped_machine_id: &MachineId,
+    ) -> Option<EndpointRef> {
+        if &summary.read_address.machine_id != scoped_machine_id
+            || summary.session_state == PersonSessionState::Detached
+        {
+            return None;
+        }
+        match &self.scope {
+            GatewayScope::Machine {
+                service_id,
+                endpoints,
+            } => {
+                let endpoint_id = canonical_endpoint_id(summary.agent_program.clone());
+                endpoints.contains(endpoint_id).then(|| EndpointRef {
+                    service_id: service_id.clone(),
+                    endpoint_id: endpoint_id.to_owned(),
+                })
+            }
+            GatewayScope::Single(_) | GatewayScope::Endpoint(_) => {
+                self.endpoint_for_session_id(summary.read_address.session_id.as_str())
+            }
+        }
+    }
+
+    fn endpoint_for_session_id(&self, id: &str) -> Option<EndpointRef> {
         match &self.scope {
             GatewayScope::Single(target) => {
                 (target.session_id == id).then(|| target.endpoint.clone())
