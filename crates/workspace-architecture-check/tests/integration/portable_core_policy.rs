@@ -7,6 +7,15 @@ use crate::cargo_metadata_model::{
 use std::collections::{BTreeMap, BTreeSet};
 const LINK: &str = "agentstudio-link-core";
 const GATEWAY: &str = "agentstudio-gateway-core";
+const PROJECTION: &str = "agstui-projection";
+const PROJECTION_DIRECT: &[&str] = &[
+    "agentstudio-gateway-contract",
+    "switchboard-session-payloads",
+    "switchboard-session-calls",
+    "serde",
+    "serde_json",
+    "thiserror",
+];
 const DIRECT: &[&str] = &[
     "agentstudio-gateway-contract",
     "agentstudio-link-wire",
@@ -76,7 +85,7 @@ fn banned(core: &str, name: &str) -> bool {
         || ["rustls-", "boring-", "aws-lc-", "hyper-"]
             .iter()
             .any(|p| name.starts_with(p))
-        || core == LINK && LINK_BANS.contains(&name)
+        || matches!(core, LINK | PROJECTION) && LINK_BANS.contains(&name)
 }
 fn check_direct(package: &CargoPackage) -> Result<(), String> {
     if package
@@ -115,6 +124,9 @@ fn check_direct(package: &CargoPackage) -> Result<(), String> {
     if package.name == GATEWAY && names != DIRECT.iter().copied().collect() {
         return Err(format!("unexpected gateway direct set {names:?}"));
     }
+    if package.name == PROJECTION && names != PROJECTION_DIRECT.iter().copied().collect() {
+        return Err(format!("unexpected projection direct set {names:?}"));
+    }
     Ok(())
 }
 fn isolated_packages<'a>(core: &str, tree: &'a str) -> Result<BTreeSet<&'a str>, String> {
@@ -134,7 +146,9 @@ fn isolated_packages<'a>(core: &str, tree: &'a str) -> Result<BTreeSet<&'a str>,
         for feature in features.split(',').filter(|f| !f.is_empty()) {
             // Tokio's empty default and implicit proc-macro edge are present in Cargo's feature output.
             if name == "tokio" && !matches!(feature, "default" | "sync" | "macros" | "tokio-macros")
-                || core == LINK && name == "uuid" && matches!(feature, "v7" | "v4" | "rng")
+                || matches!(core, LINK | PROJECTION)
+                    && name == "uuid"
+                    && matches!(feature, "v7" | "v4" | "rng")
             {
                 return Err(format!("{core} reaches {name}/{feature}"));
             }
@@ -216,9 +230,10 @@ fn locked_portable_closures() -> Result<(), Box<dyn std::error::Error>> {
         "aarch64-apple-ios",
         "x86_64-unknown-linux-gnu",
         "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
     ] {
         let metadata = read_metadata_for_platform(&root, triple)?;
-        for core in [LINK, GATEWAY] {
+        for core in [LINK, GATEWAY, PROJECTION] {
             let tree = read_isolated_tree(&root, core, triple)?;
             check_graph(&metadata, core, &tree).map_err(|e| format!("{triple} {core}: {e}"))?;
         }
@@ -257,9 +272,9 @@ fn build_only_dependencies_cannot_hide_behind_a_dev_edge() {
     }
 }
 #[test]
-fn transitive_desktop_dependencies_fail_for_both_cores() {
+fn transitive_desktop_dependencies_fail_for_all_cores() {
     for name in DESKTOP {
-        for core in [LINK, GATEWAY] {
+        for core in [LINK, GATEWAY, PROJECTION] {
             let tree = format!("{core} v1 []\nintermediate v1 []\n{name} v1 [] (*)");
             assert!(isolated_packages(core, &tree).unwrap_err().contains(name))
         }
@@ -331,4 +346,51 @@ fn foundation_requires_every_reverse_edge_to_come_from_iana_time_zone() {
         check_graph(&graph, GATEWAY, &tree).unwrap_err(),
         format!("{GATEWAY} -> core-foundation-sys")
     );
+}
+
+#[test]
+fn projection_rejects_missing_and_extra_direct_edges() {
+    let mut graph = fixture().unwrap();
+    let package = graph.packages.first_mut().unwrap();
+    package.name = PROJECTION.into();
+    package.dependencies = PROJECTION_DIRECT
+        .iter()
+        .map(|name| crate::cargo_metadata_model::ManifestDependency {
+            name: (*name).into(),
+            rename: None,
+            features: vec![],
+            kind: None,
+        })
+        .collect();
+    check_direct(package).unwrap();
+    let mut edge = package.dependencies.pop().unwrap();
+    assert!(check_direct(package).is_err());
+    edge.name = "agentstudio-gateway-core".into();
+    package.dependencies.push(edge);
+    assert!(check_direct(package).is_err());
+}
+
+#[test]
+fn projection_rejects_transitive_time_entropy_and_platform_edges() {
+    for name in
+        LINK_BANS
+            .iter()
+            .copied()
+            .chain(["rustls-new", "boring-new", "hyper-new", "aws-lc-new"])
+    {
+        let tree = format!("{PROJECTION} v1 []\n{name} v1 []");
+        assert!(
+            isolated_packages(PROJECTION, &tree)
+                .unwrap_err()
+                .contains(name)
+        );
+    }
+    for flag in ["v4", "v7", "rng"] {
+        let tree = format!("{PROJECTION} v1 []\nuuid v1 [std,{flag}]");
+        assert!(
+            isolated_packages(PROJECTION, &tree)
+                .unwrap_err()
+                .contains(flag)
+        );
+    }
 }

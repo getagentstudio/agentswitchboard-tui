@@ -104,7 +104,11 @@ fn inspect_core(root: &Path) -> Check {
 }
 #[test]
 fn production_core_sources_are_platform_free() -> Check {
-    for package in ["agentstudio-link-core", "agentstudio-gateway-core"] {
+    for package in [
+        "agentstudio-link-core",
+        "agentstudio-gateway-core",
+        "agstui-projection",
+    ] {
         inspect_core(&workspace_root().join("crates").join(package))?;
     }
     Ok(())

@@ -245,6 +245,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "agstui-projection"
+version = "0.1.0"
+dependencies = [
+ "agentstudio-gateway-contract",
+ "agentstudio-test-support",
+ "hegeltest",
+ "serde",
+ "serde_json",
+ "switchboard-session-calls",
+ "switchboard-session-payloads",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"

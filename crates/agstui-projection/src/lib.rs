@@ -1,0 +1,35 @@
+//! Portable, bounded transcript projection for one gateway attachment.
+mod item_decoder;
+mod live_parts;
+mod projected_item;
+mod projection_events;
+mod projection_limits;
+mod retained_window;
+mod sanitized_text;
+mod session_projection;
+mod tool_projection;
+
+pub use projected_item::{
+    HistoryScope, MessageIdentity, ProjectedBoundedText, ProjectedFileLocation, ProjectedItem,
+    ProjectedMessage, ProjectedPlanEntry, ProjectedToolAction, ProjectedToolCall,
+    ProjectedToolState, UnsupportedRole,
+};
+pub use projection_events::{
+    EphemeralLivePart, ObservationDelta, OlderEdge, PageSelectorKind, PageTicket, ProjectionNotice,
+    PublishError, RetainedWindowSummary, StreamEndAction, WindowDelta,
+};
+pub use projection_limits::{
+    DEFAULT_MAX_LIVE_PIECE_BYTES, DEFAULT_MAX_RETAINED_BYTES, DEFAULT_MAX_RETAINED_MESSAGES,
+    DEFAULT_PAGE_MAX_BYTES, DEFAULT_PAGE_MESSAGE_LIMIT, MIN_LIVE_PIECE_BYTES, ProjectionLimits,
+    ProjectionLimitsError,
+};
+pub use sanitized_text::SanitizedText;
+pub use session_projection::SessionProjection;
+
+#[cfg(test)]
+#[path = "projection_fixtures_test.rs"]
+mod fixtures;
+
+#[cfg(test)]
+#[path = "window_history_test.rs"]
+mod window_history;
