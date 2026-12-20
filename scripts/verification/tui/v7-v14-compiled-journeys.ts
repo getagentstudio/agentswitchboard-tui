@@ -298,7 +298,7 @@ export async function runCompiledV14Journey(
     terminal.sendKeys(pane, "-l", "/timeline");
     await Bun.sleep(200);
     terminal.sendKeys(pane, "Enter");
-    await terminal.visible(pane, "v14-timeline", "Timeline");
+    await terminal.visible(pane, "v14-timeline", "Search timeline");
     terminal.sendKeys(pane, "-l", "target alpha shallow");
     await Bun.sleep(400);
     terminal.sendKeys(pane, "Enter");
@@ -311,7 +311,7 @@ export async function runCompiledV14Journey(
       await until("v14-landed", (): true | undefined => {
         const screen = terminal?.screen(pane) ?? "";
         return screen.includes("┃  target alpha shallow enough") &&
-          !screen.includes("Timeline") &&
+          !screen.includes("Search timeline") &&
           !screen.includes("Message Actions")
           ? true
           : undefined;
