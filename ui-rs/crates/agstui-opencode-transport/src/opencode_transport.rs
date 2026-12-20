@@ -252,12 +252,17 @@ impl SwitchboardTransport {
         })
     }
 
+    // OpenCode also reads metadata for sessions outside the active view.
+    fn session_metadata(&self, id: &str) -> Reply {
+        let (_, session) = self.listed(id)?;
+        Ok(json_response(200, json!({"data":session_info(&session)})))
+    }
+
     async fn focus(&self, id: &str) -> Reply {
         let (target, session) = self.listed(id)?;
         let effect = {
             let mut state = self.lock();
-            // OpenCode reads session metadata again while the view mounts.
-            // Starting another switch would hide approvals until its reply.
+            // Reopening an accepted session must not hide its approvals.
             if state.focused.as_ref() == Some(&target)
                 && state.core.active_focus() == Some(&target)
                 && matches!(state.core.focus_result(), Some(Ok(result)) if result.accepted)
@@ -310,7 +315,7 @@ impl SwitchboardTransport {
             Route::Static(response) => Ok(response),
             Route::Events => Ok(self.event_stream()),
             Route::Sessions => self.sessions().await,
-            Route::Focus(id) => self.focus(id).await,
+            Route::SessionMetadata(id) => self.session_metadata(id),
             Route::Messages(id) => {
                 let cursor = request
                     .url

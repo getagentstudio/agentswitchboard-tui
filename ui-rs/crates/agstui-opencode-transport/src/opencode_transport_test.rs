@@ -70,6 +70,7 @@ async fn event(response: &mut Response, kind: &str) -> Value {
 }
 async fn open(t: &SwitchboardTransport) {
     assert_eq!(get(t, "session").await["partial"], true);
+    assert!(t.open_session("ses_demo").await);
     assert_eq!(get(t, "session/ses_demo").await["data"]["id"], "ses_demo");
     assert_eq!(get(t, "session/ses_demo/message").await["data"], json!([]));
 }
@@ -87,11 +88,17 @@ async fn repeated_session_read_preserves_accepted_focus_until_detach_or_switch()
         (backend.focus_calls.load(Ordering::SeqCst), accepted)
     };
     get(&transport, "session").await;
+    assert!(transport.open_session("ses_demo").await);
     let initial = get(&transport, "session/ses_demo").await;
     assert_eq!(focus_state(), (1, true));
 
     // Hold a redundant RPC open so a transient loss of focus is observable.
     backend.stall_focus.store(true, Ordering::SeqCst);
+    let mut reopen = Box::pin(transport.open_session("ses_demo"));
+    assert_eq!(
+        futures_util::poll!(&mut reopen),
+        std::task::Poll::Ready(true)
+    );
     let mut duplicate = Box::pin(get(&transport, "session/ses_demo"));
     let response = futures_util::poll!(&mut duplicate);
     assert_eq!(
@@ -104,12 +111,73 @@ async fn repeated_session_read_preserves_accepted_focus_until_detach_or_switch()
 
     transport.detach();
     assert_eq!(get(&transport, "session/ses_demo").await, initial);
+    assert_eq!(focus_state(), (1, false));
+    assert!(transport.open_session("ses_demo").await);
     assert_eq!(focus_state(), (2, true));
+    assert!(transport.open_session("ses_1").await);
     assert_eq!(
         get(&transport, "session/ses_1").await["data"]["id"],
         "ses_1"
     );
     assert_eq!(focus_state(), (3, true));
+}
+
+#[tokio::test]
+async fn background_session_metadata_preserves_focus_approvals_and_attachment() {
+    use agstui_driving_core::ApprovalListState;
+
+    let (transport, backend) = setup_with_backend(Backend {
+        extra_sessions: 1,
+        ..Default::default()
+    });
+    open(&transport).await;
+    assert_eq!(backend.focus_calls.load(Ordering::SeqCst), 1);
+    get(&transport, "permission/request").await;
+    let (target, approvals) = transport.with_driving_core(|core| {
+        let target = core.active_focus().unwrap();
+        let approvals = core.approvals(target).unwrap();
+        assert_eq!(target.session_id, "ses_demo");
+        assert!(
+            matches!(&approvals.state, ApprovalListState::Ready { items, .. }
+            if items.iter().any(|item| item.request_id() == "per_demo"))
+        );
+        (target.clone(), approvals.clone())
+    });
+    let attachment = transport.attached.subscribe();
+    assert_eq!(
+        attachment.borrow().as_ref().map(|(_, id)| id),
+        Some(&target)
+    );
+
+    let other = get(&transport, "session/ses_1").await;
+    assert_eq!(other["data"]["id"], "ses_1");
+    assert_eq!(
+        backend.focus_calls.load(Ordering::SeqCst),
+        1,
+        "metadata GET sent session_focus"
+    );
+    assert!(
+        !attachment.has_changed().unwrap(),
+        "metadata GET detached the live session"
+    );
+    assert_eq!(transport.lock().focused.as_ref(), Some(&target));
+    transport.with_driving_core(|core| {
+        assert_eq!(core.active_focus(), Some(&target));
+        assert!(matches!(core.focus_result(), Some(Ok(result)) if result.accepted));
+        assert_eq!(core.approvals(&target), Some(&approvals));
+    });
+
+    assert!(transport.open_session("ses_demo").await);
+    assert_eq!(backend.focus_calls.load(Ordering::SeqCst), 1);
+    transport.detach();
+    assert!(transport.open_session("ses_demo").await);
+    assert_eq!(backend.focus_calls.load(Ordering::SeqCst), 2);
+    assert!(transport.open_session("ses_1").await);
+    assert_eq!(backend.focus_calls.load(Ordering::SeqCst), 3);
+    transport.with_driving_core(|core| {
+        assert_eq!(core.active_focus().unwrap().session_id, "ses_1");
+        assert!(matches!(core.focus_result(), Some(Ok(result)) if result.accepted));
+    });
 }
 
 #[tokio::test]
@@ -131,7 +199,7 @@ async fn screen_listener_reads_settled_focus_and_approvals_after_unlock() {
         send.send((target.session_id.clone(), approvals)).unwrap();
     }));
 
-    get(&client, "session/ses_demo").await;
+    assert!(client.open_session("ses_demo").await);
     assert_eq!(
         changes.try_recv().expect("missing focus wake"),
         ("ses_demo".into(), None)
