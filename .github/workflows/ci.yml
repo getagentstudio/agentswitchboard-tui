@@ -15,12 +15,22 @@ env:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Both Rust jobs default to GitHub Free ubuntu-latest. External fork PRs always use it.
+  # For Blacksmith Free, set the repo or org variable TUI_RUST_RUNNER to
+  # blacksmith-4vcpu-ubuntu-2404 or blacksmith-8vcpu-ubuntu-2404.
   rust-checks:
     name: Rust fmt, clippy, iOS, cycles and deny
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{
+        (github.event_name == 'pull_request' &&
+         github.event.pull_request.head.repo.full_name != github.repository)
+        && 'ubuntu-latest'
+        || vars.TUI_RUST_RUNNER
+        || 'ubuntu-latest'
+      }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +43,7 @@ jobs:
         with:
           shared-key: "ci-rust"
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest,cargo-deny,cargo-modules@0.28.0
@@ -62,7 +73,14 @@ jobs:
 
   rust-tests:
     name: Rust workspace and feature-gated tests
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{
+        (github.event_name == 'pull_request' &&
+         github.event.pull_request.head.repo.full_name != github.repository)
+        && 'ubuntu-latest'
+        || vars.TUI_RUST_RUNNER
+        || 'ubuntu-latest'
+      }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,8 +90,9 @@ jobs:
           targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "ci-rust"
-          save-if: false
+          shared-key: "ci-rust-tests"
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
