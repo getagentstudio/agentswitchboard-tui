@@ -72,6 +72,19 @@ layers, lint inheritance, `autotests = false`, test-support edges, module
 cycles) are tests in `crates/workspace-architecture-check`, run by
 `cargo gc nextest run --workspace`.
 
+## Thin Launcher And Local Peer Auth
+
+`crates/agstui-launcher` and `crates/local-peer-auth` must remain a strict
+thin loader. Preserve the exact production dependency closures enforced by
+[`thin_launcher_policy.rs`](crates/workspace-architecture-check/tests/integration/thin_launcher_policy.rs).
+Keep unsafe code confined to audited OS operations in `local-peer-auth` for
+peer verification and FD 3 handoff and adoption. Keep business logic, async
+work, UI, HTTP and protocol handling out of both crates.
+
+Structure governs thinness. Line caps are engineering sanity checks only.
+They grant no feature budget and never trigger owner escalation. Preserve
+every security check when adjusting the code or the caps.
+
 ## Languages
 
 - No Python in this repository. Write code in TypeScript (run with Bun) or

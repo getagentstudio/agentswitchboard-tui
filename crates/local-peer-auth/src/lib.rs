@@ -1,3 +1,9 @@
+//! Together with agstui-launcher, this crate must remain a strict thin loader.
+//! Limit audited OS operations to peer verification, FD 3 handoff and adoption,
+//! and the planned SEC-OPUS-01 suspended-spawn verification.
+//! Keep libc as the only production dependency. No business logic, async work,
+//! UI, HTTP or protocol handling belongs here.
+
 use std::ffi::{CStr, OsStr};
 #[cfg(target_os = "linux")]
 use std::os::fd::BorrowedFd;
