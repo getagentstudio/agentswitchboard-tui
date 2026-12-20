@@ -1,0 +1,119 @@
+use super::{NAME, tests::fixture_for};
+use crate::fixture::text;
+use agentstudio_gateway_contract::local_approval_wire::GatewayWaitingApproval as Offer;
+use agentstudio_test_support::{ReachTracker, campaign_settings};
+use hegel::{Hegel, TestCase, generators as draw};
+use serde_json::json;
+
+#[test]
+fn scrolling_preserves_the_sanitized_document() {
+    let mut reach = ReachTracker::new(&[
+        "approval", "question", "wrapped", "overflow", "fits", "up", "down", "pageup", "pagedown",
+        "home", "end", "j", "k",
+    ]);
+    Hegel::new(|case| scroll_history(case, &mut reach))
+        .settings(campaign_settings("switchboard scroll", 1000))
+        .run();
+    eprintln!("{reach:?}");
+    reach.assert_all_reached();
+}
+
+fn scroll_history(case: TestCase, reach: &mut ReachTracker) {
+    let keys = ["up", "down", "pageup", "pagedown", "home", "end", "j", "k"];
+    let cols = case.draw(draw::integers::<u16>().min_value(32).max_value(140));
+    let rows = case.draw(draw::integers::<u16>().min_value(12).max_value(50));
+    let width = usize::from(cols - 6);
+    let count = case.draw(draw::integers::<usize>().max_value(80));
+    let question = case.draw(draw::integers::<u8>().max_value(1)) == 1;
+    let length = case.draw(draw::integers::<usize>().max_value(1024));
+    let seed = case.draw(draw::integers::<u64>());
+    let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~/?&=";
+    let period = case.draw(draw::integers::<usize>().min_value(1).max_value(32));
+    let pattern = (0..period)
+        .map(|_| {
+            let index = case.draw(draw::integers::<usize>().max_value(alphabet.len() - 1));
+            char::from(alphabet[index])
+        })
+        .collect::<String>();
+    let suffix = pattern.chars().cycle().take(length).collect::<String>();
+    let url = format!("https://example.org/{suffix}");
+    let mut expected = Vec::new();
+    let mut raw = String::new();
+    for n in 0..count {
+        let row = format!("item-{seed:x}-{n}");
+        raw.push_str(&format!("\x1b[31m{row}\x1b[0m\u{202e}\x1b]0;hidden\x07\n"));
+        expected.push(row);
+    }
+    raw.push_str(&format!("\u{2066}{url}\u{2069}\x1b]0;hidden\x1b\\"));
+    expected.extend(
+        url.as_bytes()
+            .chunks(width)
+            .map(|chunk| std::str::from_utf8(chunk).unwrap().to_owned()),
+    );
+    let item = if question {
+        json!({"kind":"providerQuestion","requestId":"Q","prompt":raw,
+                "fields":[{"kind":"text","fieldId":1,"label":"Name","required":true}]})
+    } else {
+        json!({"kind":"providerApproval","requestId":"A","title":raw,"options":[
+            {"id":1,"label":"once","effect":"allow","lasts":"thisRequest","allowAlways":false},
+            {"id":2,"label":"always","effect":"allow","lasts":"keptUntilChanged","allowAlways":true},
+            {"id":3,"label":"deny","effect":"decline","lasts":"thisRequest","allowAlways":false}
+        ]})
+    };
+    if question {
+        expected.push("1. Name *".into());
+    }
+    let fixture = fixture_for(serde_json::from_value::<Offer>(item).unwrap());
+    // Three rows for the frame, one heading, three actions and a close row.
+    let page = usize::from(rows) - 3 - 5;
+    let last = expected.len().saturating_sub(page);
+    let check =
+        |offset: usize| {
+            let tree = fixture.view(NAME, (cols, rows));
+            let children = tree.children();
+            assert_eq!(text(children.last().unwrap()), "Esc close");
+            assert!(
+                !text(&tree).chars().any(|c| c.is_control()
+                    || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+            );
+            let actual = children
+                .iter()
+                .filter(|node| node.id().unwrap().starts_with("line-"))
+                .map(text)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                actual,
+                expected[offset..(offset + page).min(expected.len())]
+            );
+            actual
+        };
+    let mut all = check(0);
+    let mut offset = 0;
+    while offset < last {
+        fixture.key(NAME, "pagedown");
+        let next = (offset + page).min(last);
+        all.extend(check(next).into_iter().skip(page - (next - offset)));
+        offset = next;
+    }
+    assert_eq!(all, expected);
+    if url.len() > width {
+        reach.mark("wrapped");
+    }
+    reach.mark(if question { "question" } else { "approval" });
+    reach.mark(if last > 0 { "overflow" } else { "fits" });
+    for _ in 0..case.draw(draw::integers::<u8>().min_value(1).max_value(32)) {
+        let key = keys[case.draw(draw::integers::<usize>().max_value(keys.len() - 1))];
+        fixture.key(NAME, key);
+        offset = match key {
+            "up" | "k" => offset.saturating_sub(1),
+            "down" | "j" => (offset + 1).min(last),
+            "pageup" => offset.saturating_sub(page),
+            "pagedown" => (offset + page).min(last),
+            "home" => 0,
+            "end" => last,
+            _ => panic!("unmodelled key"),
+        };
+        check(offset);
+        reach.mark(key);
+    }
+}

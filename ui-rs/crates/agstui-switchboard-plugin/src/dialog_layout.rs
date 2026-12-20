@@ -1,0 +1,138 @@
+use agstui_projection::SanitizedText;
+use opencode_plugin_abi::{
+    Command, Dialog, DialogSurface, Host, PanelSize, Read, Setup, Span,
+    interact::{Bind, Event, Layer, LayerScope},
+    v2::{Node, View},
+};
+
+// OpenCode owns Escape for Place::Dialog and delivers Event::Closed.
+pub const NAVIGATION: &[&str] = &["up", "down", "j", "k", "pageup", "pagedown", "home", "end"];
+
+pub fn layer(scope: LayerScope, keys: &[&str]) -> Layer {
+    let mut layer = Layer::default();
+    layer.scope = scope;
+    layer.priority = 1;
+    layer.keys = keys.iter().map(|&key| Bind::new(key, key)).collect();
+    layer
+}
+
+pub fn register_dialog(setup: &mut Setup<'_>, name: &'static str, title: &str) {
+    setup.command(Command::new(name).title(title).palette(), move |host, _| {
+        open(host, name)
+    });
+}
+
+pub fn open(host: &dyn Host, name: &str) {
+    host.dialog(Dialog::Surface(
+        DialogSurface::new(name).size(PanelSize::XLarge).centered(),
+    ));
+}
+
+pub fn close(host: &dyn Host, name: &str) {
+    host.dialog(Dialog::Close { key: name.into() });
+}
+
+pub fn key_name(event: &Event) -> Option<&str> {
+    if let Event::Key(key) = event {
+        Some(&key.key)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Grid<'a> {
+    pub width: usize,
+    pub rows: usize,
+    pub read: &'a dyn Read,
+}
+
+impl<'a> Grid<'a> {
+    pub fn dialog(view: &View<'a>) -> Self {
+        let (cols, rows) = view.read.info().size;
+        // A centered, untitled host dialog reserves three rows. Its body
+        // height is content-driven and must not feed back into pagination.
+        let cols = if cols == 0 { view.input.width } else { cols };
+        let rows = if rows == 0 { view.input.height } else { rows };
+        let available = cols.saturating_sub(6);
+        let width = if view.input.width == 0 {
+            available
+        } else {
+            available.min(view.input.width)
+        };
+        Self {
+            width: usize::from(width.max(12)),
+            rows: usize::from(rows.saturating_sub(3).max(1)),
+            read: view.read,
+        }
+    }
+
+    pub fn wrap(self, text: &str) -> Vec<String> {
+        let safe = SanitizedText::sanitize(text);
+        let mut lines = Vec::new();
+        for paragraph in safe.as_str().split('\n') {
+            let mut line = String::new();
+            let mut cells = 0;
+            for ch in paragraph.chars() {
+                let ch = if ch == '\t' { ' ' } else { ch };
+                let width = if ch.is_ascii() {
+                    1
+                } else {
+                    let mut bytes = [0; 4];
+                    usize::try_from(self.read.measure(ch.encode_utf8(&mut bytes)).cells)
+                        .unwrap_or(2)
+                        .clamp(1, 2)
+                };
+                if cells + width > self.width {
+                    lines.push(std::mem::take(&mut line));
+                    cells = 0;
+                }
+                line.push(ch);
+                cells += width;
+            }
+            lines.push(line);
+        }
+        lines
+    }
+
+    pub fn row(self, id: impl Into<String>, text: &str, emphasis: bool) -> Node {
+        let first = self.wrap(text).into_iter().next().unwrap_or_default();
+        let span = Span::new(first);
+        Node::text([if emphasis { span.bold() } else { span }]).with_id(id)
+    }
+}
+
+#[derive(Default)]
+pub struct Cursor {
+    pub position: usize,
+    pub page: usize,
+    pub last: usize,
+}
+
+impl Cursor {
+    pub fn fit(&mut self, page: usize, last: usize) {
+        self.page = page.max(1);
+        self.last = last;
+        self.position = self.position.min(last);
+    }
+
+    pub fn window(&mut self, rows: usize, count: usize) -> std::ops::Range<usize> {
+        self.fit(rows, count.saturating_sub(1));
+        let start = self.position.saturating_add(1).saturating_sub(self.page);
+        start..count.min(start.saturating_add(self.page))
+    }
+
+    pub fn navigate(&mut self, key: &str) -> bool {
+        self.position = match key {
+            "k" | "up" => self.position.saturating_sub(1),
+            "j" | "down" => self.position.saturating_add(1),
+            "pageup" => self.position.saturating_sub(self.page),
+            "pagedown" => self.position.saturating_add(self.page),
+            "home" => 0,
+            "end" => self.last,
+            _ => return false,
+        }
+        .min(self.last);
+        true
+    }
+}

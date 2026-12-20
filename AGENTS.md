@@ -1,5 +1,9 @@
 # AGENTS.md
 
+> **DEPRECATED — FROZEN FOR REMOVAL IN DEL-6 PR 6b (do not edit; native Rust TUI is in `ui-rs/`).**
+> This freeze covers `apps/agentswitchboard-tui/**`,
+> `packages/agentstudio-gateway-client/**` and `generate-contract.ts`.
+
 This repository holds the AgentSwitchboard TUI (`apps/agentswitchboard-tui`, a
 Bun app on the vendored OpenCode TUI), its Effect gateway client
 (`packages/agentstudio-gateway-client`) and the Rust gateway workspace under

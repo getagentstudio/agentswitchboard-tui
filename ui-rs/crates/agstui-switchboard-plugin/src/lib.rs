@@ -1,0 +1,51 @@
+//! Native Switchboard controls for the OpenCode plugin ABI.
+//! Bind the handle while the host sets up its builtins. Registered callbacks
+//! retain their own handle after that scope ends.
+mod approval_dialog_surface;
+mod dialog_layout;
+mod driving_status_surface;
+#[cfg(test)]
+#[path = "surface_fixture_test.rs"]
+mod fixture;
+mod plugin_binding;
+mod plugin_state;
+mod question_fields;
+mod search_dialog_surface;
+mod session_picker_surface;
+
+use opencode_plugin_abi::{Plugin, Setup};
+pub use plugin_binding::{PluginHandle, with_bound_state};
+pub use plugin_state::{ActiveSession, PluginAction, ScreenSnapshot, SwitchboardPluginState};
+
+pub const PLUGIN_ID: &str = "switchboard.agstui";
+
+pub fn plugin() -> Plugin {
+    Plugin {
+        id: PLUGIN_ID,
+        setup,
+    }
+}
+
+fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
+    use opencode_plugin_abi::interact::{Handled, LayerScope};
+    let handle = plugin_binding::bound()?;
+    handle.state().interaction().waker = setup.waker();
+    session_picker_surface::register(setup, handle.clone());
+    approval_dialog_surface::register(setup, handle.clone());
+    search_dialog_surface::register(setup, handle.clone());
+    driving_status_surface::register(setup, handle);
+    setup.layer(
+        dialog_layout::layer(LayerScope::Global, &["f6", "f7", "ctrl+f", "/"]),
+        |host, event| {
+            let name = match dialog_layout::key_name(event) {
+                Some("f6") => session_picker_surface::NAME,
+                Some("f7") => approval_dialog_surface::NAME,
+                Some("ctrl+f" | "/") => search_dialog_surface::NAME,
+                _ => return Handled::Pass,
+            };
+            dialog_layout::open(host, name);
+            Handled::Consume
+        },
+    );
+    Ok(())
+}

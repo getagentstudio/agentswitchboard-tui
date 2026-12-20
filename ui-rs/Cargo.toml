@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/agstui-opencode-transport"]
+members = ["crates/agstui-opencode-transport", "crates/agstui-switchboard-plugin"]
 resolver = "3"
 
 [workspace.package]
@@ -48,6 +48,7 @@ unreachable = "deny"
 unwrap_used = "deny"
 
 [workspace.dependencies]
+opencode-plugin-abi = { path = "../vendors/opencode/packages/cli-rs/crates/plugin-abi", default-features = false }
 agstui-projection = { path = "../crates/agstui-projection" }
 agstui-driving-core = { path = "../crates/agstui-driving-core" }
 agentstudio-gateway-contract = { path = "../crates/agentstudio-gateway-contract" }
