@@ -19,7 +19,7 @@ const COMMANDS: [(&str, &str); 5] = [
     (STOP, "Interrupt turn"),
     (CHECK, "Check status"),
     (RESTORE, "Restore composer"),
-    (LATEST, "Jump to latest"),
+    (LATEST, "Reload live tail"),
     (RECONNECT, "Reconnect"),
 ];
 

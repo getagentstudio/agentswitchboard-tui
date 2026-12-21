@@ -169,6 +169,37 @@ fn capability_generations_never_cross_endpoints() {
 }
 
 #[test]
+fn only_the_current_focus_answer_advances_the_next_switch() {
+    let mut core = DrivingCore::new();
+    let rejected = |switch_number, current_switch_number| Event::FocusAnswered {
+        switch_number,
+        result: Ok(SessionFocusResult {
+            accepted: false,
+            current_switch_number,
+        }),
+    };
+    core.apply(Event::FocusSession { target: target() });
+    core.apply(rejected(1, 2));
+    core.apply(rejected(1, 90));
+    assert!(
+        matches!(core.apply(Event::FocusSession {target: other()}).as_slice(),
+        [Effect::FocusSession {arguments, ..}] if arguments.switch_number == 3)
+    );
+    core.apply(rejected(1, 100));
+    assert!(core.focus_result().is_none());
+    assert_eq!(core.active_focus(), Some(&other()));
+    assert!(
+        matches!(core.apply(Event::FocusSession {target: target()}).as_slice(),
+        [Effect::FocusSession {arguments, ..}] if arguments.switch_number == 4)
+    );
+    core.apply(rejected(4, u64::MAX));
+    assert!(
+        core.apply(Event::FocusSession { target: other() })
+            .is_empty()
+    );
+}
+
+#[test]
 fn detach_preserves_pending_work_and_late_focus_cannot_reactivate_it() {
     let mut core = DrivingCore::new();
     for (target, number) in [(other(), 1), (target(), 2)] {

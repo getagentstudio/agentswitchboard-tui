@@ -20,7 +20,7 @@ For each changed boundary, name the consumer, the dependency path, the platform 
 ## 3. Any-terminal client
 
 - Exercise local, SSH and multiplexer sessions. Compare the child's environment with the launch policy. Preserve `TERM`, `COLORTERM`, `LANG`, `LC_*` and needed `TMUX`, `SSH_TTY`, `KITTY_WINDOW_ID`, `TERMINFO`, `TERMINFO_DIRS` and `XDG_RUNTIME_DIR`. Keep `BUN_OPTIONS`, `NODE_OPTIONS`, `DYLD_*`, `LD_*`, proxy and TLS overrides out.
-- In `apps/agentswitchboard-tui` and `packages/agentstudio-gateway-client`, check that controllers accept a `GatewayTransport`, width measurement, scheduler, profile storage and ID source. Compare wide glyphs and combining marks with a portable width implementation such as `string-width`. Flag direct dependencies on `Bun.file`, `Bun.stringWidth`, Node globals, `Date.now`, `performance.now`, `setTimeout` or `setInterval` there. Check error text on Linux. Keep `vendors/opencode` read-only.
+- In the native Rust TUI (`ui-rs/`, `agstui-driving-core`, `agstui-projection`, `agstui-opencode-transport`), check that portable core logic takes an injected `LinkClock`, `GatewayBackend`, and render-boundary `SanitizedText` with zero direct system-clock reads, zero `vendors/opencode` edits, zero direct `ring` dependencies, and zero JS/Bun runtime (`opencode-tui`/`opencode-plugin` `ts`/`script` features remain off). Check error text and terminal rendering on macOS and Linux. Keep `vendors/opencode` read-only.
 
 ## 4. Post-quantum cryptography (D130)
 

@@ -96,13 +96,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # One gateway test drives the Effect client through Bun and the vendored OpenCode packages.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-          no-cache: true
-      - name: Install vendored OpenCode dependencies
-        run: bun install --cwd vendors/opencode --frozen-lockfile
       - name: Preserve gateway variants for daemon process tests
         run: |
           mkdir -p target/e2e-bins
@@ -133,7 +126,7 @@ jobs:
         run: cargo nextest run --release --locked -p agentstudio-router-broker --no-tests fail
 
   typescript:
-    name: TypeScript tests, contract drift and review checks
+    name: Verification apparatus and review checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -143,22 +136,8 @@ jobs:
         with:
           bun-version: 1.4.4
           no-cache: true
-      - name: Install vendored OpenCode dependencies
-        run: bun install --cwd vendors/opencode --frozen-lockfile
       - name: Install root verification dependencies
         run: bun install --frozen-lockfile
-      - name: Generated contract matches schemas
-        run: bun run packages/agentstudio-gateway-client/scripts/generate-contract.ts --check
-      # stage1-promoted-probes.test.ts builds and launches the real agentstudio-gateway with plain
-      # `cargo build` when the cargo-gc plugin is absent (cargo-build-command.ts).
-      - uses: dtolnay/rust-toolchain@1.98.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: "ci-ts-gateway"
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          cache-on-failure: false
-      - name: Build local gateway binary for promoted probes
-        run: cargo build -p agentstudio-gateway --features fixture-gateway --bin agentstudio-gateway
       - name: Bun tests
         run: bun test
       - uses: actions/setup-node@v4

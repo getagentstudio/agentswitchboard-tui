@@ -10,8 +10,8 @@ Map the change's behavioural claims across all five tiers. Each tier is observed
 | --- | --- | --- | --- |
 | 1. Thin core unit | Pure rules, codecs, error handling, edges | Sibling `*_test.rs` in Rust; `*.test.ts` beside TS modules | `cargo gc nextest run -p <crate>`; `bun test` |
 | 2. Pure PBT (Hegel) | State-machine invariants, boundary math, sequence rules over generated input, no host | `hegel.workspace = true` (`hegeltest =0.54.3`, `static-engine`); reach receipts through `agentstudio_test_support::ReachTracker` | `cargo gc nextest run -p <crate>` |
-| 3. Stateful integration PBT and simulation | Stateful campaigns over real Tokio sockets; deterministic link loss, reorder and reconnect | `tests/integration/main.rs` suites (for example `agentstudio-link-quiche`'s Turmoil and loopback suites); `turmoil.workspace = true` (`=0.7.2`) | `cargo gc nextest run --workspace` |
-| 4. Real built-entry multi-process E2E | The built gateway and the compiled TUI entered at their contractual doors, in separate processes | `scripts/verification/tui/verify-stage1-local-gateway.ts`, `scripts/verification/tui/verify-reliability-journeys.ts` | Verifier run with private evidence |
+| 3. Stateful integration PBT and simulation | Stateful campaigns over real Tokio sockets; deterministic link loss, reorder and reconnect; in-process native TUI store/transport/plugin integration | `tests/integration/main.rs` suites (for example `agentstudio-link-quiche`'s Turmoil and loopback suites) and `ui-rs` integration suites (`agstui-native-ui`, `agstui-opencode-transport`, `agstui-switchboard-plugin`); `turmoil.workspace = true` (`=0.7.2`) | `cargo gc nextest run --workspace`; `cargo nextest run --manifest-path ui-rs/Cargo.toml --workspace --locked` |
+| 4. Real built-entry multi-process E2E | The built gateway and the compiled TUI entered at their contractual doors, in separate processes | `scripts/verification/tui/verify-thin-launcher.ts` and `scripts/verification/tui/verify-p2-1-launcher-gateway-chain.ts`; served-behaviour compiled native E2E remains an open `draft (native driver pending)` gap tracked in `verify-agentswitchboard-tui` | Verifier run with private evidence |
 | 5. Cold-start declared-target journeys | Signed binaries at a declared commit, driven cold before an affected journey's scope closes | `.agents/skills/verify-agentswitchboard-tui/SKILL.md` | Separate Verifier run |
 
 ## 2. Hegel campaign reachability and Turmoil
@@ -29,7 +29,7 @@ Map the change's behavioural claims across all five tiers. Each tier is observed
 - Match the test list and executed names to each feature combination. An outer negative `cfg` can hide the positive refusal case. Demand release evidence with `--release --no-default-features` where the refusal lives there.
 - Record a separate failing observation and restored pass per guard, including socket ownership, mode, symlink rejection and cleanup when touched. A single failure can mask the remaining checks.
 
-- Static and stored-literal checks (`workspace-architecture-check`, constant-equality tests, `generate-contract.ts --check`) prove structure, not runtime rejection.
+- Static and stored-literal checks (`workspace-architecture-check`, constant-equality tests) prove structure, not runtime rejection.
 - For each distinct added or modified high-risk guard (wire admission, framing and size limits, version checks, observation order and terminal rules, cancellation and lease retirement, publication gating), require an observed behavioural red at the expected assertion (a mutant that keeps schemas intact and breaks the runtime check) and a green restore. A setup error, compile error, wrong assertion or zero executed tests is not a red.
 
 ## 4. Test layout and ownership
@@ -98,8 +98,9 @@ Any change under `scripts/verification/tui/**` or
 claim, triggers this item. When a verify-skill edit adds no screen driver
 or visual claim, record `Advisory (watch: TUI-WTERM-01): N/A (non-screen verify edit)`.
 
-For screen verification changes or visual readiness claims, check that a Rust
-`portable-pty` driver runs the compiled TUI directly with zero `tmux` anywhere.
+For screen verification changes or visual readiness claims, check that the Bun
+native PTY driver (`wterm-pty-session.ts`) runs the compiled native `agstui` /
+`agstui-ui` binary directly with zero `tmux` anywhere.
 Look for `@wterm/{core,dom,ghostty} 0.6.1`, same-child resize and a fresh
 reviewer's inspection of headless Chrome DevTools `original-wterm-dom-png`
 captures at `120×36`, `76×30`, `48×24`, `48×12`, `40×24` and `32×24`.

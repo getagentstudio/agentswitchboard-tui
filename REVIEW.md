@@ -88,27 +88,25 @@ Every Rust change under `crates/` also requires `cargo gc fmt --all -- --check`,
 `cargo gc clippy --workspace --all-targets -- -D warnings`,
 `cargo gc nextest run --workspace` (which includes the source-file, layer,
 manifest and test-support architecture tests), and the automated review checks.
-Every TypeScript change also requires `bun test` and, when the contract or its
-generator is touched, `bun run packages/agentstudio-gateway-client/scripts/generate-contract.ts --check`.
+Every TypeScript change also requires `bun test`.
 
 | Changed paths | Lenses | Proof gates |
 | --- | --- | --- |
-| `crates/agstui-launcher/**`, `crates/local-peer-auth/**` | High scrutiny for peer identity, entitlements, inherited FD 3, stream release and launcher size. Check [Linux DEL-06, `POSIX_SPAWN_START_SUSPENDED`, `CLOEXEC` and terminal environment](.agents/skills/review-agentswitchboard-tui/references/di-and-cross-platform.md#2-runtime-ports) without weakening guards for size | Run `thin_launcher_policy` and `manifest_standards` in `workspace-architecture-check`, the relay Hegel and Bun integration tests, and `verify-thin-launcher.ts`. Require `initiative/D171` As-Built Trio Frontier Security Counsel before production cutover. |
-| `crates/agentstudio-gateway-contract/**` (incl. `crates/agentstudio-gateway-contract/contract/**`, `crates/agentstudio-gateway-contract/examples/export_contract.rs`) | Wire and contract types only: no IO, runtime or Tokio; closed shapes (`deny_unknown_fields`, closed kinds); exact `u64` positions; generated TS stays in step; layer leaf | Crate tests; `generate-contract.ts --check`; affected client/plugin `bun test`; Verifier journeys when wire behaviour changes |
-| `crates/agentstudio-gateway/**` | Unix HTTP gateway and fixture source: observation order and terminal rules, cancellation retires the source, bounded frames; Time rules R001–R003. Check the contract leaf and allowed edges in `crate_layers.rs`. Isolate platform adapters from portable logic per [DI checks](.agents/skills/review-agentswitchboard-tui/references/di-and-cross-platform.md) | Crate unit + Hegel suites; `verify-stage1-local-gateway.ts` when served behaviour changes |
+| `crates/agstui-launcher/**`, `crates/local-peer-auth/**` | High scrutiny for peer identity, hardened runtime and empty entitlements `{}` for launcher and UI, inherited FD 3, stream release and launcher size. Check [Linux DEL-06, `POSIX_SPAWN_START_SUSPENDED`, `CLOEXEC` and terminal environment](.agents/skills/review-agentswitchboard-tui/references/di-and-cross-platform.md#2-runtime-ports) without weakening guards for size. Cap `agstui-launcher` at 350 non-test LOC across three files and `local-peer-auth` at 390 across two | Run `thin_launcher_policy` and `manifest_standards` in `workspace-architecture-check`, the relay Hegel campaign, `rust_fd3_client_survives_crossed_frames_then_rejects_future_id`, and `verify-thin-launcher.ts`. Require `initiative/D171` As-Built Trio Frontier Security Counsel before production cutover. |
+| `crates/agentstudio-gateway-contract/**` (incl. `crates/agentstudio-gateway-contract/contract/**`, `crates/agentstudio-gateway-contract/examples/export_contract.rs`) | Keep the crate a leaf with no I/O, runtime or Tokio. Require closed wire shapes (`deny_unknown_fields`, closed kinds) and exact `u64` positions. Preserve `contract/router-read-contract/recorded-turns.json`. | Run crate and consumer Rust tests, including native transport and plugin tests, plus 🔬 Verifier journeys when wire behaviour changes. **Open gap** — no automated drift check compares `contract/**` JSON schemas with `examples/export_contract.rs` output. |
+| `crates/agentstudio-gateway/**` | Unix HTTP gateway and fixture source: observation order and terminal rules, cancellation retires the source, bounded frames; Time rules R001–R003. Check the contract leaf and allowed edges in `crate_layers.rs`. Isolate platform adapters from portable logic per [DI checks](.agents/skills/review-agentswitchboard-tui/references/di-and-cross-platform.md) | Run crate unit and Hegel suites. Use `verify-p2-1-launcher-gateway-chain.ts` for the launcher and picker chain. Compiled native end-to-end coverage of served behaviour (framing, reconnect and scripted faults) remains an open gap tracked in `verify-agentswitchboard-tui` as `draft (native driver pending)`. |
 | `crates/agentstudio-link-wire/**`, `crates/agentstudio-link-core/**` | Keep codecs and state machines free of I/O, OS calls, clocks and RNG | Crate tests and affected iOS, Linux and macOS builds and runtime evidence |
 | `crates/agentstudio-link-quiche/**` | Inject clock, identity, UDP and TLS. Require ML-DSA-65 and `X25519MLKEM768`, no production PEM reads or 0-RTT tickets | Handshake and early-data refusal tests, pin expiry at admission and reply release |
 | `crates/agentstudio-router-broker/**` | Separate wire and peer authentication. Require D130 manifest signing and flag Ed25519/SHA-256 regressions | Broker and peer refusal tests with isolated `router_root` |
 | `crates/agentstudio-daemon/**` | Check admission, loopback versus authenticated remote routes, ephemeral ML-DSA-65 handle and one injected clock | Daemon admission tests and release refusals without staging flags |
 | `crates/agentstudio-test-support/**`, `**/*_test.rs`, `crates/*/tests/**` | Test layout and ownership (`AGENTS.md`); Hegel campaign reachability via `ReachTracker`; H1–H12; red/restore for changed guards | Affected suites; observed red for each changed guard |
 | `crates/workspace-architecture-check/**`, `architecture/**` | Proposed policy; ratchet may only shrink; layer table complete; source-file thresholds and entry-point list unchanged without owner decision | `cargo gc nextest run -p workspace-architecture-check` plus `--run-ignored only` and the planted-cycle negative control |
-| `apps/agentswitchboard-tui/**` | TUI on stock OpenCode public interfaces; effect-free plugins (`src/plugins/**`); publication gate and paging; launch profile/transport | `bun test`; affected `verify-agentswitchboard-tui` journey |
-| `packages/agentstudio-gateway-client/**` | Effect client transport, exact-u64 decoding, generated contract never hand-edited | `bun test`; `generate-contract.ts --check` |
+| `ui-rs/**` | Public OpenCode interfaces, `unsafe_code = "forbid"`, no direct `ring`, no `ts` or `script` features on `opencode-tui` or `opencode-plugin`. Check FD 3, projection, paging and visual interaction. | With OpenTUI staged, run `cargo fmt --manifest-path ui-rs/Cargo.toml --all -- --check`, `cargo check --manifest-path ui-rs/Cargo.toml -p agstui-switchboard-plugin --locked`, `cargo clippy --manifest-path ui-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings`, `cargo nextest run --manifest-path ui-rs/Cargo.toml --workspace --locked`, `cargo deny --manifest-path ui-rs/Cargo.toml check`, `bun run scripts/tooling/verify-release-licenses.ts --mode ci` and affected native journeys. |
 | `scripts/verification/tui/**` | Verifier-owned apparatus: drivers observe, never fix product; signed binaries; declared targets | `bun test` (apparatus tests); apparatus checks are not product proof |
 | `review/**`, `REVIEW.md`, `.agents/skills/**`, `.claude/skills/**`, `AGENTS.md`, `AUTOMATIONS.md` | Proposed policy (see top); marker and rulebook integrity; symlinks relative and in-repo | `pnpm --dir review run check`, `lint`, `format:check`, `test` |
 | `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, `deny.toml`, `.cargo/**`, `bunfig.toml`, `package.json` | Workspace lints (34 denied + `unsafe_code = "forbid"`); pins (`hegeltest =0.54.3`, `turmoil =0.7.2`); no unapproved forks; test-support dev-only | `cargo deny check`; affected build/test gates |
 | `scripts/tooling/**` | Signing runner fails closed; identifiers stable | Manual review; a signed `cargo gc nextest run` |
-| `.gitmodules`, `vendors/opencode` | Pin bumps only, as their own reviewed change; never a patch | Full TUI `bun test` and Stage 1 journey on the new pin |
+| `.gitmodules`, `vendors/opencode` | Pin bumps only, as their own reviewed change; never a patch | Full `ui-rs` gates and signed picker chain on the new pin |
 | Any other path (fallback) | No Python, no secrets or local paths in diff, commits or PR text | Affected checks plus manual review |
 
 ## Core blocking invariants
@@ -138,7 +136,7 @@ generator is touched, `bun run packages/agentstudio-gateway-client/scripts/gener
   `*-test-support` crates appear only in `[dev-dependencies]`.
 - **Source files.** Hand-written Rust/TypeScript files stay at or under 600
   physical lines; no single-word module files outside the toolchain entry
-  points and the two pinned legacy paths in `source_file_policy.rs`.
+  points. `GRANDFATHERED_SINGLE_WORD_PATHS` is empty (`&[]`).
 - **Lints.** Require workspace inheritance everywhere except `local-peer-auth`
   (TUI-D4 Option A, Owner Review ID `46630b90-db75-445c-a6ee-bc3c44c6c6d9`).
   At that audited C boundary for macOS `LOCAL_PEERTOKEN` and `SecCode`, require
@@ -170,9 +168,8 @@ generator is touched, `bun run packages/agentstudio-gateway-client/scripts/gener
 - A crate-level `#![expect(clippy::unwrap_used, ...)]` (and `clippy::panic`) on
   an integration target's `main.rs`, with a reason, because its shared helpers
   are not `#[test]` functions.
-- Single-word `main.ts`/`build.rs`/`mod.rs`-style entry points, and the two
-  pinned legacy paths in `source_file_policy.rs`.
-- `// Generated ...` files over 600 lines (`generated-plugin-contract.ts`).
+- Single-word `main.ts`/`build.rs`/`mod.rs`-style entry points listed in `source_file_policy.rs`.
+- `// Generated ...` files over 600 lines.
 
 ## Severity
 
@@ -347,12 +344,10 @@ its rule and the observation under `Advisory (watch: <ID>)`.
 
 - Trigger. The diff touches
   `crates/agentstudio-gateway/src/remote/{central_tls,central_person_link,person_link_settings,broker_credential_provider,remote_cli_config}.rs`,
-  `crates/agentstudio-gateway/src/session/gateway_scope.rs`,
+  `crates/agentstudio-gateway-core/src/session/gateway_scope.rs`,
   `crates/agentstudio-router-broker/src/peer_transport.rs`,
   `crates/agstui-launcher/src/**`, `crates/agentstudio-daemon/src/**`, or
-  transport, launch or release-flag files in `apps/agentswitchboard-tui/src/**`,
-  `packages/agentstudio-gateway-client/src/**` or a planned native Rust UI crate
-  (such as `packages/cli-rs`). Any PR that changes release flags or
+  transport, launch or release-flag files in `ui-rs/**`. Any PR that changes release flags or
   `.github/workflows/release.yml`, or claims release or cutover proof,
   triggers release or cutover review.
 - Check. For ordinary pre-cutover PRs with no release or cutover proof claim,
@@ -374,15 +369,15 @@ its rule and the observation under `Advisory (watch: <ID>)`.
 - Basis. The 2026-12-19 cutover exposed two misses. The `wss://` connection hit
   the 10s `CONNECT_LIMIT` with `rxbytes=0, txbytes=0`. On the release path,
   `SessionRoutes::endpoint_for` returned `None` for `GatewayScope::Machine`
-  (see `crates/agentstudio-gateway/src/session/gateway_scope.rs:93-112` for
-  the staged lookup and lines `113-114` for the release branch).
+  during that incident. Check machine scope and endpoint resolution in
+  `crates/agentstudio-gateway-core/src/session/gateway_scope.rs` on the current build.
 - Adoption. Keep this advisory until the owner adopts it or a second qualifying
   miss occurs. When promoted to a `Blocking` or `Non-blocking` rule, cite the
   adopting owner decision next to the promoted rule.
 - What does not satisfy it. `staged=none` alone misses independent fixture
   features (`crates/agentstudio-gateway/Cargo.toml:11-17`).
-  `scripts/verification/tui/signed-binary-gate.ts:38` builds with
-  `--features fixture-gateway`. Neither that binary nor `staged-authority`,
+  Require the release feature and refusal checks in
+  `scripts/verification/tui/signed-binary-gate.ts`. Neither `debug-broker` nor `staged-authority`,
   `ws://127.0.0.1` loopback, unit or Turmoil suites, ANSI startup bytes or exit
   code 0 establish live release behaviour.
 - Retires when an automated cutover gate runs the operable live staging
@@ -394,11 +389,9 @@ its rule and the observation under `Advisory (watch: <ID>)`.
   `.agents/skills/verify-agentswitchboard-tui/**`, or any visual readiness
   claim, triggers this item. When a verify-skill edit adds no screen driver
   or visual claim, record `Advisory (watch: TUI-WTERM-01): N/A (non-screen verify edit)`.
-  The PTY byte boundary applies to the TypeScript frontend
-  (`apps/agentswitchboard-tui`) and the planned native Rust frontend
-  (`packages/cli-rs` / `opencode-tui`).
-- Check. Record whether the run uses zero `tmux` anywhere and drives the
-  compiled binary directly from Rust with `portable-pty`. Look for
+  The PTY byte boundary applies to the native Rust `agstui-ui` in `ui-rs/`.
+- Check. Require zero `tmux` anywhere. Drive the compiled binary with Bun's
+  native PTY in `scripts/verification/tui/wterm-pty-session.ts`. Look for
   `@wterm/core`, `@wterm/ghostty` and `@wterm/dom` at `0.6.1`, headless Chrome
   DevTools screenshots (`original-wterm-dom-png`) at `120×36`, `76×30`, `48×24`,
   `48×12`, `40×24` and `32×24`, a resize of the same child and a fresh
@@ -419,8 +412,7 @@ its rule and the observation under `Advisory (watch: <ID>)`.
   cutover credit. Exclude `@xterm/headless`, `kitty`, reconstructed cell images,
   four-grid runs missing `48×24` or `40×24`, startup bytes and exit-0 smokes.
   An empty picker passes a check that only looks for error strings.
-- Retires when the legacy `tmux` verification files are gone and CI or the
-  verifier enforces the operable six-grid `@wterm 0.6.1` harness.
+- Retires when CI or the 🔬 Verifier enforces the operable six-grid `@wterm 0.6.1` harness.
 
 ## What a nudge means
 

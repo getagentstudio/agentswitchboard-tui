@@ -8,14 +8,14 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream, UnixStream},
-    sync::mpsc,
+    sync::{mpsc, watch},
     task::{JoinHandle, JoinSet},
 };
 
@@ -33,6 +33,7 @@ pub struct Fixture {
     pub backend: Arc<Fd3GatewayBackend>,
     pub pages: Arc<AtomicUsize>,
     pub cancelled: mpsc::Receiver<String>,
+    active_streams: watch::Receiver<usize>,
     driver: JoinHandle<Result<(), RelayError>>,
     relay: JoinHandle<()>,
     server: JoinHandle<()>,
@@ -51,12 +52,14 @@ impl Fixture {
         let pages = Arc::new(AtomicUsize::new(0));
         let count = pages.clone();
         let (tx, cancelled) = mpsc::channel(8);
+        let (active, active_streams) = watch::channel(0);
         let server = tokio::spawn(async move {
             let mut calls = JoinSet::new();
+            let pins = Arc::new(Mutex::new(SessionPins::default()));
             loop {
                 tokio::select! {
                     accepted = listener.accept() => {
-                        calls.spawn(serve(accepted.unwrap().0, count.clone(), tx.clone(), edit));
+                        calls.spawn(serve(accepted.unwrap().0, count.clone(), pins.clone(), tx.clone(), edit));
                     }
                     Some(result) = calls.join_next() => result.unwrap(),
                 }
@@ -65,13 +68,20 @@ impl Fixture {
         Self {
             backend: Arc::new(Fd3GatewayBackend::new(Arc::new(Fd3HttpClient::new(mux)))),
             driver: tokio::spawn(driver),
-            relay: tokio::spawn(relay(launcher, addr)),
+            relay: tokio::spawn(relay(launcher, addr, active)),
+            active_streams,
             server,
             pages,
             cancelled,
         }
     }
-    pub async fn shutdown(self) {
+    pub async fn shutdown(mut self) {
+        // Fixed-length bodies can finish before the relay forwards EOF.
+        // Keep the mux alive until each stream has seen EOF or RESET.
+        self.active_streams
+            .wait_for(|count| *count == 0)
+            .await
+            .unwrap();
         drop(self.backend);
         self.driver.await.unwrap().unwrap();
         self.relay.await.unwrap();
@@ -80,7 +90,7 @@ impl Fixture {
     }
 }
 
-async fn relay(socket: UnixStream, addr: SocketAddr) {
+async fn relay(socket: UnixStream, addr: SocketAddr, active: watch::Sender<usize>) {
     let (mut ui, mut output) = socket.into_split();
     let (tx, mut rx) = mpsc::channel::<(u32, Vec<u8>)>(8);
     let mut streams = HashMap::new();
@@ -132,6 +142,7 @@ async fn relay(socket: UnixStream, addr: SocketAddr) {
                                 }
                             });
                             streams.insert(id, (send, handle));
+                            active.send_replace(streams.len());
                         }
                         (2, _) if id <= high => {
                             if let Some((send, _)) = streams.get_mut(&id) {
@@ -145,7 +156,8 @@ async fn relay(socket: UnixStream, addr: SocketAddr) {
                         }
                         (4, 0) if id <= high => {
                             if let Some((_, reader)) = streams.remove(&id) {
-                                reader.abort()
+                                reader.abort();
+                                active.send_replace(streams.len());
                             }
                         }
                         _ => panic!("invalid client frame"),
@@ -157,7 +169,8 @@ async fn relay(socket: UnixStream, addr: SocketAddr) {
                     continue;
                 }
                 let mut frame = id.to_le_bytes().to_vec();
-                frame.push(if data.is_empty() {
+                let eof = data.is_empty();
+                frame.push(if eof {
                     streams.remove(&id);
                     3
                 } else {
@@ -166,6 +179,9 @@ async fn relay(socket: UnixStream, addr: SocketAddr) {
                 frame.extend(u32::try_from(data.len()).unwrap().to_le_bytes());
                 frame.extend(data);
                 output.write_all(&frame).await.unwrap();
+                if eof {
+                    active.send_replace(streams.len());
+                }
             }
             Action::Finished(result) => {
                 if let Err(e) = result {
@@ -180,6 +196,7 @@ async fn relay(socket: UnixStream, addr: SocketAddr) {
 async fn serve(
     socket: TcpStream,
     count: Arc<AtomicUsize>,
+    pins: Arc<Mutex<SessionPins>>,
     cancelled: mpsc::Sender<String>,
     edit: fn(&mut Value),
 ) {
@@ -215,7 +232,9 @@ async fn serve(
         "session_focus" => json!({"accepted":true,"currentSwitchNumber":args["switchNumber"]}),
         "session_read_page" => {
             count.fetch_add(1, Ordering::SeqCst);
-            page(serde_json::from_value(args.clone()).unwrap())
+            pins.lock()
+                .unwrap()
+                .page(serde_json::from_value(args.clone()).unwrap())
         }
         "session_search" => {
             assert_eq!(args["words"], "needle");
@@ -294,38 +313,60 @@ async fn serve(
         .unwrap();
 }
 
-fn page(args: ReadPageArguments) -> Value {
-    let end = match args.selector {
-        PageSelector::Newest => 5000,
-        PageSelector::OlderThan { before, pin_id } => {
-            assert_eq!(pin_id, "pin");
-            before.0 - 1
-        }
-        PageSelector::Around { hit } => {
-            assert_eq!(args.message_limit, 100);
-            hit.place.0 + 50
-        }
-        PageSelector::NewestThroughHit { hit } => {
-            assert_eq!(args.message_limit, 600);
-            hit.place.0 + 99
-        }
-    };
-    let start = end - 99;
-    let rows=(start..=end).map(|n|json!({"items":[{
-        "id":format!("m{n}"), "order":n.to_string(), "firstSeenAtMs":10,
-        "body":{"kind":"user","body":{
-            "kind":"message","sender":"reader","text":{"text":format!("row {n}"),"cut":false}
-        }}
-    }]})).collect::<Vec<_>>();
-    let edge = |from: u64, more: bool| {
-        if more {
-            json!({"kind":"more","from":from.to_string()})
-        } else {
-            json!({"kind":"exhausted"})
-        }
-    };
-    json!({"kind":"ok","target":args.target,"page":{
-        "asOf":{"kind":"savedHistory","historyId":"book","event":"5000"},
-        "pinId":"pin","messages":rows,"older":edge(start,start>1),"newer":edge(end,end<5000)
-    }})
+#[derive(Default)]
+struct SessionPins {
+    next_id: usize,
+    active: HashMap<SessionRef, (String, u64)>,
+}
+
+impl SessionPins {
+    fn page(&mut self, args: ReadPageArguments) -> Value {
+        let (end, pin) = match args.selector {
+            PageSelector::Newest => (5000, self.fresh_pin(&args.target, 4901)),
+            PageSelector::OlderThan { before, pin_id } => {
+                let Some((_, oldest)) = self
+                    .active
+                    .get_mut(&args.target)
+                    .filter(|(current, oldest)| *current == pin_id && *oldest == before.0)
+                else {
+                    return json!({"kind":"startAgain","target":args.target,"reason":"pinExpired"});
+                };
+                *oldest = before.0.checked_sub(100).unwrap();
+                (before.0 - 1, pin_id)
+            }
+            PageSelector::Around { hit } => {
+                assert_eq!(args.message_limit, 100);
+                (hit.place.0 + 50, "around".to_owned())
+            }
+            PageSelector::NewestThroughHit { hit } => {
+                assert_eq!(args.message_limit, 600);
+                (hit.place.0 + 99, self.fresh_pin(&args.target, hit.place.0))
+            }
+        };
+        let start = end - 99;
+        let rows = (start..=end).map(|n| json!({"items":[{
+            "id":format!("m{n}"), "order":n.to_string(), "firstSeenAtMs":10,
+            "body":{"kind":"user","body":{
+                "kind":"message","sender":"reader","text":{"text":format!("row {n}"),"cut":false}
+            }}
+        }]})).collect::<Vec<_>>();
+        let edge = |from: u64, more: bool| {
+            if more {
+                json!({"kind":"more","from":from.to_string()})
+            } else {
+                json!({"kind":"exhausted"})
+            }
+        };
+        json!({"kind":"ok","target":args.target,"page":{
+            "asOf":{"kind":"savedHistory","historyId":"book","event":"5000"},
+            "pinId":pin,"messages":rows,"older":edge(start,start>1),"newer":edge(end,end<5000)
+        }})
+    }
+
+    fn fresh_pin(&mut self, target: &SessionRef, oldest: u64) -> String {
+        self.next_id += 1;
+        let pin = format!("pin-{}", self.next_id);
+        self.active.insert(target.clone(), (pin.clone(), oldest));
+        pin
+    }
 }

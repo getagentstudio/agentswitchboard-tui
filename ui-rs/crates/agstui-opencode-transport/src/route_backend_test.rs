@@ -32,8 +32,18 @@ use std::sync::{
 
 #[derive(Default)]
 pub struct Backend {
+    pub newest_order: AtomicUsize,
+    pub expire_pin: AtomicBool,
+    pub page_calls: AtomicUsize,
+    pub first_approval_release: Option<tokio::sync::Notify>,
+    pub approval_calls: AtomicUsize,
     pub extra_sessions: usize,
     pub focus_calls: AtomicUsize,
+    pub focus_numbers: Mutex<Vec<u64>>,
+    pub gateway_switch: std::sync::atomic::AtomicU64,
+    pub reject_focus: AtomicBool,
+    pub fail_focus: AtomicBool,
+    pub release_focus: Option<tokio::sync::Notify>,
     pub stall_focus: AtomicBool,
     pub observation: Mutex<Option<ObservationStream>>,
     pub fail: AtomicBool,
@@ -113,10 +123,44 @@ impl GatewayBackendPort for Backend {
         args: ReadPageArguments,
     ) -> BoxFuture<'_, Result<ReadPageReply, BackendError>> {
         Box::pin(async move {
-            let page = json!({
+            self.page_calls.fetch_add(1, Ordering::SeqCst);
+            let mut page = json!({
                 "messages":[],"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"},
                 "pinId":"test","asOf":{"kind":"savedHistory","historyId":"h","event":"0"}
             });
+            let newest = self.newest_order.load(Ordering::SeqCst);
+            if newest > 0 {
+                use agentstudio_gateway_contract::session_read_wire::{
+                    PageSelector, StartAgainReason,
+                };
+                let end = match args.selector {
+                    PageSelector::OlderThan { before, .. } => {
+                        if self.expire_pin.load(Ordering::SeqCst) {
+                            return Ok(ReadPageReply::StartAgain {
+                                target: args.target,
+                                reason: StartAgainReason::PinExpired,
+                            });
+                        }
+                        usize::try_from(before.0).unwrap() - 1
+                    }
+                    PageSelector::Newest
+                    | PageSelector::Around { .. }
+                    | PageSelector::NewestThroughHit { .. } => newest,
+                };
+                let start = end.saturating_sub(1).max(1);
+                page["messages"] = (start..=end)
+                    .map(|order| {
+                        json!({"items":[{
+                            "id":format!("m{order}"), "order":order.to_string(), "firstSeenAtMs":10,
+                            "body":{"kind":"user","body":{"kind":"message","sender":"reader",
+                                "text":{"text":"row","cut":false}}}
+                        }]})
+                    })
+                    .collect();
+                if start > 1 {
+                    page["older"] = json!({"kind":"more","from":start.to_string()});
+                }
+            }
             Ok(ReadPageReply::Ok {
                 target: args.target,
                 page: serde_json::from_value(page).unwrap(),
@@ -132,12 +176,22 @@ impl GatewayBackendPort for Backend {
     ) -> BoxFuture<'_, Result<SessionFocusResult, BackendError>> {
         self.focus_calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
+            self.focus_numbers.lock().unwrap().push(args.switch_number);
+            if self.fail_focus.load(Ordering::SeqCst) {
+                return Err(offline());
+            }
+            if let Some(signal) = &self.release_focus {
+                signal.notified().await;
+            }
             if self.stall_focus.load(Ordering::SeqCst) {
                 return std::future::pending().await;
             }
+            let prior = self
+                .gateway_switch
+                .fetch_max(args.switch_number, Ordering::SeqCst);
             Ok(SessionFocusResult {
-                accepted: true,
-                current_switch_number: args.switch_number,
+                accepted: args.switch_number > prior && !self.reject_focus.load(Ordering::SeqCst),
+                current_switch_number: prior.max(args.switch_number),
             })
         })
     }
@@ -173,6 +227,11 @@ impl GatewayBackendPort for Backend {
         _args: SessionApprovalsArguments,
     ) -> BoxFuture<'_, Result<SessionApprovalsReply, BackendError>> {
         Box::pin(async move {
+            if self.approval_calls.fetch_add(1, Ordering::SeqCst) == 0
+                && let Some(release) = &self.first_approval_release
+            {
+                release.notified().await;
+            }
             let items = json!([
                 {
                     "kind":"providerApproval","requestId":"per_demo","title":"Read",

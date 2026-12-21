@@ -1,9 +1,262 @@
-use crate::relay_fixture::Fixture;
-use adapter_api::generated::SessionID;
+use crate::relay_fixture::{Fixture, target};
+use adapter_api::generated::{SessionID, SessionMessageInfo};
 use agentstudio_test_support::ManualLinkClock;
 use agstui_opencode_transport::{ProjectionStoreBridge, SwitchboardTransport};
 use agstui_projection::ProjectionLimits;
+use serde_json::{Value, json};
 use std::sync::{Arc, atomic::Ordering};
+
+fn transcript_message(number: usize, position: usize) -> Value {
+    let order = position.to_string();
+    let text = json!({"text":format!("row {number}"),"cut":false});
+    let body = if number.is_multiple_of(2) {
+        json!({
+            "kind":"assistant", "group":{"id":format!("g{number}"),"order":order},
+            "body":{"kind":"message","text":text}
+        })
+    } else {
+        json!({"kind":"user","body":{"kind":"message","sender":"reader","text":text}})
+    };
+    json!({"items":[{
+        "id":format!("m{number}"),"order":order,"firstSeenAtMs":10,"body":body
+    }]})
+}
+
+#[tokio::test]
+async fn mixed_transcript_returns_from_message_400_to_the_live_tail_at_520() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            // Preserve the relay's 100-position pin boundaries, placing 60 messages
+            // in each range (40 in the oldest) for a 520-message transcript.
+            let fixture = Fixture::with_reply_edit(|reply| {
+                let Some(page) = reply.get_mut("page") else {
+                    return;
+                };
+                let boundary = page["older"]["from"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                let last = 520 - (4901 - boundary) / 100 * 60;
+                let first = last.saturating_sub(59).max(1);
+                if first == 1 {
+                    page["older"] = json!({"kind":"exhausted"});
+                }
+                if last < 520 {
+                    page["newer"]["from"] = json!((boundary + last - first).to_string());
+                }
+                page["messages"] = (first..=last)
+                    .map(|n| transcript_message(n, boundary + n - first))
+                    .collect();
+            })
+            .await;
+            let transport = Arc::new(
+                SwitchboardTransport::new(
+                    fixture.backend.clone(),
+                    Arc::new(ManualLinkClock::new()),
+                    Arc::new(|| panic!("unexpected command")),
+                    ProjectionLimits::default(),
+                )
+                .unwrap(),
+            );
+            let mut bridge = ProjectionStoreBridge::local(transport.clone()).unwrap();
+            bridge
+                .data()
+                .client()
+                .session_list(&Default::default())
+                .await
+                .unwrap();
+            let id = SessionID::from("ses_one");
+            bridge.open(id.clone()).await.unwrap();
+            for _ in 0..8 {
+                bridge.older(0..20).await.unwrap();
+            }
+            assert_eq!(transport.with_projection(|p| p.newer_trimmed()), Some(true));
+            bridge.data().read(|state| {
+                assert!(state.has_newer_messages(&id));
+                let rows = state.messages(&id);
+                assert_eq!(rows.len(), 400);
+                assert_eq!(rows.last().unwrap().id(), "saved:book:group:g400");
+                // An unsettled row in the prefix would trigger a per-message
+                // refresh even if the declared 404 let the head read finish.
+                let mut assistants = 0;
+                for row in rows {
+                    if let SessionMessageInfo::Assistant(answer) = row {
+                        assert_eq!(answer.time.completed, Some(0.0));
+                        assistants += 1;
+                    }
+                }
+                assert_eq!(assistants, 200);
+            });
+            let keep = opencode_store::Keep {
+                oldest: "saved:book:item:m381".into(),
+                newest: "saved:book:group:g400".into(),
+            };
+            assert!(
+                bridge
+                    .data()
+                    .message_window(&id, opencode_store::Window::Newer, Some(keep))
+                    .await
+                    .unwrap()
+            );
+            bridge.data().message_sync(&id).await.unwrap();
+            assert_eq!(fixture.pages.load(Ordering::SeqCst), 12);
+            assert_eq!(
+                transport.with_projection(|p| p.newer_trimmed()),
+                Some(false)
+            );
+            bridge.data().read(|state| {
+                assert!(!state.has_newer_messages(&id));
+                let rows = state.messages(&id);
+                assert_eq!(rows.last().unwrap().id(), "saved:book:group:g520");
+                assert_eq!(rows.len(), 520);
+                for (n, row) in (1..=520).zip(rows) {
+                    let expected = if n % 2 == 0 {
+                        format!("saved:book:group:g{n}")
+                    } else {
+                        format!("saved:book:item:m{n}")
+                    };
+                    assert_eq!(row.id(), expected);
+                }
+            });
+            drop(bridge);
+            drop(transport);
+            fixture.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn relay_rejects_replaced_pins_and_skipped_positions() {
+    use agentstudio_gateway_contract::session_read_wire::{
+        DecimalPosition, PageSelector, ReadPageArguments, ReadPageReply, StartAgainReason,
+    };
+    use agstui_driving_core::GatewayBackendPort;
+    let fixture = Fixture::start().await;
+    let read = |selector| {
+        fixture.backend.read_page(ReadPageArguments {
+            target: target("ses_one"),
+            selector,
+            message_limit: 100,
+            max_bytes: 409600,
+        })
+    };
+    for expected in ["pin-1", "pin-2"] {
+        let ReadPageReply::Ok { page, .. } = read(PageSelector::Newest).await.unwrap() else {
+            panic!("missing newest page")
+        };
+        assert_eq!(page.pin_id, expected);
+    }
+    for (pin_id, before) in [("pin-1", 4901), ("pin-2", 4801)] {
+        let reply = read(PageSelector::OlderThan {
+            pin_id: pin_id.into(),
+            before: DecimalPosition(before),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            reply,
+            ReadPageReply::StartAgain {
+                target: target("ses_one"),
+                reason: StartAgainReason::PinExpired
+            }
+        );
+    }
+    fixture.shutdown().await;
+}
+
+fn assert_window(bridge: &ProjectionStoreBridge, id: &SessionID, first: usize, last: usize) {
+    bridge.data().read(|state| {
+        let rows = state.messages(id);
+        assert_eq!(rows.len(), last - first + 1);
+        for (offset, row) in rows.iter().enumerate() {
+            assert_eq!(row.id(), format!("saved:book:item:m{}", first + offset));
+        }
+    });
+}
+
+#[tokio::test]
+async fn newer_window_after_trim_returns_to_tail_and_can_page_older_again() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let fixture = Fixture::start().await;
+            let transport = Arc::new(
+                SwitchboardTransport::new(
+                    fixture.backend.clone(),
+                    Arc::new(ManualLinkClock::new()),
+                    Arc::new(|| panic!("unexpected command")),
+                    ProjectionLimits::new(400, 4 * 1024 * 1024, 100, 400 * 1024, 600, 256 * 1024)
+                        .unwrap(),
+                )
+                .unwrap(),
+            );
+            let mut bridge = ProjectionStoreBridge::local(transport.clone()).unwrap();
+            bridge
+                .data()
+                .client()
+                .session_list(&Default::default())
+                .await
+                .unwrap();
+            let id = SessionID::from("ses_one");
+            bridge.open(id.clone()).await.unwrap();
+            for _ in 0..6 {
+                bridge.older(0..20).await.unwrap();
+            }
+            assert_window(&bridge, &id, 4301, 4700);
+            assert!(bridge.data().state().has_newer_messages(&id));
+            assert_eq!(transport.with_projection(|p| p.newer_trimmed()), Some(true));
+            let keep = opencode_store::Keep {
+                oldest: "saved:book:item:m4681".into(),
+                newest: "saved:book:item:m4700".into(),
+            };
+            assert!(
+                bridge
+                    .data()
+                    .message_window(&id, opencode_store::Window::Newer, Some(keep))
+                    .await
+                    .unwrap()
+            );
+            // Join the head read scheduled by follow_tail.
+            bridge.data().message_sync(&id).await.unwrap();
+            assert_eq!(
+                transport.with_projection(|p| p.newer_trimmed()),
+                Some(false)
+            );
+            assert!(!bridge.data().state().has_newer_messages(&id));
+            assert_window(&bridge, &id, 4301, 5000);
+            assert_eq!(
+                bridge.data().state().older_messages(&id),
+                Some(("1-1-7", false))
+            );
+            let reads = fixture.pages.load(Ordering::SeqCst);
+            assert_eq!(reads, 11);
+            bridge.older(0..20).await.unwrap();
+            assert_eq!(fixture.pages.load(Ordering::SeqCst), reads + 4);
+            assert_window(&bridge, &id, 4201, 4600);
+            bridge.older(0..20).await.unwrap();
+            assert_eq!(fixture.pages.load(Ordering::SeqCst), reads + 5);
+            assert_window(&bridge, &id, 4101, 4500);
+            assert!(bridge.data().state().has_newer_messages(&id));
+            let keep = opencode_store::Keep {
+                oldest: "saved:book:item:m4481".into(),
+                newest: "saved:book:item:m4500".into(),
+            };
+            assert!(
+                bridge
+                    .data()
+                    .message_window(&id, opencode_store::Window::Newer, Some(keep))
+                    .await
+                    .unwrap()
+            );
+            bridge.data().message_sync(&id).await.unwrap();
+            assert!(!bridge.data().state().has_newer_messages(&id));
+            assert_window(&bridge, &id, 4601, 5000);
+            drop(bridge);
+            drop(transport);
+            fixture.shutdown().await;
+        })
+        .await;
+}
 
 #[tokio::test]
 async fn fifty_pages_are_contiguous_bounded_and_evicted_on_switch() {

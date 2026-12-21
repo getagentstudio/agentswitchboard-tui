@@ -9,7 +9,6 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   writeFileSync,
@@ -18,9 +17,22 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { cargoArgs } from "../cargo-command.ts";
-import { buildSignedRelay, buildSignedUi, command, relayId, sign } from "./launcher-artifacts.ts";
+import {
+  buildSignedRelay,
+  buildSignedUi,
+  command,
+  relayId,
+  rootTarget,
+  sign,
+} from "./launcher-artifacts.ts";
 import { findDeveloperIdHash } from "./stage1-signing.ts";
-import { appTrace, executable, TerminalHarness, until, verifySocket, type Terminal } from "./fixture-terminal.ts";
+import {
+  executable,
+  TerminalHarness,
+  until,
+  verifySocket,
+  type Terminal,
+} from "./fixture-terminal.ts";
 
 function parameter(name: string): string {
   const value = process.env[name];
@@ -41,51 +53,44 @@ async function refuseBun(path: string): Promise<void> {
     socket.on("error", (error: NodeJS.ErrnoException) => {
       if (!connected || !["ECONNRESET", "EPIPE"].includes(error.code ?? "")) reject(error);
     });
-    socket.once("close", () => (connected ? resolve() : reject(new Error("connection never reached gateway"))));
+    socket.once("close", () =>
+      connected ? resolve() : reject(new Error("connection never reached gateway")),
+    );
   });
 }
 
 function privateDirectory(path: string): void {
   const info = lstatSync(path);
-  assert(info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700, path);
+  assert(
+    info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700,
+    path,
+  );
 }
 
 function plantAncestor(home: string): void {
   mkdirSync(home, { mode: 0o700 });
   mkdirSync(join(home, ".git"));
-  const directory = join(home, ".opencode/plugins/planted");
-  mkdirSync(directory, { recursive: true });
   const marker = JSON.stringify(join(home, "plugin-ran"));
-  writeFileSync(
-    join(directory, "tui.tsx"),
-    'import {writeFileSync} from "node:fs"; writeFileSync(' +
-      marker +
-      ', "imported"); export default { id: "planted", setup() {} };',
-  );
+  for (const parent of [".opencode", ".config/opencode"]) {
+    const directory = join(home, parent, "plugins/planted");
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(
+      join(directory, "tui.tsx"),
+      `import {writeFileSync} from "node:fs"; writeFileSync(${marker}, "imported"); export default { id: "planted", setup() {} };`,
+    );
+  }
 }
 
-function checkProfile(home: string, pane: Terminal): void {
-  const trace = appTrace(pane);
-  const profile = trace.find((event) => event.kind === "profile")?.root;
-  assert(typeof profile === "string");
-  let parent = home;
-  for (const name of [".cache", "agentswitchboard-tui", "profiles"]) {
-    parent = join(parent, name);
-    privateDirectory(parent);
-  }
-  assert.equal(dirname(profile), parent);
-  privateDirectory(profile);
-  assert(existsSync(join(profile, "config/opencode/plugins/planted/tui.tsx")));
-  assert(!existsSync(join(home, "plugin-ran")));
-  assert(!trace.some((event) => event.kind === "plugin-materialized"));
-  assert.deepEqual(
-    readdirSync(join(profile, "tmp"), { recursive: true, encoding: "utf8" }).filter((name) => /\.tsx?$/.test(name)),
-    [],
-  );
+function checkIsolation(home: string): void {
+  assert(!existsSync(join(home, "plugin-ran")), "planted plugin ran");
+  assert(!existsSync(join(home, ".cache", "agentswitchboard-tui")), "unexpected UI profile");
 }
 
 async function exercise(policy: string, socket: string): Promise<void> {
-  assert(/^\/(?:private\/)?tmp\/[^/]+\/gateway\.sock$/.test(socket), "expected isolated scene socket");
+  assert(
+    /^\/(?:private\/)?tmp\/[^/]+\/gateway\.sock$/.test(socket),
+    "expected isolated scene socket",
+  );
   verifySocket(socket);
   const root = parameter("PICKER_ROOT");
   const relay = parameter("PICKER_RELAY");
@@ -99,22 +104,30 @@ async function exercise(policy: string, socket: string): Promise<void> {
     return;
   }
   assert.equal(policy, "staged-pin");
-  const wrong = spawnSync(parameter("PICKER_WRONG_PIN"), [socket], { encoding: "utf8", timeout: 8000 });
+  const wrong = spawnSync(parameter("PICKER_WRONG_PIN"), [socket], {
+    encoding: "utf8",
+    timeout: 8000,
+  });
   assert.equal(wrong.status, 0, wrong.stderr);
   assert.equal(wrong.stdout.trim(), "relay-refused bytes=0");
   const app = executable(ui, parameter("PICKER_UI_SHA"));
   const harness = new TerminalHarness(app, dirname(socket), join(root, "screens"));
   const panes: { home: string; pane: Terminal }[] = [];
-  const waitForPage = async (pane: Terminal, id: string, endpoint: string): Promise<void> => {
-    await until("attached " + id, () => {
-      const trace = appTrace(pane);
-      return trace.some((row) => row.kind === "picker-attached" && row.sessionId === id && row.endpoint === endpoint) &&
-        trace.some(
-          (row) => row.kind === "page-served" && row.sessionId === id && row.status === 200 && Number(row.rows) > 0,
-        )
-        ? true
+  const picker = "Sessions  F6";
+  const waitForPage = async (pane: Terminal, session: "s-forty" | "s-quiet"): Promise<void> => {
+    const last = session === "s-forty" ? 40 : 3;
+    const title = session === "s-forty" ? "parser fix" : "release notes";
+    const screen = await until(`attached ${session}`, () => {
+      const frame = harness.screen(pane);
+      return !frame.includes(picker) &&
+        frame.includes(title) &&
+        frame.includes(`message ${last}`) &&
+        (last === 40 || !frame.includes("message 40"))
+        ? frame
         : undefined;
     });
+    assert(harness.usingAltScreen(pane));
+    harness.save(`${pane.name}-${session}.txt`, screen);
   };
   try {
     for (const name of ["left", "right"]) {
@@ -122,41 +135,39 @@ async function exercise(policy: string, socket: string): Promise<void> {
       plantAncestor(home);
       const pane = harness.launchRelay(name, relay, socket, home);
       panes.push({ home, pane });
-      await harness.visible(
-        pane,
-        "picker",
-        "Switchboard sessions",
-        "claude-local",
-        "parser fix",
-        "antigravity-local",
-        "release notes",
-      );
-      harness.verifyRunning(pane);
-      checkProfile(home, pane);
-      const trace = appTrace(pane);
-      assert(trace.some((row) => row.kind === "plugin-setup" && row.sessions === 2));
-      assert.deepEqual(
-        trace.filter((row) => row.kind === "gateway-request").map((row) => row.tool),
-        ["session_list"],
-      );
-      assert(!trace.some((row) => row.kind === "session-registered"));
+      await harness.visible(pane, "picker", picker, "parser fix", "release notes");
+      assert(harness.usingAltScreen(pane));
+      checkIsolation(home);
     }
     const [left, right] = panes;
     assert(left && right);
     harness.sendKeys(left.pane, "Enter");
-    await waitForPage(left.pane, "s-forty", "claude-local");
+    await waitForPage(left.pane, "s-forty");
     harness.sendKeys(left.pane, "F6");
-    await harness.visible(left.pane, "switch", "Switchboard sessions");
-    harness.sendKeys(left.pane, "Down", "Enter");
-    await waitForPage(left.pane, "s-quiet", "antigravity-local");
+    await harness.visible(left.pane, "switch", picker, "parser fix", "release notes");
+    harness.sendKeys(left.pane, "Down");
+    await harness.visible(left.pane, "selected", "> release notes");
+    harness.sendKeys(left.pane, "Enter");
+    await waitForPage(left.pane, "s-quiet");
     harness.sendKeys(right.pane, "Enter");
-    await waitForPage(right.pane, "s-forty", "claude-local");
+    await waitForPage(right.pane, "s-forty");
     for (const { home, pane } of panes) {
-      harness.verifyRunning(pane);
-      checkProfile(home, pane);
+      assert(harness.usingAltScreen(pane));
+      checkIsolation(home);
       harness.save(pane.name + "-attached.txt", harness.screen(pane));
     }
-    writeFileSync(join(root, "panes.json"), JSON.stringify({ panes: 2, wrongPinBytes: 0, switched: true }));
+    writeFileSync(
+      join(root, "panes.json"),
+      JSON.stringify({
+        panes: 2,
+        wrongPinBytes: 0,
+        switched: true,
+        left: ["s-forty", "s-quiet"],
+        right: ["s-forty"],
+        plantedPluginRan: false,
+        profileCreated: false,
+      }),
+    );
   } finally {
     harness.stop();
   }
@@ -178,9 +189,17 @@ function run(output: string): void {
   ] as const) {
     command(
       "cargo",
-      cargoArgs(["build", "-p", "agentstudio-gateway", "--locked", "--bin", "agentstudio-gateway", ...flags]),
+      cargoArgs([
+        "build",
+        "-p",
+        "agentstudio-gateway",
+        "--locked",
+        "--bin",
+        "agentstudio-gateway",
+        ...flags,
+      ]),
     );
-    copyFileSync("target/debug/agentstudio-gateway", path);
+    copyFileSync(join(rootTarget, "debug/agentstudio-gateway"), path);
     sign(path, identity, "dev.shravansunder.agentstudio-gateway.debug");
   }
   const path = join(root, "refused.sock");
@@ -192,7 +211,10 @@ function run(output: string): void {
   ] as const) {
     const result = spawnSync(gateway, [flag, argument], { encoding: "utf8", timeout: 8000 });
     assert.equal(result.status, 1);
-    assert(result.stderr.includes("gateway-build staged=none") && result.stderr.includes(reason), result.stderr);
+    assert(
+      result.stderr.includes("gateway-build staged=none") && result.stderr.includes(reason),
+      result.stderr,
+    );
     assert(!result.stderr.includes("gateway-ready") && !existsSync(path));
   }
   const ui = buildSignedUi(root, identity);
@@ -208,9 +230,13 @@ function run(output: string): void {
     timeout: 8000,
   });
   assert.equal(invalid.status, 1);
-  assert.match(invalid.stderr, /extra-plugin/);
-  const digest = (path: string): string => new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex");
-  const artifacts = [gateway, staged, relay.path, wrong, ui.path].map((path) => ({ path, sha256: digest(path) }));
+  assert.match(invalid.stderr, /agstui-ui: invalid argument or UUIDv7/);
+  const digest = (path: string): string =>
+    new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex");
+  const artifacts = [gateway, staged, relay.path, wrong, ui.path].map((path) => ({
+    path,
+    sha256: digest(path),
+  }));
   const env = {
     ...process.env,
     AGENTSTUDIO_GATEWAY_STAGED_BIN: staged,
@@ -242,7 +268,8 @@ function run(output: string): void {
     ]),
     { env },
   );
-  for (const artifact of artifacts) assert.equal(digest(artifact.path), artifact.sha256, artifact.path);
+  for (const artifact of artifacts)
+    assert.equal(digest(artifact.path), artifact.sha256, artifact.path);
   writeFileSync(join(root, "chain.log"), result.stdout + result.stderr);
   assert(existsSync(join(root, "launcher-only.json")) && existsSync(join(root, "panes.json")));
   writeFileSync(
@@ -268,4 +295,5 @@ const [flag, value, socket] = process.argv.slice(2);
 if (flag === "--exercise" && value && socket) await exercise(value, socket);
 else if (flag === "--out" && value) run(value);
 else if (!flag) run(join(mkdtempSync(join(tmpdir(), "p2-1-")), "evidence"));
-else throw new Error("Usage: verify-p2-1-launcher-gateway-chain.ts [--out <new absolute directory>]");
+else
+  throw new Error("Usage: verify-p2-1-launcher-gateway-chain.ts [--out <new absolute directory>]");

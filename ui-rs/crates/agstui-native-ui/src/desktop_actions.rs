@@ -1,3 +1,4 @@
+use adapter_api::generated::SessionMessageInfo;
 use agentstudio_gateway_contract::{
     local_approval_wire::GatewayApprovalAnswer, session_contract::SessionRef,
 };
@@ -7,7 +8,10 @@ use agstui_opencode_transport::{SearchJump, SwitchboardTransport};
 use agstui_switchboard_plugin::{
     PluginAction, PluginHandle, ScreenSnapshot, SwitchboardPluginState,
 };
-use opencode_tui::{Route, Tui};
+use opencode_tui::{
+    Route, Tui,
+    routes::session::messages::list::{Part, RowKey, ScrollAnchor},
+};
 use opentui::app::App;
 use opentui::keymap::Disposer;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -276,18 +280,56 @@ fn jump(
 }
 fn reload(
     tui: &Tui,
-    transport: &SwitchboardTransport,
+    transport: &Arc<SwitchboardTransport>,
     target: &SessionRef,
     hit: Option<SearchJump>,
     handle: PluginHandle,
 ) {
-    if transport.set_jump(target, hit) {
-        let id = target.session_id.clone().into();
-        tui.data.evict_session(&id);
-        // Command enablement is evaluated by the plugin's wake handler.
-        // The store redraw alone cannot enable Jump to latest after a search.
-        tui.app.spawn(tui.data.message_sync(&id), move |_, _| {
-            handle.state().refresh()
-        });
+    let item_id = hit.as_ref().map(|jump| match jump {
+        SearchJump::Around(hit) | SearchJump::NewestThroughHit(hit) => hit.item_id.clone(),
+    });
+    if !transport.set_jump(target, hit) {
+        return;
     }
+    let weak = tui.weak();
+    let route = tui.route();
+    let transport = Arc::clone(transport);
+    let target = target.clone();
+    let id = target.session_id.clone().into();
+    tui.data.evict_session(&id);
+    tui.app.spawn(tui.data.message_sync(&id), move |_, result| {
+        handle.state().refresh();
+        let Some(tui) = weak.upgrade() else { return };
+        if result.is_err() || !Rc::ptr_eq(&route, &tui.route()) {
+            return;
+        }
+        let anchor = if let Some(item_id) = item_id {
+            let Some(message) = transport.message_stable_id_for_item(&target, &item_id) else {
+                return;
+            };
+            let Some(row) = tui.data.read(|state| {
+                let key = state.transcript(&id)?.key(&message)?;
+                Some(match state.message(&id, &message)? {
+                    SessionMessageInfo::Assistant(_) => RowKey::Part(key, Part::Text(0)),
+                    _ => RowKey::Message(key),
+                })
+            }) else {
+                return;
+            };
+            Some(ScrollAnchor {
+                message,
+                row,
+                screen_y: 2.0,
+                slack: 0.0,
+            })
+        } else {
+            None
+        };
+        tui.tabs
+            .set_scroll_anchor(&tui, id.as_str(), anchor.clone());
+        tui.navigate(Route::Session { id: id.clone() });
+        // Dropping the old view can save its viewport over the requested one.
+        // The new view reads the anchor after its first sync.
+        tui.tabs.set_scroll_anchor(&tui, id.as_str(), anchor);
+    });
 }

@@ -2,10 +2,10 @@
 
 Status: draft (not yet driven)
 
-Hosted Central remains unverified. The direct PTY driver, isolated staging
-identity, release build evidence and live red/green calibration are still open.
-Until they are available, report each gap against the declared target. This
-recipe grants no access to staging or production.
+Hosted Central remains unverified. Isolated staging identity, release build
+evidence and live red/green calibration are still open. Until they are
+available, report each gap against the declared target. This recipe grants no
+access to staging or production.
 
 ## Isolate staging before starting a broker
 
@@ -53,10 +53,11 @@ the tree. Require zero `fixture-gateway`, zero `fixture-broker` and zero
 `staged-*` features across the release binaries.
 
 `staged=none` alone misses both independent fixture features
-(`crates/agentstudio-gateway/Cargo.toml:11-17`).
-`scripts/verification/tui/signed-binary-gate.ts:38` builds with
-`--features fixture-gateway`, yet the resulting gateway can print
-`staged=none` (`crates/agentstudio-gateway/src/main.rs:162-170`).
+(`crates/agentstudio-gateway/Cargo.toml:11-17`); a `fixture-gateway` build can
+still print `staged=none` (`crates/agentstudio-gateway/src/main.rs:162-170`).
+`scripts/verification/tui/signed-binary-gate.ts` verifies release gateway
+provenance (`assertReleaseFeatureTreeClean` and `probeFixtureModeRefused`)
+directly on the release binary without building a fixture binary.
 
 1. Before launch, run `codesign --verify --strict --verbose=2` and inspect
    `codesign -dvvv` for each artifact. Require Developer ID, team `974QD84WVC`
@@ -71,11 +72,10 @@ the tree. Require zero `fixture-gateway`, zero `fixture-broker` and zero
 
 ## Drive the compiled screen
 
-The Rust `portable-pty` driver is pending the planned direct-PTY harness
-deliverable (`TUI-RS-DEL-2`). Drive the compiled binary directly at the PTY
-byte boundary for the TypeScript frontend (`apps/agentswitchboard-tui`) and
-the planned native Rust frontend (`packages/cli-rs` / `opencode-tui`).
-Use zero `tmux` anywhere. Neither `@xterm/headless` nor `kitty` qualifies.
+Use the active Bun native PTY driver
+(`scripts/verification/tui/wterm-pty-session.ts`) to drive the compiled native
+Rust `agstui` + `agstui-ui` binaries directly at the PTY byte boundary with
+zero `tmux` anywhere. Neither `@xterm/headless` nor `kitty` qualifies.
 
 Use `@wterm/core`, `@wterm/ghostty` and `@wterm/dom` at `0.6.1` for flush box
 drawing (#311), dark/light theme queries (`CSI ? 996 n`, #277) and reflow

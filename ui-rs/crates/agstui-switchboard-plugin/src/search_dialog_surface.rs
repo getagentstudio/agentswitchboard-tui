@@ -55,7 +55,7 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
     }
     if latest {
         rows.push(
-            grid.row("latest", "Jump to latest  Ctrl+L", true)
+            grid.row("latest", "Reload live tail  Ctrl+L", true)
                 .on_click(Click::new(Action::command(LATEST))),
         );
     }

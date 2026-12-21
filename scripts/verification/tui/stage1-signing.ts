@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
 import { must } from "./fixture-terminal.ts";
 
 const developerIdTeam = "974QD84WVC";
@@ -23,7 +22,10 @@ export interface SigningRecord {
 }
 
 /** Verify the executable's signature and require the Developer ID team (and identifier, when given). */
-export function requireQualifiedSignature(path: string, expectedIdentifier?: string): SigningRecord {
+export function requireQualifiedSignature(
+  path: string,
+  expectedIdentifier?: string,
+): SigningRecord {
   const verify = spawnSync("codesign", ["--verify", "--strict", path], { encoding: "utf8" });
   must(verify.status === 0, `codesign verify failed for ${path}: ${verify.stderr}`);
   const shown = spawnSync("codesign", ["-dv", path], { encoding: "utf8" });
@@ -72,24 +74,22 @@ export function signBinary(
   );
   // Match the Cargo debug runner. Local fixture signing must work offline.
   const options = ["--options", "runtime", "--timestamp=none"];
-  const plist = identifier === "dev.shravansunder.agstui-ui.debug" ? `${path}.entitlements.plist` : undefined;
-  try {
-    if (plist) {
-      writeFileSync(
-        plist,
-        '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>',
-        { mode: 0o600 },
-      );
-      options.push("--entitlements", plist);
-    }
-    const signed = spawnSync(
-      "codesign",
-      ["--force", "--sign", identity, "--identifier", identifier, ...options, path],
-      { encoding: "utf8" },
-    );
-    must(signed.status === 0, `codesign failed for ${path}: ${signed.stderr}`);
-  } finally {
-    if (plist) rmSync(plist, { force: true });
+  const signed = spawnSync(
+    "codesign",
+    ["--force", "--sign", identity, "--identifier", identifier, ...options, path],
+    { encoding: "utf8" },
+  );
+  must(signed.status === 0, `codesign failed for ${path}: ${signed.stderr}`);
+  const entitlements = spawnSync("codesign", ["-d", "--entitlements", "-", "--xml", path], {
+    encoding: "utf8",
+  });
+  must(entitlements.status === 0, "Cannot inspect signed entitlements");
+  if (entitlements.stdout.trim()) {
+    const plist = spawnSync("plutil", ["-convert", "json", "-o", "-", "-"], {
+      input: entitlements.stdout,
+      encoding: "utf8",
+    });
+    must(plist.status === 0 && plist.stdout.trim() === "{}", "Expected empty entitlements");
   }
   return requireQualifiedSignature(path, identifier);
 }

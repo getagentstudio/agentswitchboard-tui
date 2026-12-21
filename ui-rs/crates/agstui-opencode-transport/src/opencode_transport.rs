@@ -6,7 +6,7 @@ use adapter_api::{
 use agentstudio_gateway_contract::{
     session_contract::SessionRef,
     session_list_wire::{ListedSession, SessionListArguments},
-    session_read_wire::SearchHitRef,
+    session_read_wire::{DecimalPosition, SearchHitRef},
 };
 use agentstudio_link_core::LinkClock;
 use agstui_driving_core::{
@@ -15,6 +15,7 @@ use agstui_driving_core::{
 use agstui_projection::{ProjectionLimits, SanitizedText, SessionProjection};
 use bytes::Bytes;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
@@ -30,6 +31,8 @@ pub(crate) struct Attachment {
     pub target: SessionRef,
     pub projection: SessionProjection,
     pub cursor: Option<String>,
+    pub newer_cursors: VecDeque<String>,
+    pub older_cursors: VecDeque<(String, DecimalPosition)>,
     pub jump: Option<SearchJump>,
 }
 
@@ -38,6 +41,7 @@ pub(crate) struct Screen {
     pub core: DrivingCore,
     pub attachment: Option<Attachment>,
     pub generation: u64,
+    pub focus_revision: Arc<()>,
     pub focused: Option<SessionRef>,
 }
 
@@ -54,6 +58,7 @@ pub struct SwitchboardTransport {
     pub(crate) events: broadcast::Sender<Bytes>,
     pub(crate) attached: watch::Sender<Option<(u64, SessionRef)>>,
     pub(crate) follow: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) approval_refresh: Arc<tokio::sync::Mutex<()>>,
     session_navigation: Arc<tokio::sync::Mutex<()>>,
     initial_workspace_filter: Option<String>,
     serial: Arc<AtomicU64>,
@@ -88,6 +93,7 @@ impl SwitchboardTransport {
             events: broadcast::channel(64).0,
             attached: watch::channel(None).0,
             follow: Arc::default(),
+            approval_refresh: Arc::default(),
             session_navigation: Arc::default(),
             initial_workspace_filter: None,
             serial: Arc::default(),
@@ -266,7 +272,8 @@ impl SwitchboardTransport {
 
     async fn focus(&self, id: &str) -> Reply {
         let (target, session) = self.listed(id)?;
-        let effect = {
+        const MAX_FOCUS_CATCHUP: usize = 3;
+        let mut effect = {
             let mut state = self.lock();
             // Reopening an accepted session must not hide its approvals.
             if state.focused.as_ref() == Some(&target)
@@ -282,37 +289,59 @@ impl SwitchboardTransport {
                 })
                 .pop()
         };
-        let Some(DriveEffect::FocusSession { arguments, budget }) = effect else {
-            return Err(refusal(409, "focus rejected"));
-        };
-        let switch_number = arguments.switch_number;
-        let result = run_with_budget(
-            self.clock.as_ref(),
-            budget,
-            self.backend.focus_session(arguments),
-        )
-        .await;
-        let accepted = result
-            .as_ref()
-            .is_ok_and(|r| r.accepted && r.current_switch_number == switch_number);
-        self.update_screen(|state| {
+        for attempt in 0..MAX_FOCUS_CATCHUP {
+            let Some(DriveEffect::FocusSession { arguments, budget }) = effect else {
+                return Err(refusal(409, "focus unavailable"));
+            };
+            let switch_number = arguments.switch_number;
+            let result = run_with_budget(
+                self.clock.as_ref(),
+                budget,
+                self.backend.focus_session(arguments),
+            )
+            .await
+            .map_err(|error| error.to_string());
+            let mut state = self.lock();
             state.core.apply(DriveEvent::FocusAnswered {
                 switch_number,
-                result: result.map_err(|e| e.to_string()),
+                result: result.clone(),
             });
-            let current = matches!(
-                state.core.focus_result(),
-                Some(Ok(reply)) if reply.current_switch_number == switch_number
-            );
-            if !accepted || !current || state.core.active_focus() != Some(&target) {
+            if state.core.active_focus() != Some(&target)
+                || state.core.focus_result() != Some(&result)
+            {
                 return Err(refusal(409, "focus unavailable"));
             }
-            if state.focused.as_ref() != Some(&target) {
-                self.detach_locked(state);
-                state.focused = Some(target);
+            match result {
+                Ok(reply) if reply.accepted && reply.current_switch_number == switch_number => {
+                    if state.focused.as_ref() != Some(&target) {
+                        self.detach_locked(&mut state);
+                        state.focused = Some(target);
+                    }
+                    drop(state);
+                    self.notify_change();
+                    return Ok(json_response(200, json!({"data":session_info(&session)})));
+                }
+                // Another pane can advance the gateway's counter between attempts.
+                Ok(reply)
+                    if !reply.accepted
+                        && reply.current_switch_number >= switch_number
+                        && attempt + 1 < MAX_FOCUS_CATCHUP =>
+                {
+                    effect = state
+                        .core
+                        .apply(DriveEvent::FocusSession {
+                            target: target.clone(),
+                        })
+                        .pop();
+                }
+                _ => {
+                    drop(state);
+                    self.notify_change();
+                    return Err(refusal(409, "focus unavailable"));
+                }
             }
-            Ok(json_response(200, json!({"data":session_info(&session)})))
-        })
+        }
+        Err(refusal(409, "focus unavailable"))
     }
 
     async fn dispatch(&self, request: Request) -> Reply {

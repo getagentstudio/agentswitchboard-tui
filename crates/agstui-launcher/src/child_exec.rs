@@ -15,9 +15,9 @@ pub fn spawn_ui_and_relay(args: Vec<OsString>, clock: impl Fn() -> Duration) -> 
             "dev.shravansunder.agstui-ui"
         },
         team_id: "974QD84WVC",
-        require_empty_entitlements: false,
+        require_empty_entitlements: true,
         require_hardened_runtime: true,
-        allowed_entitlements: &["com.apple.security.cs.allow-jit"],
+        allowed_entitlements: &[],
         allowed_cdhashes: None,
     };
     let hash = verify_executable_on_disk(&ui, &policy).map_err(io::Error::other)?;

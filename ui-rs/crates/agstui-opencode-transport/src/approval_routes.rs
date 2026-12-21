@@ -12,26 +12,36 @@ use agstui_driving_core::{
     ApprovalListState, DecisionKey, DriveEffect, DriveEvent, run_with_budget,
 };
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 impl SwitchboardTransport {
     pub(crate) async fn approvals(&self, form: bool) -> Reply {
+        // A queued read belongs to the original focus, even across a detach and reopen.
+        let revision = self.lock().focus_revision.clone();
+        let _refresh = self.approval_refresh.lock().await;
         let mut data = Vec::new();
-        let target = self.lock().focused.clone();
-        if let Some(target) = target {
+        let refresh = {
+            let mut state = self.lock();
+            if !Arc::ptr_eq(&revision, &state.focus_revision) {
+                return Err(refusal(409, "session changed"));
+            }
+            state.focused.clone().map(|target| {
+                state
+                    .core
+                    .apply(DriveEvent::RefreshApprovals { target })
+                    .pop()
+            })
+        };
+        if let Some(effect) = refresh {
             let Some(DriveEffect::ListApprovals {
                 arguments,
                 budget,
                 generation,
-            }) = self
-                .lock()
-                .core
-                .apply(DriveEvent::RefreshApprovals {
-                    target: target.clone(),
-                })
-                .pop()
+            }) = effect
             else {
                 return Err(refusal(409, "refresh rejected"));
             };
+            let target = arguments.target.clone();
             let response = run_with_budget(
                 self.clock.as_ref(),
                 budget,
@@ -51,10 +61,12 @@ impl SwitchboardTransport {
                 },
             };
             self.update_screen(|state| {
-                state.core.apply(event);
-                if state.focused.as_ref() != Some(&target) {
+                if !Arc::ptr_eq(&revision, &state.focus_revision)
+                    || state.focused.as_ref() != Some(&target)
+                {
                     return Err(refusal(409, "session changed"));
                 }
+                state.core.apply(event);
                 let Some(ApprovalListState::Ready {
                     items,
                     generation: current,

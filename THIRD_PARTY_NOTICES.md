@@ -3,37 +3,28 @@
 ## OpenCode
 
 Copyright (c) 2025 opencode. Distributed under the
-[MIT License](https://github.com/anomalyco/opencode/blob/521ceac004e59fbbfca0929596107cd8430f2b26/LICENSE).
+[MIT License](https://github.com/anomalyco/opencode/blob/224ee6e2b793f63aec5e52a31f3a96ae7349a738/LICENSE).
 
 The `vendors/opencode` submodule declared in `.gitmodules` points to
-[anomalyco/opencode at 521ceac004e59fbbfca0929596107cd8430f2b26](https://github.com/anomalyco/opencode/tree/521ceac004e59fbbfca0929596107cd8430f2b26).
-The root `package.json` maps #opencode-tui, #opencode-client and
-#opencode-global to the upstream terminal UI, client and global utilities.
+[anomalyco/opencode at 224ee6e2b793f63aec5e52a31f3a96ae7349a738](https://github.com/anomalyco/opencode/tree/224ee6e2b793f63aec5e52a31f3a96ae7349a738).
+The native Rust UI workspace in `ui-rs/Cargo.toml` uses the unmodified
+upstream Rust crates in `vendors/opencode`.
 
-## Direct imports from OpenCode dependencies
+For release binaries, `scripts/tooling/generate-release-notices.ts` generates
+third-party notices, including those for the native OpenTUI library built by
+`scripts/tooling/build-opentui-novideo.ts`.
+The release checks in `scripts/tooling/verify-release-licenses.ts` verify
+those notices.
 
-Switchboard TUI also uses packages installed with the submodule. Preserve the
-license and copyright notices supplied with each package.
+## Verification harness dependencies
 
-- **solid-js** (MIT License, Copyright (c) 2016-2025 Ryan Carniato,
-  [solidjs/solid](https://github.com/solidjs/solid)) supplies the reactive
-  runtime imported in `apps/agentswitchboard-tui/src/plugins/switchboard-stage1/tui.tsx`,
-  resolved in `apps/agentswitchboard-tui/build.ts` and
-  `apps/agentswitchboard-tui/src/plugins/plugin-materializer.test.ts`, and
-  used by the verification harness in `scripts/verification/tui/v12-compiled-schedules.ts`.
-- **@opentui/solid** (MIT License, Copyright (c) 2025 opentui,
-  [anomalyco/opentui](https://github.com/anomalyco/opentui)) supplies the JSX runtime for
-  `apps/agentswitchboard-tui/src/plugins/switchboard-stage1/tui.tsx` and
-  the build transform used in `apps/agentswitchboard-tui/build.ts` and
-  `apps/agentswitchboard-tui/src/plugins/plugin-materializer.test.ts`.
-- **@opentui/keymap** (MIT License, Copyright (c) 2025 opentui,
-  [anomalyco/opentui](https://github.com/anomalyco/opentui)) supplies the test keymap and add-ons used in
-  `apps/agentswitchboard-tui/src/plugins/interrupt-key-layer.test.ts`.
-- **effect** (MIT License, Copyright (c) 2023 Effectful Technologies Inc,
-  [Effect-TS/effect](https://github.com/Effect-TS/effect)) provides the runtime used in
-  `packages/agentstudio-gateway-client/src/effect-runtime.ts`,
-  `apps/agentswitchboard-tui/src/opencode/render-attachment.ts`, and
-  `scripts/verification/tui/verify-stage1-local-gateway.ts`.
-- **@effect/platform-node** (MIT License, Copyright (c) 2023 Effectful Technologies Inc,
-  [Effect-TS/effect](https://github.com/Effect-TS/effect)) supplies the Node file system layer in
-  `apps/agentswitchboard-tui/src/opencode/render-attachment.ts`.
+The verification harness uses three packages declared in `package.json`.
+
+- **@wterm/core** (Apache License 2.0, [vercel-labs/wterm](https://github.com/vercel-labs/wterm))
+  supplies the headless terminal emulator core. The harness uses its cell,
+  cursor, row and theme types in `scripts/verification/tui/wterm-terminal-core.ts`.
+- **@wterm/dom** (Apache License 2.0, [vercel-labs/wterm](https://github.com/vercel-labs/wterm))
+  supplies the DOM terminal renderer used in `scripts/verification/tui/wterm-original-capture.ts`.
+- **@wterm/ghostty** (Apache License 2.0, [vercel-labs/wterm](https://github.com/vercel-labs/wterm))
+  supplies the libghostty-powered WebAssembly core that performs VT emulation
+  in `scripts/verification/tui/wterm-terminal-core.ts`.

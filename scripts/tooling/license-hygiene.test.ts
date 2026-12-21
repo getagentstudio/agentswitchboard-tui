@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { opencodeCommit } from "./generate-release-notices";
 
 const repoRoot = join(import.meta.dirname, "../..");
 const cla = "CLA.md";
@@ -113,13 +114,9 @@ ${patentGrant}
       break;
     case notices:
       if (!source.includes("## OpenCode")) issues.push("missing OpenCode");
-      for (const name of [
-        "solid-js",
-        "@opentui/solid",
-        "@opentui/keymap",
-        "effect",
-        "@effect/platform-node",
-      ]) {
+      if (!source.includes(opencodeCommit)) issues.push("missing OpenCode commit");
+      if (source.includes("521ceac004e5")) issues.push("stale OpenCode commit");
+      for (const name of ["@wterm/core", "@wterm/dom", "@wterm/ghostty"]) {
         if (!source.includes(`**${name}**`)) issues.push(`missing ${name}`);
       }
       for (const match of source.matchAll(/`([^`]+)`/g)) {
@@ -209,19 +206,28 @@ describe("contribution terms", () => {
 });
 
 describe("third-party notices", () => {
-  for (const name of [
-    "OpenCode",
-    "solid-js",
-    "@opentui/solid",
-    "@opentui/keymap",
-    "effect",
-    "@effect/platform-node",
-  ]) {
+  for (const name of ["OpenCode", "@wterm/core", "@wterm/dom", "@wterm/ghostty"]) {
     test(`requires a notice for ${name}`, () => {
       const label = name === "OpenCode" ? "## OpenCode" : `**${name}**`;
       rejectsChange(notices, (source) => source.replace(label, "removed"), `missing ${name}`);
     });
   }
+
+  test("requires the pinned OpenCode commit", () => {
+    rejectsChange(
+      notices,
+      (source) => source.replaceAll(opencodeCommit, ""),
+      "missing OpenCode commit",
+    );
+  });
+
+  test("rejects a stale OpenCode reference even when the current pin remains", () => {
+    rejectsChange(
+      notices,
+      (source) => source.replace(opencodeCommit, "521ceac004e5"),
+      "stale OpenCode commit",
+    );
+  });
 
   for (const path of [
     "missing.md",

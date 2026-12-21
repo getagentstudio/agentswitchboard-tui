@@ -34,7 +34,7 @@ fn search_rejects_late_results_and_jumps_to_the_selected_match() {
         Ok(serde_json::from_value(json!({"kind":"ok","hits":hits,"truncated":false})).unwrap()),
     );
     let rows = text(&fixture.view(NAME, (32, 24)));
-    assert!(!rows.contains("Jump to latest") && !rows.contains('\x1b'));
+    assert!(!rows.contains("Reload live tail") && !rows.contains('\x1b'));
     fixture.key(NAME, "down");
     fixture.key(NAME, "enter");
     assert!(
@@ -48,7 +48,7 @@ fn search_rejects_late_results_and_jumps_to_the_selected_match() {
         .as_mut()
         .unwrap()
         .newer_trimmed = true;
-    assert!(text(&fixture.view(NAME, (48, 12))).contains("Jump to latest"));
+    assert!(text(&fixture.view(NAME, (48, 12))).contains("Reload live tail  Ctrl+L"));
     fixture.key(NAME, "ctrl+o");
     assert!(
         matches!(fixture.actions.try_recv(),Ok(PluginAction::NewestThroughHit{hit,..}) if hit.item_id=="two")

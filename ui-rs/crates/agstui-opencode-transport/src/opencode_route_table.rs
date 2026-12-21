@@ -3,10 +3,15 @@ use bytes::Bytes;
 use futures_util::stream;
 use serde_json::{Value, json};
 
+pub(crate) enum MessageRoute<'a> {
+    Page(&'a str),
+    Message(&'a str, &'a str),
+}
+
 pub(crate) enum Route<'a> {
     Sessions,
     SessionMetadata(&'a str),
-    Messages(&'a str),
+    Messages(MessageRoute<'a>),
     Prompt(&'a str),
     Interrupt(&'a str),
     Approvals {
@@ -50,7 +55,10 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
         ("GET", ["", "api", "session"]) => Route::Sessions,
         ("GET", ["", "api", "session", "active"]) => reply(json!({"data":{}})),
         ("GET", ["", "api", "session", id]) => Route::SessionMetadata(id),
-        ("GET", ["", "api", "session", id, "message"]) => Route::Messages(id),
+        ("GET", ["", "api", "session", id, "message"]) => Route::Messages(MessageRoute::Page(id)),
+        ("GET", ["", "api", "session", id, "message", message_id]) if !message_id.is_empty() => {
+            Route::Messages(MessageRoute::Message(id, message_id))
+        }
         ("GET", ["", "api", "session", _, "inbox"]) => reply(json!({"data":[]})),
         ("POST", ["", "api", "session", id, "prompt"]) => Route::Prompt(id),
         ("POST", ["", "api", "session", id, "abort" | "interrupt"]) => Route::Interrupt(id),
