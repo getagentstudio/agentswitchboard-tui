@@ -1,6 +1,7 @@
 {
   "agentstudio-gateway": [],
   "agentstudio-gateway-contract": [],
+  "agentstudio-gateway-core": [],
   "agentstudio-link-core": [],
   "agentstudio-link-quiche": [],
   "agentstudio-link-wire": [],

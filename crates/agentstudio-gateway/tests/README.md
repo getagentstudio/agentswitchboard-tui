@@ -15,17 +15,16 @@ cargo gc nextest run -p agentstudio-gateway --features fixture-gateway
   message-limit refusals, the 600-deep search-open limit, a reader going away cancelling its held
   source read, a search waiting for a shared read slot, unloaded live changes reaching the older
   page that carries them, dirty ranges starting again, and the copy dropped when the attachment
-  closes. Held reads run on a `ManualClock`; tests wait on the clock's held reads and the
+  closes. Held reads run on a tracked `ManualLinkClock`. Tests wait on the clock's held reads and the
   Gateway's counters, never on elapsed time.
 
-Unit tests, including the Hegel campaigns, stay colocated with their implementations in
-`src/**/*_test.rs`. Among them, `remote/central_session_list_test` and
+The portable Hegel campaigns moved with their owners to `agentstudio-gateway-core`. Desktop unit tests remain in `src/**/*_test.rs`. Among them, `remote/central_session_list_test` and
 `unix_http/session_list_route_test` read the session list from a stand-in Central on a loopback
 socket (R38; a named stand-in for sessions/DEL-22, A24): the title filter sent to Central encoded,
 refusing and garbled answers named, a cancelled read ending cancelled, and a gateway with no
 Central refusing the route as out of scope. `unix_http/session_focus_route_test` drives the
 `session_focus` route over the real socket under each `GatewayScope` (one session, or every
-session of an endpoint) and refuses switch 0 and malformed numbers; `remote/link_session_focus_test`
+session of an endpoint) and refuses switch 0 and malformed numbers; `agentstudio-gateway-core/src/remote/link_session_focus_test`
 proves the link source takes only a newer switch, tells the link at once, and stamps the screen's
 switch on every page ask and follow without ever moving it (R10). `remote/remote_cli_config_test`
 checks the `--remote-link` launch config: a whole config mapped onto the record dialled, the
@@ -40,8 +39,8 @@ loopback WebSocket speaking `central-link-protocol` frames (the fake Central liv
 does not name `switchboard.v1` refused, a list call and an issued or refused ticket, and a socket
 Central closed while idle costing no call. `remote/person_link_ticket_refresh_test` drives the
 refresh on a manual clock: nothing asked until the refresh is due, then a fresh ticket presented,
-and again at once when asked for. `remote/link_session_addresses_test` keeps the link's addresses
-to the far Mac's sessions at the attachment generation Central lists; `remote/person_link_settings_test`
+and again at once when asked for. `agentstudio-gateway-core/src/remote/link_session_addresses_test` keeps the link's addresses
+to the far Mac's sessions at the attachment generation Central lists; `agentstudio-gateway-core/src/remote/person_link_settings_test`
 checks the URL and bearer. The `--remote-link` process itself is driven in `agentstudio-daemon`'s
 `cli_live_link` and `cli_central_feeds` e2e.
 
@@ -50,3 +49,8 @@ runs the gateway client under Bun and needs the `vendors/opencode` submodule che
 dependencies installed; without them it fails on the missing module, not on the gateway.
 
 The `fixture-broker` integration target exercises the gateway against private Unix sockets and a manual clock. Run `cargo gc nextest run -p agentstudio-gateway --features fixture-broker --test integration broker_sockets`.
+
+The Unix limits tests compare actual socket replies with in-process dispatch and drive
+header and body deadlines through the injected clock. Desktop transport tests check
+URL and R60 compatibility, sensitive headers, diagnostic markers and refusal of a
+superseded peer between pin selection and presentation on a loopback QUIC connection.

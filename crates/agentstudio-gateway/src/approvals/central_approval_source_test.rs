@@ -10,10 +10,17 @@ use agentstudio_gateway_contract::session_contract::EndpointRef;
 use serde_json::json;
 
 use super::*;
+use crate::approvals::session_approval_source::{
+    ApprovalDecision, ApprovalSourceError, SessionApprovalSource,
+};
 use crate::remote::central_person_link::tests::{MACHINE, bounded};
 use crate::remote::person_link_approvals::tests::{
     CENTRAL_SESSION, KEPT_SETTING, ONCE_ONLY, OPERATION_A, OPERATION_B, OTHER_CENTRAL_SESSION,
     approval_view, person_client, stand_in_central, two_waiting,
+};
+use agentstudio_gateway_contract::{
+    local_approval_wire::{ApprovalDecideReply, GatewayWaitingApproval},
+    session_contract::SessionRef,
 };
 
 /// A request raised by another session this person may also see, on the same far Mac.
@@ -135,7 +142,7 @@ async fn a_session_on_a_later_page_of_centrals_list_is_found_and_its_approvals_l
 async fn a_session_past_the_page_bound_is_unavailable_never_absent() {
     // Arrange: more pages of other sessions than the source reads.
     let state = two_waiting();
-    state.lock().unwrap().session_pages_before = super::MAX_SESSION_PAGES + 1;
+    state.lock().unwrap().session_pages_before = 51;
     let central = stand_in_central(state.clone()).await;
     let source = source_for(&central);
 

@@ -1,7 +1,30 @@
 use agentstudio_gateway_contract::observation_records::{OrderedRecord, TranscriptEvent};
 
 use super::*;
-use crate::session::message_assembler::tests::{assistant_item, raw, user_item};
+use crate::session::router_item_view::MessageKey;
+use agentstudio_gateway_contract::observation_records::RawRouterItem;
+use serde_json::value::RawValue;
+pub(crate) fn raw(json: String) -> RawRouterItem {
+    RawRouterItem::from_raw(RawValue::from_string(json).unwrap())
+}
+
+pub(crate) fn user_item(id: &str, order: u64, text: &str) -> RawRouterItem {
+    raw(format!(
+        r#"{{"id":"{id}","turn":"t","order":"{order}","firstSeenAtMs":1700000000000,"body":{{"kind":"user","body":{{"kind":"message","sender":"","text":{{"cut":false,"text":"{text}"}}}}}}}}"#
+    ))
+}
+
+pub(crate) fn assistant_item(
+    id: &str,
+    order: u64,
+    group: &str,
+    group_order: u64,
+    text: &str,
+) -> RawRouterItem {
+    raw(format!(
+        r#"{{"id":"{id}","turn":"t","order":"{order}","firstSeenAtMs":1700000000000,"body":{{"kind":"assistant","group":{{"id":"{group}","order":"{group_order}"}},"body":{{"kind":"message","text":{{"cut":false,"text":"{text}"}}}}}}}}"#
+    ))
+}
 
 fn usage_item(id: &str, order: u64) -> RawRouterItem {
     raw(format!(

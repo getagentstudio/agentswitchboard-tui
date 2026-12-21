@@ -1,9 +1,6 @@
 //! Daily-use fixture. Creation and listing share one in-memory operation record.
 //! Reads, observations and commands still go through the original fixture source.
-use super::{
-    fixture_session_source::{FIXTURE_SESSION_ID, FixtureSessionSource, fixture_target},
-    read_clock::ReadClock,
-};
+use super::fixture_session_source::{FIXTURE_SESSION_ID, FixtureSessionSource, fixture_target};
 use crate::session::{
     session_source::SessionSourceError, session_workspace_ext::SessionWorkspaceExtSource,
 };
@@ -49,14 +46,14 @@ impl CreatedSession {
 #[derive(Clone)]
 pub struct FixtureWorkspaceExt {
     source: Arc<FixtureSessionSource>,
-    clock: ReadClock,
+    clock: std::sync::Arc<dyn agentstudio_link_core::LinkClock>,
     creates: Arc<Mutex<BTreeMap<String, CreatedSession>>>,
 }
 
 impl FixtureWorkspaceExt {
     pub fn new(
         source: Arc<FixtureSessionSource>,
-        clock: ReadClock,
+        clock: std::sync::Arc<dyn agentstudio_link_core::LinkClock>,
     ) -> Result<Self, SessionSourceError> {
         source.register_child(SECOND, clock.clone(), Some("Daily fixture assistant reply"))?;
         Ok(Self {

@@ -7,7 +7,6 @@ use agentstudio_gateway::{
     fixture::{
         fixture_session_source::{FixtureSessionSource, fixture_target},
         fixture_workspace_ext::FixtureWorkspaceExt,
-        read_clock::ReadClock,
     },
     session::page_service::ReadLimits,
     unix_http::unix_gateway_server::GatewayServer,
@@ -195,7 +194,7 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
     let mut reset = signal(SignalKind::user_defined2())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let clock = ReadClock::Process;
+    let clock = agentstudio_gateway::desktop_clock::process_clock();
     let source = Arc::new(match launch.mode {
         FixtureMode::Default => FixtureSessionSource::default(),
         FixtureMode::RecordedTurns => FixtureSessionSource::recorded_turns()?,

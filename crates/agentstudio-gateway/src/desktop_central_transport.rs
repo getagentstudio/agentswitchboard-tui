@@ -1,0 +1,229 @@
+use agentstudio_gateway_core::ports::central_transport::{
+    CentralSocketError, CentralTextSocket, CentralTransportError, CentralUpgradeResponse,
+    CentralWebSocketTransport,
+};
+#[cfg(feature = "staged-authority")]
+use agentstudio_gateway_core::remote::person_link_settings::{
+    CredentialAcquisitionError, CredentialFuture, PersonLinkSettingError, PersonUpgradeCredential,
+    PersonUpgradeCredentialProvider, UpgradeAttemptOutcome,
+};
+use futures_util::{SinkExt, StreamExt, future::BoxFuture};
+use hyper::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
+use tokio_tungstenite::{
+    Connector,
+    tungstenite::{Error, Message, client::IntoClientRequest, error::ProtocolError},
+};
+use zeroize::Zeroizing;
+pub trait TlsConnectorFactory: Send + Sync + 'static {
+    fn connector(&self) -> Result<Connector, CentralTransportError>;
+}
+pub struct PlatformTlsConnectorFactory;
+impl TlsConnectorFactory for PlatformTlsConnectorFactory {
+    fn connector(&self) -> Result<Connector, CentralTransportError> {
+        crate::remote::central_tls::central_tls_connector()
+            .map_err(|_| CentralTransportError::RequestRefused)
+    }
+}
+pub struct TungsteniteCentralTransport(pub Box<dyn TlsConnectorFactory>);
+struct DesktopSocket(
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+);
+impl CentralTextSocket for DesktopSocket {
+    fn send_text(&mut self, text: String) -> BoxFuture<'_, Result<(), CentralSocketError>> {
+        Box::pin(async move {
+            self.0
+                .send(Message::text(text))
+                .await
+                .map_err(|_| CentralSocketError::Transport)
+        })
+    }
+    fn recv_text(&mut self) -> BoxFuture<'_, Result<String, CentralSocketError>> {
+        Box::pin(async move {
+            loop {
+                match self.0.next().await {
+                    None | Some(Ok(Message::Close(_))) => return Err(CentralSocketError::Closed),
+                    Some(Err(_)) => return Err(CentralSocketError::Transport),
+                    Some(Ok(Message::Text(text))) => return Ok(text.to_string()),
+                    Some(Ok(_)) => continue,
+                }
+            }
+        })
+    }
+}
+fn sensitive_protocol(bytes: &[u8]) -> Result<HeaderValue, CentralTransportError> {
+    let mut value =
+        HeaderValue::from_bytes(bytes).map_err(|_| CentralTransportError::RequestRefused)?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+impl CentralWebSocketTransport for TungsteniteCentralTransport {
+    fn connect<'a>(
+        &'a self,
+        url: &'a str,
+        protocol: Zeroizing<Vec<u8>>,
+    ) -> BoxFuture<'a, Result<CentralUpgradeResponse, CentralTransportError>> {
+        Box::pin(async move {
+            let mut request = url
+                .into_client_request()
+                .map_err(|_| CentralTransportError::RequestRefused)?;
+            request
+                .headers_mut()
+                .insert(SEC_WEBSOCKET_PROTOCOL, sensitive_protocol(&protocol)?);
+            let (socket, response) = tokio_tungstenite::connect_async_tls_with_config(
+                request,
+                None,
+                false,
+                Some(self.0.connector()?),
+            )
+            .await
+            .map_err(|error| match error {
+                Error::Http(response) => {
+                    CentralTransportError::HttpStatus(response.status().as_u16())
+                }
+                Error::Protocol(ProtocolError::SecWebSocketSubProtocolError(_)) => {
+                    CentralTransportError::SubprotocolProtocolError
+                }
+                _ => CentralTransportError::Unreachable,
+            })?;
+            Ok(CentralUpgradeResponse {
+                status_code: response.status().as_u16(),
+                subprotocol_headers: response
+                    .headers()
+                    .get_all(SEC_WEBSOCKET_PROTOCOL)
+                    .iter()
+                    .map(|v| v.as_bytes().to_vec())
+                    .collect(),
+                socket: Box::new(DesktopSocket(socket)),
+            })
+        })
+    }
+}
+pub fn desktop_client<
+    T: agentstudio_gateway_core::ports::central_endpoint::CentralEndpointTarget,
+>(
+    settings: agentstudio_gateway_core::remote::person_link_settings::PersonLinkSettings<T>,
+    clock: std::sync::Arc<dyn agentstudio_link_core::LinkClock>,
+) -> agentstudio_gateway_core::remote::central_person_link::CentralPersonLinkClient<T> {
+    use std::sync::Arc;
+    agentstudio_gateway_core::remote::central_person_link::CentralPersonLinkClient::new(
+        settings,
+        clock,
+        Arc::new(TungsteniteCentralTransport(Box::new(
+            PlatformTlsConnectorFactory,
+        ))),
+        Arc::new(crate::desktop_clock::UuidV7CorrelationIssuer),
+    )
+}
+#[cfg(feature = "staged-authority")]
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct StagedLoopbackPersonLinkUrl {
+    text: String,
+    organization: fleet_identity_protocol::OrganizationId,
+}
+#[cfg(feature = "staged-authority")]
+impl StagedLoopbackPersonLinkUrl {
+    pub fn parse(text: &str) -> Result<Self, PersonLinkSettingError> {
+        use agentstudio_gateway_core::remote::person_link_settings::PersonLinkUrl as SecureUrl;
+        let checked = if let Some(rest) = text.strip_prefix("ws://") {
+            let uri = text
+                .parse::<hyper::Uri>()
+                .map_err(|_| PersonLinkSettingError::UrlNotPersonLink)?;
+            if !uri.host().is_some_and(|h| {
+                h.trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+            }) {
+                return Err(PersonLinkSettingError::UrlNotPersonLink);
+            }
+            SecureUrl::parse(&format!("wss://{rest}"))?
+        } else {
+            SecureUrl::parse(text)?
+        };
+        Ok(Self {
+            text: text.into(),
+            organization: checked.organization().clone(),
+        })
+    }
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+    pub fn organization(&self) -> &fleet_identity_protocol::OrganizationId {
+        &self.organization
+    }
+}
+#[cfg(feature = "staged-authority")]
+impl agentstudio_gateway_core::ports::central_endpoint::CentralEndpointTarget
+    for StagedLoopbackPersonLinkUrl
+{
+    fn as_str(&self) -> &str {
+        self.as_str()
+    }
+    fn organization(&self) -> &fleet_identity_protocol::OrganizationId {
+        self.organization()
+    }
+}
+#[cfg(feature = "staged-authority")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StagedSessionRoutes {
+    pub scope: agentstudio_gateway_core::session::gateway_scope::GatewayScope,
+    pub session_endpoints: std::collections::BTreeMap<String, String>,
+}
+#[cfg(feature = "staged-authority")]
+impl StagedSessionRoutes {
+    pub fn endpoint_for(
+        &self,
+        id: &str,
+    ) -> Option<agentstudio_gateway_contract::session_contract::EndpointRef> {
+        use agentstudio_gateway_core::session::gateway_scope::{GatewayScope, SessionRoutes};
+        if let GatewayScope::Machine { service_id, .. } = &self.scope {
+            return Some(
+                agentstudio_gateway_contract::session_contract::EndpointRef {
+                    service_id: service_id.clone(),
+                    endpoint_id: self.session_endpoints.get(id)?.clone(),
+                },
+            );
+        }
+        SessionRoutes {
+            scope: self.scope.clone(),
+        }
+        .endpoint_for(id)
+    }
+}
+#[cfg(feature = "staged-authority")]
+impl agentstudio_gateway_core::session::gateway_scope::SessionEndpointResolver
+    for StagedSessionRoutes
+{
+    fn endpoint_for(
+        &self,
+        id: &str,
+    ) -> Option<agentstudio_gateway_contract::session_contract::EndpointRef> {
+        self.endpoint_for(id)
+    }
+}
+#[cfg(feature = "staged-authority")]
+pub struct SingleUseConfigBearerProvider(
+    pub Option<PersonUpgradeCredential<StagedLoopbackPersonLinkUrl>>,
+);
+#[cfg(feature = "staged-authority")]
+impl PersonUpgradeCredentialProvider<StagedLoopbackPersonLinkUrl>
+    for SingleUseConfigBearerProvider
+{
+    fn acquire<'a>(
+        &'a mut self,
+        _: &'a StagedLoopbackPersonLinkUrl,
+        _: UpgradeAttemptOutcome,
+    ) -> CredentialFuture<'a, StagedLoopbackPersonLinkUrl> {
+        Box::pin(async {
+            self.0
+                .take()
+                .ok_or(CredentialAcquisitionError::WaitingForFreshCredential)
+        })
+    }
+    fn configured_digest(&self) -> Option<[u8; 64]> {
+        self.0.as_ref().map(|cred| cred.digest())
+    }
+}
+
+#[cfg(test)]
+#[path = "desktop_central_transport_test.rs"]
+mod tests;

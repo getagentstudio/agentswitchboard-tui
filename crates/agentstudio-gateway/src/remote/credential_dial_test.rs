@@ -2,9 +2,14 @@
 use super::tests::{ORG, bounded};
 use super::*;
 use crate::remote::person_link_settings::{
+    CredentialAcquisitionError, PersonLinkSettings, PersonUpgradeCredentialProvider,
+    UpgradeAttemptOutcome,
+};
+use crate::remote::person_link_settings::{
     CredentialFuture, PersonBearerToken, PersonUpgradeCredential,
 };
 use agentstudio_link_quiche::ManualLinkClock;
+use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -17,7 +22,9 @@ struct Provider {
     fresh: bool,
     outcomes: Arc<StdMutex<Vec<UpgradeAttemptOutcome>>>,
 }
-impl PersonUpgradeCredentialProvider for Provider {
+impl PersonUpgradeCredentialProvider<crate::remote::person_link_settings::PersonLinkUrl>
+    for Provider
+{
     fn acquire<'a>(
         &'a mut self,
         url: &'a PersonLinkUrl,
@@ -45,7 +52,7 @@ fn reader(
         listener.local_addr().unwrap()
     ))
     .unwrap();
-    CentralPersonLinkClient::new(
+    crate::desktop_central_transport::desktop_client(
         PersonLinkSettings {
             url,
             provider: Box::new(provider),
@@ -129,7 +136,7 @@ async fn repeated_503_is_reported_to_the_provider_once_and_redirect_is_not_follo
                 .write_all(
                     format!(
                         "HTTP/1.1 {status} Refused\r\nLocation: {}\r\nContent-Length: 0\r\n\r\n",
-                        client.url.as_str()
+                        client.target().as_str()
                     )
                     .as_bytes(),
                 )

@@ -16,13 +16,34 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 
 use super::*;
 use crate::remote::person_link_settings::{PersonBearerToken, PersonLinkUrl};
+use crate::remote::person_link_settings::{
+    PersonLinkSettings, PersonUpgradeCredentialProvider, UpgradeAttemptOutcome,
+};
+use agentstudio_link_core::LinkClock;
+use central_link_protocol::LinkCallRefusal;
+use central_link_protocol::{
+    CentralCall, CentralCallReply, CentralLinkRpc, DataFrame, FrameDirection, LinkFrame,
+    TypedCallResult, decode_text, encode_text,
+    person_link_rpc::{
+        IssueMachineCapabilityTicketRefusal, IssueMachineCapabilityTicketResult,
+        IssueMachineCapabilityTicketRpc, ListPersonSessionsRpc,
+    },
+};
+use fleet_identity_protocol::SessionTitle;
+use fleet_rpc::Envelope;
+use futures_util::{SinkExt, StreamExt};
+use hyper::header::SEC_WEBSOCKET_PROTOCOL;
+use std::{sync::Arc, time::Duration};
+use tokio_tungstenite::tungstenite::Message;
 
 use super::super::person_link_settings::{
     CredentialFuture, PersonUpgradeCredential, SingleUseConfigBearerProvider,
 };
 #[derive(Default)]
 pub(crate) struct FreshCredentials(u64);
-impl PersonUpgradeCredentialProvider for FreshCredentials {
+impl PersonUpgradeCredentialProvider<crate::remote::person_link_settings::PersonLinkUrl>
+    for FreshCredentials
+{
     fn acquire<'a>(
         &'a mut self,
         url: &'a PersonLinkUrl,
@@ -45,9 +66,12 @@ impl PersonUpgradeCredentialProvider for FreshCredentials {
 fn replacement(
     reader: &CentralPersonLinkClient,
     value: &str,
-) -> Box<dyn PersonUpgradeCredentialProvider> {
+) -> Box<dyn PersonUpgradeCredentialProvider<crate::remote::person_link_settings::PersonLinkUrl>> {
     Box::new(SingleUseConfigBearerProvider(Some(
-        PersonUpgradeCredential::new(reader.url.clone(), PersonBearerToken::parse(value).unwrap()),
+        PersonUpgradeCredential::new(
+            reader.target().clone(),
+            PersonBearerToken::parse(value).unwrap(),
+        ),
     )))
 }
 
@@ -92,6 +116,53 @@ impl Drop for FakePersonCentral {
     }
 }
 
+struct CheckUpgrade {
+    accepted: Arc<StdMutex<&'static str>>,
+    seen: Arc<StdMutex<Vec<Upgrade>>>,
+    after: AfterReply,
+    echo: Option<&'static str>,
+}
+impl tokio_tungstenite::tungstenite::handshake::server::Callback for CheckUpgrade {
+    fn on_request(
+        self,
+        request: &Request,
+        mut response: Response,
+    ) -> Result<Response, ErrorResponse> {
+        let Self {
+            accepted,
+            seen,
+            after,
+            echo,
+        } = self;
+        let header = |name| request.headers().get(name);
+        let token = *accepted.lock().map_err(|_| ErrorResponse::new(None))?;
+        let mut seen = seen.lock().map_err(|_| ErrorResponse::new(None))?;
+        let mut expected = format!("{LINK_SUBPROTOCOL}, bearer.{token}");
+        if after != AfterReply::KeepOpen && !seen.is_empty() {
+            expected.push_str(".1");
+        }
+        if header(SEC_WEBSOCKET_PROTOCOL).map(HeaderValue::as_bytes) != Some(expected.as_bytes()) {
+            let mut refusal = ErrorResponse::new(None);
+            *refusal.status_mut() = hyper::StatusCode::UNAUTHORIZED;
+            return Err(refusal);
+        }
+        seen.push(Upgrade {
+            path: request.uri().path().to_owned(),
+            subprotocol: header(SEC_WEBSOCKET_PROTOCOL)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+            authorization: header(AUTHORIZATION).is_some(),
+            origin: header(ORIGIN).is_some(),
+            dpop: request.headers().contains_key("dpop"),
+        });
+        if let Some(echo) = echo {
+            response
+                .headers_mut()
+                .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(echo));
+        }
+        Ok(response)
+    }
+}
 impl FakePersonCentral {
     pub(crate) async fn start(
         answer: Answer,
@@ -110,38 +181,11 @@ impl FakePersonCentral {
                 let accepted = accepted.clone();
                 let (seen, heard, answer) = (seen.clone(), heard.clone(), answer.clone());
                 tokio::spawn(async move {
-                    #[expect(
-                        clippy::result_large_err,
-                        reason = "tungstenite's handshake callback fixes this signature"
-                    )]
-                    let callback = |request: &Request, mut response: Response| {
-                        let header = |name| request.headers().get(name);
-                        let mut expected =
-                            format!("{LINK_SUBPROTOCOL}, bearer.{}", *accepted.lock().unwrap());
-                        if after != AfterReply::KeepOpen && !seen.lock().unwrap().is_empty() {
-                            expected.push_str(".1");
-                        }
-                        if header(SEC_WEBSOCKET_PROTOCOL).map(HeaderValue::as_bytes)
-                            != Some(expected.as_bytes())
-                        {
-                            let mut refusal = ErrorResponse::new(None);
-                            *refusal.status_mut() = hyper::StatusCode::UNAUTHORIZED;
-                            return Err(refusal);
-                        }
-                        seen.lock().unwrap().push(Upgrade {
-                            path: request.uri().path().to_owned(),
-                            subprotocol: header(SEC_WEBSOCKET_PROTOCOL)
-                                .map(|value| value.to_str().unwrap().to_owned()),
-                            authorization: header(AUTHORIZATION).is_some(),
-                            origin: header(ORIGIN).is_some(),
-                            dpop: request.headers().contains_key("dpop"),
-                        });
-                        if let Some(echo) = echo {
-                            response
-                                .headers_mut()
-                                .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(echo));
-                        }
-                        Ok(response)
+                    let callback = CheckUpgrade {
+                        accepted,
+                        seen,
+                        after,
+                        echo,
                     };
                     let Ok(mut socket) =
                         tokio_tungstenite::accept_hdr_async(stream, callback).await
@@ -281,7 +325,7 @@ pub(crate) async fn bounded<T>(what: &str, work: impl Future<Output = T>) -> T {
 }
 
 fn client(central: &FakePersonCentral) -> CentralPersonLinkClient {
-    CentralPersonLinkClient::new(
+    crate::desktop_central_transport::desktop_client(
         central.settings(),
         Arc::new(ManualLinkClock::at_unix_ms(1_796_691_000_000)),
     )

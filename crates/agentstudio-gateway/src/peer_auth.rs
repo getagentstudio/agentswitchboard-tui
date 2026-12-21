@@ -5,7 +5,31 @@ use local_peer_auth::{PeerPolicy, verify_connected_peer};
 use tokio::{net::UnixStream, sync::OwnedSemaphorePermit};
 use tokio_util::sync::CancellationToken;
 
-use crate::fixture::read_clock::ReadClock;
+use agentstudio_link_core::LinkClock;
+pub trait LocalClientAuthenticator: Send + Sync + 'static {
+    fn label(&self) -> &'static str;
+    fn authenticate<'a>(
+        &'a self,
+        socket: &'a UnixStream,
+        slot: OwnedSemaphorePermit,
+        clock: &'a dyn LinkClock,
+        stop: &'a CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, Option<OwnedSemaphorePermit>>;
+}
+impl LocalClientAuthenticator for GatewayPeerAuth {
+    fn label(&self) -> &'static str {
+        self.label()
+    }
+    fn authenticate<'a>(
+        &'a self,
+        socket: &'a UnixStream,
+        slot: OwnedSemaphorePermit,
+        clock: &'a dyn LinkClock,
+        stop: &'a CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, Option<OwnedSemaphorePermit>> {
+        Box::pin(self.clone().check(socket, slot, clock, stop))
+    }
+}
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum GatewayPeerAuth {
@@ -48,11 +72,11 @@ impl GatewayPeerAuth {
         }
     }
 
-    pub(super) async fn authenticate(
+    async fn check(
         self,
         socket: &UnixStream,
         slot: OwnedSemaphorePermit,
-        clock: &ReadClock,
+        clock: &dyn LinkClock,
         stop: &CancellationToken,
     ) -> Option<OwnedSemaphorePermit> {
         #[cfg(any(test, feature = "fixture-gateway"))]
@@ -63,7 +87,7 @@ impl GatewayPeerAuth {
         #[cfg(target_os = "linux")]
         eprintln!("gateway-peer-unavailable platform=linux gap=DEL-06");
         let fd = socket.as_fd().try_clone_to_owned().ok()?;
-        let deadline = clock.deadline(Duration::from_secs(2))?;
+        let deadline = clock.sleep_until(clock.now().after(Duration::from_secs(2)));
         // The worker owns the slot until SecCode returns even after a timeout.
         let checked = tokio::task::spawn_blocking(move || {
             let policy = match &self {

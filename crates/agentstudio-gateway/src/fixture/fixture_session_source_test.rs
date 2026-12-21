@@ -1,5 +1,5 @@
+use crate::clock_tracker::TrackedClock;
 use crate::fixture::fixture_script::ReadTiming;
-use crate::fixture::read_clock::ManualClock;
 use crate::session::session_source::{SourcePage, SourcePageSelector};
 use agentstudio_gateway_contract::session_read_wire::PageEdge;
 
@@ -188,13 +188,13 @@ async fn pinned_page_reads_bodies_as_of_its_pin_not_later_revisions() {
 }
 
 /// A source whose page reads are held 10 s on a clock only the test advances.
-fn held_source(clock: &ManualClock) -> Arc<FixtureSessionSource> {
+fn held_source(clock: &TrackedClock) -> Arc<FixtureSessionSource> {
     Arc::new(FixtureSessionSource::recorded_turns().unwrap().with_timing(
         ReadTiming {
             page_read_delay_ms: 10_000,
             ..ReadTiming::default()
         },
-        ReadClock::Manual(clock.clone()),
+        Arc::new(clock.clone()),
     ))
 }
 
@@ -212,7 +212,7 @@ fn spawn_newest_read(
 
 #[tokio::test]
 async fn held_read_ends_cancelled_and_is_counted_when_its_reader_cancels() {
-    let clock = ManualClock::default();
+    let clock = TrackedClock::default();
     let source = held_source(&clock);
     let cancellation = CancellationToken::new();
     let reading = spawn_newest_read(&source, cancellation.clone());
@@ -227,7 +227,7 @@ async fn held_read_ends_cancelled_and_is_counted_when_its_reader_cancels() {
 
 #[tokio::test]
 async fn held_read_answers_only_once_its_clock_passes_the_delay() {
-    let clock = ManualClock::default();
+    let clock = TrackedClock::default();
     let source = held_source(&clock);
     let reading = spawn_newest_read(&source, CancellationToken::new());
     clock.until_sleeping(1).await;

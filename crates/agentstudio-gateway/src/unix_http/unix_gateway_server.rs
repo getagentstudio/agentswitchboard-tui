@@ -23,32 +23,33 @@ use tokio_util::sync::CancellationToken;
 
 use agentstudio_gateway_contract::{
     local_gateway_wire::{
-        COMMAND_REQUEST_BYTES, COMMAND_RESPONSE_BYTES, EnvelopeCode, REQUEST_BYTES, RESPONSE_BYTES,
-        ToolRequest, VERSION_HEADER, WIRE_VERSION,
+        COMMAND_REQUEST_BYTES, EnvelopeCode, REQUEST_BYTES, ToolRequest, VERSION_HEADER,
+        WIRE_VERSION,
     },
-    session_contract::{EndpointRef, ObserveArguments, SessionRef},
-    session_read_wire::GatewayStatsArguments,
+    session_contract::{EndpointRef, SessionRef},
 };
 
 use super::{
     GatewayResponse,
-    approval_routes::answer_approval_tool,
-    driving_routes::{SUBMIT_TOOL, driving_call},
-    observation_response::{ObservationLimits, encode_observation},
-    observation_tap::tap_observation,
-    session_control_routes::{answer_page, answer_search, answer_session_control},
+    http_response_encoding::{into_http, refusal},
     socket_parent_path::validate_private_socket_parent,
-    tool_response_encoding::{encode_source_error, encode_tool_response, encode_within, refusal},
-    workspace_ext_routes::answer_workspace_tool,
 };
 use crate::approvals::session_approval_source::SessionApprovalSource;
-use crate::fixture::read_clock::{ReadClock, ReadClockTimer};
+#[cfg(test)]
+use crate::session::session_source::SessionSourceError;
+use crate::{desktop_clock::ClockHyperTimer, peer_auth::LocalClientAuthenticator};
+#[cfg(test)]
+use agentstudio_gateway_contract::session_contract::ObserveArguments;
+pub use agentstudio_gateway_core::service::MAX_CONCURRENT_OBSERVATIONS;
+use agentstudio_gateway_core::service::{
+    GatewayCallOutcome, GatewayService, GatewayToolCall, SUBMIT_TOOL,
+};
+use agentstudio_link_core::LinkClock;
+
 use crate::peer_auth::GatewayPeerAuth;
 use crate::remote::central_session_list::CentralSessionListSource;
 use crate::session::{
-    gateway_scope::GatewayScope,
-    page_service::{PageService, ReadLimits},
-    session_source::{SessionSource, SessionSourceError},
+    gateway_scope::GatewayScope, page_service::ReadLimits, session_source::SessionSource,
     session_workspace_ext::SessionWorkspaceExtSource,
 };
 
@@ -61,34 +62,23 @@ pub enum GatewayError {
 }
 
 pub const MAX_CONCURRENT_GATEWAY_CONNECTIONS: usize = 32;
-pub const MAX_CONCURRENT_OBSERVATIONS: usize = 16;
 pub struct GatewayServer<Source> {
-    clock: ReadClock,
-    observations: Arc<Semaphore>,
     listener: UnixListener,
     socket: OwnedSocket,
-    peer_auth: GatewayPeerAuth,
-    source: Arc<Source>,
-    pages: Arc<PageService<Source>>,
-    scope: GatewayScope,
-    /// Where `session_list` reads Central's list; without it the route is
-    /// outside this gateway's scope.
-    session_list: Option<Arc<dyn CentralSessionListSource>>,
-    workspace_ext: Option<Arc<dyn SessionWorkspaceExtSource>>,
-    approvals: Option<Arc<dyn SessionApprovalSource>>,
+    peer_auth: Arc<dyn LocalClientAuthenticator>,
+    service: GatewayService<Source>,
 }
-
 impl<Source: SessionSource + 'static> GatewayServer<Source> {
     #[must_use]
-    pub fn with_clock(mut self, clock: ReadClock) -> Self {
-        self.clock = clock;
+    pub fn with_clock(mut self, clock: Arc<dyn LinkClock>) -> Self {
+        self.service = self.service.with_clock(clock);
         self
     }
 
     /// Lists and answers approvals through `approvals`, never over the link (R51).
     #[must_use]
     pub fn with_approval_source(mut self, approvals: impl SessionApprovalSource + 'static) -> Self {
-        self.approvals = Some(Arc::new(approvals));
+        self.service = self.service.with_approval_source(approvals);
         self
     }
 
@@ -97,7 +87,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
         mut self,
         source: impl SessionWorkspaceExtSource + 'static,
     ) -> Self {
-        self.workspace_ext = Some(Arc::new(source));
+        self.service = self.service.with_workspace_ext_source(source);
         self
     }
 
@@ -107,7 +97,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
         mut self,
         list: impl CentralSessionListSource + 'static,
     ) -> Self {
-        self.session_list = Some(Arc::new(list));
+        self.service = self.service.with_central_session_list(list);
         self
     }
 
@@ -175,7 +165,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
     }
 
     pub(crate) fn with_peer_auth(mut self, policy: GatewayPeerAuth) -> Self {
-        self.peer_auth = policy;
+        self.peer_auth = Arc::new(policy);
         self
     }
 
@@ -184,6 +174,22 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
         source: Source,
         scope: GatewayScope,
         read_limits: ReadLimits,
+    ) -> Result<Self, GatewayError> {
+        Self::bind_on_clock(
+            socket_path,
+            source,
+            scope,
+            read_limits,
+            crate::desktop_clock::process_clock(),
+        )
+        .await
+    }
+    pub(crate) async fn bind_on_clock(
+        socket_path: &Path,
+        source: Source,
+        scope: GatewayScope,
+        read_limits: ReadLimits,
+        clock: Arc<dyn LinkClock>,
     ) -> Result<Self, GatewayError> {
         let path = socket_path.to_owned();
         let (path, directory, name) =
@@ -216,23 +222,17 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
             AtFlags::empty(),
         )
         .map_err(io::Error::from)?;
-        let source = Arc::new(source);
         Ok(Self {
-            clock: ReadClock::Process,
-            observations: Arc::new(Semaphore::new(MAX_CONCURRENT_OBSERVATIONS)),
             listener,
             socket,
-            peer_auth: GatewayPeerAuth::LauncherOnly,
-            pages: Arc::new(PageService::new(source.clone(), read_limits)),
-            source,
-            scope,
-            session_list: None,
-            workspace_ext: None,
-            approvals: None,
+            peer_auth: Arc::new(GatewayPeerAuth::LauncherOnly),
+            service: GatewayService::new(source, scope, read_limits, clock)
+                .with_diagnostics(Arc::new(crate::desktop_diagnostics::StderrDiagnosticSink)),
         })
     }
-
     pub async fn serve(self, stop: CancellationToken) -> Result<(), GatewayError> {
+        let service = Arc::new(self.service);
+        let timer = ClockHyperTimer::new(service.clock().clone());
         let mut connections = JoinSet::new();
         let slots = Arc::new(Semaphore::new(MAX_CONCURRENT_GATEWAY_CONNECTIONS));
         eprintln!("gateway-peer-auth={}", self.peer_auth.label());
@@ -247,18 +247,14 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                         Err(error) => break Err(error.into()),
                     };
                     let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
-                    let observations = self.observations.clone();
+                    let service = service.clone();
                     let peer_auth = self.peer_auth.clone();
-                    let source = self.source.clone();
-                    let pages = self.pages.clone();
-                    let scope = self.scope.clone();
-                    let session_list = self.session_list.clone();
-                    let workspace_ext = self.workspace_ext.clone();
-                    let approvals = self.approvals.clone();
+                    let timer = timer.clone();
                     let connection_stop = stop.child_token();
-                    let clock = self.clock.clone();
                     connections.spawn(async move {
-                        let Some(_slot) = peer_auth.authenticate(&socket, slot, &clock, &connection_stop).await else {
+                        let Some(_slot) = peer_auth.authenticate(
+                            &socket, slot, service.clock().as_ref(), &connection_stop,
+                        ).await else {
                             // A timed-out SecCode worker may still hold a duplicate fd.
                             if let Ok(peer) = socket.into_std() {
                                 let _ = peer.shutdown(std::net::Shutdown::Both);
@@ -268,33 +264,16 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                         };
                         let service_stop = connection_stop.clone();
                         let mut http = http1::Builder::new();
-                        http.timer(ReadClockTimer(clock.clone()))
+                        http.timer(timer)
                             .header_read_timeout(Duration::from_secs(5))
                             .keep_alive(false);
                         let server = http.serve_connection(
                             TokioIo::new(socket),
                             service_fn(move |request| {
-                                let source = source.clone();
-                                let pages = pages.clone();
-                                let scope = scope.clone();
-                                let session_list = session_list.clone();
-                                let workspace_ext = workspace_ext.clone();
-                                let approvals = approvals.clone();
-                                let observations = observations.clone();
-                                let clock = clock.clone();
+                                let service = service.clone();
                                 let request_stop = service_stop.child_token();
                                 async move {
-                                    let routes = Routes {
-                                        clock: &clock,
-                                        observations,
-                                        source: &*source,
-                                        pages: &pages,
-                                        scope: &scope,
-                                        session_list: session_list.as_deref(),
-                                        workspace_ext: workspace_ext.as_deref(),
-                                        approvals: approvals.as_deref(),
-                                    };
-                                    Ok::<_, Infallible>(dispatch(request, routes, request_stop).await)
+                                    Ok::<_, Infallible>(dispatch(request, service, request_stop).await)
                                 }
                             }),
                         );
@@ -333,37 +312,15 @@ impl Drop for OwnedSocket {
     }
 }
 
-/// What one request may reach: the source for inspect and observe, the one page/search path,
-/// and Central's session list when this gateway reads one.
-struct Routes<'routes, Source> {
-    clock: &'routes ReadClock,
-    observations: Arc<Semaphore>,
-    source: &'routes Source,
-    pages: &'routes Arc<PageService<Source>>,
-    scope: &'routes GatewayScope,
-    session_list: Option<&'routes dyn CentralSessionListSource>,
-    workspace_ext: Option<&'routes dyn SessionWorkspaceExtSource>,
-    approvals: Option<&'routes dyn SessionApprovalSource>,
-}
-
 async fn dispatch<Source: SessionSource + 'static>(
     request: Request<Incoming>,
-    routes: Routes<'_, Source>,
+    service: Arc<GatewayService<Source>>,
     cancellation: CancellationToken,
 ) -> GatewayResponse {
     // A request future dropped mid-read (the client went away) cancels its source reads.
     // An observation hands its token to the streaming body instead.
     let cancel_on_drop = cancellation.clone().drop_guard();
-    let Routes {
-        clock,
-        observations,
-        source,
-        pages,
-        scope,
-        session_list,
-        approvals,
-        workspace_ext,
-    } = routes;
+    let clock = service.clock();
     let (parts, body) = request.into_parts();
     if parts
         .headers
@@ -393,7 +350,7 @@ async fn dispatch<Source: SessionSource + 'static>(
             Err(error) if error.is::<http_body_util::LengthLimitError>()=>return refusal(EnvelopeCode::FrameTooLarge),
             Err(_)=>return refusal(EnvelopeCode::InvalidFrame),
         },
-        () = clock.sleep(Duration::from_secs(5)) => return refusal(EnvelopeCode::InvalidFrame),
+        () = agentstudio_gateway_core::ports::runtime_clock::sleep_for(clock.as_ref(),Duration::from_secs(5)) => return refusal(EnvelopeCode::InvalidFrame),
     };
     let parsed = serde_json::from_slice::<ToolRequest<Box<RawValue>>>(&collected);
     if collected.len() > REQUEST_BYTES
@@ -411,111 +368,31 @@ async fn dispatch<Source: SessionSource + 'static>(
     }
 
     let ToolRequest { id, params, .. } = request;
-    match params.name.as_str() {
-        "events_observe" => {
-            let Ok(arguments) = serde_json::from_str::<ObserveArguments>(params.arguments.get())
-            else {
-                return refusal(EnvelopeCode::InvalidFrame);
-            };
-            if !arguments.target.is_valid() || !scope.allows(&arguments.target) {
-                return refusal(EnvelopeCode::ScopeDenied);
-            }
-            if arguments.timeout_seconds == 0
-                || !(1..=4096).contains(&arguments.max_events)
-                || !(1..=RESPONSE_BYTES).contains(&arguments.max_bytes)
-                || arguments.after_sequence.is_some()
-                || arguments.epoch.is_some()
-                || !parts
-                    .headers
-                    .get(hyper::header::ACCEPT)
-                    .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| {
-                        value
-                            .split(',')
-                            .any(|item| item.trim() == "text/event-stream")
-                    })
-            {
-                return refusal(EnvelopeCode::InvalidFrame);
-            }
-            let Ok(permit) = observations.try_acquire_owned() else {
-                return encode_source_error(id, SessionSourceError::Unavailable);
-            };
-            let limits = ObservationLimits {
-                max_events: arguments.max_events,
-                max_bytes: arguments.max_bytes,
-            };
-            let target = arguments.target.clone();
-            eprintln!("gateway-dispatch tool=events_observe request={id:?}");
-            match source.observe(arguments, cancellation.clone()).await {
-                Ok(observation) => {
-                    cancel_on_drop.disarm();
-                    let tapped =
-                        tap_observation(observation, pages.cache().clone(), target.clone());
-                    // Keep the permit until the SSE body ends or the caller disconnects.
-                    let held = futures_util::stream::unfold(
-                        (tapped, permit),
-                        |(mut stream, permit)| async move {
-                            use futures_util::StreamExt as _;
-                            stream.next().await.map(|frame| (frame, (stream, permit)))
-                        },
-                    );
-                    encode_observation(Box::pin(held), cancellation, id, target, limits)
-                }
-                Err(error) => encode_source_error(id, error),
-            }
-        }
-        "session_read_page" => {
-            answer_page(params.arguments.get(), scope, pages, id, cancellation).await
-        }
-        tool @ ("session_focus" | "session_list" | "provider_session_inspect") => {
-            answer_session_control(
-                tool,
-                params.arguments.get(),
-                scope,
-                source,
-                session_list,
+    let accepts_event_stream = parts
+        .headers
+        .get(hyper::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|item| item.trim() == "text/event-stream")
+        });
+    let outcome = service
+        .dispatch_tool_call(
+            GatewayToolCall {
                 id,
-                cancellation,
-            )
-            .await
-        }
-        "session_search" => {
-            answer_search(params.arguments.get(), scope, pages, id, cancellation).await
-        }
-        tool @ ("session_create" | "session_capabilities" | "session_fs_find") => {
-            answer_workspace_tool(
-                tool,
-                params.arguments.get(),
-                scope,
-                workspace_ext,
-                source.supports_structured_staging(),
-                id,
-                cancellation,
-            )
-            .await
-        }
-        tool @ ("session_approvals_list" | "approval_decide") => {
-            let arguments = params.arguments.get();
-            answer_approval_tool(tool, arguments, scope, approvals, id, cancellation).await
-        }
-        "gateway_stats" => {
-            if serde_json::from_str::<GatewayStatsArguments>(params.arguments.get()).is_err() {
-                return refusal(EnvelopeCode::InvalidFrame);
-            }
-            encode_tool_response(id, pages.counters(), false)
-        }
-        name => match driving_call(name, &params.arguments, scope) {
-            Some(Ok(call)) => {
-                eprintln!("gateway-dispatch tool={name} request={id:?}");
-                match source.drive(call).await {
-                    Ok(result) => encode_within(id, result, false, COMMAND_RESPONSE_BYTES),
-                    Err(error) => encode_source_error(id, error),
-                }
-            }
-            Some(Err(code)) => refusal(code),
-            None => refusal(EnvelopeCode::ScopeDenied),
-        },
+                tool_name: params.name,
+                raw_arguments: params.arguments,
+                raw_request_bytes: collected.len(),
+                accepts_event_stream,
+            },
+            cancellation,
+        )
+        .await;
+    if matches!(outcome, GatewayCallOutcome::Observation(_)) {
+        cancel_on_drop.disarm();
     }
+    into_http(outcome)
 }
 
 #[cfg(test)]
