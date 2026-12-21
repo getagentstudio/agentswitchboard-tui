@@ -23,7 +23,10 @@ impl Picker {
     fn render(&mut self, screen: &ScreenSnapshot, grid: Grid<'_>) -> Node {
         let mut rows = vec![grid.row("heading", "Sessions  F6", true)];
         match &screen.sessions {
-            SessionListViewState::Idle | SessionListViewState::Loading { .. } => {
+            SessionListViewState::Idle => {
+                rows.push(grid.row("idle", "Session list not loaded", false))
+            }
+            SessionListViewState::Loading { .. } => {
                 rows.push(grid.row("loading", "Loading sessions...", false))
             }
             SessionListViewState::Error { message, .. } => {
@@ -99,7 +102,17 @@ impl Picker {
                 }
             }
         }
-        rows.push(grid.row("keys", "Enter switch · Esc close", false));
+        rows.push(grid.row(
+            "keys",
+            match screen.sessions {
+                SessionListViewState::Error { .. } | SessionListViewState::Idle => {
+                    "[r] Refresh · Esc close"
+                }
+                SessionListViewState::Loading { .. } => "Esc close",
+                SessionListViewState::Loaded { .. } => "Enter switch · Esc close",
+            },
+            false,
+        ));
         Node::column(rows).with_id(NAME)
     }
 
@@ -135,13 +148,20 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         })
         .layers(vec![layer(
             LayerScope::Surface,
-            &[NAVIGATION, &["enter"]].concat(),
+            &[NAVIGATION, &["enter", "r"]].concat(),
         )])
         .on(move |host, event| {
             let Some(key) = key_name(event) else {
                 return Handled::Pass;
             };
             match key {
+                "r" if matches!(
+                    handle.state().snapshot().sessions,
+                    SessionListViewState::Idle | SessionListViewState::Error { .. }
+                ) =>
+                {
+                    handle.state().send(PluginAction::RefreshSessions)
+                }
                 "enter" => {
                     let action = picker.borrow().selected(&handle.state().snapshot());
                     if let Some(action) = action {

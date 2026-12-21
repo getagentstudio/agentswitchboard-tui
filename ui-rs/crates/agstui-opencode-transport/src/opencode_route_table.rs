@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 pub(crate) enum Route<'a> {
     Sessions,
-    Focus(&'a str),
+    SessionMetadata(&'a str),
     Messages(&'a str),
     Prompt(&'a str),
     Interrupt(&'a str),
@@ -49,7 +49,7 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
         }
         ("GET", ["", "api", "session"]) => Route::Sessions,
         ("GET", ["", "api", "session", "active"]) => reply(json!({"data":{}})),
-        ("GET", ["", "api", "session", id]) => Route::Focus(id),
+        ("GET", ["", "api", "session", id]) => Route::SessionMetadata(id),
         ("GET", ["", "api", "session", id, "message"]) => Route::Messages(id),
         ("GET", ["", "api", "session", _, "inbox"]) => reply(json!({"data":[]})),
         ("POST", ["", "api", "session", id, "prompt"]) => Route::Prompt(id),
@@ -91,6 +91,10 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
                 | "reference" | "integration",
             ],
         ) => catalog(json!([])),
+        // This in-memory adapter has no OpenCode V1 database to migrate.
+        ("GET", ["", "api", "experimental", "migration", "v1"]) => {
+            reply(json!({"status":"completed"}))
+        }
         ("GET", ["", "api", "experimental", "job"]) => reply(json!({"data":[]})),
         ("POST", ["", "api", "rpc", "opencode.goal", "get"]) => reply(json!({"data":null})),
         ("POST", ["", "api", "session", _, "model"]) => {

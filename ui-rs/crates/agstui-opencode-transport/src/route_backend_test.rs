@@ -27,12 +27,14 @@ use futures_util::{StreamExt, stream};
 use serde_json::json;
 use std::sync::{
     Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 #[derive(Default)]
 pub struct Backend {
     pub extra_sessions: usize,
+    pub focus_calls: AtomicUsize,
+    pub stall_focus: AtomicBool,
     pub observation: Mutex<Option<ObservationStream>>,
     pub fail: AtomicBool,
     pub stall: AtomicBool,
@@ -128,7 +130,11 @@ impl GatewayBackendPort for Backend {
         &self,
         args: SessionFocusArguments,
     ) -> BoxFuture<'_, Result<SessionFocusResult, BackendError>> {
+        self.focus_calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
+            if self.stall_focus.load(Ordering::SeqCst) {
+                return std::future::pending().await;
+            }
             Ok(SessionFocusResult {
                 accepted: true,
                 current_switch_number: args.switch_number,

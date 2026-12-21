@@ -125,10 +125,18 @@ impl SwitchboardTransport {
         } else {
             std::collections::HashMap::new()
         };
-        match projection
+        let was_trimmed = projection.newer_trimmed();
+        let delta = projection
             .apply_observation(generation, observation)
-            .map_err(|e| e.to_string())?
-        {
+            .map_err(|e| e.to_string())?;
+        // Stream termination can clear the running turn or revoke the session.
+        // Text deltas alone do not change the plugin's controls.
+        let controls_changed = was_trimmed != projection.newer_trimmed()
+            || matches!(
+                delta,
+                ObservationDelta::RunningTurnChanged { .. } | ObservationDelta::StreamEnded { .. }
+            );
+        match delta {
             ObservationDelta::ItemApplied {
                 message_stable_id, ..
             } => {
@@ -206,6 +214,10 @@ impl SwitchboardTransport {
                 json!({"sessionID":id,"reason":reason}),
             ),
             ObservationDelta::SnapshotEnded { .. } | ObservationDelta::Ignored => {}
+        }
+        drop(state);
+        if controls_changed {
+            self.notify_change();
         }
         Ok(())
     }

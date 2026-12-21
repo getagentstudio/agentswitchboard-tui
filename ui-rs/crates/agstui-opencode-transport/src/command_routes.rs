@@ -51,7 +51,55 @@ impl SwitchboardTransport {
             Err(refusal(500, "invalid UUIDv7 source"))
         }
     }
+    pub async fn interrupt_turn(
+        &self,
+        target: &agentstudio_gateway_contract::session_contract::SessionRef,
+        turn: &str,
+    ) {
+        let _ = self
+            .send_command(&target.session_id, None, Some((target, turn)))
+            .await;
+    }
+    pub async fn check_status(
+        &self,
+        args: agentstudio_gateway_contract::session_command_wire::SessionCommandStatusArguments,
+    ) {
+        let target = args.target.clone();
+        let command_id = args.command_id.clone();
+        let origin = CommandReplyOrigin::StatusCheck;
+        let result = run_with_budget(
+            self.clock.as_ref(),
+            agstui_driving_core::COMMAND_CALL_BUDGET,
+            self.backend.command_status(args),
+        )
+        .await;
+        self.lock().core.apply(match result {
+            Ok(result) if result.command_id == command_id => DriveEvent::CommandAnswered {
+                target,
+                origin,
+                result,
+            },
+            _ => DriveEvent::CommandCallFailed {
+                target,
+                command_id,
+                origin,
+                cause: "status unavailable".into(),
+            },
+        });
+        self.notify_change();
+    }
     pub(crate) async fn command(&self, id: &str, body: Option<&[u8]>) -> Reply {
+        self.send_command(id, body, None).await
+    }
+    async fn send_command(
+        &self,
+        id: &str,
+        body: Option<&[u8]>,
+        expected: Option<(
+            &agentstudio_gateway_contract::session_contract::SessionRef,
+            &str,
+        )>,
+    ) -> Reply {
         let command_id = self.fresh_id()?;
         let now = self.clock.now_unix_ms();
         let expires = now.saturating_add(60_000);
@@ -112,6 +160,9 @@ impl SwitchboardTransport {
                     .as_ref()
                     .and_then(|a| a.projection.running_turn_id())
                     .ok_or_else(|| refusal(409, "no running turn"))?;
+                if expected.is_some_and(|(session, id)| session != &target || id != turn) {
+                    return Err(refusal(409, "turn changed"));
+                }
                 let request = json!({"requestId":command_id,"expiresAtMs":expires,"action":{"kind":"interruptTurn","targetTurnId":turn}});
                 let request = ValidatedInterruptRequest::parse(
                     serde_json::from_value(request)
@@ -181,12 +232,14 @@ impl<'a> PendingEffect<'a> {
     pub fn finish(&mut self, reply: DriveEvent) {
         self.failure = None;
         self.owner.lock().core.apply(reply);
+        self.owner.notify_change();
     }
 }
 impl Drop for PendingEffect<'_> {
     fn drop(&mut self) {
         if let Some(failure) = self.failure.take() {
             self.owner.lock().core.apply(failure);
+            self.owner.notify_change();
         }
     }
 }

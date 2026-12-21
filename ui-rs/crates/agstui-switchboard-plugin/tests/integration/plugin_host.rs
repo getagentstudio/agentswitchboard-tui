@@ -143,8 +143,7 @@ impl Desktop {
         }
         let surface = registry.surfaces().iter().find(|s| s.name == name).unwrap();
         let mut input = SurfaceInput::default();
-        input.width = width;
-        input.height = height;
+        (input.width, input.height) = (width, height);
         let node = (surface.view)(&mut View::new(
             self,
             &input,
@@ -168,8 +167,7 @@ impl Desktop {
         use opencode_plugin_abi::Node as SlotNode;
         let (_, _, render) = registry.renders().next().unwrap();
         let mut input = SlotInput::default();
-        input.width = width;
-        input.height = height;
+        (input.width, input.height) = (width, height);
         let Render::Show(SlotNode::Box { children, .. }) =
             render(self, &input, &Default::default())
         else {

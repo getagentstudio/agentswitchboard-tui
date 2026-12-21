@@ -1,3 +1,9 @@
+//! Together with agstui-launcher, this crate must remain a strict thin loader.
+//! Limit audited OS operations to peer verification, FD 3 handoff and adoption,
+//! and the planned SEC-OPUS-01 suspended-spawn verification.
+//! Keep libc as the only production dependency. No business logic, async work,
+//! UI, HTTP or protocol handling belongs here.
+
 use std::ffi::{CStr, OsStr};
 #[cfg(target_os = "linux")]
 use std::os::fd::BorrowedFd;
@@ -89,3 +95,55 @@ pub fn spawn_with_fd3(command: &mut Command, child_fd: OwnedFd) -> io::Result<Ch
     }
     command.spawn()
 }
+
+/// Duplicate the launcher's socket once at process entry without taking ownership of FD 3.
+pub fn adopt_fd3_socket() -> io::Result<std::os::unix::net::UnixStream> {
+    use std::os::{fd::FromRawFd, unix::net::UnixStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static CLAIMED: AtomicBool = AtomicBool::new(false);
+    if CLAIMED.swap(true, Ordering::AcqRel) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    #[expect(unsafe_code, reason = "duplicate FD 3 atomically")]
+    let raw = unsafe { libc::fcntl(3, libc::F_DUPFD_CLOEXEC, 4) };
+    if raw < 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[expect(
+        unsafe_code,
+        reason = "F_DUPFD_CLOEXEC returned a freshly allocated exclusively owned descriptor"
+    )]
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let num = fd.as_raw_fd();
+    let mut address_len = size_of::<libc::sockaddr_storage>()
+        .try_into()
+        .map_err(io::Error::other)?;
+    let mut type_len = size_of::<libc::c_int>()
+        .try_into()
+        .map_err(io::Error::other)?;
+    let mut kind: libc::c_int = 0;
+    #[expect(unsafe_code, reason = "sized outputs, checked flags")]
+    unsafe {
+        let mut stat: libc::stat = std::mem::zeroed();
+        let mut address: libc::sockaddr_storage = std::mem::zeroed();
+        let value = ptr::from_mut(&mut kind).cast();
+        if libc::fstat(num, &mut stat) != 0
+            || stat.st_mode & libc::S_IFMT != libc::S_IFSOCK
+            || libc::getsockname(num, ptr::from_mut(&mut address).cast(), &mut address_len) != 0
+            || i32::from(address.ss_family) != libc::AF_UNIX
+            || libc::getsockopt(num, libc::SOL_SOCKET, libc::SO_TYPE, value, &mut type_len) != 0
+            || kind != libc::SOCK_STREAM
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let stream = UnixStream::from(fd);
+    stream.set_nonblocking(true)?;
+    Ok(stream)
+}
+#[cfg(test)]
+#[path = "lib_test.rs"]
+mod tests;

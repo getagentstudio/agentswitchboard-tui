@@ -1,13 +1,12 @@
-use crate::{
-    SearchJump,
-    opencode_route_table::{Route, json_response, refusal, route},
-};
+use crate::opencode_route_table::{Route, json_response, refusal, route};
 use adapter_api::{
     client::Auth,
     transport::{BoxFuture, Request, Response, Transport},
 };
 use agentstudio_gateway_contract::{
-    session_contract::SessionRef, session_list_wire::ListedSession,
+    session_contract::SessionRef,
+    session_list_wire::{ListedSession, SessionListArguments},
+    session_read_wire::SearchHitRef,
 };
 use agentstudio_link_core::LinkClock;
 use agstui_driving_core::{
@@ -23,6 +22,10 @@ use std::sync::{
 use tokio::sync::{broadcast, watch};
 use url::Url;
 
+pub enum SearchJump {
+    Around(SearchHitRef),
+    NewestThroughHit(SearchHitRef),
+}
 pub(crate) struct Attachment {
     pub target: SessionRef,
     pub projection: SessionProjection,
@@ -37,6 +40,9 @@ pub(crate) struct Screen {
     pub generation: u64,
     pub focused: Option<SessionRef>,
 }
+
+type ChangeListener = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Clone)]
 pub struct SwitchboardTransport {
     pub(crate) backend: Arc<dyn GatewayBackendPort>,
@@ -44,9 +50,12 @@ pub struct SwitchboardTransport {
     pub(crate) next_id: Arc<dyn Fn() -> String + Send + Sync>,
     pub(crate) limits: ProjectionLimits,
     pub(crate) screen: Arc<Mutex<Screen>>,
+    on_change: Arc<Mutex<Option<ChangeListener>>>,
     pub(crate) events: broadcast::Sender<Bytes>,
     pub(crate) attached: watch::Sender<Option<(u64, SessionRef)>>,
     pub(crate) follow: Arc<tokio::sync::Mutex<()>>,
+    session_navigation: Arc<tokio::sync::Mutex<()>>,
+    initial_workspace_filter: Option<String>,
     serial: Arc<AtomicU64>,
     origin: Url,
 }
@@ -75,12 +84,37 @@ impl SwitchboardTransport {
             next_id,
             limits,
             screen: Arc::default(),
+            on_change: Arc::default(),
             events: broadcast::channel(64).0,
             attached: watch::channel(None).0,
             follow: Arc::default(),
+            session_navigation: Arc::default(),
+            initial_workspace_filter: None,
             serial: Arc::default(),
             origin: Url::parse("http://switchboard.invalid")?,
         })
+    }
+    pub fn with_workspace_filter(mut self, initial_workspace_filter: Option<String>) -> Self {
+        self.initial_workspace_filter = initial_workspace_filter;
+        self
+    }
+    pub fn list_arguments(&self) -> SessionListArguments {
+        SessionListArguments {
+            workspace_id: self.initial_workspace_filter.clone(),
+            ..Default::default()
+        }
+    }
+    pub async fn refresh_sessions(&self) -> bool {
+        self.sessions().await.is_ok()
+    }
+    pub async fn open_session(&self, id: &str) -> bool {
+        // A tab mount can refresh the list while requesting focus. Resolve
+        // the target only after the refresh has settled, never from stale data.
+        let _request = self.session_navigation.lock().await;
+        self.focus(id).await.is_ok()
+    }
+    pub async fn refresh_approvals(&self) {
+        let _ = self.approvals(false).await;
     }
     pub(crate) fn lock(&self) -> MutexGuard<'_, Screen> {
         self.screen
@@ -89,6 +123,30 @@ impl SwitchboardTransport {
     }
     pub fn with_driving_core<T>(&self, read: impl FnOnce(&DrivingCore) -> T) -> T {
         read(&self.lock().core)
+    }
+    /// Shared by all transport clones. The listener may read back the screen.
+    pub fn set_on_change(&self, listener: ChangeListener) {
+        *self
+            .on_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
+    }
+    pub(crate) fn notify_change(&self) {
+        let listener = self
+            .on_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(listener) = listener {
+            listener();
+        }
+    }
+    // A failed reply can also change what the plugin displays. Finish the entire
+    // update (including any error return) and release the screen before waking it.
+    pub(crate) fn update_screen<T>(&self, update: impl FnOnce(&mut Screen) -> T) -> T {
+        let result = update(&mut self.lock());
+        self.notify_change();
+        result
     }
     pub fn backend(&self) -> &Arc<dyn GatewayBackendPort> {
         &self.backend
@@ -143,6 +201,7 @@ impl SwitchboardTransport {
         Ok((target, session.clone()))
     }
     async fn sessions(&self) -> Reply {
+        let _refresh = self.session_navigation.lock().await;
         let Some(DriveEffect::ListSessions {
             generation,
             arguments,
@@ -151,7 +210,7 @@ impl SwitchboardTransport {
             .lock()
             .core
             .apply(DriveEvent::RequestSessionList {
-                arguments: Default::default(),
+                arguments: self.list_arguments(),
                 now_ms: self.clock.now_unix_ms(),
             })
             .pop()
@@ -164,50 +223,66 @@ impl SwitchboardTransport {
             self.backend.list_sessions(arguments),
         )
         .await;
-        let mut state = self.lock();
-        state.core.apply(DriveEvent::SessionListAnswered {
-            generation,
-            reply: reply.map_err(|e| e.to_string()),
-        });
-        let SessionListViewState::Loaded {
-            sessions,
-            partial,
-            generation: current,
-            ..
-        } = state.core.session_list()
-        else {
-            return Err(refusal(502, "session list unavailable"));
-        };
-        if *current != generation {
-            return Err(refusal(409, "superseded list"));
-        }
-        let rows: Vec<_> = sessions.iter().map(session_info).collect();
-        for row in &rows {
-            self.emit(
-                "session.created",
-                json!({
-                    "sessionID":row.get("id"), "projectID":"switchboard",
-                    "location":{"directory":"/"}, "slug":row.get("id"),
-                    "title":row.get("title"), "version":"1"
-                }),
-            );
-        }
-        Ok(json_response(
-            200,
-            json!({"data":rows,"cursor":{},"partial":partial}),
-        ))
+        self.update_screen(|state| {
+            state.core.apply(DriveEvent::SessionListAnswered {
+                generation,
+                reply: reply.map_err(|e| e.to_string()),
+            });
+            let SessionListViewState::Loaded {
+                sessions,
+                partial,
+                generation: current,
+                ..
+            } = state.core.session_list()
+            else {
+                return Err(refusal(502, "session list unavailable"));
+            };
+            if *current != generation {
+                return Err(refusal(409, "superseded list"));
+            }
+            let rows: Vec<_> = sessions.iter().map(session_info).collect();
+            for row in &rows {
+                self.emit(
+                    "session.created",
+                    json!({
+                        "sessionID":row.get("id"), "projectID":"switchboard",
+                        "location":{"directory":"/"}, "slug":row.get("id"),
+                        "title":row.get("title"), "version":"1"
+                    }),
+                );
+            }
+            Ok(json_response(
+                200,
+                json!({"data":rows,"cursor":{},"partial":partial}),
+            ))
+        })
+    }
+
+    // OpenCode also reads metadata for sessions outside the active view.
+    fn session_metadata(&self, id: &str) -> Reply {
+        let (_, session) = self.listed(id)?;
+        Ok(json_response(200, json!({"data":session_info(&session)})))
     }
 
     async fn focus(&self, id: &str) -> Reply {
         let (target, session) = self.listed(id)?;
-        let Some(DriveEffect::FocusSession { arguments, budget }) = self
-            .lock()
-            .core
-            .apply(DriveEvent::FocusSession {
-                target: target.clone(),
-            })
-            .pop()
-        else {
+        let effect = {
+            let mut state = self.lock();
+            // Reopening an accepted session must not hide its approvals.
+            if state.focused.as_ref() == Some(&target)
+                && state.core.active_focus() == Some(&target)
+                && matches!(state.core.focus_result(), Some(Ok(result)) if result.accepted)
+            {
+                return Ok(json_response(200, json!({"data":session_info(&session)})));
+            }
+            state
+                .core
+                .apply(DriveEvent::FocusSession {
+                    target: target.clone(),
+                })
+                .pop()
+        };
+        let Some(DriveEffect::FocusSession { arguments, budget }) = effect else {
             return Err(refusal(409, "focus rejected"));
         };
         let switch_number = arguments.switch_number;
@@ -220,22 +295,24 @@ impl SwitchboardTransport {
         let accepted = result
             .as_ref()
             .is_ok_and(|r| r.accepted && r.current_switch_number == switch_number);
-        let mut state = self.lock();
-        state.core.apply(DriveEvent::FocusAnswered {
-            switch_number,
-            result: result.map_err(|e| e.to_string()),
-        });
-        if !accepted
-            || state.core.active_focus() != Some(&target)
-            || !matches!(state.core.focus_result(), Some(Ok(result)) if result.current_switch_number == switch_number)
-        {
-            return Err(refusal(409, "focus unavailable"));
-        }
-        if state.focused.as_ref() != Some(&target) {
-            self.detach_locked(&mut state);
-            state.focused = Some(target);
-        }
-        Ok(json_response(200, json!({"data":session_info(&session)})))
+        self.update_screen(|state| {
+            state.core.apply(DriveEvent::FocusAnswered {
+                switch_number,
+                result: result.map_err(|e| e.to_string()),
+            });
+            let current = matches!(
+                state.core.focus_result(),
+                Some(Ok(reply)) if reply.current_switch_number == switch_number
+            );
+            if !accepted || !current || state.core.active_focus() != Some(&target) {
+                return Err(refusal(409, "focus unavailable"));
+            }
+            if state.focused.as_ref() != Some(&target) {
+                self.detach_locked(state);
+                state.focused = Some(target);
+            }
+            Ok(json_response(200, json!({"data":session_info(&session)})))
+        })
     }
 
     async fn dispatch(&self, request: Request) -> Reply {
@@ -244,8 +321,9 @@ impl SwitchboardTransport {
             Route::Static(response) => Ok(response),
             Route::Events => Ok(self.event_stream()),
             Route::Sessions => self.sessions().await,
-            Route::Focus(id) => self.focus(id).await,
+            Route::SessionMetadata(id) => self.session_metadata(id),
             Route::Messages(id) => {
+                // Only explicit navigation changes focus. The page checks the active session.
                 let cursor = request
                     .url
                     .query_pairs()

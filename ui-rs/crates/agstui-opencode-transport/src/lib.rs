@@ -31,7 +31,7 @@ pub use fd3_mux_client::{Fd3MuxClient, RelayStream};
 pub use fd3_mux_protocol::{
     MAX_CHUNK_BYTES, MAX_CONCURRENT_STREAMS, MAX_STREAM_BUFFER_BYTES, RelayError,
 };
+pub use opencode_transport::SearchJump;
 pub use opencode_transport::SwitchboardTransport;
-pub use projection_pages::SearchJump;
 pub use projection_store_bridge::{BridgeError, ProjectionStoreBridge};
 pub use refusing_connectors::{RefusingClientMcpConnector, RefusingPtyConnector};

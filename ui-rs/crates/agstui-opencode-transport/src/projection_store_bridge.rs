@@ -53,6 +53,9 @@ impl ProjectionStoreBridge {
     }
     pub async fn open(&mut self, session: SessionID) -> Result<(), BridgeError> {
         self.detach();
+        if !self.transport.open_session(session.as_str()).await {
+            return Err(BridgeError::Store("focus unavailable".into()));
+        }
         self.data
             .client()
             .session_get(&SessionGetInput {

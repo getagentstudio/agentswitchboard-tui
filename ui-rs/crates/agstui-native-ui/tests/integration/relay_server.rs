@@ -1,0 +1,144 @@
+use serde_json::{Value, json};
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    os::unix::net::UnixStream,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+pub const WORKSPACE: &str = "00000000-0000-7000-8000-000000000123";
+pub const SESSION: &str = "00000000-0000-7000-8000-000000000222";
+
+fn response(request: &[u8], error: bool) -> String {
+    let wire = std::str::from_utf8(request).unwrap();
+    assert!(wire.starts_with("POST /mcp HTTP/1.1"));
+    let rpc: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let args = &rpc["params"]["arguments"];
+    let name = rpc["params"]["name"].as_str().unwrap();
+    let endpoint =
+        json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"});
+    let result = match name {
+        "session_list" => {
+            assert_eq!(args["workspaceId"], WORKSPACE);
+            if error {
+                return "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".into();
+            }
+            json!({"partial":true,"sessions":[{"sessionId":SESSION,"machineId":"desktop",
+                "title":"Native test","workspaceId":WORKSPACE,"endpoint":endpoint}]})
+        }
+        "session_focus" => json!({"accepted":true,"currentSwitchNumber":args["switchNumber"]}),
+        "session_approvals_list" => json!({"status":"ready","items":[
+            {"kind":"providerApproval","requestId":"r","title":"Read notebook",
+             "options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]},
+            {"kind":"providerQuestion","requestId":"q","prompt":"Which notebook?",
+             "fields":[{"kind":"text","fieldId":1,"label":"Name","required":true}]}
+        ]}),
+        "session_search" => {
+            assert_eq!(args["words"], "needle");
+            json!({"kind":"ok","hits":[{"target":{"sessionId":SESSION,"endpoint":endpoint},
+                "hit":{"historyId":"book","itemId":"m1","place":"1","revision":"1"},
+                "matchedField":"userMessage","snippet":"match in history"}],"truncated":false})
+        }
+        "session_read_page" => {
+            let (id, text, newer) = match args["selector"]["kind"].as_str().unwrap() {
+                "around" => {
+                    assert_eq!(args["selector"]["hit"]["itemId"], "m1");
+                    (1, "Earlier passage", json!({"kind":"more","from":"1"}))
+                }
+                "newest" => (2, "Native transcript", json!({"kind":"exhausted"})),
+                other => panic!("unexpected page {other}"),
+            };
+            let body = json!({"kind":"user","body":{"kind":"message","sender":"reader","text":{"text":text,"cut":false}}});
+            let item = json!({"id":format!("m{id}"),"order":id.to_string(),"firstSeenAtMs":10,"body":body});
+            json!({"kind":"ok","target":args["target"],"page":{
+                "asOf":{"kind":"savedHistory","historyId":"book","event":"2"},"pinId":"pin",
+                "messages":[{"items":[item]}],"older":{"kind":"exhausted"},"newer":newer}})
+        }
+        "events_observe" => {
+            let event =
+                "event: snapshotEnd\ndata: {\"cursor\":{\"epoch\":\"9\",\"sequence\":\"1\"}}\n\n";
+            return format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{event}\r\n",
+                event.len()
+            );
+        }
+        _ => panic!("unexpected MCP call {name}"),
+    };
+    let body=json!({"jsonrpc":"2.0","id":rpc["id"],"result":{"content":[{"type":"text","text":result.to_string()}],"structuredContent":result,"isError":false}}).to_string();
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+pub fn serve(mut relay: UnixStream, ready: Arc<AtomicBool>, error: bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut head = [0; 9];
+    let mut requests = std::collections::HashMap::<u32, Vec<u8>>::new();
+    while relay.read_exact(&mut head).is_ok() {
+        let [a, b, c, d, op, e, f, g, h] = head;
+        let id = u32::from_le_bytes([a, b, c, d]);
+        let mut data = vec![0; usize::try_from(u32::from_le_bytes([e, f, g, h])).unwrap()];
+        relay.read_exact(&mut data).unwrap();
+        match op {
+            1 => {
+                requests.insert(id, vec![]);
+            }
+            2 => {
+                requests.get_mut(&id).unwrap().extend(data);
+            }
+            3 => {}
+            4 => {
+                requests.remove(&id);
+                continue;
+            }
+            _ => panic!("invalid op"),
+        }
+        let Some(bytes) = requests.get(&id) else {
+            continue;
+        };
+        let Some(cut) = bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
+        let length = std::str::from_utf8(&bytes[..cut])
+            .unwrap()
+            .lines()
+            .filter_map(|s| s.split_once(": "))
+            .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+            .unwrap()
+            .1
+            .parse::<usize>()
+            .unwrap();
+        if bytes.len() < cut + 4 + length {
+            continue;
+        }
+        let request = requests.remove(&id).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        client.write_all(&request).unwrap();
+        let mut buf = vec![0; request.len()];
+        server.read_exact(&mut buf).unwrap();
+        let reply = response(&buf, error);
+        if !ready.load(Ordering::SeqCst) {
+            assert_eq!(id, 1);
+            assert!(String::from_utf8_lossy(&buf).contains("session_list"));
+            ready.store(true, Ordering::SeqCst);
+        }
+        server.write_all(reply.as_bytes()).unwrap();
+        let mut payload = vec![0; reply.len()];
+        client.read_exact(&mut payload).unwrap();
+        let mut frame = id.to_le_bytes().to_vec();
+        frame.push(2);
+        frame.extend(u32::try_from(payload.len()).unwrap().to_le_bytes());
+        frame.extend(payload);
+        if !reply.contains("text/event-stream") {
+            frame.extend(id.to_le_bytes());
+            frame.extend([3, 0, 0, 0, 0]);
+        }
+        if relay.write_all(&frame).is_err() {
+            break;
+        }
+    }
+}

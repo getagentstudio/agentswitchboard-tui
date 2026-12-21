@@ -1,20 +1,16 @@
 use crate::{
-    SwitchboardTransport,
+    SearchJump, SwitchboardTransport,
     opencode_route_table::{json_response, refusal},
     opencode_transport::{Attachment, Reply, Screen},
 };
 use adapter_api::transport::Response;
-use agentstudio_gateway_contract::session_read_wire::{ReadPageArguments, SearchHitRef};
+use agentstudio_gateway_contract::session_read_wire::ReadPageArguments;
 use agstui_driving_core::{DriveEvent, METADATA_CALL_BUDGET, run_with_budget};
 use agstui_projection::{
     OlderEdge, PageTicket, ProjectedItem, ProjectedMessage, SessionProjection, WindowDelta,
 };
 use serde_json::{Value, json};
 
-pub enum SearchJump {
-    Around(SearchHitRef),
-    NewestThroughHit(SearchHitRef),
-}
 // A cancelled HTTP future also retires its projection ticket.
 struct PendingRead<'a> {
     transport: &'a SwitchboardTransport,
@@ -39,8 +35,25 @@ impl SwitchboardTransport {
         }
         state.focused = None;
     }
+    pub fn set_jump(
+        &self,
+        target: &agentstudio_gateway_contract::session_contract::SessionRef,
+        jump: Option<SearchJump>,
+    ) -> bool {
+        let mut state = self.lock();
+        let Some(active) = state
+            .attachment
+            .as_mut()
+            .filter(|a| &a.target == target && !a.projection.revoked())
+        else {
+            return false;
+        };
+        active.jump = jump;
+        true
+    }
     pub fn detach(&self) {
         self.detach_locked(&mut self.lock());
+        self.notify_change();
     }
     pub fn with_projection<T>(&self, read: impl FnOnce(&SessionProjection) -> T) -> Option<T> {
         self.lock().attachment.as_ref().map(|a| read(&a.projection))
@@ -119,6 +132,7 @@ impl SwitchboardTransport {
                 .fail_in_flight(pending.ticket.clone(), err.to_string());
             refusal(502, "page unavailable")
         })?;
+        let was_trimmed = a.projection.newer_trimmed();
         let delta = a
             .projection
             .publish(pending.ticket.clone(), reply)
@@ -142,16 +156,22 @@ impl SwitchboardTransport {
             .rev()
             .map(message_row)
             .collect::<Vec<_>>();
-        Ok(json_response(
+        let newer_trimmed = a.projection.newer_trimmed();
+        let response = json_response(
             200,
             // OpenCode needs a reverse cut to evict newer pages. Returning to
             // the live tail is an explicit fresh cut via message_latest.
             json!({
                 "data":rows,
                 "cursor":{"next":a.cursor,"previous":cursor.map(|v|format!("latest-{v}"))},
-                "newerTrimmed":a.projection.newer_trimmed()
+                "newerTrimmed":newer_trimmed
             }),
-        ))
+        );
+        drop(state);
+        if was_trimmed != newer_trimmed {
+            self.notify_change();
+        }
+        Ok(response)
     }
 }
 

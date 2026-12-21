@@ -66,8 +66,7 @@ impl Fixture {
             .find(|s| s.name == name)
             .unwrap();
         let mut input = SurfaceInput::default();
-        input.width = width;
-        input.height = height;
+        (input.width, input.height) = (width, height);
         let mut host = Registered::new("test", None);
         let setup = host.setup();
         let node = (surface.view)(&mut View::new(

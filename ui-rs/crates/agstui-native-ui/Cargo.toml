@@ -1,0 +1,45 @@
+[package]
+name = "agstui-native-ui"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "agstui-ui"
+path = "src/main.rs"
+
+[dependencies]
+adapter-api.workspace = true
+opencode-tui.workspace = true
+opencode-plugin.workspace = true
+opencode-local.workspace = true
+opentui.workspace = true
+futures-timer.workspace = true
+agentstudio-link-core.workspace = true
+agentstudio-gateway-contract.workspace = true
+agstui-opencode-transport.workspace = true
+agstui-switchboard-plugin.workspace = true
+agstui-driving-core.workspace = true
+local-peer-auth.workspace = true
+uuid.workspace = true
+rustix.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+log.workspace = true
+hegel.workspace = true
+agentstudio-test-support.workspace = true
+serde_json.workspace = true
+url.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
