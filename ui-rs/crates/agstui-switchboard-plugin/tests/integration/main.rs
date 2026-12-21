@@ -1,0 +1,323 @@
+//! A desktop consumer driving the same callbacks and transport as the UI.
+#[cfg(test)]
+mod gateway_fixture;
+#[cfg(test)]
+mod plugin_host;
+
+#[cfg(test)]
+mod native_controls {
+    use super::{gateway_fixture, plugin_host};
+    use adapter_api::{
+        generated::SessionID,
+        transport::{Request, Response, Transport},
+    };
+    use agentstudio_gateway_contract::local_approval_wire::GatewayApprovalAnswer;
+    use agentstudio_test_support::ManualLinkClock;
+    use agstui_opencode_transport::{ProjectionStoreBridge, SearchJump, SwitchboardTransport};
+    use agstui_switchboard_plugin::{
+        PluginAction, PluginHandle, ScreenSnapshot, SwitchboardPluginState, plugin,
+        with_bound_state,
+    };
+    use futures_util::StreamExt;
+    use gateway_fixture::{Gateway, payload};
+    use opencode_plugin_abi::{Registered, interact::Handled, types::V2Event};
+    use plugin_host::{Desktop, GRIDS, view_text};
+    use serde_json::{Value, json};
+    use std::{
+        collections::BTreeMap,
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+            mpsc,
+        },
+    };
+    use url::Url;
+
+    const PICKER: &str = "switchboard.sessions";
+    const APPROVALS: &str = "switchboard.approvals";
+    const SEARCH: &str = "switchboard.search";
+
+    async fn request(
+        transport: &SwitchboardTransport,
+        path: &str,
+        body: Option<Value>,
+    ) -> Response {
+        let url = Url::parse(&format!("http://switchboard.invalid/api/{path}")).unwrap();
+        transport
+            .send(Request {
+                method: if body.is_some() { "POST" } else { "GET" },
+                url,
+                headers: vec![],
+                body: body.map(|v| v.to_string().into()),
+            })
+            .await
+            .unwrap()
+    }
+
+    fn snapshot(transport: &SwitchboardTransport) -> ScreenSnapshot {
+        let mut screen = transport.with_driving_core(ScreenSnapshot::from_core);
+        transport.with_projection(|p| screen.apply_projection(p));
+        screen
+    }
+
+    async fn event(stream: &mut Response) -> V2Event {
+        let data = stream.body.next().await.unwrap().unwrap();
+        let frame = std::str::from_utf8(&data)
+            .unwrap()
+            .strip_prefix("data: ")
+            .unwrap();
+        serde_json::from_str(frame).unwrap()
+    }
+
+    fn check_scroll(host: &Desktop, registry: &Registered) {
+        for grid in GRIDS {
+            host.key(registry, APPROVALS, "home");
+            let mut lines = BTreeMap::new();
+            for _ in 0..50 {
+                let view = host.render(registry, APPROVALS, grid);
+                assert!(view_text(&view).contains("Allow once"));
+                assert!(!view_text(&view).contains("Allow always"));
+                assert_eq!(view_text(view.children().last().unwrap()), "Esc close");
+                for row in view.children() {
+                    if let Some(index) = row.id().unwrap().strip_prefix("line-") {
+                        lines.insert(index.parse::<usize>().unwrap(), view_text(row));
+                    }
+                }
+                host.key(registry, APPROVALS, "down");
+            }
+            assert_eq!(
+                lines.into_values().collect::<String>(),
+                payload().replace('\n', "")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn native_controls_drive_one_attached_session() {
+        tokio::task::LocalSet::new()
+            .run_until(drive_desktop())
+            .await;
+    }
+
+    async fn drive_desktop() {
+        let gateway = Arc::new(Gateway::default());
+        let serial = AtomicU64::new(1);
+        let transport = Arc::new(
+            SwitchboardTransport::new(
+                gateway.clone(),
+                Arc::new(ManualLinkClock::new()),
+                Arc::new(move || {
+                    format!(
+                        "00000000-0000-7000-8000-{:012x}",
+                        serial.fetch_add(1, Ordering::SeqCst)
+                    )
+                }),
+                Default::default(),
+            )
+            .unwrap(),
+        );
+        let mut store = ProjectionStoreBridge::local(transport.clone()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let handle = PluginHandle::new(SwitchboardPluginState::from_transport(
+            transport.clone(),
+            snapshot,
+            move |_, action| tx.send(action).unwrap(),
+        ));
+        let host = Desktop::default();
+        let mut registry = Registered::new(plugin().id, None);
+        with_bound_state(handle.clone(), || {
+            (plugin().setup)(&mut registry.setup_with(&host))
+        })
+        .unwrap();
+
+        store
+            .data()
+            .client()
+            .session_list(&Default::default())
+            .await
+            .unwrap();
+        host.open(&registry, "f6", PICKER);
+        for grid in GRIDS {
+            let picker = host.render(&registry, PICKER, grid);
+            assert!(view_text(&picker).contains("Partial list — more sessions may exist"));
+        }
+        host.key(&registry, PICKER, "enter");
+        assert!(host.opened.borrow().is_none());
+        let PluginAction::Focus(selected) = rx.try_recv().unwrap() else {
+            panic!("missing focus")
+        };
+        assert_eq!(selected.session_id, "ses_demo");
+        let session = SessionID::from(selected.session_id.as_str());
+        store.open(session.clone()).await.unwrap();
+        assert_eq!(
+            request(&transport, "permission/request", None).await.status,
+            200
+        );
+        host.open(&registry, "f7", APPROVALS);
+        check_scroll(&host, &registry);
+        host.key(&registry, APPROVALS, "w");
+        assert!(rx.try_recv().is_err());
+        host.key(&registry, APPROVALS, "a");
+        let PluginAction::Decide { key, answer } = rx.try_recv().unwrap() else {
+            panic!("missing decision")
+        };
+        assert_eq!(answer, GatewayApprovalAnswer::Approval { option_id: 4 });
+        let path = format!(
+            "session/{}/permission/{}/reply",
+            key.target.session_id, key.request_id
+        );
+        assert_eq!(
+            request(&transport, &path, Some(json!({"decision":"once"})))
+                .await
+                .status,
+            409
+        );
+        assert!(view_text(&host.render(&registry, APPROVALS, (48, 12))).contains("Retry decision"));
+        host.key(&registry, APPROVALS, "r");
+        let PluginAction::RetryPendingDecision(pending) = rx.try_recv().unwrap() else {
+            panic!("missing retry")
+        };
+        assert_eq!(pending.key, key);
+        assert_eq!(pending.answer, answer);
+        assert_eq!(
+            request(&transport, &path, Some(json!({"decision":"once"})))
+                .await
+                .status,
+            204
+        );
+        {
+            let decisions = gateway.decisions.lock().unwrap();
+            assert_eq!(decisions.len(), 2);
+            assert_eq!(decisions[0], decisions[1]);
+            assert_eq!(decisions[1].operation_id, pending.operation_id);
+            assert_eq!(decisions[1].answer, answer);
+        }
+        assert!(
+            view_text(&host.render(&registry, APPROVALS, (32, 24))).contains("No waiting requests")
+        );
+        host.key(&registry, APPROVALS, "escape");
+
+        let draft = "  original\nprompt  ";
+        assert_eq!(
+            request(
+                &transport,
+                "session/ses_demo/prompt",
+                Some(json!({"text":draft}))
+            )
+            .await
+            .status,
+            502
+        );
+        for grid in GRIDS {
+            let status = host.status(&registry, grid);
+            assert!(status.contains("Restore composer") && status.contains("Check status"));
+            assert!(!status.contains("Interrupt turn"));
+        }
+        host.wake(&registry);
+        host.command(&registry, "switchboard.restore_composer");
+        assert_eq!(host.composer.borrow().as_deref(), Some(draft));
+        host.command(&registry, "switchboard.check_status");
+        let PluginAction::CheckCommandStatus(args) = rx.try_recv().unwrap() else {
+            panic!("missing poll")
+        };
+        assert_eq!(args.command_id, gateway.sent.lock().unwrap()[0]);
+        transport.backend().command_status(args).await.unwrap();
+        assert_eq!(gateway.sent.lock().unwrap().len(), 1);
+        assert_eq!(
+            host.command(&registry, "switchboard.interrupt"),
+            Handled::Pass
+        );
+
+        let mut events = request(&transport, "event", None).await;
+        assert_eq!(event(&mut events).await.tag(), "server.connected");
+        let turn = event(&mut events).await;
+        assert_eq!(turn.tag(), "switchboard.turn.changed");
+        host.deliver(&registry, &turn);
+        assert!(host.status(&registry, (32, 24)).contains("Interrupt turn"));
+        host.command(&registry, "switchboard.interrupt");
+        let PluginAction::Interrupt { target, turn_id } = rx.try_recv().unwrap() else {
+            panic!("missing interrupt")
+        };
+        assert_eq!(turn_id, "turn-A");
+        assert_eq!(
+            host.command(&registry, "switchboard.interrupt"),
+            Handled::Pass
+        );
+        let interrupt = format!("session/{}/interrupt", target.session_id);
+        assert_eq!(
+            request(&transport, &interrupt, Some(json!({})))
+                .await
+                .status,
+            200
+        );
+        assert_eq!(gateway.turn.lock().unwrap().as_ref(), Some(&turn_id));
+        handle.state().finish_interrupt(&target, &turn_id);
+        let ended = event(&mut events).await;
+        assert_eq!(ended.tag(), "switchboard.observation.ended");
+        host.deliver(&registry, &ended);
+        assert!(host.status(&registry, (48, 12)).contains("Reconnect"));
+        host.command(&registry, "switchboard.reconnect");
+        assert!(matches!(rx.try_recv(),Ok(PluginAction::Reconnect(t)) if t==target));
+        let before = gateway.pages.load(Ordering::SeqCst);
+        store.data().message_invalidate(&session);
+        store.data().message_sync(&session).await.unwrap();
+        assert_eq!(gateway.pages.load(Ordering::SeqCst), before + 1);
+        handle.state().finish_reconnect(&target);
+        assert!(!host.status(&registry, (48, 12)).contains("Reconnect"));
+
+        host.open(&registry, "ctrl+f", SEARCH);
+        host.input(&registry, SEARCH, "needle");
+        let PluginAction::Search {
+            generation,
+            arguments,
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("missing search")
+        };
+        let reply = transport.backend().search(arguments).await.unwrap();
+        handle.state().finish_search(generation, Ok(reply));
+        for grid in GRIDS {
+            let search = view_text(&host.render(&registry, SEARCH, grid));
+            assert!(search.contains("matched snippet") && !search.contains("Jump to latest"));
+        }
+        host.key(&registry, SEARCH, "enter");
+        let PluginAction::Around { target: found, hit } = rx.try_recv().unwrap() else {
+            panic!("missing jump")
+        };
+        assert_eq!(found, target);
+        store.jump(SearchJump::Around(hit)).await.unwrap();
+        assert_eq!(
+            store.data().state().messages(&session)[0].id(),
+            "saved:book:item:m1"
+        );
+        host.open(&registry, "/", SEARCH);
+        for grid in GRIDS {
+            assert!(host.status(&registry, grid).contains("Jump to latest"));
+            assert!(view_text(&host.render(&registry, SEARCH, grid)).contains("Jump to latest"));
+        }
+        host.wake(&registry);
+        host.command(&registry, "switchboard.jump_latest");
+        assert!(matches!(rx.try_recv(),Ok(PluginAction::JumpLatest(t)) if t==target));
+        // Around is a fresh cut without a previous cursor. The store can
+        // consider it current even while the projection has a newer edge.
+        let before = gateway.pages.load(Ordering::SeqCst);
+        store.data().message_invalidate(&session);
+        store.data().message_latest(&session).await.unwrap();
+        host.wake(&registry);
+        assert_eq!(gateway.pages.load(Ordering::SeqCst), before + 1);
+        assert_eq!(
+            store.data().state().messages(&session)[0].id(),
+            "saved:book:item:m2"
+        );
+        for grid in GRIDS {
+            assert!(!host.status(&registry, grid).contains("Jump to latest"));
+            assert!(!view_text(&host.render(&registry, SEARCH, grid)).contains("Jump to latest"));
+        }
+        assert_eq!(
+            host.command(&registry, "switchboard.jump_latest"),
+            Handled::Pass
+        );
+        store.detach();
+        registry.dispose(Some(&host));
+    }
+}

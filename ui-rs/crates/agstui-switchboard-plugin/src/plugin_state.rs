@@ -1,0 +1,217 @@
+use agentstudio_gateway_contract::{
+    local_approval_wire::GatewayApprovalAnswer,
+    session_command_wire::SessionCommandStatusArguments,
+    session_contract::SessionRef,
+    session_list_wire::{ListedSession, SessionListArguments},
+    session_read_wire::{SearchArguments, SearchHitRef, SearchReply},
+};
+use agstui_driving_core::{
+    ApprovalSlot, DecisionKey, DrivingCore, PendingDecision, SessionListViewState, TrackedCommand,
+};
+use agstui_projection::SessionProjection;
+use opencode_plugin_abi::Waker;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Effects run on the desktop owner's executor. A jump must focus its target
+/// before passing the hit to ProjectionStoreBridge::jump.
+pub enum PluginAction {
+    Focus(ListedSession),
+    Decide {
+        key: DecisionKey,
+        answer: GatewayApprovalAnswer,
+    },
+    RetryPendingDecision(PendingDecision),
+    Interrupt {
+        target: SessionRef,
+        turn_id: String,
+    },
+    CheckCommandStatus(SessionCommandStatusArguments),
+    Search {
+        generation: u64,
+        arguments: SearchArguments,
+    },
+    Around {
+        target: SessionRef,
+        hit: SearchHitRef,
+    },
+    NewestThroughHit {
+        target: SessionRef,
+        hit: SearchHitRef,
+    },
+    JumpLatest(SessionRef),
+    Reconnect(SessionRef),
+}
+
+#[derive(Clone)]
+pub struct ActiveSession {
+    pub target: SessionRef,
+    pub approvals: Option<ApprovalSlot>,
+    pub pending: Vec<PendingDecision>,
+    pub commands: Vec<TrackedCommand>,
+    pub running_turn_id: Option<String>,
+    pub newer_trimmed: bool,
+}
+
+#[derive(Clone)]
+pub struct ScreenSnapshot {
+    pub sessions: SessionListViewState,
+    pub filters: SessionListArguments,
+    pub machine_filter: Option<String>,
+    pub active: Option<ActiveSession>,
+}
+
+impl Default for ScreenSnapshot {
+    fn default() -> Self {
+        Self {
+            sessions: SessionListViewState::Idle,
+            filters: Default::default(),
+            machine_filter: None,
+            active: None,
+        }
+    }
+}
+
+impl ScreenSnapshot {
+    pub fn from_core(core: &DrivingCore) -> Self {
+        let active = core
+            .active_focus()
+            .filter(|_| matches!(core.focus_result(), Some(Ok(result)) if result.accepted))
+            .map(|target| ActiveSession {
+                target: target.clone(),
+                approvals: core.approvals(target).cloned(),
+                pending: core
+                    .pending_decisions()
+                    .values()
+                    .filter(|p| p.key.target == *target)
+                    .cloned()
+                    .collect(),
+                commands: core
+                    .commands()
+                    .values()
+                    .filter(|c| c.target == *target)
+                    .cloned()
+                    .collect(),
+                running_turn_id: None,
+                newer_trimmed: false,
+            });
+        Self {
+            sessions: core.session_list().clone(),
+            active,
+            ..Default::default()
+        }
+    }
+
+    pub fn apply_projection(&mut self, projection: &SessionProjection) {
+        if projection.revoked() {
+            self.active = None;
+        } else if let Some(active) = &mut self.active {
+            active.running_turn_id = projection.running_turn_id().map(str::to_owned);
+            active.newer_trimmed = projection.newer_trimmed();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) enum SearchState {
+    #[default]
+    Idle,
+    Loading {
+        generation: u64,
+    },
+    Ready(SearchReply),
+    Error(String),
+}
+
+#[derive(Default)]
+pub(crate) struct Interaction {
+    pub query: String,
+    pub search: SearchState,
+    pub generation: u64,
+    pub interrupted: Option<(SessionRef, String)>,
+    pub reconnect: Option<SessionRef>,
+    pub waker: Option<Waker>,
+}
+
+pub struct SwitchboardPluginState {
+    snapshot: Box<dyn Fn() -> ScreenSnapshot + Send + Sync>,
+    dispatch: Box<dyn Fn(PluginAction) + Send + Sync>,
+    interaction: Mutex<Interaction>,
+}
+
+impl SwitchboardPluginState {
+    pub fn new(
+        snapshot: impl Fn() -> ScreenSnapshot + Send + Sync + 'static,
+        dispatch: impl Fn(PluginAction) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            snapshot: Box::new(snapshot),
+            dispatch: Box::new(dispatch),
+            interaction: Mutex::default(),
+        }
+    }
+
+    /// The desktop owns the concrete transport so its TLS stack never enters
+    /// the plugin SDK dependency graph. Read under the transport's own locks.
+    pub fn from_transport<T: Send + Sync + 'static>(
+        transport: Arc<T>,
+        read: impl Fn(&T) -> ScreenSnapshot + Send + Sync + 'static,
+        dispatch: impl Fn(&T, PluginAction) + Send + Sync + 'static,
+    ) -> Self {
+        let reader = transport.clone();
+        Self::new(
+            move || read(&reader),
+            move |action| dispatch(&transport, action),
+        )
+    }
+    pub(crate) fn snapshot(&self) -> ScreenSnapshot {
+        (self.snapshot)()
+    }
+    pub(crate) fn send(&self, action: PluginAction) {
+        (self.dispatch)(action)
+    }
+    pub(crate) fn interaction(&self) -> MutexGuard<'_, Interaction> {
+        self.interaction
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    /// Notify the host after the desktop applies a transport reply.
+    pub fn refresh(&self) {
+        let wake = self.interaction().waker.clone();
+        if let Some(wake) = wake {
+            wake.wake();
+        }
+    }
+    pub fn finish_search(&self, generation: u64, result: Result<SearchReply, String>) {
+        let mut ui = self.interaction();
+        if matches!(ui.search, SearchState::Loading { generation: g } if g == generation) {
+            ui.search = match result {
+                Ok(reply) => SearchState::Ready(reply),
+                Err(error) => SearchState::Error(error),
+            };
+            drop(ui);
+            self.refresh();
+        }
+    }
+    /// Release the local reservation after the transport records the command
+    /// or rejects admission. The core still guards unresolved interrupts.
+    pub fn finish_interrupt(&self, target: &SessionRef, turn_id: &str) {
+        let mut ui = self.interaction();
+        if ui
+            .interrupted
+            .as_ref()
+            .is_some_and(|(t, id)| t == target && id == turn_id)
+        {
+            ui.interrupted = None;
+            drop(ui);
+            self.refresh();
+        }
+    }
+    pub fn finish_reconnect(&self, target: &SessionRef) {
+        let mut ui = self.interaction();
+        if ui.reconnect.as_ref() == Some(target) {
+            ui.reconnect = None;
+            drop(ui);
+            self.refresh();
+        }
+    }
+}

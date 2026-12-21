@@ -1,0 +1,173 @@
+use crate::{
+    PluginAction, PluginHandle, SwitchboardPluginState,
+    dialog_layout::{Cursor, Grid, close, key_name, layer, register_dialog},
+    driving_status_surface::LATEST,
+    plugin_state::SearchState,
+};
+use agentstudio_gateway_contract::session_read_wire::{
+    SEARCH_HIT_LIMIT, SearchArguments, SearchReply, SearchScope, SearchWords,
+};
+use opencode_plugin_abi::{
+    Action, Click, Setup,
+    interact::{Event, Handled, LayerScope},
+    v2::{Node, Place, Surface},
+};
+use std::{cell::RefCell, rc::Rc};
+
+pub const NAME: &str = "switchboard.search";
+
+fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -> Node {
+    let latest = state.snapshot().active.is_some_and(|a| a.newer_trimmed);
+    let ui = state.interaction();
+    let mut rows = vec![
+        grid.row("heading", "Search sessions", true),
+        Node::input(&ui.query).with_id("query"),
+    ];
+    match &ui.search {
+        SearchState::Idle => rows.push(grid.row("idle", "Enter to search", false)),
+        SearchState::Loading { .. } => rows.push(grid.row("loading", "Searching...", false)),
+        SearchState::Error(reason) => {
+            rows.push(grid.row("error", &format!("Error: {reason}"), true))
+        }
+        SearchState::Ready(SearchReply::Ok { hits, truncated }) => {
+            if hits.is_empty() {
+                rows.push(grid.row("empty", "No matches", false));
+            }
+            if *truncated {
+                rows.push(grid.row("limited", "More matches exist", true));
+            }
+            let room = grid
+                .rows
+                .saturating_sub(rows.len() + 1 + usize::from(latest));
+            for index in cursor.window(room, hits.len()) {
+                if let Some(hit) = hits.get(index) {
+                    let selected = cursor.position == index;
+                    let mark = if selected { ">" } else { " " };
+                    let text = hit.snippet.as_deref().unwrap_or(&hit.target.session_id);
+                    rows.push(grid.row(
+                        format!("hit-{index}"),
+                        &format!("{mark} {text}"),
+                        selected,
+                    ));
+                }
+            }
+        }
+    }
+    if latest {
+        rows.push(
+            grid.row("latest", "Jump to latest  Ctrl+L", true)
+                .on_click(Click::new(Action::command(LATEST))),
+        );
+    }
+    rows.push(grid.row("keys", "Enter open · Esc close", false));
+    Node::column(rows).with_id(NAME)
+}
+
+fn submit(state: &SwitchboardPluginState, index: usize, through: bool) -> bool {
+    let active = state.snapshot().active;
+    let mut ui = state.interaction();
+    if let SearchState::Ready(SearchReply::Ok { hits, .. }) = &ui.search
+        && let Some(hit) = hits.get(index)
+    {
+        let target = hit.target.clone();
+        let hit = hit.hit.clone();
+        drop(ui);
+        state.send(if through {
+            PluginAction::NewestThroughHit { target, hit }
+        } else {
+            PluginAction::Around { target, hit }
+        });
+        return true;
+    }
+    if matches!(ui.search, SearchState::Loading { .. }) {
+        return false;
+    }
+    let Some(active) = active else {
+        ui.search = SearchState::Error("No focused session".into());
+        return false;
+    };
+    let Ok(words) = SearchWords::try_from(ui.query.clone()) else {
+        ui.search = SearchState::Error("Enter 1–4096 bytes".into());
+        return false;
+    };
+    let arguments = SearchArguments {
+        scope: SearchScope::Workspace {
+            endpoint: active.target.endpoint,
+        },
+        words,
+        limit: SEARCH_HIT_LIMIT,
+    };
+    ui.generation = ui.generation.wrapping_add(1);
+    let generation = ui.generation;
+    ui.search = SearchState::Loading { generation };
+    drop(ui);
+    state.send(PluginAction::Search {
+        generation,
+        arguments,
+    });
+    false
+}
+
+pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
+    register_dialog(setup, NAME, "Search sessions");
+    let cursor = Rc::new(RefCell::new(Cursor::default()));
+    let view_cursor = cursor.clone();
+    let source = handle.clone();
+    setup.surface(
+        Surface::new(NAME, Place::Dialog(NAME.into()), move |view| {
+            render(
+                source.state(),
+                &mut view_cursor.borrow_mut(),
+                Grid::dialog(view),
+            )
+        })
+        .mounts()
+        .layers(vec![layer(
+            LayerScope::Surface,
+            &["up", "down", "enter", "ctrl+o", "ctrl+l", "tab"],
+        )])
+        .on(move |host, event| {
+            let state = handle.state();
+            if let Event::Change { node, text, .. } | Event::Submit { node, text, .. } = event
+                && node == "query"
+            {
+                let mut ui = state.interaction();
+                let query = agstui_projection::SanitizedText::sanitize(text)
+                    .as_str()
+                    .replace(['\n', '\t'], " ");
+                if ui.query != query {
+                    ui.query = query;
+                    ui.search = SearchState::Idle;
+                    cursor.borrow_mut().position = 0;
+                }
+            }
+            let key = match event {
+                Event::Mount { mounted: true, .. } => {
+                    host.focus("query");
+                    return Handled::Pass;
+                }
+                Event::Submit { node, .. } if node == "query" => "enter",
+                _ => match key_name(event) {
+                    Some(key) => key,
+                    None => return Handled::Pass,
+                },
+            };
+            match key {
+                "enter" | "ctrl+o" => {
+                    if submit(state, cursor.borrow().position, key == "ctrl+o") {
+                        close(host, NAME);
+                    }
+                }
+                "ctrl+l" => host.dispatch(LATEST, None),
+                "tab" => host.focus("query"),
+                _ if cursor.borrow_mut().navigate(key) => {}
+                _ => return Handled::Pass,
+            }
+            Handled::Consume
+        }),
+    );
+}
+
+#[cfg(test)]
+#[path = "search_dialog_surface_test.rs"]
+mod tests;

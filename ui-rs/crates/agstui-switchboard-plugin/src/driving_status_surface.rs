@@ -1,0 +1,320 @@
+use crate::approval_dialog_surface;
+use crate::{ActiveSession, PluginAction, PluginHandle, SwitchboardPluginState};
+use agentstudio_gateway_contract::session_command_wire::{
+    SessionCommandOutcome as Outcome, SessionCommandStatusArguments,
+};
+use agstui_driving_core::{CommandKind, CommandLifecycle as Life, TrackedCommand};
+use opencode_plugin_abi::{
+    Action, Click, Command, ComposerEdit, Host, Node, Placement, Render, Setup, Span,
+    interact::Handled,
+    v2::{self, Place, Surface},
+};
+
+pub const LATEST: &str = "switchboard.jump_latest";
+const STOP: &str = "switchboard.interrupt";
+const CHECK: &str = "switchboard.check_status";
+const RESTORE: &str = "switchboard.restore_composer";
+const RECONNECT: &str = "switchboard.reconnect";
+const COMMANDS: [(&str, &str); 5] = [
+    (STOP, "Interrupt turn"),
+    (CHECK, "Check status"),
+    (RESTORE, "Restore composer"),
+    (LATEST, "Jump to latest"),
+    (RECONNECT, "Reconnect"),
+];
+
+fn label(lifecycle: &Life, compact: bool) -> &'static str {
+    let (full, short) = match lifecycle {
+        Life::Submitting => ("Submitting", "Submit"),
+        Life::UncertainTransport { .. } => ("Uncertain transport", "Uncertain"),
+        Life::Wire(outcome) => match outcome {
+            Outcome::Waiting => ("Waiting", "Wait"),
+            Outcome::InFlight => ("In flight", "Sent"),
+            Outcome::Staging => ("Staging", "Stage"),
+            Outcome::CheckingStatus => ("Checking status", "Checking"),
+            Outcome::Unknown { .. } => ("Unknown", "Unknown"),
+            Outcome::CannotTellYet => ("Cannot tell yet", "Not yet"),
+            Outcome::Unreachable => ("Unreachable", "Offline"),
+            Outcome::UnknownCommand => ("Unknown command", "Unknown ID"),
+            Outcome::NotTaken { .. } => ("Not taken", "Not taken"),
+            Outcome::OnRecord { .. } => ("On record", "Recorded"),
+            Outcome::NotAdmitted => ("Not admitted", "Not admitted"),
+            Outcome::Refused { .. } => ("Refused", "Refused"),
+            Outcome::Cancelled => ("Cancelled", "Cancelled"),
+            Outcome::Read => ("Read", "Read"),
+        },
+    };
+    if compact { short } else { full }
+}
+
+fn pollable(lifecycle: &Life) -> bool {
+    matches!(
+        lifecycle,
+        Life::UncertainTransport { .. }
+            | Life::Wire(Outcome::Unknown { .. } | Outcome::CannotTellYet | Outcome::Unreachable)
+    )
+}
+
+fn recoverable(command: &TrackedCommand) -> Option<&str> {
+    if command.kind != CommandKind::Prompt {
+        return None;
+    }
+    let failed = match &command.lifecycle {
+        Life::Wire(Outcome::OnRecord { .. }) => {
+            command.router_reply.as_ref().is_some_and(|reply| {
+                !matches!(
+                    reply.pointer("/ending/kind").and_then(|v| v.as_str()),
+                    Some("received" | "queued" | "started" | "steered" | "stopRequested")
+                )
+            })
+        }
+        Life::Submitting
+        | Life::Wire(Outcome::Waiting | Outcome::Staging | Outcome::InFlight | Outcome::Read) => {
+            false
+        }
+        _ => true,
+    };
+    command.returned_text.as_deref().filter(|_| failed)
+}
+
+fn interrupt_turn(active: &ActiveSession) -> Option<&str> {
+    let turn = active
+        .running_turn_id
+        .as_deref()
+        .filter(|id| !id.is_empty())?;
+    let busy = active.commands.iter().any(|c| {
+        c.kind == CommandKind::Interrupt
+            && c.turn_id.as_deref() == Some(turn)
+            && (pollable(&c.lifecycle)
+                || matches!(
+                    c.lifecycle,
+                    Life::Submitting
+                        | Life::Wire(
+                            Outcome::Waiting
+                                | Outcome::InFlight
+                                | Outcome::Staging
+                                | Outcome::CheckingStatus
+                        )
+                ))
+    });
+    (!busy).then_some(turn)
+}
+
+struct Controls<'a> {
+    active: &'a ActiveSession,
+    turn: Option<&'a str>,
+    restore: Option<&'a str>,
+    reconnect: bool,
+}
+
+impl<'a> Controls<'a> {
+    fn read(active: &'a ActiveSession, state: &SwitchboardPluginState) -> Self {
+        let ui = state.interaction();
+        Self {
+            active,
+            turn: interrupt_turn(active).filter(|id| {
+                !ui.interrupted
+                    .as_ref()
+                    .is_some_and(|(t, turn)| *t == active.target && turn == id)
+            }),
+            restore: active.commands.iter().rev().find_map(recoverable),
+            reconnect: ui.reconnect.as_ref() == Some(&active.target),
+        }
+    }
+
+    fn enabled(&self, name: &str) -> bool {
+        match name {
+            STOP => self.turn.is_some(),
+            RESTORE => self.restore.is_some(),
+            CHECK => self.active.commands.iter().any(|c| pollable(&c.lifecycle)),
+            LATEST => self.active.newer_trimmed,
+            RECONNECT => self.reconnect,
+            _ => false,
+        }
+    }
+
+    fn actions(&self) -> Render {
+        let mut rows = Vec::new();
+        if self.active.approvals.as_ref().is_some_and(|slot| {
+            matches!(&slot.state,
+            agstui_driving_core::ApprovalListState::Ready{items,..} if !items.is_empty())
+        }) {
+            rows.push(
+                Node::text([Span::new("F7 Review requests").underline()])
+                    .on_click(Click::new(Action::command(approval_dialog_surface::NAME))),
+            );
+        }
+        for (name, title) in COMMANDS {
+            if self.enabled(name) {
+                let title = if name == RECONNECT {
+                    "Refresh · Reconnect"
+                } else {
+                    title
+                };
+                rows.push(
+                    Node::text([Span::new(title).underline()])
+                        .on_click(Click::new(Action::command(name))),
+                );
+            }
+        }
+        if rows.is_empty() {
+            Render::Hide
+        } else {
+            Render::Show(Node::column(rows))
+        }
+    }
+}
+
+fn update_commands(host: &dyn Host, state: &SwitchboardPluginState) {
+    let screen = state.snapshot();
+    let controls = screen
+        .active
+        .as_ref()
+        .map(|active| Controls::read(active, state));
+    for (name, _) in COMMANDS {
+        host.set_enabled(name, controls.as_ref().is_some_and(|c| c.enabled(name)));
+    }
+}
+
+fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Handled {
+    let Some(active) = state.snapshot().active else {
+        return Handled::Pass;
+    };
+    let controls = Controls::read(&active, state);
+    if !controls.enabled(name) {
+        return Handled::Pass;
+    }
+    match name {
+        STOP => {
+            let Some(turn) = controls.turn else {
+                return Handled::Pass;
+            };
+            state.interaction().interrupted = Some((active.target.clone(), turn.into()));
+            state.send(PluginAction::Interrupt {
+                target: active.target.clone(),
+                turn_id: turn.into(),
+            });
+        }
+        CHECK => {
+            for command in active.commands.iter().filter(|c| pollable(&c.lifecycle)) {
+                state.send(PluginAction::CheckCommandStatus(
+                    SessionCommandStatusArguments {
+                        target: active.target.clone(),
+                        command_id: command.command_id.clone(),
+                    },
+                ));
+            }
+        }
+        RESTORE => {
+            if let Some(text) = controls.restore {
+                host.edit_composer(ComposerEdit::Set { text: text.into() });
+            }
+        }
+        LATEST => state.send(PluginAction::JumpLatest(active.target)),
+        RECONNECT => state.send(PluginAction::Reconnect(active.target)),
+        _ => return Handled::Pass,
+    }
+    update_commands(host, state);
+    Handled::Consume
+}
+
+pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
+    // Setup::slot accepts first-generation nodes. Keep its clickable actions
+    // beside a keyed v2 claim for the changing command label.
+    let status = handle.clone();
+    let slot = Placement::append("session.composer.top");
+    setup.surface(Surface::new(
+        "switchboard.status",
+        Place::Slot(slot.clone()),
+        move |view| {
+            let id = view
+                .input
+                .slot
+                .as_ref()
+                .and_then(|slot| slot.session_id.as_ref());
+            let active = status
+                .state()
+                .snapshot()
+                .active
+                .filter(|a| id.is_none_or(|id| *id == a.target.session_id));
+            let Some(active) = active else {
+                return v2::Node::column(vec![]).visible(false);
+            };
+            let Some(command) = active.commands.last() else {
+                return v2::Node::column(vec![]).visible(false);
+            };
+            let cols = if view.input.width > 0 {
+                view.input.width
+            } else {
+                view.read.info().size.0
+            };
+            let lifecycle = label(&command.lifecycle, cols <= 48);
+            let count = active.commands.len();
+            let text = if count > 1 {
+                format!("{lifecycle} · {count} commands")
+            } else {
+                lifecycle.into()
+            };
+            v2::Node::column(vec![
+                v2::Node::text([Span::new(text).bold()]).with_id("lifecycle"),
+            ])
+            .with_id("switchboard.status")
+        },
+    ));
+    let source = handle.clone();
+    setup.slot(slot, move |_, input, _| {
+        let Some(active) = source.state().snapshot().active else {
+            return Render::Hide;
+        };
+        if input
+            .session_id
+            .as_ref()
+            .is_some_and(|id| *id != active.target.session_id)
+        {
+            return Render::Hide;
+        }
+        Controls::read(&active, source.state()).actions()
+    });
+    for (name, title) in COMMANDS {
+        let handler = handle.clone();
+        setup.command(Command::new(name).title(title).palette(), move |host, _| {
+            activate(host, handler.state(), name)
+        });
+    }
+    update_commands(setup.host(), handle.state());
+    let wake = handle.clone();
+    setup.on_wake(move |host| update_commands(host, wake.state()));
+    setup.on_event(
+        &[
+            "switchboard.events.lagged",
+            "switchboard.observation.ended",
+            "switchboard.transcript.stale",
+            "switchboard.turn.changed",
+        ],
+        move |host, event| {
+            let state = handle.state();
+            if matches!(
+                event.tag(),
+                "switchboard.events.lagged"
+                    | "switchboard.observation.ended"
+                    | "switchboard.transcript.stale"
+            ) && let Some(active) = state.snapshot().active
+            {
+                let session = match event {
+                    opencode_plugin_abi::types::V2Event::Unknown(value) => {
+                        value.pointer("/data/sessionID").and_then(|v| v.as_str())
+                    }
+                    _ => None,
+                };
+                if session.is_none_or(|id| id == active.target.session_id) {
+                    state.interaction().reconnect = Some(active.target);
+                }
+            }
+            update_commands(host, state);
+        },
+    );
+}
+
+#[cfg(test)]
+#[path = "driving_status_surface_test.rs"]
+mod tests;

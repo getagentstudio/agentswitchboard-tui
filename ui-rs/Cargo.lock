@@ -89,6 +89,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "agstui-switchboard-plugin"
+version = "0.1.0"
+dependencies = [
+ "agentstudio-gateway-contract",
+ "agentstudio-test-support",
+ "agstui-driving-core",
+ "agstui-opencode-transport",
+ "agstui-projection",
+ "futures-util",
+ "hegeltest",
+ "opencode-api",
+ "opencode-plugin-abi",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -736,6 +754,15 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "opencode-plugin-abi"
+version = "0.1.0"
+dependencies = [
+ "opencode-api-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

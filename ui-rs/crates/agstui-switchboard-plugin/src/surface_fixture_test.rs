@@ -1,0 +1,125 @@
+use crate::{
+    ActiveSession, PluginAction, PluginHandle, ScreenSnapshot, SwitchboardPluginState, plugin,
+    with_bound_state,
+};
+use agentstudio_gateway_contract::session_contract::SessionRef;
+use opencode_plugin_abi::{
+    Registered,
+    interact::{Event, Handled},
+    v2::{Memo, MountId, Node, SurfaceInput, View},
+};
+use serde_json::json;
+use std::sync::{
+    Arc, Mutex,
+    mpsc::{self, Receiver},
+};
+
+pub const GRIDS: [(u16, u16); 6] = [(120, 36), (76, 30), (48, 24), (48, 12), (40, 24), (32, 24)];
+
+pub fn active() -> ActiveSession {
+    let target: SessionRef = serde_json::from_value(json!({
+        "sessionId":"ses_test",
+        "endpoint":{"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"}
+    }))
+    .unwrap();
+    ActiveSession {
+        target,
+        approvals: None,
+        pending: vec![],
+        commands: vec![],
+        running_turn_id: None,
+        newer_trimmed: false,
+    }
+}
+
+pub struct Fixture {
+    pub screen: Arc<Mutex<ScreenSnapshot>>,
+    pub registry: Registered,
+    pub handle: PluginHandle,
+    pub actions: Receiver<PluginAction>,
+}
+
+impl Fixture {
+    pub fn new(screen: ScreenSnapshot) -> Self {
+        let screen = Arc::new(Mutex::new(screen));
+        let read = screen.clone();
+        let (send, actions) = mpsc::channel();
+        let handle = PluginHandle::new(SwitchboardPluginState::new(
+            move || read.lock().unwrap().clone(),
+            move |a| send.send(a).unwrap(),
+        ));
+        let plugin = plugin();
+        let mut registry = Registered::new(plugin.id, None);
+        with_bound_state(handle.clone(), || (plugin.setup)(&mut registry.setup())).unwrap();
+        Self {
+            screen,
+            registry,
+            handle,
+            actions,
+        }
+    }
+    pub fn view(&self, name: &str, (width, height): (u16, u16)) -> Node {
+        let surface = self
+            .registry
+            .surfaces()
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap();
+        let mut input = SurfaceInput::default();
+        input.width = width;
+        input.height = height;
+        let mut host = Registered::new("test", None);
+        let setup = host.setup();
+        let node = (surface.view)(&mut View::new(
+            setup.host(),
+            &input,
+            &MountId::new(name, name, 1),
+            &mut Memo::default(),
+            &mut |_| panic!("unexpected content"),
+            &mut |_| {},
+        ));
+        assert_eq!(node.id(), Some(name));
+        assert!(node.children().len() <= usize::from(height - 3));
+        for row in node.children() {
+            assert!(row.id().is_some());
+            assert!(
+                text(row).chars().count() <= usize::from(width - 6),
+                "{row:?}"
+            );
+        }
+        node
+    }
+    pub fn event(&self, name: &str, event: serde_json::Value) -> Handled {
+        let event: Event = serde_json::from_value(event).unwrap();
+        let handler = self
+            .registry
+            .surfaces()
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .handler
+            .as_ref()
+            .unwrap();
+        handler(Registered::new("host", None).setup().host(), &event)
+    }
+    pub fn key(&self, name: &str, key: &str) -> Handled {
+        self.event(name, json!({"type":"key","key":key}))
+    }
+    pub fn command(&self, name: &str) -> Handled {
+        let (_, run) = self
+            .registry
+            .commands()
+            .find(|(c, _)| c.name == name)
+            .unwrap();
+        run(Registered::new("host", None).setup().host(), None)
+    }
+}
+
+pub fn text(node: &Node) -> String {
+    match node {
+        Node::Text { spans, .. } => spans.iter().map(|s| s.text.as_str()).collect(),
+        Node::Box { children, .. } => children.iter().map(text).collect(),
+        Node::Input { value, .. } => value.clone(),
+        _ => panic!("unexpected node {node:?}"),
+    }
+}
