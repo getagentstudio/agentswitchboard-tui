@@ -221,7 +221,7 @@ async function runCompiledRecordedTurnsAndPlugins(
       "Claude finished running gateway tests.",
       "Cursor applied both file changes and updated the plan.",
       "[•] Confirm publication gate",
-      "future_provider_card Fallback row for newer item kind",
+      "[future_provider_card] Fallback row for newer item kind",
       "Antigravity verified subagent and raw numeric payloads.",
       "Link: connected",
       "waiting for an approval;",

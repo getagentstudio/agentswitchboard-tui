@@ -1,4 +1,6 @@
 import { guardDeferredCommands } from "./deferred-command-guards.ts";
+import { StaleReloadHandler } from "./stale-reload-handler.ts";
+import { staleReasonEvicts } from "./stale-reasons.ts";
 import {
   switchboardPluginRpcContract,
   type PluginFocusResponse,
@@ -20,12 +22,16 @@ import {
 } from "./plugin-wire-guards.ts";
 
 export interface TrackedLoad {
+  readonly sessionId: string;
   readonly groupId: string;
   readonly kind: "first" | "older";
   state: "attaching" | "attached" | "declined";
   end?: "resolved" | "rejected" | "loading-ended";
   /** For an attached first-page load: settles when OpenCode's sync for it settles. */
   settled?: Promise<void>;
+  /** Search must leave the store intact until the shim has received the witness answer. */
+  witnessDone?: Promise<void>;
+  resolveWitnessDone?: () => void;
   preIds?: ReadonlySet<string>;
   preMore?: boolean;
 }
@@ -33,6 +39,7 @@ export interface TrackedLoad {
 export interface PluginHostData {
   readonly on: (event: string, listener: (payload: { readonly data: unknown }) => void) => (() => void) | void;
   readonly session: {
+    readonly evict?: (id: string) => void;
     readonly get?: (id: string) => { readonly id: string; readonly title: string; readonly revert?: unknown } | undefined;
     readonly message: {
       readonly list: (id: string) => readonly { readonly id: string }[];
@@ -42,7 +49,10 @@ export interface PluginHostData {
       readonly invalidate?: (id: string) => void;
     };
     readonly status: (id: string) => unknown;
-    readonly pending: { readonly list: (id: string) => readonly unknown[] };
+    readonly pending: {
+      readonly list: (id: string) => readonly unknown[];
+      readonly sync?: (id: string) => Promise<unknown>;
+    };
     readonly permission?: { readonly list: (id: string) => readonly unknown[] };
     readonly form?: { readonly list: (id: string) => readonly unknown[] };
   };
@@ -135,7 +145,7 @@ export interface Stage1PluginCallbacks {
 
 export interface Stage1PluginHandle {
   readonly dispose: () => void;
-  /** Settles once every first-page load of the session already in flight has settled. */
+  /** Waits for both the native first-page reads and their witness answers. */
   readonly firstLoadsSettled: (sessionId: string) => Promise<void>;
   /**
    * The screen now shows `sessionId` (`M13`, `R10`): tells the shim, once per change, which tells
@@ -160,6 +170,7 @@ export function attachStage1PluginWithHandle(
 ): Stage1PluginHandle {
   const rpc = context.client.rpc(switchboardPluginRpcContract);
   const msg = context.data.session.message;
+  const staleHandler = new StaleReloadHandler(context.data.session);
 
   // A30 fail-closed runtime capability checks.
   const canObserveOlderLoads =
@@ -233,16 +244,14 @@ export function attachStage1PluginWithHandle(
     context.data.on("rpc.switchboard.stage1.stale", (event) => {
       if (!isPluginStaleEvent(event.data)) return;
       const payload = event.data;
+      // Both eviction and stream reset retire the old first-page marker at the gate.
+      if (staleReasonEvicts(payload.reason) || payload.reason === "screen-stream-reconnected") {
+        for (const load of trackedLoads.values()) {
+          if (load.sessionId === payload.sessionId) load.resolveWitnessDone?.();
+        }
+      }
       callbacks.onStaleAdded(payload.sessionId);
-      // OpenCode's data layer already invalidated cached reads on SSE disconnect;
-      // avoid re-invalidating an in-flight reconnect reload so sync() joins it
-      // while still starting reloads for any background open tabs.
-      if (payload.reason !== "screen-stream-reconnected") {
-        msg.invalidate?.(payload.sessionId);
-      }
-      if (payload.refreshNow) {
-        void msg.sync?.(payload.sessionId).catch((): void => {});
-      }
+      void staleHandler.handleStaleEvent(payload).catch((): void => {});
     }),
   );
 
@@ -251,16 +260,19 @@ export function attachStage1PluginWithHandle(
       if (!isPluginWitnessBeginEvent(event.data)) return;
       const begin = event.data;
       // Decided on receipt, before any await, so ordering against the plugin's own load holds.
-      const loadToken = begin.kind === "first" ? callbacks.loadTokenFor?.(begin) : undefined;
+      const parked = begin.kind === "first" && staleHandler.isEvictUnavailable(begin.sessionId);
+      const loadToken = begin.kind === "first" && !parked ? callbacks.loadTokenFor?.(begin) : undefined;
       void (async (): Promise<void> => {
         const tracked: TrackedLoad = {
+          sessionId: begin.sessionId,
           groupId: begin.groupId,
           kind: begin.kind,
           state: "attaching",
         };
-        trackedLoads.set(trackedKey(begin.sessionId, begin.groupId), tracked);
+        const key = trackedKey(begin.sessionId, begin.groupId);
 
         const sendAck = (accepted: boolean, reason?: string): void => {
+          if (accepted) trackedLoads.set(key, tracked);
           void rpc
             .witnessAck({
               groupId: begin.groupId,
@@ -279,6 +291,11 @@ export function attachStage1PluginWithHandle(
         };
 
         if (begin.kind === "first") {
+          if (parked) {
+            tracked.state = "declined";
+            sendAck(false, "a30-evict-unavailable");
+            return;
+          }
           if (!canAttachFirstLoad || !msg.sync) {
             tracked.state = "declined";
             sendAck(false, "a30-sync-unavailable");
@@ -301,14 +318,22 @@ export function attachStage1PluginWithHandle(
             return;
           }
           tracked.state = "attached";
+          const witness = Promise.withResolvers<void>();
+          tracked.witnessDone = witness.promise;
+          tracked.resolveWitnessDone = witness.resolve;
           tracked.settled = promise.then(
             () => {
               tracked.end = "resolved";
             },
             () => {
               tracked.end = "rejected";
+              tracked.resolveWitnessDone?.();
             },
           );
+          // A rejected or retired read may never receive a check.
+          void Promise.all([tracked.settled, tracked.witnessDone]).then(() => {
+            if (trackedLoads.get(key) === tracked) trackedLoads.delete(key);
+          });
           sendAck(true);
           return;
         }
@@ -342,120 +367,92 @@ export function attachStage1PluginWithHandle(
     context.data.on("rpc.switchboard.stage1.witnessCheck", (event) => {
       if (!isPluginWitnessCheckEvent(event.data)) return;
       const check = event.data;
+      const key = check.groupId ? trackedKey(check.sessionId, check.groupId) : undefined;
+      const tracked = key ? trackedLoads.get(key) : undefined;
+      const answer = async (matched: boolean, actualDigest: string, detail: string): Promise<void> => {
+        await rpc.witnessAnswer({
+          ...(check.groupId !== undefined ? { groupId: check.groupId } : {}),
+          markerNonce: check.markerNonce,
+          sessionId: check.sessionId,
+          machineId: check.machineId,
+          consumerId: check.consumerId,
+          linkId: check.linkId,
+          attachmentId: check.attachmentId,
+          historyId: check.historyId,
+          generation: check.generation,
+          rangeStart: check.rangeStart,
+          rangeEnd: check.rangeEnd,
+          matched,
+          actualDigest,
+          detail,
+        }).catch((): void => {});
+      };
       void (async (): Promise<void> => {
-        const tracked = check.groupId
-          ? trackedLoads.get(trackedKey(check.sessionId, check.groupId))
-          : undefined;
-        if (callbacks.now && callbacks.sleep) {
-          const deadline = callbacks.now() + 500;
-          while (check.groupId && tracked?.state === "attached" && !tracked.end && callbacks.now() < deadline)
-            await callbacks.sleep(2);
-        } else {
-          await (tracked?.settled ?? Promise.resolve());
-        }
+        try {
+          if (callbacks.now && callbacks.sleep) {
+            const deadline = callbacks.now() + 500;
+            while (check.groupId && tracked?.state === "attached" && !tracked.end && callbacks.now() < deadline)
+              await callbacks.sleep(2);
+          } else {
+            await (tracked?.settled ?? Promise.resolve());
+          }
 
-        if (!msg.more) {
-          void rpc
-            .witnessAnswer({
-              ...(check.groupId !== undefined ? { groupId: check.groupId } : {}),
-              markerNonce: check.markerNonce,
-              sessionId: check.sessionId,
-              machineId: check.machineId,
-              consumerId: check.consumerId,
-              linkId: check.linkId,
-              attachmentId: check.attachmentId,
-              historyId: check.historyId,
-              generation: check.generation,
-              rangeStart: check.rangeStart,
-              rangeEnd: check.rangeEnd,
-              matched: false,
-              actualDigest: "",
-              detail: "a30-more-unavailable",
-            })
-            .catch((): void => {});
-          return;
-        }
-
-        const capture = readStoreOwnedProjection(
-          {
-            session: {
-              get: context.data.session.get,
-              message: {
-                list: msg.list,
-                more: msg.more,
+          if (!msg.more) {
+            await answer(false, "", "a30-more-unavailable");
+            return;
+          }
+          await context.data.session.pending.sync?.(check.sessionId)?.catch(() => undefined);
+          const capture = readStoreOwnedProjection(
+            {
+              session: {
+                get: context.data.session.get,
+                message: {
+                  list: msg.list,
+                  more: msg.more,
+                },
+                status: context.data.session.status,
+                pending: context.data.session.pending,
+                permission: context.data.session.permission,
+                form: context.data.session.form,
               },
-              status: context.data.session.status,
-              pending: context.data.session.pending,
-              permission: context.data.session.permission,
-              form: context.data.session.form,
             },
-          },
-          check.sessionId,
-        );
+            check.sessionId,
+          );
 
-        if (!capture.ok) {
-          void rpc
-            .witnessAnswer({
-              ...(check.groupId !== undefined ? { groupId: check.groupId } : {}),
-              markerNonce: check.markerNonce,
-              sessionId: check.sessionId,
-              machineId: check.machineId,
-              consumerId: check.consumerId,
-              linkId: check.linkId,
-              attachmentId: check.attachmentId,
-              historyId: check.historyId,
-              generation: check.generation,
-              rangeStart: check.rangeStart,
-              rangeEnd: check.rangeEnd,
-              matched: false,
-              actualDigest: "",
-              detail: capture.reason,
-            })
-            .catch((): void => {});
-          return;
-        }
+          if (!capture.ok) {
+            await answer(false, "", capture.reason);
+            return;
+          }
+          const ids = msg.list(check.sessionId).map((item) => item.id);
+          const newMessages = tracked?.preIds
+            ? ids.filter((id) => !tracked.preIds?.has(id)).length
+            : 0;
+          const progressOk =
+            !tracked ||
+            tracked.kind !== "older" ||
+            newMessages > 0 ||
+            (tracked.preMore === true && capture.snapshot.more === false);
+          const loadCompleted =
+            !check.groupId ||
+            (tracked?.state === "attached" &&
+              (tracked.end === "resolved" || tracked.end === "loading-ended"));
+          const matched =
+            loadCompleted &&
+            !capture.duplicateIds &&
+            progressOk &&
+            capture.digest === check.expectDigest;
 
-        const ids = msg.list(check.sessionId).map((item) => item.id);
-        const newMessages = tracked?.preIds
-          ? ids.filter((id) => !tracked.preIds?.has(id)).length
-          : 0;
-        const progressOk =
-          !tracked ||
-          tracked.kind !== "older" ||
-          newMessages > 0 ||
-          (tracked.preMore === true && capture.snapshot.more === false);
-        const loadCompleted =
-          !check.groupId ||
-          (tracked?.state === "attached" &&
-            (tracked.end === "resolved" || tracked.end === "loading-ended"));
-        const matched =
-          loadCompleted &&
-          !capture.duplicateIds &&
-          progressOk &&
-          capture.digest === check.expectDigest;
+          if (matched) callbacks.onStaleCleared(check.sessionId);
 
-        if (matched) callbacks.onStaleCleared(check.sessionId);
-
-        void rpc
-          .witnessAnswer({
-            ...(check.groupId !== undefined ? { groupId: check.groupId } : {}),
-            markerNonce: check.markerNonce,
-            sessionId: check.sessionId,
-            machineId: check.machineId,
-            consumerId: check.consumerId,
-            linkId: check.linkId,
-            attachmentId: check.attachmentId,
-            historyId: check.historyId,
-            generation: check.generation,
-            rangeStart: check.rangeStart,
-            rangeEnd: check.rangeEnd,
+          await answer(
             matched,
-            actualDigest: capture.digest,
-            detail: matched
-              ? "ok"
-              : `loadCompleted=${String(loadCompleted)} dup=${String(capture.duplicateIds)} progressOk=${String(progressOk)}`,
-          })
-          .catch((): void => {});
+            capture.digest,
+            matched ? "ok" : `loadCompleted=${loadCompleted} dup=${capture.duplicateIds} progressOk=${progressOk}`,
+          );
+        } finally {
+          tracked?.resolveWitnessDone?.();
+          if (key && trackedLoads.get(key) === tracked) trackedLoads.delete(key);
+        }
       })();
     }),
   );
@@ -532,21 +529,17 @@ export function attachStage1PluginWithHandle(
   return {
     interruptKey,
     dispose: (): void => {
+      for (const load of trackedLoads.values()) load.resolveWitnessDone?.();
+      trackedLoads.clear();
       for (const dispose of cleanups) {
         if (typeof dispose === "function") dispose();
       }
     },
     firstLoadsSettled: async (sessionId): Promise<void> => {
       await Promise.all(
-        [...trackedLoads.entries()]
-          .filter(
-            ([key, load]) =>
-              key.startsWith(`${sessionId}:`) &&
-              load.kind === "first" &&
-              load.state === "attached" &&
-              load.end === undefined,
-          )
-          .map(([, load]) => load.settled),
+        [...trackedLoads.values()]
+          .filter((load) => load.sessionId === sessionId && load.kind === "first" && load.state === "attached")
+          .flatMap((load) => [load.settled, load.witnessDone]),
       );
     },
     reportScreenSession: async (sessionId): Promise<PluginFocusResponse | undefined> => {
@@ -563,8 +556,8 @@ export function attachStage1PluginWithHandle(
       }
       // A later switch may have left this session while its focus was answered: the reload then
       // waits for the screen's return, whose own focus answer asks for it.
-      if (answer.staleReload && reportedScreenSession === sessionId) {
-        await msg.sync?.(sessionId).catch((): void => {});
+      if (answer.staleReload && screenSession === sessionId && reportedScreenSession === sessionId) {
+        await staleHandler.reloadSession(sessionId).catch((): void => {});
       }
       return answer;
     },
