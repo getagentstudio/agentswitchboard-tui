@@ -1,9 +1,9 @@
 use crate::{
     SearchJump, SwitchboardTransport,
-    opencode_route_table::{json_response, refusal},
+    opencode_route_table::{MessageRoute, json_response, refusal},
     opencode_transport::{Attachment, Reply, Screen},
 };
-use adapter_api::transport::Response;
+use adapter_api::{error::TaggedError, generated::MessageNotFoundError, transport::Response};
 use agentstudio_gateway_contract::session_read_wire::{DecimalPosition, ReadPageArguments};
 use agstui_driving_core::{DriveEvent, METADATA_CALL_BUDGET, run_with_budget};
 use agstui_projection::{
@@ -15,6 +15,22 @@ use serde_json::{Value, json};
 // OpenCode retains at most CUT_LIMIT edges for a session.
 const MAX_CURSORS: usize = 64;
 const MAX_RESYNC_STEPS: usize = 8;
+
+// Decode one path segment exactly once. A literal '+' is part of the ID.
+fn decode_message_id(segment: &str) -> Option<String> {
+    let mut decoded = Vec::with_capacity(segment.len());
+    let mut bytes = segment.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)?;
+            let low = char::from(bytes.next()?).to_digit(16)?;
+            decoded.push(u8::try_from(high * 16 + low).ok()?);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
 
 enum PageRead {
     Gateway {
@@ -273,7 +289,45 @@ impl SwitchboardTransport {
             resume_before: None,
         })
     }
-    pub(crate) async fn page(&self, id: &str, cursor: Option<&str>) -> Reply {
+
+    pub(crate) fn message(&self, id: &str, message_id: &str) -> Reply {
+        let state = self.lock();
+        let target = state
+            .focused
+            .as_ref()
+            .filter(|target| target.session_id == id)
+            .ok_or_else(|| refusal(409, "session is not focused"))?;
+        let attachment = state
+            .attachment
+            .as_ref()
+            .filter(|a| &a.target == target && !a.projection.revoked())
+            .ok_or_else(|| refusal(403, "attachment unavailable"))?;
+        let message_id =
+            decode_message_id(message_id).ok_or_else(|| refusal(400, "invalid message ID"))?;
+        let Some(message) = attachment
+            .projection
+            .messages()
+            .iter()
+            .find(|message| message.stable_id == message_id)
+        else {
+            return Err(json_response(
+                404,
+                json!(MessageNotFoundError {
+                    tag: MessageNotFoundError::TAG.into(),
+                    session_id: id.into(),
+                    message_id,
+                    message: "message not found".into(),
+                }),
+            ));
+        };
+        Ok(json_response(200, json!({"data":message_row(message)})))
+    }
+
+    pub(crate) async fn page(&self, route: MessageRoute<'_>, cursor: Option<&str>) -> Reply {
+        let id = match route {
+            MessageRoute::Message(id, message_id) => return self.message(id, message_id),
+            MessageRoute::Page(id) => id,
+        };
         let mut read = self.begin_page(id, cursor)?;
         let mut steps = 0;
         loop {
@@ -371,10 +425,11 @@ pub(crate) fn message_row(message: &ProjectedMessage) -> Value {
     }
     let body = text.join("\n");
     if assistant {
+        // OpenCode re-fetches every unfinished answer when rejoining the tail.
         json!({
             "id":message.stable_id, "type":"assistant", "agent":"switchboard",
             "model":{"id":"gateway","providerID":"switchboard"},
-            "time":{"created":0}, "content":[{"type":"text","text":body}]
+            "time":{"created":0,"completed":0}, "content":[{"type":"text","text":body}]
         })
     } else {
         json!({"id":message.stable_id,"type":if user{"user"}else{"system"},"time":{"created":0},"text":body})

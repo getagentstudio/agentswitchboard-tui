@@ -3,6 +3,10 @@ use super::{
     setup,
 };
 use crate::SearchJump;
+use adapter_api::{
+    client::Client,
+    generated::{MessageNotFoundError, SessionMessageGetInput, SessionMessageInfo},
+};
 use agentstudio_gateway_contract::{
     observation_records::{
         Cursor, EndReason, OrderedRecord, RawRouterItem, SessionObservation, TranscriptEvent,
@@ -346,6 +350,92 @@ fn assert_quiet_at(transport: &SwitchboardTransport, events: &mut Response, sequ
         transport.with_projection(|p| p.cursor()),
         Some(Some(Cursor { epoch: 9, sequence }))
     );
+}
+
+#[tokio::test]
+async fn saved_assistant_row_is_settled_for_opencode() {
+    let (transport, _) = observe_loaded_page(vec![message_item(1, Some(1), "saved")], vec![]).await;
+    let row = transport
+        .with_projection(|p| crate::projection_pages::message_row(&p.messages()[0]))
+        .unwrap();
+    assert_eq!(row["time"], json!({"created":0, "completed":0}));
+    let SessionMessageInfo::Assistant(assistant) = serde_json::from_value(row).unwrap() else {
+        panic!("expected assistant row");
+    };
+    assert_eq!(assistant.time.completed, Some(0.0));
+}
+
+#[tokio::test]
+async fn message_get_reads_the_focused_row_and_declares_missing_messages() {
+    let (transport, _) = observe_loaded_page(
+        vec![
+            message_item(1, None, "question"),
+            message_item(2, Some(1), "saved"),
+        ],
+        vec![],
+    )
+    .await;
+    let row = get(&transport, &format!("{PAGE}/saved%3Ah%3Agroup%3Ag1")).await;
+    assert_eq!(row["data"]["id"], "saved:h:group:g1");
+    assert_eq!(row["data"]["content"][0]["text"], "saved");
+    let client =
+        Client::with_transport("http://switchboard.invalid", Arc::new(transport.clone())).unwrap();
+    let lookup = |id: &str| SessionMessageGetInput {
+        session_id: "ses_demo".into(),
+        message_id: id.into(),
+    };
+    let answer = client
+        .session_message_get(&lookup("saved:h:group:g1"))
+        .await
+        .unwrap();
+    assert!(matches!(answer, SessionMessageInfo::Assistant(_)));
+    let question = client
+        .session_message_get(&lookup("saved:h:item:i1"))
+        .await
+        .unwrap();
+    assert!(matches!(question, SessionMessageInfo::User(_)));
+    let missing = "saved:h:group:missing+%3A/é";
+    let error = client
+        .session_message_get(&lookup(missing))
+        .await
+        .unwrap_err();
+    let declared = error.declared().unwrap();
+    assert_eq!(declared.status, 404);
+    let detail = declared.decode::<MessageNotFoundError>().unwrap();
+    assert_eq!(detail.tag, "MessageNotFoundError");
+    assert_eq!(detail.session_id, "ses_demo");
+    assert_eq!(detail.message_id, missing);
+    assert_eq!(detail.message, "message not found");
+    for invalid in ["bad%", "bad%XZ", "bad%FF"] {
+        assert_eq!(
+            send(&transport, &format!("{PAGE}/{invalid}"), None)
+                .await
+                .status,
+            400
+        );
+    }
+    let other = send(&transport, "session/other/message/saved:h:item:i1", None).await;
+    assert_eq!(other.status, 409);
+    transport.detach();
+    assert!(transport.open_session("ses_demo").await);
+    assert_eq!(
+        send(&transport, &format!("{PAGE}/saved:h:item:i1"), None)
+            .await
+            .status,
+        403
+    );
+}
+
+#[tokio::test]
+async fn message_get_refuses_a_revoked_attachment() {
+    let (transport, mut events) = observe_loaded_page(
+        vec![message_item(1, None, "private")],
+        vec![SessionObservation::Ended(EndReason::NotAdmitted)],
+    )
+    .await;
+    next_frame(&mut events, "switchboard.observation.ended");
+    let response = send(&transport, &format!("{PAGE}/saved:h:item:i1"), None).await;
+    assert_eq!(response.status, 403);
 }
 
 #[tokio::test]

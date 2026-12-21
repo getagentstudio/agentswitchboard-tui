@@ -1,9 +1,130 @@
 use crate::relay_fixture::{Fixture, target};
-use adapter_api::generated::SessionID;
+use adapter_api::generated::{SessionID, SessionMessageInfo};
 use agentstudio_test_support::ManualLinkClock;
 use agstui_opencode_transport::{ProjectionStoreBridge, SwitchboardTransport};
 use agstui_projection::ProjectionLimits;
+use serde_json::{Value, json};
 use std::sync::{Arc, atomic::Ordering};
+
+fn transcript_message(number: usize, position: usize) -> Value {
+    let order = position.to_string();
+    let text = json!({"text":format!("row {number}"),"cut":false});
+    let body = if number.is_multiple_of(2) {
+        json!({
+            "kind":"assistant", "group":{"id":format!("g{number}"),"order":order},
+            "body":{"kind":"message","text":text}
+        })
+    } else {
+        json!({"kind":"user","body":{"kind":"message","sender":"reader","text":text}})
+    };
+    json!({"items":[{
+        "id":format!("m{number}"),"order":order,"firstSeenAtMs":10,"body":body
+    }]})
+}
+
+#[tokio::test]
+async fn mixed_transcript_returns_from_message_400_to_the_live_tail_at_520() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            // Preserve the relay's 100-position pin boundaries, placing 60 messages
+            // in each range (40 in the oldest) for a 520-message transcript.
+            let fixture = Fixture::with_reply_edit(|reply| {
+                let Some(page) = reply.get_mut("page") else {
+                    return;
+                };
+                let boundary = page["older"]["from"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                let last = 520 - (4901 - boundary) / 100 * 60;
+                let first = last.saturating_sub(59).max(1);
+                if first == 1 {
+                    page["older"] = json!({"kind":"exhausted"});
+                }
+                if last < 520 {
+                    page["newer"]["from"] = json!((boundary + last - first).to_string());
+                }
+                page["messages"] = (first..=last)
+                    .map(|n| transcript_message(n, boundary + n - first))
+                    .collect();
+            })
+            .await;
+            let transport = Arc::new(
+                SwitchboardTransport::new(
+                    fixture.backend.clone(),
+                    Arc::new(ManualLinkClock::new()),
+                    Arc::new(|| panic!("unexpected command")),
+                    ProjectionLimits::default(),
+                )
+                .unwrap(),
+            );
+            let mut bridge = ProjectionStoreBridge::local(transport.clone()).unwrap();
+            bridge
+                .data()
+                .client()
+                .session_list(&Default::default())
+                .await
+                .unwrap();
+            let id = SessionID::from("ses_one");
+            bridge.open(id.clone()).await.unwrap();
+            for _ in 0..8 {
+                bridge.older(0..20).await.unwrap();
+            }
+            assert_eq!(transport.with_projection(|p| p.newer_trimmed()), Some(true));
+            bridge.data().read(|state| {
+                assert!(state.has_newer_messages(&id));
+                let rows = state.messages(&id);
+                assert_eq!(rows.len(), 400);
+                assert_eq!(rows.last().unwrap().id(), "saved:book:group:g400");
+                // An unsettled row in the prefix would trigger a per-message
+                // refresh even if the declared 404 let the head read finish.
+                let mut assistants = 0;
+                for row in rows {
+                    if let SessionMessageInfo::Assistant(answer) = row {
+                        assert_eq!(answer.time.completed, Some(0.0));
+                        assistants += 1;
+                    }
+                }
+                assert_eq!(assistants, 200);
+            });
+            let keep = opencode_store::Keep {
+                oldest: "saved:book:item:m381".into(),
+                newest: "saved:book:group:g400".into(),
+            };
+            assert!(
+                bridge
+                    .data()
+                    .message_window(&id, opencode_store::Window::Newer, Some(keep))
+                    .await
+                    .unwrap()
+            );
+            bridge.data().message_sync(&id).await.unwrap();
+            assert_eq!(fixture.pages.load(Ordering::SeqCst), 12);
+            assert_eq!(
+                transport.with_projection(|p| p.newer_trimmed()),
+                Some(false)
+            );
+            bridge.data().read(|state| {
+                assert!(!state.has_newer_messages(&id));
+                let rows = state.messages(&id);
+                assert_eq!(rows.last().unwrap().id(), "saved:book:group:g520");
+                assert_eq!(rows.len(), 520);
+                for (n, row) in (1..=520).zip(rows) {
+                    let expected = if n % 2 == 0 {
+                        format!("saved:book:group:g{n}")
+                    } else {
+                        format!("saved:book:item:m{n}")
+                    };
+                    assert_eq!(row.id(), expected);
+                }
+            });
+            drop(bridge);
+            drop(transport);
+            fixture.shutdown().await;
+        })
+        .await;
+}
 
 #[tokio::test]
 async fn relay_rejects_replaced_pins_and_skipped_positions() {
