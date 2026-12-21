@@ -12,6 +12,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { cargoArgs, cargoCommand } from "../cargo-command.ts";
 import { introductionRequiredCases } from "./introduction-required-cases.ts";
 import {
   developerIdTeam,
@@ -149,7 +150,7 @@ async function main(): Promise<number> {
   if (seeds.hegel) env.HEGEL_SEED = seeds.hegel;
   if (seeds.turmoil) env.LINK_TURMOIL_SEED = seeds.turmoil;
   const logs = { list: join(output, "nextest-list.json"), run: join(output, "nextest-run.log") };
-  const runCommand = ["cargo", "gc", "nextest", "run", ...suiteArguments, "--no-fail-fast", "--no-tests", "fail"];
+  const runCommand = cargoCommand(["nextest", "run", ...suiteArguments, "--no-fail-fast", "--no-tests", "fail"]);
   const start = targetState();
   const base = { teamIdentifier: developerIdTeam, start, command: runCommand.join(" "), logs };
   let nextestExit: number | null = null;
@@ -164,7 +165,7 @@ async function main(): Promise<number> {
 
   try {
     const listing = parseListing(
-      run("cargo", ["gc", "nextest", "list", ...suiteArguments, "--message-format", "json"], env),
+      run("cargo", cargoArgs(["nextest", "list", ...suiteArguments, "--message-format", "json"]), env),
     );
     writeFileSync(logs.list, `${JSON.stringify(listing, null, 2)}\n`, { mode: 0o600 });
     const targetDirectory = (listing as { "rust-build-meta": { "target-directory": string } })[

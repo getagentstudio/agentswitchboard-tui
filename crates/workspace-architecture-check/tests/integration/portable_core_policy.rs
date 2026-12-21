@@ -406,7 +406,6 @@ fn projection_rejects_transitive_time_entropy_and_platform_edges() {
         );
     }
 }
-
 #[test]
 fn driving_rejects_missing_and_extra_direct_edges() {
     let mut graph = fixture().unwrap();

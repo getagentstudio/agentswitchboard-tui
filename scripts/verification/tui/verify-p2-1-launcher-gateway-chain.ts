@@ -17,6 +17,7 @@ import {
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import { cargoArgs } from "../cargo-command.ts";
 import { buildSignedRelay, buildSignedUi, command, relayId, sign } from "./launcher-artifacts.ts";
 import { findDeveloperIdHash } from "./stage1-signing.ts";
 import { appTrace, executable, TerminalHarness, until, verifySocket, type Terminal } from "./fixture-terminal.ts";
@@ -175,16 +176,10 @@ function run(output: string): void {
     [gateway, ["--no-default-features"]],
     [staged, ["--features", "staged-authority"]],
   ] as const) {
-    command("cargo", [
-      "gc",
-      "build",
-      "-p",
-      "agentstudio-gateway",
-      "--locked",
-      "--bin",
-      "agentstudio-gateway",
-      ...flags,
-    ]);
+    command(
+      "cargo",
+      cargoArgs(["build", "-p", "agentstudio-gateway", "--locked", "--bin", "agentstudio-gateway", ...flags]),
+    );
     copyFileSync("target/debug/agentstudio-gateway", path);
     sign(path, identity, "dev.shravansunder.agentstudio-gateway.debug");
   }
@@ -231,8 +226,7 @@ function run(output: string): void {
   };
   const result = command(
     "cargo",
-    [
-      "gc",
+    cargoArgs([
       "nextest",
       "run",
       "--locked",
@@ -245,7 +239,7 @@ function run(output: string): void {
       "--no-tests",
       "fail",
       "signed_launcher_picker_chain",
-    ],
+    ]),
     { env },
   );
   for (const artifact of artifacts) assert.equal(digest(artifact.path), artifact.sha256, artifact.path);

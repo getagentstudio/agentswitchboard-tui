@@ -393,7 +393,6 @@ fn projection_can_only_reach_the_gateway_contract() {
         }
     }
 }
-
 #[test]
 fn driving_can_only_reach_the_contract_and_link_core() {
     let source = "agstui-driving-core";
