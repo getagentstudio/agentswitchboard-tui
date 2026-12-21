@@ -26,7 +26,7 @@ use hyper_util::rt::TokioIo;
 use switchboard_session_payloads::Item;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
-use tokio::task::{AbortHandle, JoinHandle};
+use tokio::task::JoinHandle;
 use workspace_ids::HistoryId;
 
 use crate::central_ticket_fixture::RouterChecks;
@@ -115,7 +115,16 @@ pub struct Shared {
 impl Shared {
     /// Changes the state and wakes whoever waits on it.
     pub fn with<T>(&self, change: impl FnOnce(&mut RouterState) -> T) -> T {
-        let value = change(&mut self.state.lock().unwrap());
+        let value = {
+            let mut state = self.state.lock().unwrap();
+            let value = change(&mut state);
+            state.seen.open_follows = state
+                .follows
+                .iter()
+                .map(|follower| follower.session_id.clone())
+                .collect();
+            value
+        };
         self.changed.send_modify(|count| *count += 1);
         value
     }
@@ -123,7 +132,7 @@ impl Shared {
 
 struct ServerTasks {
     accept: JoinHandle<()>,
-    connections: Arc<Mutex<Vec<AbortHandle>>>,
+    connections: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl ServerTasks {
@@ -131,6 +140,19 @@ impl ServerTasks {
         self.accept.abort();
         for connection in self.connections.lock().unwrap().drain(..) {
             connection.abort();
+        }
+    }
+
+    async fn stop_and_wait(self) {
+        self.accept.abort();
+        // Let the accept loop register any connection it already accepted.
+        let _ = self.accept.await;
+        let connections = std::mem::take(&mut *self.connections.lock().unwrap());
+        for handle in &connections {
+            handle.abort();
+        }
+        for handle in connections {
+            let _ = handle.await;
         }
     }
 }
@@ -297,9 +319,7 @@ impl FakeSessionRouter {
     pub async fn restart(&self) {
         let server = self.server.lock().unwrap().take();
         if let Some(server) = server {
-            server.stop();
-            // No connection is accepted until the restarted state is in place.
-            let _ = server.accept.await;
+            server.stop_and_wait().await;
         }
         self.shared.with(|state| {
             state.restarts += 1;
@@ -310,12 +330,13 @@ impl FakeSessionRouter {
             state.pins.clear();
             state.follows.clear();
         });
+        assert!(self.snapshot().open_follows.is_empty());
         *self.server.lock().unwrap() = Some(serve(self.listener.clone(), self.shared.clone()));
     }
 }
 
 fn serve(listener: Arc<TcpListener>, shared: Arc<Shared>) -> ServerTasks {
-    let connections: Arc<Mutex<Vec<AbortHandle>>> = Arc::default();
+    let connections: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::default();
     let accept = tokio::spawn({
         let connections = connections.clone();
         async move {
@@ -330,7 +351,9 @@ fn serve(listener: Arc<TcpListener>, shared: Arc<Shared>) -> ServerTasks {
                         .serve_connection(TokioIo::new(stream), service)
                         .await;
                 });
-                connections.lock().unwrap().push(task.abort_handle());
+                let mut handles = connections.lock().unwrap();
+                handles.retain(|handle| !handle.is_finished());
+                handles.push(task);
             }
         }
     });
