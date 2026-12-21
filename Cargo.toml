@@ -3,6 +3,7 @@ members = [
     "crates/agentstudio-router-broker",
     "crates/agstui-launcher",
     "crates/agstui-projection",
+    "crates/agstui-driving-core",
     "crates/local-peer-auth",
     "crates/agentstudio-gateway-contract",
     "crates/agentstudio-gateway",

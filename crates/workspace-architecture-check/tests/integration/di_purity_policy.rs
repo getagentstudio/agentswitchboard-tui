@@ -108,6 +108,7 @@ fn production_core_sources_are_platform_free() -> Check {
         "agentstudio-link-core",
         "agentstudio-gateway-core",
         "agstui-projection",
+        "agstui-driving-core",
     ] {
         inspect_core(&workspace_root().join("crates").join(package))?;
     }

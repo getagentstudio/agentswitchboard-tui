@@ -1,0 +1,25 @@
+[package]
+name = "agstui-driving-core"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
+agentstudio-link-core = { path = "../agentstudio-link-core" }
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+agentstudio-test-support.workspace = true
+hegel.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

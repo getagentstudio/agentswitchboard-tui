@@ -229,7 +229,22 @@ dependencies = [
 name = "agentstudio-test-support"
 version = "0.1.0"
 dependencies = [
+ "agentstudio-link-core",
  "hegeltest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "agstui-driving-core"
+version = "0.1.0"
+dependencies = [
+ "agentstudio-gateway-contract",
+ "agentstudio-link-core",
+ "agentstudio-test-support",
+ "futures-util",
+ "hegeltest",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

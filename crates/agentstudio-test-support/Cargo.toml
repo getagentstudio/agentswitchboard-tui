@@ -9,5 +9,6 @@ autotests = false
 workspace = true
 
 [dependencies]
+agentstudio-link-core = { path = "../agentstudio-link-core" }
 hegel.workspace = true
 thiserror.workspace = true
