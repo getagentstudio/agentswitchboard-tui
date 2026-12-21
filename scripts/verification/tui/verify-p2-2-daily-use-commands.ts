@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildSignedRelay, buildSignedUi, command } from "./launcher-artifacts.ts";
+import { buildSignedRelay, buildSignedUi } from "./launcher-artifacts.ts";
 import { resolveOrBuildBinaries } from "./signed-binary-gate.ts";
 import { parseReliabilityArgs, matchedAnswer } from "./reliability-journey-oracles.ts";
 import {
@@ -56,9 +56,6 @@ class Screen {
   }
   trace(): AppTrace[] {
     return appTrace(this.pane);
-  }
-  tmux(...args: string[]): string {
-    return command("tmux", ["-f", "/dev/null", "-S", join(this.runtime, "tmux.sock"), ...args]).stdout;
   }
   event(label: string, from: number, predicate: (event: AppTrace) => boolean): Promise<AppTrace> {
     return until(label, () => this.trace().slice(from).find(predicate), 15000);
@@ -274,8 +271,7 @@ async function picker(screen: Screen, log: string): Promise<void> {
     ),
     { mode: 0o600 },
   );
-  screen.tmux("set-buffer", image);
-  screen.tmux("paste-buffer", "-p", "-t", screen.pane.pane);
+  screen.harness.paste(screen.pane, image);
   await screen.visible("png-composer", "[Image 1]");
   await screen.prompt("png proof", second, "text,inlineAttachment");
   await screen.visible("png-sent", "[attachment:probe.png]");
@@ -308,14 +304,13 @@ async function picker(screen: Screen, log: string): Promise<void> {
 }
 
 async function approval(screen: Screen): Promise<void> {
-  screen.tmux("resize-window", "-t", screen.pane.pane, "-x", "80", "-y", "24");
+  screen.harness.resize(screen.pane, 80, 24);
   await screen.visible("permission", "Permission required");
   screen.keys("C-f");
   await screen.visible("expanded", "minimize", "▸ Fingerprint:");
-  const cells = screen.tmux("display-message", "-p", "-t", screen.pane.pane, "#{pane_width}x#{pane_height}");
-  assert.equal(cells.trim(), "80x24");
   const raw = screen.harness.screen(screen.pane);
   screen.harness.save("approval-80x24.txt", raw);
+  // PTY resize delivery is verified in wterm-terminal.test.ts; assertDailyApprovalCapture checks approval text, inset, and fingerprint integrity (TUI 80x24 redraw layout itself is not separately asserted here).
   assertDailyApprovalCapture(raw);
 }
 
@@ -341,6 +336,7 @@ async function runPane(
           pane = harness.launchRelay(mode, relay.path, socket, home);
         } else pane = harness.launch(mode, socket);
         const screen = new Screen(harness, pane, runtime);
+        await harness.ready(pane);
         await screen.event("started", 0, (e) => e.kind === "profile");
         await screen.event("client connected", 0, (e) => e.kind === "sse-connected");
         const pid = harness.verifyRunning(pane);

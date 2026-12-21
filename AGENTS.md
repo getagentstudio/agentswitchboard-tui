@@ -60,8 +60,12 @@ The rules those standards set here:
   declares its layer in
   `crates/workspace-architecture-check/tests/integration/crate_layers.rs`.
   Module cycles never grow: see [Module Cycle Ratchet](#module-cycle-ratchet).
-- **Build hygiene.** Run Cargo through `cargo gc` (`cargo gc clippy`,
-  `cargo gc nextest run`, ...). Never execute a freshly built binary unsigned:
+- **Build hygiene.** On local macOS machines with `mise` and `mbx`, prepend
+  `$HOME/.local/share/mise/shims` to `PATH` and run Cargo through `mbx`
+  (`mbx build`, `mbx check`, `mbx clippy`, `mbx nextest run`) to use the
+  shared APFS copy-on-write cache. Plain `cargo` bypasses `mbx` unless a shim
+  routes it there. Without `mbx`, use `cargo gc` (`cargo gc clippy`,
+  `cargo gc nextest run`). Never execute a freshly built binary unsigned:
   see [Signed Debug Builds](#signed-debug-builds).
 - **Vendored OpenCode is read-only.** `vendors/opencode` is a submodule pinned
   to an upstream commit. Never edit, patch or fork it; build on its public
@@ -170,11 +174,17 @@ itself. When signing cannot happen the runner refuses to run the executable.
 
 ## Cargo Build Storage
 
-- `cargo gc` collects stale build artifacts after each command; prefer it over
-  `cargo clean`.
-- During development, default to `cargo gc check -p <package>` and the
-  narrowest relevant `cargo gc nextest run -p <package> <test>`. Reserve
-  workspace-wide runs for the completion gate; preserve every required gate.
+- On local macOS machines with `mise` and `mbx`, run
+  `export PATH="$HOME/.local/share/mise/shims:$PATH"` and use `mbx build`,
+  `mbx check`, `mbx clippy` or `mbx nextest run`. The shared APFS copy-on-write
+  cache lets worktrees reuse build artifacts without duplicating all of
+  `target/`. A `mise` shim for `cargo` alone does not route builds through `mbx`.
+- Without `mbx`, prefer `cargo gc` over `cargo clean`. It collects stale build
+  artifacts after each command.
+- During development, default to `mbx check -p <package>` and the narrowest
+  relevant `mbx nextest run -p <package> <test>`. Without `mbx`, use
+  `cargo gc check -p <package>` and `cargo gc nextest run -p <package> <test>`.
+  Reserve workspace-wide runs for completion and preserve every required gate.
 
 ## Upstream Workarounds
 
