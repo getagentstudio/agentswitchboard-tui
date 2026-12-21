@@ -1,6 +1,18 @@
-use super::{Arc, Backend, Ordering, SwitchboardTransport, Value, get, json, send, setup};
+use super::{
+    Arc, Backend, Ordering, Response, SwitchboardTransport, Value, event, get, json, open, send,
+    setup,
+};
 use crate::SearchJump;
-use agentstudio_gateway_contract::session_read_wire::{DecimalPosition, SearchHitRef};
+use agentstudio_gateway_contract::{
+    observation_records::{
+        Cursor, EndReason, OrderedRecord, RawRouterItem, SessionObservation, TranscriptEvent,
+    },
+    session_read_wire::{
+        AssembledPage, DecimalPosition, MessageGroup, PageEdge, ReadPageReply, SearchHitRef,
+        SessionPosition,
+    },
+};
+use futures_util::{FutureExt, StreamExt, stream};
 
 const PAGE: &str = "session/ses_demo/message";
 
@@ -167,9 +179,6 @@ async fn only_the_last_sixty_four_edges_in_each_direction_remain_valid() {
 
 #[tokio::test]
 async fn stream_reset_retires_edges_and_revocation_refuses_access() {
-    use agentstudio_gateway_contract::observation_records::{EndReason, SessionObservation};
-    use futures_util::{StreamExt, stream};
-
     for reason in [EndReason::StartAgain, EndReason::NotAdmitted] {
         let (t, backend, next, previous) = first_older_page().await;
         *backend.observation.lock().unwrap() =
@@ -187,4 +196,198 @@ async fn stream_reset_retires_edges_and_revocation_refuses_access() {
         }
         assert_eq!(backend.page_calls.load(Ordering::SeqCst), 2);
     }
+}
+
+fn message_item(order: u64, group: Option<u64>, text: &str) -> RawRouterItem {
+    let text = json!({"text":text,"cut":false});
+    let body = match group {
+        Some(group) => json!({
+            "kind":"assistant","group":{"id":format!("g{group}"),"order":group.to_string()},
+            "body":{"kind":"message","text":text}
+        }),
+        None => json!({"kind":"user","body":{"kind":"message","sender":"reader","text":text}}),
+    };
+    serde_json::from_str(
+        &json!({
+            "id":format!("i{order}"),"order":order.to_string(),"firstSeenAtMs":10,"body":body
+        })
+        .to_string(),
+    )
+    .unwrap()
+}
+
+fn item_record(sequence: u64, item: RawRouterItem) -> OrderedRecord {
+    OrderedRecord {
+        sequence,
+        event: TranscriptEvent::SessionItem { item },
+    }
+}
+
+fn live_item(sequence: u64, item: RawRouterItem) -> SessionObservation {
+    SessionObservation::Live {
+        cursor: Cursor { epoch: 9, sequence },
+        record: item_record(sequence, item),
+    }
+}
+
+// Seed the projection with a whole page before polling the real event endpoint.
+async fn observe_loaded_page(
+    items: Vec<RawRouterItem>,
+    observations: Vec<SessionObservation>,
+) -> (SwitchboardTransport, Response) {
+    let (transport, backend) = setup();
+    open(&transport).await;
+    {
+        let mut screen = transport.lock();
+        let attachment = screen.attachment.as_mut().unwrap();
+        let page = AssembledPage {
+            pin_id: "initial".into(),
+            as_of: SessionPosition::SavedHistory {
+                history_id: "h".into(),
+                event: DecimalPosition(60),
+            },
+            older: PageEdge::Exhausted,
+            newer: PageEdge::Exhausted,
+            hit: None,
+            hit_depth: None,
+            messages: items
+                .into_iter()
+                .map(|item| MessageGroup { items: vec![item] })
+                .collect(),
+        };
+        let (ticket, _) = attachment.projection.refresh_newest();
+        attachment
+            .projection
+            .publish(
+                ticket,
+                ReadPageReply::Ok {
+                    target: attachment.target.clone(),
+                    page,
+                },
+            )
+            .unwrap();
+    }
+    *backend.observation.lock().unwrap() = Some(
+        stream::iter(observations.into_iter().map(Ok))
+            .chain(stream::pending())
+            .boxed(),
+    );
+    let mut events = send(&transport, "event", None).await;
+    event(&mut events, "server.connected").await;
+    (transport, events)
+}
+
+fn next_frame(events: &mut Response, kind: &str) -> Value {
+    event(events, kind)
+        .now_or_never()
+        .unwrap_or_else(|| panic!("missing {kind}"))
+}
+
+fn assert_quiet_at(transport: &SwitchboardTransport, events: &mut Response, sequence: u64) {
+    let extra = events.body.next().now_or_never();
+    assert!(extra.is_none(), "unexpected SSE frame: {extra:?}");
+    assert_eq!(
+        transport.with_projection(|p| p.cursor()),
+        Some(Some(Cursor { epoch: 9, sequence }))
+    );
+}
+
+#[tokio::test]
+async fn snapshot_replay_of_sixty_loaded_rows_is_silent_and_preserves_order() {
+    let items: Vec<_> = (1..=60)
+        .map(|n| message_item(n, (n % 2 == 0).then_some(n), "loaded"))
+        .collect();
+    let history = (1..=60)
+        .zip(items.iter().cloned())
+        .map(|(sequence, item)| SessionObservation::History {
+            cursor: Cursor { epoch: 9, sequence },
+            record: item_record(sequence, item),
+        })
+        .collect();
+    let (transport, mut events) = observe_loaded_page(items, history).await;
+    assert_quiet_at(&transport, &mut events, 60);
+    transport
+        .with_projection(|p| {
+            assert_eq!(p.messages().len(), 60);
+            for (n, row) in (1..=60).zip(p.messages()) {
+                let id = if n % 2 == 0 {
+                    format!("saved:h:group:g{n}")
+                } else {
+                    format!("saved:h:item:i{n}")
+                };
+                assert_eq!(row.stable_id, id);
+            }
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn loaded_prompt_revision_never_redelivers_the_inbox_item() {
+    let revision = message_item(1, None, "edited");
+    let (transport, mut events) = observe_loaded_page(
+        vec![
+            message_item(1, None, "original"),
+            message_item(2, Some(2), "answer"),
+        ],
+        vec![live_item(61, revision.clone()), live_item(62, revision)],
+    )
+    .await;
+    let update = next_frame(&mut events, "switchboard.transcript.updated");
+    assert_eq!(update["data"]["sessionID"], "ses_demo");
+    assert_eq!(update["data"]["message"]["id"], "saved:h:item:i1");
+    assert_eq!(update["data"]["message"]["text"], "edited");
+    assert_quiet_at(&transport, &mut events, 62);
+}
+
+#[tokio::test]
+async fn assistant_revision_and_group_extension_only_update_visible_content() {
+    let usage = serde_json::from_str(
+        &json!({
+            "id":"i4","order":"4","firstSeenAtMs":10,"body":{"kind":"session",
+            "body":{"kind":"usage","reading":{"metric":{"kind":"inputTokens"},
+            "amount":{"kind":"count","value":"42"},"scope":"turn"}}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (transport, mut events) = observe_loaded_page(
+        vec![message_item(2, Some(2), "first")],
+        vec![
+            live_item(61, message_item(2, Some(2), "changed")),
+            live_item(62, message_item(3, Some(2), "more")),
+            live_item(63, usage),
+        ],
+    )
+    .await;
+    for text in ["changed", "changed\nmore"] {
+        let update = next_frame(&mut events, "session.message.content.updated");
+        assert_eq!(update["data"]["messageID"], "saved:h:group:g2");
+        assert_eq!(update["data"]["content"][0]["text"], text);
+    }
+    assert_quiet_at(&transport, &mut events, 63);
+    assert_eq!(
+        transport.with_projection(|p| p.messages()[0].items.len()),
+        Some(3)
+    );
+}
+
+#[tokio::test]
+async fn new_live_prompt_and_answer_still_publish_both_event_pairs() {
+    let (transport, mut events) = observe_loaded_page(
+        vec![],
+        vec![
+            live_item(61, message_item(1, None, "new question")),
+            live_item(62, message_item(2, Some(2), "new answer")),
+        ],
+    )
+    .await;
+    let prompt = next_frame(&mut events, "session.inbox.enqueued");
+    assert_eq!(prompt["data"]["item"]["payload"]["text"], "new question");
+    let delivered = next_frame(&mut events, "session.inbox.delivered");
+    assert_eq!(delivered["data"]["inboxID"], "saved:h:item:i1");
+    let started = next_frame(&mut events, "session.step.started");
+    assert_eq!(started["data"]["assistantMessageID"], "saved:h:group:g2");
+    let updated = next_frame(&mut events, "session.message.content.updated");
+    assert_eq!(updated["data"]["content"][0]["text"], "new answer");
+    assert_quiet_at(&transport, &mut events, 62);
 }
