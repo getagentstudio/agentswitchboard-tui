@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createData } from "../../../../vendors/opencode/packages/client/src/solid/data.ts";
@@ -318,7 +319,7 @@ describe("V3: Router v1-r4 Item -> OpenCode 521ceac schema and part mapping", ()
     // Feed all 53 official variants through REAL OpenCode shim -> REAL OpenCode 521ceac `createData` reducer!
     const dir = "/v3-all-variants";
     const events = new OpenCodeStream((): void => {}, { directory: dir });
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const gate = new SessionPublicationGate({ scheduler: new ManualClockScheduler(), now: () => 0,
       sessionId: "ses_v3",
       sessionTitle: "V3 All Variants",
       binding: { machineId: "local", consumerId: "v3-test", linkId: "unix", attachmentId: "att-v3", historyId: "epoch-1" },

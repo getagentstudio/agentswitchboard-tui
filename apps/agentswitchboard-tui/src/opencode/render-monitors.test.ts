@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { expect, test } from "bun:test";
 import { OpenCodeStream } from "#app/opencode/open-code-stream";
 import { SessionPublicationGate } from "#app/opencode/publication-gate";
@@ -68,8 +69,9 @@ function monitorEndingWith(
   const opened: string[] = [];
   let firstAttachmentCloses = 0;
   const lifetime = new AbortController();
+  const clock = new ManualClockScheduler();
   const handoffs = new LiveFollowHandoffs();
-  const events = new OpenCodeStream((): void => {}, { directory: "/handoff" });
+  const events = new OpenCodeStream((): void => {}, { directory: "/handoff" }, [], { clock });
   const status = createShimStatusController({
     events,
     trace: (event) => traces.push(event),
@@ -86,6 +88,7 @@ function monitorEndingWith(
   const first = options.endingHeld ? observation() : observation(ending);
   const reopened = observation({ kind: "snapshot", snapshot: snapshotOfB });
   const monitoring = monitorExtraSession({
+    scheduler: clock,
     extra: {
       sessionId: "ses_b",
       attachment: {
@@ -97,7 +100,7 @@ function monitorEndingWith(
       reader: first.stream.getReader(),
       pageReader: undefined,
       projection: new SessionProjection(snapshotOfB),
-      gate: new SessionPublicationGate({
+      gate: new SessionPublicationGate({ scheduler: clock,
         now: () => 0,
         sessionId: "ses_b",
         sessionTitle: sessionB.title,

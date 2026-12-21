@@ -1,6 +1,7 @@
+import type { TuiRuntimePorts } from "#app/launch/tui-runtime-ports";
 import { Schema } from "#gateway/effect-runtime";
 import { SessionRef } from "#gateway/contract/generated-contract";
-import { shimApprovalWiring } from "#app/approvals/shim-approval-routes";
+import { createPeriodicSync, shimApprovalWiring } from "#app/approvals/shim-approval-routes";
 import { PromptEchoRows } from "#app/driving/prompt-echo-rows";
 import { createScreenDriving } from "#app/driving/session-driving-controller";
 import type { CompositionTrace, InProcessFetch } from "#app/launch/launch-transport";
@@ -59,9 +60,10 @@ export async function runSessionPicker(input: {
   readonly temporary: string;
   readonly installRoute: (fetch: InProcessFetch) => void;
   readonly runScreen: (signal: AbortSignal) => Promise<void>;
-  readonly now: () => number;
+  readonly runtime: Pick<TuiRuntimePorts, "clock" | "entropy" | "processId"> & Partial<Pick<TuiRuntimePorts, "textMetrics">>;
 }): Promise<void> {
-  const { picker, port, trace, now } = input;
+  const { picker, port, trace, runtime } = input;
+  const now = (): number => runtime.clock.nowEpochMs();
   const renderer = new AbortController();
   const { signal } = renderer;
   const pending = new Map<string, Promise<boolean>>();
@@ -70,12 +72,15 @@ export async function runSessionPicker(input: {
   const handoffs = new LiveFollowHandoffs(true);
   const echoRows = new PromptEchoRows();
   const events = new OpenCodeStream(trace, { directory: "/" }, [], {
+    clock: runtime.clock,
     echoRows,
     onReconnect: (): void => {
       for (const state of sessions.values()) state.gate.onScreenStreamReconnect();
     },
   });
   const driving = createScreenDriving({
+    sleep: (ms) => runtime.clock.sleep(ms),
+    randomBytes: (count) => runtime.entropy.randomBytes(count),
     port: port.driving,
     now,
     echoRows,
@@ -85,7 +90,11 @@ export async function runSessionPicker(input: {
   });
   let ready = false;
   let focused = picker.initialSession;
-  const createGate = renderSessionGate({ events, now, trace, witness: () => ready });
+  const createGate = renderSessionGate({
+    scheduler: runtime.clock,
+    consumerId: `tui-${runtime.processId}`,
+    events, now, trace, witness: () => ready,
+  });
 
   async function attach(id: string, createdEndpoint?: string): Promise<boolean> {
     const opened = await openExtraSession(port, id, createGate);
@@ -99,6 +108,7 @@ export async function runSessionPicker(input: {
     shim.registerAttachedSession(session, gate);
     trace({ kind: "picker-attached", sessionId: id, endpoint: createdEndpoint ?? picker.endpointFor(id).endpointId });
     const monitor = monitorExtraSession({
+      scheduler: runtime.clock,
       extra: state,
       port,
       status: shim.status,
@@ -134,9 +144,12 @@ export async function runSessionPicker(input: {
   }
 
   const shim = createOpenCodeShimWithController({
+    serverPid: runtime.processId,
+    randomBytes: (count) => runtime.entropy.randomBytes(count),
+    textMetrics: runtime.textMetrics,
     workspaceExt: port.workspaceExt,
     scheduleNotice: (ms, show) => {
-      void sleepAbortable(ms, signal).then((active) => {
+      void sleepAbortable(ms, signal, runtime.clock).then((active) => {
         if (active) show();
       });
     },
@@ -161,7 +174,7 @@ export async function runSessionPicker(input: {
     trace,
     now,
     driving,
-    approvals: shimApprovalWiring(port.approvals, undefined),
+    approvals: shimApprovalWiring(port.approvals, undefined, createPeriodicSync(runtime.clock)),
     focusGateway: port.focus,
     moveLiveFollow: async (id): Promise<void> => {
       focused = id;

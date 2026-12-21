@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { portableSha256Hex } from "#app/session/portable-sha256-digest";
 import {
   COMMAND_INLINE_MAX_BYTES,
   COMMAND_REQUEST_MAX_BYTES,
@@ -162,7 +162,7 @@ export class DrivingCommandSubmission {
   }
 
   private largeSendConfirmed(sessionId: string, text: string, nowMs: number): boolean {
-    const textDigest = createHash("sha256").update(text).digest("hex");
+    const textDigest = portableSha256Hex(text);
     const asked = this.largeSendAsks.get(sessionId);
     if (asked !== undefined && asked.textDigest === textDigest && nowMs <= asked.holdsUntilMs) {
       this.largeSendAsks.delete(sessionId);

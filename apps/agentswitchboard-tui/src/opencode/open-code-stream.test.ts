@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { expect, test } from "bun:test";
 import { OpenCode, type OpenCodeEvent } from "#opencode-client";
 import { installLaunchTransport, syntheticOrigin } from "#app/launch/launch-transport";
@@ -67,8 +68,10 @@ test("sends a pending warning after connected when the subscriber arrives late",
 
 test("R27: link drop keeps screen SSE stream alive with keepalives + RPC status, while screen-stream loss forces reconnect and reloads all open tabs", async (): Promise<void> => {
   const traces: string[] = [];
+  const clock = new ManualClockScheduler();
   let reconnectCallbacks = 0;
   const events = new OpenCodeStream((ev) => traces.push(String(ev.kind)), { directory }, [], {
+    clock,
     keepaliveIntervalMs: 25,
     onReconnect: () => {
       reconnectCallbacks += 1;
@@ -86,7 +89,8 @@ test("R27: link drop keeps screen SSE stream alive with keepalives + RPC status,
   // Open raw SSE stream so we observe keepalive comments and exact stream liveness.
   const firstAbort = new AbortController();
   const firstRes = events.open(firstAbort.signal);
-  const reader1 = firstRes.body!.getReader();
+  if (!firstRes.body) throw new Error("Expected SSE body");
+  const reader1 = firstRes.body.getReader();
   const decoder = new TextDecoder();
 
   // First chunk: server.connected.
@@ -103,6 +107,9 @@ test("R27: link drop keeps screen SSE stream alive with keepalives + RPC status,
   expect(c2).toContain(`rpc.${SWITCHBOARD_PLUGIN_RPC_ID}.statusChanged`);
   expect(c2).toContain("reconnecting");
 
+  clock.advanceBy(24);
+  expect(traces).not.toContain("sse-keepalive");
+  clock.advanceBy(1);
   const c3 = decoder.decode((await reader1.read()).value);
   expect(c3).toBe(": keepalive\n\n");
   expect(events.listenerCount()).toBe(1);
@@ -116,7 +123,8 @@ test("R27: link drop keeps screen SSE stream alive with keepalives + RPC status,
 
   const secondAbort = new AbortController();
   const secondRes = events.open(secondAbort.signal);
-  const reader2 = secondRes.body!.getReader();
+  if (!secondRes.body) throw new Error("Expected SSE body");
+  const reader2 = secondRes.body.getReader();
   let reconnectedText = "";
   for (let i = 0; i < 3; i++) {
     const chunk = await reader2.read();
@@ -128,13 +136,15 @@ test("R27: link drop keeps screen SSE stream alive with keepalives + RPC status,
   expect(reconnectedText).toContain("ses_tab_1");
   expect(reconnectedText).toContain("ses_tab_2");
   secondAbort.abort();
+  expect(clock.pendingCount()).toBe(0);
 });
 
 test("R21: never emits session.text.delta or session.text.ended for an unloaded message", async (): Promise<void> => {
   const events = new OpenCodeStream((): void => {}, { directory });
   const abort = new AbortController();
   const res = events.open(abort.signal);
-  const reader = res.body!.getReader();
+  if (!res.body) throw new Error("Expected SSE body");
+  const reader = res.body.getReader();
   const decoder = new TextDecoder();
   await reader.read(); // server.connected
 
@@ -152,7 +162,7 @@ test("R21: never emits session.text.delta or session.text.ended for an unloaded 
 
 test("F2 (R23 + R21): real gate + real SSE stream emits delta on append and full text on rewrite, non-last part, reconnect, and drops unloaded updates", async (): Promise<void> => {
   const events = new OpenCodeStream((): void => {}, { directory });
-  const gate = new SessionPublicationGate({
+  const gate = new SessionPublicationGate({ scheduler: new ManualClockScheduler(),
     now: () => 0,
     sessionId: "ses_r23",
     sessionTitle: "R23 Live Delta",
@@ -184,7 +194,8 @@ test("F2 (R23 + R21): real gate + real SSE stream emits delta on append and full
 
   const abort = new AbortController();
   const res = events.open(abort.signal);
-  const reader = res.body!.getReader();
+  if (!res.body) throw new Error("Expected SSE body");
+  const reader = res.body.getReader();
   const decoder = new TextDecoder();
   await reader.read(); // server.connected
 

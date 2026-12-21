@@ -235,7 +235,7 @@ describe("Step 5: Effect-free Stage 1 OpenCode plugin (R24-R28, R53)", () => {
         generation: 1,
       },
     });
-    await Bun.sleep(10);
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(acks).toHaveLength(1);
     expect(acks[0]?.accepted).toBe(false);
     expect(acks[0]?.reason).toBe("a30-older-load-capabilities-missing");
