@@ -82,6 +82,7 @@ name = "agentstudio-gateway"
 version = "0.1.0"
 dependencies = [
  "agentstudio-gateway-contract",
+ "agentstudio-gateway-core",
  "agentstudio-link-core",
  "agentstudio-link-quiche",
  "agentstudio-link-wire",
@@ -128,6 +129,36 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "agentstudio-gateway-core"
+version = "0.1.0"
+dependencies = [
+ "agentstudio-gateway-contract",
+ "agentstudio-link-core",
+ "agentstudio-link-wire",
+ "agentstudio-test-support",
+ "approval-request-protocol",
+ "bytes",
+ "central-link-protocol",
+ "fleet-identity-protocol",
+ "fleet-rpc",
+ "futures-util",
+ "hegeltest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "state-machine-core",
+ "switchboard-session-calls",
+ "switchboard-session-payloads",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "workspace-capability-ticket",
+ "workspace-ids",
+ "zeroize",
 ]
 
 [[package]]
@@ -4441,6 +4472,7 @@ dependencies = [
  "proc-macro2",
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "tempfile",
  "thiserror 2.0.21",
  "toml",

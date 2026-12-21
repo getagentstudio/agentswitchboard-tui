@@ -5,6 +5,7 @@ members = [
     "crates/local-peer-auth",
     "crates/agentstudio-gateway-contract",
     "crates/agentstudio-gateway",
+    "crates/agentstudio-gateway-core",
     "crates/agentstudio-daemon",
     "crates/agentstudio-link-wire",
     "crates/agentstudio-link-core",
@@ -12,7 +13,7 @@ members = [
     "crates/agentstudio-test-support",
     "crates/workspace-architecture-check",
 ]
-default-members = ["crates/agentstudio-gateway-contract", "crates/agentstudio-gateway"]
+default-members = ["crates/agentstudio-gateway-contract", "crates/agentstudio-gateway", "crates/agentstudio-gateway-core"]
 resolver = "3"
 
 [workspace.package]

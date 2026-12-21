@@ -14,29 +14,6 @@ fn summary(index: usize, machine: &str, id: &str) -> PersonSessionSummary {
     .unwrap()
 }
 
-#[cfg(not(feature = "staged-authority"))]
-#[test]
-fn machine_list_has_no_guessed_endpoint_without_staged_authority() {
-    use crate::session::gateway_scope::{GatewayScope, SessionRoutes};
-    let routes = SessionRoutes {
-        scope: GatewayScope::machine(
-            "01900000-0000-7000-8000-000000000050".into(),
-            ["claude-local".into()].into(),
-        )
-        .unwrap(),
-    };
-    let row = super::PersonLinkSessionList::listed_session(
-        &routes,
-        &summary(1, "01938a3e-7c2d-7a11-8b22-334455667741", "a"),
-    );
-    assert_eq!(row.session_id, "a");
-    assert_eq!(row.endpoint, None);
-    assert_eq!(
-        row.workspace_id.as_deref(),
-        Some("01938a3e-7c2d-7a11-8b22-334455667755")
-    );
-}
-
 #[cfg(feature = "staged-authority")]
 mod staged {
     use super::summary;
@@ -53,10 +30,10 @@ mod staged {
     use fleet_rpc::Envelope;
 
     use super::super::PersonLinkSessionList;
+    use crate::remote::central_person_link::LINK_SUBPROTOCOL;
     use crate::remote::central_person_link::tests::{
         AfterReply, FakePersonCentral, MACHINE, bounded,
     };
-    use crate::remote::central_person_link::{CentralPersonLinkClient, LINK_SUBPROTOCOL};
     use crate::remote::link_session_addresses::{LinkSessionAddresses, ReplaceableLinkSessions};
 
     const OTHER_MACHINE: &str = "01938a3e-7c2d-7a11-8b22-334455667742";
@@ -110,7 +87,7 @@ mod staged {
             AfterReply::KeepOpen,
         )
         .await;
-        let client = CentralPersonLinkClient::new(
+        let client = crate::desktop_central_transport::desktop_client(
             central.settings(),
             Arc::new(ManualLinkClock::at_unix_ms(1_796_691_000_000)),
         );
