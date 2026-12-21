@@ -15,6 +15,8 @@ pub struct Desktop {
     enabled: RefCell<HashMap<String, bool>>,
     pub opened: RefCell<Option<String>>,
     pub composer: RefCell<Option<String>>,
+    pub fetches: RefCell<Option<Vec<Fetch>>>,
+    pub edits: RefCell<Vec<String>>,
 }
 impl Read for Desktop {
     fn theme_mode(&self) -> ThemeMode {
@@ -46,8 +48,15 @@ impl Host for Desktop {
     fn navigate(&self, _: Route) {
         panic!("navigate")
     }
-    fn try_fetch(&self, _: Fetch) -> Result<RequestId, String> {
-        Err("unexpected fetch".into())
+    fn try_fetch(&self, fetch: Fetch) -> Result<RequestId, String> {
+        let mut slot = self.fetches.borrow_mut();
+        let calls = slot
+            .as_mut()
+            .ok_or_else(|| "unexpected fetch".to_string())?;
+        calls.push(fetch);
+        u64::try_from(calls.len())
+            .map(RequestId)
+            .map_err(|_| "request count overflow".into())
     }
     fn copy(&self, _: &str, _: Option<Action>) {
         panic!("copy")
@@ -60,6 +69,12 @@ impl Host for Desktop {
         }
     }
     fn edit_composer(&self, edit: ComposerEdit) {
+        if let ComposerEdit::Insert { text } = &edit
+            && self.fetches.borrow().is_some()
+        {
+            self.edits.borrow_mut().push(text.clone());
+            return;
+        }
         let ComposerEdit::Set { text } = edit else {
             panic!("only restoration is allowed")
         };

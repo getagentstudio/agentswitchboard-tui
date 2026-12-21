@@ -156,6 +156,9 @@ impl SwitchboardTransport {
         self.notify_change();
         result
     }
+    pub fn monotonic_ms(&self) -> u64 {
+        self.clock.now().as_millis()
+    }
     pub fn backend(&self) -> &Arc<dyn GatewayBackendPort> {
         &self.backend
     }
@@ -168,12 +171,14 @@ impl SwitchboardTransport {
         if matches!(
             kind,
             "session.created"
+                | "session.renamed"
                 | "session.message.content.updated"
                 | "session.step.started"
                 | "session.text.started"
                 | "session.text.ended"
                 | "session.step.ended"
                 | "session.inbox.enqueued"
+                | "session.inbox.cancelled"
                 | "session.inbox.delivered"
         ) && let Some(fields) = value.as_object_mut()
         {
@@ -239,6 +244,11 @@ impl SwitchboardTransport {
                 generation,
                 reply: reply.map_err(|e| e.to_string()),
             });
+            if let Some(a) = &state.attachment
+                && let Some(title) = a.projection.title()
+            {
+                state.core.apply_confirmed_title(&a.target, title);
+            }
             let SessionListViewState::Loaded {
                 sessions,
                 partial,
@@ -368,7 +378,8 @@ impl SwitchboardTransport {
             Route::SwitchAgent => Ok(switch_agent(body)),
             Route::SwitchModel => Ok(switch_model(body)),
             Route::Prompt(id) => self.command(id, Some(body)).await,
-            Route::Interrupt(id) => self.command(id, None).await,
+            Route::Inbox(id) => self.inbox(id),
+            Route::Action(id, action) => self.session_action(id, action, body).await,
             Route::Approvals { form } => self.approvals(form).await,
             Route::Decision {
                 session,

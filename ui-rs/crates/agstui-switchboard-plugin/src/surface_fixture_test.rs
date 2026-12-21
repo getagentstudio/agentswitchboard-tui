@@ -27,6 +27,8 @@ pub fn active() -> ActiveSession {
         approvals: None,
         pending: vec![],
         commands: vec![],
+        waiting_prompts: vec![],
+        queue_paused: None,
         running_turn_id: None,
         newer_trimmed: false,
     }

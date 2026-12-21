@@ -8,7 +8,10 @@ use crate::{
     retained_window::{LiveChange, RetainedWindow},
 };
 use agentstudio_gateway_contract::{
-    observation_records::{Cursor, EndReason, SessionObservation, TranscriptEvent},
+    observation_records::{
+        Cursor, EndReason, QueuePauseReason, SessionObservation, TranscriptEvent, TurnActivity,
+        WaitingPromptSummary,
+    },
     session_contract::SessionRef,
     session_read_wire::{
         AssembledPage, PageEdge, PageSelector, ReadPageArguments, ReadPageReply, SearchHitRef,
@@ -32,6 +35,9 @@ pub struct SessionProjection {
     window: RetainedWindow,
     parts: LiveParts,
     cursor: Option<Cursor>,
+    title: Option<String>,
+    waiting_prompts: Vec<WaitingPromptSummary>,
+    queue_paused: Option<QueuePauseReason>,
     running_turn_id: Option<String>,
     needs_fresh_cut: bool,
     revoked: bool,
@@ -59,6 +65,9 @@ impl SessionProjection {
             window: RetainedWindow::default(),
             parts: LiveParts::default(),
             cursor: None,
+            title: None,
+            waiting_prompts: Vec::new(),
+            queue_paused: None,
             running_turn_id: None,
             needs_fresh_cut: false,
             revoked: false,
@@ -86,6 +95,15 @@ impl SessionProjection {
     }
     pub fn as_of(&self) -> Option<&SessionPosition> {
         self.as_of.as_ref()
+    }
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+    pub fn waiting_prompts(&self) -> &[WaitingPromptSummary] {
+        &self.waiting_prompts
+    }
+    pub fn queue_paused(&self) -> Option<QueuePauseReason> {
+        self.queue_paused
     }
     pub fn running_turn_id(&self) -> Option<&str> {
         self.running_turn_id.as_deref()
@@ -375,6 +393,7 @@ impl SessionProjection {
     }
 
     fn invalidate(&mut self) {
+        self.running_turn_id = None;
         self.older = OlderEdge::Exhausted;
         self.parts = LiveParts::default();
         if let Some(live) = self.pending.as_mut().and_then(PendingPage::fresh_live) {
@@ -432,10 +451,37 @@ impl SessionProjection {
 
     fn apply_event(&mut self, event: TranscriptEvent) -> Result<ObservationDelta, PublishError> {
         match event {
+            TranscriptEvent::TitleChanged { title } => {
+                self.title = Some(title);
+                return Ok(ObservationDelta::TitleChanged);
+            }
+            TranscriptEvent::QueueSnapshot {
+                mut entries,
+                paused,
+            } => {
+                entries.sort_by_key(|entry| entry.order);
+                self.waiting_prompts = entries;
+                self.queue_paused = paused;
+                return Ok(ObservationDelta::QueueChanged);
+            }
+            TranscriptEvent::TurnActivity {
+                turn_id,
+                activity: TurnActivity::Running,
+            } => self.running_turn_id = Some(turn_id),
+            TranscriptEvent::TurnActivity {
+                turn_id,
+                activity: TurnActivity::Ended,
+            } => {
+                if self.running_turn_id.as_ref() != Some(&turn_id) {
+                    return Ok(ObservationDelta::Ignored);
+                }
+                self.running_turn_id = None;
+            }
             TranscriptEvent::TurnStarted { turn_id, .. } => self.running_turn_id = Some(turn_id),
             TranscriptEvent::TurnEnded { .. } => self.running_turn_id = None,
             TranscriptEvent::ResyncRequired { .. } => return Ok(self.resync("resync required")),
-            TranscriptEvent::ItemStarted { .. }
+            TranscriptEvent::ReceiptStep
+            | TranscriptEvent::ItemStarted { .. }
             | TranscriptEvent::ItemCompleted { .. }
             | TranscriptEvent::ItemUpdated { .. } => return Ok(ObservationDelta::Ignored),
             TranscriptEvent::SessionItem { item } => {
@@ -495,6 +541,9 @@ impl SessionProjection {
                 StreamEndAction::ReloadNewest
             }
             EndReason::NotAdmitted => {
+                self.title = None;
+                self.waiting_prompts.clear();
+                self.queue_paused = None;
                 self.revoked = true;
                 self.pending = None;
                 self.older = OlderEdge::Exhausted;

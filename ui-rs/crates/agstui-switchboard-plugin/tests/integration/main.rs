@@ -3,6 +3,8 @@
 mod gateway_fixture;
 #[cfg(test)]
 mod plugin_host;
+#[cfg(test)]
+mod queue_actions;
 
 #[cfg(test)]
 mod native_controls {
@@ -245,11 +247,13 @@ mod native_controls {
         );
         let interrupt = format!("session/{}/interrupt", target.session_id);
         assert_eq!(
-            request(&transport, &interrupt, Some(json!({})))
+            request(&transport, &interrupt, Some(json!({"take_back":true})))
                 .await
                 .status,
-            200
+            409
         );
+        assert!(gateway.turn.lock().unwrap().is_none());
+        transport.interrupt_turn(&target, &turn_id).await;
         assert_eq!(gateway.turn.lock().unwrap().as_ref(), Some(&turn_id));
         handle.state().finish_interrupt(&target, &turn_id);
         let ended = event(&mut events).await;

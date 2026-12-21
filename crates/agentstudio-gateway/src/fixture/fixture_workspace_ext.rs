@@ -55,6 +55,7 @@ impl FixtureWorkspaceExt {
         source: Arc<FixtureSessionSource>,
         clock: std::sync::Arc<dyn agentstudio_link_core::LinkClock>,
     ) -> Result<Self, SessionSourceError> {
+        source.enable_daily_driving();
         source.register_child(SECOND, clock.clone(), Some("Daily fixture assistant reply"))?;
         Ok(Self {
             source,
@@ -273,7 +274,11 @@ impl FixtureWorkspaceExt {
             workspace_id,
         };
         let mut sessions = vec![
-            row(FIXTURE_SESSION_ID, "Daily fixture", Some(WORKSPACE.into())),
+            row(
+                FIXTURE_SESSION_ID,
+                &self.source.daily_title(),
+                Some(WORKSPACE.into()),
+            ),
             row(
                 SECOND,
                 "Second daily session",

@@ -44,9 +44,14 @@ struct QueuedPrompt {
 /// Waiting prompts and the child sessions this fixture serves.
 #[derive(Default)]
 pub(super) struct FixtureDrivingState {
+    daily: Mutex<Option<DailySession>>,
     waiting: Mutex<BTreeMap<String, QueuedPrompt>>,
     children: Mutex<BTreeMap<String, Arc<FixtureSessionSource>>>,
 }
+
+#[path = "daily_session.rs"]
+mod daily_session;
+use daily_session::DailySession;
 
 /// What one queue change asks of the waiting entry it names.
 #[derive(Clone, Copy)]
@@ -246,8 +251,7 @@ impl FixtureSessionSource {
                         composer: prompt.text.clone().unwrap_or_default(),
                     },
                 )?;
-                let cursor =
-                    self.append_message(TranscriptItemKind::Notice, "fixture queuePrompt")?;
+                let cursor = self.publish_queue()?;
                 let ending = json!({
                     "kind": "queued", "eventNumber": cursor.sequence, "order": order, "version": 1,
                 });
@@ -256,8 +260,16 @@ impl FixtureSessionSource {
             (DrivingKind::Prompt(prompt), _) => {
                 let text = display_text(prompt, action);
                 let cursor = self.append_message(TranscriptItemKind::UserMessage, &text)?;
+                self.start_daily_turn(&id)?;
                 (cursor, received(cursor))
             }
+            (_, "renameSession") => self.rename_fixture(action)?,
+            (_, "resumeQueue") => self.resume_fixture()?,
+            (_, "rewindSession") => self.refuse_fixture("rewindUnsupported")?,
+            (_, "forkSession") if self.daily_enabled()? => {
+                self.refuse_fixture("forkUnsupported")?
+            }
+            (DrivingKind::Interrupt, _) if self.daily_enabled()? => self.stop_daily_turn(action)?,
             (_, "slashCommand") => {
                 let name = action
                     .and_then(|v| v.get("name"))
@@ -358,6 +370,7 @@ impl FixtureSessionSource {
                 json!({ "kind": "pulledBack", "parts": [{ "kind": "text", "text": prompt.composer }] }),
             ),
         };
+        self.publish_queue()?;
         let ending =
             json!({ "kind": "queueChanged", "eventNumber": cursor.sequence, "change": changed });
         Ok((cursor, ending))

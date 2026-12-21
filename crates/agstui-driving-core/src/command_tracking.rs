@@ -76,6 +76,7 @@ impl CommandBook {
         &mut self,
         command_id: String,
         arguments: SessionCommandArguments,
+        kind: CommandKind,
         turn_id: Option<String>,
         returned_text: Option<String>,
     ) -> DriveEffect {
@@ -103,7 +104,7 @@ impl CommandBook {
             )
         } else {
             (
-                CommandKind::Prompt,
+                kind,
                 DriveEffect::SubmitCommand {
                     arguments,
                     budget: COMMAND_CALL_BUDGET,

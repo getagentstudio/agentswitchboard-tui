@@ -83,6 +83,13 @@ fn router_selector(selector: &SourcePageSelector) -> Result<router::PageSelector
 
 /// The gateway's outcome for a page the link handed on whole.
 pub fn page_outcome(page: CheckedPage) -> Result<SourcePageOutcome, SourceReadError> {
+    page_with_queue(page, &mut Vec::new())
+}
+
+pub(super) fn page_with_queue(
+    page: CheckedPage,
+    queue: &mut Vec<router::WaitingPromptSummary>,
+) -> Result<SourcePageOutcome, SourceReadError> {
     let CheckedPage { items, end } = page;
     match end {
         // Every item the Router's reply held arrived, or none of it is shown.
@@ -91,7 +98,7 @@ pub fn page_outcome(page: CheckedPage) -> Result<SourcePageOutcome, SourceReadEr
         {
             Err(unavailable())
         }
-        PageEnd::Answered { reply, .. } => answered_page(&items, reply.as_bytes()),
+        PageEnd::Answered { reply, .. } => answered_page(&items, reply.as_bytes(), queue),
         other => Err(page_ending(other)),
     }
 }
@@ -127,6 +134,7 @@ fn unavailable() -> SourceReadError {
 fn answered_page(
     items: &[RouterFrame],
     reply: &[u8],
+    queue: &mut Vec<router::WaitingPromptSummary>,
 ) -> Result<SourcePageOutcome, SourceReadError> {
     let raw_items = items
         .iter()
@@ -140,7 +148,12 @@ fn answered_page(
     let whole = reply_with_items(reply, &raw_items).ok_or_else(unavailable)?;
     let response: router::PageResponse = serde_json::from_str(&whole).map_err(|_| unavailable())?;
     match response {
-        router::SessionCallResponse::Ok { body, .. } => {
+        router::SessionCallResponse::Ok {
+            body,
+            waiting_prompts,
+            ..
+        } => {
+            *queue = waiting_prompts;
             Ok(SourcePageOutcome::Page(SourcePage {
                 pin_id: body.pin_id.to_string(),
                 // A page is always read in a saved history: the Router names it.

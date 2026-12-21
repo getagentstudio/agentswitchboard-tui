@@ -361,22 +361,8 @@ async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {
     }
 }
 
-#[tokio::test]
-async fn interrupt_alias_targets_the_observed_turn() {
-    let (transport, backend) = setup();
-    open(&transport).await;
-    let mut events = send(&transport, "event", None).await;
-    event(&mut events, "server.connected").await;
-    event(&mut events, "switchboard.turn.changed").await;
-    let response = send(&transport, "session/ses_demo/interrupt", Some(json!({}))).await;
-    assert_eq!(response.status, 200);
-    let commands = backend.commands.lock().unwrap();
-    assert_eq!(commands.len(), 1);
-    assert_eq!(
-        commands[0].request["action"],
-        json!({"kind":"interruptTurn","targetTurnId":"turn-a"})
-    );
-}
+#[path = "session_actions_test.rs"]
+mod action_tests;
 
 #[tokio::test]
 async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
@@ -418,12 +404,13 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
     backend.fail.store(true, Ordering::SeqCst);
     for (path, input) in [
         ("session/ses_demo/prompt", json!({"text":"draft"})),
-        ("session/ses_demo/abort", json!({})),
         (permission, once.clone()),
         (form, json!({"answer":{"2":"test"}})),
     ] {
         assert_eq!(send(&t, path, Some(input)).await.status, 502, "{path}");
     }
+    let target = t.lock().focused.clone().unwrap();
+    t.interrupt_turn(&target, "turn-a").await;
     assert_eq!(backend.commands.lock().unwrap().len(), 2);
     assert_eq!(t.with_driving_core(|c| c.pending_decisions().len()), 2);
     backend.fail.store(false, Ordering::SeqCst);
@@ -489,10 +476,8 @@ async fn unconfirmed_commands_never_acknowledge_a_prompt_or_interrupt() {
         open(&transport).await;
         event(&mut events, "session.created").await;
         event(&mut events, "switchboard.turn.changed").await;
-        for (path, input) in [
-            ("session/ses_demo/prompt", json!({"text":"draft"})),
-            ("session/ses_demo/abort", json!({})),
-        ] {
+        {
+            let (path, input) = ("session/ses_demo/prompt", json!({"text":"draft"}));
             let response = send(&transport, path, Some(input)).await;
             assert_eq!(response.status, 409, "{path} {outcome:?}");
             assert_eq!(
@@ -500,6 +485,8 @@ async fn unconfirmed_commands_never_acknowledge_a_prompt_or_interrupt() {
                 json!({"error":"command not confirmed"})
             );
         }
+        let target = transport.lock().focused.clone().unwrap();
+        transport.interrupt_turn(&target, "turn-a").await;
         assert_eq!(backend.commands.lock().unwrap().len(), 2);
         transport.with_driving_core(|core| {
             assert_eq!(core.commands().len(), 2);

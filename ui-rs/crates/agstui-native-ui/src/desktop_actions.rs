@@ -14,6 +14,7 @@ use opencode_tui::{
 };
 use opentui::app::App;
 use opentui::keymap::Disposer;
+use opentui::widget::Widget;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 struct Dispatch(RefCell<Option<PluginAction>>);
@@ -26,19 +27,23 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
         let _ = refresh.send(Refresh);
     }));
     let proxy = app.proxy();
-    PluginHandle::new(SwitchboardPluginState::from_transport(
-        transport,
-        |transport| {
-            let mut screen = transport.with_driving_core(|core| {
-                ScreenSnapshot::from_filtered_core(core, transport.list_arguments(), None)
-            });
-            transport.with_projection(|projection| screen.apply_projection(projection));
-            screen
-        },
-        move |_, action| {
-            let _ = proxy.send(Dispatch(RefCell::new(Some(action))));
-        },
-    ))
+    let timer = transport.clone();
+    PluginHandle::new(
+        SwitchboardPluginState::from_transport(
+            transport,
+            |transport| {
+                let mut screen = transport.with_driving_core(|core| {
+                    ScreenSnapshot::from_filtered_core(core, transport.list_arguments(), None)
+                });
+                transport.with_projection(|projection| screen.apply_projection(projection));
+                screen
+            },
+            move |_, action| {
+                let _ = proxy.send(Dispatch(RefCell::new(Some(action))));
+            },
+        )
+        .with_clock(move || timer.monotonic_ms()),
+    )
 }
 
 // OpenCode installs the new view's key layers after publishing its route.
@@ -53,6 +58,17 @@ pub fn watch_session_route(
     tui.keymap.keymap().on_state(move || {
         let Some(tui) = weak.upgrade() else { return };
         let route = tui.route();
+        if (*previous.borrow() != route
+            || tui.dialogs.is_open()
+            || !tui.textarea.borrow().as_ref().is_some_and(|area| {
+                tui.app
+                    .focused()
+                    .is_some_and(|widget| widget.id() == area.id())
+            }))
+            && handle.state().reset_interrupt()
+        {
+            tui.toasts.error("Interrupt cancelled");
+        }
         if *previous.borrow() == route {
             return;
         }

@@ -19,6 +19,7 @@ mod opencode_transport;
 mod projection_pages;
 mod projection_store_bridge;
 mod refusing_connectors;
+mod session_actions;
 mod session_events;
 
 #[cfg(test)]

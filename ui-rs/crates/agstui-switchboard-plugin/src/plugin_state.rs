@@ -1,5 +1,6 @@
 use agentstudio_gateway_contract::{
     local_approval_wire::GatewayApprovalAnswer,
+    observation_records::{QueuePauseReason, WaitingPromptSummary},
     session_command_wire::SessionCommandStatusArguments,
     session_contract::SessionRef,
     session_list_wire::{ListedSession, SessionListArguments},
@@ -49,6 +50,8 @@ pub struct ActiveSession {
     pub approvals: Option<ApprovalSlot>,
     pub pending: Vec<PendingDecision>,
     pub commands: Vec<TrackedCommand>,
+    pub waiting_prompts: Vec<WaitingPromptSummary>,
+    pub queue_paused: Option<QueuePauseReason>,
     pub running_turn_id: Option<String>,
     pub newer_trimmed: bool,
 }
@@ -99,6 +102,8 @@ impl ScreenSnapshot {
                     .filter(|c| c.target == *target)
                     .cloned()
                     .collect(),
+                waiting_prompts: vec![],
+                queue_paused: None,
                 running_turn_id: None,
                 newer_trimmed: false,
             });
@@ -114,7 +119,15 @@ impl ScreenSnapshot {
         if projection.revoked() {
             self.active = None;
         } else if let Some(active) = &mut self.active {
-            active.running_turn_id = projection.running_turn_id().map(str::to_owned);
+            if !projection.needs_fresh_cut() && projection.as_of().is_some() {
+                active.running_turn_id = projection.running_turn_id().map(str::to_owned);
+                active.waiting_prompts = projection.waiting_prompts().to_vec();
+                active.queue_paused = projection.queue_paused();
+            } else {
+                active.running_turn_id = None;
+                active.waiting_prompts.clear();
+                active.queue_paused = None;
+            }
             active.newer_trimmed = projection.newer_trimmed();
         }
     }
@@ -136,6 +149,7 @@ pub(crate) struct Interaction {
     pub query: String,
     pub search: SearchState,
     pub generation: u64,
+    pub armed: Option<crate::interrupt_gesture::FirstPress>,
     pub interrupted: Option<(SessionRef, String)>,
     pub reconnect: Option<SessionRef>,
     pub waker: Option<Waker>,
@@ -143,6 +157,7 @@ pub(crate) struct Interaction {
 }
 
 pub struct SwitchboardPluginState {
+    pub(crate) clock: Option<Box<dyn Fn() -> u64 + Send + Sync>>,
     snapshot: Box<dyn Fn() -> ScreenSnapshot + Send + Sync>,
     dispatch: Box<dyn Fn(PluginAction) + Send + Sync>,
     interaction: Mutex<Interaction>,
@@ -154,6 +169,7 @@ impl SwitchboardPluginState {
         dispatch: impl Fn(PluginAction) + Send + Sync + 'static,
     ) -> Self {
         Self {
+            clock: None,
             snapshot: Box::new(snapshot),
             dispatch: Box::new(dispatch),
             interaction: Mutex::default(),
@@ -172,6 +188,14 @@ impl SwitchboardPluginState {
             move || read(&reader),
             move |action| dispatch(&transport, action),
         )
+    }
+    #[must_use]
+    pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        self.clock = Some(Box::new(now));
+        self
+    }
+    pub fn reset_interrupt(&self) -> bool {
+        self.interaction().armed.take().is_some()
     }
     pub(crate) fn snapshot(&self) -> ScreenSnapshot {
         (self.snapshot)()

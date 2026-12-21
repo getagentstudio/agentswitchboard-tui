@@ -77,7 +77,7 @@ fn recoverable(command: &TrackedCommand) -> Option<&str> {
     command.returned_text.as_deref().filter(|_| failed)
 }
 
-fn interrupt_turn(active: &ActiveSession) -> Option<&str> {
+pub(crate) fn interrupt_turn(active: &ActiveSession) -> Option<&str> {
     let turn = active
         .running_turn_id
         .as_deref()
@@ -113,9 +113,11 @@ impl<'a> Controls<'a> {
         Self {
             active,
             turn: interrupt_turn(active).filter(|id| {
-                !ui.interrupted
-                    .as_ref()
-                    .is_some_and(|(t, turn)| *t == active.target && turn == id)
+                ui.reconnect.as_ref() != Some(&active.target)
+                    && !ui
+                        .interrupted
+                        .as_ref()
+                        .is_some_and(|(t, turn)| *t == active.target && turn == id)
             }),
             restore: active.commands.iter().rev().find_map(recoverable),
             reconnect: ui.reconnect.as_ref() == Some(&active.target),
@@ -248,7 +250,35 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             } else {
                 view.read.info().size.0
             };
-            let lifecycle = label(&command.lifecycle, cols <= 48);
+            let lifecycle = active
+                .commands
+                .iter()
+                .rev()
+                .find(|c| {
+                    c.kind == CommandKind::Interrupt
+                        && c.turn_id == active.running_turn_id
+                        && (pollable(&c.lifecycle)
+                            || matches!(
+                                c.lifecycle,
+                                Life::Submitting
+                                    | Life::Wire(
+                                        Outcome::Waiting
+                                            | Outcome::InFlight
+                                            | Outcome::Staging
+                                            | Outcome::CheckingStatus
+                                    )
+                            ))
+                })
+                .map_or_else(
+                    || label(&command.lifecycle, cols <= 48),
+                    |c| {
+                        if pollable(&c.lifecycle) {
+                            "stopping… (not confirmed)"
+                        } else {
+                            "stopping…"
+                        }
+                    },
+                );
             let count = active.commands.len();
             let text = if count > 1 {
                 format!("{lifecycle} · {count} commands")
@@ -310,6 +340,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     state.interaction().reconnect = Some(active.target);
                 }
             }
+            crate::interrupt_gesture::reset_if_changed(host, state);
             update_commands(host, state);
         },
     );

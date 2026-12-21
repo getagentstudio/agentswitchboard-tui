@@ -224,9 +224,25 @@ impl SwitchboardTransport {
         let controls_changed = was_trimmed != projection.newer_trimmed()
             || matches!(
                 delta,
-                ObservationDelta::RunningTurnChanged { .. } | ObservationDelta::StreamEnded { .. }
+                ObservationDelta::RunningTurnChanged { .. }
+                    | ObservationDelta::StreamEnded { .. }
+                    | ObservationDelta::TitleChanged
+                    | ObservationDelta::QueueChanged
+                    | ObservationDelta::NeedsFreshCut { .. }
             );
         match delta {
+            ObservationDelta::QueueChanged => {}
+            ObservationDelta::TitleChanged => {
+                if let Some(title) = projection.title() {
+                    let safe = agstui_projection::SanitizedText::sanitize(title);
+                    self.emit(
+                        "session.renamed",
+                        json!({"sessionID":id,"title":safe.as_str()}),
+                    );
+                    let target = a.target.clone();
+                    state.core.apply_confirmed_title(&target, safe.as_str());
+                }
+            }
             ObservationDelta::ItemApplied {
                 message_stable_id, ..
             } => {

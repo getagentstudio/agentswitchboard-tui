@@ -7,10 +7,12 @@ mod driving_status_surface;
 #[cfg(test)]
 #[path = "surface_fixture_test.rs"]
 mod fixture;
+mod interrupt_gesture;
 mod plugin_binding;
 mod plugin_state;
 mod question_fields;
 mod search_dialog_surface;
+mod session_controls;
 mod session_picker_surface;
 
 use opencode_plugin_abi::{Plugin, Setup};
@@ -33,7 +35,7 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
     session_picker_surface::register(setup, handle.clone());
     approval_dialog_surface::register(setup, handle.clone());
     search_dialog_surface::register(setup, handle.clone());
-    driving_status_surface::register(setup, handle);
+    driving_status_surface::register(setup, handle.clone());
     setup.layer(
         dialog_layout::layer(LayerScope::Global, &["f6", "f7", "ctrl+f", "/"]),
         |host, event| {
@@ -47,5 +49,7 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
             Handled::Consume
         },
     );
+    interrupt_gesture::register(setup, handle.clone());
+    session_controls::register(setup, handle);
     Ok(())
 }

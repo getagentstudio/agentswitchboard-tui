@@ -48,6 +48,7 @@ pub struct Backend {
     pub observation: Mutex<Option<ObservationStream>>,
     pub fail: AtomicBool,
     pub stall: AtomicBool,
+    pub expected_action: Option<&'static str>,
     pub command_reply: Option<(SessionCommandOutcome, Option<serde_json::Value>)>,
     pub decision_reply: Option<ApprovalDecideReply>,
     pub answers: Mutex<Vec<ApprovalDecideArguments>>,
@@ -199,7 +200,9 @@ impl GatewayBackendPort for Backend {
         &self,
         args: SessionCommandArguments,
     ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
-        Box::pin(async move { self.record_command(args, "autoPrompt") })
+        Box::pin(
+            async move { self.record_command(args, self.expected_action.unwrap_or("autoPrompt")) },
+        )
     }
     fn interrupt_command(
         &self,

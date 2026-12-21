@@ -4,8 +4,8 @@ use crate::{
     approval_tracking::Approvals,
     command_tracking::CommandBook,
     drive_types::{
-        ApprovalSlot, BodyRangeState, CapabilitiesSlot, DecisionKey, DriveEffect, DriveEvent,
-        PendingCreate, PendingDecision, SessionListViewState, TrackedCommand,
+        ApprovalSlot, BodyRangeState, CapabilitiesSlot, CommandKind, DecisionKey, DriveEffect,
+        DriveEvent, PendingCreate, PendingDecision, SessionListViewState, TrackedCommand,
     },
     session_key::SessionKey,
     session_state::Sessions,
@@ -58,6 +58,15 @@ impl DrivingCore {
         self.sessions.capabilities.get(&SessionKey(target.clone()))
     }
 
+    pub fn apply_confirmed_title(&mut self, target: &SessionRef, title: &str) {
+        if let SessionListViewState::Loaded { sessions, .. } = &mut self.sessions.list {
+            for row in sessions.iter_mut().filter(|s| {
+                s.session_id == target.session_id && s.endpoint.as_ref() == Some(&target.endpoint)
+            }) {
+                title.clone_into(&mut row.title);
+            }
+        }
+    }
     pub fn session_list(&self) -> &SessionListViewState {
         &self.sessions.list
     }
@@ -89,6 +98,15 @@ impl DrivingCore {
                 switch_number,
                 result,
             } => self.sessions.focused(switch_number, result),
+            DriveEvent::SubmitSessionAction { target, request } => {
+                return vec![self.commands.submit(
+                    request.command_id().to_owned(),
+                    request.into_arguments(target),
+                    CommandKind::SessionAction,
+                    None,
+                    None,
+                )];
+            }
             DriveEvent::SubmitPrompt {
                 target,
                 request,
@@ -97,6 +115,7 @@ impl DrivingCore {
                 return vec![self.commands.submit(
                     request.command_id().to_owned(),
                     request.into_arguments(target),
+                    CommandKind::Prompt,
                     None,
                     fallback_composer_text,
                 )];
@@ -106,6 +125,7 @@ impl DrivingCore {
                 return vec![self.commands.submit(
                     request.command_id().to_owned(),
                     request.into_arguments(target),
+                    CommandKind::Interrupt,
                     turn,
                     None,
                 )];

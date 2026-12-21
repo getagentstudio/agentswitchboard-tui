@@ -19,6 +19,15 @@ fn gateway_model() -> Value {
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ActionRoute<'a> {
+    Delete(&'a str),
+    Update(&'a str),
+    Rename,
+    Fork,
+    Rewind,
+}
+
 pub(crate) enum MessageRoute<'a> {
     Page(&'a str),
     Message(&'a str, &'a str),
@@ -31,7 +40,8 @@ pub(crate) enum Route<'a> {
     SwitchAgent,
     SwitchModel,
     Prompt(&'a str),
-    Interrupt(&'a str),
+    Inbox(&'a str),
+    Action(&'a str, ActionRoute<'a>),
     Approvals {
         form: bool,
     },
@@ -103,6 +113,7 @@ pub(crate) fn switch_model(body: &[u8]) -> Response {
 }
 
 pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
+    use ActionRoute as Action;
     let parts = path.split('/').collect::<Vec<_>>();
     let location = json!({"directory":"/"});
     let catalog =
@@ -119,11 +130,24 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
         ("GET", ["", "api", "session", id, "message", message_id]) if !message_id.is_empty() => {
             Route::Messages(MessageRoute::Message(id, message_id))
         }
-        ("GET", ["", "api", "session", _, "inbox"]) => reply(json!({"data":[]})),
+        ("GET", ["", "api", "session", id, "inbox"]) => Route::Inbox(id),
+        ("DELETE", ["", "api", "session", id, "inbox", entry]) => {
+            Route::Action(id, Action::Delete(entry))
+        }
+        ("PATCH", ["", "api", "session", id, "inbox", entry]) => {
+            Route::Action(id, Action::Update(entry))
+        }
+        ("PATCH", ["", "api", "session", id]) => Route::Action(id, Action::Rename),
+        ("POST", ["", "api", "session", id, "fork"]) => Route::Action(id, Action::Fork),
+        ("POST", ["", "api", "session", id, "revert", "stage" | "commit"])
+        | ("DELETE", ["", "api", "session", id, "revert"]) => Route::Action(id, Action::Rewind),
         ("POST", ["", "api", "session", _, "agent"]) => Route::SwitchAgent,
         ("POST", ["", "api", "session", _, "model"]) => Route::SwitchModel,
         ("POST", ["", "api", "session", id, "prompt"]) => Route::Prompt(id),
-        ("POST", ["", "api", "session", id, "abort" | "interrupt"]) => Route::Interrupt(id),
+        ("POST", ["", "api", "session", _, "abort" | "interrupt"]) => Route::Static(json_response(
+            409,
+            json!({"_tag":"NamedTurnRequired","message":"Use Switchboard interrupt to stop a named turn","error":"Use Switchboard interrupt to stop a named turn"}),
+        )),
         (
             "POST",
             [
