@@ -361,11 +361,6 @@ impl Drop for OpenFollow {
             if state.follows.len() < before {
                 state.seen.follows_dropped += 1;
             }
-            state.seen.open_follows = state
-                .follows
-                .iter()
-                .map(|follower| follower.session_id.clone())
-                .collect();
         });
     }
 }
@@ -421,11 +416,6 @@ fn follow(
                     next_ordinal,
                     sink,
                 });
-                state.seen.open_follows = state
-                    .follows
-                    .iter()
-                    .map(|follower| follower.session_id.clone())
-                    .collect();
                 Some(id)
             }
         }
