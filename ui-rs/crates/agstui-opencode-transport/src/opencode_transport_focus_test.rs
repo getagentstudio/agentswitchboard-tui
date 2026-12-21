@@ -1,5 +1,11 @@
 use super::{Arc, Backend, Ordering, event, get, open, send, setup, setup_with_backend};
-use futures_util::StreamExt;
+use adapter_api::generated::{PermissionReply, V2Event};
+use agentstudio_gateway_contract::local_approval_wire::{
+    ApprovalDecideReply, GatewayApprovalAnswer, GatewayFieldAnswer, GatewayFieldValue,
+    GatewayQuestionAnswer,
+};
+use agstui_driving_core::DecisionKey;
+use futures_util::{FutureExt, StreamExt};
 
 #[tokio::test]
 async fn second_pane_catches_up_to_the_shared_gateway_switch() {
@@ -296,7 +302,6 @@ async fn unfocused_message_read_preserves_focus_approvals_and_attachment() {
 #[tokio::test]
 async fn only_a_currently_offered_option_reaches_the_gateway() {
     use agentstudio_gateway_contract::local_approval_wire::GatewayApprovalAnswer::Approval;
-    use agstui_driving_core::DecisionKey;
     let (transport, backend) = setup();
     open(&transport).await;
     get(&transport, "permission/request").await;
@@ -321,4 +326,115 @@ async fn only_a_currently_offered_option_reaches_the_gateway() {
             .is_some()
     );
     assert_eq!(backend.answers.lock().unwrap().len(), 1);
+}
+
+async fn plugin_decision_events(
+    reply: ApprovalDecideReply,
+    question: GatewayQuestionAnswer,
+) -> Vec<V2Event> {
+    let (transport, backend) = setup_with_backend(Backend {
+        decision_reply: Some(reply.clone()),
+        observation: std::sync::Mutex::new(Some(futures_util::stream::pending().boxed())),
+        ..Default::default()
+    });
+    open(&transport).await;
+    get(&transport, "permission/request").await;
+    get(&transport, "form").await;
+    let response = send(&transport, "event", None).await;
+    let mut events = Box::pin(adapter_api::sse::events::<V2Event, _, _>(
+        response.body,
+        || {},
+    ));
+    assert!(matches!(
+        events.next().await,
+        Some(Ok(V2Event::ServerConnected(_)))
+    ));
+    let target = transport.with_driving_core(|core| core.active_focus().unwrap().clone());
+    let mut received = Vec::new();
+    for (request_id, answer) in [
+        ("per_demo", GatewayApprovalAnswer::Approval { option_id: 4 }),
+        (
+            "frm_demo",
+            GatewayApprovalAnswer::Question { answer: question },
+        ),
+    ] {
+        let key = DecisionKey {
+            target: target.clone(),
+            request_id: request_id.into(),
+        };
+        let outcome = transport.submit_answer(key, answer, None).await;
+        assert_eq!(outcome.as_ref(), Some(&reply));
+        // Emission is synchronous with the decision. A missing event must not hang the test.
+        if let Some(frame) = events.next().now_or_never() {
+            received.push(frame.expect("SSE stream closed").expect("invalid V2 event"));
+        }
+        assert!(events.next().now_or_never().is_none(), "duplicate event");
+    }
+    assert_eq!(backend.answers.lock().unwrap().len(), 2);
+    received
+}
+
+fn release_name_answer() -> GatewayQuestionAnswer {
+    GatewayQuestionAnswer::Answered {
+        fields: vec![GatewayFieldAnswer {
+            field_id: 2,
+            value: GatewayFieldValue::Text {
+                value: "v1.0".into(),
+            },
+        }],
+    }
+}
+
+#[tokio::test]
+async fn plugin_decisions_clear_the_matching_opencode_permission_and_form() {
+    for reply in [
+        ApprovalDecideReply::SavedDecision {},
+        ApprovalDecideReply::AlreadyDecided {
+            reason: "answered elsewhere".into(),
+        },
+    ] {
+        let events = plugin_decision_events(reply, release_name_answer()).await;
+        let [
+            V2Event::PermissionReplied(permission),
+            V2Event::FormReplied(form),
+        ] = events.as_slice()
+        else {
+            panic!("expected permission and form replies, got {events:?}");
+        };
+        assert_eq!(permission.data.session_id.as_str(), "ses_demo");
+        assert_eq!(permission.data.request_id.as_str(), "per_demo");
+        assert_eq!(permission.data.reply, PermissionReply::Once);
+        assert_eq!(form.data.session_id, "ses_demo");
+        assert_eq!(form.data.id.as_str(), "frm_demo");
+        assert!(form.data.answer.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn declining_a_question_cancels_the_matching_opencode_form() {
+    let events = plugin_decision_events(
+        ApprovalDecideReply::SavedDecision {},
+        GatewayQuestionAnswer::Declined {},
+    )
+    .await;
+    let [V2Event::PermissionReplied(_), V2Event::FormCancelled(form)] = events.as_slice() else {
+        panic!("expected form cancellation, got {events:?}");
+    };
+    assert_eq!(form.data.session_id, "ses_demo");
+    assert_eq!(form.data.id.as_str(), "frm_demo");
+}
+
+#[tokio::test]
+async fn unavailable_and_invalid_plugin_decisions_leave_both_requests_open() {
+    for reply in [
+        ApprovalDecideReply::Unavailable {
+            reason: "offline".into(),
+        },
+        ApprovalDecideReply::Invalid {
+            reason: "invalid answer".into(),
+        },
+    ] {
+        let events = plugin_decision_events(reply, release_name_answer()).await;
+        assert!(events.is_empty(), "unexpected decision events {events:?}");
+    }
 }

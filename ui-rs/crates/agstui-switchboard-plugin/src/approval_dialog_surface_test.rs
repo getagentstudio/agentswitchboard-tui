@@ -7,6 +7,10 @@ use agentstudio_gateway_contract::local_approval_wire::{
     GatewayApprovalAnswer as Answer, GatewayWaitingApproval as Offer,
 };
 use agstui_driving_core::{ApprovalListState, ApprovalSlot, DecisionKey, PendingDecision};
+use opencode_plugin_abi::{
+    Action, Attention, Dialog, Fetch, Host, Read, RequestId, Rgba, Route, ThemeMode, Toast,
+    interact::{Focused, Handled},
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -186,6 +190,92 @@ fn retry_cannot_approve_a_withdrawn_persistent_option() {
     assert!(fixture.actions.try_recv().is_err());
     assert!(!text(&view).contains("Retry decision"));
     assert!(text(&view).contains("Offer changed"));
+}
+
+#[test]
+fn focused_enter_passes_to_the_input_and_only_submit_advances_the_question() {
+    let offer = serde_json::from_value(json!({
+        "kind":"providerQuestion","requestId":"q","prompt":"Release?",
+        "fields":[
+            {"kind":"text","fieldId":1,"label":"Release name","required":true},
+            {"kind":"number","fieldId":2,"label":"Build number","required":false},
+            {"kind":"boolean","fieldId":3,"label":"Publish now","required":false}
+        ]
+    }))
+    .unwrap();
+    let fixture = fixture_for(offer);
+    let frame = || text(&fixture.view(NAME, (48, 24)));
+    let handler = fixture
+        .registry
+        .surfaces()
+        .iter()
+        .find(|surface| surface.name == NAME)
+        .unwrap()
+        .handler
+        .as_ref()
+        .unwrap();
+    let focused = |event| handler(&AnswerFocused, &serde_json::from_value(event).unwrap());
+    let enter = || focused(json!({"type":"key","key":"enter"}));
+    assert!(frame().contains("Tab edit #1"));
+    focused(json!({"type":"change","node":"answer","text":"v1.0"}));
+
+    assert_eq!(enter(), Handled::Pass);
+    assert!(frame().contains("Tab edit #1"));
+    focused(json!({"type":"submit","node":"answer","text":"v1.0"}));
+    assert!(frame().contains("Tab edit #2"));
+    // A surface key delivered after the submit must also leave the optional field alone.
+    assert_eq!(enter(), Handled::Pass);
+    let second = frame();
+    assert!(second.contains("Tab edit #2") && !second.contains("Tab edit #3"));
+
+    fixture.key(NAME, "enter");
+    assert!(frame().contains("Tab edit #3"));
+    assert!(fixture.actions.try_recv().is_err());
+}
+
+// The ordinary fixture host reports no focus. Supply the focused node to the registered handler.
+struct AnswerFocused;
+
+impl Read for AnswerFocused {
+    fn theme_mode(&self) -> ThemeMode {
+        ThemeMode::Dark
+    }
+    fn color(&self, _: &str) -> Option<Rgba> {
+        None
+    }
+    fn focused(&self) -> Focused {
+        serde_json::from_value(json!({"node":"answer","surface":true})).unwrap()
+    }
+}
+
+impl Host for AnswerFocused {
+    fn storage_set(&self, _: &str, _: serde_json::Value) {
+        panic!("unexpected storage")
+    }
+    fn dispatch(&self, _: &str, _: Option<&str>) {
+        panic!("unexpected command")
+    }
+    fn toast(&self, _: Toast) {
+        panic!("unexpected toast")
+    }
+    fn attention(&self, _: Attention) {
+        panic!("unexpected attention")
+    }
+    fn open_route(&self, _: &str) {
+        panic!("unexpected route")
+    }
+    fn navigate(&self, _: Route) {
+        panic!("unexpected navigation")
+    }
+    fn try_fetch(&self, _: Fetch) -> Result<RequestId, String> {
+        Err("unexpected fetch".into())
+    }
+    fn dialog(&self, _: Dialog) {
+        panic!("unexpected dialog")
+    }
+    fn copy(&self, _: &str, _: Option<Action>) {
+        panic!("unexpected copy")
+    }
 }
 
 #[test]

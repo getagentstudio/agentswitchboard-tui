@@ -254,6 +254,40 @@ async fn detaching_and_reopening_same_session_rejects_in_flight_and_queued_appro
 }
 
 #[tokio::test]
+async fn composer_catalog_selects_one_available_switchboard_model() {
+    use adapter_api::generated::{AgentInfoMode, ModelInfoStatus, ProviderInfoActivation};
+
+    let (transport, _) = setup();
+    let client = Client::with_transport("http://switchboard.invalid", Arc::new(transport)).unwrap();
+    let agents = client.agent_list(&Default::default()).await.unwrap();
+    let providers = client.provider_list(&Default::default()).await.unwrap();
+    let models = client.model_list(&Default::default()).await.unwrap();
+    let default = client.model_default(&Default::default()).await.unwrap();
+
+    let ([agent], [provider], [model]) = (
+        agents.data.as_slice(),
+        providers.data.as_slice(),
+        models.data.as_slice(),
+    ) else {
+        panic!("expected a single agent, provider and model");
+    };
+    assert_eq!(agent.id.as_str(), "switchboard");
+    assert_eq!(agent.mode, AgentInfoMode::Primary);
+    assert!(!agent.hidden);
+    let selected = agent.model.as_ref().expect("missing agent default");
+    assert_eq!(selected.provider_id.as_str(), "switchboard");
+    assert_eq!(selected.id, "gateway");
+    assert_eq!(provider.activation, ProviderInfoActivation::Auto);
+    assert_eq!(provider.id, selected.provider_id);
+    assert_eq!(model.provider_id, provider.id);
+    assert_eq!(model.id, selected.id);
+    assert_eq!(model.model_id, selected.id);
+    assert_eq!(model.status, ModelInfoStatus::Active);
+    assert!(model.enabled);
+    assert_eq!(default.data.as_ref(), Some(model));
+}
+
+#[tokio::test]
 async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {
     let (t, _) = setup();
     let url = Url::parse("https://example.org/pty?auth_token=ignored").unwrap();
@@ -283,11 +317,8 @@ async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {
         Some(false)
     );
     client.location_get(&Default::default()).await.unwrap();
-    client.agent_list(&Default::default()).await.unwrap();
-    client.model_list(&Default::default()).await.unwrap();
     client.command_list(&Default::default()).await.unwrap();
     client.config_get(&Default::default()).await.unwrap();
-    client.provider_list(&Default::default()).await.unwrap();
     client.project_list(&Default::default()).await.unwrap();
     client.vcs_get(&Default::default()).await.unwrap();
     client.plugin_list(&Default::default()).await.unwrap();

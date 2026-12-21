@@ -38,11 +38,9 @@ export function sign(file: string, identity: string, id: string, entitlement?: s
   ];
   if (entitlement) {
     const plist = file + ".plist";
-    writeFileSync(
-      plist,
-      `<plist version="1.0"><dict><key>${entitlement}</key><true/></dict></plist>`,
-      { mode: 0o600 },
-    );
+    writeFileSync(plist, `<plist version="1.0"><dict><key>${entitlement}</key><true/></dict></plist>`, {
+      mode: 0o600,
+    });
     flags.push("--entitlements", plist);
   }
   command("codesign", [...flags, file]);
@@ -57,26 +55,21 @@ export function sign(file: string, identity: string, id: string, entitlement?: s
   return cdhash;
 }
 
-export function buildSignedUi(
-  dir: string,
-  identity: string,
-): { readonly path: string; readonly hash: string } {
+export function buildNative(args: readonly string[], env: NodeJS.ProcessEnv = process.env): void {
+  if (Bun.which("mbx")) command("mbx", ["build", ...args], { env });
+  else command("cargo", cargoArgs(["build", ...args]), { env });
+}
+
+export function buildNativeUi(dir: string): string {
   const path = join(dir, "agstui-ui");
   let library = process.env.OPENTUI_LIB_DIR;
   if (!library) {
     library = mkdtempSync(join(dir, "opentui-"));
-    command("bun", [
-      "run",
-      "vendors/opencode/packages/cli-rs/script/opentui-native.ts",
-      "--dest",
-      library,
-    ]);
+    command("bun", ["run", "vendors/opencode/packages/cli-rs/script/opentui-native.ts", "--dest", library]);
   }
   const target = resolve(process.env.CARGO_TARGET_DIR ?? "ui-rs/target");
-  command(
-    "cargo",
-    cargoArgs([
-      "build",
+  buildNative(
+    [
       "--manifest-path",
       "ui-rs/Cargo.toml",
       "--release",
@@ -85,12 +78,15 @@ export function buildSignedUi(
       "agstui-native-ui",
       "--bin",
       "agstui-ui",
-    ]),
-    { env: { ...process.env, OPENTUI_LIB_DIR: library, CARGO_TARGET_DIR: target } },
+    ],
+    { ...process.env, OPENTUI_LIB_DIR: library, CARGO_TARGET_DIR: target },
   );
   copyFileSync(join(target, "release", "agstui-ui"), path);
   chmodSync(path, 0o700);
-  const hash = sign(path, identity, uiId);
+  return path;
+}
+
+export function assertEmptyEntitlements(path: string): void {
   const plist = command("codesign", ["-d", "--entitlements", "-", "--xml", path]).stdout.trim();
   if (plist) {
     assert.deepEqual(
@@ -98,6 +94,15 @@ export function buildSignedUi(
       {},
     );
   }
+}
+
+export function buildSignedUi(
+  dir: string,
+  identity: string,
+): { readonly path: string; readonly hash: string } {
+  const path = buildNativeUi(dir);
+  const hash = sign(path, identity, uiId);
+  assertEmptyEntitlements(path);
   return { path, hash };
 }
 
@@ -105,34 +110,11 @@ export function buildSignedRelay(
   dir: string,
   identity: string,
 ): { readonly path: string; readonly hash: string } {
-  command(
-    "cargo",
-    cargoArgs([
-      "build",
-      "--locked",
-      "-p",
-      "agentstudio-gateway",
-      "--example",
-      "fixture_relay",
-    ]),
-  );
+  buildNative(["--locked", "-p", "agentstudio-gateway", "--example", "fixture_relay"]);
   const path = join(dir, "fixture-relay");
   copyFileSync(join(rootTarget, "debug/examples/fixture_relay"), path);
   chmodSync(path, 0o700);
   const hash = sign(path, identity, relayId);
-  const entitlements = command("codesign", [
-    "-d",
-    "--entitlements",
-    "-",
-    "--xml",
-    path,
-  ]).stdout.trim();
-  if (entitlements)
-    assert.deepEqual(
-      JSON.parse(
-        command("plutil", ["-convert", "json", "-o", "-", "-"], { input: entitlements }).stdout,
-      ),
-      {},
-    );
+  assertEmptyEntitlements(path);
   return { path, hash };
 }

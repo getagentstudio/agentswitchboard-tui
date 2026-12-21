@@ -42,10 +42,16 @@ fn relay(mut ui: UnixStream, socket: &Path, home: &Path) -> io::Result<()> {
     let output = Arc::new(Mutex::new(ui.try_clone()?));
     let mut peers = HashMap::new();
     let mut last = 0;
-    let mut header = [0; 9];
     loop {
-        ui.read_exact(&mut header)?;
-        let [a, b, c, d, op, e, f, g, h] = header;
+        // EOF is clean only before the first byte of a new frame.
+        let mut first = [0; 1];
+        if ui.read(&mut first)? == 0 {
+            return Ok(());
+        }
+        let mut rest = [0; 8];
+        ui.read_exact(&mut rest)?;
+        let [a] = first;
+        let [b, c, d, op, e, f, g, h] = rest;
         let id = u32::from_le_bytes([a, b, c, d]);
         let size = usize::try_from(u32::from_le_bytes([e, f, g, h])).map_err(io::Error::other)?;
         match op {
@@ -102,7 +108,13 @@ fn main() -> io::Result<()> {
     let mut screen = local_peer_auth::spawn_with_fd3(&mut cmd, child.into())?;
     drop(cmd);
     let result = relay(parent, Path::new(socket), Path::new(home));
-    let _ = screen.kill();
-    screen.wait()?;
-    result
+    if result.is_err() {
+        let _ = screen.kill();
+    }
+    let status = screen.wait()?;
+    result?;
+    if !status.success() {
+        return Err(io::Error::other(format!("ui exited with {status}")));
+    }
+    Ok(())
 }

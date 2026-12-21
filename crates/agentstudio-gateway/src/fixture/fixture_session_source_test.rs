@@ -1,9 +1,10 @@
 use crate::clock_tracker::TrackedClock;
 use crate::fixture::fixture_script::ReadTiming;
+use crate::session::router_item_view::RouterItemView;
 use crate::session::session_source::{SourcePage, SourcePageSelector};
 use agentstudio_gateway_contract::session_read_wire::PageEdge;
 
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 
 use super::*;
 
@@ -111,6 +112,77 @@ async fn read(source: &Arc<FixtureSessionSource>, request: SourcePageRequest) ->
         SourcePageOutcome::Page(page) => page,
         other => panic!("expected a page, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn observation_replays_only_the_newest_page_but_all_520_records_remain_readable() {
+    let records = (1..=520)
+        .map(|sequence| {
+            record(
+                sequence,
+                &format!("item_{sequence}"),
+                TranscriptItemKind::UserMessage,
+                "saved message",
+            )
+        })
+        .collect();
+    let source = Arc::new(
+        FixtureSessionSource::from_records(1, records)
+            .with_timing(ReadTiming::default(), Arc::new(TrackedClock::default())),
+    );
+
+    for (after_sequence, first) in [(None, 457), (Some(500), 501), (Some(520), 521)] {
+        let request = ObserveArguments {
+            target: fixture_target(),
+            timeout_seconds: 5,
+            max_events: 4096,
+            max_bytes: 1_048_576,
+            after_sequence,
+            epoch: after_sequence.map(|_| 1),
+        };
+        let mut stream = source
+            .observe(request, CancellationToken::new())
+            .await
+            .unwrap();
+        for expected in first..=520 {
+            let Some(Some(SessionObservation::History { cursor, record })) =
+                stream.next().now_or_never()
+            else {
+                panic!("missing history record {expected}");
+            };
+            assert_eq!(
+                (cursor.epoch, cursor.sequence, record.sequence),
+                (1, expected, expected)
+            );
+        }
+        assert!(matches!(
+            stream.next().now_or_never(),
+            Some(Some(SessionObservation::SnapshotEnd(Cursor {
+                epoch: 1,
+                sequence: 520,
+            })))
+        ));
+    }
+
+    let mut selector = SourcePageSelector::Newest;
+    let mut orders = Vec::new();
+    loop {
+        let page = read(&source, page_request(selector, 64)).await;
+        assert!(!page.items.is_empty() && page.items.len() <= 64);
+        assert_eq!(page.as_of.event().0, 520);
+        for item in page.items.iter().rev() {
+            orders.push(RouterItemView::read(item).unwrap().order);
+        }
+        assert!(orders.len() <= 520, "older page repeated");
+        let PageEdge::More { from } = page.older else {
+            break;
+        };
+        selector = SourcePageSelector::OlderThan {
+            pin_id: page.pin_id,
+            before: from,
+        };
+    }
+    assert_eq!(orders, (1..=520).rev().collect::<Vec<_>>());
 }
 
 #[tokio::test]

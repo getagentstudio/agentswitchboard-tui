@@ -1,5 +1,11 @@
 use crate::{SwitchboardTransport, projection_pages::message_row};
-use adapter_api::transport::Response;
+use adapter_api::{
+    generated::{
+        SessionMessageAssistantFinish, SessionStepEndedData, SessionTextEndedData,
+        SessionTextStartedData, TokenUsageInfo,
+    },
+    transport::Response,
+};
 use agentstudio_gateway_contract::{
     observation_records::{Cursor, EndReason, SessionObservation as Event, TranscriptEvent},
     session_contract::SessionRef,
@@ -280,6 +286,48 @@ impl SwitchboardTransport {
         Ok(())
     }
 
+    // The store replaces text at ordinal zero on revisions and ends the spinner
+    // only when it receives the matching step completion.
+    fn emit_assistant_text(&self, session: &str, id: &str, content: &[Value]) {
+        let text = content
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.emit(
+            "session.text.started",
+            json!(SessionTextStartedData {
+                session_id: session.into(),
+                assistant_message_id: id.into(),
+                ordinal: 0,
+            }),
+        );
+        self.emit(
+            "session.text.ended",
+            json!(SessionTextEndedData {
+                session_id: session.into(),
+                assistant_message_id: id.into(),
+                ordinal: 0,
+                text,
+                native: None,
+            }),
+        );
+        self.emit(
+            "session.step.ended",
+            json!(SessionStepEndedData {
+                session_id: session.into(),
+                assistant_message_id: id.into(),
+                finish: SessionMessageAssistantFinish::Stop,
+                raw_finish: None,
+                native: None,
+                cost: 0.0,
+                tokens: TokenUsageInfo::default(),
+                snapshot: None,
+                files: None,
+            }),
+        );
+    }
+
     fn emit_message_change(
         &self,
         session: &str,
@@ -291,7 +339,7 @@ impl SwitchboardTransport {
             return;
         }
         let id = &message.stable_id;
-        if let Some(content) = row.get("content") {
+        if let Some(content) = row.get("content").and_then(Value::as_array) {
             if previous.is_none() {
                 self.emit(
                     "session.step.started",
@@ -302,6 +350,7 @@ impl SwitchboardTransport {
                     }),
                 );
             }
+            self.emit_assistant_text(session, id, content);
             self.emit(
                 "session.message.content.updated",
                 json!({

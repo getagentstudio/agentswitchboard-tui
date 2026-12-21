@@ -5,7 +5,7 @@ use super::{
 use crate::SearchJump;
 use adapter_api::{
     client::Client,
-    generated::{MessageNotFoundError, SessionMessageGetInput, SessionMessageInfo},
+    generated::{MessageNotFoundError, SessionMessageGetInput, SessionMessageInfo, V2Event},
 };
 use agentstudio_gateway_contract::{
     observation_records::{
@@ -485,6 +485,49 @@ async fn loaded_prompt_revision_never_redelivers_the_inbox_item() {
     assert_quiet_at(&transport, &mut events, 62);
 }
 
+fn assert_completed_text(events: &mut Response, id: &str, text: &str) {
+    let start = next_frame(events, "session.text.started");
+    let end = next_frame(events, "session.text.ended");
+    let step = next_frame(events, "session.step.ended");
+    for frame in [&start, &end, &step] {
+        assert_eq!(frame["durable"]["aggregateID"], "ses_demo");
+        assert_eq!(frame["data"]["sessionID"], "ses_demo");
+        assert_eq!(frame["data"]["assistantMessageID"], id);
+    }
+    assert_eq!(start["data"]["ordinal"], 0);
+    assert_eq!(end["data"]["ordinal"], 0);
+    assert_eq!(end["data"]["text"], text);
+    assert_eq!(step["data"]["finish"], "stop");
+}
+
+#[tokio::test]
+async fn live_assistant_text_and_completion_decode_as_opencode_store_events() {
+    let text = "Live answer\nwith a second line";
+    let (transport, mut events) =
+        observe_loaded_page(vec![], vec![live_item(61, message_item(1, Some(1), text))]).await;
+    let mut decode =
+        |kind: &str| serde_json::from_value::<V2Event>(next_frame(&mut events, kind)).unwrap();
+    assert!(matches!(
+        decode("session.step.started"),
+        V2Event::SessionStepStarted(_)
+    ));
+    assert!(matches!(
+        decode("session.text.started"),
+        V2Event::SessionTextStarted(_)
+    ));
+    let V2Event::SessionTextEnded(ended) = decode("session.text.ended") else {
+        panic!("missing assistant text");
+    };
+    assert_eq!(ended.data.text, text);
+    assert_eq!(ended.data.assistant_message_id.as_str(), "saved:h:group:g1");
+    assert!(matches!(
+        decode("session.step.ended"),
+        V2Event::SessionStepEnded(_)
+    ));
+    next_frame(&mut events, "session.message.content.updated");
+    assert_quiet_at(&transport, &mut events, 61);
+}
+
 #[tokio::test]
 async fn assistant_revision_and_group_extension_only_update_visible_content() {
     let usage = serde_json::from_str(
@@ -506,6 +549,7 @@ async fn assistant_revision_and_group_extension_only_update_visible_content() {
     )
     .await;
     for text in ["changed", "changed\nmore"] {
+        assert_completed_text(&mut events, "saved:h:group:g2", text);
         let update = next_frame(&mut events, "session.message.content.updated");
         assert_eq!(update["data"]["messageID"], "saved:h:group:g2");
         assert_eq!(update["data"]["content"][0]["text"], text);
@@ -533,6 +577,7 @@ async fn new_live_prompt_and_answer_still_publish_both_event_pairs() {
     assert_eq!(delivered["data"]["inboxID"], "saved:h:item:i1");
     let started = next_frame(&mut events, "session.step.started");
     assert_eq!(started["data"]["assistantMessageID"], "saved:h:group:g2");
+    assert_completed_text(&mut events, "saved:h:group:g2", "new answer");
     let updated = next_frame(&mut events, "session.message.content.updated");
     assert_eq!(updated["data"]["content"][0]["text"], "new answer");
     assert_quiet_at(&transport, &mut events, 62);

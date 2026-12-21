@@ -1,4 +1,6 @@
-use crate::opencode_route_table::{Route, json_response, refusal, route};
+use crate::opencode_route_table::{
+    Route, json_response, refusal, route, switch_agent, switch_model,
+};
 use adapter_api::{
     client::Auth,
     transport::{BoxFuture, Request, Response, Transport},
@@ -168,6 +170,9 @@ impl SwitchboardTransport {
             "session.created"
                 | "session.message.content.updated"
                 | "session.step.started"
+                | "session.text.started"
+                | "session.text.ended"
+                | "session.step.ended"
                 | "session.inbox.enqueued"
                 | "session.inbox.delivered"
         ) && let Some(fields) = value.as_object_mut()
@@ -360,6 +365,8 @@ impl SwitchboardTransport {
                     .map(|(_, v)| v.into_owned());
                 self.page(id, cursor.as_deref()).await
             }
+            Route::SwitchAgent => Ok(switch_agent(body)),
+            Route::SwitchModel => Ok(switch_model(body)),
             Route::Prompt(id) => self.command(id, Some(body)).await,
             Route::Interrupt(id) => self.command(id, None).await,
             Route::Approvals { form } => self.approvals(form).await,
