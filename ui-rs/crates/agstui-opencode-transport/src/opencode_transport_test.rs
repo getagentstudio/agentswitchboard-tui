@@ -221,6 +221,39 @@ async fn changing_focus_rejects_in_flight_and_queued_approval_reads() {
 }
 
 #[tokio::test]
+async fn detaching_and_reopening_same_session_rejects_in_flight_and_queued_approval_reads() {
+    let (t, backend) = setup_with_backend(Backend {
+        first_approval_release: Some(Default::default()),
+        ..Default::default()
+    });
+    open(&t).await;
+    let mut pair = Box::pin(async {
+        tokio::join!(send(&t, "permission/request", None), send(&t, "form", None))
+    });
+    assert!(futures_util::poll!(&mut pair).is_pending());
+    assert_eq!(backend.approval_calls.load(Ordering::SeqCst), 1);
+
+    t.detach();
+    assert!(t.open_session("ses_demo").await);
+    backend
+        .first_approval_release
+        .as_ref()
+        .unwrap()
+        .notify_one();
+
+    let (permission, form) = pair.await;
+    for (route, response) in [("permission/request", permission), ("form", form)] {
+        assert_eq!(response.status, 409, "{route}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
+            json!({"error":"session changed"}),
+            "{route}"
+        );
+    }
+    assert_eq!(backend.approval_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {
     let (t, _) = setup();
     let url = Url::parse("https://example.org/pty?auth_token=ignored").unwrap();
