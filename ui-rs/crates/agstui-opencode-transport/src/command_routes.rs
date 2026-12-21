@@ -165,10 +165,17 @@ impl SwitchboardTransport {
                     .as_ref()
                     .and_then(|a| a.projection.running_turn_id())
                     .ok_or_else(|| refusal(409, "no running turn"))?;
-                if expected.is_some_and(|(session, id)| session != &target || id != turn) {
+                let (session, captured) =
+                    expected.ok_or_else(|| refusal(409, "named turn required"))?;
+                if session != &target
+                    || captured != turn
+                    || state.attachment.as_ref().is_none_or(|a| {
+                        a.projection.needs_fresh_cut() || a.projection.as_of().is_none()
+                    })
+                {
                     return Err(refusal(409, "turn changed"));
                 }
-                let request = json!({"requestId":command_id,"expiresAtMs":expires,"action":{"kind":"interruptTurn","targetTurnId":turn}});
+                let request = json!({"requestId":command_id,"expiresAtMs":expires,"action":{"kind":"interruptTurn","targetTurnId":captured}});
                 let request = ValidatedInterruptRequest::parse(
                     serde_json::from_value(request)
                         .map_err(|_| refusal(400, "invalid interrupt"))?,
@@ -184,6 +191,39 @@ impl SwitchboardTransport {
             };
             (target, state.core.apply(event).pop(), success)
         };
+        let result = self.submit_effect(target, command_id, effect).await?;
+        let accepted = recorded(&result);
+        if !accepted {
+            return Err(refusal(409, "command not confirmed"));
+        }
+        if let Some((inbox_id, delivery, text)) = client_prompt {
+            // Retire a queued client's temporary outbox alias without placing it
+            // in history. Only Router's waiting list owns the queued row.
+            self.emit(
+                "session.inbox.enqueued",
+                json!({
+                    "sessionID": id, "inboxID": inbox_id,
+                    "item": {"type": "user", "delivery": delivery, "payload": {"text": text}}
+                }),
+            );
+            self.emit(
+                if delivery == "queue" {
+                    "session.inbox.cancelled"
+                } else {
+                    "session.inbox.delivered"
+                },
+                json!({"sessionID": id, "inboxID": inbox_id}),
+            );
+        }
+        Ok(json_response(200, success))
+    }
+    pub(crate) async fn submit_effect(
+        &self,
+        target: agentstudio_gateway_contract::session_contract::SessionRef,
+        command_id: String,
+        effect: Option<DriveEffect>,
+    ) -> Result<SessionCommandResult, Response> {
+        self.notify_change();
         let (call, budget) = match effect {
             Some(DriveEffect::SubmitCommand { arguments, budget }) => {
                 (self.backend.submit_command(arguments), budget)
@@ -209,31 +249,12 @@ impl SwitchboardTransport {
         if result.command_id != command_id {
             return Err(refusal(502, "mismatched command id"));
         }
-        let accepted = recorded(&result);
         pending.finish(DriveEvent::CommandAnswered {
             target,
             origin,
-            result,
+            result: result.clone(),
         });
-        if !accepted {
-            return Err(refusal(409, "command not confirmed"));
-        }
-        if let Some((inbox_id, delivery, text)) = client_prompt {
-            // Acknowledge the client-minted outbox ID, then deliver it to clear
-            // the pending tab spinner while keeping the confirmed prompt visible.
-            self.emit(
-                "session.inbox.enqueued",
-                json!({
-                    "sessionID": id, "inboxID": inbox_id,
-                    "item": {"type": "user", "delivery": delivery, "payload": {"text": text}}
-                }),
-            );
-            self.emit(
-                "session.inbox.delivered",
-                json!({"sessionID": id, "inboxID": inbox_id}),
-            );
-        }
-        Ok(json_response(200, success))
+        Ok(result)
     }
 }
 

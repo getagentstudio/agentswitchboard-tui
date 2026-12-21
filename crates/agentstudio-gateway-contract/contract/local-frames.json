@@ -2763,6 +2763,23 @@
         "message"
       ]
     },
+    "QueuePauseReason": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "restart",
+            "userInterrupt",
+            "authorityUnavailable"
+          ]
+        },
+        {
+          "description": "The Router read contract exposes only the paused state.",
+          "type": "string",
+          "const": "unspecified"
+        }
+      ]
+    },
     "ReadPageArguments": {
       "description": "The screen's request for one page of whole messages.",
       "type": "object",
@@ -4269,6 +4286,87 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "receiptStep"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "titleChanged"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "title"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entries": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/WaitingPromptSummary"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "queueSnapshot"
+            },
+            "paused": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QueuePauseReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "entries"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "activity": {
+              "$ref": "#/$defs/TurnActivity"
+            },
+            "kind": {
+              "type": "string",
+              "const": "turnActivity"
+            },
+            "turnId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "turnId",
+            "activity"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "inputId": {
               "type": "string"
             },
@@ -4462,6 +4560,13 @@
         }
       ]
     },
+    "TurnActivity": {
+      "type": "string",
+      "enum": [
+        "running",
+        "ended"
+      ]
+    },
     "TurnLostReason": {
       "type": "string",
       "enum": [
@@ -4541,6 +4646,45 @@
           "type": "string",
           "const": "stageAbandoned"
         }
+      ]
+    },
+    "WaitingPromptState": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "paused"
+      ]
+    },
+    "WaitingPromptSummary": {
+      "type": "object",
+      "properties": {
+        "entryId": {
+          "type": "string"
+        },
+        "order": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        },
+        "preview": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/WaitingPromptState"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "entryId",
+        "version",
+        "order",
+        "state",
+        "preview"
       ]
     },
     "WireCursor": {

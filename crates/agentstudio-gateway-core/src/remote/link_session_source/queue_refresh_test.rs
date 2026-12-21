@@ -1,0 +1,102 @@
+use super::super::{tests::ScriptedLink, *};
+use crate::remote::{
+    link_inspect_search::tests::{carried_reply, inspect_reply, live},
+    link_page_calls::tests::{carried, fixture, target},
+};
+use agentstudio_gateway_contract::observation_records::{QueuePauseReason, TranscriptEvent};
+use agentstudio_link_core::FollowEffect;
+use agentstudio_link_wire::{ConnectionNumber, FollowStart, RouterFrame, RouterReadTool};
+use serde_json::{Value, json};
+
+#[tokio::test]
+async fn opening_and_follow_use_authorized_queue_cuts_and_ignore_redacted_steps() {
+    let mut link = ScriptedLink::new();
+    let source = link.source.clone();
+    let request = ObserveArguments {
+        target: target(),
+        timeout_seconds: 30,
+        max_events: 50,
+        max_bytes: 1024 * 1024,
+        after_sequence: None,
+        epoch: None,
+    };
+    let opening =
+        tokio::spawn(async move { source.observe(request, CancellationToken::new()).await });
+    let asked = link.page_asked().await;
+    let mut page: Value = serde_json::from_str(&fixture("newest-page")).unwrap();
+    let id = "01900000-0000-7000-8000-000000000001";
+    page["waitingPrompts"] = json!([{"requestId":id,"version":4,"order":1,"state":"paused","preview":{"text":"draft","cut":false}}]);
+    link.hand_on(GatewayOutput::PagePublished {
+        request: asked.request_id,
+        connection: ConnectionNumber(1),
+        page: carried(&page.to_string()),
+    });
+    let mut stream = opening.await.unwrap().unwrap();
+    assert!(matches!(
+        stream.next().await,
+        Some(SessionObservation::History { .. })
+    ));
+    assert!(matches!(
+        stream.next().await,
+        Some(SessionObservation::SnapshotEnd(_))
+    ));
+    let Some(SessionObservation::Live { record, .. }) = stream.next().await else {
+        panic!("missing initial queue")
+    };
+    let TranscriptEvent::QueueSnapshot { entries, paused } = record.event else {
+        panic!("wrong queue event")
+    };
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].entry_id, id);
+    assert_eq!(entries[0].preview, "draft");
+    assert_eq!(entries[0].version.get(), 4);
+    assert_eq!(paused, Some(QueuePauseReason::Unspecified));
+    assert!(matches!(
+        link.sent_since().as_slice(),
+        [GatewayCommand::OpenFollow { .. }]
+    ));
+    link.hand_on(GatewayOutput::Follow(FollowEffect::OpenAttempt(
+        FollowStart::After {
+            position: EventNumber(41),
+        },
+    )));
+    for (event, payload) in [
+        (42, json!({"kind":"receiptStep"})),
+        (
+            43,
+            json!({"kind":"receiptStatus","status":{"state":"pulledBack"}}),
+        ),
+    ] {
+        let frame = json!({"kind":"event","record":{"payload":payload}});
+        link.hand_on(GatewayOutput::LiveEvent {
+            event: EventNumber(event),
+            frame: RouterFrame::new(serde_json::to_vec(&frame).unwrap()).unwrap(),
+        });
+    }
+    let read = tokio::spawn(async move { stream.next().await });
+    let ask = link.page_asked().await;
+    assert!(matches!(
+        ask.query,
+        PageQuery::RouterCall {
+            tool: RouterReadTool::Inspect,
+            ..
+        }
+    ));
+    link.hand_on(GatewayOutput::PagePublished {
+        request: ask.request_id,
+        connection: ConnectionNumber(1),
+        page: carried_reply(&inspect_reply("native/thread", live(43))),
+    });
+    let Some(SessionObservation::Live { record, .. }) = read.await.unwrap() else {
+        panic!("missing refreshed queue")
+    };
+    assert!(
+        matches!(record.event,TranscriptEvent::QueueSnapshot{entries,paused:None} if entries.is_empty())
+    );
+    assert!(
+        !link
+            .sent_since()
+            .iter()
+            .any(|command| matches!(command, GatewayCommand::RequestPage(_)))
+    );
+}

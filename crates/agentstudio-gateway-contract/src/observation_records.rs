@@ -172,6 +172,18 @@ pub struct OrderedRecord {
     deny_unknown_fields
 )]
 pub enum TranscriptEvent {
+    ReceiptStep,
+    TitleChanged {
+        title: String,
+    },
+    QueueSnapshot {
+        entries: Vec<WaitingPromptSummary>,
+        paused: Option<QueuePauseReason>,
+    },
+    TurnActivity {
+        turn_id: String,
+        activity: TurnActivity,
+    },
     TurnStarted {
         turn_id: String,
         input_id: String,
@@ -335,4 +347,38 @@ pub enum SessionObservation {
 pub enum ResultReason {
     DeadlineReached,
     ResultLimitReached,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WaitingPromptSummary {
+    pub entry_id: String,
+    pub version: std::num::NonZeroU32,
+    pub order: std::num::NonZeroU32,
+    pub state: WaitingPromptState,
+    pub preview: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum WaitingPromptState {
+    Queued,
+    Paused,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum QueuePauseReason {
+    Restart,
+    UserInterrupt,
+    AuthorityUnavailable,
+    /// The Router read contract exposes only the paused state.
+    Unspecified,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum TurnActivity {
+    Running,
+    Ended,
 }

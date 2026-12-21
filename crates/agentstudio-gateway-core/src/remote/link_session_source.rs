@@ -151,10 +151,9 @@ pub struct LinkSessionSource<S: TaskSpawner> {
     /// The one command owner, once the source drives sessions (`link_session_driving`).
     pub(super) driving: Arc<OnceLock<Arc<LinkCommandOwner>>>,
     routes: Arc<Mutex<OutputRoutes>>,
-    next_request: AtomicU64,
+    pages: PageClient,
     /// The screen's newest switch, once it made one. Only `switch_focus` moves it; every page
     /// ask and follow carries it, so a read of another tab never takes the screen (R10).
-    current_focus: Mutex<Option<ScreenFocus>>,
     next_follow: AtomicU64,
     follow_limits: FollowQueueLimits,
     _output_reader: SpawnedTask,
@@ -185,12 +184,11 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
             Arc::clone(&driving),
         )));
         Self {
+            pages: PageClient::new(commands.clone(), routes.clone()),
             commands,
             addresses,
             driving,
             routes,
-            next_request: AtomicU64::new(1),
-            current_focus: Mutex::new(None),
             next_follow: AtomicU64::new(1),
             follow_limits: FollowQueueLimits::default(),
             _output_reader: output_reader,
@@ -203,75 +201,9 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
         self.follow_limits = limits;
         self
     }
-
-    fn stamped_focus(current: &Option<ScreenFocus>, session: &LinkSessionRef) -> ScreenFocus {
-        current.clone().unwrap_or_else(|| ScreenFocus {
-            switch_number: SwitchNumber(0),
-            session: session.clone(),
-        })
-    }
-
-    /// Asks the link for one page and waits for its answer, or for `cancellation`.
-    async fn ask_page(
-        &self,
-        session: LinkSessionRef,
-        query: PageQuery,
-        cancellation: &CancellationToken,
-    ) -> Result<PageAnswer, SourceReadError> {
-        let request = RequestId(self.next_request.fetch_add(1, Ordering::SeqCst));
-        let (answer, answered) = oneshot::channel();
-        {
-            // Checked and registered under one lock, so a loss either finds this ask waiting
-            // and answers it, or came first and the ask is never sent.
-            let mut routes = lock(&self.routes);
-            if routes.serving != LinkServing::Serving {
-                return Ok(PageAnswer::LinkLost);
-            }
-            routes.pages.insert(request, answer);
-        }
-        let ask = PageAsk {
-            request,
-            routes: self.routes.clone(),
-            commands: self.commands.clone(),
-        };
-        {
-            // Stamped and sent under the focus lock, so the link sees asks and switches in the
-            // order the focus moved.
-            let current = lock(&self.current_focus);
-            let focus = Self::stamped_focus(&current, &session);
-            (self.commands)(GatewayCommand::RequestPage(PageRequest {
-                request_id: request,
-                session,
-                query,
-                focus,
-            }));
-        }
-        let outcome = tokio::select! {
-            answer = answered => answer.map_err(|_| unavailable()),
-            () = cancellation.cancelled() => Err(SourceReadError::Cancelled),
-        };
-        drop(ask);
-        outcome
-    }
 }
-
-/// One page ask in flight. Letting go of it before the link answered cancels the page on the
-/// link, so the daemon stops its Router read (R9).
-struct PageAsk {
-    request: RequestId,
-    routes: Arc<Mutex<OutputRoutes>>,
-    commands: LinkCommands,
-}
-
-impl Drop for PageAsk {
-    fn drop(&mut self) {
-        let still_waiting = lock(&self.routes).pages.remove(&self.request).is_some();
-        if still_waiting {
-            (self.commands)(GatewayCommand::CancelPage(self.request));
-        }
-    }
-}
-
+mod queue_refresh;
+use queue_refresh::PageClient;
 /// Reads the link's outputs until the link is gone, handing each on.
 async fn read_outputs(
     mut outputs: Pin<Box<dyn Stream<Item = GatewayOutput> + Send>>,
@@ -323,6 +255,8 @@ impl Drop for FollowRouteLease {
 }
 
 struct LiveFollow {
+    pages: PageClient,
+    session: LinkSessionRef,
     outputs: FollowQueueReceiver,
     cursor: ObservationCursor,
     cancellation: CancellationToken,
@@ -354,6 +288,17 @@ fn live_observations(follow: LiveFollow) -> impl Stream<Item = SessionObservatio
                 FollowStep::End(reason) => {
                     return Some((SessionObservation::Ended(reason), None));
                 }
+                FollowStep::RefreshQueue => match follow
+                    .pages
+                    .queue(follow.session.clone(), &follow.cancellation)
+                    .await
+                {
+                    Ok(event) => {
+                        let observation = follow.cursor.live(event);
+                        return Some((observation, Some(follow)));
+                    }
+                    Err(reason) => return Some((SessionObservation::Ended(reason), None)),
+                },
                 FollowStep::Nothing => {}
             }
         }
@@ -382,6 +327,7 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
             .link_session(&request.target)
             .ok_or(SessionSourceError::Denied)?;
         let answer = self
+            .pages
             .ask_page(session, inspect_query()?, &CancellationToken::new())
             .await
             .map_err(source_error)?;
@@ -407,13 +353,12 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
             item_limit: newest_page_items(request.max_events),
             max_bytes: u32::try_from(request.max_bytes).unwrap_or(u32::MAX),
         };
+        let mut queue = Vec::new();
         let outcome = self
-            .read_page(newest, cancellation.clone())
+            .pages
+            .newest(session.clone(), &newest, &cancellation, &mut queue)
             .await
-            .map_err(|error| match error {
-                SourceReadError::Source(error) => error,
-                SourceReadError::Cancelled => SessionSourceError::Unavailable,
-            })?;
+            .map_err(source_error)?;
         let mut cursor = ObservationCursor::new(session.history);
         let page = match outcome {
             SourcePageOutcome::Page(page) => page,
@@ -428,7 +373,10 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
             SourcePageOutcome::HitExpired => return Err(SessionSourceError::Unavailable),
         };
         let after = EventNumber(page.as_of.event().0);
-        let history = history_observations(page.items, &mut cursor);
+        let mut history = history_observations(page.items, &mut cursor);
+        if !queue.is_empty() {
+            history.push(cursor.live(super::link_follow_observations::queue_event(queue)));
+        }
         let (sink, outputs) = follow_queue(self.follow_limits);
         let id = self.next_follow.fetch_add(1, Ordering::SeqCst);
         // The follow after the cut, carrying the screen's switch as it stands: observing a
@@ -445,10 +393,10 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
                 opening_after: Some(after),
                 sink,
             });
-            let current = lock(&self.current_focus);
-            let focus = Self::stamped_focus(&current, &session);
+            let current = lock(&self.pages.current_focus);
+            let focus = PageClient::stamped_focus(&current, &session);
             (self.commands)(GatewayCommand::OpenFollow {
-                session,
+                session: session.clone(),
                 after,
                 focus,
             });
@@ -459,6 +407,8 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
             commands: self.commands.clone(),
         };
         let live = live_observations(LiveFollow {
+            pages: self.pages.clone(),
+            session,
             outputs,
             cursor,
             cancellation,
@@ -477,7 +427,7 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
             .link_session(&request.target)
             .ok_or(SessionSourceError::Denied)?;
         let query = page_query(&request).map_err(|_| unavailable())?;
-        match self.ask_page(session, query, &cancellation).await? {
+        match self.pages.ask_page(session, query, &cancellation).await? {
             PageAnswer::Published(page) => page_outcome(page),
             PageAnswer::Ended(end) => Err(page_ending(end)),
             PageAnswer::NotTaken | PageAnswer::LinkLost => Err(unavailable()),
@@ -506,7 +456,7 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
             .addresses
             .link_session(&target)
             .ok_or(SessionSourceError::Denied)?;
-        let mut current = lock(&self.current_focus);
+        let mut current = lock(&self.pages.current_focus);
         let current_switch_number = current.as_ref().map_or(0, |focus| focus.switch_number.0);
         if switch_number <= current_switch_number {
             return Ok(SessionFocusResult {
@@ -547,7 +497,11 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
             });
         };
         let query = search_query(&request.words, request.limit)?;
-        match self.ask_page(carrier.clone(), query, &cancellation).await? {
+        match self
+            .pages
+            .ask_page(carrier.clone(), query, &cancellation)
+            .await?
+        {
             PageAnswer::Published(page) => search_outcome(&page, &readable),
             PageAnswer::Ended(end) => Err(page_ending(end)),
             PageAnswer::NotTaken | PageAnswer::LinkLost => Err(unavailable()),

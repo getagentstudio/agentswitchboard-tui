@@ -1,0 +1,297 @@
+use crate::{ActiveSession, PluginHandle, driving_status_surface::confirmed_pulled_back};
+use agentstudio_gateway_contract::observation_records::{QueuePauseReason, WaitingPromptSummary};
+use agstui_projection::SanitizedText;
+use opencode_plugin_abi::{
+    Action, Click, Command, ComposerEdit, Fetch, Host, Node, Placement, Prompt, Render, Route,
+    Select, SelectOption, Setup, Span, Toast, Variant, interact::Handled, task::Cx,
+};
+
+const SEND: &str = "switchboard.queue_send_now";
+const DELETE: &str = "switchboard.queue_delete";
+const PULL: &str = "switchboard.queue_pull_back";
+const RESUME: &str = "switchboard.queue_resume";
+const RENAME: &str = "switchboard.rename";
+const FORK: &str = "switchboard.fork";
+const REWIND: &str = "switchboard.rewind";
+const COMMANDS: [(&str, &str); 7] = [
+    (REWIND, "Undo Switchboard message"),
+    (SEND, "Send queued prompt now"),
+    (DELETE, "Delete queued prompt"),
+    (PULL, "Pull back queued prompt"),
+    (RESUME, "Resume queue"),
+    (RENAME, "Rename Switchboard session"),
+    (FORK, "Fork Switchboard session"),
+];
+
+fn enabled(active: &ActiveSession, name: &str) -> bool {
+    match name {
+        RENAME | FORK | REWIND => true,
+        RESUME => {
+            !active.waiting_prompts.is_empty()
+                && matches!(
+                    active.queue_paused,
+                    Some(
+                        QueuePauseReason::Restart
+                            | QueuePauseReason::UserInterrupt
+                            | QueuePauseReason::Unspecified
+                    )
+                )
+        }
+        _ => !active.waiting_prompts.is_empty(),
+    }
+}
+
+fn update(host: &dyn Host, handle: &PluginHandle) {
+    let screen = handle.state().snapshot();
+    for (name, _) in COMMANDS {
+        host.set_enabled(
+            name,
+            screen.active.as_ref().is_some_and(|a| enabled(a, name)),
+        );
+    }
+}
+
+fn preview(entry: &WaitingPromptSummary) -> String {
+    let text = SanitizedText::sanitize(&entry.preview);
+    let mut chars = text
+        .as_str()
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c });
+    let mut line = chars.by_ref().take(48).collect::<String>();
+    if chars.next().is_some() {
+        line.push('…')
+    }
+    format!("{}. {line}", entry.order)
+}
+
+fn bar(active: &ActiveSession) -> Render {
+    if active.waiting_prompts.is_empty() {
+        return Render::Hide;
+    }
+    let title = match active.queue_paused {
+        None => "Queued prompts",
+        Some(QueuePauseReason::Restart) => "Paused (Restart)",
+        Some(QueuePauseReason::UserInterrupt) => "Paused (User interrupt)",
+        Some(QueuePauseReason::AuthorityUnavailable) => "Paused (Authority unavailable)",
+        Some(QueuePauseReason::Unspecified) => "Queue paused",
+    };
+    let mut rows = vec![Node::text([Span::new(format!(
+        "{title} · {}",
+        active.waiting_prompts.len()
+    ))
+    .bold()])];
+    for entry in active.waiting_prompts.iter().take(2) {
+        rows.push(Node::text([Span::new(preview(entry))]));
+    }
+    let actions = [
+        (SEND, "Send now"),
+        (PULL, "Pull back"),
+        (DELETE, "Delete"),
+        (RESUME, "Resume"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| enabled(active, name))
+    .map(|(name, label)| {
+        Node::text([Span::new(format!("{label}  ")).underline()])
+            .on_click(Click::new(Action::command(name)))
+    })
+    .collect::<Vec<_>>();
+    rows.push(Node::row(actions));
+    Render::Show(Node::column(rows))
+}
+
+fn still_active(handle: &PluginHandle, active: &ActiveSession) -> bool {
+    handle
+        .state()
+        .snapshot()
+        .active
+        .is_some_and(|a| a.target == active.target)
+}
+
+// The reply and the command-book wake can arrive in either order. Release
+// the interaction lock before the host handles the edit.
+fn claim_pull_back(handle: &PluginHandle, command_id: &str) -> bool {
+    handle
+        .state()
+        .interaction()
+        .restored_pull_backs
+        .insert(command_id.to_owned())
+}
+
+fn restore_pending_pull_backs(host: &dyn Host, handle: &PluginHandle) {
+    let Some(active) = handle.state().snapshot().active else {
+        return;
+    };
+    for (id, text) in active.commands.iter().filter_map(confirmed_pulled_back) {
+        if claim_pull_back(handle, id) {
+            host.edit_composer(ComposerEdit::Insert {
+                text: SanitizedText::sanitize(text).as_str().into(),
+            });
+        }
+    }
+}
+
+async fn request(cx: &Cx, active: &ActiveSession, name: &str, title: &str) -> Option<Fetch> {
+    let id = &active.target.session_id;
+    if id.contains(['/', '?', '#', '%']) || matches!(id.as_str(), "." | "..") {
+        cx.with(|host| host.toast(Toast::new(Variant::Error, "Invalid session path")));
+        return None;
+    }
+    let mut fetch = Fetch::default();
+    fetch.path = format!("/api/session/{id}");
+    fetch.method = "PATCH".into();
+    match name {
+        RENAME => {
+            let text = cx.prompt(Prompt::ask("New session title")).await?;
+            fetch.body = Some([("title", text)].into_iter().collect());
+        }
+        REWIND => {
+            fetch.method = "POST".into();
+            fetch.path.push_str("/revert/stage");
+        }
+        FORK => {
+            fetch.method = "POST".into();
+            fetch.path.push_str("/fork");
+        }
+        _ => {
+            let entries = &active.waiting_prompts;
+            let entry = if entries.len() == 1 || name == RESUME {
+                entries.first()?
+            } else {
+                let options = entries
+                    .iter()
+                    .map(|e| SelectOption::new(preview(e), e.entry_id.clone()))
+                    .collect();
+                let selected = cx.select(Select::ask(title, options)).await?;
+                entries.iter().find(|e| e.entry_id == selected)?
+            };
+            if !entry
+                .entry_id
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || c == '-')
+            {
+                return None;
+            }
+            fetch
+                .path
+                .push_str(&format!("/inbox/{}:{}", entry.entry_id, entry.version));
+            match name {
+                DELETE => fetch.method = "DELETE".into(),
+                SEND => fetch.body = Some([("action", "send_now")].into_iter().collect()),
+                PULL => fetch.body = Some([("action", "pull_back")].into_iter().collect()),
+                RESUME => fetch.body = Some([("action", "resume")].into_iter().collect()),
+                _ => return None,
+            }
+        }
+    }
+    Some(fetch)
+}
+
+pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
+    let source = handle.clone();
+    setup.slot(
+        Placement::append("session.composer.top"),
+        move |_, input, _| {
+            let Some(active) = source.state().snapshot().active.filter(|a| {
+                input
+                    .session_id
+                    .as_ref()
+                    .is_none_or(|id| id == &a.target.session_id)
+            }) else {
+                return Render::Hide;
+            };
+            bar(&active)
+        },
+    );
+    let tasks = setup.tasks();
+    for (name, title) in COMMANDS {
+        let tasks = tasks.clone();
+        let source = handle.clone();
+        setup.command(Command::new(name).title(title).palette(), move |host, _| {
+            let Some(active) = source
+                .state()
+                .snapshot()
+                .active
+                .filter(|a| enabled(a, name))
+            else {
+                return Handled::Pass;
+            };
+            source.state().reset_interrupt();
+            let source = source.clone();
+            tasks.spawn(host, move |cx| async move {
+                let Some(fetch) = request(&cx, &active, name, title).await else {
+                    return;
+                };
+                if !still_active(&source, &active) {
+                    return;
+                }
+                let reply = cx.fetch(fetch).await;
+                if !still_active(&source, &active) {
+                    return;
+                }
+                cx.with(|host| match reply {
+                    Err(error) => {
+                        let reason = [
+                            "ForkUnsupported",
+                            "RewindUnsupported",
+                            "BeingDelivered",
+                            "AlreadyPlaced",
+                        ]
+                        .into_iter()
+                        .find(|reason| error.contains(reason))
+                        .unwrap_or(&error);
+                        host.toast(Toast::new(
+                            Variant::Error,
+                            SanitizedText::sanitize(reason).as_str(),
+                        ))
+                    }
+                    Ok(value) if name == PULL => {
+                        let command_id = value.pointer("/data/command_id").and_then(|s| s.as_str());
+                        if let Some(text) = value.pointer("/data/text").and_then(|s| s.as_str())
+                            && command_id.is_none_or(|id| claim_pull_back(&source, id))
+                        {
+                            host.edit_composer(ComposerEdit::Insert { text: text.into() });
+                        }
+                    }
+                    Ok(value) if name == FORK => {
+                        if let Some(id) = value.pointer("/data/id").and_then(|s| s.as_str()) {
+                            host.navigate(Route::Session { id: id.into() });
+                        }
+                    }
+                    Ok(_) => {}
+                });
+            });
+            Handled::Consume
+        });
+    }
+    // OpenCode's undo starts by interrupting the session. Route that binding
+    // straight to the Router's non-mutating rewind refusal instead.
+    let mut layer =
+        crate::dialog_layout::layer(opencode_plugin_abi::interact::LayerScope::Global, &[]);
+    layer
+        .keys
+        .push(opencode_plugin_abi::interact::Bind::command(
+            "session.undo",
+            REWIND,
+        ));
+    let undo = handle.clone();
+    setup.layer(layer, move |host, _| {
+        if let Route::Session { id } = host.route()
+            && undo
+                .state()
+                .snapshot()
+                .active
+                .is_some_and(|a| a.target.session_id == id)
+        {
+            host.dispatch(REWIND, None);
+            Handled::Consume
+        } else {
+            Handled::Pass
+        }
+    });
+    update(setup.host(), &handle);
+    setup.on_wake(move |host| {
+        update(host, &handle);
+        restore_pending_pull_backs(host, &handle);
+    });
+}

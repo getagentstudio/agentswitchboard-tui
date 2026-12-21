@@ -4,7 +4,7 @@
 //! The observation's cursor counts its own records, oldest first, in one epoch: the
 //! session's attachment generation on the link. The Router's own places stay in the Router's
 //! bytes. A saved live item is its item's whole body, carried as the Router's exact bytes; a
-//! saved receipt or title notice shows nothing and moves no cursor; an unsaved piece of live
+//! read-only receipt step carries no content; an unsaved piece of live
 //! text is the Router's follow frame and moves no cursor.
 //!
 //! Every way the follow can end reaches the screen as its own ending, and none stands in for
@@ -13,14 +13,15 @@
 //! lost link (or one whose follow never opened) is `lost`.
 
 use agentstudio_gateway_contract::observation_records::{
-    Cursor, EndReason, OrderedRecord, RawRouterFollowFrame, RawRouterItem, SessionObservation,
-    TranscriptEvent,
+    Cursor, EndReason, OrderedRecord, QueuePauseReason, RawRouterFollowFrame, RawRouterItem,
+    SessionObservation, TranscriptEvent, TurnActivity, WaitingPromptState, WaitingPromptSummary,
 };
 use agentstudio_link_core::GatewayOutput;
 use agentstudio_link_core::{FollowEffect, FollowTerminal};
 use agentstudio_link_wire::{FollowEnd, RouterFrame};
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use switchboard_session_payloads::{CommandReceiptState, CommandReceiptStatus};
 
 /// Where one observation is: its epoch and the last sequence it gave a record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,17 @@ impl ObservationCursor {
     fn next(&mut self) -> Cursor {
         self.sequence += 1;
         self.current()
+    }
+
+    pub(super) fn live(&mut self, event: TranscriptEvent) -> SessionObservation {
+        let cursor = self.next();
+        SessionObservation::Live {
+            cursor,
+            record: OrderedRecord {
+                sequence: cursor.sequence,
+                event,
+            },
+        }
     }
 
     fn record(&mut self, item: RawRouterItem) -> (Cursor, OrderedRecord) {
@@ -81,6 +93,7 @@ pub fn history_observations(
 pub enum FollowStep {
     /// Show this to the screen; the follow goes on.
     Show(SessionObservation),
+    RefreshQueue,
     /// The observation is over, for this reason.
     End(EndReason),
     /// Nothing for the screen (a page's output, a repair the link makes itself).
@@ -95,9 +108,11 @@ pub fn follow_step(output: GatewayOutput, cursor: &mut ObservationCursor) -> Fol
                 let (cursor, record) = cursor.record(item);
                 FollowStep::Show(SessionObservation::Live { cursor, record })
             }
-            // A receipt or title notice is saved on the session but is no item of its
-            // transcript: the follow goes on and the observation's cursor stays where it is.
-            Some(SavedEvent::SessionNotice) => FollowStep::Nothing,
+            Some(SavedEvent::Redacted) => FollowStep::Nothing,
+            Some(SavedEvent::Title(title)) => {
+                FollowStep::Show(cursor.live(TranscriptEvent::TitleChanged { title }))
+            }
+            Some(SavedEvent::Receipt(status)) => receipt_step(status, cursor),
             // A saved event the gateway cannot read leaves what the screen holds unable to
             // carry on: it reads the session again from its newest page.
             None => FollowStep::End(EndReason::StartAgain),
@@ -152,8 +167,9 @@ fn raw_json(frame: &RouterFrame) -> Option<Box<RawValue>> {
 enum SavedEvent {
     /// An item's whole body, carried as the Router's exact bytes.
     Item(RawRouterItem),
-    /// A command's receipt step or status, or the Router's new title for the session.
-    SessionNotice,
+    Redacted,
+    Title(String),
+    Receipt(CommandReceiptStatus),
 }
 
 /// The Router's `event` follow frame holds one saved record. Its payload is one of the
@@ -180,7 +196,7 @@ fn saved_event(frame: &RouterFrame) -> Option<SavedEvent> {
         #[serde(borrow, default)]
         item: Option<&'frame RawValue>,
         #[serde(default)]
-        status: Option<serde_json::Map<String, serde_json::Value>>,
+        status: Option<CommandReceiptStatus>,
         #[serde(default)]
         title: Option<String>,
     }
@@ -194,11 +210,68 @@ fn saved_event(frame: &RouterFrame) -> Option<SavedEvent> {
         "item" => payload
             .item
             .map(|item| SavedEvent::Item(RawRouterItem::from_raw(item.to_owned()))),
-        "receiptStep" => Some(SavedEvent::SessionNotice),
-        "receiptStatus" => payload.status.map(|_| SavedEvent::SessionNotice),
-        "titleChanged" => payload.title.map(|_| SavedEvent::SessionNotice),
+        "receiptStep" => Some(SavedEvent::Redacted),
+        "receiptStatus" => payload.status.map(SavedEvent::Receipt),
+        "titleChanged" => payload.title.map(SavedEvent::Title),
         _ => None,
     }
+}
+
+fn receipt_step(status: CommandReceiptStatus, cursor: &mut ObservationCursor) -> FollowStep {
+    use CommandReceiptState as State;
+    // Receipt status has no prompt body, entry version or order. Take a new
+    // authorized queue cut for changes, including removal of a claimed entry.
+    match status.state {
+        State::Queued
+        | State::Paused
+        | State::Resumed
+        | State::Claimed
+        | State::Cancelled
+        | State::PulledBack
+        | State::Expired
+        | State::Retired => FollowStep::RefreshQueue,
+        State::Placed | State::SeenAtAgent | State::Ended => {
+            let Some(turn) = status.turn_id else {
+                return FollowStep::Nothing;
+            };
+            let activity = if matches!(status.state, State::Ended) {
+                TurnActivity::Ended
+            } else {
+                TurnActivity::Running
+            };
+            FollowStep::Show(cursor.live(TranscriptEvent::TurnActivity {
+                turn_id: turn.as_str().to_owned(),
+                activity,
+            }))
+        }
+        State::Received | State::Refused | State::FailedBeforeEffect => FollowStep::Nothing,
+    }
+}
+
+pub(super) fn queue_event(
+    prompts: Vec<switchboard_session_calls::WaitingPromptSummary>,
+) -> TranscriptEvent {
+    let mut paused = None;
+    let entries = prompts
+        .into_iter()
+        .map(|prompt| {
+            let state = match prompt.state {
+                switchboard_session_calls::WaitingPromptState::Queued => WaitingPromptState::Queued,
+                switchboard_session_calls::WaitingPromptState::Paused => {
+                    paused = Some(QueuePauseReason::Unspecified);
+                    WaitingPromptState::Paused
+                }
+            };
+            WaitingPromptSummary {
+                entry_id: prompt.request_id.to_string(),
+                order: prompt.order,
+                version: prompt.version,
+                state,
+                preview: prompt.preview.text().to_owned(),
+            }
+        })
+        .collect();
+    TranscriptEvent::QueueSnapshot { entries, paused }
 }
 
 #[cfg(test)]

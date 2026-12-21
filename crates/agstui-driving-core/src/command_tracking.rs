@@ -52,6 +52,25 @@ fn is_unresolved(entry: &TrackedCommand) -> bool {
     !matches!(command_progress(entry), Progress::Settled)
 }
 
+fn pulled_back_text(router_reply: Option<&serde_json::Value>) -> Option<String> {
+    let ending = router_reply?.get("ending")?;
+    if ending.get("kind")?.as_str()? != "queueChanged" {
+        return None;
+    }
+    let change = ending.get("change")?;
+    if change.get("kind")?.as_str()? != "pulledBack" {
+        return None;
+    }
+    let mut text = String::new();
+    for part in change.get("parts")?.as_array()? {
+        if part.get("kind")?.as_str()? != "text" {
+            return None;
+        }
+        text.push_str(part.get("text")?.as_str()?);
+    }
+    (!text.is_empty()).then_some(text)
+}
+
 fn checking_status(entry: &TrackedCommand) -> bool {
     matches!(
         entry.lifecycle,
@@ -76,6 +95,7 @@ impl CommandBook {
         &mut self,
         command_id: String,
         arguments: SessionCommandArguments,
+        kind: CommandKind,
         turn_id: Option<String>,
         returned_text: Option<String>,
     ) -> DriveEffect {
@@ -103,7 +123,7 @@ impl CommandBook {
             )
         } else {
             (
-                CommandKind::Prompt,
+                kind,
                 DriveEffect::SubmitCommand {
                     arguments,
                     budget: COMMAND_CALL_BUDGET,
@@ -163,6 +183,9 @@ impl CommandBook {
         }
         if result.returned_text.is_some() {
             entry.returned_text = result.returned_text;
+        }
+        if matches!(result.outcome, Outcome::OnRecord { .. }) && entry.returned_text.is_none() {
+            entry.returned_text = pulled_back_text(result.router_reply.as_ref());
         }
         entry.router_reply = result.router_reply;
         entry.lifecycle = CommandLifecycle::Wire(result.outcome);

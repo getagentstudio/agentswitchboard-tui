@@ -278,16 +278,14 @@ fn live_event(text: &str) -> GatewayOutput {
 }
 
 #[test]
-fn router_session_notices_show_nothing_and_the_next_item_still_arrives_first() {
+fn redacted_and_non_queue_receipts_leave_the_next_item_first() {
     // Arrange: every saved event codex-router writes beside an item, as one live follow
     // carries them after a command is sent.
     let notices = [
         r#"{"kind":"receiptStep"}"#,
         r#"{"kind":"receiptStatus","status":{"state":"received"}}"#,
-        r#"{"kind":"receiptStatus","status":{"state":"claimed"}}"#,
         r#"{"kind":"receiptStatus","status":{"state":"placed"}}"#,
         r#"{"kind":"receiptStatus","status":{"state":"seenAtAgent"}}"#,
-        r#"{"kind":"titleChanged","title":"Deploy fix"}"#,
     ];
     let item_event = fixture("saved-event");
     let mut cursor = ObservationCursor::new(2);
@@ -349,5 +347,60 @@ fn a_saved_event_without_what_its_kind_needs_starts_the_screen_again() {
             "{text} gave {step:?}"
         );
         assert_eq!(cursor, ObservationCursor::new(2), "{text} moved the cursor");
+    }
+}
+
+#[test]
+fn driving_receipts_refresh_the_queue_and_title_changes_cross_the_cut() {
+    let mut cursor = ObservationCursor::new(2);
+    for state in [
+        "queued",
+        "paused",
+        "resumed",
+        "claimed",
+        "cancelled",
+        "pulledBack",
+        "expired",
+        "retired",
+    ] {
+        let notice = serde_json::json!({"kind":"receiptStatus","status":{"state":state}});
+        assert!(matches!(
+            follow_step(
+                live_event(&saved_event_with_payload(&notice.to_string())),
+                &mut cursor
+            ),
+            FollowStep::RefreshQueue
+        ));
+    }
+    let title = saved_event_with_payload(r#"{"kind":"titleChanged","title":"Deploy fix"}"#);
+    assert!(
+        matches!(follow_step(live_event(&title),&mut cursor),FollowStep::Show(SessionObservation::Live{record:OrderedRecord{sequence:1,event:TranscriptEvent::TitleChanged{title}},..}) if title=="Deploy fix")
+    );
+}
+
+#[test]
+fn named_receipts_publish_the_turn_and_its_activity() {
+    for (state, activity) in [
+        ("placed", TurnActivity::Running),
+        ("seenAtAgent", TurnActivity::Running),
+        ("ended", TurnActivity::Ended),
+    ] {
+        let payload = serde_json::json!({
+            "kind": "receiptStatus", "status": {"state":state, "turnId":"turn-a"}
+        });
+        let frame = saved_event_with_payload(&payload.to_string());
+        let mut cursor = ObservationCursor::new(2);
+        let step = follow_step(live_event(&frame), &mut cursor);
+        let FollowStep::Show(SessionObservation::Live { record, .. }) = step else {
+            panic!("missing live turn activity for {state}: {step:?}");
+        };
+        assert_eq!(
+            record.event,
+            TranscriptEvent::TurnActivity {
+                turn_id: "turn-a".into(),
+                activity,
+            },
+            "{state}"
+        );
     }
 }

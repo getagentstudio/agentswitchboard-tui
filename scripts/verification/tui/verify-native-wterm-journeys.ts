@@ -2,6 +2,8 @@
 // Run the signed native UI through a fixture relay on one real PTY. All observations
 // come from current terminal cells, the private gateway log or the tracked processes.
 import assert from "node:assert/strict";
+import { chromePath, usage } from "./native-journey-options.ts";
+import { driveSessionActions } from "./session-action-journeys.ts";
 import {
   existsSync,
   mkdirSync,
@@ -44,28 +46,6 @@ import {
   snapshotGrid,
 } from "./wterm-terminal-core.ts";
 
-const usage = `Usage: bun scripts/verification/tui/verify-native-wterm-journeys.ts --out <new-absolute-dir>
-       [--mode all|core|idle|grids] [--idle-seconds N] [--screenshots|--no-screenshots]
-       bun scripts/verification/tui/verify-native-wterm-journeys.ts --help
-
-Requires macOS, Developer ID Application team 974QD84WVC, Bun, @wterm 0.6.1,
-Rust, mbx or cargo gc, the pinned OpenCode checkout and OPENTUI_LIB_DIR.
-Uses a signed fixture gateway, fixture relay and native release UI in an isolated home.
-No production services. Writes private receipt.json, gateway.log and screen evidence.
-
-All modes check startup, the two-session F6 picker, entry into 520 messages and Ctrl+C
-exit, terminal restoration, tracked PIDs, socket cleanup and binary digest stability.
-  core   Resolve two permissions and a five-field question with F7 before rapid
-         PageUp/PageDown trim and restoration, Ctrl+F hit #120, Ctrl+L, prompt
-         submission and a scripted SIGUSR1 assistant update.
-  idle   Quiet SSE survival and a fresh SIGUSR1 delivery after the wait.
-  grids  Switch sessions and resize one child across ${ADOPTED_TUI_GRIDS.join(", ")}.
-  all    Run all eight journeys (default).
-Idle defaults to 50 seconds for all/idle and 0 for core/grids. A positive override
-adds the wait to quick modes. Only waits over 45 seconds test that timeout.
-All/grids capture transcript and F6 original-wterm-dom-png pairs if Chrome is found.
---screenshots requires Chrome (CHROME_BIN or system Chrome). --no-screenshots keeps text only.`;
-
 const picker = "Sessions  F6";
 const search = "Search sessions";
 const prompt = "Verify native wterm prompt roundtrip";
@@ -74,18 +54,6 @@ const initial = parseGridDimensions(ADOPTED_TUI_GRIDS[0]);
 
 function saveJson(path: string, data: unknown): void {
   writeFileSync(path, JSON.stringify(data, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-}
-
-function chromePath(options: JourneyOptions): string | undefined {
-  if (options.screenshots === "off") return undefined;
-  const chrome = [
-    process.env.CHROME_BIN,
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    Bun.which("google-chrome"),
-    Bun.which("chromium"),
-  ].find((path: string | undefined | null): path is string => Boolean(path && existsSync(path)));
-  assert(chrome || options.screenshots !== "required", "Chrome required by --screenshots");
-  return chrome;
 }
 
 function terminalFlags(terminal: Bun.Terminal): readonly number[] {
@@ -210,7 +178,11 @@ class NativeJourney {
     assert(!existsSync(join(this.context.home, ".cache/agentswitchboard-tui")), "profile created");
     this.completed.push("1 picker");
     this.send("Enter");
-    const tail = await this.visible("primary", "Wterm user prompt #519", "Wterm assistant reply #520");
+    const tail = await this.visible(
+      "primary",
+      "Wterm user prompt #519",
+      "Wterm assistant reply #520",
+    );
     assertTailRestored(tail, 520, "primary");
   }
 
@@ -222,7 +194,8 @@ class NativeJourney {
         const turns = Array.from(screen.matchAll(/#(\d+)/g), (match: RegExpExecArray): number =>
           Number(match[1]),
         );
-        if (turns.length >= 2 && (key === "PageUp" ? trimmed : !trimmed && turns.at(-1) === 520)) return true;
+        if (turns.length >= 2 && (key === "PageUp" ? trimmed : !trimmed && turns.at(-1) === 520))
+          return true;
         this.send(key, key, key);
         bursts++;
         return false;
@@ -299,7 +272,12 @@ class NativeJourney {
   async approvals(): Promise<void> {
     await this.visible("requests", "F7 Review requests", "Permission required");
     this.send("F7");
-    const first = await this.visible("first", "Approval 1/3", "Run the test suite", "[a] Allow once");
+    const first = await this.visible(
+      "first",
+      "Approval 1/3",
+      "Run the test suite",
+      "[a] Allow once",
+    );
     assert(!first.includes("Allow always"), "unverified persistent permission offered");
     this.send("Right");
     await this.visible("second", "Approval 2/3", "Edit the agent settings");
@@ -376,7 +354,8 @@ class NativeJourney {
     this.send("Enter");
     await this.observe(
       "switched",
-      (frame: string): boolean => !frame.includes(picker) && frame.includes("Daily fixture assistant reply"),
+      (frame: string): boolean =>
+        !frame.includes(picker) && frame.includes("Daily fixture assistant reply"),
     );
     for (const grid of ADOPTED_TUI_GRIDS) {
       const dimensions = parseGridDimensions(grid);
@@ -388,22 +367,43 @@ class NativeJourney {
         !frame.includes(picker) && /Daily\s+fixture\s+assistant\s+reply/.test(frame);
       await this.observe(
         grid + "-transcript",
-        (frame: string): boolean => (!resize || this.pty.rawBytes().length > offset) && transcript(frame),
+        (frame: string): boolean =>
+          (!resize || this.pty.rawBytes().length > offset) && transcript(frame),
       );
       assert.equal(this.pty.core?.getCols(), columns);
       assert.equal(this.pty.core?.getRows(), rows);
       assert.equal(this.pty.proc.pid, this.childPid);
-      assert.equal(this.context.group.trackUi(this.pty.proc), this.evidence.uiPid, "UI child replaced");
+      assert.equal(
+        this.context.group.trackUi(this.pty.proc),
+        this.evidence.uiPid,
+        "UI child replaced",
+      );
       await this.capture(grid + "-transcript");
       this.send("F6");
-      const dialog = await this.visible(grid + "-picker", picker, "Daily fixture", "> Second daily session");
-      if (columns <= 48) assert.match(dialog, /> Second daily session.*…/, `${grid} missing truncation`);
+      const dialog = await this.visible(
+        grid + "-picker",
+        picker,
+        "Daily fixture",
+        "> Second daily session",
+      );
+      if (columns <= 48)
+        assert.match(dialog, /> Second daily session.*…/, `${grid} missing truncation`);
       await this.capture(grid + "-picker");
       this.send("Escape");
       await this.observe(grid + "-closed", transcript);
     }
     assert.equal(this.pty.resizes.length, ADOPTED_TUI_GRIDS.length - 1);
     this.completed.push("7 same-child switch and six grids");
+  }
+
+  async sessionActions(): Promise<void> {
+    await driveSessionActions({
+      send: (...keys) => this.send(...keys),
+      observe: (label, ready) => this.observe(label, ready),
+      log: () => this.gatewayLog(),
+      advance: () => this.context.gateway.kill("SIGUSR1"),
+      completed: this.completed,
+    });
   }
 
   async exitCleanly(): Promise<void> {
@@ -479,8 +479,13 @@ async function drive(options: JourneyOptions, root: string, sourceHead: string):
       ),
     );
     await until("fixture gateway ready", (): true | undefined => {
-      assert(gateway.exitCode === null && gateway.signalCode === null, "gateway exited before ready");
-      return readFileSync(log, "utf8").includes(`gateway-ready socket=${socket}`) ? true : undefined;
+      assert(
+        gateway.exitCode === null && gateway.signalCode === null,
+        "gateway exited before ready",
+      );
+      return readFileSync(log, "utf8").includes(`gateway-ready socket=${socket}`)
+        ? true
+        : undefined;
     });
     verifySocket(socket);
     terminal = new ManagedPty({
@@ -490,7 +495,16 @@ async function drive(options: JourneyOptions, root: string, sourceHead: string):
       exitFile: join(root, "relay.exit"),
     });
     group.track(terminal.proc);
-    journey = new NativeJourney(terminal, { root, sourceHead, ui, gateway, log, home, chrome, group });
+    journey = new NativeJourney(terminal, {
+      root,
+      sourceHead,
+      ui,
+      gateway,
+      log,
+      home,
+      chrome,
+      group,
+    });
     await journey.startup();
     if (coreMode) {
       await journey.approvals();
@@ -499,12 +513,15 @@ async function drive(options: JourneyOptions, root: string, sourceHead: string):
       await journey.submitPrompt();
     }
     if (options.idleSeconds > 0) await journey.idle(options.idleSeconds, coreMode);
+    if (coreMode) await journey.sessionActions();
     if (options.mode === "all" || options.mode === "grids") await journey.grids();
     await journey.exitCleanly();
   } catch (error) {
     errors.push(String(error));
     if (terminal?.core) {
-      writeFileSync(join(root, "failure.txt"), gridText(snapshotGrid(terminal.core)), { mode: 0o600 });
+      writeFileSync(join(root, "failure.txt"), gridText(snapshotGrid(terminal.core)), {
+        mode: 0o600,
+      });
       writeFileSync(join(root, "failure.ansi"), terminal.rawBytes(), { mode: 0o600 });
     }
   } finally {
@@ -527,7 +544,8 @@ async function drive(options: JourneyOptions, root: string, sourceHead: string):
   const survivors = group.survivingPids();
   if (survivors.length || existsSync(socket)) errors.push("process or socket survived teardown");
   if (existsSync(join(home, ".cache/agentswitchboard-tui"))) errors.push("profile created");
-  if (command("git", ["rev-parse", "HEAD"]).stdout.trim() !== sourceHead) errors.push("HEAD changed");
+  if (command("git", ["rev-parse", "HEAD"]).stdout.trim() !== sourceHead)
+    errors.push("HEAD changed");
   if (!errors.length) journey?.completed.push("8 clean exit, teardown and binary stability");
   const verdict = errors.length ? "FAIL" : "PASS";
   saveJson(join(root, "receipt.json"), {

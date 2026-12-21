@@ -197,32 +197,13 @@ impl FixtureSessionSource {
         sequence_step: u64,
         raw_item: Box<RawValue>,
     ) -> Result<Cursor, SessionSourceError> {
-        let step = sequence_step.max(1);
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| SessionSourceError::Unavailable)?;
-        state.cursor.sequence = state
-            .cursor
-            .sequence
-            .checked_add(step)
-            .ok_or(SessionSourceError::Unavailable)?;
-        let cursor = state.cursor;
-        let record = OrderedRecord {
-            sequence: cursor.sequence,
-            event: TranscriptEvent::SessionItem {
+        self.append_event(
+            sequence_step,
+            TranscriptEvent::SessionItem {
                 item: RawRouterItem::from_raw(raw_item),
             },
-        };
-        state.retained.push(record.clone());
-        let _ = self.live.send(FixtureUpdate::Item { cursor, record });
-        eprintln!(
-            "fixture-published epoch={} sequence={}",
-            cursor.epoch, cursor.sequence
-        );
-        Ok(cursor)
+        )
     }
-
     pub fn append_notice(&self, text: String) -> Result<(), SessionSourceError> {
         self.append_message(TranscriptItemKind::Notice, &text)
             .map(|_| ())
@@ -230,6 +211,9 @@ impl FixtureSessionSource {
 
     /// Publish the next scripted live batch. Returns `false` when the script is spent.
     pub fn publish_next_scripted_batch(&self) -> Result<bool, SessionSourceError> {
+        if self.publish_daily_transition()? {
+            return Ok(true);
+        }
         let batch = self
             .live_script
             .lock()

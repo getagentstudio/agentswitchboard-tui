@@ -130,6 +130,8 @@ pub enum StreamEndAction {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ObservationDelta {
+    TitleChanged,
+    QueueChanged,
     /// Saved item inserted or updated in-place in the retained window.
     ItemApplied {
         message_stable_id: String,
@@ -139,13 +141,22 @@ pub enum ObservationDelta {
     /// Live activity arrived while `newer_trimmed == true`; older scroll window kept intact.
     UnseenNewerActivity,
     /// Ephemeral cursorless live text updated.
-    LivePieceUpdated { item_id: String, part_id: String },
+    LivePieceUpdated {
+        item_id: String,
+        part_id: String,
+    },
     /// Running turn state updated from `TurnStarted` / `TurnEnded`.
-    RunningTurnChanged { running_turn_id: Option<String> },
+    RunningTurnChanged {
+        running_turn_id: Option<String>,
+    },
     /// Snapshot end cursor reached.
-    SnapshotEnded { cursor: Cursor },
+    SnapshotEnded {
+        cursor: Cursor,
+    },
     /// Gap or `ResyncRequired` or desynchronized live-piece offset; caller should `refresh_newest()`.
-    NeedsFreshCut { reason: &'static str },
+    NeedsFreshCut {
+        reason: &'static str,
+    },
     /// Follow stream ended with an honest `EndReason` disposition.
     StreamEnded {
         reason: EndReason,

@@ -23,6 +23,7 @@ use agentstudio_gateway_contract::session_list_wire::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandKind {
     Prompt,
+    SessionAction,
     Interrupt,
 }
 
@@ -267,6 +268,10 @@ pub enum DriveEvent {
     FocusAnswered {
         switch_number: u64,
         result: Result<SessionFocusResult, String>,
+    },
+    SubmitSessionAction {
+        target: SessionRef,
+        request: ValidatedCommandRequest,
     },
     SubmitPrompt {
         target: SessionRef,

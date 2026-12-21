@@ -13,10 +13,17 @@ pub const GRIDS: [(u16, u16); 6] = [(120, 36), (76, 30), (48, 24), (48, 12), (40
 #[derive(Default)]
 pub struct Desktop {
     enabled: RefCell<HashMap<String, bool>>,
+    pub route: Route,
+    pub dispatched: RefCell<Vec<String>>,
     pub opened: RefCell<Option<String>>,
     pub composer: RefCell<Option<String>>,
+    pub fetches: RefCell<Option<Vec<Fetch>>>,
+    pub edits: RefCell<Vec<String>>,
 }
 impl Read for Desktop {
+    fn route(&self) -> Route {
+        self.route.clone()
+    }
     fn theme_mode(&self) -> ThemeMode {
         ThemeMode::Dark
     }
@@ -31,8 +38,10 @@ impl Host for Desktop {
     fn storage_set(&self, _: &str, _: Value) {
         panic!("storage")
     }
-    fn dispatch(&self, _: &str, _: Option<&str>) {
-        panic!("dispatch")
+    fn dispatch(&self, name: &str, input: Option<&str>) {
+        assert!(matches!(self.route, Route::Session { .. }));
+        assert!(input.is_none());
+        self.dispatched.borrow_mut().push(name.to_owned());
     }
     fn toast(&self, _: Toast) {
         panic!("toast")
@@ -46,8 +55,15 @@ impl Host for Desktop {
     fn navigate(&self, _: Route) {
         panic!("navigate")
     }
-    fn try_fetch(&self, _: Fetch) -> Result<RequestId, String> {
-        Err("unexpected fetch".into())
+    fn try_fetch(&self, fetch: Fetch) -> Result<RequestId, String> {
+        let mut slot = self.fetches.borrow_mut();
+        let calls = slot
+            .as_mut()
+            .ok_or_else(|| "unexpected fetch".to_string())?;
+        calls.push(fetch);
+        u64::try_from(calls.len())
+            .map(RequestId)
+            .map_err(|_| "request count overflow".into())
     }
     fn copy(&self, _: &str, _: Option<Action>) {
         panic!("copy")
@@ -60,6 +76,12 @@ impl Host for Desktop {
         }
     }
     fn edit_composer(&self, edit: ComposerEdit) {
+        if let ComposerEdit::Insert { text } = &edit
+            && self.fetches.borrow().is_some()
+        {
+            self.edits.borrow_mut().push(text.clone());
+            return;
+        }
         let ComposerEdit::Set { text } = edit else {
             panic!("only restoration is allowed")
         };
@@ -81,6 +103,14 @@ pub fn view_text(node: &Node) -> String {
 }
 
 impl Desktop {
+    pub fn command_enabled(&self, name: &str) -> bool {
+        *self
+            .enabled
+            .borrow()
+            .get(name)
+            .expect("command not configured")
+    }
+
     pub fn open(&self, registry: &Registered, key: &str, name: &str) {
         let (_, run) = registry
             .layers()

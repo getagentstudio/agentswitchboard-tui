@@ -1,0 +1,308 @@
+use super::*;
+use agentstudio_gateway_contract::{
+    observation_records::{Cursor, OrderedRecord, SessionObservation, TranscriptEvent},
+    session_command_wire::SessionCommandOutcome,
+};
+#[tokio::test]
+async fn only_named_interrupts_can_stop_the_observed_turn() {
+    let (transport, backend) = setup();
+    open(&transport).await;
+    let mut events = send(&transport, "event", None).await;
+    event(&mut events, "server.connected").await;
+    event(&mut events, "switchboard.turn.changed").await;
+    for verb in ["interrupt", "abort"] {
+        let response = send(
+            &transport,
+            &format!("session/ses_demo/{verb}"),
+            Some(json!({"take_back":true})),
+        )
+        .await;
+        assert_eq!(response.status, 409);
+    }
+    let target = transport.lock().focused.clone().unwrap();
+    transport.interrupt_turn(&target, "turn-stale").await;
+    assert!(backend.commands.lock().unwrap().is_empty());
+    transport.interrupt_turn(&target, "turn-a").await;
+    let commands = backend.commands.lock().unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].request["action"],
+        json!({"kind":"interruptTurn","targetTurnId":"turn-a"})
+    );
+}
+
+async fn action(
+    t: &SwitchboardTransport,
+    method: &'static str,
+    path: &str,
+    body: Value,
+) -> (u16, Value) {
+    let response = t
+        .send(Request {
+            url: Url::parse(&format!(
+                "http://switchboard.invalid/api/session/ses_demo{path}"
+            ))
+            .unwrap(),
+            method,
+            headers: vec![],
+            body: (!body.is_null()).then(|| body.to_string().into()),
+        })
+        .await
+        .unwrap();
+    let status = response.status;
+    let bytes = response.bytes().await.unwrap();
+    (
+        status,
+        if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        },
+    )
+}
+
+async fn ready(kind: &'static str, ending: Value) -> (SwitchboardTransport, Arc<Backend>) {
+    let (t, b) = setup_with_backend(Backend {
+        expected_action: Some(kind),
+        extra_sessions: 1,
+        command_reply: Some((
+            SessionCommandOutcome::OnRecord { receipt: 3 },
+            Some(json!({"kind":"answered","ending":ending})),
+        )),
+        ..Default::default()
+    });
+    get(&t, "session").await;
+    assert!(t.open_session("ses_demo").await);
+    get(&t, "session/ses_demo/message").await;
+    (t, b)
+}
+#[tokio::test]
+async fn rewind_always_requests_a_refusal_and_never_changes_history() {
+    let (t, b) = ready(
+        "rewindSession",
+        json!({"kind":"refused","reason":"rewindUnsupported"}),
+    )
+    .await;
+    let before = t.with_projection(|p| p.messages().to_vec()).unwrap();
+    for (method, path) in [
+        ("POST", "/revert/stage"),
+        ("DELETE", "/revert"),
+        ("POST", "/revert/commit"),
+    ] {
+        let (status, body) = action(&t, method, path, Value::Null).await;
+        assert_eq!(status, 409);
+        assert_eq!(body["error"], "RewindUnsupported");
+        assert_eq!(
+            t.with_projection(|p| p.messages().to_vec()).unwrap(),
+            before
+        );
+    }
+    let commands = b.commands.lock().unwrap();
+    assert_eq!(commands.len(), 3);
+    assert!(
+        commands
+            .iter()
+            .all(|c| c.request["action"] == json!({"kind":"rewindSession"}))
+    );
+}
+
+#[tokio::test]
+async fn rename_and_fork_only_publish_confirmed_results() {
+    let (t, b) = ready(
+        "renameSession",
+        json!({"kind":"renamed","title":"confirmed\u{202e}"}),
+    )
+    .await;
+    assert_eq!(action(&t, "PATCH", "", json!({"title":"  "})).await.0, 400);
+    assert!(b.commands.lock().unwrap().is_empty());
+    assert_eq!(
+        action(&t, "PATCH", "", json!({"title":"request"})).await.0,
+        204
+    );
+    assert_eq!(
+        get(&t, "session/ses_demo").await["data"]["title"],
+        "confirmed"
+    );
+    let (t, b) = ready(
+        "forkSession",
+        json!({"kind":"refused","reason":"forkUnsupported"}),
+    )
+    .await;
+    let (status, reply) = action(&t, "POST", "/fork", json!({"cut_item_id":"user-item"})).await;
+    assert_eq!(status, 409);
+    assert_eq!(reply["error"], "ForkUnsupported");
+    assert_eq!(
+        b.commands.lock().unwrap()[0].request["action"]["cutItemId"],
+        "user-item"
+    );
+    let (t, _) = ready(
+        "forkSession",
+        json!({"kind":"forked","child":{"sessionId":"ses_1"}}),
+    )
+    .await;
+    let (status, reply) = action(&t, "POST", "/fork", json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(reply["data"]["id"], "ses_1");
+    assert!(t.open_session("ses_1").await);
+    assert!(t.with_projection(|_| ()).is_none());
+}
+
+fn observation(sequence: u64, event: TranscriptEvent) -> SessionObservation {
+    SessionObservation::Live {
+        cursor: Cursor { epoch: 1, sequence },
+        record: OrderedRecord { sequence, event },
+    }
+}
+#[tokio::test]
+async fn follow_notices_update_title_and_inbox_without_placing_messages() {
+    let (t, b) = setup();
+    open(&t).await;
+    let queue=serde_json::from_value(json!({"kind":"queueSnapshot","paused":"restart","entries":[{
+        "entryId":"01900000-0000-7000-8000-000000000001","version":7,"order":1,"state":"paused","preview":"hi\u{1b}]52;c;abc\u{7}"
+    }]})).unwrap();
+    *b.observation.lock().unwrap() = Some(
+        futures_util::stream::iter([
+            Ok(observation(1, queue)),
+            Ok(observation(
+                2,
+                TranscriptEvent::TitleChanged {
+                    title: "new\u{1b}[2J title".into(),
+                },
+            )),
+        ])
+        .chain(futures_util::stream::pending())
+        .boxed(),
+    );
+    let mut stream = send(&t, "event", None).await;
+    event(&mut stream, "server.connected").await;
+    let title = event(&mut stream, "session.renamed").await;
+    assert_eq!(title["data"]["title"], "new title");
+    assert_eq!(
+        get(&t, "session/ses_demo").await["data"]["title"],
+        "new title"
+    );
+    let inbox = get(&t, "session/ses_demo/inbox").await;
+    assert_eq!(inbox["data"][0]["preview"], "hi");
+    assert_eq!(inbox["data"][0]["version"], 7);
+    assert_eq!(inbox["paused"], "restart");
+    assert_eq!(t.with_projection(|p| p.messages().len()), Some(0));
+}
+
+fn project_queue(t: &SwitchboardTransport, id: &str, paused: Option<&str>) {
+    let state = if paused.is_some() { "paused" } else { "queued" };
+    let queue = serde_json::from_value(json!({
+        "kind":"queueSnapshot","paused":paused,"entries":[{
+            "entryId":id,"version":7,"order":1,"state":state,"preview":"preview"
+        }]
+    }))
+    .unwrap();
+    let mut screen = t.lock();
+    let generation = screen.generation;
+    screen
+        .attachment
+        .as_mut()
+        .unwrap()
+        .projection
+        .apply_observation(generation, observation(1, queue))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn resume_accepts_remote_pauses_but_never_bypasses_an_explicit_authority_block() {
+    let id = "01900000-0000-7000-8000-000000000001";
+    for (paused, allowed) in [
+        (None, false),
+        (Some("authorityUnavailable"), false),
+        (Some("userInterrupt"), true),
+        (Some("unspecified"), true),
+    ] {
+        let (transport, backend) = ready(
+            "resumeQueue",
+            json!({"kind":"queueChanged","change":{"kind":"resumed"}}),
+        )
+        .await;
+        project_queue(&transport, id, paused);
+        let (status, reply) = action(
+            &transport,
+            "PATCH",
+            &format!("/inbox/{id}:7"),
+            json!({"action":"resume"}),
+        )
+        .await;
+
+        let commands = backend.commands.lock().unwrap();
+        if allowed {
+            assert_eq!(status, 204, "{paused:?}");
+            assert_eq!(commands.len(), 1);
+            assert_eq!(commands[0].request["action"], json!({"kind":"resumeQueue"}));
+        } else {
+            assert_eq!(status, 409, "{paused:?}");
+            assert_eq!(reply["error"], "Queue resume unavailable");
+            assert!(commands.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn queue_commands_bind_the_selected_version_and_never_edit_a_snapshot_locally() {
+    let id = "01900000-0000-7000-8000-000000000001";
+    for (command, verb, change) in [
+        ("sendQueuedNow", "send_now", "released"),
+        ("deleteQueued", "delete", "deleted"),
+        ("pullBackQueued", "pull_back", "pulledBack"),
+        ("resumeQueue", "resume", "resumed"),
+        ("pullBackQueued", "pull_back", "beingDelivered"),
+        ("deleteQueued", "delete", "alreadyPlaced"),
+    ] {
+        let refused = matches!(change, "beingDelivered" | "alreadyPlaced");
+        let ending = if refused {
+            json!({"kind":change})
+        } else {
+            json!({"kind":"queueChanged","change":{"kind":change,"parts":[{"kind":"text","text":"full draft"}]}})
+        };
+        let (t, b) = ready(command, ending).await;
+        project_queue(&t, id, Some("restart"));
+        let method = if verb == "delete" { "DELETE" } else { "PATCH" };
+        let body = if verb == "delete" {
+            Value::Null
+        } else {
+            json!({"action":verb})
+        };
+        assert_eq!(
+            action(&t, method, &format!("/inbox/{id}:6"), body.clone())
+                .await
+                .0,
+            409
+        );
+        assert!(b.commands.lock().unwrap().is_empty());
+        let (status, reply) = action(&t, method, &format!("/inbox/{id}:7"), body).await;
+        if refused {
+            assert_eq!(status, 409);
+            assert_eq!(
+                reply["error"],
+                if change == "beingDelivered" {
+                    "BeingDelivered"
+                } else {
+                    "AlreadyPlaced"
+                }
+            );
+            assert!(reply.get("data").is_none());
+        } else if verb == "pull_back" {
+            assert_eq!(status, 200);
+            assert_eq!(reply["data"]["text"], "full draft");
+        } else {
+            assert_eq!(status, 204)
+        }
+        let commands = b.commands.lock().unwrap();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(
+            commands[0].request["action"],
+            if verb == "resume" {
+                json!({"kind":"resumeQueue"})
+            } else {
+                json!({"kind":command,"targetRequestId":id,"expectedVersion":7})
+            }
+        );
+        assert_eq!(t.with_projection(|p| p.waiting_prompts().len()), Some(1));
+    }
+}
