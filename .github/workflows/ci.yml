@@ -145,6 +145,8 @@ jobs:
           no-cache: true
       - name: Install vendored OpenCode dependencies
         run: bun install --cwd vendors/opencode --frozen-lockfile
+      - name: Install root verification dependencies
+        run: bun install --frozen-lockfile
       - name: Generated contract matches schemas
         run: bun run packages/agentstudio-gateway-client/scripts/generate-contract.ts --check
       # stage1-promoted-probes.test.ts builds and launches the real agentstudio-gateway with plain
