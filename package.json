@@ -1,6 +1,7 @@
 {
   "name": "agentswitchboard-tui",
   "private": true,
+  "author": "Shravan Sunder, doing business as AskLuna",
   "type": "module",
   "dependencies": {
     "@wterm/core": "0.6.1",

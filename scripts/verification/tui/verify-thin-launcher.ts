@@ -1,3 +1,4 @@
+import { cargoArgs } from "../cargo-command.ts";
 import {
   buildSignedUi,
   buildSignedRelay,
@@ -203,19 +204,21 @@ async function run(output: string): Promise<void> {
   const release = join(bin, "release");
   mkdirSync(release, { mode: 0o700 });
   const gateway = join(release, "agentstudio-gateway");
-  command("cargo", [
-    "gc",
-    "build",
-    "--release",
-    "--locked",
-    "--no-default-features",
-    "-p",
-    "agentstudio-gateway",
-    "--bin",
-    "agentstudio-gateway",
-    "--example",
-    "launcher_policy",
-  ]);
+  command(
+    "cargo",
+    cargoArgs([
+      "build",
+      "--release",
+      "--locked",
+      "--no-default-features",
+      "-p",
+      "agentstudio-gateway",
+      "--bin",
+      "agentstudio-gateway",
+      "--example",
+      "launcher_policy",
+    ]),
+  );
   copyFileSync(join(rootTarget, "release/agentstudio-gateway"), gateway);
   const gatewayPin = sign(gateway, identity, "dev.shravansunder.agentstudio-gateway");
   const releaseUi = buildSignedUi(release, identity);
@@ -226,7 +229,7 @@ async function run(output: string): Promise<void> {
     AGSTUI_UI_CDHASH: releaseUi.hash,
     RUSTFLAGS: "-C link-arg=-Wl,-dead_strip_dylibs",
   };
-  command("cargo", ["gc", "build", "-p", "agstui-launcher", "--release", "--locked"], {
+  command("cargo", cargoArgs(["build", "-p", "agstui-launcher", "--release", "--locked"]), {
     env: releaseEnv,
   });
   copyFileSync(join(rootTarget, "release/agstui"), launcher);
@@ -249,7 +252,7 @@ async function run(output: string): Promise<void> {
   observed.push("release LauncherOnly accepts signed agstui and rejects test relay and UI");
 
   // Keep the PTY controls on a separate launcher pinned to their instrumented sibling.
-  command("cargo", ["gc", "build", "--locked", "-p", "local-peer-auth", "--release"]);
+  command("cargo", cargoArgs(["build", "--locked", "-p", "local-peer-auth", "--release"]));
   const buildStub = (source: string): void => {
     command(
       "rustc",
@@ -283,7 +286,7 @@ async function run(output: string): Promise<void> {
   };
   delete env.AGSTUI_GATEWAY_CDHASH;
   const pinLauncher = (hash: string): string => {
-    command("cargo", ["gc", "build", "-p", "agstui-launcher", "--release", "--locked"], {
+    command("cargo", cargoArgs(["build", "-p", "agstui-launcher", "--release", "--locked"]), {
       env: { ...env, AGSTUI_UI_CDHASH: hash },
     });
     copyFileSync(join(target, "release", "agstui"), file);
@@ -338,8 +341,7 @@ async function run(output: string): Promise<void> {
   }
   const tests = command(
     "cargo",
-    [
-      "gc",
+    cargoArgs([
       "nextest",
       "run",
       "-p",
@@ -351,7 +353,7 @@ async function run(output: string): Promise<void> {
       "never",
       "--no-tests",
       "fail",
-    ],
+    ]),
     { env: { ...process.env, NEXTEST_HIDE_PROGRESS_BAR: "1" } },
   );
   const log = tests.stdout + tests.stderr;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { cargoArgs } from "../cargo-command.ts";
 
 export const rootTarget = process.env.CARGO_TARGET_DIR ?? "target";
 const team = "974QD84WVC";
@@ -74,8 +75,7 @@ export function buildSignedUi(
   const target = resolve(process.env.CARGO_TARGET_DIR ?? "ui-rs/target");
   command(
     "cargo",
-    [
-      "gc",
+    cargoArgs([
       "build",
       "--manifest-path",
       "ui-rs/Cargo.toml",
@@ -85,7 +85,7 @@ export function buildSignedUi(
       "agstui-native-ui",
       "--bin",
       "agstui-ui",
-    ],
+    ]),
     { env: { ...process.env, OPENTUI_LIB_DIR: library, CARGO_TARGET_DIR: target } },
   );
   copyFileSync(join(target, "release", "agstui-ui"), path);
@@ -105,15 +105,17 @@ export function buildSignedRelay(
   dir: string,
   identity: string,
 ): { readonly path: string; readonly hash: string } {
-  command("cargo", [
-    "gc",
-    "build",
-    "--locked",
-    "-p",
-    "agentstudio-gateway",
-    "--example",
-    "fixture_relay",
-  ]);
+  command(
+    "cargo",
+    cargoArgs([
+      "build",
+      "--locked",
+      "-p",
+      "agentstudio-gateway",
+      "--example",
+      "fixture_relay",
+    ]),
+  );
   const path = join(dir, "fixture-relay");
   copyFileSync(join(rootTarget, "debug/examples/fixture_relay"), path);
   chmodSync(path, 0o700);

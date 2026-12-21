@@ -16,6 +16,7 @@ import {
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import { cargoArgs } from "../cargo-command.ts";
 import {
   buildSignedRelay,
   buildSignedUi,
@@ -186,16 +187,18 @@ function run(output: string): void {
     [gateway, ["--no-default-features"]],
     [staged, ["--features", "staged-authority"]],
   ] as const) {
-    command("cargo", [
-      "gc",
-      "build",
-      "-p",
-      "agentstudio-gateway",
-      "--locked",
-      "--bin",
-      "agentstudio-gateway",
-      ...flags,
-    ]);
+    command(
+      "cargo",
+      cargoArgs([
+        "build",
+        "-p",
+        "agentstudio-gateway",
+        "--locked",
+        "--bin",
+        "agentstudio-gateway",
+        ...flags,
+      ]),
+    );
     copyFileSync(join(rootTarget, "debug/agentstudio-gateway"), path);
     sign(path, identity, "dev.shravansunder.agentstudio-gateway.debug");
   }
@@ -249,8 +252,7 @@ function run(output: string): void {
   };
   const result = command(
     "cargo",
-    [
-      "gc",
+    cargoArgs([
       "nextest",
       "run",
       "--locked",
@@ -263,7 +265,7 @@ function run(output: string): void {
       "--no-tests",
       "fail",
       "signed_launcher_picker_chain",
-    ],
+    ]),
     { env },
   );
   for (const artifact of artifacts)
