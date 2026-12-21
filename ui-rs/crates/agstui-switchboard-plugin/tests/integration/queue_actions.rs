@@ -1,18 +1,28 @@
 use super::plugin_host::Desktop;
-use agentstudio_gateway_contract::observation_records::QueuePauseReason;
+use agentstudio_gateway_contract::{
+    observation_records::QueuePauseReason,
+    session_command_wire::{
+        SessionCommandOutcome as Outcome, SessionCommandResult, UnknownCommandCause,
+    },
+    session_contract::SessionRef,
+    session_focus_wire::SessionFocusResult,
+};
+use agstui_driving_core::{
+    CommandReplyOrigin as Origin, DriveEffect, DriveEvent, DrivingCore, ValidatedCommandRequest,
+};
 use agstui_switchboard_plugin::{
-    ActiveSession, PluginHandle, ScreenSnapshot, SwitchboardPluginState, plugin, with_bound_state,
+    ActiveSession, PluginAction, PluginHandle, ScreenSnapshot, SwitchboardPluginState, plugin,
+    with_bound_state,
 };
 use opencode_plugin_abi::{Click, Node, Registered, Render, RequestId, interact::Handled};
-use serde_json::json;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex, mpsc};
 
 const ENTRY_ID: &str = "01900000-0000-7000-8000-000000000001";
 
-fn queue_screen(paused: Option<QueuePauseReason>) -> (Desktop, Registered) {
-    let host = Desktop::default();
-    host.fetches.replace(Some(vec![]));
+fn queued_session(paused: Option<QueuePauseReason>) -> ActiveSession {
     let state = if paused.is_some() { "paused" } else { "queued" };
-    let session = ActiveSession {
+    ActiveSession {
         target: serde_json::from_value(json!({
             "sessionId":"ses_demo", "endpoint":{"serviceId":ENTRY_ID,"endpointId":"codex-local"}
         }))
@@ -30,7 +40,13 @@ fn queue_screen(paused: Option<QueuePauseReason>) -> (Desktop, Registered) {
             }))
             .unwrap(),
         ],
-    };
+    }
+}
+
+fn queue_screen(paused: Option<QueuePauseReason>) -> (Desktop, Registered) {
+    let host = Desktop::default();
+    host.fetches.replace(Some(vec![]));
+    let session = queued_session(paused);
     let handle = PluginHandle::new(SwitchboardPluginState::new(
         move || ScreenSnapshot {
             active: Some(session.clone()),
@@ -158,4 +174,228 @@ fn restart_bar_and_pull_back_wait_for_confirmation_and_restore_only_once() {
         Some(json!({"action":"resume"}))
     );
     registry.dispose(Some(&host));
+}
+
+const PULL_ID: &str = "01900000-0000-7000-8000-000000000002";
+
+fn focus(core: &mut DrivingCore, target: SessionRef) {
+    let effects = core.apply(DriveEvent::FocusSession { target });
+    let [DriveEffect::FocusSession { arguments, .. }] = effects.as_slice() else {
+        panic!("expected one focus request");
+    };
+    core.apply(DriveEvent::FocusAnswered {
+        switch_number: arguments.switch_number,
+        result: Ok(SessionFocusResult {
+            accepted: true,
+            current_switch_number: arguments.switch_number,
+        }),
+    });
+}
+
+// The host holds the fetch reply so the test can deliver it on either side of a wake.
+struct PendingPullBack {
+    host: Desktop,
+    registry: Registered,
+    core: Arc<Mutex<DrivingCore>>,
+    owner: SessionRef,
+    actions: mpsc::Receiver<PluginAction>,
+}
+
+impl PendingPullBack {
+    fn submit() -> Self {
+        let host = Desktop::default();
+        host.fetches.replace(Some(vec![]));
+        let session = queued_session(None);
+        let owner = session.target.clone();
+        let mut driving = DrivingCore::new();
+        focus(&mut driving, owner.clone());
+        let core = Arc::new(Mutex::new(driving));
+        let reader = core.clone();
+        let (tx, actions) = mpsc::channel();
+        let handle = PluginHandle::new(SwitchboardPluginState::new(
+            move || {
+                let mut screen = ScreenSnapshot::from_core(&reader.lock().unwrap());
+                if let Some(active) = &mut screen.active
+                    && active.target == session.target
+                    && active.commands.is_empty()
+                {
+                    active.waiting_prompts.clone_from(&session.waiting_prompts);
+                }
+                screen
+            },
+            move |action| tx.send(action).unwrap(),
+        ));
+        let mut registry = Registered::new(plugin().id, None);
+        with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
+        assert_eq!(
+            host.command(&registry, "switchboard.queue_pull_back"),
+            Handled::Consume
+        );
+        {
+            let fetches = host.fetches.borrow();
+            let [fetch] = fetches.as_deref().unwrap() else {
+                panic!("expected one pull-back")
+            };
+            assert_eq!(fetch.method, "PATCH");
+            assert_eq!(
+                fetch.path,
+                format!("/api/session/ses_demo/inbox/{ENTRY_ID}:7")
+            );
+            assert_eq!(fetch.body, Some(json!({"action":"pull_back"})));
+        }
+        let request = ValidatedCommandRequest::parse(
+            json!({
+                "requestId": PULL_ID, "action": {
+                    "kind":"pullBackQueued","targetRequestId":ENTRY_ID,"expectedVersion":7
+                }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .unwrap();
+        let effects = core.lock().unwrap().apply(DriveEvent::SubmitSessionAction {
+            target: owner.clone(),
+            request,
+        });
+        assert!(matches!(
+            effects.as_slice(),
+            [DriveEffect::SubmitCommand { .. }]
+        ));
+        Self {
+            host,
+            registry,
+            core,
+            owner,
+            actions,
+        }
+    }
+
+    fn confirm(&self, origin: Origin) {
+        self.core
+            .lock()
+            .unwrap()
+            .apply(DriveEvent::CommandAnswered {
+                target: self.owner.clone(),
+                origin,
+                result: SessionCommandResult {
+                    command_id: PULL_ID.into(),
+                    outcome: Outcome::OnRecord { receipt: 7 },
+                    returned_text: None,
+                    router_reply: Some(json!({"ending":{"kind":"queueChanged","change":{
+                        "kind":"pulledBack","parts":[
+                            {"kind":"text","text":"full "},{"kind":"text","text":"draft\u{1b}[2J"}
+                        ]
+                    }}})),
+                },
+            });
+    }
+
+    fn reply(&self, result: Result<Value, String>) {
+        for reply in self.registry.replies() {
+            reply(&self.host, RequestId(1), result.clone());
+        }
+    }
+
+    fn wake(&self) {
+        self.host.wake(&self.registry);
+    }
+}
+
+#[test]
+fn pull_back_after_focus_switch_restores_only_on_return_to_its_owner() {
+    let mut pull = PendingPullBack::submit();
+    let mut other = pull.owner.clone();
+    other.session_id = "ses_other".into();
+    {
+        let mut core = pull.core.lock().unwrap();
+        core.apply(DriveEvent::SessionDetached {
+            target: pull.owner.clone(),
+        });
+        focus(&mut core, other.clone());
+        assert_eq!(
+            ScreenSnapshot::from_core(&core).active.unwrap().target,
+            other
+        );
+    }
+    pull.confirm(Origin::Submit);
+    pull.reply(Err("Session changed".into()));
+    pull.wake();
+    assert!(pull.host.edits.borrow().is_empty());
+    assert!(!pull.host.command_enabled("switchboard.restore_composer"));
+
+    focus(&mut pull.core.lock().unwrap(), pull.owner.clone());
+    pull.wake();
+    assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+    pull.wake();
+    assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+    assert!(pull.host.command_enabled("switchboard.restore_composer"));
+    assert_eq!(
+        pull.host
+            .command(&pull.registry, "switchboard.restore_composer"),
+        Handled::Consume
+    );
+    assert_eq!(pull.host.composer.borrow().as_deref(), Some("full draft"));
+    assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+    pull.registry.dispose(Some(&pull.host));
+}
+
+#[test]
+fn unknown_pull_back_restores_once_after_check_status_confirms_it() {
+    let mut pull = PendingPullBack::submit();
+    pull.core
+        .lock()
+        .unwrap()
+        .apply(DriveEvent::CommandAnswered {
+            target: pull.owner.clone(),
+            origin: Origin::Submit,
+            result: SessionCommandResult {
+                command_id: PULL_ID.into(),
+                outcome: Outcome::Unknown {
+                    cause: UnknownCommandCause::LinkDropped,
+                },
+                router_reply: None,
+                returned_text: None,
+            },
+        });
+    pull.wake();
+    assert!(pull.host.edits.borrow().is_empty());
+    assert!(!pull.host.command_enabled("switchboard.restore_composer"));
+    assert_eq!(
+        pull.host
+            .command(&pull.registry, "switchboard.check_status"),
+        Handled::Consume
+    );
+    let PluginAction::CheckCommandStatus(args) = pull.actions.try_recv().unwrap() else {
+        panic!("expected a status check");
+    };
+    assert_eq!(args.target, pull.owner);
+    assert_eq!(args.command_id, PULL_ID);
+    pull.confirm(Origin::StatusCheck);
+    pull.wake();
+    assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+    pull.wake();
+    assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+    assert_eq!(pull.host.fetches.borrow().as_ref().unwrap().len(), 1);
+    assert!(pull.actions.try_recv().is_err());
+    pull.registry.dispose(Some(&pull.host));
+}
+
+#[test]
+fn pull_back_fetch_and_wake_share_one_insertion_in_either_order() {
+    for wake_first in [true, false] {
+        let mut pull = PendingPullBack::submit();
+        pull.confirm(Origin::Submit);
+        if wake_first {
+            pull.wake();
+            assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+        }
+        pull.reply(Ok(
+            json!({"data":{"command_id":PULL_ID, "text":"full draft"}}),
+        ));
+        assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+        pull.wake();
+        assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+        pull.registry.dispose(Some(&pull.host));
+    }
 }

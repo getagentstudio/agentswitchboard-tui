@@ -55,7 +55,25 @@ fn pollable(lifecycle: &Life) -> bool {
     )
 }
 
+pub(crate) fn confirmed_pulled_back(command: &TrackedCommand) -> Option<(&str, &str)> {
+    if command.kind != CommandKind::SessionAction
+        || !matches!(command.lifecycle, Life::Wire(Outcome::OnRecord { .. }))
+    {
+        return None;
+    }
+    let ending = command.router_reply.as_ref()?.get("ending")?;
+    if ending.get("kind")?.as_str()? != "queueChanged"
+        || ending.pointer("/change/kind")?.as_str()? != "pulledBack"
+    {
+        return None;
+    }
+    Some((&command.command_id, command.returned_text.as_deref()?))
+}
+
 fn recoverable(command: &TrackedCommand) -> Option<&str> {
+    if let Some((_, text)) = confirmed_pulled_back(command) {
+        return Some(text);
+    }
     if command.kind != CommandKind::Prompt {
         return None;
     }
@@ -103,7 +121,7 @@ pub(crate) fn interrupt_turn(active: &ActiveSession) -> Option<&str> {
 struct Controls<'a> {
     active: &'a ActiveSession,
     turn: Option<&'a str>,
-    restore: Option<&'a str>,
+    restore: Option<(CommandKind, &'a str)>,
     reconnect: bool,
 }
 
@@ -119,7 +137,11 @@ impl<'a> Controls<'a> {
                         .as_ref()
                         .is_some_and(|(t, turn)| *t == active.target && turn == id)
             }),
-            restore: active.commands.iter().rev().find_map(recoverable),
+            restore: active
+                .commands
+                .iter()
+                .rev()
+                .find_map(|command| recoverable(command).map(|text| (command.kind, text))),
             reconnect: ui.reconnect.as_ref() == Some(&active.target),
         }
     }
@@ -208,8 +230,15 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
             }
         }
         RESTORE => {
-            if let Some(text) = controls.restore {
-                host.edit_composer(ComposerEdit::Set { text: text.into() });
+            if let Some((kind, text)) = controls.restore {
+                let text = if kind == CommandKind::SessionAction {
+                    agstui_projection::SanitizedText::sanitize(text)
+                        .as_str()
+                        .to_owned()
+                } else {
+                    text.to_owned()
+                };
+                host.edit_composer(ComposerEdit::Set { text });
             }
         }
         LATEST => state.send(PluginAction::JumpLatest(active.target)),

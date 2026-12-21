@@ -146,6 +146,7 @@ pub(crate) enum SearchState {
 
 #[derive(Default)]
 pub(crate) struct Interaction {
+    pub(crate) restored_pull_backs: std::collections::BTreeSet<String>,
     pub query: String,
     pub search: SearchState,
     pub generation: u64,

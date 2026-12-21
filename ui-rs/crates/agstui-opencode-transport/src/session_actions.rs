@@ -241,7 +241,7 @@ impl SwitchboardTransport {
             (target, expected, effect, state.generation)
         };
         let result = self
-            .submit_effect(target.clone(), command_id, effect)
+            .submit_effect(target.clone(), command_id.clone(), effect)
             .await?;
         if !matches!(result.outcome, SessionCommandOutcome::OnRecord { .. }) {
             return Err(unconfirmed());
@@ -292,7 +292,7 @@ impl SwitchboardTransport {
             Some("forked") if matches!(expected, Expected::Forked) => {
                 self.fork_reply(&target, ending).await
             }
-            Some("queueChanged") => queue_reply(expected, ending),
+            Some("queueChanged") => queue_reply(expected, &command_id, ending),
             _ => Err(unconfirmed()),
         }
     }
@@ -313,7 +313,7 @@ impl SwitchboardTransport {
     }
 }
 
-fn queue_reply(expected: Expected, ending: &Value) -> Reply {
+fn queue_reply(expected: Expected, command_id: &str, ending: &Value) -> Reply {
     let change = ending.pointer("/change/kind").and_then(Value::as_str);
     match (expected, change) {
         (Expected::Queue(QueueAction::SendNow), Some("released"))
@@ -340,7 +340,7 @@ fn queue_reply(expected: Expected, ending: &Value) -> Reply {
             }
             Ok(json_response(
                 200,
-                json!({"data":{"text":SanitizedText::sanitize(&text).as_str()}}),
+                json!({"data":{"command_id":command_id, "text":SanitizedText::sanitize(&text).as_str()}}),
             ))
         }
         _ => Err(unconfirmed()),

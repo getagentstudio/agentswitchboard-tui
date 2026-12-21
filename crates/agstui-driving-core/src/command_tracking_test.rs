@@ -475,3 +475,71 @@ fn premature_status_reply_cannot_settle_a_submitting_command() {
     });
     assert_eq!(core.commands()["p"], before);
 }
+
+#[test]
+fn confirmed_pull_back_retains_only_complete_text_on_submit_or_status_check() {
+    let id = "01900000-0000-7000-8000-000000000002";
+    let request = ValidatedCommandRequest::parse(
+        json!({"requestId":id,"action":{
+            "kind":"pullBackQueued","targetRequestId":"01900000-0000-7000-8000-000000000001",
+            "expectedVersion":7
+        }})
+        .as_object()
+        .unwrap()
+        .clone(),
+    )
+    .unwrap();
+    for origin in [Origin::Submit, Origin::StatusCheck] {
+        for (parts, expected) in [
+            (json!([]), None),
+            (json!([{"kind":"text","text":""}]), None),
+            (
+                json!([{"kind":"text","text":"partial"},{"kind":"byReference","preview":"rest"}]),
+                None,
+            ),
+            (json!([{"kind":"text","text":42}]), None),
+            (
+                json!([{"kind":"text","text":"first "},{"kind":"text","text":"second\n"}]),
+                Some("first second\n"),
+            ),
+        ] {
+            let mut core = DrivingCore::new();
+            core.apply(Event::SubmitSessionAction {
+                target: target(),
+                request: request.clone(),
+            });
+            if origin == Origin::StatusCheck {
+                core.apply(Event::CommandAnswered {
+                    target: target(),
+                    origin: Origin::Submit,
+                    result: result(
+                        id,
+                        Outcome::Unknown {
+                            cause: UnknownCommandCause::LinkDropped,
+                        },
+                    ),
+                });
+                assert!(core.commands()[id].returned_text.is_none());
+                assert!(matches!(core.apply(poll()).as_slice(),
+                    [Effect::CheckCommandStatus { arguments, .. }] if arguments.command_id == id));
+            }
+            let mut reply = result(id, Outcome::OnRecord { receipt: 9 });
+            reply.router_reply = Some(json!({"ending":{
+                "kind":"queueChanged","change":{"kind":"pulledBack","parts":parts}
+            }}));
+            core.apply(Event::CommandAnswered {
+                target: target(),
+                origin,
+                result: reply,
+            });
+
+            let command = &core.commands()[id];
+            assert_eq!(command.kind, crate::CommandKind::SessionAction);
+            assert_eq!(
+                command.returned_text.as_deref(),
+                expected,
+                "{origin:?} {parts}"
+            );
+        }
+    }
+}

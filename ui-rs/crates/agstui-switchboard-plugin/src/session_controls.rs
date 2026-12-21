@@ -1,4 +1,4 @@
-use crate::{ActiveSession, PluginHandle};
+use crate::{ActiveSession, PluginHandle, driving_status_surface::confirmed_pulled_back};
 use agentstudio_gateway_contract::observation_records::{QueuePauseReason, WaitingPromptSummary};
 use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
@@ -106,6 +106,29 @@ fn still_active(handle: &PluginHandle, active: &ActiveSession) -> bool {
         .snapshot()
         .active
         .is_some_and(|a| a.target == active.target)
+}
+
+// The reply and the command-book wake can arrive in either order. Release
+// the interaction lock before the host handles the edit.
+fn claim_pull_back(handle: &PluginHandle, command_id: &str) -> bool {
+    handle
+        .state()
+        .interaction()
+        .restored_pull_backs
+        .insert(command_id.to_owned())
+}
+
+fn restore_pending_pull_backs(host: &dyn Host, handle: &PluginHandle) {
+    let Some(active) = handle.state().snapshot().active else {
+        return;
+    };
+    for (id, text) in active.commands.iter().filter_map(confirmed_pulled_back) {
+        if claim_pull_back(handle, id) {
+            host.edit_composer(ComposerEdit::Insert {
+                text: SanitizedText::sanitize(text).as_str().into(),
+            });
+        }
+    }
 }
 
 async fn request(cx: &Cx, active: &ActiveSession, name: &str, title: &str) -> Option<Fetch> {
@@ -223,7 +246,10 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                         ))
                     }
                     Ok(value) if name == PULL => {
-                        if let Some(text) = value.pointer("/data/text").and_then(|s| s.as_str()) {
+                        let command_id = value.pointer("/data/command_id").and_then(|s| s.as_str());
+                        if let Some(text) = value.pointer("/data/text").and_then(|s| s.as_str())
+                            && command_id.is_none_or(|id| claim_pull_back(&source, id))
+                        {
                             host.edit_composer(ComposerEdit::Insert { text: text.into() });
                         }
                     }
@@ -264,5 +290,8 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         }
     });
     update(setup.host(), &handle);
-    setup.on_wake(move |host| update(host, &handle));
+    setup.on_wake(move |host| {
+        update(host, &handle);
+        restore_pending_pull_backs(host, &handle);
+    });
 }
