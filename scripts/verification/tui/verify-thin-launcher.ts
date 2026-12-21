@@ -1,3 +1,4 @@
+import { cargoArgs } from "../cargo-command.ts";
 import { buildSignedUi, buildSignedRelay, command, sign } from "./launcher-artifacts.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -167,19 +168,21 @@ async function run(output: string): Promise<void> {
   const release = join(bin, "release");
   mkdirSync(release, { mode: 0o700 });
   const gateway = join(release, "agentstudio-gateway");
-  command("cargo", [
-    "gc",
-    "build",
-    "--release",
-    "--locked",
-    "--no-default-features",
-    "-p",
-    "agentstudio-gateway",
-    "--bin",
-    "agentstudio-gateway",
-    "--example",
-    "launcher_policy",
-  ]);
+  command(
+    "cargo",
+    cargoArgs([
+      "build",
+      "--release",
+      "--locked",
+      "--no-default-features",
+      "-p",
+      "agentstudio-gateway",
+      "--bin",
+      "agentstudio-gateway",
+      "--example",
+      "launcher_policy",
+    ]),
+  );
   copyFileSync("target/release/agentstudio-gateway", gateway);
   const gatewayPin = sign(gateway, identity, "dev.shravansunder.agentstudio-gateway");
   const releaseUi = buildSignedUi(release, identity);
@@ -190,7 +193,7 @@ async function run(output: string): Promise<void> {
     AGSTUI_UI_CDHASH: releaseUi.hash,
     RUSTFLAGS: "-C link-arg=-Wl,-dead_strip_dylibs",
   };
-  command("cargo", ["gc", "build", "-p", "agstui-launcher", "--release", "--locked"], { env: releaseEnv });
+  command("cargo", cargoArgs(["build", "-p", "agstui-launcher", "--release", "--locked"]), { env: releaseEnv });
   copyFileSync("target/release/agstui", launcher);
   command("strip", ["-x", launcher]);
   const launcherHash = sign(launcher, identity, launcherId);
@@ -226,7 +229,7 @@ async function run(output: string): Promise<void> {
     RUSTFLAGS: "-C link-arg=-Wl,-dead_strip_dylibs",
   };
   delete env.AGSTUI_GATEWAY_CDHASH;
-  command("cargo", ["gc", "build", "-p", "agstui-launcher", "--release", "--locked"], { env });
+  command("cargo", cargoArgs(["build", "-p", "agstui-launcher", "--release", "--locked"]), { env });
   copyFileSync(join(target, "release", "agstui"), file);
   command("strip", ["-x", file]);
   evidence.cdhash = sign(file, identity, launcherId);
@@ -260,8 +263,7 @@ async function run(output: string): Promise<void> {
   }
   const tests = command(
     "cargo",
-    [
-      "gc",
+    cargoArgs([
       "nextest",
       "run",
       "-p",
@@ -273,7 +275,7 @@ async function run(output: string): Promise<void> {
       "never",
       "--no-tests",
       "fail",
-    ],
+    ]),
     { env: { ...process.env, NEXTEST_HIDE_PROGRESS_BAR: "1" } },
   );
   const log = tests.stdout + tests.stderr;

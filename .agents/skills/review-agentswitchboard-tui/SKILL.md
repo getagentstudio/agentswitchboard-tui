@@ -27,8 +27,8 @@ Every reviewer (Claude, OpenAI, Gemini or human) must load the full rubric from 
 4. **Open the source on `<target>`** for every check you apply. A path, crate, script or literal named here must still exist; if it moved, follow it; if it is gone, report a stale criterion.
 5. **Run or audit the automated checks** through `sunstack-review-checks` (or, on combined policy + Rust edits, the trusted-base receipt `REVIEW.md` describes). Every nudge or unevaluated piece gets a decision.
 6. **Audit proof against the claim** with the reference: every tier of the pyramid accounted for, Hegel campaign reachability through `ReachTracker`, the 12 `hegel-review` checks (H1–H12), observed red and green restore for each changed high-risk guard, and three-surface redaction.
-7. **Grade every finding** with `REVIEW.md` severity: repository-relative `path:line` on `<target>`, the rule and its source, the wrong behaviour or exposure, `Blocking` or `Non-blocking`.
-8. **Report checked and unchecked surfaces**, including anything you could not run or open.
+7. **Grade every finding** with `REVIEW.md` severity. Give the repository-relative `path:line` on `<target>`, the rule and its source, the wrong behaviour or exposure, and `Blocking` or `Non-blocking`. Report watch items separately under `Advisory (watch: <ID>)`. They never block merge. A watch item never downgrades a `Blocking` or `Non-blocking` rule. Report both when both apply.
+8. **Report checked and unchecked surfaces**, including anything you could not run or open. Record whether each watch item triggered.
 
 ## Area checklists
 
@@ -61,7 +61,8 @@ Keep the D175 dependency and D130 signing checks until the protected path retire
 | `crates/workspace-architecture-check/src/source_file_policy.rs` | File-size and naming statements in `AGENTS.md`, `REVIEW.md` and this skill |
 | `architecture/module-cycle-baseline.json` | Ratchet statements in `AGENTS.md` and `architecture/README.md` |
 | `scripts/tooling/cargo_debug_signing_runner.sh` | Signing identifiers in `AGENTS.md` |
-| `scripts/verification/tui/**` | Journey rows in `verify-agentswitchboard-tui` (open/draft status preserved) |
+| `scripts/verification/tui/**` | Journey rows in `verify-agentswitchboard-tui` (open/draft status preserved) and `TUI-WTERM-01` in `REVIEW.md` and `references/verification-and-hygiene.md` |
+| `crates/agentstudio-gateway/src/remote/{central_tls,central_person_link,person_link_settings,broker_credential_provider,remote_cli_config}.rs`, `crates/agentstudio-gateway/src/session/gateway_scope.rs`, `crates/agentstudio-router-broker/src/peer_transport.rs`, `crates/agstui-launcher/src/**`, `crates/agentstudio-daemon/src/**` or `.agents/skills/verify-agentswitchboard-tui/references/staging-wss-cutover.md` | Re-check `TUI-WSS-01` and the `draft` or `operable` status of `staging-wss-cutover.md` in `REVIEW.md`, `references/verification-and-hygiene.md` and `verify-agentswitchboard-tui`. |
 
 ## Not this skill's job
 
@@ -71,4 +72,4 @@ Keep the D175 dependency and D130 signing checks until the protected path retire
 
 ## Completion
 
-Done when every changed path is matched to all its routing rows and their checks (or listed as unchecked), every automated nudge or unevaluated item has a disposition, every finding has an anchor, source, consequence and severity, and every conflict between sources is reported.
+Done when every changed path is matched to all its routing rows and their checks (or listed as unchecked), every automated nudge or unevaluated item has a disposition, every finding has an anchor, source, consequence and severity, every conflict between sources is reported, and every triggered watch-item observation is recorded under `Advisory (watch: <ID>)`.

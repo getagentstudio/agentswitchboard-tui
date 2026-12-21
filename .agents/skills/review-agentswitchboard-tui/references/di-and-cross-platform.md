@@ -24,7 +24,7 @@ For each changed boundary, name the consumer, the dependency path, the platform 
 
 ## 4. Post-quantum cryptography (D130)
 
-Trace each changed signature, manifest, key, TLS handshake, ticket, JWT or digest to its verifier. Inspect new imports and feature edges for `ED25519`, `Ed25519KeyPair`, `ed25519`, `ECDSA_P256`, `ECDSA_P384`, RSA, `ring::`, `aws-lc-fips-sys` and `SHA256`. Reject new internal uses. The Ed25519 and SHA-256 in `cdhash_manifest.rs` and `sign_cdhash_manifest.rs` are debt pending replacement. The OS exception covers only the SHA-256 CDHash format SecCode supplies. It grants no exception for manifest keys, signatures or messages.
+Trace each changed signature, manifest, key, TLS handshake, ticket, JWT or digest to its verifier. Inspect new imports and feature edges for `ED25519`, `Ed25519KeyPair`, `ed25519`, `ECDSA_P256`, `ECDSA_P384`, RSA, `ring::`, `aws-lc-fips-sys` and `SHA256`. Reject new internal uses. The OS exception covers only the SHA-256 CDHash format SecCode supplies. It grants no exception for manifest keys, signatures or messages.
 
 Compare signing with `peer_pop.rs`. Require `ML_DSA_65`, 32-byte FIPS 204 seeds, explicit `alg` and `kid`, hybrid TLS 1.3 `X25519MLKEM768`, AES-256-GCM and SHA-512, HKDF-SHA512 or HMAC-SHA512 for their respective roles. Verify the pin at read admission and again at reply release by expiring it between the two. Trace the send state machine to show no ticket can enter 0-RTT early data.
 

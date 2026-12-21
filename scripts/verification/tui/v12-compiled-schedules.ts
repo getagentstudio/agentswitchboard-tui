@@ -27,12 +27,12 @@ const target = {
 };
 
 export function allocateRuntimeDir(outputDir: string, prefix: string): string {
-  // Keep Unix socket paths safely under macOS sun_path's 104-byte limit (`tmux.sock`).
+  // Keep Unix socket paths safely under macOS sun_path's 104-byte limit (`gateway.sock`).
   // Check outputDir -> tmpdir() -> <repoRoot>/tmp with short dir names so sandboxed worktree
   // runs succeed without touching /private/tmp.
   const candidates = [outputDir, tmpdir(), join(import.meta.dirname, "../../../tmp")];
   for (const base of candidates) {
-    if (join(base, `${prefix}xxxxxx`, "tmux.sock").length <= 100) {
+    if (join(base, `${prefix}xxxxxx`, "gateway.sock").length <= 100) {
       mkdirSync(base, { recursive: true, mode: 0o700 });
       return mkdtempSync(join(base, prefix));
     }

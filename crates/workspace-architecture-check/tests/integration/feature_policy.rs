@@ -62,6 +62,38 @@ fn production_edges_exclude_fixture_authority_and_tls_key_capture() {
 }
 
 #[test]
+fn resolved_rustls_enables_prefer_post_quantum_without_ring_or_fips() {
+    let graph = read_metadata(&workspace_root()).unwrap();
+    // A locked package alone does not show which provider either crate enables.
+    let check_features = |name: &str, required: &[&str], forbidden: &[&str]| {
+        let mut checked = false;
+        for package in graph.packages.iter().filter(|pkg| pkg.name == name) {
+            let resolved = graph
+                .resolve
+                .nodes
+                .iter()
+                .find(|node| node.id == package.id)
+                .unwrap_or_else(|| panic!("missing resolution for {}", package.id));
+            let enabled = |flag: &str| resolved.features.iter().any(|feature| feature == flag);
+            for flag in required {
+                assert!(enabled(flag), "{} missing {flag}", package.id);
+            }
+            for flag in forbidden {
+                assert!(!enabled(flag), "{} enables {flag}", package.id);
+            }
+            checked = true;
+        }
+        assert!(checked, "no resolved {name} package");
+    };
+    check_features(
+        "rustls",
+        &["aws_lc_rs", "prefer-post-quantum"],
+        &["ring", "fips"],
+    );
+    check_features("rustls-webpki", &["aws-lc-rs"], &["ring"]);
+}
+
+#[test]
 fn detects_direct_and_forwarded_features_even_under_aliases() {
     for (kind, name, flag, blocked) in [
         (None, "daemon", "staged-authority", true),
