@@ -82,7 +82,9 @@ impl DrivingCore {
             DriveEvent::SessionListTimedOut { generation } => self
                 .sessions
                 .listed(generation, Err("session list timed out".into())),
-            DriveEvent::FocusSession { target } => return vec![self.sessions.switch(target)],
+            DriveEvent::FocusSession { target } => {
+                return self.sessions.switch(target).into_iter().collect();
+            }
             DriveEvent::FocusAnswered {
                 switch_number,
                 result,

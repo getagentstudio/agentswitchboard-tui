@@ -73,32 +73,48 @@ impl<'a> Grid<'a> {
         for paragraph in safe.as_str().split('\n') {
             let mut line = String::new();
             let mut cells = 0;
-            for ch in paragraph.chars() {
-                let ch = if ch == '\t' { ' ' } else { ch };
-                let width = if ch.is_ascii() {
-                    1
-                } else {
-                    let mut bytes = [0; 4];
-                    usize::try_from(self.read.measure(ch.encode_utf8(&mut bytes)).cells)
-                        .unwrap_or(2)
-                        .clamp(1, 2)
-                };
-                if cells + width > self.width {
+            for token in paragraph.split_inclusive(|ch: char| ch.is_ascii_whitespace()) {
+                let word = token.trim_end_matches(|ch: char| ch.is_ascii_whitespace());
+                let word_cells = word.chars().map(|ch| self.char_cells(ch)).sum::<usize>();
+                if word_cells <= self.width && cells + word_cells > self.width {
                     lines.push(std::mem::take(&mut line));
                     cells = 0;
                 }
-                line.push(ch);
-                cells += width;
+                for ch in token.chars() {
+                    let ch = if ch == '\t' { ' ' } else { ch };
+                    let width = self.char_cells(ch);
+                    if cells + width > self.width {
+                        lines.push(std::mem::take(&mut line));
+                        cells = 0;
+                    }
+                    line.push(ch);
+                    cells += width;
+                }
             }
             lines.push(line);
         }
         lines
     }
 
+    fn char_cells(self, ch: char) -> usize {
+        if ch.is_ascii() {
+            return 1;
+        }
+        let mut bytes = [0; 4];
+        usize::try_from(self.read.measure(ch.encode_utf8(&mut bytes)).cells)
+            .unwrap_or(2)
+            .clamp(1, 2)
+    }
+
     pub fn row(self, id: impl Into<String>, text: &str, emphasis: bool) -> Node {
         let mut lines = self.wrap(text).into_iter();
         let mut first = lines.next().unwrap_or_default();
         if lines.next().is_some() && self.width > 0 {
+            first.truncate(
+                first
+                    .trim_end_matches(|ch: char| ch.is_ascii_whitespace())
+                    .len(),
+            );
             while !first.is_empty()
                 && usize::try_from(self.read.measure(&first).cells).unwrap_or(usize::MAX)
                     >= self.width

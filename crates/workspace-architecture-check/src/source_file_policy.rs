@@ -23,12 +23,7 @@ const ENTRY_POINT_FILE_NAMES: &[&str] = &[
 
 /// Single-word files that predate the policy, pinned by repository path. A new
 /// file never joins this list; it only shrinks as these are renamed.
-const GRANDFATHERED_SINGLE_WORD_PATHS: &[&str] = &[
-    // Bun build entry, invoked by path from `verify-stage1-local-gateway.ts`.
-    "apps/agentswitchboard-tui/build.ts",
-    // OpenCode TUI plugin entry; build, materializer and verification drivers name it.
-    "apps/agentswitchboard-tui/src/plugins/switchboard-stage1/tui.tsx",
-];
+const GRANDFATHERED_SINGLE_WORD_PATHS: &[&str] = &[];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SourceFileViolation {

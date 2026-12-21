@@ -1,13 +1,8 @@
 # AGENTS.md
 
-> **DEPRECATED — FROZEN FOR REMOVAL IN DEL-6 PR 6b (do not edit; native Rust TUI is in `ui-rs/`).**
-> This freeze covers `apps/agentswitchboard-tui/**`,
-> `packages/agentstudio-gateway-client/**` and `generate-contract.ts`.
-
-This repository holds the AgentSwitchboard TUI (`apps/agentswitchboard-tui`, a
-Bun app on the vendored OpenCode TUI), its Effect gateway client
-(`packages/agentstudio-gateway-client`) and the Rust gateway workspace under
-`crates/`. Review criteria are in [REVIEW.md](REVIEW.md); every automated
+The native Rust AgentSwitchboard TUI in `ui-rs/` uses the public interfaces
+of the vendored OpenCode `cli-rs`. The root Rust workspace under `crates/`
+owns the gateway, launcher, daemon, projection and driving core. Review criteria are in [REVIEW.md](REVIEW.md); every automated
 command is indexed in [AUTOMATIONS.md](AUTOMATIONS.md).
 
 ## Standards
@@ -81,7 +76,9 @@ cycles) are tests in `crates/workspace-architecture-check`, run by
 `crates/agstui-launcher` and `crates/local-peer-auth` must remain a strict
 thin loader. Preserve the exact production dependency closures enforced by
 [`thin_launcher_policy.rs`](crates/workspace-architecture-check/tests/integration/thin_launcher_policy.rs).
-Keep unsafe code confined to audited OS operations in `local-peer-auth` for
+Require hardened runtime and empty entitlements for both
+`agstui` and its pinned native sibling `agstui-ui`. Reject an entitled
+sibling before exec. Keep unsafe code confined to audited OS operations in `local-peer-auth` for
 peer verification and FD 3 handoff and adoption. Keep business logic, async
 work, UI, HTTP and protocol handling out of both crates.
 
@@ -182,8 +179,7 @@ example binaries as `dev.shravansunder.test.<name>`. macOS verifies each new
 ad-hoc-signed executable it launches, and nextest launches every test binary.
 A binary another process starts directly bypasses the runner; sign it first
 with `scripts/tooling/cargo_debug_signing_runner.sh --sign-only <executable>...`.
-`scripts/verification/tui/verify-stage1-local-gateway.ts` signs what it builds
-itself. When signing cannot happen the runner refuses to run the executable.
+The thin launcher and signed picker chain drivers sign their own artifacts. When signing cannot happen the runner refuses to run the executable.
 
 ## Cargo Build Storage
 

@@ -89,6 +89,19 @@ struct ResultBeforePosition {
 }
 
 impl SessionSource for ResultBeforePosition {
+    async fn read_page(
+        &self,
+        request: crate::session::session_source::SourcePageRequest,
+        cancellation: CancellationToken,
+    ) -> Result<
+        crate::session::session_source::SourcePageOutcome,
+        crate::session::session_source::SourceReadError,
+    > {
+        Arc::new(FixtureSessionSource::recorded_turns()?)
+            .read_page(request, cancellation)
+            .await
+    }
+
     async fn inspect(
         &self,
         request: InspectArguments,
@@ -435,7 +448,7 @@ async fn observe_before_position(item_text_bytes: usize, emit_as_history: bool) 
 }
 
 #[tokio::test]
-async fn real_gateway_and_effect_attachment_report_pre_cut_gap_without_committing_history() {
+async fn real_gateway_and_projection_report_pre_cut_gap_without_committing_history() {
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = directory.path().join("gateway.sock");
@@ -453,26 +466,100 @@ async fn real_gateway_and_effect_attachment_report_pre_cut_gap_without_committin
     .with_fixture_peer();
     let serving = tokio::spawn(server.serve(stop.clone()));
 
-    let result = tokio::task::spawn_blocking(move || {
-        std::process::Command::new("bun")
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-            .env("PHASE2A_CHECK_SOCKET", socket)
-            .arg("apps/agentswitchboard-tui/tests/integration/pre-cut-gateway.ts")
-            .output()
-    })
-    .await
-    .unwrap()
-    .unwrap();
+    use agentstudio_gateway_contract::{
+        observation_records::{EndReason, SessionObservation},
+        session_read_wire::{AssembledPage, ReadPageReply},
+    };
+    use agstui_projection::{ObservationDelta, SessionProjection, StreamEndAction, WindowDelta};
+    use serde_json::{Value, json};
 
+    let (mut projection, ticket, args) =
+        SessionProjection::open(fixture_target(), 1, Default::default()).unwrap();
+    let page = unary_request(
+        &json!({
+            "jsonrpc":"2.0","id":"page","method":"tools/call",
+            "params":{"name":"session_read_page","arguments":args}
+        })
+        .to_string(),
+    );
+    let reply = exchange(&socket, &page).await;
+    assert!(reply.starts_with("HTTP/1.1 200 OK"));
+    let envelope: Value = serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let result = &envelope["result"]["structuredContent"];
+    assert_eq!(result["kind"], "ok");
+    let page: AssembledPage = serde_json::from_str(&result["page"].to_string()).unwrap();
+    assert!(!page.messages.is_empty());
+
+    // Keep the page separate so only the observation could commit a snapshot here.
+    let peer = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    let (mut client, connection) = hyper::client::conn::http1::handshake(TokioIo::new(peer))
+        .await
+        .unwrap();
+    let stream = async {
+        let request = Request::post("/mcp")
+            .header("Host", "gateway")
+            .header(VERSION_HEADER, "1")
+            .header("Accept", "text/event-stream")
+            .body(http_body_util::Full::new(bytes::Bytes::from(json!({
+                "jsonrpc":"2.0","id":"watch","method":"tools/call",
+                "params":{"name":"events_observe","arguments":{
+                    "target":fixture_target(),"timeoutSeconds":5,"maxEvents":10,"maxBytes":1048576
+                }}
+            }).to_string()))).unwrap();
+        let response = client.send_request(request).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(
+            response.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/event-stream")
+        );
+        response.into_body().collect().await.unwrap().to_bytes()
+    };
+    let (finished, bytes) = tokio::join!(connection, stream);
+    finished.unwrap();
     stop.cancel();
     serving.await.unwrap().unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+
+    let body = std::str::from_utf8(&bytes).unwrap();
+    let mut frames = body.split_terminator("\n\n");
+    let frame = frames.next().unwrap();
     assert_eq!(
-        String::from_utf8_lossy(&result.stdout).trim(),
-        "pre-cut gap: null cursor, zero committed snapshots"
+        frames.next(),
+        None,
+        "no snapshot or clean completion after a gap"
     );
+    let data: Value =
+        serde_json::from_str(frame.strip_prefix("event: gap\ndata: ").unwrap()).unwrap();
+    // The desktop adapter maps this one cursorless gap to StartAgain.
+    let observation = match (data.get("cursor"), data["reason"].as_str()) {
+        (Some(Value::Null), Some("eventTooLarge")) => {
+            SessionObservation::Ended(EndReason::StartAgain)
+        }
+        _ => panic!("unexpected pre-cut gap {data}"),
+    };
+    assert!(matches!(
+        projection.apply_observation(1, observation).unwrap(),
+        ObservationDelta::StreamEnded {
+            action: StreamEndAction::ReloadNewest,
+            ..
+        }
+    ));
+    assert!(projection.needs_fresh_cut());
+    assert_eq!(projection.cursor(), None);
+    assert!(projection.as_of().is_none() && projection.messages().is_empty());
+    // A separately requested page may publish, but cannot repair the lost observation cut.
+    assert!(matches!(
+        projection.publish(
+            ticket,
+            ReadPageReply::Ok {
+                target: serde_json::from_value(result["target"].clone()).unwrap(),
+                page,
+            }
+        ),
+        Ok(WindowDelta::Replaced { .. })
+    ));
+    assert!(projection.needs_fresh_cut());
+    assert_eq!(projection.cursor(), None);
+    assert!(projection.request_older().is_none());
 }

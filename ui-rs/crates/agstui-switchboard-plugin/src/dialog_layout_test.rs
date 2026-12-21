@@ -22,6 +22,27 @@ impl Read for TerminalMetrics {
 }
 
 #[test]
+fn wrapping_keeps_words_and_whitespace_and_splits_only_overlong_words() {
+    let grid = Grid {
+        width: 6,
+        rows: 4,
+        read: &TerminalMetrics,
+    };
+    for (input, expected) in [
+        ("two dogs", vec!["two ", "dogs"]),
+        ("a  dogs", vec!["a  ", "dogs"]),
+        ("abc 界界", vec!["abc ", "界界"]),
+        ("abc\tdog", vec!["abc ", "dog"]),
+        ("abcd abcdefg", vec!["abcd a", "bcdefg"]),
+        ("abc\n\ndef", vec!["abc", "", "def"]),
+        ("\x1b[31mtwo dogs", vec!["two ", "dogs"]),
+    ] {
+        assert_eq!(grid.wrap(input), expected, "{input:?}");
+    }
+    assert_eq!(text(&grid.row("preview", "two dogs", false)), "two…");
+}
+
+#[test]
 fn overflow_marks_only_truncated_rows_and_respects_wide_cells() {
     let grid = Grid {
         width: 5,

@@ -39,6 +39,11 @@ pub struct Backend {
     pub approval_calls: AtomicUsize,
     pub extra_sessions: usize,
     pub focus_calls: AtomicUsize,
+    pub focus_numbers: Mutex<Vec<u64>>,
+    pub gateway_switch: std::sync::atomic::AtomicU64,
+    pub reject_focus: AtomicBool,
+    pub fail_focus: AtomicBool,
+    pub release_focus: Option<tokio::sync::Notify>,
     pub stall_focus: AtomicBool,
     pub observation: Mutex<Option<ObservationStream>>,
     pub fail: AtomicBool,
@@ -171,12 +176,22 @@ impl GatewayBackendPort for Backend {
     ) -> BoxFuture<'_, Result<SessionFocusResult, BackendError>> {
         self.focus_calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
+            self.focus_numbers.lock().unwrap().push(args.switch_number);
+            if self.fail_focus.load(Ordering::SeqCst) {
+                return Err(offline());
+            }
+            if let Some(signal) = &self.release_focus {
+                signal.notified().await;
+            }
             if self.stall_focus.load(Ordering::SeqCst) {
                 return std::future::pending().await;
             }
+            let prior = self
+                .gateway_switch
+                .fetch_max(args.switch_number, Ordering::SeqCst);
             Ok(SessionFocusResult {
-                accepted: true,
-                current_switch_number: args.switch_number,
+                accepted: args.switch_number > prior && !self.reject_focus.load(Ordering::SeqCst),
+                current_switch_number: prior.max(args.switch_number),
             })
         })
     }

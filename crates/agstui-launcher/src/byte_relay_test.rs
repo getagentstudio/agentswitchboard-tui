@@ -174,16 +174,110 @@ fn unverified_open_cannot_forward_queued_data() {
     assert_eq!(peer.read(&mut [0]).unwrap(), 0);
 }
 
+fn send_request(ui: &mut UnixStream, id: u32, method: &str, body: &str) {
+    let request = format!(
+        "{method} /mcp HTTP/1.1\r\nHost: gateway\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    ui.write_all(&frame(id, 1, &[])).unwrap();
+    ui.write_all(&frame(id, 2, request.as_bytes())).unwrap();
+}
+
+fn read_reply(ui: &mut UnixStream, id: u32, expected: &str, crossed_eof: &mut Option<u32>) {
+    let mut reply = Vec::new();
+    loop {
+        let mut header = [0; 9];
+        ui.read_exact(&mut header).unwrap();
+        let [a, b, c, d, op, e, f, g, h] = header;
+        let stream = u32::from_le_bytes([a, b, c, d]);
+        let size = usize::try_from(u32::from_le_bytes([e, f, g, h])).unwrap();
+        if Some(stream) == *crossed_eof {
+            assert_eq!((op, size), (3, 0));
+            *crossed_eof = None;
+            continue;
+        }
+        assert_eq!(stream, id);
+        if op == 3 {
+            assert_eq!(size, 0);
+            assert_ne!(id, 3, "observation ended before the concurrent page");
+            break;
+        }
+        assert_eq!(op, 2);
+        assert!((1..=16384).contains(&size));
+        let mut bytes = vec![0; size];
+        ui.read_exact(&mut bytes).unwrap();
+        reply.extend(bytes);
+        if id == 3 && reply.ends_with(b"\n\n") {
+            break;
+        }
+    }
+    assert_eq!(reply, format!("HTTP/1.1 200 OK\r\n{expected}").as_bytes());
+}
+
+fn run_inherited_client() {
+    let mut ui = local_peer_auth::adopt_fd3_socket().unwrap();
+    assert!(
+        rustix::io::fcntl_getfd(&ui)
+            .unwrap()
+            .contains(rustix::io::FdFlags::CLOEXEC)
+    );
+    ui.set_nonblocking(false).unwrap();
+    send_request(&mut ui, 1, "GET", "");
+    read_reply(&mut ui, 1, "Connection: close\r\n\r\nfirst", &mut None);
+    for bytes in [
+        frame(1, 4, b""),
+        frame(1, 2, b"late payload"),
+        frame(1, 3, b""),
+    ] {
+        ui.write_all(&bytes).unwrap();
+    }
+    send_request(&mut ui, 2, "POST", "second");
+    read_reply(
+        &mut ui,
+        2,
+        "Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+        &mut None,
+    );
+    send_request(&mut ui, 3, "GET", "");
+    read_reply(
+        &mut ui,
+        3,
+        "Content-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: live\n\n",
+        &mut None,
+    );
+    send_request(&mut ui, 4, "POST", "while-live");
+    let mut crossing = Some(3);
+    read_reply(&mut ui, 4, "Content-Length: 4\r\n\r\npage", &mut crossing);
+    if crossing.is_some() {
+        read_expected(&mut ui, &frame(3, 3, &[]));
+    }
+    send_request(&mut ui, 5, "POST", "complete");
+    read_reply(&mut ui, 5, "Content-Length: 4\r\n\r\ndone", &mut None);
+    // DATA for a future ID is invalid. A larger OPEN would be legal.
+    ui.write_all(&frame(7, 2, b"never opened")).unwrap();
+    loop {
+        thread::park();
+    }
+}
+
 #[test]
-fn bun_fetch_survives_crossed_frames_then_rejects_future_id() {
+fn rust_fd3_client_survives_crossed_frames_then_rejects_future_id() {
     use std::io::BufRead;
     use std::process::Command;
     use std::sync::mpsc;
 
+    const CHILD: &str = "AGSTUI_CROSSED_FRAME_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return run_inherited_client();
+    }
     let (parent, child) = UnixStream::pair().unwrap();
-    let mut command = Command::new("bun");
-    command.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fd3-client.ts"));
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.env(CHILD, "1").args([
+        "--exact",
+        "byte_relay::tests::rust_fd3_client_survives_crossed_frames_then_rejects_future_id",
+    ]);
     let process = local_peer_auth::spawn_with_fd3(&mut command, child.into()).unwrap();
+    let pid = process.id();
     drop(command);
     let (send, receive) = mpsc::channel::<UnixStream>();
     let server = thread::spawn(move || {
@@ -234,4 +328,11 @@ fn bun_fetch_survives_crossed_frames_then_rejects_future_id() {
     );
     server.join().unwrap();
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert!(
+        !Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
 }

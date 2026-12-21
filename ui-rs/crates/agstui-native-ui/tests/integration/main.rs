@@ -107,7 +107,7 @@ mod native_shell {
         app.on_headless_frame(move |cx, frame| {
             // After layout OpenCode saves the first visible row, which may
             // precede the hit. Capture the requested anchor during the remount.
-            if phase == 8 && hit_anchor.is_none() {
+            if phase == 10 && hit_anchor.is_none() {
                 let tui = current.borrow().upgrade().unwrap();
                 hit_anchor = tui.tabs.scroll_anchor(&tui, relay_server::SESSION);
             }
@@ -145,31 +145,48 @@ mod native_shell {
                 (false, 3)
                     if screen.contains("Which notebook?") && screen.contains("Tab edit #1") =>
                 {
-                    &["escape", "f6"]
+                    &["escape"]
                 }
-                (false, 4) if screen.contains("Partial list") && screen.contains("Native test") => {
-                    &["escape", "ctrl+f"]
+                (false, 4)
+                    if screen.contains("Native transcript") && !screen.contains("Tab edit #1") =>
+                {
+                    &["f6"]
                 }
-                (false, 5) if screen.contains("Search sessions") => {
+                (false, 5) if screen.contains("Partial list") && screen.contains("Native test") => {
+                    &["escape"]
+                }
+                (false, 6)
+                    if screen.contains("Native transcript") && !screen.contains("Partial list") =>
+                {
+                    &["ctrl+f"]
+                }
+                (false, 7) if screen.contains("Search sessions") => {
                     &["tab", "n", "e", "e", "d", "l", "e"]
                 }
-                (false, 6) if screen.contains("needle") => &["enter"],
-                (false, 7) if screen.contains("match in history") => &["enter"],
-                (false, 8) if screen.contains("Earlier passage 120") => {
+                (false, 8) if screen.contains("needle") => &["enter"],
+                (false, 9) if screen.contains("match in history") => &["enter"],
+                (false, 10) if screen.contains("Earlier passage 120") => {
                     let anchor = hit_anchor.as_ref().expect("missing search anchor");
                     assert_eq!(anchor.message, "saved:book:item:m120");
                     assert_eq!(anchor.screen_y, 2.0);
                     assert!(!screen.contains("History row 150"));
                     &["ctrl+f"]
                 }
-                (false, 9)
+                (false, 11)
                     if screen.contains("Reload live tail")
                         && screen.contains("Search sessions") =>
                 {
-                    &["ctrl+l", "escape"]
+                    &["ctrl+l"]
                 }
-                (false, 10)
-                    if screen.contains("Native transcript")
+                (false, 12)
+                    if screen.contains("Search sessions")
+                        && !screen.contains("Reload live tail") =>
+                {
+                    &["escape"]
+                }
+                (false, 13)
+                    if !screen.contains("Search sessions")
+                        && screen.contains("Native transcript")
                         && !screen.contains("Reload live tail") =>
                 {
                     let tui = current.borrow().upgrade().unwrap();

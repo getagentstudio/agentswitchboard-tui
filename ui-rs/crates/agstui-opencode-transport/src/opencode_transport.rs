@@ -272,7 +272,8 @@ impl SwitchboardTransport {
 
     async fn focus(&self, id: &str) -> Reply {
         let (target, session) = self.listed(id)?;
-        let effect = {
+        const MAX_FOCUS_CATCHUP: usize = 3;
+        let mut effect = {
             let mut state = self.lock();
             // Reopening an accepted session must not hide its approvals.
             if state.focused.as_ref() == Some(&target)
@@ -288,37 +289,59 @@ impl SwitchboardTransport {
                 })
                 .pop()
         };
-        let Some(DriveEffect::FocusSession { arguments, budget }) = effect else {
-            return Err(refusal(409, "focus rejected"));
-        };
-        let switch_number = arguments.switch_number;
-        let result = run_with_budget(
-            self.clock.as_ref(),
-            budget,
-            self.backend.focus_session(arguments),
-        )
-        .await;
-        let accepted = result
-            .as_ref()
-            .is_ok_and(|r| r.accepted && r.current_switch_number == switch_number);
-        self.update_screen(|state| {
+        for attempt in 0..MAX_FOCUS_CATCHUP {
+            let Some(DriveEffect::FocusSession { arguments, budget }) = effect else {
+                return Err(refusal(409, "focus unavailable"));
+            };
+            let switch_number = arguments.switch_number;
+            let result = run_with_budget(
+                self.clock.as_ref(),
+                budget,
+                self.backend.focus_session(arguments),
+            )
+            .await
+            .map_err(|error| error.to_string());
+            let mut state = self.lock();
             state.core.apply(DriveEvent::FocusAnswered {
                 switch_number,
-                result: result.map_err(|e| e.to_string()),
+                result: result.clone(),
             });
-            let current = matches!(
-                state.core.focus_result(),
-                Some(Ok(reply)) if reply.current_switch_number == switch_number
-            );
-            if !accepted || !current || state.core.active_focus() != Some(&target) {
+            if state.core.active_focus() != Some(&target)
+                || state.core.focus_result() != Some(&result)
+            {
                 return Err(refusal(409, "focus unavailable"));
             }
-            if state.focused.as_ref() != Some(&target) {
-                self.detach_locked(state);
-                state.focused = Some(target);
+            match result {
+                Ok(reply) if reply.accepted && reply.current_switch_number == switch_number => {
+                    if state.focused.as_ref() != Some(&target) {
+                        self.detach_locked(&mut state);
+                        state.focused = Some(target);
+                    }
+                    drop(state);
+                    self.notify_change();
+                    return Ok(json_response(200, json!({"data":session_info(&session)})));
+                }
+                // Another pane can advance the gateway's counter between attempts.
+                Ok(reply)
+                    if !reply.accepted
+                        && reply.current_switch_number >= switch_number
+                        && attempt + 1 < MAX_FOCUS_CATCHUP =>
+                {
+                    effect = state
+                        .core
+                        .apply(DriveEvent::FocusSession {
+                            target: target.clone(),
+                        })
+                        .pop();
+                }
+                _ => {
+                    drop(state);
+                    self.notify_change();
+                    return Err(refusal(409, "focus unavailable"));
+                }
             }
-            Ok(json_response(200, json!({"data":session_info(&session)})))
-        })
+        }
+        Err(refusal(409, "focus unavailable"))
     }
 
     async fn dispatch(&self, request: Request) -> Reply {

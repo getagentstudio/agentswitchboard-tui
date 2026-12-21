@@ -81,17 +81,17 @@ impl Sessions {
         };
     }
 
-    pub fn switch(&mut self, target: SessionRef) -> DriveEffect {
-        self.switch_number += 1;
+    pub fn switch(&mut self, target: SessionRef) -> Option<DriveEffect> {
+        self.switch_number = self.switch_number.checked_add(1)?;
         self.focus = Some(target.clone());
         self.focus_result = None;
-        DriveEffect::FocusSession {
+        Some(DriveEffect::FocusSession {
             arguments: SessionFocusArguments {
                 target,
                 switch_number: self.switch_number,
             },
             budget: METADATA_CALL_BUDGET,
-        }
+        })
     }
 
     pub fn focused(&mut self, switch_number: u64, result: Result<SessionFocusResult, String>) {
@@ -99,6 +99,9 @@ impl Sessions {
             && switch_number == self.switch_number
             && self.focus_result.is_none()
         {
+            if let Ok(reply) = &result {
+                self.switch_number = self.switch_number.max(reply.current_switch_number);
+            }
             self.focus_result = Some(result);
         }
     }

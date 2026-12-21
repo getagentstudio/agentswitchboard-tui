@@ -178,9 +178,7 @@ test("direct launches keep the default viewport and pass fixture and relay argum
         "$HOME/file",
       ].join(" "),
     );
-    expect(decode(harness.rawBytes(relay))).toBe(
-      [socket, app.path, directory, relay.traceFile].join(" "),
-    );
+    expect(decode(harness.rawBytes(relay))).toBe([socket, app.path, directory].join(" "));
   } finally {
     harness.stop();
     rmSync(directory, { recursive: true, force: true });

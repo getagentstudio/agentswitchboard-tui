@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
+export const rootTarget = process.env.CARGO_TARGET_DIR ?? "target";
 const team = "974QD84WVC";
 const uiId = "dev.shravansunder.agstui-ui";
 export const relayId = "dev.shravansunder.test.agstui-relay";
@@ -23,16 +24,24 @@ export function command(
   return run;
 }
 
-export function sign(
-  file: string,
-  identity: string,
-  id: string,
-  entitlement = "com.apple.security.cs.allow-jit",
-): string {
-  const flags = ["--force", "--sign", identity, "--identifier", id, "--options", "runtime", "--timestamp=none"];
-  if (id === uiId) {
+export function sign(file: string, identity: string, id: string, entitlement?: string): string {
+  const flags = [
+    "--force",
+    "--sign",
+    identity,
+    "--identifier",
+    id,
+    "--options",
+    "runtime",
+    "--timestamp=none",
+  ];
+  if (entitlement) {
     const plist = file + ".plist";
-    writeFileSync(plist, `<plist version="1.0"><dict><key>${entitlement}</key><true/></dict></plist>`, { mode: 0o600 });
+    writeFileSync(
+      plist,
+      `<plist version="1.0"><dict><key>${entitlement}</key><true/></dict></plist>`,
+      { mode: 0o600 },
+    );
     flags.push("--entitlements", plist);
   }
   command("codesign", [...flags, file]);
@@ -47,35 +56,80 @@ export function sign(
   return cdhash;
 }
 
-export function buildSignedUi(dir: string, identity: string): { readonly path: string; readonly hash: string } {
+export function buildSignedUi(
+  dir: string,
+  identity: string,
+): { readonly path: string; readonly hash: string } {
   const path = join(dir, "agstui-ui");
-  command("bun", [
-    "apps/agentswitchboard-tui/build.ts",
-    path,
-    "--mode",
-    "fd3-release",
-    "--sign-dylib-identity",
-    identity,
-  ]);
+  let library = process.env.OPENTUI_LIB_DIR;
+  if (!library) {
+    library = mkdtempSync(join(dir, "opentui-"));
+    command("bun", [
+      "run",
+      "vendors/opencode/packages/cli-rs/script/opentui-native.ts",
+      "--dest",
+      library,
+    ]);
+  }
+  const target = resolve(process.env.CARGO_TARGET_DIR ?? "ui-rs/target");
+  command(
+    "cargo",
+    [
+      "gc",
+      "build",
+      "--manifest-path",
+      "ui-rs/Cargo.toml",
+      "--release",
+      "--locked",
+      "-p",
+      "agstui-native-ui",
+      "--bin",
+      "agstui-ui",
+    ],
+    { env: { ...process.env, OPENTUI_LIB_DIR: library, CARGO_TARGET_DIR: target } },
+  );
+  copyFileSync(join(target, "release", "agstui-ui"), path);
   chmodSync(path, 0o700);
   const hash = sign(path, identity, uiId);
-  const plist = command("codesign", ["-d", "--entitlements", "-", "--xml", path]).stdout;
-  assert.deepEqual(JSON.parse(command("plutil", ["-convert", "json", "-o", "-", "-"], { input: plist }).stdout), {
-    "com.apple.security.cs.allow-jit": true,
-  });
+  const plist = command("codesign", ["-d", "--entitlements", "-", "--xml", path]).stdout.trim();
+  if (plist) {
+    assert.deepEqual(
+      JSON.parse(command("plutil", ["-convert", "json", "-o", "-", "-"], { input: plist }).stdout),
+      {},
+    );
+  }
   return { path, hash };
 }
 
-export function buildSignedRelay(dir: string, identity: string): { readonly path: string; readonly hash: string } {
-  command("cargo", ["gc", "build", "--locked", "-p", "agentstudio-gateway", "--example", "fixture_relay"]);
+export function buildSignedRelay(
+  dir: string,
+  identity: string,
+): { readonly path: string; readonly hash: string } {
+  command("cargo", [
+    "gc",
+    "build",
+    "--locked",
+    "-p",
+    "agentstudio-gateway",
+    "--example",
+    "fixture_relay",
+  ]);
   const path = join(dir, "fixture-relay");
-  copyFileSync("target/debug/examples/fixture_relay", path);
+  copyFileSync(join(rootTarget, "debug/examples/fixture_relay"), path);
   chmodSync(path, 0o700);
   const hash = sign(path, identity, relayId);
-  const entitlements = command("codesign", ["-d", "--entitlements", "-", "--xml", path]).stdout.trim();
+  const entitlements = command("codesign", [
+    "-d",
+    "--entitlements",
+    "-",
+    "--xml",
+    path,
+  ]).stdout.trim();
   if (entitlements)
     assert.deepEqual(
-      JSON.parse(command("plutil", ["-convert", "json", "-o", "-", "-"], { input: entitlements }).stdout),
+      JSON.parse(
+        command("plutil", ["-convert", "json", "-o", "-", "-"], { input: entitlements }).stdout,
+      ),
       {},
     );
   return { path, hash };

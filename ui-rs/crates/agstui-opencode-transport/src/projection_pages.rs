@@ -64,19 +64,19 @@ impl Attachment {
         };
     }
 
-    fn page_response(&mut self, rows: Vec<Value>, cursor: Option<&str>) -> PageRead {
+    fn page_response(&mut self, rows: Vec<Value>, cursor: Option<&str>) -> Response {
         let previous = cursor.map(|value| {
             let token = format!("latest-{value}");
             remember_cursor(&mut self.newer_cursors, token.clone());
             token
         });
-        PageRead::Ready(json_response(
+        json_response(
             200,
             json!({
                 "data":rows, "cursor":{"next":self.cursor,"previous":previous},
                 "newerTrimmed":self.projection.newer_trimmed()
             }),
-        ))
+        )
     }
 
     fn read_from_cursor(&mut self, cursor: &str) -> Result<PageRead, Response> {
@@ -109,7 +109,7 @@ impl Attachment {
             .map(message_row)
             .collect();
         if !rows.is_empty() || matches!(self.projection.older(), OlderEdge::Exhausted) {
-            return Ok(self.page_response(rows, Some(cursor)));
+            return Ok(PageRead::Ready(self.page_response(rows, Some(cursor))));
         }
         self.request_older_page(Some(before))
     }
@@ -166,7 +166,7 @@ impl Attachment {
             }
             return self.request_older_page(resume_before);
         }
-        Ok(self.page_response(rows, cursor))
+        Ok(PageRead::Ready(self.page_response(rows, cursor)))
     }
 }
 

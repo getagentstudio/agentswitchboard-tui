@@ -3,10 +3,8 @@ import { tmpdir } from "node:os";
 import {
   assertFixtureModeRefused,
   assertReleaseFeatureTreeClean,
-  resolveOrBuildBinaries,
   verifyReleaseGatewayProvenance,
 } from "./signed-binary-gate.ts";
-import { parseReliabilityArgs } from "./reliability-journey-oracles.ts";
 
 test("gateway feature tree needs actual gateway evidence and no fixture or staged features", () => {
   const clean = 'agentstudio-gateway v0.1.0\n└── tokio feature "default"';
@@ -69,27 +67,19 @@ test("fixture refusal requires the release diagnostic, normal nonzero exit and n
   }
 });
 
-test("supplied fixture binaries cannot become release evidence", async () => {
+test("fixture builds cannot become release evidence even with a matching binary digest", async () => {
   const path = "/bin/sh";
-  const hash = new Bun.CryptoHasher("sha256")
+  const sha256 = new Bun.CryptoHasher("sha256")
     .update(await Bun.file(path).arrayBuffer())
     .digest("hex");
-  const options = parseReliabilityArgs([
-    "--mode",
-    "j5",
-    "--no-sign",
-    "--app",
-    path,
-    "--app-sha256",
-    hash,
-    "--gateway",
-    path,
-    "--gateway-sha256",
-    hash,
-  ]);
-  const result = await resolveOrBuildBinaries(options, import.meta.dir);
-  expect(result.gateway).toMatchObject({
-    buildProfile: "fixture-gateway",
-    releaseQualified: false,
-  });
+  await expect(
+    verifyReleaseGatewayProvenance(
+      { path, sha256 },
+      {
+        workDir: tmpdir(),
+        cargoTreeOutput: 'agentstudio-gateway v0.1.0\n└── gateway feature "fixture-gateway"',
+        noSign: true,
+      },
+    ),
+  ).rejects.toThrow("Forbidden gateway feature");
 });

@@ -1,7 +1,6 @@
 //! Staged E2E client only. Never sign this program with the launcher identifier.
 use std::{
     collections::HashMap,
-    fs,
     io::{self, Read, Write},
     net::Shutdown,
     os::unix::net::UnixStream,
@@ -39,23 +38,6 @@ fn forward(mut input: UnixStream, id: u32, output: Output) -> io::Result<()> {
     }
 }
 
-// The UI has isolated its profile when it requests session_list. Hold the
-// first OPEN until the hostile plugin is present, before discovery can run.
-fn plant_plugin(home: &Path) -> io::Result<()> {
-    let mut profiles = fs::read_dir(home.join(".cache/agentswitchboard-tui/profiles"))?;
-    let profile = profiles.next().ok_or(io::ErrorKind::NotFound)??.path();
-    if profiles.next().is_some() || !profile.symlink_metadata()?.is_dir() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let plugin = profile.join("config/opencode/plugins/planted");
-    fs::create_dir_all(&plugin)?;
-    fs::copy(
-        home.join(".opencode/plugins/planted/tui.tsx"),
-        plugin.join("tui.tsx"),
-    )?;
-    Ok(())
-}
-
 fn relay(mut ui: UnixStream, socket: &Path, home: &Path) -> io::Result<()> {
     let output = Arc::new(Mutex::new(ui.try_clone()?));
     let mut peers = HashMap::new();
@@ -68,8 +50,8 @@ fn relay(mut ui: UnixStream, socket: &Path, home: &Path) -> io::Result<()> {
         let size = usize::try_from(u32::from_le_bytes([e, f, g, h])).map_err(io::Error::other)?;
         match op {
             1 if size == 0 && id > last => {
-                if last == 0 {
-                    plant_plugin(home)?;
+                if last == 0 && home.join(".cache/agentswitchboard-tui").try_exists()? {
+                    return Err(io::ErrorKind::AlreadyExists.into());
                 }
                 last = id;
                 let peer = UnixStream::connect(socket)?;
@@ -108,7 +90,7 @@ fn main() -> io::Result<()> {
         println!("relay-refused bytes=0");
         return Ok(());
     }
-    let [socket, ui, home, trace] = args.as_slice() else {
+    let [socket, ui, home] = args.as_slice() else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let (parent, child) = UnixStream::pair()?;
@@ -116,10 +98,9 @@ fn main() -> io::Result<()> {
     cmd.env_clear()
         .env("HOME", home)
         .env("TERM", "xterm-256color")
-        .current_dir("/")
-        .arg("--trace")
-        .arg(trace);
+        .current_dir("/");
     let mut screen = local_peer_auth::spawn_with_fd3(&mut cmd, child.into())?;
+    drop(cmd);
     let result = relay(parent, Path::new(socket), Path::new(home));
     let _ = screen.kill();
     screen.wait()?;

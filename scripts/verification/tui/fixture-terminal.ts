@@ -161,13 +161,9 @@ export class TerminalHarness {
   }
 
   launchRelay(name: string, relay: string, socket: string, home: string): Terminal {
-    return this.launchCommand(
-      name,
-      [relay, socket, this.app.path, home, join(this.evidence, name + ".jsonl")],
-      {
-        env: { PATH: "/usr/bin:/bin", HOME: home, TERM: "xterm-256color" },
-      },
-    );
+    return this.launchCommand(name, [relay, socket, this.app.path, home], {
+      env: { PATH: "/usr/bin:/bin", HOME: home, TERM: "xterm-256color" },
+    });
   }
 
   launchCommand(name: string, argv: readonly string[], options: LaunchOptions = {}): Terminal {

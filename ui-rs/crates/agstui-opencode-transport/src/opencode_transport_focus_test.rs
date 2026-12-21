@@ -2,6 +2,55 @@ use super::{Arc, Backend, Ordering, event, get, open, send, setup, setup_with_ba
 use futures_util::StreamExt;
 
 #[tokio::test]
+async fn second_pane_catches_up_to_the_shared_gateway_switch() {
+    let (t, backend) = setup();
+    backend.gateway_switch.store(2, Ordering::SeqCst);
+    get(&t, "session").await;
+    assert_eq!(t.focus("ses_demo").await.unwrap().status, 200);
+    assert_eq!(*backend.focus_numbers.lock().unwrap(), [1, 3]);
+    assert_eq!(t.lock().focused.as_ref().unwrap().session_id, "ses_demo");
+}
+
+#[tokio::test]
+async fn focus_catchup_is_bounded_and_does_not_retry_transport_errors() {
+    for failed in [true, false] {
+        let (t, backend) = setup();
+        backend.fail_focus.store(failed, Ordering::SeqCst);
+        backend.reject_focus.store(true, Ordering::SeqCst);
+        get(&t, "session").await;
+        assert_eq!(t.focus("ses_demo").await.unwrap_err().status, 409);
+        assert_eq!(
+            backend.focus_calls.load(Ordering::SeqCst),
+            if failed { 1 } else { 3 }
+        );
+        assert!(t.lock().focused.is_none());
+    }
+}
+
+#[tokio::test]
+async fn superseded_focus_cannot_retry_over_a_local_switch() {
+    let (t, backend) = setup_with_backend(Backend {
+        extra_sessions: 1,
+        release_focus: Some(Default::default()),
+        ..Default::default()
+    });
+    backend.gateway_switch.store(2, Ordering::SeqCst);
+    get(&t, "session").await;
+    let mut pending = Box::pin(t.focus("ses_demo"));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    let other = t.listed("ses_1").unwrap().0;
+    t.lock()
+        .core
+        .apply(agstui_driving_core::DriveEvent::FocusSession {
+            target: other.clone(),
+        });
+    backend.release_focus.as_ref().unwrap().notify_one();
+    assert_eq!(pending.await.unwrap_err().status, 409);
+    assert_eq!(backend.focus_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(t.lock().core.active_focus(), Some(&other));
+}
+
+#[tokio::test]
 async fn repeated_session_read_preserves_accepted_focus_until_detach_or_switch() {
     let (transport, backend) = setup_with_backend(Backend {
         extra_sessions: 1,
