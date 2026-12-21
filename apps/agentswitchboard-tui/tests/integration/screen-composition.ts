@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../support/manual-clock-scheduler.ts";
 import type { ApprovalGatewayPort } from "#app/approvals/session-approval-controller";
 import { installLaunchTransport, syntheticOrigin } from "#app/launch/launch-transport";
 import { createOpenCodeShimWithController } from "#app/opencode/open-code-shim";
@@ -63,7 +64,7 @@ export async function composeScreen(
   const openEvents: PluginSearchOpenEvent[] = [];
   const traces: Readonly<Record<string, string | number | boolean>>[] = [];
   const events = new OpenCodeStream(() => {}, { directory: fixtureDirectory });
-  const gate: SessionPublicationGate = new SessionPublicationGate({ now: () => 0,
+  const gate: SessionPublicationGate = new SessionPublicationGate({ scheduler: new ManualClockScheduler(), now: () => 0,
     sessionId: "ses_fixture",
     sessionTitle: fixtureSession.title,
     binding: { machineId: "local-gateway", consumerId: "del07", linkId: "unix", attachmentId: "att", historyId: "h" },

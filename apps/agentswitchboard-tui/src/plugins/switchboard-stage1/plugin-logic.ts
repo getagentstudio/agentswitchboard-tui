@@ -126,6 +126,7 @@ export interface Stage1PluginCallbacks {
    * double-press window (R46). Absent, the plugin takes no interrupt key.
    */
   readonly now?: () => number;
+  readonly sleep?: (delayMs: number) => Promise<void>;
   /** Focus and input-mode changes, for the interrupt key's count (R46); see `InterruptKeyHost`. */
   readonly watchInputTransitions?: (listener: () => void) => (() => void) | void;
   /** Whether the composer is focused in its normal state (R46); see `InterruptKeyHost`. */
@@ -345,14 +346,12 @@ export function attachStage1PluginWithHandle(
         const tracked = check.groupId
           ? trackedLoads.get(trackedKey(check.sessionId, check.groupId))
           : undefined;
-        const deadline = performance.now() + 500;
-        while (
-          check.groupId &&
-          tracked?.state === "attached" &&
-          !tracked.end &&
-          performance.now() < deadline
-        ) {
-          await new Promise((resolve) => setTimeout(resolve, 2));
+        if (callbacks.now && callbacks.sleep) {
+          const deadline = callbacks.now() + 500;
+          while (check.groupId && tracked?.state === "attached" && !tracked.end && callbacks.now() < deadline)
+            await callbacks.sleep(2);
+        } else {
+          await (tracked?.settled ?? Promise.resolve());
         }
 
         if (!msg.more) {

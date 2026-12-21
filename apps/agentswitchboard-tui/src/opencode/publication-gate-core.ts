@@ -1,3 +1,4 @@
+import type { TuiClockScheduler } from "#app/launch/tui-runtime-ports";
 import type {
   FormInfo,
   PermissionRequest,
@@ -28,6 +29,7 @@ import {
 } from "#app/opencode/publication-witness";
 
 export interface PublicationGateOptions {
+  readonly scheduler: Pick<TuiClockScheduler, "setTimeout" | "sleep">;
   readonly sessionId: string;
   readonly sessionTitle: string;
   readonly binding: WitnessBinding;
@@ -67,7 +69,7 @@ export abstract class PublicationGateCore {
   protected activeOlderGroup?: LoadGroup;
   protected readonly cursors = new CursorLedger();
   protected readonly liveBarrier = new LiveEventBarrier();
-  protected readonly messageReplacements = new MessageReplacementTracker();
+  protected readonly messageReplacements: MessageReplacementTracker;
   protected readonly witness: WitnessTracker;
   protected readonly loadedMessageIds = new Set<string>();
   /** The Router item behind each loaded user row, by its OpenCode id (a fork's cut). */
@@ -82,7 +84,9 @@ export abstract class PublicationGateCore {
   protected gatewayPageRequests = 0;
 
   constructor(protected readonly options: PublicationGateOptions) {
+    this.messageReplacements = new MessageReplacementTracker(options.scheduler);
     this.witness = new WitnessTracker({
+      scheduler: options.scheduler,
       sessionId: options.sessionId,
       binding: options.binding,
       channel: options.channel,

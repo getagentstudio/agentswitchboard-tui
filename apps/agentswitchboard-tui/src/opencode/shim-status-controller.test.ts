@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { describe, expect, test } from "bun:test";
 import { createData } from "../../../../vendors/opencode/packages/client/src/solid/data.ts";
 import { OpenCode } from "#opencode-client";
@@ -78,6 +79,7 @@ interface SwitchingOptions {
 
 /** Tab A and tab B of one machine behind the real shim, store and plugin. */
 function switchingScreen(options: SwitchingOptions = {}) {
+  const clock = new ManualClockScheduler();
   const records = { ses_a: [userRecord("ses_a", 1)], ses_b: [] as GatewayRecord[] };
   for (let place = 1; place <= 40; place++) records.ses_b.push(userRecord("ses_b", place));
   let pageReadOfB = deferred<void>();
@@ -90,9 +92,9 @@ function switchingScreen(options: SwitchingOptions = {}) {
   const offScreenChange = deferred<void>();
   const pageWaitsForSwitch = deferred<void>();
   const staleSeenByPlugin = deferred<string>();
-  const events = new OpenCodeStream((event) => streamTraces.push(event), { directory });
+  const events = new OpenCodeStream((event) => streamTraces.push(event), { directory }, [], { clock });
   const gateFor = (id: "ses_a" | "ses_b"): SessionPublicationGate =>
-    new SessionPublicationGate({
+    new SessionPublicationGate({ scheduler: clock,
       now: () => 0,
       sessionId: id,
       sessionTitle: session(id).title,
@@ -208,6 +210,8 @@ function switchingScreen(options: SwitchingOptions = {}) {
       ui: { slot: () => () => {}, router: { register: () => () => {}, navigate: () => {} } },
     },
     {
+      now: () => clock.nowMonotonicMs(),
+      sleep: (ms) => clock.sleep(ms),
       onStatus: () => {},
       onStaleAdded: (sessionId) => staleSeenByPlugin.resolve(sessionId),
       onStaleCleared: () => {},
@@ -250,6 +254,7 @@ function switchingScreen(options: SwitchingOptions = {}) {
     },
   });
   const monitoringB = monitorExtraSession({
+    scheduler: clock,
     extra: {
       sessionId: "ses_b",
       attachment: { observations: observationsB, close: () => {} },
@@ -279,6 +284,7 @@ function switchingScreen(options: SwitchingOptions = {}) {
       .map((message) => ("text" in message ? message.text : ""));
 
   return {
+    clock,
     shim,
     data,
     handle,
@@ -398,6 +404,9 @@ describe("switching tabs (M13, R39, V9 cases 2 and 3)", () => {
 
     // Act
     const back = await switchBackToB(screen);
+    // The superseded first load can schedule a second reload. Let each check poll once.
+    await screen.clock.tick(2);
+    await screen.clock.tick(2);
     await witnessed;
 
     // Assert

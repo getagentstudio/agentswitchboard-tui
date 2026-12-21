@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { describe, expect, test } from "bun:test";
 import { OpenCode } from "#opencode-client";
 import type {
@@ -69,7 +70,7 @@ async function drivenScreen(
     trace: (): void => {},
     lifetime: new AbortController().signal,
   });
-  const gate = new SessionPublicationGate({
+  const gate = new SessionPublicationGate({ scheduler: new ManualClockScheduler(),
     now: () => 0,
     sessionId: fixtureSessionId,
     sessionTitle: fixtureSession.title,

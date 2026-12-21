@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { describe, expect, test } from "bun:test";
 import { createData } from "../../../../vendors/opencode/packages/client/src/solid/data.ts";
 import { OpenCode, type OpenCodeEvent } from "#opencode-client";
@@ -114,7 +115,7 @@ async function overlayScreen(options: { readonly gatewayAnswerTakesMs?: number }
       event: { kind: "itemStarted", item: { itemId: "msg_router_1", kind: { kind: "userMessage" }, text: "run it" } },
     },
   ]);
-  const gate: SessionPublicationGate = new SessionPublicationGate({
+  const gate: SessionPublicationGate = new SessionPublicationGate({ scheduler: new ManualClockScheduler(),
     now,
     sessionId: SESSION,
     sessionTitle: "Overlay",

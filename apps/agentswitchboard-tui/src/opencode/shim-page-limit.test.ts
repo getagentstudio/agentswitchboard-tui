@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { describe, expect, test } from "bun:test";
 import type { GatewayRecord } from "#gateway/transport/gateway-frames";
 import { fakeGatewayPages } from "#app/opencode/fake-gateway-pages";
@@ -20,7 +21,7 @@ function userRecords(count: number): GatewayRecord[] {
 describe("OpenCode shim ordinary page limit (R35)", () => {
   test("R35: an ordinary page asks the Gateway once for at most 200 whole messages; 201 is refused with zero reads", async (): Promise<void> => {
     const { reader, calls } = fakeGatewayPages(userRecords(300));
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const gate = new SessionPublicationGate({ scheduler: new ManualClockScheduler(), now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: {
