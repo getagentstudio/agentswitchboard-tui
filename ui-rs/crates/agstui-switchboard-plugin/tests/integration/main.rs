@@ -101,7 +101,7 @@ mod native_controls {
             .await;
     }
 
-    async fn drive_desktop() {
+    fn desktop_transport() -> (Arc<Gateway>, Arc<SwitchboardTransport>) {
         let gateway = Arc::new(Gateway::default());
         let serial = AtomicU64::new(1);
         let transport = Arc::new(
@@ -118,6 +118,86 @@ mod native_controls {
             )
             .unwrap(),
         );
+        (gateway, transport)
+    }
+
+    #[tokio::test]
+    async fn undo_during_a_running_turn_stages_only_a_rewind() {
+        let (gateway, transport) = desktop_transport();
+        assert!(transport.refresh_sessions().await);
+        assert!(transport.open_session("ses_demo").await);
+        assert_eq!(
+            request(&transport, "session/ses_demo/message", None)
+                .await
+                .status,
+            200
+        );
+        let mut events = request(&transport, "event", None).await;
+        assert_eq!(event(&mut events).await.tag(), "server.connected");
+        assert_eq!(event(&mut events).await.tag(), "switchboard.turn.changed");
+        let running_turn = || snapshot(&transport).active.unwrap().running_turn_id;
+        assert_eq!(running_turn().as_deref(), Some("turn-A"));
+
+        let handle = PluginHandle::new(SwitchboardPluginState::from_transport(
+            transport.clone(),
+            snapshot,
+            |_, _| panic!("undo must not send a direct plugin action"),
+        ));
+        let mut host = Desktop::default();
+        host.route = opencode_plugin_abi::Route::Session {
+            id: "ses_demo".into(),
+        };
+        host.fetches.replace(Some(vec![]));
+        let mut registry = Registered::new(plugin().id, None);
+        with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
+
+        let (binding, run) = registry
+            .layers()
+            .iter()
+            .find_map(|(layer, run)| {
+                layer
+                    .keys
+                    .iter()
+                    .find(|key| key.command.as_deref() == Some("session.undo"))
+                    .map(|key| (key, run))
+            })
+            .expect("session.undo must override the stock interrupt-and-wait path");
+        let key =
+            serde_json::from_value(json!({"type":"key","key":"u","bind":binding.name})).unwrap();
+        assert_eq!(run(&host, &key), Handled::Consume);
+        let commands = host.dispatched.take();
+        assert_eq!(commands, ["switchboard.rewind"]);
+        assert_eq!(host.command(&registry, &commands[0]), Handled::Consume);
+        let requests = host.fetches.take().unwrap();
+        let [fetch] = requests.as_slice() else {
+            panic!("expected only the rewind request, got {requests:?}");
+        };
+        assert_eq!(fetch.method, "POST");
+        assert_eq!(fetch.path, "/api/session/ses_demo/revert/stage");
+        let response = transport
+            .send(Request {
+                method: "POST",
+                url: Url::parse(&format!("http://switchboard.invalid{}", fetch.path)).unwrap(),
+                headers: vec![],
+                body: fetch.body.as_ref().map(|body| body.to_string().into()),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(response.status, 409);
+        let refusal: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(refusal["error"], "RewindUnsupported");
+        assert_eq!(
+            *gateway.submitted_actions.lock().unwrap(),
+            [json!({"kind":"rewindSession"})]
+        );
+        assert!(gateway.turn.lock().unwrap().is_none());
+        assert_eq!(running_turn().as_deref(), Some("turn-A"));
+        registry.dispose(Some(&host));
+    }
+
+    async fn drive_desktop() {
+        let (gateway, transport) = desktop_transport();
         let mut store = ProjectionStoreBridge::local(transport.clone()).unwrap();
         let (tx, rx) = mpsc::channel();
         let handle = PluginHandle::new(SwitchboardPluginState::from_transport(

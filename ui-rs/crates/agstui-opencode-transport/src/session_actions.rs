@@ -107,7 +107,11 @@ fn queue_request(
         QueueAction::Resume => {
             if !matches!(
                 projection.queue_paused(),
-                Some(QueuePauseReason::Restart | QueuePauseReason::UserInterrupt)
+                Some(
+                    QueuePauseReason::Restart
+                        | QueuePauseReason::UserInterrupt
+                        | QueuePauseReason::Unspecified
+                )
             ) {
                 return Err(conflict("Queue resume unavailable"));
             }

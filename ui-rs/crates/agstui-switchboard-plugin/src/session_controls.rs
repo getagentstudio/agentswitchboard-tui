@@ -30,7 +30,11 @@ fn enabled(active: &ActiveSession, name: &str) -> bool {
             !active.waiting_prompts.is_empty()
                 && matches!(
                     active.queue_paused,
-                    Some(QueuePauseReason::Restart | QueuePauseReason::UserInterrupt)
+                    Some(
+                        QueuePauseReason::Restart
+                            | QueuePauseReason::UserInterrupt
+                            | QueuePauseReason::Unspecified
+                    )
                 )
         }
         _ => !active.waiting_prompts.is_empty(),

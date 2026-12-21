@@ -13,12 +13,17 @@ pub const GRIDS: [(u16, u16); 6] = [(120, 36), (76, 30), (48, 24), (48, 12), (40
 #[derive(Default)]
 pub struct Desktop {
     enabled: RefCell<HashMap<String, bool>>,
+    pub route: Route,
+    pub dispatched: RefCell<Vec<String>>,
     pub opened: RefCell<Option<String>>,
     pub composer: RefCell<Option<String>>,
     pub fetches: RefCell<Option<Vec<Fetch>>>,
     pub edits: RefCell<Vec<String>>,
 }
 impl Read for Desktop {
+    fn route(&self) -> Route {
+        self.route.clone()
+    }
     fn theme_mode(&self) -> ThemeMode {
         ThemeMode::Dark
     }
@@ -33,8 +38,10 @@ impl Host for Desktop {
     fn storage_set(&self, _: &str, _: Value) {
         panic!("storage")
     }
-    fn dispatch(&self, _: &str, _: Option<&str>) {
-        panic!("dispatch")
+    fn dispatch(&self, name: &str, input: Option<&str>) {
+        assert!(matches!(self.route, Route::Session { .. }));
+        assert!(input.is_none());
+        self.dispatched.borrow_mut().push(name.to_owned());
     }
     fn toast(&self, _: Toast) {
         panic!("toast")
@@ -96,6 +103,14 @@ pub fn view_text(node: &Node) -> String {
 }
 
 impl Desktop {
+    pub fn command_enabled(&self, name: &str) -> bool {
+        *self
+            .enabled
+            .borrow()
+            .get(name)
+            .expect("command not configured")
+    }
+
     pub fn open(&self, registry: &Registered, key: &str, name: &str) {
         let (_, run) = registry
             .layers()

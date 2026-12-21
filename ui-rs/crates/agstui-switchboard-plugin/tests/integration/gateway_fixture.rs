@@ -33,6 +33,7 @@ use std::sync::{
 pub struct Gateway {
     pub decisions: Mutex<Vec<ApprovalDecideArguments>>,
     pub sent: Mutex<Vec<String>>,
+    pub submitted_actions: Mutex<Vec<serde_json::Value>>,
     pub turn: Mutex<Option<String>>,
     pub pages: AtomicUsize,
 }
@@ -164,6 +165,19 @@ impl GatewayBackendPort for Gateway {
                 .lock()
                 .unwrap()
                 .push(args.request["requestId"].as_str().unwrap().into());
+            let action = &args.request["action"];
+            self.submitted_actions.lock().unwrap().push(action.clone());
+            if action["kind"] == "rewindSession" {
+                return Ok(SessionCommandResult {
+                    command_id: args.request["requestId"].as_str().unwrap().into(),
+                    outcome: SessionCommandOutcome::OnRecord { receipt: 2 },
+                    router_reply: Some(json!({
+                        "kind": "answered",
+                        "ending": {"kind":"refused", "reason":"rewindUnsupported"}
+                    })),
+                    returned_text: None,
+                });
+            }
             Err(BackendError::Transport {
                 message: "lost reply".into(),
             })

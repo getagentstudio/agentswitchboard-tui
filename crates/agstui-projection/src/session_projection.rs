@@ -394,6 +394,8 @@ impl SessionProjection {
 
     fn invalidate(&mut self) {
         self.running_turn_id = None;
+        self.waiting_prompts.clear();
+        self.queue_paused = None;
         self.older = OlderEdge::Exhausted;
         self.parts = LiveParts::default();
         if let Some(live) = self.pending.as_mut().and_then(PendingPage::fresh_live) {
@@ -568,3 +570,7 @@ mod tests;
 #[cfg(test)]
 #[path = "live_observation_test.rs"]
 mod live_tests;
+
+#[cfg(test)]
+#[path = "session_notices_test.rs"]
+mod notice_tests;

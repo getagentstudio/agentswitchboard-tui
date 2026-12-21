@@ -360,6 +360,8 @@ fn driving_receipts_refresh_the_queue_and_title_changes_cross_the_cut() {
         "claimed",
         "cancelled",
         "pulledBack",
+        "expired",
+        "retired",
     ] {
         let notice = serde_json::json!({"kind":"receiptStatus","status":{"state":state}});
         assert!(matches!(
@@ -374,4 +376,31 @@ fn driving_receipts_refresh_the_queue_and_title_changes_cross_the_cut() {
     assert!(
         matches!(follow_step(live_event(&title),&mut cursor),FollowStep::Show(SessionObservation::Live{record:OrderedRecord{sequence:1,event:TranscriptEvent::TitleChanged{title}},..}) if title=="Deploy fix")
     );
+}
+
+#[test]
+fn named_receipts_publish_the_turn_and_its_activity() {
+    for (state, activity) in [
+        ("placed", TurnActivity::Running),
+        ("seenAtAgent", TurnActivity::Running),
+        ("ended", TurnActivity::Ended),
+    ] {
+        let payload = serde_json::json!({
+            "kind": "receiptStatus", "status": {"state":state, "turnId":"turn-a"}
+        });
+        let frame = saved_event_with_payload(&payload.to_string());
+        let mut cursor = ObservationCursor::new(2);
+        let step = follow_step(live_event(&frame), &mut cursor);
+        let FollowStep::Show(SessionObservation::Live { record, .. }) = step else {
+            panic!("missing live turn activity for {state}: {step:?}");
+        };
+        assert_eq!(
+            record.event,
+            TranscriptEvent::TurnActivity {
+                turn_id: "turn-a".into(),
+                activity,
+            },
+            "{state}"
+        );
+    }
 }

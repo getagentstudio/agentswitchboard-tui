@@ -188,6 +188,61 @@ async fn follow_notices_update_title_and_inbox_without_placing_messages() {
     assert_eq!(t.with_projection(|p| p.messages().len()), Some(0));
 }
 
+fn project_queue(t: &SwitchboardTransport, id: &str, paused: Option<&str>) {
+    let state = if paused.is_some() { "paused" } else { "queued" };
+    let queue = serde_json::from_value(json!({
+        "kind":"queueSnapshot","paused":paused,"entries":[{
+            "entryId":id,"version":7,"order":1,"state":state,"preview":"preview"
+        }]
+    }))
+    .unwrap();
+    let mut screen = t.lock();
+    let generation = screen.generation;
+    screen
+        .attachment
+        .as_mut()
+        .unwrap()
+        .projection
+        .apply_observation(generation, observation(1, queue))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn resume_accepts_remote_pauses_but_never_bypasses_an_explicit_authority_block() {
+    let id = "01900000-0000-7000-8000-000000000001";
+    for (paused, allowed) in [
+        (None, false),
+        (Some("authorityUnavailable"), false),
+        (Some("userInterrupt"), true),
+        (Some("unspecified"), true),
+    ] {
+        let (transport, backend) = ready(
+            "resumeQueue",
+            json!({"kind":"queueChanged","change":{"kind":"resumed"}}),
+        )
+        .await;
+        project_queue(&transport, id, paused);
+        let (status, reply) = action(
+            &transport,
+            "PATCH",
+            &format!("/inbox/{id}:7"),
+            json!({"action":"resume"}),
+        )
+        .await;
+
+        let commands = backend.commands.lock().unwrap();
+        if allowed {
+            assert_eq!(status, 204, "{paused:?}");
+            assert_eq!(commands.len(), 1);
+            assert_eq!(commands[0].request["action"], json!({"kind":"resumeQueue"}));
+        } else {
+            assert_eq!(status, 409, "{paused:?}");
+            assert_eq!(reply["error"], "Queue resume unavailable");
+            assert!(commands.is_empty());
+        }
+    }
+}
+
 #[tokio::test]
 async fn queue_commands_bind_the_selected_version_and_never_edit_a_snapshot_locally() {
     let id = "01900000-0000-7000-8000-000000000001";
@@ -206,23 +261,7 @@ async fn queue_commands_bind_the_selected_version_and_never_edit_a_snapshot_loca
             json!({"kind":"queueChanged","change":{"kind":change,"parts":[{"kind":"text","text":"full draft"}]}})
         };
         let (t, b) = ready(command, ending).await;
-        let queue = serde_json::from_value(
-            json!({"kind":"queueSnapshot","paused":"restart","entries":[{
-                "entryId":id,"version":7,"order":1,"state":"paused","preview":"preview"
-            }]}),
-        )
-        .unwrap();
-        {
-            let mut state = t.lock();
-            let generation = state.generation;
-            state
-                .attachment
-                .as_mut()
-                .unwrap()
-                .projection
-                .apply_observation(generation, observation(1, queue))
-                .unwrap();
-        }
+        project_queue(&t, id, Some("restart"));
         let method = if verb == "delete" { "DELETE" } else { "PATCH" };
         let body = if verb == "delete" {
             Value::Null
