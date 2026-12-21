@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { expect, test } from "bun:test";
 import { Effect } from "#gateway/effect-runtime";
 import { GatewayCallError, type GatewayClient } from "#gateway/transport/gateway-client";
@@ -416,7 +417,7 @@ test("F2 (R23 + R53): multi-part Router group derives real part ordinal and pres
   if (snap?.kind !== "snapshot") throw new Error("Expected snapshot");
 
   const events = new OpenCodeStream((): void => {}, { directory: "/switchboard-fixture/workspace" });
-  const gate = new SessionPublicationGate({
+  const gate = new SessionPublicationGate({ scheduler: new ManualClockScheduler(),
     now: () => 0,
     sessionId: target.sessionId,
     sessionTitle: "Multi-part session",

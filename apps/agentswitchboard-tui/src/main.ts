@@ -2,7 +2,11 @@ import { closeSync, fstatSync, mkdirSync, openSync, writeFileSync, writeSync } f
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { Effect, Schema } from "#gateway/effect-runtime";
-import { createGatewayClient } from "#gateway/transport/gateway-client";
+import { createPortableGatewayClient, type GatewaySessionList } from "#gateway/transport/gateway-client-core";
+import { createBunFd3Transport } from "#gateway/adapters/bun/bun-fd3-transport";
+import { createBunUnixTransport } from "#gateway/adapters/bun/bun-unix-transport";
+import { createSystemGatewayIdGenerator } from "#gateway/adapters/bun/bun-gateway-runtime";
+import { createNodeTuiRuntime } from "#app/launch/node-tui-host";
 import { createGatewayAttachment } from "#app/session/gateway-attachment";
 import { launchEndpoint } from "#app/launch/launch-endpoint";
 import { isolateLaunchProfile } from "#app/launch/launch-profile";
@@ -26,6 +30,9 @@ const launchArguments = Schema.Struct({
 
 declare const __AGSTUI_FD3_ONLY__: boolean;
 
+const runtime = createNodeTuiRuntime();
+const idGenerator = createSystemGatewayIdGenerator();
+
 async function launchFd3(): Promise<void> {
   const { values } = parseArgs({
     options: { session: { type: "string" }, workspace: { type: "string" }, trace: { type: "string" } },
@@ -44,18 +51,29 @@ async function launchFd3(): Promise<void> {
     const profile = isolateLaunchProfile();
     try {
       trace({ kind: "profile", root: profile.root, cwd: process.cwd() });
-      const client = createGatewayClient({ kind: "fd3Relay", fd: 3, trace });
+      const client = createPortableGatewayClient({
+        transport: createBunFd3Transport({ fd: 3 }),
+        nextRequestId: idGenerator.nextRequestId,
+        trace,
+      });
       const query = values.workspace ? { workspaceId: values.workspace } : {};
-      const listed = await Effect.runPromise(client.listSessions(query, AbortSignal.timeout(10_000)));
+      const listTimeout = runtime.clock.createTimeoutSignal(10_000);
+      let listed: GatewaySessionList;
+      try {
+        listed = await Effect.runPromise(client.listSessions(query, listTimeout.signal));
+      } finally {
+        listTimeout.cancel();
+      }
       const { prepareSessionPicker } = await import("#app/opencode/session-picker-launch");
       const picker = prepareSessionPicker(listed, values.session);
       const { renderAttachment } = await import("#app/opencode/render-attachment");
       await renderAttachment({
+        runtime,
         picker,
         profile,
         trace,
         sessionId: values.session,
-        createPort: () => createGatewayAttachment(client, picker.endpointFor),
+        port: createGatewayAttachment(client, picker.endpointFor, { timeoutClock: runtime.clock }),
       });
     } finally {
       profile.close();
@@ -92,7 +110,7 @@ async function main(): Promise<void> {
   const descriptor = args.trace === undefined ? undefined : openSync(args.trace, "wx", 0o600);
   const trace: CompositionTrace = (event): void => {
     if (descriptor !== undefined)
-      writeSync(descriptor, `${JSON.stringify({ at: Date.now(), pid: process.pid, ...event })}\n`);
+      writeSync(descriptor, `${JSON.stringify({ at: runtime.clock.nowEpochMs(), pid: process.pid, ...event })}\n`);
   };
 
   try {
@@ -110,12 +128,18 @@ async function main(): Promise<void> {
       }
       const { renderAttachment } = await import("#app/opencode/render-attachment");
       await renderAttachment({
+        runtime,
         sessionId: args.session,
         extraSessions: args["extra-session"],
         createPort: (platformFetch) =>
           createGatewayAttachment(
-            createGatewayClient({ socketPath: args["gateway-socket"], platformFetch, trace }),
+            createPortableGatewayClient({
+              transport: createBunUnixTransport({ socketPath: args["gateway-socket"], platformFetch }),
+              nextRequestId: idGenerator.nextRequestId,
+              trace,
+            }),
             endpoint,
+            { timeoutClock: runtime.clock },
           ),
         profile,
         trace,
@@ -131,9 +155,20 @@ async function main(): Promise<void> {
   }
 }
 
+async function flushRedirectedOutput(stream: NodeJS.WriteStream): Promise<void> {
+  if (stream.isTTY || stream.writableEnded || stream.destroyed) return;
+  await new Promise<void>((resolve) => stream.end(() => resolve()));
+}
+
+let exitCode = 0;
 try {
   await main();
+  if (typeof process.exitCode === "number") exitCode = process.exitCode;
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-  process.exitCode = 1;
+  exitCode = 1;
 }
+
+// Renderer workers can outlive the profile. Drain pipe output before exiting the CLI.
+await Promise.all([flushRedirectedOutput(process.stdout), flushRedirectedOutput(process.stderr)]);
+process.exit(exitCode);

@@ -1,3 +1,4 @@
+import { ManualClockScheduler, createDeterministicEntropyPort } from "../../tests/support/manual-clock-scheduler.ts";
 import { currentPicker } from "#app/plugins/switchboard-stage1/picker-state";
 import { test, expect } from "bun:test";
 import { createGatewayClient } from "#gateway/transport/gateway-client";
@@ -129,10 +130,12 @@ test("non-first picker creation retries one operation, keeps the alias and sends
   }, globalThis.fetch);
   const port = createGatewayAttachment(createGatewayClient({ socketPath: "/fake", platformFetch }), picker.endpointFor);
   let route: InProcessFetch = () => new Response(null, { status: 500 });
+  const clock = new ManualClockScheduler();
+  clock.setEpochMs(1200);
   await runSessionPicker({
     picker,
     port,
-    now: () => 1200,
+    runtime: { clock, processId: 10, entropy: createDeterministicEntropyPort() },
     temporary: "/private",
     trace: (e) => trace.push(e),
     installRoute: (r) => {
@@ -142,7 +145,11 @@ test("non-first picker creation retries one operation, keeps the alias and sends
       const request = api(route);
       const dir = "/claude-local/second",
         q = "?location[directory]=" + dir + "&location[workspaceID]=ws";
-      for (const row of listed) expect((await request("session/" + row.sessionId + "/message")).status).toBe(200);
+      for (const row of listed) {
+        const page = request("session/" + row.sessionId + "/message");
+        await clock.tick(31);
+        expect((await page).status).toBe(200);
+      }
       currentPicker()?.ready();
       const location = await (await request("location" + q)).json();
       expect(location.directory).toBe(dir);
@@ -310,7 +317,7 @@ test("an unavailable catalog still lets a large plain prompt reach the gateway o
   const port = createGatewayAttachment(createGatewayClient({ socketPath: "/fake", platformFetch }), endpoint);
   const echoRows = new PromptEchoRows();
   const events = new OpenCodeStream(() => {}, fixtureSession.workspace, [], { echoRows });
-  const gate = renderSessionGate({ events, now: () => 1000, trace: () => {}, witness: () => false })(
+  const gate = renderSessionGate({ scheduler: new ManualClockScheduler(), events, now: () => 1000, trace: () => {}, witness: () => false })(
     fixtureSession,
     1n,
     fakeGatewayPages([]).reader,
@@ -361,7 +368,7 @@ test("built-in export refusal is repeated after the injected delay and compact r
     },
     { directory: "/" },
   );
-  const gate = renderSessionGate({ events, now: () => 0, trace: () => {}, witness: () => false })(
+  const gate = renderSessionGate({ scheduler: new ManualClockScheduler(), events, now: () => 0, trace: () => {}, witness: () => false })(
     fixtureSession,
     1n,
     fakeGatewayPages([]).reader,

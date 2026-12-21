@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../support/manual-clock-scheduler.ts";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,7 +73,8 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     const checks: PluginWitnessCheckEvent[] = [];
     const staleReasons: string[] = [];
 
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -89,12 +91,13 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
 
     // Late ACK (60 ms delay) still holds the body until positive ACK arrives.
     let bodyReleasedAt = 0;
-    const ackedAt = performance.now() + 60;
+    clock.advanceBy(1); // Zero is the sentinel for an unreleased body.
+    const ackedAt = clock.nowMonotonicMs() + 60;
     const req1 = gate.handlePageRequest({ limit: 2, order: "desc" }).then((res) => {
-      bodyReleasedAt = performance.now();
+      bodyReleasedAt = clock.nowMonotonicMs();
       return res;
     });
-    await Bun.sleep(60);
+    await clock.tick(60);
     expect(bodyReleasedAt).toBe(0);
     expect(begins).toHaveLength(1);
     expect(gate.receiveWitnessAck({ ...begins[0]!, accepted: true })).toBe(true);
@@ -103,7 +106,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     expect(bodyReleasedAt).toBeGreaterThanOrEqual(ackedAt - 5);
 
     // Witness confirms page 1.
-    await Bun.sleep(5);
+    await clock.tick(5);
     expect(
       gate.receiveWitnessAnswer({
         ...checks[0]!,
@@ -116,7 +119,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
 
     // Declined ACK (load already finished) refuses body (503) and triggers visible refresh.
     const req2 = gate.handlePageRequest({ limit: 2, order: "desc" });
-    await Bun.sleep(5);
+    await clock.tick(5);
     expect(gate.receiveWitnessAck({ ...begins[1]!, accepted: false, reason: "already-finished" })).toBe(true);
     const res2 = await req2;
     expect(res2.status).toBe(503);
@@ -124,13 +127,14 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
   });
 
   test("P22 & P26: strict one-use bound marker receiver rejects no, late, duplicate, old-range, wrong-tab, and missed-middle markers", async (): Promise<void> => {
+    const clock = new ManualClockScheduler();
     const makeGate = (sessionId: string): {
       readonly gate: SessionPublicationGate;
       readonly checks: PluginWitnessCheckEvent[];
     } => {
       const checks: PluginWitnessCheckEvent[] = [];
       const { reader } = makeScriptedPageReader(makeSparseRecords(2));
-      const gate = new SessionPublicationGate({ now: () => 0,
+      const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
         sessionId,
         sessionTitle: `Tab ${sessionId}`,
         binding: defaultBinding,
@@ -166,7 +170,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
       rangeEnd: 5n,
       expectedSnapshot: snap("ses_tab_a", "v1"),
     });
-    await Bun.sleep(2);
+    await clock.tick(2);
     const m1 = tabA.checks[0]!;
     // Wrong range echo is ignored.
     expect(
@@ -210,7 +214,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
       rangeEnd: 82n,
       expectedSnapshot: snap("ses_tab_b", "vb"),
     });
-    await Bun.sleep(2);
+    await clock.tick(2);
     const mb = tabB.checks[0]!;
     expect(
       tabB.gate.receiveWitnessAnswer({ ...mb, matched: true, actualDigest: mb.expectDigest }),
@@ -220,6 +224,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     expect(tabA.gate.getConfirmedPosition()).toBe(5n);
 
     // Let missed marker pMissed finish via timeout so no dangling timer remains.
+    await clock.tick(251);
     expect(await pMissed).toBe(false);
   });
 
@@ -230,7 +235,8 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     const checks: PluginWitnessCheckEvent[] = [];
     const liveDelivered: string[] = [];
 
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -256,7 +262,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     const f0 = await gate.handlePageRequest({ limit: 2, order: "desc" });
     expect(f0.status).toBe(200);
     expect(f0.nextCursor).toBeDefined();
-    await Bun.sleep(5);
+    await clock.tick(5);
     gate.receiveWitnessAnswer({
       ...checks[0]!,
       matched: true,
@@ -283,7 +289,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     expect(liveDelivered).toEqual([]);
 
     // Confirm G's witness -> d1 releases once.
-    await Bun.sleep(5);
+    await clock.tick(5);
     const gCheck = checks.at(-1)!;
     gate.receiveWitnessAnswer({
       ...gCheck,
@@ -297,7 +303,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     // by starting a new older load G2 from F1's published cursor; stale cursor from G1 is refused 409!
     const f1 = await gate.handlePageRequest({ limit: 2, order: "desc" });
     expect(f1.status).toBe(200);
-    await Bun.sleep(5);
+    await clock.tick(5);
     const f1Check = checks.at(-1)!;
     gate.receiveWitnessAnswer({
       ...f1Check,
@@ -320,7 +326,8 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
     const staleReasons: string[] = [];
     const events = new OpenCodeStream(() => {}, { directory: fixtureDirectory });
 
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: fixtureSessionId,
       sessionTitle: fixtureSession.title,
       binding: defaultBinding,
@@ -424,7 +431,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
         expectDigest: expectedForward.ok ? expectedForward.digest : "",
       },
     });
-    await Bun.sleep(15);
+    await clock.tick(15);
     expect(answers).toHaveLength(1);
     expect(answers[0]?.matched).toBe(false);
 
@@ -441,7 +448,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
         expectDigest: "anything",
       },
     });
-    await Bun.sleep(15);
+    await clock.tick(15);
     expect(answers).toHaveLength(2);
     expect(answers[1]?.matched).toBe(false);
     expect(String(answers[1]?.detail)).toContain("Unknown message type");
@@ -533,7 +540,7 @@ describe("Promoted Probe Suite (P21, P22, P25, P26, P27-P29) against real shim +
 
       // V10 real gateway paging through SessionPublicationGate -> real OpenCode shim (ZERO shim history store!).
       const events = new OpenCodeStream(() => {}, { directory: fixtureDirectory });
-      const gate = new SessionPublicationGate({ now: () => 0,
+      const gate = new SessionPublicationGate({ scheduler: new ManualClockScheduler(), now: () => 0,
         sessionId: fixtureSessionId,
         sessionTitle: fixtureSession.title,
         binding: defaultBinding,

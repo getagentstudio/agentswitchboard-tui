@@ -128,7 +128,10 @@ export default {
   id: "switchboard.stage1",
   setup(context: PluginHostContext): () => void {
     // The plugin's one clock, made here and passed down (AGENTS.md, Time).
-    const pluginClock = { now: (): number => performance.now() };
+    const pluginClock = {
+      now: (): number => performance.now(),
+      sleep: (delayMs: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, delayMs)),
+    };
     const [linkState, setLinkState] = createSignal<PluginLinkState>({ kind: "connected" });
     const [approvalState, setApprovalState] = createSignal<PluginApprovalState>({ kind: "none" });
     const [staleSessions, setStaleSessions] = createSignal<readonly string[]>([]);
@@ -147,7 +150,12 @@ export default {
       showSession: (sessionID) => context.ui.router.navigate({ type: "session", sessionID }),
       startNativeLoad: (sessionId, beforeLoad) =>
         startFreshFirstLoad(
-          context.data.session.message,
+          {
+            evict: context.data.session.evict,
+            pendingSync: context.data.session.pending.sync,
+            invalidate: context.data.session.message.invalidate,
+            sync: context.data.session.message.sync,
+          },
           (id) => handle?.firstLoadsSettled(id) ?? Promise.resolve(),
           sessionId,
           beforeLoad,
@@ -198,6 +206,7 @@ export default {
       },
       onPressHint: (message): void => void setPressHint(message),
       now: pluginClock.now,
+      sleep: pluginClock.sleep,
       watchInputTransitions: (listener) => watchInputTransitions(context, listener),
       composerEligible: () => composerEligible(context),
       onStaleAdded: (sessionId): void => {
@@ -307,9 +316,9 @@ export default {
             <input
               focused
               ref={(input: { focus: () => void; isDestroyed?: boolean }) => {
-                setTimeout(() => {
+                void pluginClock.sleep(1).then(() => {
                   if (!input.isDestroyed) input.focus();
-                }, 1);
+                });
               }}
               placeholder="Search sessions"
               onInput={(value: string) => {

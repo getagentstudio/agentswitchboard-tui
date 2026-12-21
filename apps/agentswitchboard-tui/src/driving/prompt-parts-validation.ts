@@ -133,8 +133,8 @@ export function validatePromptParts(body: Body, cap?: Capabilities): ValidatedPa
     checkAttachmentType(mime, bounds);
     if (data.length > 4 * Math.ceil(EFFECTIVE_RAW_ATTACHMENT_CEILING_BYTES / 3))
       throw new Error("Attachment exceeds the raw byte limit");
-    const bytes = Buffer.from(data, "base64");
-    if (bytes.toString("base64") !== data) throw new Error("Invalid base64 attachment");
+    const bytes = Uint8Array.fromBase64(data);
+    if (bytes.toBase64() !== data) throw new Error("Invalid base64 attachment");
     attachmentBytes += bytes.length;
     if (attachmentBytes > Math.min(bounds.maxAttachmentBytes, EFFECTIVE_RAW_ATTACHMENT_CEILING_BYTES))
       throw new Error("Attachments exceed the raw byte limit");

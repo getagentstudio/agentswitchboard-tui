@@ -2,7 +2,7 @@ import {
   PAGE_MAX_BYTES,
   type GatewayPageReply,
   type PageSelectorQuery,
-} from "#gateway/transport/gateway-client";
+} from "#gateway/transport/gateway-client-core";
 import type {
   PluginOpenHitOutcome,
   PluginOpenHitRequest,
@@ -104,7 +104,7 @@ export class SessionPublicationGate extends PublicationGateCore {
     this.activeOlderGroup = undefined;
     this.witness.onScreenStreamReconnect();
     this.liveBarrier.markTextUnsafeForDelta();
-    this.options.channel.emitStale(this.options.sessionId, "screen-stream-reconnected", true);
+    this.gateChannel.emitStale(this.options.sessionId, "screen-stream-reconnected", true);
   }
 
   /**
@@ -163,7 +163,7 @@ export class SessionPublicationGate extends PublicationGateCore {
         if (!acked) {
           this.retireFirstGroup(group);
           this.witness.freezePosition();
-          this.options.channel.emitStale(this.options.sessionId, "first-load-ack-declined", true);
+          this.gateChannel.emitStale(this.options.sessionId, "first-load-ack-declined", true);
           return { status: 503, error: "Witness declined or timed out before first page body" };
         }
         const fetched = await this.fetchFirstPage(group, limit, signal);
@@ -198,10 +198,27 @@ export class SessionPublicationGate extends PublicationGateCore {
                 before: fetched.olderFrom,
               })
             : undefined;
-        this.currentScreenMessagesAsc = [...messagesAsc];
-        this.currentScreenMore = hasMore;
-        this.loadedMessageIds.clear();
-        this.loadedRouterItemIds.clear();
+        // OpenCode keeps history before the first overlapping row, including its cursor.
+        // A queued input isn't history. Reapply it after the delivered rows below.
+        const replaceHistory = this.historyEvicted || group.searchOpen !== undefined ||
+          this.currentScreenMessagesAsc.length === 0;
+        const history = replaceHistory ? [] : this.currentScreenMessagesAsc.filter((item) =>
+          this.loadedMessageIds.has(item.id),
+        );
+        const at = messagesAsc.length > 0 ? history.findIndex((item) => item.id === messagesAsc[0]?.id) : -1;
+        this.historyEvicted = false;
+        if (at < 0) {
+          this.currentScreenMessagesAsc = [...messagesAsc];
+          this.currentScreenMore = hasMore;
+          this.loadedMessageIds.clear();
+          this.loadedRouterItemIds.clear();
+        } else {
+          this.currentScreenMessagesAsc = [...history.slice(0, at), ...messagesAsc];
+          for (const item of history.slice(at)) {
+            this.loadedMessageIds.delete(item.id);
+            this.loadedRouterItemIds.delete(item.id);
+          }
+        }
         for (const msg of messagesAsc) {
           this.loadedMessageIds.add(msg.id);
           const routerItemId = fetched.routerItemIds.get(msg.id);
@@ -260,7 +277,7 @@ export class SessionPublicationGate extends PublicationGateCore {
           }
           if (!acked) {
             this.retireOlderGroup(group, true);
-            this.options.channel.emitStale(this.options.sessionId, "older-load-ack-declined", true);
+            this.gateChannel.emitStale(this.options.sessionId, "older-load-ack-declined", true);
             return { status: 503, error: "Witness declined or timed out before older page body" };
           }
           group.state = "streaming";
@@ -314,7 +331,7 @@ export class SessionPublicationGate extends PublicationGateCore {
       // and take a fresh witnessed baseline cut before anything else is published (R36).
       this.retireOlderGroup(group, false);
       this.witness.freezePosition();
-      this.options.channel.emitStale(this.options.sessionId, "older-range-start-again", true);
+      this.gateChannel.emitStale(this.options.sessionId, "older-range-start-again", true);
       return { status: 503, error: stepResult.error };
     }
     if (!stepResult.ok || !this.isGroupLive(group)) {

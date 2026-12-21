@@ -5,6 +5,7 @@ import { deepStrictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { cargoArgs } from "../cargo-command.ts";
 import { findDeveloperIdHash, requireQualifiedSignature } from "./stage1-signing.ts";
 
 function run(command: string, args: readonly string[], cwd?: string): string {
@@ -51,7 +52,7 @@ function probe(output: string): void {
   if (!identity) throw new Error("Developer ID unavailable");
   const plist = join(output, "jit.plist");
   writeFileSync(plist, jitPlist, { mode: 0o600 });
-  run("cargo", ["gc", "build", "--locked", "-p", "agentstudio-router-broker", "--example", "sign_cdhash_manifest"]);
+  run("cargo", cargoArgs(["build", "--locked", "-p", "agentstudio-router-broker", "--example", "sign_cdhash_manifest"]));
   const compiled = join(output, "compiled");
   run("bun", ["build", "--compile", import.meta.path, "--outfile", compiled], output);
   const observations = [];
