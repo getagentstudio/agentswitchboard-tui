@@ -1,7 +1,10 @@
 use agentstudio_gateway_contract::session_contract::{EndpointRef, SessionRef};
 
-use super::GatewayScope;
+use super::{GatewayScope, SessionEndpointResolver, SessionRoutes};
+use crate::remote::person_link_session_list::tests::summary;
 use agentstudio_gateway_contract::session_list_wire::{ListedSession, SessionListReply};
+use central_link_protocol::person_link_rpc::PersonSessionState;
+use fleet_identity_protocol::HarnessKind;
 
 fn endpoint(endpoint_id: &str) -> EndpointRef {
     EndpointRef {
@@ -100,6 +103,7 @@ fn scoped_list(workspace: Option<&str>, rows: &[(&str, Option<&str>)]) -> Sessio
     GatewayScope::Endpoint(endpoint("one")).filter_list(
         SessionListReply {
             sessions,
+            partial: false,
             workspace_filter_applied: None,
         },
         workspace,
@@ -128,4 +132,58 @@ fn a_nonempty_untagged_source_reports_the_filter_unavailable() {
     assert_eq!(answer.sessions.len(), 1);
     assert_eq!(answer.sessions[0].session_id, "one");
     assert_eq!(scoped_list(None, &rows).workspace_filter_applied, None);
+}
+
+#[test]
+fn machine_resolution_covers_every_harness_state_and_machine_match() {
+    let cases = [
+        (HarnessKind::Antigravity, "antigravity-local"),
+        (HarnessKind::Claude, "claude-local"),
+        (HarnessKind::Codex, "codex-local"),
+        (HarnessKind::Cursor, "cursor-local"),
+    ];
+    let routes = SessionRoutes {
+        scope: GatewayScope::machine(
+            endpoint("one").service_id,
+            cases.iter().map(|(_, id)| (*id).to_owned()).collect(),
+        )
+        .unwrap(),
+    };
+    let mut row = summary(1, "01938a3e-7c2d-7a11-8b22-334455667741", "one");
+    let matching = row.read_address.machine_id.clone();
+    let other = "01938a3e-7c2d-7a11-8b22-334455667742".parse().unwrap();
+    for (program, id) in cases {
+        row.agent_program = program.clone();
+        for (state, expected) in [
+            (PersonSessionState::Active, Some(endpoint(id))),
+            (PersonSessionState::Ended, Some(endpoint(id))),
+            (PersonSessionState::Detached, None),
+        ] {
+            row.session_state = state;
+            assert_eq!(
+                routes.endpoint_for(&row, &matching),
+                expected,
+                "{program:?} {state:?}"
+            );
+            assert_eq!(
+                routes.endpoint_for(&row, &other),
+                None,
+                "{program:?} {state:?}"
+            );
+        }
+    }
+    assert_eq!(routes.endpoint_for_session_id("one"), None);
+}
+
+#[test]
+fn machine_refuses_an_unadmitted_harness() {
+    let routes = SessionRoutes {
+        scope: GatewayScope::machine(endpoint("one").service_id, ["cursor-local".into()].into())
+            .unwrap(),
+    };
+    let row = summary(1, "01938a3e-7c2d-7a11-8b22-334455667741", "one");
+    assert_eq!(
+        routes.endpoint_for(&row, &row.read_address.machine_id),
+        None
+    );
 }

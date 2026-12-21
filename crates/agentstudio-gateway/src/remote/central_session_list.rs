@@ -6,6 +6,7 @@
 //! Named stand-in (A24): `CentralSessionListClient` reads `GET /v1/sessions?title=...` with
 //! this repository's own reply (`SessionListReply`), for the runs that predate DEL-22.
 
+use crate::session::gateway_scope::SessionEndpointResolver;
 use std::net::SocketAddr;
 
 use bytes::Bytes;
@@ -97,7 +98,7 @@ impl CentralSessionListClient {
                     if &row.machine_id != machine {
                         return false;
                     }
-                    let route = routes.endpoint_for(&row.session_id);
+                    let route = routes.endpoint_for_session_id(&row.session_id);
                     if row.endpoint.is_some() && row.endpoint != route {
                         return false;
                     }

@@ -3,14 +3,16 @@
 //! also refreshes the link's addresses, so a read names each session's attachment as Central
 //! knows it now.
 //!
-//! Only a complete, unfiltered walk can evict addresses. A repeated cursor or the page
-//! limit ends the walk with the sessions seen so far.
+//! Only a complete, unfiltered walk can evict unseen addresses. The deadline, a repeated
+//! cursor or the page limit ends the walk with the sessions seen so far.
 
 use crate::{
     ports::central_endpoint::CentralEndpointTarget, remote::person_link_settings::PersonLinkUrl,
 };
+use agentstudio_link_core::LinkClock;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::session::gateway_scope::SessionEndpointResolver;
 use agentstudio_gateway_contract::session_list_wire::{
@@ -26,6 +28,7 @@ use super::link_session_addresses::ReplaceableLinkSessions;
 
 /// Bounds each refresh to at most 3,200 summaries at Central's page limit.
 pub const MAX_SESSION_PAGES: usize = 32;
+pub const SESSION_LIST_REFRESH_BUDGET: Duration = Duration::from_secs(20);
 
 /// Central's person session list for the far Mac at `endpoint`.
 pub struct PersonLinkSessionList<T: CentralEndpointTarget = PersonLinkUrl> {
@@ -33,15 +36,17 @@ pub struct PersonLinkSessionList<T: CentralEndpointTarget = PersonLinkUrl> {
     addresses: ReplaceableLinkSessions,
     routes: Box<dyn SessionEndpointResolver>,
     machine_id: workspace_ids::MachineId,
+    clock: Arc<dyn LinkClock>,
 }
 
 impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
     fn listed_session(
         routes: &dyn SessionEndpointResolver,
+        machine_id: &workspace_ids::MachineId,
         summary: &central_link_protocol::person_link_rpc::PersonSessionSummary,
     ) -> ListedSession {
         ListedSession {
-            endpoint: routes.endpoint_for(summary.read_address.session_id.as_str()),
+            endpoint: routes.endpoint_for(summary, machine_id),
             workspace_id: Some(summary.workspace_id.to_string()),
             machine_id: summary.read_address.machine_id.to_string(),
             session_id: summary.read_address.session_id.to_string(),
@@ -58,12 +63,14 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
         addresses: ReplaceableLinkSessions,
         routes: impl SessionEndpointResolver,
         machine_id: workspace_ids::MachineId,
+        clock: Arc<dyn LinkClock>,
     ) -> Self {
         Self {
             client,
             addresses,
             routes: Box::new(routes),
             machine_id,
+            clock,
         }
     }
 
@@ -72,6 +79,7 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
         &self,
         filter: Option<&TitleFilter>,
     ) -> Result<SessionListReply, CentralListError> {
+        let refresh_deadline = self.clock.now().after(SESSION_LIST_REFRESH_BUDGET);
         let title_contains = filter
             .map(|filter| SessionTitle::try_from(filter.as_str().to_owned()))
             .transpose()
@@ -82,15 +90,21 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
         let mut seen_cursors = Vec::new();
         let mut cursor = None;
         let mut reached_end = false;
-        for _ in 0..MAX_SESSION_PAGES {
-            let page = self
-                .client
-                .list_person_sessions_after(title_contains.clone(), cursor)
-                .await
-                .map_err(|error| match error {
-                    PersonLinkError::CallRefused(kind) => CentralListError::Refused(kind),
-                    other => CentralListError::Unreachable(other.to_string()),
-                })?;
+        for page_index in 0..MAX_SESSION_PAGES {
+            let page_result = tokio::select! {
+                biased;
+                () = self.clock.sleep_until(refresh_deadline) => {
+                    if page_index == 0 {
+                        return Err(CentralListError::Unreachable("session list refresh timed out".to_owned()));
+                    }
+                    break;
+                }
+                result = self.client.list_person_sessions_after(title_contains.clone(), cursor) => result,
+            };
+            let page = page_result.map_err(|error| match error {
+                PersonLinkError::CallRefused(kind) => CentralListError::Refused(kind),
+                other => CentralListError::Unreachable(other.to_string()),
+            })?;
             for summary in page.sessions {
                 let address = &summary.read_address;
                 if address.machine_id == self.machine_id
@@ -118,9 +132,12 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
         );
         Ok(SessionListReply {
             workspace_filter_applied: None,
+            partial: !reached_end,
             sessions: collected
                 .iter()
-                .map(|summary| Self::listed_session(self.routes.as_ref(), summary))
+                .map(|summary| {
+                    Self::listed_session(self.routes.as_ref(), &self.machine_id, summary)
+                })
                 .collect(),
         })
     }
@@ -143,4 +160,4 @@ impl<T: CentralEndpointTarget> CentralSessionListSource for PersonLinkSessionLis
 
 #[cfg(test)]
 #[path = "person_link_session_list_test.rs"]
-mod tests;
+pub(crate) mod tests;

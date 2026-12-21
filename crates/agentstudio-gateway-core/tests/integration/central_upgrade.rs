@@ -63,6 +63,7 @@ impl CentralWebSocketTransport for Transport {
         &'a self,
         _: &'a str,
         header: Zeroizing<Vec<u8>>,
+        _: &'a agentstudio_gateway_core::ports::central_transport::DialStageSlot,
     ) -> BoxFuture<'a, Result<CentralUpgradeResponse, CentralTransportError>> {
         assert_eq!(header.as_slice(), b"switchboard.v1, bearer.abc");
         self.calls.fetch_add(1, Ordering::SeqCst);

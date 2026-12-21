@@ -3991,6 +3991,10 @@
       "description": "Central's list, as the gateway answers it.",
       "type": "object",
       "properties": {
+        "partial": {
+          "description": "More pages may exist beyond this refresh's deadline, cursor or page limit.",
+          "type": "boolean"
+        },
         "sessions": {
           "type": "array",
           "items": {

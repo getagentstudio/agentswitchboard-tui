@@ -1,7 +1,7 @@
 //! Which sessions on the link this gateway may read, and the link's name for each: the Router's
 //! session id and the attachment generation the daemon puts in its read address.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::session::gateway_scope::SessionEndpointResolver;
@@ -81,7 +81,7 @@ impl ReplaceableLinkSessions {
                 let session_id = summary.read_address.session_id.as_str().to_owned();
                 Some((
                     SessionRef {
-                        endpoint: routes.endpoint_for(&session_id)?,
+                        endpoint: routes.endpoint_for(summary, machine_id)?,
                         session_id: session_id.clone(),
                     },
                     LinkSessionRef {
@@ -100,6 +100,14 @@ impl ReplaceableLinkSessions {
         if complete {
             *sessions = listed.collect();
         } else {
+            // A named session can lose its route (for example when detached).
+            // Only unseen sessions retain their previous attachment.
+            let seen: HashSet<_> = summaries
+                .iter()
+                .filter(|summary| &summary.read_address.machine_id == machine_id)
+                .map(|summary| summary.read_address.session_id.as_str())
+                .collect();
+            sessions.retain(|target, _| !seen.contains(target.session_id.as_str()));
             sessions.extend(listed);
         }
     }

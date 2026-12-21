@@ -1,0 +1,513 @@
+//! One client and one address table survive each generated history. Only Central,
+//! its credential provider and the clock are scripted.
+use super::*;
+use crate::manual_clock_test::ManualLinkClock;
+use crate::ports::central_transport::CentralUpgradeResponse;
+use crate::remote::{
+    central_session_list::CentralListError,
+    link_session_addresses::{LinkSessionAddresses, ReplaceableLinkSessions},
+    person_link_session_list::{PersonLinkSessionList, tests::summary},
+    person_link_settings::{CredentialFuture, PersonBearerToken, PersonUpgradeCredential},
+};
+use crate::session::gateway_scope::{GatewayScope, SessionRoutes};
+use agentstudio_gateway_contract::session_contract::{EndpointRef, SessionRef};
+use agentstudio_link_wire::SessionRef as LinkSessionRef;
+use agentstudio_test_support::ReachTracker;
+use futures_util::{FutureExt, future::BoxFuture};
+use hegel::generators as gs;
+use std::sync::Mutex as SyncMutex;
+use zeroize::Zeroizing;
+
+const MACHINE: &str = "01938a3e-7c2d-7a11-8b22-334455667741";
+const REQUIRED: [&str; 13] = [
+    "timeout_acquire_credential",
+    "timeout_dns_resolve",
+    "timeout_tcp_connect",
+    "timeout_tls_handshake",
+    "timeout_websocket_upgrade",
+    "timeout_call_limit",
+    "spent_preserved_after_transport_timeout",
+    "not_spent_after_acquire_timeout",
+    "upgrade_refused_status",
+    "idle_close_retry_succeeded",
+    "connected_call_answered",
+    "refresh_budget_page1_timeout",
+    "refresh_budget_partial_walk_preserved",
+];
+
+#[derive(Clone, Copy, Debug)]
+enum Operation {
+    Acquire,
+    Stall(TransportDialStage),
+    Refuse(u16),
+    Answer,
+    IdleClose,
+    NoReply,
+    FirstPage,
+    Partial,
+}
+
+struct Script {
+    operation: Operation,
+    token: u64,
+    acquisitions: Vec<UpgradeAttemptOutcome>,
+    connects: usize,
+    calls: usize,
+    generation: usize,
+    latency: Duration,
+}
+
+#[derive(Clone)]
+struct Peer {
+    script: Arc<SyncMutex<Script>>,
+    clock: ManualLinkClock,
+}
+
+fn credential(url: &PersonLinkUrl, token: u64) -> PersonUpgradeCredential {
+    PersonUpgradeCredential::new(
+        url.clone(),
+        PersonBearerToken::parse(&token.to_string()).unwrap(),
+    )
+}
+
+impl PersonUpgradeCredentialProvider for Peer {
+    fn acquire<'a>(
+        &'a mut self,
+        url: &'a PersonLinkUrl,
+        previous: UpgradeAttemptOutcome,
+    ) -> CredentialFuture<'a> {
+        let mut script = self.script.lock().unwrap();
+        script.acquisitions.push(previous);
+        if matches!(script.operation, Operation::Acquire) {
+            return Box::pin(std::future::pending());
+        }
+        let value = credential(url, script.token);
+        Box::pin(async move { Ok(value) })
+    }
+}
+
+impl CorrelationIdIssuer for Peer {
+    fn next_correlation_id(&self, ms: u64) -> CorrelationId {
+        CorrelationId::mint(uuid::Timestamp::from_unix(uuid::NoContext, ms / 1000, 0))
+    }
+}
+
+impl CentralWebSocketTransport for Peer {
+    fn connect<'a>(
+        &'a self,
+        _: &'a str,
+        _: Zeroizing<Vec<u8>>,
+        stage: &'a DialStageSlot,
+    ) -> BoxFuture<'a, Result<CentralUpgradeResponse, CentralTransportError>> {
+        Box::pin(async move {
+            let (operation, attempt, latency) = {
+                let mut script = self.script.lock().unwrap();
+                script.connects += 1;
+                (script.operation, script.connects, script.latency)
+            };
+            match operation {
+                Operation::Stall(at) => {
+                    stage.record_transport_stage(at);
+                    return std::future::pending().await;
+                }
+                Operation::Refuse(status) => return Err(CentralTransportError::HttpStatus(status)),
+                Operation::NoReply => self.clock.advance(latency),
+                _ => {}
+            }
+            Ok(CentralUpgradeResponse {
+                status_code: 101,
+                subprotocol_headers: vec![b"switchboard.v1".to_vec()],
+                socket: Box::new(Socket {
+                    peer: self.clone(),
+                    reply: None,
+                    close_on_reuse: matches!(operation, Operation::IdleClose) && attempt == 1,
+                }),
+            })
+        })
+    }
+}
+
+struct Socket {
+    peer: Peer,
+    reply: Option<String>,
+    close_on_reuse: bool,
+}
+
+fn response_page(generation: usize, more: bool) -> PersonSessionPage {
+    let row = summary(generation, MACHINE, "seen");
+    let next = more.then(|| PersonSessionCursor {
+        registered_at: row.registered_at.clone(),
+        central_session_id: row.central_session_id.clone(),
+    });
+    PersonSessionPage {
+        sessions: vec![row],
+        next,
+    }
+}
+
+impl CentralTextSocket for Socket {
+    fn send_text(&mut self, text: String) -> BoxFuture<'_, Result<(), CentralSocketError>> {
+        Box::pin(async move {
+            let Ok(LinkFrame::Data(DataFrame::CallCentral {
+                correlation_id,
+                request,
+            })) = decode_text(&text, FrameDirection::ToCentral)
+            else {
+                panic!("expected Central call")
+            };
+            let CentralCall::ListPersonSessions(request) = *request else {
+                panic!("expected list")
+            };
+            let mut script = self.peer.script.lock().unwrap();
+            script.calls += 1;
+            if self.close_on_reuse && script.calls == 2 {
+                return Err(CentralSocketError::Closed);
+            }
+            let more = matches!(script.operation, Operation::Partial);
+            if more && script.calls == 1 {
+                self.peer.clock.advance(script.latency);
+            }
+            if matches!(script.operation, Operation::NoReply | Operation::FirstPage)
+                || (more && script.calls == 2)
+            {
+                return Ok(());
+            }
+            let reply = ListPersonSessionsRpc::reply(Envelope {
+                target: request.target,
+                body: response_page(script.generation, more),
+            });
+            self.reply = Some(
+                encode_text(
+                    &LinkFrame::Data(DataFrame::CentralCallReply {
+                        correlation_id,
+                        result: Box::new(TypedCallResult::Answered { reply }),
+                    }),
+                    FrameDirection::ToRouter,
+                )
+                .unwrap(),
+            );
+            Ok(())
+        })
+    }
+
+    fn recv_text(&mut self) -> BoxFuture<'_, Result<String, CentralSocketError>> {
+        match self.reply.take() {
+            Some(reply) => Box::pin(async move { Ok(reply) }),
+            None => Box::pin(std::future::pending()),
+        }
+    }
+}
+
+fn target(id: &str) -> SessionRef {
+    SessionRef {
+        endpoint: EndpointRef {
+            service_id: "01900000-0000-7000-8000-000000000050".into(),
+            endpoint_id: "claude-local".into(),
+        },
+        session_id: id.to_owned(),
+    }
+}
+
+async fn at_deadline<F: Future>(
+    work: F,
+    clock: &ManualLinkClock,
+    remaining: Duration,
+) -> F::Output {
+    let mut work = std::pin::pin!(work);
+    assert!(futures_util::poll!(&mut work).is_pending());
+    let tick = Duration::from_millis(1);
+    clock.advance(remaining - tick);
+    assert!(futures_util::poll!(&mut work).is_pending());
+    clock.advance(tick);
+    work.now_or_never().expect("did not expire at the deadline")
+}
+
+fn stage_expectation(stage: TransportDialStage) -> (DialStage, &'static str) {
+    match stage {
+        TransportDialStage::DnsResolve => (DialStage::DnsResolve, "timeout_dns_resolve"),
+        TransportDialStage::TcpConnect => (DialStage::TcpConnect, "timeout_tcp_connect"),
+        TransportDialStage::TlsHandshake => (DialStage::TlsHandshake, "timeout_tls_handshake"),
+        TransportDialStage::WebSocketUpgrade => {
+            (DialStage::WebSocketUpgrade, "timeout_websocket_upgrade")
+        }
+    }
+}
+
+struct History {
+    peer: Peer,
+    client: Arc<CentralPersonLinkClient>,
+    list: PersonLinkSessionList,
+    addresses: ReplaceableLinkSessions,
+    previous: UpgradeAttemptOutcome,
+    spent: Vec<u64>,
+    seen: Option<u64>,
+    reported_503: bool,
+}
+
+impl History {
+    fn new(token: u64) -> Self {
+        let peer = Peer {
+            clock: ManualLinkClock::at_unix_ms(1_796_691_000_000),
+            script: Arc::new(SyncMutex::new(Script {
+                operation: Operation::Answer,
+                token,
+                acquisitions: vec![],
+                connects: 0,
+                calls: 0,
+                generation: 1,
+                latency: Duration::ZERO,
+            })),
+        };
+        let client = Arc::new(CentralPersonLinkClient::new(PersonLinkSettings {
+            url: PersonLinkUrl::parse("wss://central.example/v1/organizations/01938a3e-7c2d-7a11-8b22-334455667731/ws/cli").unwrap(),
+            provider: Box::new(peer.clone()),
+        }, Arc::new(peer.clock.clone()), Arc::new(peer.clone()), Arc::new(peer.clone())));
+        let addresses = ReplaceableLinkSessions::new([(
+            target("unseen"),
+            LinkSessionRef {
+                session_id: "unseen".into(),
+                history: 7,
+            },
+        )]);
+        let list = PersonLinkSessionList::new(
+            client.clone(),
+            addresses.clone(),
+            SessionRoutes {
+                scope: GatewayScope::machine(
+                    target("seen").endpoint.service_id,
+                    ["claude-local".to_owned()].into(),
+                )
+                .unwrap(),
+            },
+            MACHINE.parse().unwrap(),
+            Arc::new(peer.clock.clone()),
+        );
+        Self {
+            peer,
+            client,
+            list,
+            addresses,
+            previous: UpgradeAttemptOutcome::Initial,
+            spent: vec![],
+            seen: None,
+            reported_503: false,
+        }
+    }
+
+    async fn step(
+        &mut self,
+        operation: Operation,
+        generation: usize,
+        latency: Duration,
+        reach: &mut ReachTracker,
+    ) {
+        // A provider refresh closes the cached socket but must preserve spend and outcome history.
+        assert!(
+            self.client
+                .update_provider(Box::new(self.peer.clone()))
+                .await
+        );
+        let token = {
+            let mut script = self.peer.script.lock().unwrap();
+            script.operation = operation;
+            script.acquisitions.clear();
+            script.connects = 0;
+            script.calls = 0;
+            script.generation = generation;
+            script.latency = latency;
+            script.token
+        };
+        let clock = &self.peer.clock;
+        let mut acquisitions = vec![self.previous];
+        let mut reservations = 1;
+        let mut expected_calls = 0;
+        let mut socket_open = false;
+        let mut outcome = UpgradeAttemptOutcome::LinkLost;
+        let label = match operation {
+            Operation::Acquire | Operation::Stall(_) => {
+                let stage = match operation {
+                    Operation::Stall(stage) => stage_expectation(stage),
+                    _ => (DialStage::AcquireCredential, "timeout_acquire_credential"),
+                };
+                let result = at_deadline(
+                    self.client.list_person_sessions(None),
+                    clock,
+                    Duration::from_secs(10),
+                )
+                .await;
+                assert_eq!(
+                    result,
+                    Err(PersonLinkError::DialTimedOut { stage: stage.0 })
+                );
+                if matches!(operation, Operation::Acquire) {
+                    reservations = 0;
+                    outcome = self.previous;
+                } else {
+                    outcome = UpgradeAttemptOutcome::TransportOrTimeout;
+                }
+                stage.1
+            }
+            Operation::Refuse(status) => {
+                assert_eq!(
+                    self.client.list_person_sessions(None).await,
+                    Err(PersonLinkError::UpgradeRefused { status })
+                );
+                outcome = if status == 503 {
+                    let already_reported = std::mem::replace(&mut self.reported_503, true);
+                    if already_reported {
+                        UpgradeAttemptOutcome::Initial
+                    } else {
+                        UpgradeAttemptOutcome::CentralUnavailable503
+                    }
+                } else {
+                    UpgradeAttemptOutcome::UpgradeRefused { status }
+                };
+                "upgrade_refused_status"
+            }
+            Operation::Answer | Operation::IdleClose => {
+                assert_eq!(
+                    self.client.list_person_sessions(None).await,
+                    Ok(response_page(generation, false))
+                );
+                socket_open = true;
+                expected_calls = 1;
+                if matches!(operation, Operation::IdleClose) {
+                    self.peer.script.lock().unwrap().token = token.wrapping_add(1);
+                    acquisitions.push(UpgradeAttemptOutcome::LinkLost);
+                    reservations = 2;
+                    expected_calls = 3;
+                    assert_eq!(
+                        self.client.list_person_sessions(None).await,
+                        Ok(response_page(generation, false))
+                    );
+                    "idle_close_retry_succeeded"
+                } else {
+                    "connected_call_answered"
+                }
+            }
+            Operation::NoReply => {
+                expected_calls = 1;
+                assert_eq!(
+                    at_deadline(
+                        self.client.list_person_sessions(None),
+                        clock,
+                        Duration::from_secs(30)
+                    )
+                    .await,
+                    Err(PersonLinkError::TimedOut)
+                );
+                "timeout_call_limit"
+            }
+            Operation::FirstPage => {
+                expected_calls = 1;
+                assert_eq!(
+                    at_deadline(self.list.refresh(None), clock, Duration::from_secs(20)).await,
+                    Err(CentralListError::Unreachable(
+                        "session list refresh timed out".into()
+                    ))
+                );
+                "refresh_budget_page1_timeout"
+            }
+            Operation::Partial => {
+                expected_calls = 2;
+                let reply = at_deadline(
+                    self.list.refresh(None),
+                    clock,
+                    Duration::from_secs(20) - latency,
+                )
+                .await
+                .unwrap();
+                assert!(reply.partial);
+                let [row] = reply.sessions.as_slice() else {
+                    panic!("expected the first page only")
+                };
+                assert_eq!(row.session_id, "seen");
+                assert_eq!(row.title, format!("parser {generation}"));
+                assert_eq!(row.endpoint, Some(target("seen").endpoint));
+                self.seen = Some(generation.try_into().unwrap());
+                "refresh_budget_partial_walk_preserved"
+            }
+        };
+        if expected_calls != 0 {
+            self.reported_503 = false;
+        }
+        for offset in 0..reservations {
+            self.spent.push(token.wrapping_add(offset));
+        }
+        self.previous = outcome;
+        let mut script = self.peer.script.lock().unwrap();
+        assert_eq!(script.acquisitions, acquisitions);
+        assert_eq!(script.connects, usize::try_from(reservations).unwrap());
+        assert_eq!(script.calls, expected_calls);
+        script.token = token.wrapping_add(reservations);
+        let owner = self.client.dial.try_lock().unwrap();
+        assert_eq!(owner.previous, self.previous);
+        assert_eq!(owner.reported_503, self.reported_503);
+        assert_eq!(owner.socket.is_some(), socket_open);
+        for &spent in &self.spent {
+            assert!(
+                owner
+                    .ledger
+                    .contains(&credential(self.client.target(), spent).digest())
+            );
+        }
+        assert!(
+            !owner
+                .ledger
+                .contains(&credential(self.client.target(), script.token).digest())
+        );
+        assert_eq!(
+            self.addresses
+                .link_session(&target("unseen"))
+                .unwrap()
+                .history,
+            7
+        );
+        assert_eq!(
+            self.addresses
+                .link_session(&target("seen"))
+                .map(|row| row.history),
+            self.seen
+        );
+        reach.mark(label);
+        match operation {
+            Operation::Acquire => reach.mark("not_spent_after_acquire_timeout"),
+            Operation::Stall(_) => reach.mark("spent_preserved_after_transport_timeout"),
+            _ => {}
+        }
+    }
+}
+
+#[hegel::test(test_cases = 256)]
+fn dial_and_refresh_match_the_history_after_every_operation(case: hegel::TestCase) {
+    let mut history = History::new(case.draw(gs::integers::<u64>()));
+    let mut reach = ReachTracker::new(&REQUIRED);
+    let mut operations = vec![
+        Operation::Acquire,
+        Operation::Stall(TransportDialStage::DnsResolve),
+        Operation::Stall(TransportDialStage::TcpConnect),
+        Operation::Stall(TransportDialStage::TlsHandshake),
+        Operation::Stall(TransportDialStage::WebSocketUpgrade),
+        Operation::Refuse(503),
+        Operation::Refuse(503),
+        Operation::Refuse(case.draw(gs::integers::<u16>().min_value(300).max_value(599))),
+        Operation::IdleClose,
+        Operation::Answer,
+        Operation::NoReply,
+        Operation::FirstPage,
+        Operation::Partial,
+    ];
+    for _ in 0..case.draw(gs::integers::<usize>().max_value(12)) {
+        operations
+            .push(operations[case.draw(gs::integers::<usize>().max_value(operations.len() - 1))]);
+    }
+    for operation in case.draw(gs::permutations(operations)) {
+        let generation = case.draw(gs::integers::<usize>().min_value(1).max_value(65535));
+        let latency = Duration::from_millis(case.draw(gs::integers::<u64>().max_value(9999)));
+        history
+            .step(operation, generation, latency, &mut reach)
+            .now_or_never()
+            .expect("unbounded wait");
+    }
+    reach.assert_all_reached();
+}

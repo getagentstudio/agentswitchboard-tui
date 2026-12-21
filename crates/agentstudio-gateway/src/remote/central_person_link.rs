@@ -1,6 +1,7 @@
 use super::person_link_settings::PersonLinkUrl;
 pub use agentstudio_gateway_core::remote::central_person_link::{
-    CALL_LIMIT, CONNECT_LIMIT, IssuedWorkspaceTicket, LINK_SUBPROTOCOL, PersonLinkError,
+    CALL_LIMIT, CONNECT_LIMIT, DialStage, IssuedWorkspaceTicket, LINK_SUBPROTOCOL, PersonLinkError,
+    TransportDialStage,
 };
 pub type CentralPersonLinkClient =
     agentstudio_gateway_core::remote::central_person_link::CentralPersonLinkClient<PersonLinkUrl>;
