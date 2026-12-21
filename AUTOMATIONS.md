@@ -9,10 +9,24 @@ jobs in parallel on every pull request and every push to `main`. All jobs run
 on Linux. Signed Apple Silicon builds, compiled TUI journeys and other checks
 that require the Developer ID need local proof through `verify-agentswitchboard-tui`.
 
+All jobs default to GitHub Free `ubuntu-latest`. To speed up `boring-sys` and
+other Rust builds, set the repository or organization variable `TUI_RUST_RUNNER`
+to `blacksmith-4vcpu-ubuntu-2404` or `blacksmith-8vcpu-ubuntu-2404` on
+Blacksmith Free. Both Rust jobs use `vars.TUI_RUST_RUNNER` for
+same-repository PRs and pushes to `main`. External fork PRs and the `typescript`
+job always use `ubuntu-latest`. Clear the variable to restore the default.
+
+The `ci-${{ github.ref }}` concurrency group uses
+`cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`. New PR runs
+cancel older runs for the same PR. A push to `main` lets the running workflow
+finish saving its caches.
+
 CI sets `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and
-`CARGO_INCREMENTAL=0` to reduce build output. Only pushes to `main` save Rust
-caches. `rust-checks` saves `ci-rust`, which `rust-tests` can restore, and
-`typescript` saves `ci-ts-gateway`. Both Bun setup steps disable caching.
+`CARGO_INCREMENTAL=0` to reduce build output. Each Rust cache has one writer,
+which saves only on successful pushes to `main`. `rust-checks` saves `ci-rust`,
+`rust-tests` saves `ci-rust-tests`, and `typescript` saves `ci-ts-gateway`.
+The separate test cache lets PRs reuse dependencies compiled for test binaries.
+Both Bun setup steps disable caching.
 
 | Workflow and job | Trigger | Evidence and limits | Failure signal | Owning skills |
 | --- | --- | --- | --- | --- |
