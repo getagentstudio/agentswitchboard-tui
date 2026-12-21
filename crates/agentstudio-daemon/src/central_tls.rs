@@ -13,6 +13,5 @@ pub(crate) fn central_tls_connector() -> Result<Connector, rustls::Error> {
 }
 
 #[cfg(test)]
-#[cfg(target_os = "macos")]
 #[path = "central_tls_test.rs"]
 mod tests;
