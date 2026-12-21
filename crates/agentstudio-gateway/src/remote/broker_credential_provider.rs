@@ -94,7 +94,9 @@ impl SignedRouterBrokerProvider {
         }
     }
 }
-impl PersonUpgradeCredentialProvider for SignedRouterBrokerProvider {
+impl PersonUpgradeCredentialProvider<crate::remote::person_link_settings::PersonLinkUrl>
+    for SignedRouterBrokerProvider
+{
     fn acquire<'a>(
         &'a mut self,
         url: &'a PersonLinkUrl,

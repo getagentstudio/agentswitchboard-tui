@@ -102,6 +102,7 @@ fn listed(sessions: &[ListedSession], query: &str) -> String {
         .collect();
     serde_json::to_string(&SessionListReply {
         sessions,
+        partial: false,
         workspace_filter_applied: None,
     })
     .unwrap()

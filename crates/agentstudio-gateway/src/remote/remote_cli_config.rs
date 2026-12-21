@@ -14,6 +14,7 @@
 //! path must be absolute, every id must be a UUIDv7, the record must be a well-formed
 //! ML-DSA-65 daemon identity, and the Person-Link's URL and bearer what Central's gate reads.
 
+use crate::session::gateway_scope::SessionEndpointResolver;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
@@ -419,7 +420,7 @@ pub fn parse_remote_link_config(text: &str) -> Result<RemoteLinkLaunch, RemoteLi
         |(session_id, attachment_generation)| {
             Some((
                 SessionRef {
-                    endpoint: routes.endpoint_for(&session_id)?,
+                    endpoint: routes.endpoint_for_session_id(&session_id)?,
                     session_id: session_id.clone(),
                 },
                 LinkSessionRef {

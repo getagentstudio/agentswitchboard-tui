@@ -4,22 +4,43 @@ The index of automated checks in this repository: what each proves, what it
 leaves to local proof, how a failure shows, and which skill owns diagnosis and
 repair. Procedures live in the skills and [REVIEW.md](REVIEW.md), not here.
 
-CI is `.github/workflows/ci.yml` (`Validate changes`) on every pull request and
-every push to `main`, with two jobs: `rust` and `typescript`. CI runs on Linux:
-it never runs the signed Apple Silicon builds, the compiled TUI journeys or
-anything that needs the Developer ID; those need local proof through
-`verify-agentswitchboard-tui`.
+The `Validate changes` workflow in `.github/workflows/ci.yml` runs all three
+jobs in parallel on every pull request and every push to `main`. All jobs run
+on Linux. Signed Apple Silicon builds, compiled TUI journeys and other checks
+that require the Developer ID need local proof through `verify-agentswitchboard-tui`.
+
+All jobs default to GitHub Free `ubuntu-latest`. To speed up `boring-sys` and
+other Rust builds, set the repository or organization variable `TUI_RUST_RUNNER`
+to `blacksmith-4vcpu-ubuntu-2404` or `blacksmith-8vcpu-ubuntu-2404` on
+Blacksmith Free. Both Rust jobs use `vars.TUI_RUST_RUNNER` for
+same-repository PRs and pushes to `main`. External fork PRs and the `typescript`
+job always use `ubuntu-latest`. Clear the variable to restore the default.
+
+The `ci-${{ github.ref }}` concurrency group uses
+`cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`. New PR runs
+cancel older runs for the same PR. A push to `main` lets the running workflow
+finish saving its caches.
+
+CI sets `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and
+`CARGO_INCREMENTAL=0` to reduce build output. Each Rust cache has one writer,
+which saves only on successful pushes to `main`. `rust-checks` saves `ci-rust`,
+`rust-tests` saves `ci-rust-tests`, and `typescript` saves `ci-ts-gateway`.
+The separate test cache lets PRs reuse dependencies compiled for test binaries.
+Both Bun setup steps disable caching.
 
 | Workflow and job | Trigger | Evidence and limits | Failure signal | Owning skills |
 | --- | --- | --- | --- | --- |
-| `ci.yml` · `rust` | Every PR and `main` push | `cargo fmt --check`; `cargo clippy -D warnings` with the 34 denied lints; `cargo nextest run --workspace` (default-build Tier 1–3 suites, production refusals, and mechanical architecture policies); the link `test-support` lane and staged gateway lane (Clippy and Nextest with `--locked`), the staged daemon lane (`cargo clippy -p agentstudio-daemon --features staged-bearer-file --all-targets -- -D warnings` and `cargo nextest run -p agentstudio-daemon --features staged-bearer-file` covering `central_machine_link_test` and the synthetic CLI end-to-end suites `cli_live_link`, `cli_central_feeds`, `cli_person_authority_*`, `cli_gateway_redial`); the cargo-modules cycle ratchet; `cargo deny check`. Linux only and unsigned: macOS-specific behaviour is not exercised. | Failing step names the file, lint, test, layer or advisory | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
+| `ci.yml` · `rust-checks` | Every PR and `main` push | Formatting, workspace Clippy with 34 denied lints, feature checks for `test-support`, `staged-bearer-file` and `fixture-broker`, the module-cycle ratchet and `cargo deny check`. Locked Cargo check and Clippy cover `agentstudio-link-core` and `agentstudio-gateway-core` on `aarch64-apple-ios`. Native linking and device execution remain separate. | Failing step names the file, lint, cycle or advisory | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
+| `ci.yml` · `rust-tests` | Every PR and `main` push | Builds default, staged and fixture gateways. Runs locked Nextest suites for the workspace (Tier 1–3 and architecture policies, including portable cores), default gateway peer refusal, link simulations, staged daemon and gateway journeys, broker fixtures and release-profile isolation. Installs `aarch64-apple-ios` for portable-core checks and Bun for the Effect client. | Failing build, test, policy or required test filter | `sunstack-review-checks`, `review-agentswitchboard-tui`, `debug-investigation` |
 | `ci.yml` · `typescript` | Every PR and `main` push | Generated contract matches the Rust schemas and the Router read slice; `bun test` (app, client and verification-apparatus tests, vendored OpenCode excluded by `bunfig.toml`); `review/` apparatus `check`, `lint`, `format:check`, `test` with no model key. | Failing step; a contract diff names the drifted file | `review-agentswitchboard-tui`, `sunstack-review-checks` |
 
 ## Local commands
 
-Run from the repository root. Cargo goes through `cargo gc` locally (it prunes
-stale build output); on an Apple Silicon Mac every test or run executable is
-signed first by `scripts/tooling/cargo_debug_signing_runner.sh`.
+Run from the repository root. The TypeScript verification drivers use `cargo gc`
+to prune stale build output when `cargo-gc` is on `PATH` and fall back to plain
+`cargo` when it is absent. On an Apple Silicon Mac,
+`scripts/tooling/cargo_debug_signing_runner.sh` signs each Cargo test or run
+executable before launch.
 
 | Purpose | Command | Proves |
 | --- | --- | --- |
@@ -31,6 +52,7 @@ signed first by `scripts/tooling/cargo_debug_signing_runner.sh`.
 | Staged gateway | `cargo gc clippy -p agentstudio-gateway --features staged-bearer-file --all-targets --locked -- -D warnings` and `cargo gc nextest run -p agentstudio-gateway --features staged-bearer-file --locked` | Synthetic file credentials, loopback Person-Link exchanges, replay, cancellation and HTTP refusal handling |
 | Rendered terminal text | `bun test apps/agentswitchboard-tui/src/session/terminal-text-sanitizer.test.ts` | 512 deterministic combinations at transcript, tool, approval, question and status boundaries, plus display width and permission checks |
 | Architecture policies only | `cargo gc nextest run -p workspace-architecture-check` | File size ≤ 600, no single-word module files, crate layers, lint inheritance, `autotests = false`, dev-only test support, thin-launcher dependency-closure/LOC/forbidden-pattern ratchets |
+| Portable cores | `cargo gc nextest run -p workspace-architecture-check --locked` | `portable_core_policy` checks locked iOS, Linux and macOS dependency graphs and isolated features. `di_purity_policy` checks source, test attachments, build scripts and staging gates. |
 | Module-cycle ratchet | `cargo gc nextest run -p workspace-architecture-check --run-ignored only` | No new or grown module cycle (needs cargo-modules 0.28.0) |
 | Bless a shrunk cycle baseline | `ARCHITECTURE_BLESS=1 cargo gc nextest run -p workspace-architecture-check --run-ignored only` | Rewrites `architecture/module-cycle-baseline.json`; refuses growth |
 | Dependency policy | `cargo deny check` | Advisories, licenses, bans, sources |

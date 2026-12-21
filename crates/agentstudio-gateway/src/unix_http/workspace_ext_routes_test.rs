@@ -1,8 +1,74 @@
-use super::*;
+use super::{GatewayResponse, http_response_encoding::into_http};
+use crate::session::{
+    gateway_scope::GatewayScope, session_workspace_ext::SessionWorkspaceExtSource,
+};
+use agentstudio_gateway_contract::session_contract::{
+    InspectArguments, InspectResult, ObserveArguments,
+};
+use agentstudio_gateway_contract::{
+    local_gateway_wire::{EnvelopeCode, RequestId},
+    session_commands_ext_wire::{
+        SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
+        SessionCreateReply, SessionFsFindArguments, SessionFsFindReply,
+    },
+};
+use agentstudio_gateway_core::{
+    service::{GatewayService, GatewayToolCall},
+    session::{
+        page_service::ReadLimits,
+        session_source::{ObservationStream, SessionSource, SessionSourceError},
+    },
+};
+use tokio_util::sync::CancellationToken;
+struct CapabilitySource {
+    structured: bool,
+}
+impl SessionSource for CapabilitySource {
+    fn supports_structured_staging(&self) -> bool {
+        self.structured
+    }
+    async fn inspect(&self, _: InspectArguments) -> Result<InspectResult, SessionSourceError> {
+        Err(SessionSourceError::Unavailable)
+    }
+    async fn observe(
+        &self,
+        _: ObserveArguments,
+        _: CancellationToken,
+    ) -> Result<ObservationStream, SessionSourceError> {
+        Err(SessionSourceError::Unavailable)
+    }
+}
+async fn answer_workspace_tool<E: SessionWorkspaceExtSource + Clone + 'static>(
+    tool: &str,
+    args: &str,
+    scope: &GatewayScope,
+    source: Option<&E>,
+    structured: bool,
+    id: RequestId,
+    cancel: CancellationToken,
+) -> GatewayResponse {
+    let mut service = GatewayService::new(
+        CapabilitySource { structured },
+        scope.clone(),
+        ReadLimits::CANDIDATE,
+        Arc::new(agentstudio_link_quiche::ManualLinkClock::at_unix_ms(0)),
+    );
+    if let Some(extension) = source {
+        service = service.with_workspace_ext_source(extension.clone());
+    }
+    let request = GatewayToolCall {
+        id,
+        tool_name: tool.into(),
+        raw_request_bytes: args.len(),
+        raw_arguments: serde_json::value::RawValue::from_string(args.into()).unwrap(),
+        accepts_event_stream: false,
+    };
+    into_http(service.dispatch_tool_call(request, cancel).await)
+}
+
 use crate::fixture::{
     fixture_session_source::{FixtureSessionSource, fixture_target},
     fixture_workspace_ext::FixtureWorkspaceExt,
-    read_clock::ReadClock,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{SessionFsEntry, SessionFsEntryType};
 use futures_util::future::BoxFuture;
@@ -13,7 +79,7 @@ use std::sync::Arc;
 async fn call(
     tool: &str,
     args: Value,
-    ext: Option<&dyn SessionWorkspaceExtSource>,
+    ext: Option<&FixtureWorkspaceExt>,
     structured: bool,
 ) -> (u16, Value) {
     let reply = answer_workspace_tool(
@@ -57,7 +123,7 @@ async fn missing_extension_never_reports_support_or_local_files() {
 async fn scope_and_driver_override_an_extensions_claim() {
     let fixture = FixtureWorkspaceExt::new(
         Arc::new(FixtureSessionSource::default()),
-        ReadClock::Manual(Default::default()),
+        Arc::new(agentstudio_link_quiche::ManualLinkClock::at_unix_ms(0)),
     )
     .unwrap();
     let mut target = fixture_target();
@@ -163,25 +229,7 @@ async fn file_queries_count_bytes_and_bound_results() {
     }
 }
 
-#[test]
-fn file_results_are_strictly_relative() {
-    for path in [
-        "",
-        "/outside",
-        "../x",
-        "src/../file",
-        "src//file",
-        "src/./file",
-        "a\0b",
-        "C:\\tmp",
-        "file:///local",
-    ] {
-        assert!(!relative_entry(path), "{path}");
-    }
-    assert!(relative_entry("src/main.rs"));
-}
-
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum InvalidReply {
     ForeignTarget,
     ForeignProvider,
@@ -263,7 +311,7 @@ async fn single_session_scope_denies_create_before_decoding_the_arguments() {
         "session_create",
         "{}",
         &GatewayScope::Single(fixture_target()),
-        None,
+        None::<&InvalidReply>,
         false,
         RequestId::Integer(1),
         CancellationToken::new(),
@@ -318,7 +366,7 @@ async fn file_search_rejects_excess_entries_and_parent_paths_in_source_replies()
 async fn creating_from_the_second_catalog_registers_a_searchable_session() {
     let fixture = FixtureWorkspaceExt::new(
         Arc::new(FixtureSessionSource::default()),
-        ReadClock::Manual(Default::default()),
+        Arc::new(agentstudio_link_quiche::ManualLinkClock::at_unix_ms(0)),
     )
     .unwrap();
     let mut target = fixture_target();

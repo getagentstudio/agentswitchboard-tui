@@ -139,7 +139,7 @@ fn a_person_link_config_asks_central_for_the_ticket_and_never_prints_the_bearer(
     assert_eq!(settings.url.organization().as_str(), v7(0x31).to_string());
     assert_eq!(
         settings.provider.configured_digest().unwrap().as_slice(),
-        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, BEARER.as_bytes()).as_ref()
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA512, BEARER.as_bytes()).as_ref()
     );
     assert_eq!(
         workspace_ids
@@ -323,7 +323,7 @@ fn staged_machine_routes_and_exact_peer_pin_are_checked_together() {
             .endpoint_id,
         "antigravity-local"
     );
-    assert_eq!(launch.routes.endpoint_for("unknown"), None);
+    assert_eq!(launch.routes.endpoint_for_session_id("unknown"), None);
     assert!(
         matches!(launch.peer_auth,GatewayPeerAuth::StagedPin { cdhash,.. } if cdhash==[0xab;20])
     );

@@ -92,7 +92,9 @@ impl RuntimeFileSingleUseBearerProvider {
     }
 }
 
-impl PersonUpgradeCredentialProvider for RuntimeFileSingleUseBearerProvider {
+impl PersonUpgradeCredentialProvider<crate::remote::person_link_settings::PersonLinkUrl>
+    for RuntimeFileSingleUseBearerProvider
+{
     fn acquire<'a>(
         &'a mut self,
         target: &'a PersonLinkUrl,

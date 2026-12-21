@@ -1,0 +1,46 @@
+[package]
+name = "agentstudio-gateway-core"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+[dependencies]
+zeroize.workspace = true
+agentstudio-gateway-contract = { path = "../agentstudio-gateway-contract" }
+agentstudio-link-core = { path = "../agentstudio-link-core" }
+agentstudio-link-wire = { path = "../agentstudio-link-wire" }
+approval-request-protocol.workspace = true
+bytes.workspace = true
+central-link-protocol.workspace = true
+fleet-identity-protocol.workspace = true
+fleet-rpc.workspace = true
+workspace-capability-ticket.workspace = true
+switchboard-session-calls.workspace = true
+switchboard-session-payloads.workspace = true
+workspace-ids.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+state-machine-core.workspace = true
+sha2 = { version = "0.10.9", default-features = false, features = ["std"] }
+tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
+tokio-util = { version = "0.7", default-features = false }
+uuid = { version = "1", default-features = false, features = ["std", "serde"] }
+
+[dev-dependencies]
+agentstudio-test-support.workspace = true
+hegel.workspace = true
+tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync"] }
+uuid.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

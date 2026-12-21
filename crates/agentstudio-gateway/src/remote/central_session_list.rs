@@ -6,6 +6,7 @@
 //! Named stand-in (A24): `CentralSessionListClient` reads `GET /v1/sessions?title=...` with
 //! this repository's own reply (`SessionListReply`), for the runs that predate DEL-22.
 
+use crate::session::gateway_scope::SessionEndpointResolver;
 use std::net::SocketAddr;
 
 use bytes::Bytes;
@@ -19,37 +20,9 @@ use tokio_util::sync::CancellationToken;
 use agentstudio_gateway_contract::session_list_wire::{SessionListReply, TitleFilter};
 
 /// Where `session_list` reads Central's list.
-pub trait CentralSessionListSource: Send + Sync {
-    /// The sessions Central lists for this gateway's reader, narrowed by `filter` on
-    /// Central's side, or why not.
-    fn list<'call>(
-        &'call self,
-        filter: Option<&'call TitleFilter>,
-        cancellation: CancellationToken,
-    ) -> BoxFuture<'call, Result<SessionListReply, CentralListError>>;
-}
-
-/// Central's session list path on the stand-in.
-pub const CENTRAL_SESSION_LIST_PATH: &str = "/v1/sessions";
-/// The largest list reply the gateway reads.
-pub const MAX_SESSION_LIST_BYTES: usize = 1024 * 1024;
-
-/// Why the list could not be read.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum CentralListError {
-    #[error("Central could not be reached: {0}")]
-    Unreachable(String),
-    #[error("Central answered HTTP {0}")]
-    HttpStatus(u16),
-    #[error("Central's list could not be read")]
-    MalformedReply,
-    #[error("the list read was cancelled")]
-    Cancelled,
-    #[error("Central refused the list call ({0})")]
-    Refused(&'static str),
-}
-
-/// Reads the session list from Central at one address.
+pub use agentstudio_gateway_core::remote::central_session_list::{
+    CENTRAL_SESSION_LIST_PATH, CentralListError, CentralSessionListSource, MAX_SESSION_LIST_BYTES,
+};
 #[derive(Clone, Debug)]
 pub struct CentralSessionListClient {
     address: SocketAddr,
@@ -125,7 +98,7 @@ impl CentralSessionListClient {
                     if &row.machine_id != machine {
                         return false;
                     }
-                    let route = routes.endpoint_for(&row.session_id);
+                    let route = routes.endpoint_for_session_id(&row.session_id);
                     if row.endpoint.is_some() && row.endpoint != route {
                         return false;
                     }

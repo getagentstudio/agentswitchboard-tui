@@ -56,14 +56,27 @@ enum QueueChange {
     PullBack,
 }
 
+pub(in crate::fixture) enum SelectedSession<'a> {
+    Root(&'a FixtureSessionSource),
+    Child(Arc<FixtureSessionSource>),
+}
+impl std::ops::Deref for SelectedSession<'_> {
+    type Target = FixtureSessionSource;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Root(root) => root,
+            Self::Child(child) => child,
+        }
+    }
+}
 impl FixtureSessionSource {
     /// The source holding the session `target` names: this one, or a child created or forked here.
     pub(in crate::fixture) fn session_named(
-        self: &Arc<Self>,
+        &self,
         target: &SessionRef,
-    ) -> Result<Arc<Self>, SessionSourceError> {
+    ) -> Result<SelectedSession<'_>, SessionSourceError> {
         if *target == fixture_session(&self.session_id) {
-            return Ok(Arc::clone(self));
+            return Ok(SelectedSession::Root(self));
         }
         let children = self
             .driving
@@ -72,7 +85,10 @@ impl FixtureSessionSource {
             .map_err(|_| SessionSourceError::Unavailable)?;
         children
             .values()
-            .find_map(|child| child.session_named(target).ok())
+            .find_map(|child| match child.session_named(target).ok()? {
+                SelectedSession::Root(_) => Some(SelectedSession::Child(Arc::clone(child))),
+                SelectedSession::Child(found) => Some(SelectedSession::Child(found)),
+            })
             .ok_or(SessionSourceError::Denied)
     }
 
@@ -80,7 +96,7 @@ impl FixtureSessionSource {
     pub(in crate::fixture) fn register_child(
         &self,
         id: &str,
-        clock: super::ReadClock,
+        clock: Arc<dyn agentstudio_link_core::LinkClock>,
         assistant: Option<&str>,
     ) -> Result<(), SessionSourceError> {
         let mut sessions = self
@@ -354,6 +370,7 @@ impl FixtureSessionSource {
         let session_id = format!("{}_fork_{}", self.session_id, cursor.sequence);
         let mut child = Self::from_records(cursor.sequence, retained);
         child.session_id.clone_from(&session_id);
+        child.holds = self.holds.clone();
         self.driving
             .children
             .lock()

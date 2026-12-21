@@ -528,10 +528,8 @@ fn is_prompt(action: HeldAction) -> bool {
     )
 }
 
-#[path = "command_answer_handling.rs"]
 mod command_answer_handling;
 
-#[path = "command_status_questions.rs"]
 mod command_status_questions;
 
 #[cfg(test)]

@@ -14,29 +14,6 @@ fn summary(index: usize, machine: &str, id: &str) -> PersonSessionSummary {
     .unwrap()
 }
 
-#[cfg(not(feature = "staged-authority"))]
-#[test]
-fn machine_list_has_no_guessed_endpoint_without_staged_authority() {
-    use crate::session::gateway_scope::{GatewayScope, SessionRoutes};
-    let routes = SessionRoutes {
-        scope: GatewayScope::machine(
-            "01900000-0000-7000-8000-000000000050".into(),
-            ["claude-local".into()].into(),
-        )
-        .unwrap(),
-    };
-    let row = super::PersonLinkSessionList::listed_session(
-        &routes,
-        &summary(1, "01938a3e-7c2d-7a11-8b22-334455667741", "a"),
-    );
-    assert_eq!(row.session_id, "a");
-    assert_eq!(row.endpoint, None);
-    assert_eq!(
-        row.workspace_id.as_deref(),
-        Some("01938a3e-7c2d-7a11-8b22-334455667755")
-    );
-}
-
 #[cfg(feature = "staged-authority")]
 mod staged {
     use super::summary;
@@ -53,10 +30,10 @@ mod staged {
     use fleet_rpc::Envelope;
 
     use super::super::PersonLinkSessionList;
+    use crate::remote::central_person_link::LINK_SUBPROTOCOL;
     use crate::remote::central_person_link::tests::{
         AfterReply, FakePersonCentral, MACHINE, bounded,
     };
-    use crate::remote::central_person_link::{CentralPersonLinkClient, LINK_SUBPROTOCOL};
     use crate::remote::link_session_addresses::{LinkSessionAddresses, ReplaceableLinkSessions};
 
     const OTHER_MACHINE: &str = "01938a3e-7c2d-7a11-8b22-334455667742";
@@ -82,11 +59,161 @@ mod staged {
         PersonSessionPage { sessions, next }
     }
 
+    fn machine_routes() -> crate::session::gateway_scope::SessionRoutes {
+        crate::session::gateway_scope::SessionRoutes {
+            scope: crate::session::gateway_scope::GatewayScope::machine(
+                target("one").endpoint.service_id,
+                ["claude-local".into(), "other".into()].into(),
+            )
+            .unwrap(),
+            session_endpoints: Default::default(),
+        }
+    }
+
+    #[test]
+    fn staged_overrides_require_an_admitted_endpoint_and_attached_machine() {
+        use crate::session::gateway_scope::SessionEndpointResolver;
+        use central_link_protocol::person_link_rpc::PersonSessionState;
+        let mut routes = machine_routes();
+        let machine = MACHINE.parse().unwrap();
+        let mut row = summary(1, MACHINE, "one");
+        routes
+            .session_endpoints
+            .insert("one".into(), "unlisted".into());
+        assert_eq!(
+            routes.endpoint_for(&row, &machine).unwrap().endpoint_id,
+            "claude-local"
+        );
+        routes
+            .session_endpoints
+            .insert("one".into(), "other".into());
+        assert_eq!(
+            routes.endpoint_for(&row, &machine).unwrap().endpoint_id,
+            "other"
+        );
+        assert_eq!(
+            routes.endpoint_for(&row, &OTHER_MACHINE.parse().unwrap()),
+            None
+        );
+        row.session_state = PersonSessionState::Detached;
+        assert_eq!(routes.endpoint_for(&row, &machine), None);
+    }
+
+    #[tokio::test]
+    async fn first_page_waiting_for_the_dial_lock_uses_the_refresh_budget() {
+        use crate::remote::central_person_link::tests::answers;
+        use crate::remote::central_session_list::CentralListError;
+        let central = FakePersonCentral::start(
+            answers(0, None),
+            Some(LINK_SUBPROTOCOL),
+            AfterReply::KeepOpen,
+        )
+        .await;
+        let clock = Arc::new(ManualLinkClock::at_unix_ms(1));
+        let client = Arc::new(crate::desktop_central_transport::desktop_client(
+            central.settings(),
+            clock.clone(),
+        ));
+        let list = PersonLinkSessionList::new(
+            client.clone(),
+            ReplaceableLinkSessions::default(),
+            machine_routes(),
+            MACHINE.parse().unwrap(),
+            clock.clone(),
+        );
+        let mut first = Box::pin(client.list_person_sessions(None));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        let mut waiting = Box::pin(list.refresh(None));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        clock.advance(std::time::Duration::from_millis(19_999));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        clock.advance(std::time::Duration::from_millis(1));
+        assert_eq!(
+            bounded("queued refresh", waiting).await,
+            Err(CentralListError::Unreachable(
+                "session list refresh timed out".into()
+            ))
+        );
+        drop(first);
+    }
+
+    #[tokio::test]
+    async fn second_page_uses_remaining_budget_and_preserves_unseen_addresses() {
+        use central_link_protocol::person_link_rpc::PersonSessionState;
+        let clock = Arc::new(ManualLinkClock::at_unix_ms(1));
+        let elapsed = clock.clone();
+        let central = FakePersonCentral::start(
+            Arc::new(move |call| {
+                let CentralCall::ListPersonSessions(request) = call else {
+                    panic!("expected a list")
+                };
+                let body = if request.body.after.is_none() {
+                    elapsed.advance(std::time::Duration::from_secs(7));
+                    let mut ended = summary(2, MACHINE, "history");
+                    ended.session_state = PersonSessionState::Ended;
+                    let mut detached = summary(3, MACHINE, "detached");
+                    detached.session_state = PersonSessionState::Detached;
+                    page(
+                        vec![ended, detached, summary(4, OTHER_MACHINE, "elsewhere")],
+                        true,
+                    )
+                } else {
+                    elapsed.advance(std::time::Duration::from_secs(13));
+                    page(vec![summary(5, MACHINE, "late")], false)
+                };
+                TypedCallResult::Answered {
+                    reply: ListPersonSessionsRpc::reply(Envelope {
+                        target: request.target.clone(),
+                        body,
+                    }),
+                }
+            }),
+            Some(LINK_SUBPROTOCOL),
+            AfterReply::KeepOpen,
+        )
+        .await;
+        let client =
+            crate::desktop_central_transport::desktop_client(central.settings(), clock.clone());
+        let stale = LinkSessionRef {
+            session_id: "stale".into(),
+            history: 7,
+        };
+        let addresses = ReplaceableLinkSessions::new([(target("stale"), stale.clone())]);
+        let list = PersonLinkSessionList::new(
+            Arc::new(client),
+            addresses.clone(),
+            machine_routes(),
+            MACHINE.parse().unwrap(),
+            clock,
+        );
+        let reply = bounded("partial list", list.refresh(None)).await.unwrap();
+        assert_eq!(central.calls().len(), 2);
+        assert!(reply.partial);
+        assert_eq!(
+            reply
+                .sessions
+                .iter()
+                .map(|row| row.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["history", "detached"]
+        );
+        let mut history = target("history");
+        history.endpoint.endpoint_id = "claude-local".into();
+        assert_eq!(reply.sessions[0].endpoint.as_ref(), Some(&history.endpoint));
+        assert!(reply.sessions[1].endpoint.is_none());
+        assert_eq!(addresses.link_session(&history).unwrap().history, 2);
+        assert_eq!(addresses.link_session(&target("stale")), Some(stale));
+        assert_eq!(addresses.readable_sessions().len(), 2);
+        assert_eq!(serde_json::to_value(&reply).unwrap()["partial"], true);
+    }
+
     async fn walk(
         pages: Vec<PersonSessionPage>,
         filter: Option<&str>,
     ) -> (Vec<String>, ReplaceableLinkSessions) {
         let expected = pages.len();
+        let partial = pages.last().unwrap().next.is_some();
+        let clock = Arc::new(ManualLinkClock::at_unix_ms(1_796_691_000_000));
         let mut cursors = vec![None];
         cursors.extend(pages.iter().map(|page| page.next.clone()));
         let replies = Mutex::new(pages.into_iter());
@@ -110,10 +237,8 @@ mod staged {
             AfterReply::KeepOpen,
         )
         .await;
-        let client = CentralPersonLinkClient::new(
-            central.settings(),
-            Arc::new(ManualLinkClock::at_unix_ms(1_796_691_000_000)),
-        );
+        let client =
+            crate::desktop_central_transport::desktop_client(central.settings(), clock.clone());
         let addresses = ReplaceableLinkSessions::new([(
             target("stale"),
             LinkSessionRef {
@@ -131,6 +256,7 @@ mod staged {
                 session_endpoints: Default::default(),
             },
             MACHINE.parse().unwrap(),
+            clock,
         );
         let title = filter.map(|value| TitleFilter::try_from(value.to_owned()).unwrap());
 
@@ -138,6 +264,16 @@ mod staged {
             .await
             .unwrap();
 
+        assert_eq!(reply.partial, partial);
+        let wire = serde_json::to_value(&reply).unwrap();
+        assert_eq!(wire.get("partial").is_some(), partial);
+        assert_eq!(
+            serde_json::from_value::<
+                agentstudio_gateway_contract::session_list_wire::SessionListReply,
+            >(wire)
+            .unwrap(),
+            reply
+        );
         let calls = central.calls();
         assert_eq!(calls.len(), expected);
         for (call, cursor) in calls.iter().zip(cursors) {

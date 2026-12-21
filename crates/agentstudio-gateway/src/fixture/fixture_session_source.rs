@@ -15,7 +15,6 @@ use super::{
     fixture_history::{items_as_of, messages_newest_first, searchable_text, snippet_around},
     fixture_pages::{history_id, page_outcome, router_run_id},
     fixture_script::{FixtureFile, ReadTiming},
-    read_clock::ReadClock,
 };
 use crate::session::session_source::{
     DrivingCall, ObservationStream, SessionSource, SessionSourceError, SourcePageOutcome,
@@ -65,9 +64,10 @@ struct FixtureState {
 }
 
 /// How long reads are held, against the one clock the caller passed down.
+#[derive(Clone)]
 struct ReadHolds {
     timing: ReadTiming,
-    clock: ReadClock,
+    clock: std::sync::Arc<dyn agentstudio_link_core::LinkClock>,
 }
 
 #[derive(Clone)]
@@ -110,7 +110,7 @@ impl FixtureSessionSource {
     /// A fixture file's turns, live script and read timing; its holds run on `clock`.
     pub fn from_recorded_turns_json(
         raw_json: &str,
-        clock: ReadClock,
+        clock: std::sync::Arc<dyn agentstudio_link_core::LinkClock>,
     ) -> Result<Self, SessionSourceError> {
         let (source, timing) = Self::parse_fixture_file(raw_json)?;
         Ok(source.with_timing(timing, clock))
@@ -174,7 +174,11 @@ impl FixtureSessionSource {
     }
 
     /// Hold every read for the given timing on `clock`; for checks that keep reads open.
-    pub fn with_timing(mut self, timing: ReadTiming, clock: ReadClock) -> Self {
+    pub fn with_timing(
+        mut self,
+        timing: ReadTiming,
+        clock: std::sync::Arc<dyn agentstudio_link_core::LinkClock>,
+    ) -> Self {
         self.holds = Some(ReadHolds { timing, clock });
         self
     }
@@ -290,7 +294,7 @@ impl FixtureSessionSource {
             if !delay.is_zero() {
                 tokio::select! {
                     () = cancellation.cancelled() => return Err(SourceReadError::Cancelled),
-                    () = holds.clock.sleep(delay) => {}
+                    () = agentstudio_gateway_core::ports::runtime_clock::sleep_for(holds.clock.as_ref(),delay) => {}
                 }
             }
         }
@@ -325,7 +329,7 @@ impl Drop for HeldRead {
     }
 }
 
-impl SessionSource for Arc<FixtureSessionSource> {
+impl SessionSource for FixtureSessionSource {
     async fn inspect(
         &self,
         request: InspectArguments,
@@ -353,10 +357,15 @@ impl SessionSource for Arc<FixtureSessionSource> {
         let clock = this
             .holds
             .as_ref()
-            .map_or(ReadClock::Process, |holds| holds.clock.clone());
-        let deadline = clock
-            .deadline(Duration::from_secs(request.timeout_seconds))
+            .map_or_else(crate::desktop_clock::process_clock, |holds| {
+                holds.clock.clone()
+            });
+        let at = request
+            .timeout_seconds
+            .checked_mul(1_000)
+            .and_then(|delta| clock.now().as_millis().checked_add(delta))
             .ok_or(SessionSourceError::Unavailable)?;
+        let deadline = clock.sleep_until(agentstudio_link_core::LinkInstant::from_millis(at));
         let (cursor, retained, receiver) = {
             let state = this
                 .state

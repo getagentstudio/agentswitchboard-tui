@@ -1,14 +1,13 @@
-pub mod around_window;
-pub mod command_requests;
-pub mod copy_cache;
-#[cfg(test)]
-pub(crate) mod copy_cache_model;
-pub mod gateway_meter;
-pub mod gateway_scope;
-pub mod message_assembler;
-pub mod page_service;
-pub mod router_item_view;
-#[cfg(test)]
-pub(crate) mod seeded_campaign;
-pub mod session_source;
-pub mod session_workspace_ext;
+pub use agentstudio_gateway_core::session::{
+    around_window, command_requests, copy_cache, gateway_meter, message_assembler, page_service,
+    router_item_view, session_source, session_workspace_ext,
+};
+pub mod gateway_scope {
+    #[cfg(feature = "staged-authority")]
+    pub use crate::desktop_central_transport::StagedSessionRoutes as SessionRoutes;
+    #[cfg(not(feature = "staged-authority"))]
+    pub use agentstudio_gateway_core::session::gateway_scope::SessionRoutes;
+    pub use agentstudio_gateway_core::session::gateway_scope::{
+        GatewayScope, SessionEndpointResolver,
+    };
+}

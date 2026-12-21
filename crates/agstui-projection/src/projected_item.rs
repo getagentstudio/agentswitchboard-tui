@@ -1,0 +1,219 @@
+use crate::SanitizedText;
+use agentstudio_gateway_contract::session_read_wire::DecimalPosition;
+use switchboard_session_payloads::{
+    LargeBodyRef, PlanEntryPriority, PlanEntryState, SearchOver, ToolKind, UsageReading,
+};
+/// Sanitized projection of `switchboard_session_payloads::BoundedText` preserving truncation
+/// metadata (`cut` and `full_bytes`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectedBoundedText {
+    pub text: SanitizedText,
+    pub cut: bool,
+    pub full_bytes: Option<u64>,
+}
+
+/// History scope derived from `SessionPosition` so saved histories and in-memory runs
+/// never collide on item or group identifiers.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum HistoryScope {
+    SavedHistory(String),
+    InMemoryRun(String),
+}
+
+/// Tagged, history-scoped message identity mirroring `router_item_view.rs:67-90`:
+/// - `User` items and standalone `Session` items use `MessageIdentity::Item`
+/// - `Assistant` items use `MessageIdentity::AssistantGroup`
+/// - `SessionBody::Usage` attaches to the preceding `AssistantGroup` in the same
+///   `MessageGroup` (or stands as `Item` if alone in a group).
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum MessageIdentity {
+    Item {
+        scope: HistoryScope,
+        item_id: String,
+    },
+    AssistantGroup {
+        scope: HistoryScope,
+        group_id: String,
+    },
+}
+
+/// One projected whole message group in display order (oldest first).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectedMessage {
+    pub identity: MessageIdentity,
+    /// Stable display key formatted canonically from `identity` (e.g. `saved:<h>:item:<id>`
+    /// or `saved:<h>:group:<id>`).
+    pub stable_id: String,
+    /// Numeric position of the message's FIRST actual item (`item.order.get()`), matching
+    /// `message_assembler.rs:379-390`. Strictly ascending across the retained window.
+    pub position: DecimalPosition,
+    /// Sum of raw wire item byte lengths for items in this message (deterministic byte accounting).
+    pub estimated_bytes: usize,
+    pub items: Vec<ProjectedItem>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UnsupportedRole {
+    Assistant,
+    Session,
+    /// Future Router body kind or item shape whose minimal `ItemHead` (`id`, `order`, `body.kind`)
+    /// is valid, degraded per-item without making the entire page unreadable (`router_item_view.rs:86`).
+    Unknown(SanitizedText),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectedPlanEntry {
+    pub text: SanitizedText,
+    pub state: PlanEntryState,
+    pub priority: Option<PlanEntryPriority>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectedToolCall {
+    pub item_id: String,
+    pub source_name: Option<ProjectedBoundedText>,
+    pub kind: ToolKind,
+    pub title: Option<ProjectedBoundedText>,
+    pub action: ProjectedToolAction,
+    pub state: ProjectedToolState,
+    pub locations: Vec<ProjectedFileLocation>,
+    pub omitted_locations: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectedFileLocation {
+    pub path: ProjectedBoundedText,
+    pub line: Option<u32>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProjectedToolAction {
+    NotReported,
+    Shell {
+        command: ProjectedBoundedText,
+        folder: Option<ProjectedBoundedText>,
+    },
+    FileChange {
+        changed_paths: Vec<ProjectedBoundedText>,
+        omitted_changes: Option<u64>,
+    },
+    FileRead {
+        path: SanitizedText,
+        first_line: Option<u32>,
+        line_count: Option<u32>,
+    },
+    Search {
+        query: SanitizedText,
+        over: SearchOver,
+    },
+    Fetch {
+        url: SanitizedText,
+    },
+    SubAgent {
+        description: Option<SanitizedText>,
+        child_session_id: Option<String>,
+    },
+    Other {
+        summary: SanitizedText,
+        truncated_bytes: Option<u64>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProjectedToolState {
+    Pending,
+    Running {
+        output_so_far: Option<ProjectedBoundedText>,
+    },
+    Completed {
+        output: Option<ProjectedBoundedText>,
+        exit_code: Option<i32>,
+    },
+    Failed {
+        output: Option<ProjectedBoundedText>,
+        exit_code: Option<i32>,
+        message: Option<ProjectedBoundedText>,
+    },
+    Declined {
+        message: Option<ProjectedBoundedText>,
+    },
+}
+
+/// Complete typed projection of every `switchboard_session_payloads::ItemBody` variant.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProjectedItem {
+    UserMessage {
+        item_id: String,
+        text: ProjectedBoundedText,
+        sender: SanitizedText,
+        display_alias: Option<SanitizedText>,
+        body_ref: Option<LargeBodyRef>,
+    },
+    AssistantMessage {
+        item_id: String,
+        text: ProjectedBoundedText,
+    },
+    AssistantThinking {
+        item_id: String,
+        text: ProjectedBoundedText,
+    },
+    ToolCall(Box<ProjectedToolCall>),
+    Plan {
+        item_id: String,
+        entries: Vec<ProjectedPlanEntry>,
+    },
+    SessionNotice {
+        item_id: String,
+        text: SanitizedText,
+    },
+    SettingChange {
+        item_id: String,
+        text: SanitizedText,
+    },
+    Usage {
+        item_id: String,
+        reading: UsageReading,
+    },
+    OversizedNotice {
+        item_id: String,
+        original_kind: SanitizedText,
+        full_bytes: u64,
+    },
+    Unsupported {
+        item_id: String,
+        role: UnsupportedRole,
+        source_kind: SanitizedText,
+        text: Option<SanitizedText>,
+    },
+}
+impl ProjectedItem {
+    pub fn item_id(&self) -> &str {
+        match self {
+            Self::UserMessage { item_id, .. }
+            | Self::AssistantMessage { item_id, .. }
+            | Self::AssistantThinking { item_id, .. }
+            | Self::Plan { item_id, .. }
+            | Self::SessionNotice { item_id, .. }
+            | Self::SettingChange { item_id, .. }
+            | Self::Usage { item_id, .. }
+            | Self::OversizedNotice { item_id, .. }
+            | Self::Unsupported { item_id, .. } => item_id,
+            Self::ToolCall(call) => &call.item_id,
+        }
+    }
+}
+impl MessageIdentity {
+    pub(crate) fn stable_id(&self) -> String {
+        let (scope, kind, id) = match self {
+            Self::Item { scope, item_id } => (scope, "item", item_id),
+            Self::AssistantGroup { scope, group_id } => (scope, "group", group_id),
+        };
+        let (source, key) = match scope {
+            HistoryScope::SavedHistory(h) => ("saved", h),
+            HistoryScope::InMemoryRun(r) => ("run", r),
+        };
+        // Escape separators in the variable scope so a suffix cannot impersonate another history.
+        let key = key.replace('%', "%25").replace(':', "%3A");
+        format!("{source}:{key}:{kind}:{id}")
+    }
+}

@@ -1,4 +1,5 @@
 import { findDeveloperIdHash, signBinary, requireQualifiedSignature } from "./stage1-signing.ts";
+import { cargoArgs } from "../cargo-command.ts";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -54,7 +55,7 @@ async function resolveBinary(
         ...(identity ? ["--sign-dylib-identity", identity] : []),
       );
     } else {
-      command("cargo", "gc", "build", "-p", name, "--features", "fixture-gateway", "--locked");
+      command("cargo", ...cargoArgs(["build", "-p", name, "--features", "fixture-gateway", "--locked"]));
       copyFileSync(join("target/debug", name), path);
     }
     signBinary(

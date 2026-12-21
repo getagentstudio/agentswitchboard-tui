@@ -7,7 +7,6 @@ use agentstudio_gateway::{
     fixture::{
         fixture_session_source::{FixtureSessionSource, fixture_target},
         fixture_workspace_ext::FixtureWorkspaceExt,
-        read_clock::ReadClock,
     },
     session::page_service::ReadLimits,
     unix_http::unix_gateway_server::GatewayServer,
@@ -168,10 +167,20 @@ fn launch_gateway() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "staged-bearer-file")]
     let features = "staged-authority,staged-bearer-file";
     eprintln!("gateway-build staged={features}");
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()?
-        .block_on(serve_gateway())
+        .build()?;
+    run_with_background_shutdown(runtime, serve_gateway())
+}
+
+fn run_with_background_shutdown<F, T>(runtime: tokio::runtime::Runtime, future: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    let outcome = runtime.block_on(future);
+    // A cancelled DNS lookup can still have a worker blocked in the OS resolver.
+    runtime.shutdown_background();
+    outcome
 }
 
 async fn serve_gateway() -> Result<(), Box<dyn std::error::Error>> {
@@ -195,7 +204,7 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
     let mut reset = signal(SignalKind::user_defined2())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let clock = ReadClock::Process;
+    let clock = agentstudio_gateway::desktop_clock::process_clock();
     let source = Arc::new(match launch.mode {
         FixtureMode::Default => FixtureSessionSource::default(),
         FixtureMode::RecordedTurns => FixtureSessionSource::recorded_turns()?,
@@ -272,3 +281,7 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
     serving.await?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "main_test.rs"]
+mod tests;

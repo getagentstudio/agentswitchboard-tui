@@ -37,10 +37,14 @@ fn new_epochs_reset_cursors_but_keep_identity_floors() {
             ..row.clone()
         }],
     };
+    let mut apply_update = |update, epoch: &mut Option<Uuid>| {
+        let event = decode_update(update, epoch, &feed.floors)?;
+        apply(&feed.directory, &mut feed.floors, event)
+    };
     let mut seen = None;
-    feed.apply(snapshot(epoch, 8), &mut seen).unwrap();
+    apply_update(snapshot(epoch, 8), &mut seen).unwrap();
     assert!(
-        feed.apply(
+        apply_update(
             Update::PeerWithdrawn {
                 broker_epoch: next,
                 cursor: 2,
@@ -52,9 +56,10 @@ fn new_epochs_reset_cursors_but_keep_identity_floors() {
     );
     directory.reset_subscription();
     let mut seen = None;
-    assert!(feed.apply(snapshot(next, 7), &mut seen).is_err());
+    assert!(apply_update(snapshot(next, 7), &mut seen).is_err());
     assert_eq!(directory.cursor(), None);
-    feed.apply(snapshot(next, 8), &mut seen).unwrap();
+    assert_eq!(seen, None);
+    apply_update(snapshot(next, 8), &mut seen).unwrap();
     assert_eq!(directory.cursor(), Some(1));
 }
 
