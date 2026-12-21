@@ -6,11 +6,16 @@ import { dirname, join } from "node:path";
  * imports by relative path. The one list both this materializer and the compiled build embed.
  */
 export const stage1PluginSourceFiles = [
+  "../session/generated-wide-ranges.ts",
+  "../session/text-width-metrics.ts",
+  "../session/portable-sha256-digest.ts",
   "../session/terminal-text-sanitizer.ts",
   "generated-plugin-contract.ts",
   "canonical-projection.ts",
   "search-plugin.ts",
   "switchboard-stage1/plugin-logic.ts",
+  "switchboard-stage1/stale-reasons.ts",
+  "switchboard-stage1/stale-reload-handler.ts",
   "switchboard-stage1/deferred-command-guards.ts",
   "switchboard-stage1/plugin-wire-guards.ts",
   "switchboard-stage1/interrupt-press-guard.ts",

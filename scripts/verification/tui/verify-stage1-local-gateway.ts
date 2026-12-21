@@ -11,6 +11,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { cargoArgs } from "../cargo-command.ts";
 import { Effect } from "#gateway/effect-runtime";
 import { createGatewayClient } from "#gateway/transport/gateway-client";
 import {
@@ -121,7 +122,7 @@ async function resolveOrBuildBinaries(
   } else {
     const built = spawnSync(
       "cargo",
-      ["gc", "build", "-p", "agentstudio-gateway", "--features", "fixture-gateway", "--locked"],
+      cargoArgs(["build", "-p", "agentstudio-gateway", "--features", "fixture-gateway", "--locked"]),
       {
         cwd: repoRoot,
         encoding: "utf8",
@@ -220,7 +221,7 @@ async function runCompiledRecordedTurnsAndPlugins(
       "Claude finished running gateway tests.",
       "Cursor applied both file changes and updated the plan.",
       "[•] Confirm publication gate",
-      "future_provider_card Fallback row for newer item kind",
+      "[future_provider_card] Fallback row for newer item kind",
       "Antigravity verified subagent and raw numeric payloads.",
       "Link: connected",
       "waiting for an approval;",

@@ -1,3 +1,4 @@
+import type { TuiClockScheduler } from "#app/launch/tui-runtime-ports";
 import type {
   FormInfo,
   PermissionRequest,
@@ -13,6 +14,7 @@ import type {
   PluginWitnessAnswerRequest,
 } from "#app/plugins/generated-plugin-contract";
 import type { TranscriptEvent } from "#app/session/session-attachment";
+import { staleReasonEvicts } from "#app/plugins/switchboard-stage1/stale-reasons";
 import {
   applyLiveEntryToScreenMessages,
   LiveEventBarrier,
@@ -28,6 +30,7 @@ import {
 } from "#app/opencode/publication-witness";
 
 export interface PublicationGateOptions {
+  readonly scheduler: Pick<TuiClockScheduler, "setTimeout" | "sleep">;
   readonly sessionId: string;
   readonly sessionTitle: string;
   readonly binding: WitnessBinding;
@@ -67,8 +70,10 @@ export abstract class PublicationGateCore {
   protected activeOlderGroup?: LoadGroup;
   protected readonly cursors = new CursorLedger();
   protected readonly liveBarrier = new LiveEventBarrier();
-  protected readonly messageReplacements = new MessageReplacementTracker();
+  protected readonly messageReplacements: MessageReplacementTracker;
   protected readonly witness: WitnessTracker;
+  protected readonly gateChannel: WitnessChannel;
+  protected historyEvicted = false;
   protected readonly loadedMessageIds = new Set<string>();
   /** The Router item behind each loaded user row, by its OpenCode id (a fork's cut). */
   protected readonly loadedRouterItemIds = new Map<string, string>();
@@ -82,10 +87,19 @@ export abstract class PublicationGateCore {
   protected gatewayPageRequests = 0;
 
   constructor(protected readonly options: PublicationGateOptions) {
+    this.messageReplacements = new MessageReplacementTracker(options.scheduler);
+    this.gateChannel = {
+      ...options.channel,
+      emitStale: (sessionId, reason, refreshNow): void => {
+        if (staleReasonEvicts(reason)) this.markHistoryEvicted();
+        options.channel.emitStale(sessionId, reason, refreshNow);
+      },
+    };
     this.witness = new WitnessTracker({
+      scheduler: options.scheduler,
       sessionId: options.sessionId,
       binding: options.binding,
-      channel: options.channel,
+      channel: this.gateChannel,
       witnessTimeoutMs: options.witnessTimeoutMs,
       fallbackPauseMs: options.fallbackPauseMs,
     });
@@ -127,7 +141,17 @@ export abstract class PublicationGateCore {
   }
 
   notifyMessageReplaced(messageId: string): void {
+    // A page refresh can also read an unsettled kept message while live events are held.
+    if (this.hasActiveUnwitnessedBody()) return;
     this.messageReplacements.notify(messageId);
+  }
+
+  markHistoryEvicted(): void {
+    this.historyEvicted = true;
+    if (this.activeFirstGroup?.state === "awaitingWitness") {
+      this.retireGroup(this.activeFirstGroup);
+      this.activeFirstGroup = undefined;
+    }
   }
 
   hasActiveUnwitnessedBody(): boolean {

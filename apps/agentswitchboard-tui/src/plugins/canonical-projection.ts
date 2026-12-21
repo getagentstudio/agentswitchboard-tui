@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { portableSha256Hex } from "../session/portable-sha256-digest.ts";
 
 /**
  * Known OpenCode 521ceac SessionMessage types. Any unknown message type or
@@ -121,7 +121,7 @@ export function canonicalJson(value: unknown): string {
 }
 
 export function sha256Hex(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
+  return portableSha256Hex(text);
 }
 
 /**

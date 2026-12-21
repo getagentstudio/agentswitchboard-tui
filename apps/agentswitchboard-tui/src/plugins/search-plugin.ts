@@ -268,26 +268,30 @@ export function isPluginSearchOpenEvent(value: unknown): value is PluginSearchOp
 }
 
 /** The OpenCode message store calls a fresh native load needs. */
-export interface NativeMessageLoads {
+export interface SessionRefreshTarget {
+  readonly evict?: (sessionId: string) => void;
+  readonly pendingSync?: (sessionId: string) => Promise<unknown>;
   readonly sync?: (sessionId: string) => Promise<unknown>;
   readonly invalidate?: (sessionId: string) => void;
 }
 
 /**
- * Start one fresh native first-page load for `sessionId`: wait until every first-page load
- * already in flight has settled (their own completion, not elapsed time), then invalidate and
- * sync, calling `beforeLoad` first.
+ * Wait for earlier loads before clearing history. Only the ensuing native load can claim
+ * the search token, so do not yield between eviction, beforeLoad and sync.
  */
 export async function startFreshFirstLoad(
-  msg: NativeMessageLoads,
+  target: SessionRefreshTarget,
   firstLoadsSettled: (sessionId: string) => Promise<void>,
   sessionId: string,
   beforeLoad: () => void,
 ): Promise<void> {
   await firstLoadsSettled(sessionId);
+  target.evict?.(sessionId);
+  target.invalidate?.(sessionId);
   beforeLoad();
-  msg.invalidate?.(sessionId);
-  await msg.sync?.(sessionId);
+  const pending = target.pendingSync?.(sessionId);
+  const synced = target.sync?.(sessionId);
+  await Promise.all([synced, pending]);
 }
 
 function viewHit(hit: PluginSearchHit): HitView {

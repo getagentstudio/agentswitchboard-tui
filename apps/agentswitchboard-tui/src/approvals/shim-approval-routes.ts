@@ -1,3 +1,6 @@
+import type { TuiClockScheduler } from "#app/launch/tui-runtime-ports";
+import type { TextMetrics } from "#app/session/text-width-metrics";
+import { legacySystemClockScheduler, legacySystemEntropyPort } from "#app/launch/legacy-runtime-defaults";
 import type { CompositionTrace } from "#app/launch/launch-transport";
 import type { PluginApprovalState } from "#app/plugins/generated-plugin-contract";
 import type { OpenCodeStream } from "#app/opencode/open-code-stream";
@@ -28,6 +31,8 @@ export interface ShimApprovals {
 
 /** What the shim already holds: its stream, its trace and the screen's one clock. */
 export interface ShimApprovalContext {
+  readonly randomBytes: (count: number) => Uint8Array;
+  readonly textMetrics?: TextMetrics;
   readonly events: OpenCodeStream;
   readonly trace: CompositionTrace;
   /** Milliseconds on the screen's one clock: event times and each decision's operation id. */
@@ -36,9 +41,22 @@ export interface ShimApprovalContext {
 
 /** Re-read Central's waiting lists every second on the launch's timer, until stopped. */
 export function syncEverySecond(tick: () => void): () => void {
-  const timer = setInterval(tick, 1_000);
-  timer.unref?.();
-  return (): void => clearInterval(timer);
+  return createPeriodicSync(legacySystemClockScheduler())(tick);
+}
+
+export function legacyApprovalRandomBytes(count: number): Uint8Array {
+  return legacySystemEntropyPort().randomBytes(count);
+}
+
+export function createPeriodicSync(
+  scheduler: Pick<TuiClockScheduler, "setInterval">,
+  intervalMs = 1_000,
+): ShimApprovalWiring["scheduleSync"] {
+  return (tick) => {
+    const handle = scheduler.setInterval(tick, intervalMs);
+    handle.unref?.();
+    return () => handle.cancel();
+  };
 }
 
 /** The approval status a launch may name with `--approval-status`. */
@@ -90,13 +108,14 @@ export function createShimApprovals(
   context: ShimApprovalContext,
   status: ShimStatusController,
 ): ShimApprovals {
-  const { events, now } = context;
+  const { events, now, randomBytes } = context;
   // The one lifetime of every periodic read; aborting it ends the reads still in flight.
   const lifetime = new AbortController();
   const controller = createSessionApprovalController({
     gateway: wiring.gateway,
     trace: context.trace,
-    mintOperationId: (): string => mintOperationId(now()),
+    mintOperationId: (): string => mintOperationId(now(), randomBytes(10)),
+    textMetrics: context.textMetrics,
     setApprovalState: (state, sessionId): void => status.setApprovalState(state, sessionId),
     events: {
       permissionAsked: (request): void => events.emitPermissionAsked(request, now()),

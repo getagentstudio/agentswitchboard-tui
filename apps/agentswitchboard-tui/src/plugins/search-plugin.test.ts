@@ -230,18 +230,47 @@ describe("Effect-free search plugin (M13, R37)", () => {
     const inFlight = new Promise<void>((resolve) => {
       settleInFlight = resolve;
     });
-    const msg = {
+    const pending = Promise.withResolvers<void>();
+    const target = {
+      evict: (sessionId: string): void => void steps.push(`evict ${sessionId}`),
       invalidate: (sessionId: string): void => void steps.push(`invalidate ${sessionId}`),
+      pendingSync: (sessionId: string): Promise<void> => {
+        steps.push(`pendingSync ${sessionId}`);
+        return pending.promise;
+      },
       sync: async (sessionId: string): Promise<void> => void steps.push(`sync ${sessionId}`),
     };
 
-    const starting = startFreshFirstLoad(msg, () => inFlight, "ses_search", () => steps.push("beforeLoad"));
+    const starting = startFreshFirstLoad(target, () => inFlight, "ses_search", () => steps.push("beforeLoad"));
     for (let tick = 0; tick < 10; tick++) await Promise.resolve();
-    const beforeSettle = [...steps];
+    expect(steps).toEqual([]);
     settleInFlight();
+    await Promise.resolve();
+    expect(steps).toEqual([
+      "evict ses_search",
+      "invalidate ses_search",
+      "beforeLoad",
+      "pendingSync ses_search",
+      "sync ses_search",
+    ]);
+    pending.resolve();
     await starting;
+  });
 
-    expect(beforeSettle).toEqual([]);
-    expect(steps).toEqual(["beforeLoad", "invalidate ses_search", "sync ses_search"]);
+  test("a witness begin while firstLoadsSettled waits cannot claim the search token", async (): Promise<void> => {
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { search } = controller(scriptedRpc().rpc, (beforeLoad) =>
+      startFreshFirstLoad({}, () => {
+        waiting.resolve();
+        return release.promise;
+      }, "ses_search", beforeLoad),
+    );
+    const opening = search.openInTranscript(hit("u10", 10));
+    await waiting.promise;
+    expect(search.loadTokenFor(begin("refresh"))).toBeUndefined();
+    release.resolve();
+    await opening;
+    expect(search.loadTokenFor(begin("own"))).toBe("token-1");
   });
 });

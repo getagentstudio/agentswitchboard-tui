@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { describe, expect, test } from "bun:test";
 import { computeOwnedProjection } from "#app/plugins/canonical-projection";
 import type { PluginWitnessBeginEvent, PluginWitnessCheckEvent } from "#app/plugins/generated-plugin-contract";
@@ -75,7 +76,8 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
       },
     };
 
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: "ses_f1",
       sessionTitle: "F1",
       binding,
@@ -109,7 +111,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
     // Establish initial witnessed cut at seq 20.
     const page1 = await gate.handlePageRequest({ limit: 20, order: "desc" });
     expect(page1.status).toBe(200);
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(checks.length).toBe(1);
     expect(answerCheck(gate, checks[0]!)).toBe(true);
     await Promise.resolve();
@@ -134,7 +136,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
     // Confirm marker [20, 30] -> gate MUST drain seq 40 and seq 50 in strict order and issue [30, 50]!
     expect(answerCheck(gate, checks[1]!)).toBe(true);
     expect(await marker30Promise).toBe(true);
-    await Bun.sleep(10);
+    await clock.tick(10);
 
     expect(gate.getHeldLiveCount()).toBe(0);
     expect(published.map((e) => e.cursor.sequence)).toEqual([30n, 40n, 50n]);
@@ -144,7 +146,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
 
     // Confirm follow-up batch marker [30, 50] -> confirmedPosition advances to 50 with 0 repair pages!
     expect(answerCheck(gate, checks[2]!)).toBe(true);
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(gate.getConfirmedPosition()).toBe(50n);
     expect(gate.isPositionFrozen()).toBe(false);
     expect(gate.getGatewayPageRequestCount()).toBe(1);
@@ -168,7 +170,8 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
       },
     };
 
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: "ses_f2",
       sessionTitle: "F2",
       binding,
@@ -201,14 +204,14 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
     const f1 = await gate.handlePageRequest({ limit: 1, order: "desc" });
     expect(f1.status).toBe(200);
     expect(f1.nextCursor).toBeDefined();
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(answerCheck(gate, checks[0]!)).toBe(true);
     expect(gate.getConfirmedPosition()).toBe(30n);
 
     // Step 2: Start older load G2 and HOLD its witness marker unanswered!
     const g2 = await gate.handlePageRequest({ limit: 1, order: "desc", cursor: f1.nextCursor });
     expect(g2.status).toBe(200);
-    await Bun.sleep(10);
+    await clock.tick(10);
     const olderCheck = checks.find((c) => c.groupId === g2.groupId);
     expect(olderCheck).toBeDefined();
 
@@ -219,7 +222,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
     // Step 3: Start a concurrent refresh F3 while G2's marker is STILL unanswered!
     const f3 = await gate.handlePageRequest({ limit: 1, order: "desc" });
     expect(f3.status).toBe(200);
-    await Bun.sleep(10);
+    await clock.tick(10);
     const refreshCheck = checks.find((c) => c.groupId === f3.groupId);
     expect(refreshCheck).toBeDefined();
     expect(refreshCheck?.markerNonce).not.toBe(olderCheck?.markerNonce);
@@ -243,7 +246,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
       }),
     ).toBe(true);
     // Live event stays held until F3 also settles!
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(gate.getHeldLiveCount()).toBe(1);
 
     expect(
@@ -263,7 +266,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
         actualDigest: refreshCheck!.expectDigest,
       }),
     ).toBe(true);
-    await Bun.sleep(10);
+    await clock.tick(10);
 
     // Both groups settled, live barrier drained, and follow-up 30->40 witness issued and confirmed!
     expect(gate.getHeldLiveCount()).toBe(0);
@@ -298,7 +301,8 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
       },
     };
 
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: "ses_f3",
       sessionTitle: "F3",
       binding,
@@ -330,7 +334,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
     // Establish baseline cut 20.
     const baseline = await gate.handlePageRequest({ limit: 20, order: "desc" });
     expect(baseline.status).toBe(200);
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(answerCheck(gate, checks[0]!)).toBe(true);
     await Promise.resolve();
     const baselineSnapshotMessages = [...gate.currentExpectedSnapshot().messages];
@@ -338,7 +342,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
 
     // Start second first-page load whose gateway readPage blocks after ACK.
     const inFlightPage = gate.handlePageRequest({ limit: 20, order: "desc" });
-    await Bun.sleep(15);
+    await clock.tick(15);
     expect(resolveHeldRead).toBeDefined();
 
     // Screen-stream reconnect retires the in-flight load and advances generation 1 -> 2.
@@ -348,7 +352,7 @@ describe("SessionPublicationGate concurrency & retirement fences (F1, F2, F3)", 
     // Now release the held gateway readPage from generation 1!
     resolveHeldRead?.();
     const retiredAnswer = await inFlightPage;
-    await Bun.sleep(15);
+    await clock.tick(15);
 
     expect(retiredAnswer.status).toBe(503);
     expect(retiredAnswer.data).toBeUndefined();
