@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync,
 import { isAbsolute, join } from "node:path";
 import { tmpdir } from "node:os";
 import { parseArgs } from "node:util";
+import { cargoArgs } from "../cargo-command.ts";
 import { command } from "./launcher-artifacts.ts";
 import { findDeveloperIdHash, signBinary } from "./stage1-signing.ts";
 import {
@@ -54,7 +55,7 @@ export async function signedRun(label: string, drive: (run: DailyRun) => Promise
   try {
     const identity = findDeveloperIdHash();
     must(identity !== undefined, "Developer ID signing required");
-    command("cargo", ["gc", "build", "--locked", "-p", "agentstudio-gateway", "--features", "fixture-gateway"]);
+    command("cargo", cargoArgs(["build", "--locked", "-p", "agentstudio-gateway", "--features", "fixture-gateway"]));
     const path = join(work, "agentstudio-gateway");
     copyFileSync("target/debug/agentstudio-gateway", path);
     const signature = signBinary(path, "dev.shravansunder.agentstudio-gateway.debug", identity, false);

@@ -8,13 +8,18 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  rust:
-    name: Rust fmt, clippy, tests, architecture and deny
+  rust-checks:
+    name: Rust fmt, clippy, iOS, cycles and deny
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,15 +32,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: "ci-rust"
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest,cargo-deny,cargo-modules@0.28.0
-      # One gateway test drives the Effect client through Bun and the vendored OpenCode packages.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - name: Install vendored OpenCode dependencies
-        run: bun install --cwd vendors/opencode --frozen-lockfile
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -44,6 +44,46 @@ jobs:
         run: |
           cargo check --locked -p agentstudio-link-core -p agentstudio-gateway-core --target aarch64-apple-ios
           cargo clippy --locked -p agentstudio-link-core -p agentstudio-gateway-core --target aarch64-apple-ios -- -D warnings
+      - name: Clippy for link test support
+        run: cargo clippy -p agentstudio-link-quiche --features test-support --all-targets --locked -- -D warnings
+      - name: Clippy for staged daemon and gateway
+        run: |
+          cargo clippy -p agentstudio-daemon --features staged-bearer-file --all-targets --locked -- -D warnings
+          cargo clippy -p agentstudio-gateway --features staged-bearer-file --all-targets --locked -- -D warnings
+      - name: Clippy for broker fixtures
+        run: |
+          for crate in agentstudio-router-broker agentstudio-gateway agentstudio-daemon; do
+            cargo clippy -p "$crate" --features fixture-broker --all-targets --locked -- -D warnings
+          done
+      - name: Module-cycle ratchet
+        run: cargo nextest run -p workspace-architecture-check --run-ignored only --locked
+      - name: Dependency policy
+        run: cargo deny check
+
+  rust-tests:
+    name: Rust workspace and feature-gated tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "ci-rust"
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # One gateway test drives the Effect client through Bun and the vendored OpenCode packages.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - name: Install vendored OpenCode dependencies
+        run: bun install --cwd vendors/opencode --frozen-lockfile
       - name: Preserve gateway variants for daemon process tests
         run: |
           mkdir -p target/e2e-bins
@@ -60,27 +100,18 @@ jobs:
       - name: Default gateway peer refusal
         run: cargo nextest run -p agentstudio-gateway --no-default-features --locked --no-tests fail default_server_rejects_same_uid_before_http
       - name: Link simulations and signed peer fixtures
-        run: |
-          cargo clippy -p agentstudio-link-quiche --features test-support --all-targets --locked -- -D warnings
-          cargo nextest run -p agentstudio-link-quiche --features test-support --locked
+        run: cargo nextest run -p agentstudio-link-quiche --features test-support --locked
       - name: Staged daemon/gateway and synthetic CLI journeys
         run: |
-          cargo clippy -p agentstudio-daemon --features staged-bearer-file --all-targets --locked -- -D warnings
           cargo nextest run -p agentstudio-daemon --features staged-bearer-file --locked
-          cargo clippy -p agentstudio-gateway --features staged-bearer-file --all-targets --locked -- -D warnings
           cargo nextest run -p agentstudio-gateway --features staged-bearer-file --locked
       - name: Broker protocol and socket fixtures
         run: |
           for crate in agentstudio-router-broker agentstudio-gateway agentstudio-daemon; do
-            cargo clippy -p "$crate" --features fixture-broker --all-targets --locked -- -D warnings
             cargo nextest run -p "$crate" --features fixture-broker --locked --no-tests fail
           done
       - name: Release broker profile isolation
         run: cargo nextest run --release --locked -p agentstudio-router-broker --no-tests fail
-      - name: Module-cycle ratchet
-        run: cargo nextest run -p workspace-architecture-check --run-ignored only --locked
-      - name: Dependency policy
-        run: cargo deny check
 
   typescript:
     name: TypeScript tests, contract drift and review checks
@@ -92,6 +123,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+          no-cache: true
       - name: Install vendored OpenCode dependencies
         run: bun install --cwd vendors/opencode --frozen-lockfile
       - name: Generated contract matches schemas
@@ -102,6 +134,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: "ci-ts-gateway"
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           cache-on-failure: false
       - name: Build local gateway binary for promoted probes
         run: cargo build -p agentstudio-gateway --features fixture-gateway --bin agentstudio-gateway

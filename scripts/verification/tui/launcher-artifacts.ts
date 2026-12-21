@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { cargoArgs } from "../cargo-command.ts";
 
 const team = "974QD84WVC";
 const uiId = "dev.shravansunder.agstui-ui";
@@ -67,7 +68,7 @@ export function buildSignedUi(dir: string, identity: string): { readonly path: s
 }
 
 export function buildSignedRelay(dir: string, identity: string): { readonly path: string; readonly hash: string } {
-  command("cargo", ["gc", "build", "--locked", "-p", "agentstudio-gateway", "--example", "fixture_relay"]);
+  command("cargo", cargoArgs(["build", "--locked", "-p", "agentstudio-gateway", "--example", "fixture_relay"]));
   const path = join(dir, "fixture-relay");
   copyFileSync("target/debug/examples/fixture_relay", path);
   chmodSync(path, 0o700);
