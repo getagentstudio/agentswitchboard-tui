@@ -183,3 +183,28 @@ fn lag_and_ended_require_explicit_refresh() {
         fixture.handle.state().finish_reconnect(&active().target);
     }
 }
+
+#[test]
+fn trimmed_window_offers_live_tail_reload() {
+    use opencode_plugin_abi::{Node, Render};
+    let mut session = active();
+    session.newer_trimmed = true;
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(session),
+        ..Default::default()
+    });
+    let (_, _, render) = fixture.registry.renders().next().unwrap();
+    let mut host = Registered::new("host", None);
+    let Render::Show(Node::Box { children, .. }) = render(
+        host.setup().host(),
+        &Default::default(),
+        &Default::default(),
+    ) else {
+        panic!("missing reload action")
+    };
+    assert!(children.iter().any(|node| matches!(node, Node::Text {spans, ..} if spans.iter().any(|span| span.text == "Reload live tail"))));
+    assert_eq!(fixture.command(LATEST), Handled::Consume);
+    assert!(
+        matches!(fixture.actions.try_recv(), Ok(PluginAction::JumpLatest(target)) if target == active().target)
+    );
+}

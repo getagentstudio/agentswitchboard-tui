@@ -202,6 +202,23 @@ impl SwitchboardTransport {
     pub fn with_projection<T>(&self, read: impl FnOnce(&SessionProjection) -> T) -> Option<T> {
         self.lock().attachment.as_ref().map(|a| read(&a.projection))
     }
+
+    /// A search hit names one item, but the transcript renders the whole message group.
+    pub fn message_stable_id_for_item(
+        &self,
+        target: &agentstudio_gateway_contract::session_contract::SessionRef,
+        item_id: &str,
+    ) -> Option<String> {
+        let state = self.lock();
+        let attachment = state.attachment.as_ref().filter(|a| &a.target == target)?;
+        attachment
+            .projection
+            .messages()
+            .iter()
+            .find(|message| message.items.iter().any(|item| item.item_id() == item_id))
+            .map(|message| message.stable_id.clone())
+    }
+
     fn begin_page(&self, id: &str, cursor: Option<&str>) -> Result<PageRead, Response> {
         let mut state = self.lock();
         let target = state

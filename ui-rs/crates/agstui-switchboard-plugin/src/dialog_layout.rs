@@ -96,7 +96,17 @@ impl<'a> Grid<'a> {
     }
 
     pub fn row(self, id: impl Into<String>, text: &str, emphasis: bool) -> Node {
-        let first = self.wrap(text).into_iter().next().unwrap_or_default();
+        let mut lines = self.wrap(text).into_iter();
+        let mut first = lines.next().unwrap_or_default();
+        if lines.next().is_some() && self.width > 0 {
+            while !first.is_empty()
+                && usize::try_from(self.read.measure(&first).cells).unwrap_or(usize::MAX)
+                    >= self.width
+            {
+                first.pop();
+            }
+            first.push('…');
+        }
         let span = Span::new(first);
         Node::text([if emphasis { span.bold() } else { span }]).with_id(id)
     }
@@ -136,3 +146,7 @@ impl Cursor {
         true
     }
 }
+
+#[cfg(test)]
+#[path = "dialog_layout_test.rs"]
+mod tests;

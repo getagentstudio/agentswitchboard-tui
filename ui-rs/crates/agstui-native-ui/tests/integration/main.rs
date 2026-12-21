@@ -98,8 +98,19 @@ mod native_shell {
         let observed = seen.clone();
         let timed_out = Rc::new(Cell::new(false));
         let mut retained = None;
+        let mounted = Rc::new(std::cell::RefCell::new(
+            std::rc::Weak::<opencode_tui::Tui>::new(),
+        ));
+        let current = mounted.clone();
+        let mut hit_anchor = None;
         let mut phase = 0;
         app.on_headless_frame(move |cx, frame| {
+            // After layout OpenCode saves the first visible row, which may
+            // precede the hit. Capture the requested anchor during the remount.
+            if phase == 8 && hit_anchor.is_none() {
+                let tui = current.borrow().upgrade().unwrap();
+                hit_anchor = tui.tabs.scroll_anchor(&tui, relay_server::SESSION);
+            }
             let screen = (0..frame.height)
                 .map(|y| frame.row(y))
                 .collect::<Vec<_>>()
@@ -144,16 +155,29 @@ mod native_shell {
                 }
                 (false, 6) if screen.contains("needle") => &["enter"],
                 (false, 7) if screen.contains("match in history") => &["enter"],
-                (false, 8) if screen.contains("Earlier passage") => &["ctrl+f"],
+                (false, 8) if screen.contains("Earlier passage 120") => {
+                    let anchor = hit_anchor.as_ref().expect("missing search anchor");
+                    assert_eq!(anchor.message, "saved:book:item:m120");
+                    assert_eq!(anchor.screen_y, 2.0);
+                    assert!(!screen.contains("History row 150"));
+                    &["ctrl+f"]
+                }
                 (false, 9)
-                    if screen.contains("Jump to latest") && screen.contains("Search sessions") =>
+                    if screen.contains("Reload live tail")
+                        && screen.contains("Search sessions") =>
                 {
                     &["ctrl+l", "escape"]
                 }
                 (false, 10)
                     if screen.contains("Native transcript")
-                        && !screen.contains("Jump to latest") =>
+                        && !screen.contains("Reload live tail") =>
                 {
+                    let tui = current.borrow().upgrade().unwrap();
+                    assert!(
+                        tui.tabs
+                            .scroll_anchor(&tui, relay_server::SESSION)
+                            .is_none()
+                    );
                     &[]
                 }
                 _ => return,
@@ -197,6 +221,7 @@ mod native_shell {
                         .iter()
                         .any(|e| e.id == agstui_switchboard_plugin::PLUGIN_ID && e.active)
                 );
+                mounted.replace(Rc::downgrade(tui));
                 retained = Some(tui.clone());
                 let timed_out = timed_out.clone();
                 let _watchdog = tui.app.set_timeout(Duration::from_secs(5), move |cx| {

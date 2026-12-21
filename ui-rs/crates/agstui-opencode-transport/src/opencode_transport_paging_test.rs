@@ -223,6 +223,62 @@ fn item_record(sequence: u64, item: RawRouterItem) -> OrderedRecord {
     }
 }
 
+#[tokio::test]
+async fn around_hit_resolves_only_items_in_the_target_transcript() {
+    let (transport, _) = setup();
+    open(&transport).await;
+    let target = transport.listed("ses_demo").unwrap().0;
+    let hit = SearchHitRef {
+        history_id: "h".into(),
+        item_id: "i3".into(),
+        place: DecimalPosition(3),
+        revision: DecimalPosition(1),
+    };
+    let page = AssembledPage {
+        pin_id: "around".into(),
+        as_of: SessionPosition::SavedHistory {
+            history_id: "h".into(),
+            event: DecimalPosition(3),
+        },
+        older: PageEdge::Exhausted,
+        newer: PageEdge::Exhausted,
+        hit: None,
+        hit_depth: None,
+        messages: vec![
+            MessageGroup {
+                items: vec![message_item(1, None, "question")],
+            },
+            MessageGroup {
+                items: vec![
+                    message_item(2, Some(2), "first"),
+                    message_item(3, Some(2), "match"),
+                ],
+            },
+        ],
+    };
+    {
+        let mut screen = transport.lock();
+        let projection = &mut screen.attachment.as_mut().unwrap().projection;
+        let (ticket, _) = projection.request_around(hit);
+        projection
+            .publish(
+                ticket,
+                ReadPageReply::Ok {
+                    target: target.clone(),
+                    page,
+                },
+            )
+            .unwrap();
+    }
+    let resolve = |id| transport.message_stable_id_for_item(&target, id);
+    assert_eq!(resolve("i1").as_deref(), Some("saved:h:item:i1"));
+    assert_eq!(resolve("i3").as_deref(), Some("saved:h:group:g2"));
+    assert_eq!(resolve("missing"), None);
+    let mut other = target;
+    other.session_id = "ses_other".into();
+    assert_eq!(transport.message_stable_id_for_item(&other, "i1"), None);
+}
+
 fn live_item(sequence: u64, item: RawRouterItem) -> SessionObservation {
     SessionObservation::Live {
         cursor: Cursor { epoch: 9, sequence },

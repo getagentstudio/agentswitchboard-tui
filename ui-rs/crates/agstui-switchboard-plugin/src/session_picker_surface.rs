@@ -6,7 +6,7 @@ use crate::{
 use agstui_driving_core::SessionListViewState;
 use opencode_plugin_abi::{
     Setup,
-    interact::{Handled, LayerScope},
+    interact::{Event, Handled, LayerScope},
     v2::{Node, Place, Surface},
 };
 use std::{cell::RefCell, rc::Rc};
@@ -20,6 +20,25 @@ struct Picker {
 }
 
 impl Picker {
+    fn select_focused(&mut self, screen: &ScreenSnapshot) {
+        self.cursor.position = 0;
+        self.generation = None;
+        if let SessionListViewState::Loaded {
+            sessions,
+            generation,
+            ..
+        } = &screen.sessions
+        {
+            self.generation = Some(*generation);
+            if let Some(active) = &screen.active {
+                self.cursor.position = sessions
+                    .iter()
+                    .position(|session| session.session_id == active.target.session_id)
+                    .unwrap_or_default();
+            }
+        }
+    }
+
     fn render(&mut self, screen: &ScreenSnapshot, grid: Grid<'_>) -> Node {
         let mut rows = vec![grid.row("heading", "Sessions  F6", true)];
         match &screen.sessions {
@@ -46,9 +65,8 @@ impl Picker {
                 workspace_filter_applied,
             } => {
                 if self.generation != Some(*generation) {
-                    self.cursor.position = 0;
+                    self.select_focused(screen);
                 }
-                self.generation = Some(*generation);
                 if *partial {
                     for (index, line) in grid
                         .wrap("Partial list — more sessions may exist")
@@ -146,11 +164,18 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 .borrow_mut()
                 .render(&source.state().snapshot(), Grid::dialog(view))
         })
+        .mounts()
         .layers(vec![layer(
             LayerScope::Surface,
             &[NAVIGATION, &["enter", "r"]].concat(),
         )])
         .on(move |host, event| {
+            if let Event::Mount { mounted: true, .. } = event {
+                picker
+                    .borrow_mut()
+                    .select_focused(&handle.state().snapshot());
+                return Handled::Pass;
+            }
             let Some(key) = key_name(event) else {
                 return Handled::Pass;
             };

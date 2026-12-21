@@ -278,7 +278,7 @@ mod native_controls {
         handle.state().finish_search(generation, Ok(reply));
         for grid in GRIDS {
             let search = view_text(&host.render(&registry, SEARCH, grid));
-            assert!(search.contains("matched snippet") && !search.contains("Jump to latest"));
+            assert!(search.contains("matched snippet") && !search.contains("Reload live tail"));
         }
         host.key(&registry, SEARCH, "enter");
         let PluginAction::Around { target: found, hit } = rx.try_recv().unwrap() else {
@@ -292,8 +292,8 @@ mod native_controls {
         );
         host.open(&registry, "/", SEARCH);
         for grid in GRIDS {
-            assert!(host.status(&registry, grid).contains("Jump to latest"));
-            assert!(view_text(&host.render(&registry, SEARCH, grid)).contains("Jump to latest"));
+            assert!(host.status(&registry, grid).contains("Reload live tail"));
+            assert!(view_text(&host.render(&registry, SEARCH, grid)).contains("Reload live tail"));
         }
         host.wake(&registry);
         host.command(&registry, "switchboard.jump_latest");
@@ -310,8 +310,8 @@ mod native_controls {
             "saved:book:item:m2"
         );
         for grid in GRIDS {
-            assert!(!host.status(&registry, grid).contains("Jump to latest"));
-            assert!(!view_text(&host.render(&registry, SEARCH, grid)).contains("Jump to latest"));
+            assert!(!host.status(&registry, grid).contains("Reload live tail"));
+            assert!(!view_text(&host.render(&registry, SEARCH, grid)).contains("Reload live tail"));
         }
         assert_eq!(
             host.command(&registry, "switchboard.jump_latest"),

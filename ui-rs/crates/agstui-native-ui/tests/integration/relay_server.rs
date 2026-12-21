@@ -38,23 +38,30 @@ fn response(request: &[u8], error: bool) -> String {
         "session_search" => {
             assert_eq!(args["words"], "needle");
             json!({"kind":"ok","hits":[{"target":{"sessionId":SESSION,"endpoint":endpoint},
-                "hit":{"historyId":"book","itemId":"m1","place":"1","revision":"1"},
+                "hit":{"historyId":"book","itemId":"m120","place":"120","revision":"1"},
                 "matchedField":"userMessage","snippet":"match in history"}],"truncated":false})
         }
         "session_read_page" => {
-            let (id, text, newer) = match args["selector"]["kind"].as_str().unwrap() {
+            let (range, newer) = match args["selector"]["kind"].as_str().unwrap() {
                 "around" => {
-                    assert_eq!(args["selector"]["hit"]["itemId"], "m1");
-                    (1, "Earlier passage", json!({"kind":"more","from":"1"}))
+                    assert_eq!(args["selector"]["hit"]["itemId"], "m120");
+                    (91..=150, json!({"kind":"more","from":"150"}))
                 }
-                "newest" => (2, "Native transcript", json!({"kind":"exhausted"})),
+                "newest" => (200..=200, json!({"kind":"exhausted"})),
                 other => panic!("unexpected page {other}"),
             };
-            let body = json!({"kind":"user","body":{"kind":"message","sender":"reader","text":{"text":text,"cut":false}}});
-            let item = json!({"id":format!("m{id}"),"order":id.to_string(),"firstSeenAtMs":10,"body":body});
+            let messages: Vec<_> = range.map(|id| {
+                let text = match id {
+                    120 => "Earlier passage 120".to_owned(),
+                    200 => "Native transcript".to_owned(),
+                    _ => format!("History row {id}"),
+                };
+                json!({"items":[{"id":format!("m{id}"),"order":id.to_string(),"firstSeenAtMs":10,
+                    "body":{"kind":"user","body":{"kind":"message","sender":"reader","text":{"text":text,"cut":false}}}}]})
+            }).collect();
             json!({"kind":"ok","target":args["target"],"page":{
-                "asOf":{"kind":"savedHistory","historyId":"book","event":"2"},"pinId":"pin",
-                "messages":[{"items":[item]}],"older":{"kind":"exhausted"},"newer":newer}})
+                "asOf":{"kind":"savedHistory","historyId":"book","event":"200"},"pinId":"pin",
+                "messages":messages,"older":{"kind":"exhausted"},"newer":newer}})
         }
         "events_observe" => {
             let event =
@@ -129,10 +136,13 @@ pub fn serve(mut relay: UnixStream, ready: Arc<AtomicBool>, error: bool) {
         server.write_all(reply.as_bytes()).unwrap();
         let mut payload = vec![0; reply.len()];
         client.read_exact(&mut payload).unwrap();
-        let mut frame = id.to_le_bytes().to_vec();
-        frame.push(2);
-        frame.extend(u32::try_from(payload.len()).unwrap().to_le_bytes());
-        frame.extend(payload);
+        let mut frame = Vec::new();
+        for chunk in payload.chunks(agstui_opencode_transport::MAX_CHUNK_BYTES) {
+            frame.extend(id.to_le_bytes());
+            frame.push(2);
+            frame.extend(u32::try_from(chunk.len()).unwrap().to_le_bytes());
+            frame.extend(chunk);
+        }
         if !reply.contains("text/event-stream") {
             frame.extend(id.to_le_bytes());
             frame.extend([3, 0, 0, 0, 0]);
