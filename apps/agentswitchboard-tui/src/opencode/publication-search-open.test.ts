@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { describe, expect, test } from "bun:test";
 import type { GatewayRecord } from "#gateway/transport/gateway-frames";
 import { fakeGatewayPages, type FakePageCall } from "#app/opencode/fake-gateway-pages";
@@ -51,15 +52,16 @@ function harness(records: readonly GatewayRecord[]): Harness {
   const checks: PluginWitnessCheckEvent[] = [];
   const openEvents: PluginSearchOpenEvent[] = [];
   const waiters: { readonly count: number; readonly resolve: () => void }[] = [];
-  let clockMs = 1_000_000;
+  const clock = new ManualClockScheduler();
+  clock.setEpochMs(1_000_000);
   const { reader, calls } = fakeGatewayPages(records);
-  const gate = new SessionPublicationGate({
+  const gate = new SessionPublicationGate({ scheduler: clock,
     sessionId: "ses_open",
     sessionTitle: "Open",
     binding,
     pageReader: reader,
     witnessTimeoutMs: 500,
-    now: () => clockMs,
+    now: () => clock.nowEpochMs(),
     onSearchOpenEvent: (event) => openEvents.push(event),
     channel: {
       enabled: () => true,
@@ -75,7 +77,7 @@ function harness(records: readonly GatewayRecord[]): Harness {
   const beginsReached = (count: number): Promise<void> =>
     begins.length >= count ? Promise.resolve() : new Promise((resolve) => waiters.push({ count, resolve }));
   const advance = (milliseconds: number): void => {
-    clockMs += milliseconds;
+    clock.advanceBy(milliseconds);
   };
   return { gate, calls, begins, checks, openEvents, beginsReached, advance };
 }
