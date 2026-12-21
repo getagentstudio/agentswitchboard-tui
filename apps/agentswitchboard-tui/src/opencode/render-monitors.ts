@@ -1,3 +1,4 @@
+import type { TuiClockScheduler } from "#app/launch/tui-runtime-ports";
 import type { SessionDrivingController } from "#app/driving/session-driving-controller";
 import type { CompositionTrace } from "#app/launch/launch-transport";
 import type { GatewayPageReader, SessionPublicationGate } from "#app/opencode/publication-gate";
@@ -79,28 +80,17 @@ export class LiveFollowHandoffs {
   }
 }
 
-export function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve(false);
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(true);
-    }, ms);
-    const onAbort = (): void => {
-      clearTimeout(timer);
-      resolve(false);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
+type MonitorScheduler = Pick<TuiClockScheduler, "sleep" | "sleepAbortable">;
+
+export function sleepAbortable(ms: number, signal: AbortSignal, scheduler: MonitorScheduler): Promise<boolean> {
+  return scheduler.sleepAbortable(ms, signal);
 }
 
 /**
  * Monitor live events and gap/ended transitions for an additional attached session tab (F4 / R26 / R27).
  */
 export async function monitorExtraSession(params: {
+  readonly scheduler: MonitorScheduler;
   readonly extra: ExtraSessionState;
   readonly port: SessionAttachmentPort;
   readonly status: ShimStatusController;
@@ -176,7 +166,7 @@ export async function monitorExtraSession(params: {
           extra.gate.onLiveEvent(applied.event);
           if (replaceWait !== undefined) {
             await replaceWait;
-            await Bun.sleep(20);
+            await params.scheduler.sleep(20);
           }
           if (
             isPluginWitnessActive() &&
@@ -206,7 +196,7 @@ export async function monitorExtraSession(params: {
     // which finish rather than being cut (R39).
     if (!handedOff) {
       extra.attachment.close();
-      if (!(await sleepAbortable(150, signal))) return;
+      if (!(await sleepAbortable(150, signal, params.scheduler))) return;
     }
     try {
       const reopened = await port.open(extra.sessionId);

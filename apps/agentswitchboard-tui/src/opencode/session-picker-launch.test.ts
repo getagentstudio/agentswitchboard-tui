@@ -1,3 +1,4 @@
+import { ManualClockScheduler, createDeterministicEntropyPort } from "../../tests/support/manual-clock-scheduler.ts";
 import type { CompositionTrace } from "#app/launch/launch-transport";
 import { fixtureSession } from "#app/session/fixture-display";
 import { createOpenCodeShimWithController } from "#app/opencode/open-code-shim";
@@ -71,11 +72,12 @@ test("a picker has no open session until selection and concurrent reads share on
   let route: InProcessFetch | undefined;
   const opens: string[] = [];
   const picker = prepareSessionPicker(list);
+  const clock = new ManualClockScheduler();
   await runSessionPicker({
     picker,
     temporary: "/isolated",
     trace: () => {},
-    now: () => 0,
+    runtime: { clock, processId: 10, entropy: createDeterministicEntropyPort() },
     installRoute: (fetch): void => {
       route = fetch;
     },

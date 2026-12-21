@@ -1,3 +1,4 @@
+import { legacySystemClockScheduler, legacySystemEntropyPort } from "#app/launch/legacy-runtime-defaults";
 import {
   DrivingCommandSubmission,
   mayHaveBeenSent,
@@ -469,6 +470,8 @@ function purposeNoun(purpose: "rename" | "fork" | "queueChange" | "slashCommand"
  * draw on the platform's random source, and notices go to the screen's stream.
  */
 export function createScreenDriving(options: {
+  readonly sleep?: (delayMs: number) => Promise<void>;
+  readonly randomBytes?: (count: number) => Uint8Array;
   readonly port: SessionDrivingPort | undefined;
   readonly now: () => number;
   readonly echoRows: PromptEchoRows;
@@ -476,14 +479,15 @@ export function createScreenDriving(options: {
   readonly trace: CompositionTrace;
   readonly lifetime: AbortSignal;
 }): SessionDrivingController {
+  const sleep = options.sleep ?? legacySystemClockScheduler().sleep;
   const clock: DrivingClock = {
     now: options.now,
-    callBoundPassed: () => Bun.sleep(CALL_BOUND_MS),
+    callBoundPassed: () => sleep(CALL_BOUND_MS),
   };
   return new SessionDrivingController({
     port: options.port,
     clock,
-    randomBytes: (count) => crypto.getRandomValues(new Uint8Array(count)),
+    randomBytes: options.randomBytes ?? legacySystemEntropyPort().randomBytes,
     echoRows: options.echoRows,
     notify: (notice) => options.showNotice(notice, options.now()),
     trace: options.trace,

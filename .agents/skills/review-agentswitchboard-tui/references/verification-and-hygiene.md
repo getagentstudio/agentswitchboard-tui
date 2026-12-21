@@ -59,3 +59,52 @@ Check against `AGENTS.md` ("Rust Test Layout", "Test Ownership And Proof"): sibl
   Blocking: local user paths, credential URIs, private keys, tokens, real machine names, internal session IDs, or raw `review-checks.ts` output in any surface. Synthetic fixture IDs and the public signing team ID already in `AGENTS.md` are acceptable.
 - Every skill under `.agents/skills/<name>` has a relative symlink `.claude/skills/<name>` → `../../.agents/skills/<name>` resolving inside the repository; an absolute link, an escaping link or a copied directory is Blocking. `SKILL.md` frontmatter parses, `name` matches the folder, and every cited path exists.
 - `/target/`, `/.nextest/`, `/tmp/`, `.hegel/`, `node_modules/` and `*.log` stay out of Git (`.gitignore`).
+
+## Watch items (advisory — non-blocking until adopted)
+
+Match the diff to the [watch items in REVIEW.md](../../../../REVIEW.md#watch-items-non-blocking-until-adopted).
+Report each observation under `Advisory (watch: <ID>)`, separate from
+`Blocking` and `Non-blocking` findings. Watch items never block merge.
+A watch item never downgrades a finding another rule makes `Blocking` or
+`Non-blocking`. When both apply, report both.
+
+### TUI-WSS-01
+
+Use release or cutover review for PRs that change release flags or
+`.github/workflows/release.yml`, or claim release or cutover proof.
+Other PRs that trigger this item fall under pre-cutover review.
+
+Pre-cutover, unless the PR proof report documents a live staging run, record
+whether it lists “Hosted Central `wss://` (`staging-wss-cutover.md`)” as
+unverified. Accept equivalent wording that explicitly names hosted Central
+`wss://` as unverified.
+
+At release or cutover, check the status of
+[staging-wss-cutover.md](../../verify-agentswitchboard-tui/references/staging-wss-cutover.md).
+While it is `draft`, record the open gaps. Once it is `operable`, record
+whether the delivery ran it. Look for a run on the
+release artifacts with SHA-256 fingerprints, strict Developer ID verification
+(team `974QD84WVC`), exact feature flags excluding all fixtures and `staged-*`,
+and active fixture refusal.
+`staged=none` alone cannot exclude `fixture-gateway` or `fixture-broker`.
+Check for `rxbytes > 0` and `txbytes > 0` on `/ws/cli`,
+`IssueMachineCapabilityTicket`, a `0600`
+`gateway.sock` and the live picker round trip below. Loopback leaves this open.
+
+### TUI-WTERM-01
+
+Any change under `scripts/verification/tui/**` or
+`.agents/skills/verify-agentswitchboard-tui/**`, or any visual readiness
+claim, triggers this item. When a verify-skill edit adds no screen driver
+or visual claim, record `Advisory (watch: TUI-WTERM-01): N/A (non-screen verify edit)`.
+
+For screen verification changes or visual readiness claims, check that a Rust
+`portable-pty` driver runs the compiled TUI directly with zero `tmux` anywhere.
+Look for `@wterm/{core,dom,ghostty} 0.6.1`, same-child resize and a fresh
+reviewer's inspection of headless Chrome DevTools `original-wterm-dom-png`
+captures at `120×36`, `76×30`, `48×24`, `48×12`, `40×24` and `32×24`.
+Check for at least one rendered live session with a valid endpoint and no
+`(endpoint unavailable)` or fallback errors. Checking only for errors lets an
+empty picker pass.
+Look for `Enter` opening the selected session, a non-empty rendered transcript
+and `F6` returning to the picker.

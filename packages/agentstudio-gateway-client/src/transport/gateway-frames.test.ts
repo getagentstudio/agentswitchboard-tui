@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Schema } from "#gateway/effect-runtime";
 import { decodeDecimalCursor, parseWireJson } from "#gateway/contract/exact-u64";
 import { OrderedRecord, RouterFollowFrame, RouterPageResponse } from "#gateway/contract/generated-contract";
 import {
+  deepStrictWireEqual,
   receiveGatewayFrames,
   type GatewayFrame,
   type GatewayTarget,
@@ -14,6 +16,10 @@ const target: GatewayTarget = {
   sessionId: "ses_fixture",
 };
 const requestId = "contract-test";
+
+function isInputObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
 function record(sequence: bigint, text = "text"): string {
   return `{"sequence":${sequence},"event":{"kind":"itemStarted","item":{"itemId":"msg_${sequence}","kind":{"kind":"notice"},"text":${JSON.stringify(text)}}}}`;
@@ -198,7 +204,8 @@ test("R1/R4: accepts sparse strictly-increasing sequences while preserving neste
       body.body.call.action.kind === "other" &&
       body.body.call.action.input.kind === "value"
     ) {
-      const value = body.body.call.action.input.value as Record<string, unknown>;
+      const value = body.body.call.action.input.value;
+      if (!isInputObject(value)) throw new Error("Expected a tool input object");
       expect(typeof value.epoch).toBe("number");
       expect(value.epoch).toBe(7);
       expect(typeof value.sequence).toBe("number");
@@ -331,7 +338,8 @@ test("F3 (R4): preserves raw nested integer literals beyond MAX_SAFE_INTEGER los
     const body = first.record.event.item.body;
     expect(body.kind).toBe("assistant");
     if (body.kind === "assistant" && body.body.kind === "toolCall" && body.body.call.action.kind === "other" && body.body.call.action.input.kind === "value") {
-      const value = body.body.call.action.input.value as Record<string, unknown>;
+      const value = body.body.call.action.input.value;
+      if (!isInputObject(value)) throw new Error("Expected a tool input object");
       expect(value.sequence).toBe("9007199254740993");
       expect(value.negativeUnsafe).toBe("-9007199254740993");
       expect(value.safeMax).toBe(9007199254740991);
@@ -380,4 +388,30 @@ test("page and saved follow event retain the sender alias and large message refe
   const item = { body: { kind: "user", body: fields } };
   expect(page).toMatchObject({ kind: "ok", body: { items: [item] } });
   expect(follow).toMatchObject({ kind: "event", record: { payload: { item } } });
+});
+
+test("wire comparison matches strict equality on plain records, primitives and sparse arrays", (): void => {
+  const cases: readonly [unknown, unknown][] = [
+    [null, null], [undefined, null], [false, false], [0, -0], [NaN, NaN], [1n, 1], [1n, 1n],
+    [[], {}], [[1], [1, 2]], [Array(1), [undefined]], [Array(2), Array(2)],
+    [{}, { more: undefined }], [{ a: 1 }, { b: 1 }], [{}, Object.create(null)],
+    [{ sequence: 5n, text: ["a"] }, { text: ["a"], sequence: 5n }],
+    [{ nested: [{ text: "a" }] }, { nested: [{ text: "b" }] }],
+  ];
+  for (const [left, right] of cases)
+    expect(deepStrictWireEqual(left, right)).toBe(isDeepStrictEqual(left, right));
+});
+
+test("distinct exotic objects fail closed even with identical contents", (): void => {
+  for (const make of [() => new Date(0), () => new Map(), () => new Set(), () => /x/, () => Uint8Array.of(1)])
+    expect(deepStrictWireEqual(make(), make())).toBe(false);
+});
+
+test("two independently decoded OrderedRecord copies are a legitimate replay", (): void => {
+  const decode = Schema.decodeUnknownSync(OrderedRecord);
+  const wire = record(9_007_199_254_740_993n);
+  const first = decode(parseWireJson(wire));
+  const replay = decode(parseWireJson(wire));
+  expect(first).not.toBe(replay);
+  expect(deepStrictWireEqual(first, replay)).toBe(true);
 });

@@ -1,3 +1,4 @@
+import { ManualClockScheduler } from "../../tests/support/manual-clock-scheduler.ts";
 import { describe, expect, test } from "bun:test";
 import type { PluginWitnessCheckEvent } from "#app/plugins/generated-plugin-contract";
 import { SessionPublicationGate } from "#app/opencode/publication-gate";
@@ -69,7 +70,8 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     const published: TranscriptEvent[] = [];
     const checks: PluginWitnessCheckEvent[] = [];
     let pageCut = 20n;
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: "ses_f1p",
       sessionTitle: "F1P",
       binding,
@@ -96,7 +98,7 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
       },
     });
     expect((await gate.handlePageRequest({ limit: 20, order: "desc" })).status).toBe(200);
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(replyMatching(gate, checks[0]!)).toBe(true);
     await Promise.resolve();
 
@@ -110,7 +112,7 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     pageCut = 30n;
     const refresh = await gate.handlePageRequest({ limit: 20, order: "desc" });
     expect(refresh.status).toBe(200);
-    await Bun.sleep(10);
+    await clock.tick(10);
     gate.onLiveEvent(makeLiveEntryEvent(40n, "msg_live_40", "Queued 40 behind refresh"));
     expect(gate.getHeldLiveCount()).toBe(1);
 
@@ -121,7 +123,7 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
 
     // Confirm refresh F2 -> page completion drains seq 40 AND issues follow-up 30->40 witness!
     expect(replyMatching(gate, checks[2]!)).toBe(true);
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(gate.getHeldLiveCount()).toBe(0);
     expect(published.map((e) => e.cursor.sequence)).toEqual([30n, 40n]);
     expect(checks.length).toBe(4);
@@ -136,7 +138,8 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     const published: TranscriptEvent[] = [];
     const checks: PluginWitnessCheckEvent[] = [];
     let latestCut = 30n;
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: "ses_f2m",
       sessionTitle: "F2M",
       binding,
@@ -164,16 +167,16 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
       },
     });
     const f1 = await gate.handlePageRequest({ limit: 1, order: "desc" });
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(replyMatching(gate, checks[0]!)).toBe(true);
     await Promise.resolve();
 
     const g2 = await gate.handlePageRequest({ limit: 1, order: "desc", cursor: f1.nextCursor });
-    await Bun.sleep(10);
+    await clock.tick(10);
     const olderCheck = checks.find((c) => c.groupId === g2.groupId)!;
     latestCut = 40n;
     const f3 = await gate.handlePageRequest({ limit: 1, order: "desc" });
-    await Bun.sleep(10);
+    await clock.tick(10);
     const refreshCheck = checks.find((c) => c.groupId === f3.groupId)!;
     gate.onLiveEvent(makeLiveEntryEvent(50n, "msg_live_50", "Held 50"));
 
@@ -201,7 +204,7 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
 
     // Late valid gen-1 refresh reply MUST be REFUSED; pos stays frozen at 30; seq 50 stays held!
     expect(replyMatching(gate, refreshCheck)).toBe(false);
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(gate.getConfirmedPosition()).toBe(30n);
     expect(gate.isPositionFrozen()).toBe(true);
     expect(gate.getHeldLiveCount()).toBe(1);
@@ -212,7 +215,8 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     const checks: PluginWitnessCheckEvent[] = [];
     let resolveOlderPartial: (() => void) | undefined;
     let olderReadCalls = 0;
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: "ses_f3o",
       sessionTitle: "F3O",
       binding,
@@ -249,17 +253,17 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
       },
     });
     const f1 = await gate.handlePageRequest({ limit: 1, order: "desc" });
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(replyMatching(gate, checks[0]!)).toBe(true);
     await Promise.resolve();
 
     const olderPromise = gate.handlePageRequest({ limit: 2, order: "desc", cursor: f1.nextCursor });
-    await Bun.sleep(15);
+    await clock.tick(15);
     expect(olderReadCalls).toBe(1);
     gate.onScreenStreamReconnect();
     resolveOlderPartial?.();
     const retired = await olderPromise;
-    await Bun.sleep(15);
+    await clock.tick(15);
 
     expect(retired.status).toBe(503);
     expect(olderReadCalls).toBe(1);
@@ -271,7 +275,8 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     const checks: PluginWitnessCheckEvent[] = [];
     let latestCut = 30n;
     let latestText = "Initial at 30";
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: "ses_f8a",
       sessionTitle: "F8A",
       binding,
@@ -300,14 +305,14 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     });
 
     const f1 = await gate.handlePageRequest({ limit: 1, order: "desc" });
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(replyMatching(gate, checks[0]!)).toBe(true);
     await Promise.resolve();
     expect(gate.getConfirmedPosition()).toBe(30n);
 
     // Older load G2 issues 30->30; queued live update at seq 35 mutates assistant row to "Intermediate at 35".
     const g2 = await gate.handlePageRequest({ limit: 1, order: "desc", cursor: f1.nextCursor });
-    await Bun.sleep(10);
+    await clock.tick(10);
     const olderCheck = checks.find((c) => c.groupId === g2.groupId)!;
     expect(olderCheck.rangeStart).toBe("30");
     expect(olderCheck.rangeEnd).toBe("30");
@@ -319,19 +324,19 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     latestCut = 40n;
     latestText = "Final at 38";
     const f3 = await gate.handlePageRequest({ limit: 1, order: "desc" });
-    await Bun.sleep(10);
+    await clock.tick(10);
     const refreshCheck = checks.find((c) => c.groupId === f3.groupId)!;
     expect(refreshCheck.rangeStart).toBe("30");
     expect(refreshCheck.rangeEnd).toBe("40");
 
     // Reply to F3 FIRST, then G2 SECOND (reverse order).
     expect(replyMatching(gate, refreshCheck)).toBe(true);
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(gate.getConfirmedPosition()).toBe(40n);
     expect(published).toEqual([]);
 
     expect(replyMatching(gate, olderCheck)).toBe(true);
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(gate.getConfirmedPosition()).toBe(40n);
     expect(gate.getHeldLiveCount()).toBe(0);
     expect(published).toEqual([]);
@@ -349,7 +354,8 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     const checks: PluginWitnessCheckEvent[] = [];
     let latestCut = 30n;
     let latestText = "Initial at 30";
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: "ses_f8b",
       sessionTitle: "F8B",
       binding,
@@ -378,12 +384,12 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     });
 
     const f1 = await gate.handlePageRequest({ limit: 1, order: "desc" });
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(replyMatching(gate, checks[0]!)).toBe(true);
     await Promise.resolve();
 
     const g2 = await gate.handlePageRequest({ limit: 1, order: "desc", cursor: f1.nextCursor });
-    await Bun.sleep(10);
+    await clock.tick(10);
     const olderCheck = checks.find((c) => c.groupId === g2.groupId)!;
 
     gate.onLiveEvent(makeLiveEntryEvent(35n, "msg_grp_1", "Intermediate at 35", true));
@@ -391,7 +397,7 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
     latestCut = 40n;
     latestText = "Final at 38";
     const f3 = await gate.handlePageRequest({ limit: 1, order: "desc" });
-    await Bun.sleep(10);
+    await clock.tick(10);
     const refreshCheck = checks.find((c) => c.groupId === f3.groupId)!;
 
     // Additional live event at seq 45 arrives after cut 40 while witnesses are open.
@@ -400,11 +406,11 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
 
     // Reply to F3 FIRST, then G2 SECOND (reverse order).
     expect(replyMatching(gate, refreshCheck)).toBe(true);
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(gate.getConfirmedPosition()).toBe(40n);
 
     expect(replyMatching(gate, olderCheck)).toBe(true);
-    await Bun.sleep(10);
+    await clock.tick(10);
     expect(gate.getHeldLiveCount()).toBe(0);
     // Seq 35 MUST be dropped; seq 45 MUST be delivered and re-witnessed (40->45).
     expect(published.map((e) => e.cursor.sequence)).toEqual([45n]);
@@ -448,7 +454,8 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
             : makeAssistantItem(`a_${n}`, `grp_${n}`, String(n), `Row ${n}`),
       },
     }));
-    const gate = new SessionPublicationGate({ now: () => 0,
+    const clock = new ManualClockScheduler();
+    const gate = new SessionPublicationGate({ scheduler: clock, now: () => 0,
       sessionId: "ses_opus_f1",
       sessionTitle: "OpusF1",
       binding,
@@ -470,11 +477,11 @@ describe("SessionPublicationGate edge cases (F1 page-drain, F2 gen-bump, F3 olde
       },
     });
     const confirmLatest = async (): Promise<void> => {
-      await Bun.sleep(10);
+      await clock.tick(10);
       const latest = checks.at(-1);
       expect(latest).toBeDefined();
       if (latest) expect(replyMatching(gate, latest)).toBe(true);
-      await Bun.sleep(10);
+      await clock.tick(10);
     };
 
     // 1. Initial first page confirmed at seq 60.

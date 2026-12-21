@@ -1,3 +1,4 @@
+import type { TextMetrics } from "#app/session/text-width-metrics";
 import { DailyRoutes, switchboardModel, type OpenCreatedSession } from "#app/opencode/shim-daily-routes";
 import { SessionAliasMap } from "#app/opencode/shim-session-aliases";
 import type { WorkspaceExt } from "#app/session/session-attachment";
@@ -13,7 +14,7 @@ import type {
   SessionsResponse,
   VcsGetOutput,
 } from "#opencode-client";
-import { answerApprovalWrite, createShimApprovals, type ShimApprovalWiring } from "#app/approvals/shim-approval-routes";
+import { answerApprovalWrite, createShimApprovals, legacyApprovalRandomBytes, type ShimApprovalWiring } from "#app/approvals/shim-approval-routes";
 import type { CompositionTrace, InProcessFetch } from "#app/launch/launch-transport";
 import type { OpenCodeStream } from "#app/opencode/open-code-stream";
 import type { SessionPublicationGate } from "#app/opencode/publication-gate";
@@ -57,6 +58,9 @@ export type ShimOptions = SharedShimOptions &
   );
 
 interface SharedShimOptions {
+  readonly serverPid?: number;
+  readonly randomBytes?: (count: number) => Uint8Array;
+  readonly textMetrics?: TextMetrics;
   readonly workspaceExt?: WorkspaceExt;
   readonly openCreatedSession?: OpenCreatedSession;
   readonly scheduleNotice?: (delayMs: number, show: () => void) => void;
@@ -226,7 +230,10 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
     },
   });
   const shimApprovals = options.approvals
-    ? createShimApprovals(options.approvals, { events: options.events, trace: options.trace, now }, statusController)
+    ? createShimApprovals(options.approvals, {
+        events: options.events, trace: options.trace, now,
+        randomBytes: options.randomBytes ?? legacyApprovalRandomBytes, textMetrics: options.textMetrics,
+      }, statusController)
     : undefined;
   const approvals = shimApprovals?.controller;
   const drivingRoutes: DrivingRouteContext = {
@@ -432,7 +439,7 @@ export function createOpenCodeShimWithController(options: ShimOptions): OpenCode
         case "/api/info":
           return Response.json({
             version: "0.1.0",
-            pid: process.pid,
+            pid: options.serverPid ?? 0,
             urls: [],
             paths: { tmp: options.temporaryDirectory },
             capabilities: { persistentPty: false },
