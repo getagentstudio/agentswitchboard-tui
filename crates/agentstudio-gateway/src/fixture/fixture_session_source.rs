@@ -38,6 +38,7 @@ use serde_json::value::RawValue;
 pub const FIXTURE_SESSION_ID: &str = "ses_fixture";
 pub const FIXTURE_SERVICE_ID: &str = "00000000-0000-4000-8000-000000000001";
 pub const FIXTURE_ENDPOINT_ID: &str = "claude-local";
+const OBSERVE_HISTORY_LIMIT: usize = 64;
 const RECORDED_TURNS_JSON: &str = include_str!(
     "../../../agentstudio-gateway-contract/contract/router-read-contract/recorded-turns.json"
 );
@@ -371,7 +372,14 @@ impl SessionSource for FixtureSessionSource {
                 .state
                 .lock()
                 .map_err(|_| SessionSourceError::Unavailable)?;
-            (state.cursor, state.retained.clone(), this.live.subscribe())
+            let after = request.after_sequence;
+            let newest_first = state.retained.iter().rev();
+            let history: Vec<_> = newest_first
+                .filter(|record| after.is_none_or(|cut| record.sequence > cut))
+                .take(OBSERVE_HISTORY_LIMIT)
+                .cloned()
+                .collect();
+            (state.cursor, history, this.live.subscribe())
         };
         let id = this.next_subscription.fetch_add(1, Ordering::Relaxed);
         eprintln!(
@@ -387,7 +395,7 @@ impl SessionSource for FixtureSessionSource {
             (
                 Some(subscription),
                 receiver,
-                retained.into_iter(),
+                retained.into_iter().rev(),
                 false,
                 cursor,
             ),

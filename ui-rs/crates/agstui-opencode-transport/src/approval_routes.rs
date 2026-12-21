@@ -5,14 +5,73 @@ use crate::{
     opencode_route_table::{json_response, refusal},
     opencode_transport::Reply,
 };
+use adapter_api::generated::{
+    FormCancelledData, FormRepliedData, PermissionRepliedData, PermissionReply,
+};
 use agentstudio_gateway_contract::local_approval_wire::{
-    ApprovalDecideReply, GatewayApprovalAnswer, GatewayWaitingApproval,
+    ApprovalDecideReply, GatewayApprovalAnswer, GatewayOptionEffect, GatewayQuestionAnswer,
+    GatewayWaitingApproval,
 };
 use agstui_driving_core::{
     ApprovalListState, DecisionKey, DriveEffect, DriveEvent, run_with_budget,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+fn plugin_decision_event(
+    session: &str,
+    offer: &GatewayWaitingApproval,
+    answer: &GatewayApprovalAnswer,
+) -> Option<(&'static str, Value)> {
+    match (offer, answer) {
+        (
+            GatewayWaitingApproval::ProviderApproval { options, .. },
+            GatewayApprovalAnswer::Approval { option_id },
+        ) if (1..=16).contains(option_id) => {
+            let mut matching = options.iter().filter(|option| option.id == *option_id);
+            let option = matching.next()?;
+            if matching.next().is_some() {
+                return None;
+            }
+            let reply = match option.effect {
+                GatewayOptionEffect::Allow if option.allow_always => PermissionReply::Always,
+                GatewayOptionEffect::Allow => PermissionReply::Once,
+                GatewayOptionEffect::Decline | GatewayOptionEffect::Abort => {
+                    PermissionReply::Reject
+                }
+            };
+            Some((
+                "permission.replied",
+                json!(PermissionRepliedData {
+                    session_id: session.into(),
+                    request_id: offer.request_id().into(),
+                    reply,
+                }),
+            ))
+        }
+        (
+            GatewayWaitingApproval::ProviderQuestion { .. },
+            GatewayApprovalAnswer::Question { answer },
+        ) => Some(match answer {
+            GatewayQuestionAnswer::Answered { .. } => (
+                "form.replied",
+                json!(FormRepliedData {
+                    id: offer.request_id().into(),
+                    session_id: session.to_owned(),
+                    answer: Default::default(),
+                }),
+            ),
+            GatewayQuestionAnswer::Declined {} => (
+                "form.cancelled",
+                json!(FormCancelledData {
+                    id: offer.request_id().into(),
+                    session_id: session.to_owned(),
+                }),
+            ),
+        }),
+        _ => None,
+    }
+}
 
 impl SwitchboardTransport {
     pub(crate) async fn approvals(&self, form: bool) -> Reply {
@@ -171,7 +230,7 @@ impl SwitchboardTransport {
         answer: GatewayApprovalAnswer,
         retry: Option<String>,
     ) -> Option<ApprovalDecideReply> {
-        let effect = {
+        let (effect, (kind, data)) = {
             let mut state = self.lock();
             if state.focused.as_ref() != Some(&key.target)
                 || state
@@ -188,29 +247,17 @@ impl SwitchboardTransport {
             let mut matching = items
                 .iter()
                 .filter(|item| item.request_id() == key.request_id);
-            let offered = match (matching.next()?, &answer) {
-                (
-                    GatewayWaitingApproval::ProviderApproval { options, .. },
-                    GatewayApprovalAnswer::Approval { option_id },
-                ) => {
-                    (1..=16).contains(option_id)
-                        && options.iter().filter(|o| o.id == *option_id).count() == 1
-                }
-                (
-                    GatewayWaitingApproval::ProviderQuestion { .. },
-                    GatewayApprovalAnswer::Question { .. },
-                ) => true,
-                _ => false,
-            };
-            if !offered || matching.next().is_some() {
+            let offer = matching.next()?;
+            if matching.next().is_some() {
                 return None;
             }
+            let event = plugin_decision_event(&key.target.session_id, offer, &answer)?;
             let operation_id = match (state.core.pending_decisions().get(&key), retry) {
                 (Some(p), Some(id)) if p.operation_id == id && p.answer == answer => id,
                 (None, None) => self.fresh_id().ok()?,
                 _ => return None,
             };
-            state
+            let effect = state
                 .core
                 .apply(DriveEvent::SubmitDecision {
                     target: key.target,
@@ -218,9 +265,19 @@ impl SwitchboardTransport {
                     operation_id,
                     answer,
                 })
-                .pop()
+                .pop();
+            (effect, event)
         };
-        self.finish_decision(effect).await.ok()
+        let reply = self.finish_decision(effect).await.ok()?;
+        // OpenCode removes the matching request in either case. Keep the gateway's
+        // actual outcome for the plugin, including a decision made elsewhere.
+        if matches!(
+            reply,
+            ApprovalDecideReply::SavedDecision {} | ApprovalDecideReply::AlreadyDecided { .. }
+        ) {
+            self.emit(kind, data);
+        }
+        Some(reply)
     }
     async fn finish_decision(
         &self,

@@ -103,6 +103,7 @@ impl SwitchboardTransport {
         let command_id = self.fresh_id()?;
         let now = self.clock.now_unix_ms();
         let expires = now.saturating_add(60_000);
+        let mut client_prompt = None;
         let (target, effect, success) = {
             let mut state = self.lock();
             let target = state
@@ -133,6 +134,10 @@ impl SwitchboardTransport {
                     "steer" => "autoPrompt",
                     _ => return Err(refusal(400, "unknown delivery")),
                 };
+                client_prompt = prompt
+                    .id
+                    .clone()
+                    .map(|inbox_id| (inbox_id, delivery.to_owned(), prompt.text.clone()));
                 let alias = prompt.id.unwrap_or_else(|| format!("msg_{command_id}"));
                 let request = json!({
                     "requestId":command_id,"displayAlias":alias,"expiresAtMs":expires,
@@ -212,6 +217,21 @@ impl SwitchboardTransport {
         });
         if !accepted {
             return Err(refusal(409, "command not confirmed"));
+        }
+        if let Some((inbox_id, delivery, text)) = client_prompt {
+            // Acknowledge the client-minted outbox ID, then deliver it to clear
+            // the pending tab spinner while keeping the confirmed prompt visible.
+            self.emit(
+                "session.inbox.enqueued",
+                json!({
+                    "sessionID": id, "inboxID": inbox_id,
+                    "item": {"type": "user", "delivery": delivery, "payload": {"text": text}}
+                }),
+            );
+            self.emit(
+                "session.inbox.delivered",
+                json!({"sessionID": id, "inboxID": inbox_id}),
+            );
         }
         Ok(json_response(200, success))
     }

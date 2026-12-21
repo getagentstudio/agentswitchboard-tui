@@ -1,7 +1,23 @@
 use adapter_api::transport::Response;
 use bytes::Bytes;
 use futures_util::stream;
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::{Value, json, value::RawValue};
+
+const SWITCHBOARD_ID: &str = "switchboard";
+const GATEWAY_MODEL_ID: &str = "gateway";
+
+// The composer needs the same model identity as projected assistant messages.
+// The gateway does not report upstream token limits or prices.
+fn gateway_model() -> Value {
+    json!({
+        "id": GATEWAY_MODEL_ID, "modelID": GATEWAY_MODEL_ID, "providerID": SWITCHBOARD_ID,
+        "name": "Gateway", "status": "active", "enabled": true,
+        "capabilities": {"tools": false, "input": ["text"], "output": ["text"]},
+        "limit": {"context": 0, "output": 0},
+        "variants": [], "time": {"released": 0}, "cost": []
+    })
+}
 
 pub(crate) enum MessageRoute<'a> {
     Page(&'a str),
@@ -12,6 +28,8 @@ pub(crate) enum Route<'a> {
     Sessions,
     SessionMetadata(&'a str),
     Messages(MessageRoute<'a>),
+    SwitchAgent,
+    SwitchModel,
     Prompt(&'a str),
     Interrupt(&'a str),
     Approvals {
@@ -42,6 +60,48 @@ pub(crate) fn refusal(status: u16, reason: &str) -> Response {
     json_response(status, json!({"error":reason}))
 }
 
+// OpenCode commits its selection before sending a prompt. Only reasserting
+// the catalog defaults is a no-op, so neither route changes gateway state.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SelectionRequest {
+    Agent(String),
+    Model(Box<RawValue>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestedModel {
+    #[serde(rename = "providerID")]
+    provider_id: String,
+    id: String,
+    variant: Option<String>,
+}
+
+pub(crate) fn switch_agent(body: &[u8]) -> Response {
+    match serde_json::from_slice(body) {
+        Ok(SelectionRequest::Agent(agent)) if agent == SWITCHBOARD_ID => {
+            json_response(204, Value::Null)
+        }
+        _ => refusal(501, "agent selection unavailable"),
+    }
+}
+
+pub(crate) fn switch_model(body: &[u8]) -> Response {
+    // Serde also accepts positional arrays for structs. Require an object and
+    // decode the original bytes so duplicate model fields are rejected.
+    if let Ok(SelectionRequest::Model(raw)) = serde_json::from_slice(body)
+        && raw.get().starts_with('{')
+        && let Ok(model) = serde_json::from_str::<RequestedModel>(raw.get())
+        && model.provider_id == SWITCHBOARD_ID
+        && model.id == GATEWAY_MODEL_ID
+        && model.variant.is_none()
+    {
+        return json_response(204, Value::Null);
+    }
+    refusal(501, "model selection unavailable")
+}
+
 pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
     let parts = path.split('/').collect::<Vec<_>>();
     let location = json!({"directory":"/"});
@@ -60,6 +120,8 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
             Route::Messages(MessageRoute::Message(id, message_id))
         }
         ("GET", ["", "api", "session", _, "inbox"]) => reply(json!({"data":[]})),
+        ("POST", ["", "api", "session", _, "agent"]) => Route::SwitchAgent,
+        ("POST", ["", "api", "session", _, "model"]) => Route::SwitchModel,
         ("POST", ["", "api", "session", id, "prompt"]) => Route::Prompt(id),
         ("POST", ["", "api", "session", id, "abort" | "interrupt"]) => Route::Interrupt(id),
         (
@@ -90,13 +152,23 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
         ("GET", ["", "api", "config" | "project"]) => reply(json!([])),
         ("GET", ["", "api", "vcs"]) => catalog(json!({"branch":{}})),
         ("GET", ["", "api", "mcp", "resource"]) => catalog(json!({"resources":[],"templates":[]})),
+        ("GET", ["", "api", "agent"]) => catalog(json!([{
+            "id": SWITCHBOARD_ID, "name": "Switchboard", "mode": "primary", "hidden": false,
+            "model": {"providerID": SWITCHBOARD_ID, "id": GATEWAY_MODEL_ID},
+            "request": {"settings": {}, "headers": {}, "body": {}}, "permissions": []
+        }])),
+        ("GET", ["", "api", "provider"]) => catalog(json!([{
+            "id": SWITCHBOARD_ID, "name": "Switchboard", "activation": "auto",
+            "package": "agstui-opencode-transport"
+        }])),
+        ("GET", ["", "api", "model"]) => catalog(json!([gateway_model()])),
+        ("GET", ["", "api", "model", "default"]) => catalog(gateway_model()),
         (
             "GET",
             [
                 "",
                 "api",
-                "agent" | "model" | "command" | "provider" | "plugin" | "skill" | "shell" | "mcp"
-                | "reference" | "integration",
+                "command" | "plugin" | "skill" | "shell" | "mcp" | "reference" | "integration",
             ],
         ) => catalog(json!([])),
         // This in-memory adapter has no OpenCode V1 database to migrate.
@@ -105,9 +177,10 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
         }
         ("GET", ["", "api", "experimental", "job"]) => reply(json!({"data":[]})),
         ("POST", ["", "api", "rpc", "opencode.goal", "get"]) => reply(json!({"data":null})),
-        ("POST", ["", "api", "session", _, "model"]) => {
-            Route::Static(refusal(501, "model selection unavailable"))
-        }
         _ => Route::Static(refusal(404, "unsupported OpenCode route")),
     }
 }
+
+#[cfg(test)]
+#[path = "opencode_route_table_test.rs"]
+mod tests;

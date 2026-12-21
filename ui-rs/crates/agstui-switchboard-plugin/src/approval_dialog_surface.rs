@@ -289,10 +289,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 return Handled::Consume;
             }
             if question
+                && matches!(event, Event::Key(_))
                 && host.focused().node.as_deref() == Some("answer")
                 && matches!(
                     key,
-                    "a" | "w" | "d" | "r" | "j" | "k" | "home" | "end" | "left" | "right"
+                    "enter" | "a" | "w" | "d" | "r" | "j" | "k" | "home" | "end" | "left" | "right"
                 )
             {
                 return Handled::Pass;
