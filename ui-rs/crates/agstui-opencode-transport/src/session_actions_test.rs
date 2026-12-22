@@ -1,6 +1,8 @@
 use super::*;
 use agentstudio_gateway_contract::{
-    observation_records::{Cursor, OrderedRecord, SessionObservation, TranscriptEvent},
+    observation_records::{
+        Cursor, OrderedRecord, QueuePauseReason, SessionObservation, TranscriptEvent, TurnActivity,
+    },
     session_command_wire::SessionCommandOutcome,
 };
 #[tokio::test]
@@ -186,6 +188,91 @@ async fn follow_notices_update_title_and_inbox_without_placing_messages() {
     assert_eq!(inbox["data"][0]["version"], 7);
     assert_eq!(inbox["paused"], "restart");
     assert_eq!(t.with_projection(|p| p.messages().len()), Some(0));
+}
+
+#[tokio::test]
+async fn fresh_cut_after_resync_reopens_follow_and_restores_paused_inbox() {
+    use futures_util::{FutureExt, stream};
+
+    let (t, backend) = setup();
+    open(&t).await;
+    let snapshot = |turn: &str, version: u64| {
+        let queue = serde_json::from_value(json!({
+            "kind":"queueSnapshot","paused":"restart","entries":[{
+                "entryId":"01900000-0000-7000-8000-000000000001","version":version,
+                "order":1,"state":"paused","preview":"draft"
+            }]
+        }))
+        .unwrap();
+        stream::iter([
+            Ok(observation(1, queue)),
+            Ok(observation(
+                2,
+                TranscriptEvent::TurnActivity {
+                    turn_id: turn.into(),
+                    activity: TurnActivity::Running,
+                },
+            )),
+        ])
+    };
+    let (resync, requested) = tokio::sync::oneshot::channel();
+    *backend.observation.lock().unwrap() = Some(
+        snapshot("first", 7)
+            .chain(stream::once(async move {
+                requested.await.unwrap();
+                Ok(observation(
+                    3,
+                    TranscriptEvent::ResyncRequired { replay_epoch: 2 },
+                ))
+            }))
+            .chain(stream::pending())
+            .boxed(),
+    );
+    let mut events = send(&t, "event", None).await;
+    event(&mut events, "server.connected").await;
+    event(&mut events, "switchboard.turn.changed").await;
+    t.with_projection(|p| {
+        assert_eq!(p.running_turn_id(), Some("first"));
+        assert_eq!(p.queue_paused(), Some(QueuePauseReason::Restart));
+        assert_eq!(p.waiting_prompts().len(), 1);
+    })
+    .unwrap();
+
+    resync.send(()).unwrap();
+    event(&mut events, "switchboard.transcript.stale").await;
+    t.with_projection(|p| {
+        assert!(p.needs_fresh_cut());
+        assert!(p.running_turn_id().is_none());
+        assert!(p.waiting_prompts().is_empty());
+        assert_eq!(p.queue_paused(), None);
+    })
+    .unwrap();
+
+    *backend.observation.lock().unwrap() =
+        Some(snapshot("second", 8).chain(stream::pending()).boxed());
+    let changes = Arc::new(AtomicU64::new(0));
+    let counter = changes.clone();
+    t.set_on_change(Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    get(&t, "session/ses_demo/message").await;
+    assert_eq!(t.with_projection(|p| p.needs_fresh_cut()), Some(false));
+    assert!(changes.load(Ordering::SeqCst) > 0);
+    // The SSE reader drives follow. Both the new snapshot and turn are ready now.
+    event(&mut events, "switchboard.turn.changed")
+        .now_or_never()
+        .expect("follow did not consume the replacement stream");
+    assert!(backend.observation.lock().unwrap().is_none());
+    t.with_projection(|p| {
+        assert_eq!(p.running_turn_id(), Some("second"));
+        assert_eq!(p.queue_paused(), Some(QueuePauseReason::Restart));
+        assert_eq!(p.waiting_prompts().len(), 1);
+    })
+    .unwrap();
+    let inbox = get(&t, "session/ses_demo/inbox").await;
+    assert_eq!(inbox["paused"], "restart");
+    assert_eq!(inbox["data"][0]["preview"], "draft");
+    assert_eq!(inbox["data"][0]["version"], 8);
 }
 
 fn project_queue(t: &SwitchboardTransport, id: &str, paused: Option<&str>) {

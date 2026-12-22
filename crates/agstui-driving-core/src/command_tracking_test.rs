@@ -534,7 +534,7 @@ fn confirmed_pull_back_retains_only_complete_text_on_submit_or_status_check() {
             });
 
             let command = &core.commands()[id];
-            assert_eq!(command.kind, crate::CommandKind::SessionAction);
+            assert_eq!(command.kind, crate::CommandKind::PullBack);
             assert_eq!(
                 command.returned_text.as_deref(),
                 expected,

@@ -99,10 +99,15 @@ impl DrivingCore {
                 result,
             } => self.sessions.focused(switch_number, result),
             DriveEvent::SubmitSessionAction { target, request } => {
+                let kind = if request.action_kind() == Some("pullBackQueued") {
+                    CommandKind::PullBack
+                } else {
+                    CommandKind::SessionAction
+                };
                 return vec![self.commands.submit(
                     request.command_id().to_owned(),
                     request.into_arguments(target),
-                    CommandKind::SessionAction,
+                    kind,
                     None,
                     None,
                 )];

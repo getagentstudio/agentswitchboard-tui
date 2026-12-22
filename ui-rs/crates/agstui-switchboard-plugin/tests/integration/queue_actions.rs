@@ -14,7 +14,9 @@ use agstui_switchboard_plugin::{
     ActiveSession, PluginAction, PluginHandle, ScreenSnapshot, SwitchboardPluginState, plugin,
     with_bound_state,
 };
-use opencode_plugin_abi::{Click, Node, Registered, Render, RequestId, interact::Handled};
+use opencode_plugin_abi::{
+    Click, Node, Registered, Render, RequestId, Toast, Variant, interact::Handled, types::V2Event,
+};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -177,6 +179,7 @@ fn restart_bar_and_pull_back_wait_for_confirmation_and_restore_only_once() {
 }
 
 const PULL_ID: &str = "01900000-0000-7000-8000-000000000002";
+const RESTORE: &str = "switchboard.restore_composer";
 
 fn focus(core: &mut DrivingCore, target: SessionRef) {
     let effects = core.apply(DriveEvent::FocusSession { target });
@@ -272,6 +275,17 @@ impl PendingPullBack {
     }
 
     fn confirm(&self, origin: Origin) {
+        self.record(
+            origin,
+            Some(json!({"ending":{"kind":"queueChanged","change":{
+                "kind":"pulledBack","parts":[
+                    {"kind":"text","text":"full "},{"kind":"text","text":"draft\u{1b}[2J"}
+                ]
+            }}})),
+        );
+    }
+
+    fn record(&self, origin: Origin, router_reply: Option<Value>) {
         self.core
             .lock()
             .unwrap()
@@ -282,11 +296,7 @@ impl PendingPullBack {
                     command_id: PULL_ID.into(),
                     outcome: Outcome::OnRecord { receipt: 7 },
                     returned_text: None,
-                    router_reply: Some(json!({"ending":{"kind":"queueChanged","change":{
-                        "kind":"pulledBack","parts":[
-                            {"kind":"text","text":"full "},{"kind":"text","text":"draft\u{1b}[2J"}
-                        ]
-                    }}})),
+                    router_reply,
                 },
             });
     }
@@ -299,6 +309,22 @@ impl PendingPullBack {
 
     fn wake(&self) {
         self.host.wake(&self.registry);
+    }
+
+    fn refresh_status_before_wake(&self) {
+        let event = V2Event::Unknown(json!({"type":"switchboard.turn.changed","data":{}}));
+        self.host.deliver(&self.registry, &event);
+        assert!(self.host.command_enabled(RESTORE));
+    }
+
+    // Exercise the handler even if the palette still has the previous enabled state.
+    fn invoke_restore(&self) -> Handled {
+        let (_, run) = self
+            .registry
+            .commands()
+            .find(|(c, _)| c.name == RESTORE)
+            .unwrap();
+        run(&self.host, None)
     }
 }
 
@@ -329,20 +355,16 @@ fn pull_back_after_focus_switch_restores_only_on_return_to_its_owner() {
     assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
     pull.wake();
     assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
-    assert!(pull.host.command_enabled("switchboard.restore_composer"));
-    assert_eq!(
-        pull.host
-            .command(&pull.registry, "switchboard.restore_composer"),
-        Handled::Consume
-    );
-    assert_eq!(pull.host.composer.borrow().as_deref(), Some("full draft"));
+    pull.host.composer.replace(Some("later typing".into()));
+    assert!(!pull.host.command_enabled(RESTORE));
+    assert_eq!(pull.invoke_restore(), Handled::Pass);
+    assert_eq!(pull.host.composer.borrow().as_deref(), Some("later typing"));
     assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
     pull.registry.dispose(Some(&pull.host));
 }
 
-#[test]
-fn unknown_pull_back_restores_once_after_check_status_confirms_it() {
-    let mut pull = PendingPullBack::submit();
+fn check_unknown_pull_back() -> PendingPullBack {
+    let pull = PendingPullBack::submit();
     pull.core
         .lock()
         .unwrap()
@@ -371,6 +393,23 @@ fn unknown_pull_back_restores_once_after_check_status_confirms_it() {
     };
     assert_eq!(args.target, pull.owner);
     assert_eq!(args.command_id, PULL_ID);
+    let effects = pull
+        .core
+        .lock()
+        .unwrap()
+        .apply(DriveEvent::PollUnknownCommands {
+            target: args.target,
+        });
+    assert!(matches!(
+        effects.as_slice(),
+        [DriveEffect::CheckCommandStatus { .. }]
+    ));
+    pull
+}
+
+#[test]
+fn unknown_pull_back_restores_once_after_check_status_confirms_it() {
+    let mut pull = check_unknown_pull_back();
     pull.confirm(Origin::StatusCheck);
     pull.wake();
     assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
@@ -389,13 +428,68 @@ fn pull_back_fetch_and_wake_share_one_insertion_in_either_order() {
         if wake_first {
             pull.wake();
             assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+            assert!(!pull.host.command_enabled(RESTORE));
+        } else {
+            pull.refresh_status_before_wake();
         }
         pull.reply(Ok(
             json!({"data":{"command_id":PULL_ID, "text":"full draft"}}),
         ));
         assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+        assert!(!pull.host.command_enabled(RESTORE));
         pull.wake();
         assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+        assert!(!pull.host.command_enabled(RESTORE));
+        pull.registry.dispose(Some(&pull.host));
+    }
+}
+
+#[test]
+fn manual_restore_before_wake_claims_and_inserts_the_pull_back_once() {
+    let mut pull = PendingPullBack::submit();
+    pull.host.composer.replace(Some("typing".into()));
+    pull.confirm(Origin::Submit);
+    pull.refresh_status_before_wake();
+    assert_eq!(pull.host.command(&pull.registry, RESTORE), Handled::Consume);
+    assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+    assert_eq!(pull.host.composer.borrow().as_deref(), Some("typing"));
+    assert!(!pull.host.command_enabled(RESTORE));
+    assert_eq!(pull.invoke_restore(), Handled::Pass);
+    pull.wake();
+    pull.reply(Ok(
+        json!({"data":{"command_id":PULL_ID,"text":"full draft"}}),
+    ));
+    assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
+    pull.registry.dispose(Some(&pull.host));
+}
+
+#[test]
+fn pull_back_status_without_text_notifies_once_unless_refused() {
+    for (reply, notify) in [
+        (None, true),
+        (
+            Some(json!({"ending":{"kind":"queueChanged","change":{"kind":"pulledBack"}}})),
+            true,
+        ),
+        (Some(json!({"ending":{"kind":"refused"}})), false),
+        (Some(json!({"ending":{"kind":"beingDelivered"}})), false),
+        (Some(json!({"ending":{"kind":"alreadyPlaced"}})), false),
+    ] {
+        let mut pull = check_unknown_pull_back();
+        pull.host.toasts.replace(Some(vec![]));
+        pull.record(Origin::StatusCheck, reply);
+        let expected = if notify {
+            vec![Toast::new(Variant::Info, "Pulled back; text unavailable")]
+        } else {
+            vec![]
+        };
+        for _ in 0..2 {
+            pull.wake();
+            assert_eq!(pull.host.toasts.borrow().as_ref().unwrap(), &expected);
+            assert!(pull.host.edits.borrow().is_empty());
+            assert!(pull.host.composer.borrow().is_none());
+            assert!(!pull.host.command_enabled(RESTORE));
+        }
         pull.registry.dispose(Some(&pull.host));
     }
 }

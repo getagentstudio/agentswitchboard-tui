@@ -4,11 +4,13 @@ use agentstudio_gateway_contract::session_command_wire::{
     SessionCommandOutcome as Outcome, SessionCommandStatusArguments,
 };
 use agstui_driving_core::{CommandKind, CommandLifecycle as Life, TrackedCommand};
+use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
     Action, Click, Command, ComposerEdit, Host, Node, Placement, Render, Setup, Span,
     interact::Handled,
     v2::{self, Place, Surface},
 };
+use std::collections::BTreeSet;
 
 pub const LATEST: &str = "switchboard.jump_latest";
 const STOP: &str = "switchboard.interrupt";
@@ -55,24 +57,62 @@ fn pollable(lifecycle: &Life) -> bool {
     )
 }
 
-pub(crate) fn confirmed_pulled_back(command: &TrackedCommand) -> Option<(&str, &str)> {
-    if command.kind != CommandKind::SessionAction
+fn recorded_pull_back(command: &TrackedCommand) -> Option<&str> {
+    if command.kind != CommandKind::PullBack
         || !matches!(command.lifecycle, Life::Wire(Outcome::OnRecord { .. }))
     {
         return None;
     }
-    let ending = command.router_reply.as_ref()?.get("ending")?;
-    if ending.get("kind")?.as_str()? != "queueChanged"
-        || ending.pointer("/change/kind")?.as_str()? != "pulledBack"
-    {
-        return None;
+    // A status receipt may omit the reply. A recorded refusal is still OnRecord.
+    if let Some(reply) = &command.router_reply {
+        let ending = reply.get("ending")?;
+        if ending.get("kind")?.as_str()? != "queueChanged"
+            || ending.pointer("/change/kind")?.as_str()? != "pulledBack"
+        {
+            return None;
+        }
     }
-    Some((&command.command_id, command.returned_text.as_deref()?))
+    Some(&command.command_id)
 }
 
-fn recoverable(command: &TrackedCommand) -> Option<&str> {
-    if let Some((_, text)) = confirmed_pulled_back(command) {
-        return Some(text);
+pub(crate) fn confirmed_pulled_back(command: &TrackedCommand) -> Option<(&str, &str)> {
+    let text = command.returned_text.as_deref()?;
+    command.router_reply.as_ref()?;
+    Some((recorded_pull_back(command)?, text))
+}
+
+pub(crate) fn confirmed_pulled_back_without_text(command: &TrackedCommand) -> Option<&str> {
+    recorded_pull_back(command).filter(|_| command.returned_text.is_none())
+}
+
+// Fetch, wake and manual restore compete for one claim. Drop the lock before calling the host.
+pub(crate) fn claim_pull_back(state: &SwitchboardPluginState, command_id: &str) -> bool {
+    state
+        .interaction()
+        .restored_pull_backs
+        .insert(command_id.to_owned())
+}
+
+pub(crate) fn insert_pull_back(
+    host: &dyn Host,
+    state: &SwitchboardPluginState,
+    id: &str,
+    text: &str,
+) {
+    if claim_pull_back(state, id) {
+        host.edit_composer(ComposerEdit::Insert {
+            text: SanitizedText::sanitize(text).as_str().into(),
+        });
+        update_commands(host, state);
+    }
+}
+
+fn recoverable<'a>(
+    command: &'a TrackedCommand,
+    claimed_pull_backs: &BTreeSet<String>,
+) -> Option<&'a str> {
+    if let Some((id, text)) = confirmed_pulled_back(command) {
+        return (!claimed_pull_backs.contains(id)).then_some(text);
     }
     if command.kind != CommandKind::Prompt {
         return None;
@@ -121,7 +161,7 @@ pub(crate) fn interrupt_turn(active: &ActiveSession) -> Option<&str> {
 struct Controls<'a> {
     active: &'a ActiveSession,
     turn: Option<&'a str>,
-    restore: Option<(CommandKind, &'a str)>,
+    restore: Option<(CommandKind, &'a str, &'a str)>,
     reconnect: bool,
 }
 
@@ -137,11 +177,10 @@ impl<'a> Controls<'a> {
                         .as_ref()
                         .is_some_and(|(t, turn)| *t == active.target && turn == id)
             }),
-            restore: active
-                .commands
-                .iter()
-                .rev()
-                .find_map(|command| recoverable(command).map(|text| (command.kind, text))),
+            restore: active.commands.iter().rev().find_map(|command| {
+                recoverable(command, &ui.restored_pull_backs)
+                    .map(|text| (command.kind, command.command_id.as_str(), text))
+            }),
             reconnect: ui.reconnect.as_ref() == Some(&active.target),
         }
     }
@@ -229,18 +268,18 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
                 ));
             }
         }
-        RESTORE => {
-            if let Some((kind, text)) = controls.restore {
-                let text = if kind == CommandKind::SessionAction {
-                    agstui_projection::SanitizedText::sanitize(text)
-                        .as_str()
-                        .to_owned()
-                } else {
-                    text.to_owned()
-                };
-                host.edit_composer(ComposerEdit::Set { text });
+        RESTORE => match controls.restore {
+            Some((CommandKind::PullBack, id, text)) => {
+                insert_pull_back(host, state, id, text);
+                return Handled::Consume;
             }
-        }
+            Some((CommandKind::Prompt, _, text)) => {
+                host.edit_composer(ComposerEdit::Set {
+                    text: text.to_owned(),
+                });
+            }
+            _ => return Handled::Pass,
+        },
         LATEST => state.send(PluginAction::JumpLatest(active.target)),
         RECONNECT => state.send(PluginAction::Reconnect(active.target)),
         _ => return Handled::Pass,

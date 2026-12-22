@@ -23,6 +23,7 @@ use agentstudio_gateway_contract::session_list_wire::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandKind {
     Prompt,
+    PullBack,
     SessionAction,
     Interrupt,
 }

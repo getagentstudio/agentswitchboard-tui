@@ -1,4 +1,4 @@
-# Native `@wterm 0.6.1` 8-journey & 6-grid fixture suite
+# Native `@wterm 0.6.1` 11-journey & 6-grid fixture suite
 
 Status: operable on the isolated local fixture gateway (`--fixture-socket`). Hosted Central `wss://`, live `codex-router` `mint.sock`, and two-Mac Tailnet remain unverified (see [staging-wss-cutover.md](staging-wss-cutover.md)).
 
@@ -25,12 +25,14 @@ bun scripts/verification/tui/verify-native-wterm-journeys.ts --out <new-absolute
   [--mode all|core|idle|grids] [--idle-seconds N] [--screenshots|--no-screenshots]
 ```
 
-- `all` (default): runs all 8 journeys with a 50s quiet SSE idle wait and captures 12 `original-wterm-dom-png` screenshots (transcript + `F6` picker at each of the 6 adopted grids) when Chrome is available.
-- `core`: startup/picker, approvals + 5-field question (`F7`), 520-message rapid `PageUp`/`PageDown` trim & tail recovery, `Ctrl+F` search jump to `#120` + `Ctrl+L` live-tail reload, composer prompt submit + `SIGUSR1` scripted live assistant SSE delivery, and clean `Ctrl+C` exit.
+- `all` (default) runs all 11 checkpoints. It includes a 50s quiet SSE wait by default and captures 12 `original-wterm-dom-png` screenshots (transcript and `F6` picker at each grid) when Chrome is available and captures are enabled.
+- `core` runs nine checkpoints by default. It covers startup, approvals, paging, search, prompt delivery, all three M4b-1 session-action journeys and clean exit. A positive `--idle-seconds` adds the idle check.
 - `idle`: startup/picker, quiet SSE idle survival (`--idle-seconds`, default `50` in `all`/`idle`; only waits `> 45s` test the idle timeout), post-idle `SIGUSR1` live delivery, and clean `Ctrl+C` exit.
 - `grids`: startup/picker, `F6` session switch (`Daily fixture` -> `Second daily session`), same-child resize across all 6 adopted grids (`120×36`, `76×30`, `48×24`, `48×12`, `40×24`, `32×24`) with `original-wterm-dom-png` captures and narrow-grid truncation checks (`<= 48` columns), and clean `Ctrl+C` exit.
 
-## The eight journeys and deciding evidence
+## The 11 journeys and deciding evidence
+
+The numbers group eight base journeys and three M4b-1 additions. Check `completed` in `receipt.json` by name. The driver runs the session actions before grid checks and clean exit.
 
 1. **Startup & `F6` session picker:** launches signed `agstui-ui` on alternate screen with zero `$HOME/.cache/agentswitchboard-tui` creation; verifies two listed sessions (`> Daily fixture`, `Second daily session`) and enters the 520-message tail (`#519`, `#520`).
 2. **Approvals & 5-field question (`F7`):** opens `F7 Review requests`, confirms no unverified `Allow always` action is offered, navigates `1/3 -> 2/3 -> 3/3 -> 2/3 -> 1/3`, resolves both permissions (`a`), completes all 5 question fields (text, number, boolean, single-select, multi-select), confirms `No waiting requests`, dismisses with `Escape`, and verifies the inline dock clears.
@@ -40,6 +42,11 @@ bun scripts/verification/tui/verify-native-wterm-journeys.ts --out <new-absolute
 6. **Quiet SSE idle survival (`> 45s`) & post-idle live SSE:** holds the active stream quiet for `>= 50s` with zero transport/disconnect errors in `gateway.log`, triggers a second `SIGUSR1` batch, and verifies `"Post-idle live SSE update #522"` arrives on the same unbroken observation stream.
 7. **Session switch & 6-grid same-child resize:** presses `F6`, switches to `Second daily session`, resizes the same `agstui-ui` PID (`uiPid` unchanged across all 5 kernel resizes) through `120×36`, `76×30`, `48×24`, `48×12`, `40×24`, and `32×24`, verifies `…` truncation at `<= 48` columns, and captures 12 `original-wterm-dom-png` screenshots in `<out>/captures/`.
 8. **Clean `Ctrl+C` exit, teardown & binary stability:** sends `Ctrl+C`, verifies exit code `0`, `signal: null`, alternate screen restored (`false`), identical termios flags (`finalFlags == initialFlags`), zero `$HOME/.cache/agentswitchboard-tui`, `survivingPids: 0`, Unix socket removed, `HEAD` unchanged, and identical SHA-256 digests on all 3 signed binaries at start and end.
+9. **Queue send, delete, pull back and simulated restart resume.** Queue `parked` with `Ctrl+X`, then `Enter` (`queuePrompt`). The fixture uses `SIGUSR1` to simulate a restart pause. Check for `Paused (Restart)`, then resume (`resumeQueue`) and send (`sendQueuedNow`). Queue and delete `discard` (`deleteQueued`), then queue and pull back `recover` (`pullBackQueued`). The queue bar clears and `recover` appears exactly once in the composer.
+10. **Turn change and focus reset, then double Escape.** Submit the restored draft and press `Escape` to arm the first turn. A fixture `SIGUSR1` replaces it and shows `Turn changed`. Re-arm, open `F6` to reset the gesture and dismiss the picker with `Escape`. Only the next double `Escape` stops the turn. Check `gateway.log` for exactly one `action=interruptTurn` and `fixture-interrupted turn=01900000-0000-7000-8000-000000000099`.
+11. **Live title rename, fork refusal and rewind refusal.** Rename the session to `Daily fixture renamed` (`renameSession`) and check the live header and selected `F6` row. Fork (`forkSession`) shows `ForkUnsupported`. Press `Ctrl+X`, then `u` (`rewindSession`) for `RewindUnsupported`. The journey checks both toasts and gateway actions. The transport test `rewind_always_requests_a_refusal_and_never_changes_history` separately checks that rewind leaves history unchanged.
+
+See `scripts/verification/tui/session-action-journeys.ts` for the three action sequences and `scripts/verification/tui/native-journey-options.ts` for mode coverage.
 
 ## Signed release test-drive stager
 
