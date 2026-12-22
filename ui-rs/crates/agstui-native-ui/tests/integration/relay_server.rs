@@ -11,7 +11,7 @@ use std::{
 pub const WORKSPACE: &str = "00000000-0000-7000-8000-000000000123";
 pub const SESSION: &str = "00000000-0000-7000-8000-000000000222";
 
-fn response(request: &[u8], error: bool) -> String {
+fn response(request: &[u8], error: bool, decided_elsewhere: &mut bool) -> String {
     let wire = std::str::from_utf8(request).unwrap();
     assert!(wire.starts_with("POST /mcp HTTP/1.1"));
     let rpc: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
@@ -29,6 +29,14 @@ fn response(request: &[u8], error: bool) -> String {
                 "title":"Native test","workspaceId":WORKSPACE,"endpoint":endpoint}]})
         }
         "session_focus" => json!({"accepted":true,"currentSwitchNumber":args["switchNumber"]}),
+        "approval_decide" => {
+            assert_eq!(args["requestId"], "r");
+            assert_eq!(args["answer"], json!({"kind":"approval","optionId":1}));
+            assert!(!*decided_elsewhere);
+            *decided_elsewhere = true;
+            json!({"kind":"alreadyDecided","reason":"declined elsewhere"})
+        }
+        "session_approvals_list" if *decided_elsewhere => json!({"status":"ready","items":[]}),
         "session_approvals_list" => json!({"status":"ready","items":[
             {"kind":"providerApproval","requestId":"r","title":"Read notebook",
              "options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]},
@@ -81,6 +89,7 @@ fn response(request: &[u8], error: bool) -> String {
 }
 
 pub fn serve(mut relay: UnixStream, ready: Arc<AtomicBool>, error: bool) {
+    let mut decided_elsewhere = false;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut head = [0; 9];
     let mut requests = std::collections::HashMap::<u32, Vec<u8>>::new();
@@ -127,7 +136,7 @@ pub fn serve(mut relay: UnixStream, ready: Arc<AtomicBool>, error: bool) {
         client.write_all(&request).unwrap();
         let mut buf = vec![0; request.len()];
         server.read_exact(&mut buf).unwrap();
-        let reply = response(&buf, error);
+        let reply = response(&buf, error, &mut decided_elsewhere);
         if !ready.load(Ordering::SeqCst) {
             assert_eq!(id, 1);
             assert!(String::from_utf8_lossy(&buf).contains("session_list"));

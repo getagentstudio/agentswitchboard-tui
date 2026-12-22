@@ -8,6 +8,125 @@ use agstui_driving_core::DecisionKey;
 use futures_util::{FutureExt, StreamExt};
 
 #[tokio::test]
+async fn foreground_reads_wait_for_explicit_focus_without_redirecting_background_reads() {
+    let (transport, backend) = setup_with_backend(Backend {
+        extra_sessions: 1,
+        release_focus: Some(Default::default()),
+        ..Default::default()
+    });
+    get(&transport, "session").await;
+    let navigation = transport.begin_focus_navigation("ses_1");
+    let mut page = Box::pin(send(&transport, "session/ses_1/message", None));
+    assert!(
+        futures_util::poll!(&mut page).is_pending(),
+        "page outran focus"
+    );
+    let mut metadata = Box::pin(send(&transport, "session/ses_1", None));
+    assert!(futures_util::poll!(&mut metadata).is_pending());
+    let mut focus = Box::pin(transport.open_session_with_navigation("ses_1", navigation));
+    assert!(futures_util::poll!(&mut focus).is_pending());
+    assert!(futures_util::poll!(&mut page).is_pending());
+    assert!(futures_util::poll!(&mut metadata).is_pending());
+    let background = send(&transport, "session/ses_demo/message", None)
+        .now_or_never()
+        .expect("an unrelated read cannot wait for focus");
+    assert_eq!(background.status, 409);
+    let background_metadata = send(&transport, "session/ses_demo", None)
+        .now_or_never()
+        .expect("already listed background metadata does not need foreground focus");
+    assert_eq!(background_metadata.status, 200);
+    assert_eq!(backend.focus_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(backend.page_calls.load(Ordering::SeqCst), 0);
+    backend.release_focus.as_ref().unwrap().notify_one();
+    assert!(focus.await);
+    assert_eq!(page.now_or_never().unwrap().status, 200);
+    assert_eq!(metadata.now_or_never().unwrap().status, 200);
+    assert_eq!(backend.focus_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(backend.page_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        transport.lock().focused.as_ref().unwrap().session_id,
+        "ses_1"
+    );
+}
+
+#[tokio::test]
+async fn metadata_waits_for_a_refresh_to_publish_the_session_list() {
+    use agstui_driving_core::{DriveEffect, DriveEvent};
+    let (transport, backend) = setup();
+    get(&transport, "session").await;
+    let refresh = transport.session_navigation.lock().await;
+    let Some(DriveEffect::ListSessions {
+        generation,
+        arguments,
+        ..
+    }) = transport
+        .lock()
+        .core
+        .apply(DriveEvent::RequestSessionList {
+            arguments: transport.list_arguments(),
+            now_ms: 0,
+        })
+        .pop()
+    else {
+        panic!("no list request")
+    };
+    let mut metadata = Box::pin(send(&transport, "session/ses_demo", None));
+    assert!(futures_util::poll!(&mut metadata).is_pending());
+    let reply = transport.backend().list_sessions(arguments).await.unwrap();
+    transport
+        .lock()
+        .core
+        .apply(DriveEvent::SessionListAnswered {
+            generation,
+            reply: Ok(reply),
+        });
+    drop(refresh);
+    assert_eq!(metadata.now_or_never().unwrap().status, 200);
+    assert_eq!(backend.focus_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn superseded_navigation_cannot_clear_a_newer_attempt_and_cancellation_wakes_readers() {
+    let (transport, backend) = setup();
+    get(&transport, "session").await;
+    let old = transport.begin_focus_navigation("ses_demo");
+    let current = transport.begin_focus_navigation("ses_demo");
+    let mut page = Box::pin(send(&transport, "session/ses_demo/message", None));
+    assert!(futures_util::poll!(&mut page).is_pending());
+    assert!(
+        !transport
+            .open_session_with_navigation("ses_demo", old)
+            .await
+    );
+    assert!(futures_util::poll!(&mut page).is_pending());
+    assert_eq!(backend.focus_calls.load(Ordering::SeqCst), 0);
+    backend.stall_focus.store(true, Ordering::SeqCst);
+    let mut opening = Box::pin(transport.open_session_with_navigation("ses_demo", current));
+    assert!(futures_util::poll!(&mut opening).is_pending());
+    drop(opening);
+    assert_eq!(page.now_or_never().unwrap().status, 409);
+    assert_eq!(backend.page_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn failed_focus_releases_waiting_reads_without_attaching() {
+    let (transport, backend) = setup();
+    get(&transport, "session").await;
+    backend.fail_focus.store(true, Ordering::SeqCst);
+    let navigation = transport.begin_focus_navigation("ses_demo");
+    let mut page = Box::pin(send(&transport, "session/ses_demo/message", None));
+    assert!(futures_util::poll!(&mut page).is_pending());
+    assert!(
+        !transport
+            .open_session_with_navigation("ses_demo", navigation)
+            .await
+    );
+    assert_eq!(page.now_or_never().unwrap().status, 409);
+    assert!(transport.lock().attachment.is_none());
+    assert_eq!(backend.page_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn second_pane_catches_up_to_the_shared_gateway_switch() {
     let (t, backend) = setup();
     backend.gateway_switch.store(2, Ordering::SeqCst);
@@ -185,6 +304,12 @@ async fn screen_listener_reads_settled_focus_and_approvals_after_unlock() {
         changes.try_recv().expect("missing focus wake"),
         ("ses_demo".into(), None)
     );
+    assert_eq!(
+        get(&client, "permission/request").await["data"],
+        serde_json::json!([])
+    );
+    get(&client, "session/ses_demo/message").await;
+    while changes.try_recv().is_ok() {}
     get(&client, "permission/request").await;
     let (id, approvals) = changes.try_recv().expect("missing approvals wake");
     assert_eq!(id, "ses_demo");
@@ -364,6 +489,18 @@ async fn plugin_decision_events(
         };
         let outcome = transport.submit_answer(key, answer, None).await;
         assert_eq!(outcome.as_ref(), Some(&reply));
+        if matches!(reply, ApprovalDecideReply::AlreadyDecided { .. }) {
+            transport.with_driving_core(|core| {
+                let slot = core.approvals(&target).unwrap();
+                assert!(slot.terminally_decided.contains(request_id));
+                assert!(
+                    slot.fresh_items()
+                        .unwrap()
+                        .iter()
+                        .all(|item| item.request_id() != request_id)
+                );
+            });
+        }
         // Emission is synchronous with the decision. A missing event must not hang the test.
         if let Some(frame) = events.next().now_or_never() {
             received.push(frame.expect("SSE stream closed").expect("invalid V2 event"));
@@ -387,26 +524,31 @@ fn release_name_answer() -> GatewayQuestionAnswer {
 
 #[tokio::test]
 async fn plugin_decisions_clear_the_matching_opencode_permission_and_form() {
-    for reply in [
-        ApprovalDecideReply::SavedDecision {},
-        ApprovalDecideReply::AlreadyDecided {
-            reason: "answered elsewhere".into(),
-        },
-    ] {
-        let events = plugin_decision_events(reply, release_name_answer()).await;
-        let [
-            V2Event::PermissionReplied(permission),
-            V2Event::FormReplied(form),
-        ] = events.as_slice()
-        else {
-            panic!("expected permission and form replies, got {events:?}");
+    let events =
+        plugin_decision_events(ApprovalDecideReply::SavedDecision {}, release_name_answer()).await;
+    let [
+        V2Event::PermissionReplied(permission),
+        V2Event::FormReplied(form),
+    ] = events.as_slice()
+    else {
+        panic!("expected permission and form replies, got {events:?}");
+    };
+    assert_eq!(permission.data.session_id.as_str(), "ses_demo");
+    assert_eq!(permission.data.request_id.as_str(), "per_demo");
+    assert_eq!(permission.data.reply, PermissionReply::Once);
+    assert_eq!(form.data.session_id, "ses_demo");
+    assert_eq!(form.data.id.as_str(), "frm_demo");
+    assert!(form.data.answer.is_empty());
+}
+
+#[tokio::test]
+async fn another_clients_decline_never_publishes_our_allow_or_form_answer() {
+    for question in [release_name_answer(), GatewayQuestionAnswer::Declined {}] {
+        let reply = ApprovalDecideReply::AlreadyDecided {
+            reason: "declined elsewhere".into(),
         };
-        assert_eq!(permission.data.session_id.as_str(), "ses_demo");
-        assert_eq!(permission.data.request_id.as_str(), "per_demo");
-        assert_eq!(permission.data.reply, PermissionReply::Once);
-        assert_eq!(form.data.session_id, "ses_demo");
-        assert_eq!(form.data.id.as_str(), "frm_demo");
-        assert!(form.data.answer.is_empty());
+        let events = plugin_decision_events(reply, question).await;
+        assert!(events.is_empty(), "fabricated local responses: {events:?}");
     }
 }
 

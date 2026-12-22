@@ -12,6 +12,52 @@ use agstui_driving_core::{DriveEffect, DriveEvent, DrivingCore};
 use agstui_projection::SessionProjection;
 use serde_json::json;
 
+#[test]
+fn paused_dialog_consumes_actions_navigation_and_edits_but_allows_dismissal() {
+    use opencode_plugin_abi::interact::Handled;
+    for state in ["absent", "paused", "refreshing"] {
+        let fixture = fixture_for(approval(true));
+        fixture.view(NAME, (120, 36));
+        {
+            let mut screen = fixture.screen.lock().unwrap();
+            match state {
+                "absent" => screen.active = None,
+                "paused" => screen.active.as_mut().unwrap().approvals_fenced = true,
+                _ => {
+                    screen
+                        .active
+                        .as_mut()
+                        .unwrap()
+                        .approvals
+                        .as_mut()
+                        .unwrap()
+                        .latest_generation += 1
+                }
+            }
+        }
+        for key in [
+            "a", "w", "d", "r", "enter", "space", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+            "tab", "left", "right", "j", "k", "home", "end", "up", "down", "pageup", "pagedown",
+        ] {
+            assert_eq!(fixture.key(NAME, key), Handled::Consume, "{state}: {key}");
+        }
+        for kind in ["change", "submit"] {
+            assert_eq!(
+                fixture.event(NAME, json!({"type":kind,"node":"answer","text":"stale"})),
+                Handled::Consume
+            );
+        }
+        for key in ["esc", "escape"] {
+            assert_eq!(fixture.key(NAME, key), Handled::Pass);
+        }
+        assert_eq!(
+            fixture.event(NAME, json!({"type":"closed","surface":NAME})),
+            Handled::Pass
+        );
+        assert!(fixture.actions.try_recv().is_err());
+    }
+}
+
 fn projection(fresh: bool) -> SessionProjection {
     let target = active().target;
     let (mut p, ticket, _) =

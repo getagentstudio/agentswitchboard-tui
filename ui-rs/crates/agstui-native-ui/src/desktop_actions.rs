@@ -1,6 +1,7 @@
 use adapter_api::generated::SessionMessageInfo;
 use agentstudio_gateway_contract::{
-    local_approval_wire::GatewayApprovalAnswer, session_contract::SessionRef,
+    local_approval_wire::{ApprovalDecideReply, GatewayApprovalAnswer},
+    session_contract::SessionRef,
 };
 use agentstudio_link_core::LinkClock;
 use agstui_driving_core::{DecisionKey, METADATA_CALL_BUDGET, run_with_budget};
@@ -46,8 +47,8 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
     )
 }
 
-// OpenCode installs the new view's key layers after publishing its route.
-// A retained transcript can skip both the picker and the message request.
+// Session actions register a key layer after route publication and before
+// message_sync. Data::on_change is reserved for OpenCode's own store listener.
 pub fn watch_session_route(
     tui: &Tui,
     transport: Arc<SwitchboardTransport>,
@@ -211,6 +212,17 @@ fn submit_decision(
         move |_, (key, reply)| {
             if let Some(reply) = reply {
                 handle.state().finish_decision(key, &reply);
+                if matches!(reply, ApprovalDecideReply::AlreadyDecided { .. })
+                    && let Some(tui) = weak.upgrade()
+                {
+                    // The winner's answer is unknown. Invalidate the cached lists and
+                    // let OpenCode reconcile both prompt kinds from the gateway.
+                    tui.data.set_online(false);
+                    tui.data.set_online(true);
+                    let location = tui.data.read(|state| state.default_location().clone());
+                    drop(tui.data.permission_sync(&location));
+                    drop(tui.data.form_sync(&location));
+                }
             } else if let Some(tui) = weak.upgrade() {
                 tui.toasts.error("Approval decision could not be submitted");
             }
@@ -229,9 +241,13 @@ fn focus(
     let weak = tui.weak();
     let route = tui.route();
     let next = transport.clone();
+    let navigation = transport.begin_focus_navigation(&id);
     tui.app.spawn(
         async move {
-            if !transport.open_session(&id).await {
+            if !transport
+                .open_session_with_navigation(&id, navigation)
+                .await
+            {
                 return None;
             }
             Some(id)

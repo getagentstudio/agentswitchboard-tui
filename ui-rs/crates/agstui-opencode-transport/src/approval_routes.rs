@@ -12,16 +12,17 @@ use agentstudio_gateway_contract::local_approval_wire::{
     ApprovalDecideReply, GatewayApprovalAnswer, GatewayOptionEffect, GatewayQuestionAnswer,
     GatewayWaitingApproval,
 };
+use agentstudio_gateway_contract::session_contract::SessionRef;
 use agstui_driving_core::{
     ApprovalListState, ApprovalSlot, DecisionKey, DriveEffect, DriveEvent, run_with_budget,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-fn fresh_approval_items<'a>(
-    state: &'a Screen,
-    target: &agentstudio_gateway_contract::session_contract::SessionRef,
-) -> Result<&'a [GatewayWaitingApproval], adapter_api::transport::Response> {
+fn approvals_visible(
+    state: &Screen,
+    target: &SessionRef,
+) -> Result<bool, adapter_api::transport::Response> {
     if state
         .attachment
         .as_ref()
@@ -29,11 +30,17 @@ fn fresh_approval_items<'a>(
     {
         return Err(refusal(403, "revoked"));
     }
-    if state
+    Ok(state
         .attachment
         .as_ref()
-        .is_none_or(|a| a.target != *target || a.projection.approvals_fenced())
-    {
+        .is_some_and(|a| a.target == *target && !a.projection.approvals_fenced()))
+}
+
+fn fresh_approval_items<'a>(
+    state: &'a Screen,
+    target: &SessionRef,
+) -> Result<&'a [GatewayWaitingApproval], adapter_api::transport::Response> {
+    if !approvals_visible(state, target)? {
         return Err(refusal(409, "transcript stale; refresh before deciding"));
     }
     state
@@ -109,12 +116,15 @@ impl SwitchboardTransport {
             if !Arc::ptr_eq(&revision, &state.focus_revision) {
                 return Err(refusal(409, "session changed"));
             }
-            state.focused.clone().map(|target| {
-                state
-                    .core
-                    .apply(DriveEvent::RefreshApprovals { target })
-                    .pop()
-            })
+            match state.focused.clone() {
+                Some(target) if approvals_visible(&state, &target)? => Some(
+                    state
+                        .core
+                        .apply(DriveEvent::RefreshApprovals { target })
+                        .pop(),
+                ),
+                _ => None,
+            }
         };
         if let Some(effect) = refresh {
             let Some(DriveEffect::ListApprovals {
@@ -158,6 +168,9 @@ impl SwitchboardTransport {
                     || state.focused.as_ref() != Some(&target)
                 {
                     return Err(refusal(409, "session changed"));
+                }
+                if !approvals_visible(state, &target)? {
+                    return Ok(());
                 }
                 state.core.apply(event);
                 let Some(ApprovalListState::Ready {
@@ -207,10 +220,13 @@ impl SwitchboardTransport {
                 .filter(|t| t.session_id == session)
                 .ok_or_else(|| refusal(409, "session changed"))?;
             let items = fresh_approval_items(&state, &target)?;
-            let item = items
-                .iter()
-                .find(|a| a.request_id() == request)
+            let mut matching = items.iter().filter(|item| item.request_id() == request);
+            let item = matching
+                .next()
                 .ok_or_else(|| refusal(404, "request not visible"))?;
+            if matching.next().is_some() {
+                return Err(refusal(409, "ambiguous approval request"));
+            }
             let answer =
                 answer(item, form, &input).ok_or_else(|| refusal(400, "answer not offered"))?;
             let key = DecisionKey {
@@ -284,12 +300,7 @@ impl SwitchboardTransport {
             (effect, event)
         };
         let reply = self.finish_decision(effect).await.ok()?;
-        // OpenCode removes the matching request in either case. Keep the gateway's
-        // actual outcome for the plugin, including a decision made elsewhere.
-        if matches!(
-            reply,
-            ApprovalDecideReply::SavedDecision {} | ApprovalDecideReply::AlreadyDecided { .. }
-        ) {
+        if matches!(reply, ApprovalDecideReply::SavedDecision {}) {
             self.emit(kind, data);
         }
         Some(reply)
