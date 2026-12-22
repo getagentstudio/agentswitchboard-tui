@@ -63,7 +63,7 @@ fn recorded_pull_back(command: &TrackedCommand) -> Option<&str> {
     {
         return None;
     }
-    // A status receipt may omit the reply. A recorded refusal is still OnRecord.
+    // A recorded refusal is also OnRecord.
     if let Some(reply) = &command.router_reply {
         let ending = reply.get("ending")?;
         if ending.get("kind")?.as_str()? != "queueChanged"
@@ -82,7 +82,23 @@ pub(crate) fn confirmed_pulled_back(command: &TrackedCommand) -> Option<(&str, &
 }
 
 pub(crate) fn confirmed_pulled_back_without_text(command: &TrackedCommand) -> Option<&str> {
-    recorded_pull_back(command).filter(|_| command.returned_text.is_none())
+    if command.kind != CommandKind::PullBack
+        || !matches!(command.lifecycle, Life::Wire(Outcome::OnRecord { .. }))
+        || command.returned_text.is_some()
+    {
+        return None;
+    }
+    let reply = command.router_reply.as_ref()?;
+    let pulled_back_submit = reply.pointer("/ending/kind").and_then(|v| v.as_str())
+        == Some("queueChanged")
+        && reply
+            .pointer("/ending/change/kind")
+            .and_then(|v| v.as_str())
+            == Some("pulledBack");
+    let ended_status = reply.get("kind").and_then(|v| v.as_str()) == Some("answered")
+        && reply.pointer("/outcome/kind").and_then(|v| v.as_str()) == Some("onRecord")
+        && reply.pointer("/outcome/standing").and_then(|v| v.as_str()) == Some("ended");
+    (pulled_back_submit || ended_status).then_some(command.command_id.as_str())
 }
 
 // Fetch, wake and manual restore compete for one claim. Drop the lock before calling the host.

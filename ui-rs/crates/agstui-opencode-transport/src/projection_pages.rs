@@ -373,7 +373,9 @@ impl SwitchboardTransport {
                 .projection
                 .publish(pending.ticket.clone(), reply)
                 .map_err(|_| refusal(502, "invalid page"))?;
-            let restart_follow = needed_fresh_cut && matches!(delta, WindowDelta::Replaced { .. });
+            let restart_follow = needed_fresh_cut
+                && !a.projection.needs_fresh_cut()
+                && matches!(delta, WindowDelta::Replaced { .. });
             let next = a.published_page(&pending.ticket, delta, cursor, resume_before, steps);
             let newer_trimmed = a.projection.newer_trimmed();
             if restart_follow {

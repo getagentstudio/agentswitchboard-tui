@@ -466,11 +466,25 @@ fn manual_restore_before_wake_claims_and_inserts_the_pull_back_once() {
 #[test]
 fn pull_back_status_without_text_notifies_once_unless_refused() {
     for (reply, notify) in [
-        (None, true),
         (
-            Some(json!({"ending":{"kind":"queueChanged","change":{"kind":"pulledBack"}}})),
+            Some(json!({"kind":"answered","outcome":{
+                "kind":"onRecord","eventNumber":12,"standing":"ended"
+            }})),
             true,
         ),
+        (
+            Some(json!({"kind":"answered","ending":{
+                "kind":"queueChanged","eventNumber":12,"change":{"kind":"pulledBack"}
+            }})),
+            true,
+        ),
+        (
+            Some(json!({"kind":"answered","outcome":{
+                "kind":"onRecord","eventNumber":12,"standing":"refused","refusal":"versionMismatch"
+            }})),
+            false,
+        ),
+        (None, false),
         (Some(json!({"ending":{"kind":"refused"}})), false),
         (Some(json!({"ending":{"kind":"beingDelivered"}})), false),
         (Some(json!({"ending":{"kind":"alreadyPlaced"}})), false),
