@@ -1,4 +1,15 @@
 use super::{run_byte_relay, verify_gateway};
+impl crate::child_exec::UiProcess for std::process::Child {
+    fn try_exited(&mut self) -> io::Result<bool> {
+        Ok(self.try_wait()?.is_some())
+    }
+    fn kill(&mut self) -> io::Result<()> {
+        self.kill()
+    }
+    fn wait_success(&mut self) -> io::Result<bool> {
+        Ok(self.wait()?.success())
+    }
+}
 mod histories {
     include!("../tests/byte_relay_hegel.rs");
 }
@@ -21,6 +32,40 @@ fn read_expected(socket: &mut UnixStream, expected: &[u8]) {
     let mut data = vec![0; expected.len()];
     socket.read_exact(&mut data).unwrap();
     assert_eq!(data, expected);
+}
+
+#[test]
+fn ui_read_retries_transient_errors_without_treating_them_as_eof() {
+    struct FirstError(Option<io::ErrorKind>);
+    impl Read for FirstError {
+        fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+            if let Some(kind) = self.0.take() {
+                return Err(kind.into());
+            }
+            b"x".as_slice().read(dst)
+        }
+    }
+    let mut byte = [0];
+    for kind in [io::ErrorKind::Interrupted, io::ErrorKind::WouldBlock] {
+        let mut source = FirstError(Some(kind));
+        assert_eq!(super::read_ui_frame(&mut source, &mut byte).unwrap(), None);
+        assert_eq!(
+            super::read_ui_frame(&mut source, &mut byte).unwrap(),
+            Some(1)
+        );
+        assert_eq!(byte, *b"x");
+    }
+    assert_eq!(
+        super::read_ui_frame(&mut io::empty(), &mut byte).unwrap(),
+        Some(0)
+    );
+    let mut failed = FirstError(Some(io::ErrorKind::BrokenPipe));
+    assert_eq!(
+        super::read_ui_frame(&mut failed, &mut byte)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::BrokenPipe
+    );
 }
 fn exchange(input: Vec<u8>, mut connect: impl FnMut() -> io::Result<OwnedFd>) -> io::Result<()> {
     let (mut ui, parent) = UnixStream::pair()?;
