@@ -122,7 +122,13 @@ test("L6 requires the expected team and all three CodeDirectory flags", () => {
   expect(() => checkSigningIdentity(signed.replace("CodeDirectory", "Other"))).toThrow("L6 signing flags");
 });
 
-for (const literal of ["FSL-1.1-MIT", "FSL-1.1-ALv2", "switchboard-cloud", "switchboard-server", "org-vault"]) {
+for (const literal of [
+  "FSL-1.1-MIT",
+  "FSL-1.1-ALv2",
+  "switchboard-cloud",
+  "switchboard-server",
+  "org-vault",
+]) {
   test(`L7 rejects ${literal} in source text`, () => {
     expect(() => checkCloud(literal, "source.rs")).toThrow("L7 commercial boundary source.rs");
   });
@@ -165,6 +171,9 @@ for (const [file, literal] of [
 }
 
 const collaborationRepo = "https://github.com/agent-collaboration/agent-collaboration";
+const reviewedRevision = "9f6111c1c085bd87b8afd4535fe37011008f3d9c";
+const otherRevision = "0".repeat(40);
+const reviewedSource = `git+${collaborationRepo}?rev=${reviewedRevision}#${reviewedRevision}`;
 const gatewayManifest = "crates/agentstudio-gateway/Cargo.toml";
 
 function rejectsCargoChange(file: string, change: (source: string) => string, issue: string) {
@@ -217,7 +226,41 @@ test("L7 rejects a stale direct entry even when the package is still locked", ()
   );
 });
 
+for (const selector of ["", 'branch = "main"', 'tag = "v1"', `rev = "${otherRevision}"`]) {
+  test(`L7 rejects a member git dependency with ${selector || "no revision"}`, () => {
+    rejectsCargoChange(
+      gatewayManifest,
+      (source) => source.replace(`, rev = "${reviewedRevision}"`, selector ? `, ${selector}` : ""),
+      "unreviewed manifest pin for collaboration-protocol",
+    );
+  });
+}
+
+test("L7 rejects a workspace dependency from a fork even with the reviewed pin", () => {
+  rejectsCargoChange(
+    "Cargo.toml",
+    (source) => source.replace(collaborationRepo, "https://github.com/evil/agent-collaboration"),
+    "unexpected source URL",
+  );
+});
+
+test("L7 rejects a split revision among the 19 root packages", () => {
+  rejectsCargoChange(
+    "Cargo.lock",
+    (source) => source.replace(reviewedSource, reviewedSource.replaceAll(reviewedRevision, otherRevision)),
+    `unreviewed revision ${otherRevision} for agent-automation`,
+  );
+});
+
 for (const file of ["Cargo.lock", "ui-rs/Cargo.lock"]) {
+  test(`L7 rejects a uniform but unreviewed revision in ${file}`, () => {
+    rejectsCargoChange(
+      file,
+      (source) => source.replaceAll(reviewedRevision, otherRevision),
+      `L7 agent-collaboration ${file}: unreviewed revision ${otherRevision}`,
+    );
+  });
+
   test(`L7 rejects a second revision of workspace-ids in ${file}`, () => {
     const revision = "a".repeat(40);
     const secondPackage = `
@@ -237,7 +280,7 @@ source = "git+${collaborationRepo}?rev=${revision}#${revision}"
     rejectsCargoChange(
       file,
       (source) =>
-        source + `\n[[package]]\nname = "fleet-signin"\nversion = "1.0.0"\nsource = "git+${collaborationRepo}"\n`,
+        source + `\n[[package]]\nname = "fleet-signin"\nversion = "1.0.0"\nsource = "${reviewedSource}"\n`,
       "unexpected [fleet-signin]",
     );
   });

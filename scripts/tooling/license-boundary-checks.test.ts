@@ -7,8 +7,11 @@ import {
   checkAgentCollaborationGitDeps,
   checkApacheBytes,
   checkCanonicalApacheLicense,
+  checkCollaborationMetadataProvenance,
   directCollaborationCrates,
+  type MetadataPackageLicense,
   resolvedCollaborationCrates,
+  resolvedCollaborationPackages,
 } from "./license-boundary-checks";
 
 const root = join(import.meta.dirname, "../..");
@@ -86,7 +89,8 @@ for (const [workspace, count, direct, resolved] of [
     expect(members).toHaveLength(count);
     const cwd = join(root, workspace);
     const paths = [...new Bun.Glob("crates/*/Cargo.toml").scanSync({ cwd, dot: true })];
-    expect(paths.sort()).toEqual(members.map((member) => join(member, "Cargo.toml")).sort());
+    const byPath = (left: string, right: string): number => left.localeCompare(right);
+    expect(paths.sort(byPath)).toEqual(members.map((member) => join(member, "Cargo.toml")).sort(byPath));
     for (const path of paths) {
       const member = Bun.TOML.parse(read(join(workspace, path))) as { package: Record<string, unknown> };
       expect(member.package.license).toEqual({ workspace: true });
@@ -115,4 +119,91 @@ git = "https://github.com/agent-collaboration/agent-collaboration"
 package = "fleet-signin"
 `;
   expect(directCollaborationCrates(manifest)).toEqual(["fleet-signin"]);
+});
+
+const pinnedRevision = "9f6111c1c085bd87b8afd4535fe37011008f3d9c";
+const gitSource = "git+https://github.com/agent-collaboration/agent-collaboration";
+const pinnedSource = `${gitSource}?rev=${pinnedRevision}#${pinnedRevision}`;
+const otherRevision = "0".repeat(40);
+
+test("L7 retains a full resolved commit even without a rev query", () => {
+  const source = `${gitSource}#${pinnedRevision}`;
+  const lock = `[[package]]
+name = "workspace-ids"
+version = "0.1.233"
+source = "${source}"`;
+  expect(resolvedCollaborationPackages(lock)).toEqual([
+    { name: "workspace-ids", version: "0.1.233", source, revision: pinnedRevision },
+  ]);
+});
+
+for (const [source, reason] of [
+  [`${gitSource}#abc`, "malformed revision"],
+  [`${gitSource}?rev=${pinnedRevision}`, "malformed revision"],
+  [`${gitSource}#${pinnedRevision.toUpperCase()}`, "malformed revision"],
+  [pinnedSource.replace("/agent-collaboration/", "/evil/"), "unexpected source URL"],
+  [`${gitSource}?rev=${otherRevision}#${pinnedRevision}`, "mismatched revision"],
+] as const) {
+  test(`L7 rejects lock source ${source}`, () => {
+    const lock = `[[package]]
+name = "workspace-ids"
+version = "0.1.233"
+source = "${source}"`;
+    expect(() => resolvedCollaborationCrates(lock)).toThrow(`${reason} for workspace-ids`);
+  });
+}
+
+describe("L7 collaboration package metadata", () => {
+  const reviewedPackage = {
+    name: "workspace-ids",
+    version: "0.1.233",
+    source: pinnedSource,
+    license: "MIT OR Apache-2.0",
+    license_file: null,
+  } satisfies MetadataPackageLicense;
+  function checkMetadata(packages: readonly MetadataPackageLicense[]): void {
+    checkCollaborationMetadataProvenance("Cargo.toml", packages, ["workspace-ids"]);
+  }
+
+  test("accepts the reviewed package alongside unrelated dependencies", () => {
+    checkMetadata([reviewedPackage, { ...reviewedPackage, name: "local", source: null, license: "MIT" }]);
+  });
+
+  for (const license of ["FSL-1.1-Apache-2.0", "MIT", "GPL-3.0", null]) {
+    test(`rejects the unreviewed license ${license}`, () => {
+      expect(() => checkMetadata([{ ...reviewedPackage, license }])).toThrow(
+        `L7 agent-collaboration Cargo.toml: unreviewed license ${license} for workspace-ids`,
+      );
+    });
+  }
+
+  test("rejects an additional license file even with the reviewed expression", () => {
+    expect(() => checkMetadata([{ ...reviewedPackage, license_file: "LICENSE-COMMERCIAL" }])).toThrow(
+      "unexpected license_file for workspace-ids",
+    );
+  });
+
+  for (const [source, reason] of [
+    [pinnedSource.replace("?", "-fork?"), "unexpected source URL"],
+    [pinnedSource.replaceAll(pinnedRevision, otherRevision), "unreviewed revision"],
+    [pinnedSource.replace(pinnedRevision, otherRevision), "mismatched revision"],
+  ] as const) {
+    test(`rejects metadata with ${reason}`, () => {
+      expect(() => checkMetadata([{ ...reviewedPackage, source }])).toThrow(reason);
+    });
+  }
+
+  test("rejects a missing collaboration package", () => {
+    expect(() => checkMetadata([])).toThrow("stale [workspace-ids]");
+  });
+
+  test("rejects an extra collaboration package", () => {
+    expect(() => checkMetadata([reviewedPackage, { ...reviewedPackage, name: "fleet-signin" }])).toThrow(
+      "unexpected [fleet-signin]",
+    );
+  });
+
+  test("rejects duplicate package names", () => {
+    expect(() => checkMetadata([reviewedPackage, reviewedPackage])).toThrow("duplicate [workspace-ids]");
+  });
 });
