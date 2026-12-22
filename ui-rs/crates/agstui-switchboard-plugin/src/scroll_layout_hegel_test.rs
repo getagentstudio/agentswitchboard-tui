@@ -37,19 +37,32 @@ fn scroll_history(case: TestCase, reach: &mut ReachTracker) {
         .collect::<String>();
     let suffix = pattern.chars().cycle().take(length).collect::<String>();
     let url = format!("https://example.org/{suffix}");
-    let mut expected = Vec::new();
+
     let mut raw = String::new();
     for n in 0..count {
-        let row = format!("item-{seed:x}-{n}");
+        let row = format!("item {seed:x}-{n}");
         raw.push_str(&format!("\x1b[31m{row}\x1b[0m\u{202e}\x1b]0;hidden\x07\n"));
-        expected.push(row);
     }
     raw.push_str(&format!("\u{2066}{url}\u{2069}\x1b]0;hidden\x1b\\"));
-    expected.extend(
-        url.as_bytes()
-            .chunks(width)
-            .map(|chunk| std::str::from_utf8(chunk).unwrap().to_owned()),
-    );
+    let safe = agstui_projection::SanitizedText::escape_controls(&raw);
+    // Generated visible text is ASCII. A word that fits moves to the next
+    // row intact, while a longer token fills all remaining cells first.
+    let mut expected = Vec::new();
+    for paragraph in safe.as_str().split('\n') {
+        let mut line = String::new();
+        for token in paragraph.split_inclusive(' ') {
+            let word = token.trim_end().len();
+            if word <= width && word + line.len() > width {
+                expected.push(std::mem::take(&mut line));
+            }
+            line.push_str(token);
+            while line.len() > width {
+                let rest = line.split_off(width);
+                expected.push(std::mem::replace(&mut line, rest));
+            }
+        }
+        expected.push(line);
+    }
     let item = if question {
         json!({"kind":"providerQuestion","requestId":"Q","prompt":raw,
                 "fields":[{"kind":"text","fieldId":1,"label":"Name","required":true}]})
@@ -67,26 +80,26 @@ fn scroll_history(case: TestCase, reach: &mut ReachTracker) {
     // Three rows for the frame, one heading, three actions and a close row.
     let page = usize::from(rows) - 3 - 5;
     let last = expected.len().saturating_sub(page);
-    let check =
-        |offset: usize| {
-            let tree = fixture.view(NAME, (cols, rows));
-            let children = tree.children();
-            assert_eq!(text(children.last().unwrap()), "Esc close");
-            assert!(
-                !text(&tree).chars().any(|c| c.is_control()
+    let check = |offset: usize| {
+        let tree = fixture.view(NAME, (cols, rows));
+        let children = tree.children();
+        assert_eq!(text(children.last().unwrap()), "Esc close");
+        assert!(
+            text(&tree).is_ascii()
+                && !text(&tree).chars().any(|c| c.is_control()
                     || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-            );
-            let actual = children
-                .iter()
-                .filter(|node| node.id().unwrap().starts_with("line-"))
-                .map(text)
-                .collect::<Vec<_>>();
-            assert_eq!(
-                actual,
-                expected[offset..(offset + page).min(expected.len())]
-            );
-            actual
-        };
+        );
+        let actual = children
+            .iter()
+            .filter(|node| node.id().unwrap().starts_with("line-"))
+            .map(text)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual,
+            expected[offset..(offset + page).min(expected.len())]
+        );
+        actual
+    };
     let mut all = check(0);
     let mut offset = 0;
     while offset < last {
@@ -96,6 +109,10 @@ fn scroll_history(case: TestCase, reach: &mut ReachTracker) {
         offset = next;
     }
     assert_eq!(all, expected);
+    let mut rendered = all.iter().flat_map(|row| row.chars());
+    for ch in raw.chars().filter(|ch| ch.is_ascii() && !ch.is_control()) {
+        assert!(rendered.any(|value| value == ch));
+    }
     if url.len() > width {
         reach.mark("wrapped");
     }

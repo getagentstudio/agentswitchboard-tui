@@ -7,13 +7,15 @@ use agentstudio_link_quiche::TokioLinkClock;
 use serde_json::{Value, json};
 use std::path::Path;
 
-const FORBIDDEN_ENV: [&str; 6] = [
+const FORBIDDEN_ENV: [&str; 8] = [
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
     "SSLKEYLOGFILE",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
+    "https_proxy",
+    "ssl_cert_file",
 ];
 
 async fn assert_refused(mut process: RunningProcess, guard: &TokioLinkClock, reason: &str) {

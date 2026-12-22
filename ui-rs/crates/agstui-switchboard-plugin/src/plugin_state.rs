@@ -48,6 +48,7 @@ pub enum PluginAction {
 pub struct ActiveSession {
     pub target: SessionRef,
     pub approvals: Option<ApprovalSlot>,
+    pub approvals_fenced: bool,
     pub pending: Vec<PendingDecision>,
     pub commands: Vec<TrackedCommand>,
     pub waiting_prompts: Vec<WaitingPromptSummary>,
@@ -90,6 +91,7 @@ impl ScreenSnapshot {
             .map(|target| ActiveSession {
                 target: target.clone(),
                 approvals: core.approvals(target).cloned(),
+                approvals_fenced: true,
                 pending: core
                     .pending_decisions()
                     .values()
@@ -128,6 +130,7 @@ impl ScreenSnapshot {
                 active.waiting_prompts.clear();
                 active.queue_paused = None;
             }
+            active.approvals_fenced = projection.approvals_fenced();
             active.newer_trimmed = projection.newer_trimmed();
         }
     }
@@ -227,7 +230,7 @@ impl SwitchboardPluginState {
             Reply::Invalid { reason }
             | Reply::OperationConflict { reason }
             | Reply::NotVisible { reason } => {
-                let safe = agstui_projection::SanitizedText::sanitize(reason);
+                let safe = agstui_projection::SanitizedText::escape_controls(reason);
                 ui.refusals
                     .insert(key, format!("Decision refused: {}", safe.as_str()));
             }

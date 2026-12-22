@@ -278,9 +278,10 @@ fn check_tree(dir: &Path, launcher: bool) -> Check {
 fn check_sources(files: &[String], launcher: bool) -> Check {
     // Structure governs thinness. Line caps are engineering sanity checks only.
     // They grant no feature budget and never trigger owner escalation.
-    // The 390 lines cover only OS peer verification, FD 3 handoff and adoption
+    // D171-SYN-11 relay isolation and HUP handling plus D171-SYN-14 environment refusal
+    // bring the launcher to 390 lines. The peer-auth lines cover only OS peer verification, FD 3 handoff and adoption
     // (adopt_fd3_socket), and planned SEC-OPUS-01 suspended-spawn verification.
-    let (max_files, max_lines) = if launcher { (3, 350) } else { (2, 390) };
+    let (max_files, max_lines) = if launcher { (3, 390) } else { (2, 390) };
     let lines: usize = files.iter().map(|s| s.lines().count()).sum();
     if files.is_empty() || files.len() > max_files || lines > max_lines {
         return Err(format!(
@@ -440,7 +441,7 @@ fn manifest_rejects_each_escape() {
 }
 #[test]
 fn physical_limits_and_forbidden_tokens() {
-    for (launcher, count, lines) in [(true, 3, 350), (false, 2, 390)] {
+    for (launcher, count, lines) in [(true, 3, 390), (false, 2, 390)] {
         let mut sources = vec![String::new(); count];
         sources[0] = "\n".repeat(lines);
         check_sources(&sources, launcher).unwrap();

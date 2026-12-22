@@ -29,6 +29,7 @@ const REQUIRED: &[&str] = &[
     "status answered",
     "late failure",
     "detach",
+    "detach evicts approvals",
     "range",
     "duplicate range",
     "range failure",
@@ -324,6 +325,11 @@ fn commands(
         "detach after settlement"
     };
     let detach = Step::new(E::SessionDetached { target: target() }, label, move |m| {
+        if let Some(slot) = &mut m.approvals {
+            slot.latest_generation += 1;
+            slot.state = crate::ApprovalListState::Unknown;
+            m.extra_label = Some("detach evicts approvals");
+        }
         m.commands.get_mut("i").unwrap().detached_reconciling = true;
         if detach_first {
             m.commands.get_mut("p").unwrap().detached_reconciling = true;
@@ -461,6 +467,9 @@ fn interleaved_calls_match_the_model_after_every_event() {
             let step = queues[selected].pop_front().unwrap();
             let label = step.run(&mut model, &mut core);
             reach.mark(label);
+            if let Some(extra) = model.extra_label.take() {
+                reach.mark(extra);
+            }
             if label == "status answered" {
                 status_counts[status_index] += 1;
             }

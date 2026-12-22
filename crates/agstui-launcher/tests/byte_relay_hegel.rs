@@ -13,6 +13,7 @@ use std::time::Duration;
 const WATCHDOG: Duration = Duration::from_secs(5);
 const LABELS: &[&str] = &[
     "open",
+    "connect error",
     "data",
     "half-close",
     "reset",
@@ -56,10 +57,15 @@ fn history(case: TestCase, reach: &mut ReachTracker) {
     let (connect, connections) = mpsc::channel();
     let seconds = Arc::new(AtomicU64::new(0));
     let clock = seconds.clone();
+    let reject=Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_next=reject.clone();
     let worker = std::thread::spawn(move || {
         run_byte_relay(
             parent,
             || {
+                if fail_next.swap(false,Ordering::SeqCst) {
+                    return Err(ErrorKind::ConnectionRefused.into());
+                }
                 let (fd, peer) = UnixStream::pair()?;
                 connect.send(peer).map_err(Error::other)?;
                 Ok(fd.into())
@@ -76,7 +82,16 @@ fn history(case: TestCase, reach: &mut ReachTracker) {
     let mut reset_peers = Vec::new();
     let mut observed = Vec::new();
     for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(24)) {
-        let action = case.draw(gs::integers::<u8>().max_value(6));
+        let action = case.draw(gs::integers::<u8>().max_value(7));
+        if action==7 && !active.is_empty() && active.len()<8 {
+            high+=1;
+            reject.store(true,Ordering::SeqCst);
+            ui.write_all(&frame(high,1,&[])).unwrap();
+            read_expected(&mut ui,&frame(high,4,&[]));
+            retired.push(high);
+            observed.push("connect error");
+            continue;
+        }
         if active.is_empty() || (action == 0 && active.len() < 8) {
             high += case.draw(gs::integers::<u32>().min_value(1).max_value(3));
             active.push(open(&mut ui, &connections, high));

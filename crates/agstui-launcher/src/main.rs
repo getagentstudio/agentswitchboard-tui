@@ -55,7 +55,8 @@ fn launch() -> Checked<()> {
     child_exec::spawn_ui_and_relay(args, || start.elapsed()).map_err(|_| "launch or relay failed")
 }
 fn forbidden_env(lookup: impl Fn(&str) -> bool) -> Checked<()> {
-    let keys = "SSL_CERT_FILE SSL_CERT_DIR SSLKEYLOGFILE HTTP_PROXY HTTPS_PROXY ALL_PROXY";
+    let keys = "SSL_CERT_FILE SSL_CERT_DIR SSLKEYLOGFILE HTTP_PROXY HTTPS_PROXY ALL_PROXY \
+                ssl_cert_file ssl_cert_dir sslkeylogfile http_proxy https_proxy all_proxy";
     keys.split_ascii_whitespace()
         .find(|key| lookup(key))
         .map_or(Ok(()), Err)

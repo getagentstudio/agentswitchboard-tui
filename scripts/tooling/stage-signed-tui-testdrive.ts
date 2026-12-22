@@ -27,7 +27,7 @@ import {
 } from "../verification/tui/signed-binary-gate.ts";
 import { findDeveloperIdHash } from "../verification/tui/stage1-signing.ts";
 import { digest } from "./build-opentui-novideo.ts";
-import { checkAppleSystemLibs, checkSigningIdentity } from "./verify-release-licenses.ts";
+import { checkAppleSystemLibs, checkBinaryNoVideoSymbols, checkSigningIdentity, verifyNative } from "./verify-release-licenses.ts";
 
 const usage = `Usage: bun scripts/tooling/stage-signed-tui-testdrive.ts --out <absolute-dir> [--verify-only]
        bun scripts/tooling/stage-signed-tui-testdrive.ts --help
@@ -128,17 +128,27 @@ function inspectBinary(directory: string, name: BinaryName): BinaryEvidence {
   assert(cdhash, `missing CDHash on ${name}`);
   assertEmptyEntitlements(path);
   checkAppleSystemLibs(path, command("otool", ["-L", path]).stdout);
+  if (name === "agstui-ui") {
+    // ld64 marks _otv_open local in release builds. Inspect local symbols as well as globals.
+    checkBinaryNoVideoSymbols(command("nm", [path], { maxBuffer: 64 * 1024 * 1024 }).stdout);
+  }
   if (name === "agstui") assert(stat.size <= launcherLimit, "launcher exceeds 1.5 MiB");
   return { path, identifier, cdhash, bytes: stat.size, sha256: digest(path, "sha256"), entitlements: [] };
 }
 
+export function validateOpenTuiDir(
+  dir: string | undefined,
+  verify: (directory: string) => unknown = verifyNative,
+): string {
+  assert(dir && isAbsolute(dir), "set an absolute OPENTUI_LIB_DIR");
+  verify(dir);
+  return dir;
+}
+
 function buildStage(directory: string): readonly BinaryEvidence[] {
+  validateOpenTuiDir(process.env.OPENTUI_LIB_DIR);
   const identity = findDeveloperIdHash();
   assert(identity, "Developer ID Application 974QD84WVC required");
-  assert(
-    process.env.OPENTUI_LIB_DIR && isAbsolute(process.env.OPENTUI_LIB_DIR),
-    "set an absolute OPENTUI_LIB_DIR",
-  );
 
   const signRelease = (name: BinaryName): BinaryEvidence => {
     const path = join(directory, name);

@@ -12,13 +12,13 @@ export const relayId = "dev.shravansunder.test.agstui-relay";
 export function command(
   program: string,
   args: string[],
-  options: { input?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { input?: string; env?: NodeJS.ProcessEnv; maxBuffer?: number } = {},
 ): { stdout: string; stderr: string } {
   const run = spawnSync(program, args, {
     ...options,
     encoding: "utf8",
     timeout: 900000,
-    maxBuffer: 8 * 1024 * 1024,
+    maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
   });
   if (run.error || run.status !== 0)
     throw new Error(program + " failed (" + run.status + "): " + run.stderr.slice(-1200));

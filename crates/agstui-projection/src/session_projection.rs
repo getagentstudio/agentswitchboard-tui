@@ -40,6 +40,7 @@ pub struct SessionProjection {
     queue_paused: Option<QueuePauseReason>,
     running_turn_id: Option<String>,
     needs_fresh_cut: bool,
+    observation_lost: bool,
     revoked: bool,
 }
 
@@ -70,6 +71,7 @@ impl SessionProjection {
             queue_paused: None,
             running_turn_id: None,
             needs_fresh_cut: false,
+            observation_lost: false,
             revoked: false,
         };
         let (ticket, args) = projection.refresh_newest();
@@ -116,6 +118,12 @@ impl SessionProjection {
     }
     pub fn needs_fresh_cut(&self) -> bool {
         self.needs_fresh_cut
+    }
+    pub fn observation_lost(&self) -> bool {
+        self.observation_lost
+    }
+    pub fn approvals_fenced(&self) -> bool {
+        self.revoked || self.needs_fresh_cut || self.as_of.is_none() || self.observation_lost
     }
     pub fn revoked(&self) -> bool {
         self.revoked
@@ -382,6 +390,7 @@ impl SessionProjection {
             self.resync(reason);
         } else {
             self.needs_fresh_cut = false;
+            self.observation_lost = false;
         }
         Ok(WindowDelta::Replaced {
             as_of: page.as_of,
@@ -554,8 +563,13 @@ impl SessionProjection {
                 self.window = RetainedWindow::default();
                 StreamEndAction::RevokedCleared
             }
-            EndReason::Lost => StreamEndAction::LinkLost,
-            EndReason::Completed | EndReason::Cancelled | EndReason::Closed | EndReason::Stop => {
+            EndReason::Lost => {
+                self.observation_lost = true;
+                StreamEndAction::LinkLost
+            }
+            EndReason::Completed => StreamEndAction::Stopped,
+            EndReason::Cancelled | EndReason::Closed | EndReason::Stop => {
+                self.observation_lost = true;
                 StreamEndAction::Stopped
             }
         };

@@ -398,7 +398,9 @@ fn invalid_reply_reopens_question_for_correction() {
     );
     let frame = text(&fixture.view(NAME, (48, 12)));
     assert!(
-        frame.contains("name taken") && !frame.contains('\x1b') && frame.contains("Tab edit #1")
+        frame.contains(r"\x1b[31mname taken")
+            && !frame.contains('\x1b')
+            && frame.contains("Tab edit #1")
     );
     fixture.key(NAME, "enter");
     assert!(fixture.actions.try_recv().is_err());
@@ -411,3 +413,28 @@ fn invalid_reply_reopens_question_for_correction() {
         json!([{"fieldId":1,"value":{"kind":"text","value":"new"}}])
     );
 }
+
+#[test]
+fn terminal_sequences_never_conceal_approval_payloads() {
+    let mut offer = approval(true);
+    let Offer::ProviderApproval {
+        title,
+        subject,
+        description,
+        ..
+    } = &mut offer
+    else {
+        panic!("expected provider approval fixture")
+    };
+    *title = "# \x1b]foo\nrm -rf ~\n# \x07ok".into();
+    *subject = Some("echo \"hi \x1b]\"; rm -rf ~ # \x07".into());
+    *description = Some("\u{202e}\u{200b}\u{fe0f}\u{3164}\u{e0041}".into());
+    let frame = text(&fixture_for(offer).view(NAME, (120, 36)));
+    assert!(frame.contains(r"# \x1b]foorm -rf ~# \x07ok"));
+    assert!(frame.contains("echo \"hi \\x1b]\"; rm -rf ~ # \\x07"));
+    assert!(frame.contains(r"\u{202e}\u{200b}\u{fe0f}\u{3164}\u{e0041}"));
+    assert!(frame.is_ascii() && !frame.chars().any(char::is_control));
+}
+
+#[path = "approval_fences_test.rs"]
+mod fences;

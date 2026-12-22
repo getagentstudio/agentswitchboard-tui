@@ -576,3 +576,6 @@ async fn one_decision_keeps_its_operation_id_across_timeout_and_cancellation() {
     assert_eq!(attempts.len(), 3);
     assert!(attempts.iter().all(|args| args == &attempts[0]));
 }
+
+#[path = "approval_fences_test.rs"]
+mod approval_fences;

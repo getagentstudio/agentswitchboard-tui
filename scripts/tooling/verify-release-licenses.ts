@@ -183,14 +183,16 @@ export function checkSigningIdentity(details: string) {
   );
 }
 
-function verifyNative(directory: string, binary?: string, map?: string) {
+export function checkBinaryNoVideoSymbols(symbols: string): void {
+  requireGate(/(?:^|\s)_otv_open$/m.test(symbols) && !hasVideoSymbols(symbols), "L4 final binary video symbols");
+}
+
+export function verifyNative(directory: string, binary?: string, map?: string): ReturnType<typeof archiveReceipt> {
+  const recorded: unknown = JSON.parse(read(join(directory, "opentui-novideo-receipt.json")));
   const archive = join(directory, "libopentui.a");
   checkArchive(digest(archive, "sha256"), run(["ar", "-t", archive]), run(["nm", archive]));
   const receipt = archiveReceipt(directory);
-  requireGate(
-    isDeepStrictEqual(receipt, JSON.parse(read(join(directory, "opentui-novideo-receipt.json")))),
-    "L3 receipt mismatch",
-  );
+  requireGate(isDeepStrictEqual(receipt, recorded), "L3 receipt mismatch");
   if (binary && map) {
     assertAppleSystemLibs(binary);
     const linked = read(map);

@@ -25,6 +25,7 @@ pub fn active() -> ActiveSession {
     ActiveSession {
         target,
         approvals: None,
+        approvals_fenced: false,
         pending: vec![],
         commands: vec![],
         waiting_prompts: vec![],

@@ -209,3 +209,71 @@ fn trimmed_window_offers_live_tail_reload() {
         matches!(fixture.actions.try_recv(), Ok(PluginAction::JumpLatest(target)) if target == active().target)
     );
 }
+
+use opencode_plugin_abi::{
+    Action, Attention, ComposerEdit, Dialog, Fetch, Host, Read, RequestId, Rgba, Route, ThemeMode,
+    Toast,
+};
+#[derive(Default)]
+struct RestoreHost(std::cell::RefCell<Option<ComposerEdit>>);
+
+impl Read for RestoreHost {
+    fn theme_mode(&self) -> ThemeMode {
+        ThemeMode::Dark
+    }
+    fn color(&self, _: &str) -> Option<Rgba> {
+        None
+    }
+}
+
+impl Host for RestoreHost {
+    fn edit_composer(&self, edit: ComposerEdit) {
+        self.0.replace(Some(edit));
+    }
+    fn storage_set(&self, _: &str, _: serde_json::Value) {
+        panic!("unexpected storage")
+    }
+    fn dispatch(&self, _: &str, _: Option<&str>) {
+        panic!("unexpected command")
+    }
+    fn toast(&self, _: Toast) {
+        panic!("unexpected toast")
+    }
+    fn attention(&self, _: Attention) {
+        panic!("unexpected attention")
+    }
+    fn open_route(&self, _: &str) {
+        panic!("unexpected route")
+    }
+    fn navigate(&self, _: Route) {
+        panic!("unexpected navigation")
+    }
+    fn try_fetch(&self, _: Fetch) -> Result<RequestId, String> {
+        Err("unexpected fetch".into())
+    }
+    fn dialog(&self, _: Dialog) {
+        panic!("unexpected dialog")
+    }
+    fn copy(&self, _: &str, _: Option<Action>) {
+        panic!("unexpected copy")
+    }
+}
+
+#[test]
+fn prompt_restore_sets_only_terminal_safe_text() {
+    let mut session = active();
+    let mut prompt = command(Life::Wire(Outcome::OnRecord { receipt: 4 }));
+    prompt.router_reply = Some(json!({"ending":{"kind":"refused"}}));
+    prompt.returned_text = Some("safe\x1b[31m\x1b]osc\nline2\u{200b}\u{e0041}".into());
+    session.commands.push(prompt);
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(session),
+        ..Default::default()
+    });
+    let host = RestoreHost::default();
+    assert_eq!(
+        super::activate(&host, fixture.handle.state(), RESTORE),
+        Handled::Consume
+    );
+    assert!(matches!(host.0.take(),Some(ComposerEdit::Set{text}) if text=="safe\nline2"));
+}

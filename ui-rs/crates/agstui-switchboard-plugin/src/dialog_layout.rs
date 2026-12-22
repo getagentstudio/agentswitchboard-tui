@@ -68,7 +68,14 @@ impl<'a> Grid<'a> {
     }
 
     pub fn wrap(self, text: &str) -> Vec<String> {
-        let safe = SanitizedText::sanitize(text);
+        self.wrap_sanitized(SanitizedText::sanitize(text))
+    }
+
+    pub fn wrap_literal(self, text: &str) -> Vec<String> {
+        self.wrap_sanitized(SanitizedText::escape_controls(text))
+    }
+
+    fn wrap_sanitized(self, safe: SanitizedText) -> Vec<String> {
         let mut lines = Vec::new();
         for paragraph in safe.as_str().split('\n') {
             let mut line = String::new();

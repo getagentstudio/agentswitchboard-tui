@@ -336,3 +336,144 @@ fn rust_fd3_client_survives_crossed_frames_then_rejects_future_id() {
             .success()
     );
 }
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+const WATCHDOG: Duration = Duration::from_secs(5);
+
+fn expect_isolated_reset(first: io::Result<OwnedFd>, trigger: Vec<u8>) {
+    let (mut ui, parent) = UnixStream::pair().unwrap();
+    let (mut peer, good) = UnixStream::pair().unwrap();
+    ui.set_read_timeout(Some(WATCHDOG)).unwrap();
+    peer.set_read_timeout(Some(WATCHDOG)).unwrap();
+    let worker = thread::spawn(move || {
+        let mut sockets = [first, Ok(good.into())].into_iter();
+        run_byte_relay(
+            parent,
+            || sockets.next().unwrap(),
+            || Duration::ZERO,
+            || Ok(false),
+        )
+    });
+    ui.write_all(&[frame(1, 1, &[]), frame(2, 1, &[]), trigger].concat())
+        .unwrap();
+    read_expected(&mut ui, &frame(1, 4, &[]));
+    ui.write_all(&frame(1, 2, b"late")).unwrap();
+    ui.write_all(&frame(2, 2, b"healthy")).unwrap();
+    read_expected(&mut peer, b"healthy");
+    peer.write_all(b"ok").unwrap();
+    read_expected(&mut ui, &frame(2, 2, b"ok"));
+    drop(peer);
+    read_expected(&mut ui, &frame(2, 3, &[]));
+    drop(ui);
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
+fn connection_refusal_resets_only_the_failed_stream() {
+    expect_isolated_reset(Err(io::ErrorKind::ConnectionRefused.into()), vec![]);
+}
+
+#[test]
+fn upstream_write_failure_resets_only_the_failed_stream() {
+    let (socket, _peer) = UnixStream::pair().unwrap();
+    socket.shutdown(std::net::Shutdown::Write).unwrap();
+    expect_isolated_reset(Ok(socket.into()), frame(1, 2, b"broken"));
+}
+
+#[test]
+fn upstream_read_reset_keeps_the_other_stream_alive() {
+    // TCP's abortive close deterministically produces a read error rather than Unix EOF.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let socket = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (peer, _) = listener.accept().unwrap();
+    rustix::net::sockopt::set_socket_linger(&peer, Some(Duration::ZERO)).unwrap();
+    drop(peer);
+    expect_isolated_reset(Ok(socket.into()), vec![]);
+}
+
+#[test]
+fn upstream_shutdown_failure_resets_only_the_failed_stream() {
+    // A pipe read end with an open write end stays quiet under poll(POLLIN) and fails
+    // shutdown(SHUT_WR) with ENOTSOCK on both Linux and macOS.
+    let (read_end, write_end) = io::pipe().unwrap();
+    expect_isolated_reset(Ok(read_end.into()), frame(1, 3, &[]));
+    drop(write_end);
+}
+
+fn close_with_blocked_writer(queue_reply: bool) {
+    let (mut ui, parent) = UnixStream::pair().unwrap();
+    let (mut upstream, mut drain) = UnixStream::pair().unwrap();
+    let (second, mut reply) = UnixStream::pair().unwrap();
+    upstream.set_nonblocking(true).unwrap();
+    let mut filled = 0;
+    loop {
+        match upstream.write(&[0; 16384]) {
+            Ok(0) => panic!("empty write"),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    ui.write_all(&[frame(1, 1, &[]), frame(2, 1, &[]), frame(1, 2, b"payload")].concat())
+        .unwrap();
+    drop(ui);
+    let (signal, ready) = mpsc::channel();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let worker = thread::spawn(move || {
+        let mut sockets = [upstream, second].into_iter();
+        run_byte_relay(
+            parent,
+            || Ok(sockets.next().unwrap().into()),
+            || Duration::ZERO,
+            || {
+                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 2 {
+                    signal.send(()).unwrap();
+                }
+                if n >= 64 {
+                    return Err(io::Error::other("spin"));
+                }
+                Ok(false)
+            },
+        )
+    });
+    ready.recv_timeout(WATCHDOG).unwrap();
+    if queue_reply {
+        // Only the second socket can make progress. Its reply queues output
+        // before the relay polls the closed UI for writability.
+        reply.write_all(b"reply").unwrap();
+        assert_eq!(
+            worker.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    } else {
+        drain.set_read_timeout(Some(WATCHDOG)).unwrap();
+        let mut bytes = Vec::new();
+        drain.read_to_end(&mut bytes).unwrap();
+        worker.join().unwrap().unwrap();
+        assert_eq!(&bytes[filled..], b"payload");
+    }
+    assert!(calls.load(Ordering::SeqCst) < 64);
+}
+
+#[test]
+fn closed_ui_does_not_spin_while_only_upstream_is_writable() {
+    // Case A guards POSIX/Linux polling where POLLHUP can arrive with no
+    // requested events. On Darwin the unconditional UI poll mutant also passed.
+    close_with_blocked_writer(false);
+}
+
+#[test]
+fn closed_ui_with_queued_output_reports_broken_pipe_without_spinning() {
+    // Case B exercises Darwin's POLLHUP without POLLOUT. The POLLOUT-only
+    // mutant hit the spin tripwire instead of returning BrokenPipe.
+    close_with_blocked_writer(true);
+}
