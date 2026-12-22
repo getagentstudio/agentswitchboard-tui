@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { opencodeCommit } from "./generate-release-notices";
+import { checkCanonicalApacheLicense } from "./license-boundary-checks";
 
 const repoRoot = join(import.meta.dirname, "../..");
 const cla = "CLA.md";
@@ -30,8 +31,7 @@ I have read and agree to the [Contributor License Agreement](/CLA.md). I underst
      Keeping it intact constitutes your agreement. -->`;
 
 const secCodeException = "The OS exception covers only the SHA-256 CDHash format SecCode supplies.";
-// DEL-LC-1 guards the pre-license state until DEL-LC-2 stamps repository and package licenses.
-const prematureLicense = /FSL-1\.1-ALv2/i;
+const commercialLicense = /\bFSL[-\d]/i;
 const privatePatterns = [
   /\/(?:Users|home)\//i,
   /[A-Za-z]:\\Users\\/i,
@@ -71,9 +71,9 @@ function checkManifest(source: string): string[] {
   if (!("private" in manifest) || manifest.private !== true) issues.push("package must be private");
   if (!("author" in manifest) || manifest.author !== author) issues.push("incorrect author");
   if ("publishConfig" in manifest) issues.push("unexpected publishConfig");
-  // DEL-LC-2 replaces this DEL-LC-1 absence check with the required package license.
-  if ("license" in manifest) issues.push("unexpected license");
-  if (prematureLicense.test(source)) issues.push("premature license");
+  if (!("license" in manifest) || manifest.license !== "Apache-2.0")
+    issues.push("expected Apache-2.0 license");
+  if (commercialLicense.test(source)) issues.push("unexpected FSL license");
   return issues;
 }
 
@@ -110,7 +110,7 @@ ${patentGrant}
       for (const target of [cla, notices]) {
         if (!source.includes(`](${target})`)) issues.push(`missing link to ${target}`);
       }
-      if (prematureLicense.test(source)) issues.push("premature license");
+      if (commercialLicense.test(source)) issues.push("unexpected FSL license");
       break;
     case notices:
       if (!source.includes("## OpenCode")) issues.push("missing OpenCode");
@@ -200,8 +200,8 @@ describe("contribution terms", () => {
     });
   }
 
-  test("rejects a premature license claim", () => {
-    rejectsChange(contributing, (source) => source + "FSL-1.1-ALv2", "premature license");
+  test("rejects an FSL license claim", () => {
+    rejectsChange(contributing, (source) => source + "FSL-1.1-ALv2", "unexpected FSL license");
   });
 });
 
@@ -267,8 +267,7 @@ for (const path of manifests) {
       ["private", false, "package must be private"],
       ["author", "Example", "incorrect author"],
       ["publishConfig", {}, "unexpected publishConfig"],
-      ["license", "MIT", "unexpected license"],
-      ["description", "FSL-1.1-ALv2", "premature license"],
+      ["description", "FSL-1.1-ALv2", "unexpected FSL license"],
     ] as const) {
       test(`rejects a change to ${field}`, () => {
         rejectsChange(
@@ -280,6 +279,15 @@ for (const path of manifests) {
             return JSON.stringify({ ...original, [field]: value }, null, 2) + "\n";
           },
           issue,
+        );
+      });
+    }
+    for (const license of [undefined, "MIT", "MIT OR Apache-2.0", "FSL-1.1-ALv2"]) {
+      test(`rejects ${license ?? "a missing license"}`, () => {
+        rejectsChange(
+          path,
+          (source) => JSON.stringify({ ...JSON.parse(source), license }, null, 2) + "\n",
+          "expected Apache-2.0 license",
         );
       });
     }
@@ -309,5 +317,6 @@ describe("signing rubric", () => {
 });
 
 test("repository license hygiene", () => {
+  checkCanonicalApacheLicense(repoRoot);
   expect(checkLicenseHygiene(repoRoot)).toEqual([]);
 });

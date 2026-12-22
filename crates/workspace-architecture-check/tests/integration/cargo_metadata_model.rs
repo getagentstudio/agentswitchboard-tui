@@ -18,6 +18,10 @@ pub struct CargoPackage {
     pub targets: Vec<CargoTarget>,
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub license_file: Option<String>,
     pub manifest_path: PathBuf,
     #[serde(default)]
     pub features: std::collections::BTreeMap<String, Vec<String>>,

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, lstatSync } from "node:fs";
+import { readFileSync, readdirSync, lstatSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { archiveReceipt, digest, nativeNotices, run, stockDigest } from "./build-opentui-novideo";
@@ -12,6 +12,7 @@ import {
   selections,
   target,
 } from "./generate-release-notices";
+import { checkAgentCollaborationGitDeps, checkCanonicalApacheLicense } from "./license-boundary-checks";
 
 const hcl = "fad991865fee927dd1de5e172fb3f08ac674d914";
 const manifestPath = "licenses/distribution-manifest.json";
@@ -36,12 +37,20 @@ export function checkLicense(name: string, version: string, license: string | nu
   )
     return;
   if (name === "self_cell" && version === "1.3.0" && license === "Apache-2.0 OR GPL-2.0-only") return;
-  requireGate(!!license && !/\b(?:A|L)?GPL[-\d]/i.test(license), "L2 unapproved license " + name);
+  requireGate(
+    !!license && !/\b(?:A|L)?GPL[-\d]/i.test(license) && !/\bFSL[-\d]/i.test(license),
+    "L2 unapproved license " + name,
+  );
+}
+export function checkFirstPartyLicense(name: string, license: string | null, licenseFile: string | null) {
+  requireGate(license === "Apache-2.0" && !licenseFile, "L5 first-party license " + name);
 }
 export function checkOpenCode(notice: string) {
   requireGate(notice.includes(opencodeCommit) && !notice.includes("521ceac004e5"), "L5 stale OpenCode pin");
 }
 function checkPolicy() {
+  checkCanonicalApacheLicense(process.cwd());
+  checkAgentCollaborationGitDeps(process.cwd());
   const rootTree = run([
     cargo,
     "tree",
@@ -71,33 +80,41 @@ function checkPolicy() {
   );
   for (const manifest of ["Cargo.toml", "ui-rs/Cargo.toml"]) {
     const metadata: {
+      workspace_members: string[];
       packages: {
+        id: string;
         name: string;
         version: string;
         source: string | null;
         manifest_path: string;
         license: string | null;
+        license_file: string | null;
         dependencies: { name: string }[];
       }[];
     } = JSON.parse(
       run([cargo, "metadata", "--manifest-path", manifest, "--format-version", "1", "--locked"]),
     );
+    const workspaceMembers = new Set(metadata.workspace_members);
     for (const pkg of metadata.packages) {
       if (pkg.source) checkLicense(pkg.name, pkg.version, pkg.license);
-      else if (!pkg.manifest_path.startsWith(resolve("vendors") + "/"))
+      const member = workspaceMembers.has(pkg.id);
+      if (member) checkFirstPartyLicense(pkg.name, pkg.license, pkg.license_file);
+      if (member || (!pkg.source && !pkg.manifest_path.startsWith(resolve("vendors") + "/")))
         requireGate(!pkg.dependencies.some((d) => d.name === "ring"), "L1 direct ring " + pkg.name);
     }
   }
   for (const dir of ["crates", "ui-rs/crates"]) {
-    for (const file of new Bun.Glob("**/*.{rs,toml}").scanSync({ cwd: dir })) {
-      const source = read(join(dir, file));
+    for (const relative of new Bun.Glob("**/*.{rs,toml}").scanSync({ cwd: dir, dot: true })) {
+      const file = join(dir, relative);
+      const source = read(file);
       if (file.endsWith(".rs"))
         requireGate(!/\bring\s*::|\buse\s+ring\b/.test(source), "L1 direct ring " + file);
-      if (dir.startsWith("ui-rs")) checkCloud(source, file);
+      if (!file.endsWith("_test.rs") && !file.startsWith("crates/workspace-architecture-check/tests/"))
+        checkCloud(source, file);
     }
   }
-  checkCloud(read("ui-rs/Cargo.toml"), "workspace");
-  checkCloud(read("ui-rs/Cargo.lock"), "lock");
+  for (const file of ["Cargo.toml", "Cargo.lock", "ui-rs/Cargo.toml", "ui-rs/Cargo.lock"])
+    checkCloud(read(file), file);
   checkPins(read("ui-rs/Cargo.lock"));
   requireGate(!read("Cargo.lock").includes('name = "tree-sitter-hcl"'), "L2 root HCL");
   for (const manifest of ["Cargo.toml", "ui-rs/Cargo.toml"])
@@ -105,7 +122,7 @@ function checkPolicy() {
 }
 function checkCloud(source: string, file: string) {
   requireGate(
-    !/switchboard[-_](?:cloud|server)|org[-_]?vault|agentstudio[-_]server|codex[-_]router[-_]central[-_]server|FSL-1\.1/i.test(
+    !/switchboard[-_](?:cloud|server)|org[-_]?vault|agentstudio[-_]server|codex[-_]router[-_]central[-_]server|FSL[-\d]/i.test(
       source,
     ),
     "L7 commercial boundary " + file,
@@ -236,8 +253,7 @@ function verifyBundle(root: string, directory: string, version: string, manifest
       run(["git", "-C", "vendors/opencode", "rev-parse", "HEAD"]) === opencodeCommit,
     "L5 OpenCode license",
   );
-  if (existsSync("LICENSE"))
-    requireGate(read("LICENSE") === notice("LICENSE-AGENTSWITCHBOARD-TUI"), "L5 first-party license");
+  requireGate(read("LICENSE") === notice("LICENSE-AGENTSWITCHBOARD-TUI"), "L5 first-party license");
   const rust = notice("rust/THIRD-PARTY-NOTICES.txt");
   for (const [id, pkg] of releaseGraph())
     requireGate(rust.includes(id + " — " + pkg.license), "L5 Rust attribution " + id);

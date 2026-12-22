@@ -190,6 +190,8 @@ fn fixture_metadata(
             id: format!("{name}-id"),
             targets: Vec::new(),
             name: (*name).to_owned(),
+            license: None,
+            license_file: None,
             manifest_path: format!("/workspace/{name}/Cargo.toml").into(),
             dependencies: Vec::new(),
             features: BTreeMap::new(),

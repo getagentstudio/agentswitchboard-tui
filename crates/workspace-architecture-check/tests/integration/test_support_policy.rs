@@ -44,6 +44,8 @@ fn test_support_requires_a_dev_edge() {
             id: "agentstudio-gateway-id".to_owned(),
             targets: Vec::new(),
             name: "agentstudio-gateway".to_owned(),
+            license: None,
+            license_file: None,
             manifest_path: "/workspace/agentstudio-gateway/Cargo.toml".into(),
             features: Default::default(),
             dependencies: vec![ManifestDependency {
