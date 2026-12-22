@@ -7,6 +7,128 @@ use agstui_driving_core::{DecisionKey, DriveEvent};
 use serde_json::json;
 
 #[tokio::test]
+async fn fenced_and_revoked_reads_do_not_list_or_publish_offers() {
+    use std::sync::atomic::Ordering;
+    for (ending, status) in [(EndReason::Lost, 200), (EndReason::NotAdmitted, 403)] {
+        let (transport, backend) = setup();
+        open(&transport).await;
+        let mut events = transport.events.subscribe();
+        {
+            let mut state = transport.lock();
+            let generation = state.generation;
+            state
+                .attachment
+                .as_mut()
+                .unwrap()
+                .projection
+                .apply_observation(generation, SessionObservation::Ended(ending))
+                .unwrap();
+        }
+        for route in ["permission/request", "form"] {
+            let response = send(&transport, route, None).await;
+            assert_eq!(response.status, status);
+            let body: serde_json::Value =
+                serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+            if status == 403 {
+                assert_eq!(body, json!({"error":"revoked"}));
+            } else {
+                assert_eq!(body, json!({"location":{"directory":"/"},"data":[]}));
+            }
+        }
+        assert_eq!(backend.approval_calls.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn duplicate_request_ids_are_refused_before_deciding() {
+    use agentstudio_gateway_contract::local_approval_wire::SessionApprovalsReply;
+    use agstui_driving_core::{ApprovalListState, DriveEffect};
+    let (transport, backend) = setup();
+    open(&transport).await;
+    get(&transport, "permission/request").await;
+    {
+        let mut state = transport.lock();
+        let target = state.focused.clone().unwrap();
+        let ApprovalListState::Ready { items, .. } = &state.core.approvals(&target).unwrap().state
+        else {
+            panic!()
+        };
+        let item = items
+            .iter()
+            .find(|a| a.request_id() == "per_demo")
+            .unwrap()
+            .clone();
+        let Some(DriveEffect::ListApprovals { generation, .. }) = state
+            .core
+            .apply(DriveEvent::RefreshApprovals {
+                target: target.clone(),
+            })
+            .pop()
+        else {
+            panic!()
+        };
+        state.core.apply(DriveEvent::ApprovalsAnswered {
+            target,
+            generation,
+            reply: SessionApprovalsReply::Ready {
+                items: vec![item.clone(), item],
+            },
+        });
+    }
+    let response = send(
+        &transport,
+        "session/ses_demo/permission/per_demo/reply",
+        Some(json!({"decision":"once"})),
+    )
+    .await;
+    assert_eq!(response.status, 409);
+    let body: serde_json::Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(body, json!({"error":"ambiguous approval request"}));
+    assert!(backend.answers.lock().unwrap().is_empty());
+    assert!(transport.with_driving_core(|core| core.pending_decisions().is_empty()));
+}
+
+#[tokio::test]
+async fn revocation_during_a_list_call_suppresses_its_results() {
+    let (transport, backend) = super::setup_with_backend(super::Backend {
+        first_approval_release: Some(Default::default()),
+        ..Default::default()
+    });
+    open(&transport).await;
+    let mut events = transport.events.subscribe();
+    let mut pending = Box::pin(send(&transport, "permission/request", None));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    {
+        let mut state = transport.lock();
+        let generation = state.generation;
+        state
+            .attachment
+            .as_mut()
+            .unwrap()
+            .projection
+            .apply_observation(
+                generation,
+                SessionObservation::Ended(EndReason::NotAdmitted),
+            )
+            .unwrap();
+    }
+    backend
+        .first_approval_release
+        .as_ref()
+        .unwrap()
+        .notify_one();
+    assert_eq!(pending.await.status, 403);
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
 async fn both_decision_routes_require_current_approvals_and_an_observed_transcript() {
     let ended = SessionObservation::Ended;
     for (observation, status) in [

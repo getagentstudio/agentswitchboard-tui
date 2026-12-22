@@ -8,6 +8,9 @@ type Hash = [u8; 20];
 #[expect(unsafe_code, reason = "SecCode.h ABI")]
 unsafe extern "C" {
     static kSecGuestAttributeAudit: Ref;
+    static kSecGuestAttributePid: Ref;
+    static kSecCodeInfoEntitlements: Ref;
+    fn SecCodeCopySelf(flags: u32, out: Output) -> i32;
     static kSecCodeInfoStatus: Ref;
     static kSecCodeInfoFlags: Ref;
     fn SecRequirementCreateWithString(text: Ref, flags: u32, out: Output) -> i32;
@@ -30,6 +33,7 @@ unsafe extern "C" {
     fn CFDictionaryGetValue(d: Ref, k: Ref) -> Ref;
     fn CFDictionaryGetCount(d: Ref) -> isize;
     fn CFNumberGetValue(n: Ref, kind: isize, out: *mut i64) -> u8;
+    fn CFNumberCreate(a: Ref, kind: isize, value: *const i32) -> Ref;
     fn CFDataGetLength(d: Ref) -> isize;
     fn CFDataGetBytePtr(d: Ref) -> *const Hash;
 }
@@ -43,8 +47,7 @@ impl Drop for Owned {
     }
 }
 fn owned(value: Ref) -> Check<Owned> {
-    require(!value.is_null())?;
-    Ok(Owned(value))
+    (!value.is_null()).then(|| Owned(value)).ok_or(Rejected)
 }
 fn copied(call: impl FnOnce(Output) -> i32) -> Check<Owned> {
     let mut out = null();
@@ -71,9 +74,7 @@ fn requirement(rule: &PeerPolicy<'_>) -> Check<Owned> {
         r#"anchor apple generic and identifier "{id}" and certificate leaf[subject.OU] = "{team}" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]"#
     ))?;
     #[expect(unsafe_code, reason = "text held through Security.framework Create")]
-    unsafe {
-        copied(|out| SecRequirementCreateWithString(text.0, 0, out))
-    }
+    copied(|out| unsafe { SecRequirementCreateWithString(text.0, 0, out) })
 }
 pub fn verify_file(path: &[u8], rule: &PeerPolicy<'_>) -> Check<Hash> {
     #[expect(unsafe_code, reason = "URL and code held through check")]
@@ -81,7 +82,8 @@ pub fn verify_file(path: &[u8], rule: &PeerPolicy<'_>) -> Check<Hash> {
         let (bytes, n) = (path.as_ptr(), path.len().cast_signed());
         let url = owned(CFURLCreateFromFileSystemRepresentation(null(), bytes, n, 0))?;
         let code = copied(|out| SecStaticCodeCreateWithPath(url.0, 0, out))?;
-        require(SecStaticCodeCheckValidity(code.0, 0, requirement(rule)?.0) == 0)?;
+        const ALL_ARCHITECTURES: u32 = 1;
+        require(SecStaticCodeCheckValidity(code.0, ALL_ARCHITECTURES, requirement(rule)?.0) == 0)?;
         signing_identity(&code, false, rule)
     }
 }
@@ -99,19 +101,52 @@ pub fn verify_connected_peer(fd: BorrowedFd<'_>, rule: &PeerPolicy<'_>) -> Check
         require(rc == 0 && usize::try_from(len) == Ok(size_of_val(&token)))?;
         let (euid, ruid) = check_token_uids(token, libc::geteuid())?;
         let data = owned(CFDataCreate(null(), token.as_ptr().cast(), 32))?;
-        let key = &kSecGuestAttributeAudit;
-        let attrs = owned(CFDictionaryCreate(null(), key, &data.0, 1, null(), null()))?;
-        let guest = copied(|out| SecCodeCopyGuestWithAttributes(null(), attrs.0, 0, out))?;
-        require(SecCodeCheckValidityWithErrors(guest.0, 0, requirement(rule)?.0, null_mut()) == 0)?;
-        let cdhash = signing_identity(&guest, true, rule)?;
+        let cdhash = verify_guest(&kSecGuestAttributeAudit, &data, rule)?;
         Ok(VerifiedPeer { euid, ruid, cdhash })
     }
 }
+pub fn verify_pid(pid: i32, rule: &PeerPolicy<'_>) -> Check<Hash> {
+    #[expect(unsafe_code, reason = "CFNumber copies a kCFNumberSInt32Type")]
+    unsafe {
+        let number = owned(CFNumberCreate(null(), 3, &raw const pid))?;
+        verify_guest(&kSecGuestAttributePid, &number, rule)
+    }
+}
+fn verify_guest(key: &Ref, value: &Owned, rule: &PeerPolicy<'_>) -> Check<Hash> {
+    #[expect(unsafe_code, reason = "borrowed guest attributes outlive the query")]
+    unsafe {
+        let attrs = owned(CFDictionaryCreate(null(), key, &value.0, 1, null(), null()))?;
+        let guest = copied(|out| SecCodeCopyGuestWithAttributes(null(), attrs.0, 0, out))?;
+        require(SecCodeCheckValidityWithErrors(guest.0, 0, requirement(rule)?.0, null_mut()) == 0)?;
+        signing_identity(&guest, true, rule)
+    }
+}
+const CS_RUNTIME: i64 = 0x10000;
+const REQUIRED_HARDENED: i64 = CS_RUNTIME;
+const CS_GET_TASK_ALLOW: i64 = 4;
+const FORBIDDEN_SIG: i64 = 2 | 0x20000; // ad hoc or linker signed
+const FORBIDDEN_STATUS: i64 = FORBIDDEN_SIG | CS_GET_TASK_ALLOW | 0x20 | 0x10000000;
 fn flags_allowed(signature: i64, status: Option<i64>, hardened: bool) -> bool {
-    let runtime = |word: i64| !hardened || word & 0x10000 != 0;
-    signature & 2 == 0
+    let runtime = |word: i64| !hardened || word & REQUIRED_HARDENED == REQUIRED_HARDENED;
+    signature & FORBIDDEN_SIG == 0
         && runtime(signature)
-        && status.is_none_or(|s| s & (1 | 0x20 | 0x10000000) == 1 && runtime(s))
+        && status.is_none_or(|s| s & (1 | FORBIDDEN_STATUS) == 1 && runtime(s))
+}
+pub fn current_process_cdhash() -> Check<Hash> {
+    #[expect(unsafe_code, reason = "SecCode and info retained through hash copy")]
+    unsafe {
+        let code = copied(|out| SecCodeCopySelf(0, out))?;
+        let info = copied(|out| SecCodeCopySigningInformation(code.0, 2 | 8, out))?;
+        code_hash(&info)
+    }
+}
+fn code_hash(info: &Owned) -> Check<Hash> {
+    #[expect(unsafe_code, reason = "copy 20 bytes from retained signing info")]
+    unsafe {
+        let digest = CFDictionaryGetValue(info.0, kSecCodeInfoUnique);
+        require(!digest.is_null() && CFDataGetLength(digest) == 20)?;
+        CFDataGetBytePtr(digest).as_ref().copied().ok_or(Rejected)
+    }
 }
 fn signing_identity(code: &Owned, live: bool, rule: &PeerPolicy<'_>) -> Check<Hash> {
     let options = if live { 2 | 8 } else { 2 };
@@ -129,22 +164,22 @@ fn signing_identity(code: &Owned, live: bool, rule: &PeerPolicy<'_>) -> Check<Ha
         let status = live.then(|| number(kSecCodeInfoStatus)).transpose()?;
         require(flags_allowed(sig, status, rule.require_hardened_runtime))?;
         let ent = get(kSecCodeInfoEntitlementsDict);
-        if !ent.is_null() {
+        if ent.is_null() {
+            let raw = get(kSecCodeInfoEntitlements);
+            require(raw.is_null() || CFDataGetLength(raw) == 0)?;
+        } else {
             let mut remaining = CFDictionaryGetCount(ent);
-            if !rule.require_empty_entitlements {
-                for (i, key) in rule.allowed_entitlements.iter().enumerate() {
-                    if !rule.allowed_entitlements.iter().take(i).any(|k| k == key)
-                        && !CFDictionaryGetValue(ent, string(key)?.0).is_null()
-                    {
-                        remaining -= 1
-                    }
+            require(remaining >= 0)?;
+            require(!rule.require_empty_entitlements || remaining == 0)?;
+            let keys = rule.allowed_entitlements;
+            for (i, key) in keys.iter().enumerate() {
+                if !keys.iter().take(i).any(|k| k == key) {
+                    remaining -= isize::from(!CFDictionaryGetValue(ent, string(key)?.0).is_null());
                 }
             }
             require(remaining == 0)?;
         }
-        let digest = get(kSecCodeInfoUnique);
-        require(!digest.is_null() && CFDataGetLength(digest) == 20)?;
-        let hash = *CFDataGetBytePtr(digest).as_ref().ok_or(Rejected)?;
+        let hash = code_hash(&info)?;
         let pins = rule.allowed_cdhashes;
         require(pins.is_none_or(|set| set.contains(&hash)))?;
         Ok(hash)

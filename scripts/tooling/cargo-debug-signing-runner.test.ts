@@ -10,11 +10,32 @@ const runner = join(import.meta.dirname, "cargo_debug_signing_runner.sh");
 const gatewayIdentifier = "dev.shravansunder.agentstudio-gateway.debug";
 
 function codesignDetails(path: string): string {
-  const shown = Bun.spawnSync(["codesign", "-dv", path], { stderr: "pipe", stdout: "pipe" });
+  const shown = Bun.spawnSync(["codesign", "-dvvv", path], { stderr: "pipe", stdout: "pipe" });
   return `${shown.stdout.toString()}${shown.stderr.toString()}`;
 }
 
 describe("cargo debug signing runner", () => {
+  test.skipIf(process.platform !== "darwin")(
+    "the default debug signature includes hard, kill and runtime",
+    (): void => {
+      const scratch = mkdtempSync(join(tmpdir(), "signing-flags-"));
+      try {
+        const copy = join(scratch, "agstui-ui");
+        copyFileSync("/usr/bin/true", copy);
+        const run = Bun.spawnSync(["bash", runner, "--sign-only", copy], {
+          env: { PATH: "/usr/bin:/bin", TMPDIR: tmpdir() },
+          stderr: "pipe",
+        });
+        expect(run.exitCode).toBe(0);
+        const signature = codesignDetails(copy);
+        expect(signature).toContain("Identifier=dev.shravansunder.agstui-ui.debug");
+        expect(signature).toMatch(/flags=0x[0-9a-f]+\(hard,kill,runtime\)/);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
   test.skipIf(process.platform !== "darwin")(
     "an ad-hoc signature with the expected identifier never passes as the debug identity",
     () => {

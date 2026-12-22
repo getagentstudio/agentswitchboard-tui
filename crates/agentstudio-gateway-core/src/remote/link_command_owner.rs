@@ -149,7 +149,11 @@ impl LinkCommandOwner {
                         Arc::<str>::from(prompt.staged_body.content()),
                     )),
                 };
-                (prompt.text.as_deref().map(Arc::<str>::from), staged)
+                let prompt_text = prompt.text.as_deref().map(|text| match &staged {
+                    Some((_, body)) if body.as_ref() == text => Arc::clone(body),
+                    _ => Arc::from(text),
+                });
+                (prompt_text, staged)
             }
             DrivingKind::Interrupt | DrivingKind::Other => (None, None),
         };

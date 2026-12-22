@@ -34,11 +34,16 @@ pub(super) struct HeldCommand {
 
 impl HeldCommand {
     pub(super) fn bytes(&self) -> usize {
-        self.inline_arguments.len()
-            + self
-                .staged
+        let staged_bytes = self
+            .staged
+            .as_ref()
+            .map_or(0, |(manifest, body)| manifest.len() + body.len());
+        let separate_text = self.prompt_text.as_ref().filter(|text| {
+            self.staged
                 .as_ref()
-                .map_or(0, |(manifest, body)| manifest.len() + body.len())
+                .is_none_or(|(_, body)| !Arc::ptr_eq(text, body))
+        });
+        self.inline_arguments.len() + staged_bytes + separate_text.map_or(0, |text| text.len())
     }
 }
 

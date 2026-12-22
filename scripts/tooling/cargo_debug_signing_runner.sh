@@ -48,11 +48,8 @@ if [[ -n "${APPLE_DEV_IDENTITY:-}" ]]; then
   fi
   certificate_kind="Apple Development"
 fi
-signing_options=runtime
-if [[ "${CARGO_DEBUG_SIGNING_HARD_KILL:-}" == 1 ]]; then
-  signing_options=runtime,hard,kill
-fi
-readonly CACHE_VERSION="debug-v3:${certificate_kind}:${signing_options}"
+readonly signing_options=runtime,hard,kill
+readonly CACHE_VERSION="debug-v4:${certificate_kind}:${signing_options}"
 readonly DEVELOPER_ID_TEAM="974QD84WVC"
 
 debug_identifier_for() {
@@ -87,11 +84,7 @@ warn_unsigned() {
 has_debug_identity() {
   local signature
   signature="$(codesign -dvvv "$1" 2>&1)" || return 1
-  if [[ "$signing_options" == runtime ]]; then
-    grep -Eq 'flags=0x[0-9a-f]+\(runtime\)' <<<"$signature" || return 1
-  else
-    grep -Eq 'flags=0x[0-9a-f]+\(hard,kill,runtime\)' <<<"$signature" || return 1
-  fi
+  grep -Eq 'flags=0x[0-9a-f]+\(hard,kill,runtime\)' <<<"$signature" || return 1
   grep -q "^Authority=${certificate_kind}:" <<<"$signature" &&
     grep -Fxq "Identifier=$2" <<<"${signature}" &&
     grep -qx "TeamIdentifier=${DEVELOPER_ID_TEAM}" <<<"${signature}" &&

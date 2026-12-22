@@ -1,5 +1,5 @@
 use crate::opencode_route_table::{
-    Route, json_response, refusal, route, switch_agent, switch_model,
+    MessageRoute, Route, json_response, refusal, route, switch_agent, switch_model,
 };
 use adapter_api::{
     client::Auth,
@@ -22,7 +22,7 @@ use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
 };
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use url::Url;
 
 pub enum SearchJump {
@@ -45,6 +45,35 @@ pub(crate) struct Screen {
     pub generation: u64,
     pub focus_revision: Arc<()>,
     pub focused: Option<SessionRef>,
+    focus_sequence: u64,
+    pending_focus: Option<(String, u64)>,
+}
+
+/// A foreground route owns this guard from its synchronous selection until
+/// focus settles. Cancellation also releases readers of that route.
+#[must_use]
+pub struct FocusNavigation {
+    screen: Arc<Mutex<Screen>>,
+    changed: Arc<Notify>,
+    sequence: u64,
+}
+
+impl Drop for FocusNavigation {
+    fn drop(&mut self) {
+        let mut state = self
+            .screen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state
+            .pending_focus
+            .as_ref()
+            .is_some_and(|(_, seq)| *seq == self.sequence)
+        {
+            state.pending_focus = None;
+            drop(state);
+            self.changed.notify_waiters();
+        }
+    }
 }
 
 type ChangeListener = Arc<dyn Fn() + Send + Sync>;
@@ -62,6 +91,7 @@ pub struct SwitchboardTransport {
     pub(crate) follow: Arc<tokio::sync::Mutex<()>>,
     pub(crate) approval_refresh: Arc<tokio::sync::Mutex<()>>,
     session_navigation: Arc<tokio::sync::Mutex<()>>,
+    focus_changed: Arc<Notify>,
     initial_workspace_filter: Option<String>,
     serial: Arc<AtomicU64>,
     origin: Url,
@@ -97,6 +127,7 @@ impl SwitchboardTransport {
             follow: Arc::default(),
             approval_refresh: Arc::default(),
             session_navigation: Arc::default(),
+            focus_changed: Arc::default(),
             initial_workspace_filter: None,
             serial: Arc::default(),
             origin: Url::parse("http://switchboard.invalid")?,
@@ -116,10 +147,60 @@ impl SwitchboardTransport {
         self.sessions().await.is_ok()
     }
     pub async fn open_session(&self, id: &str) -> bool {
+        self.open_session_with_navigation(id, self.begin_focus_navigation(id))
+            .await
+    }
+
+    pub fn begin_focus_navigation(&self, id: &str) -> FocusNavigation {
+        let mut state = self.lock();
+        state.focus_sequence = state.focus_sequence.wrapping_add(1);
+        let sequence = state.focus_sequence;
+        let previous = state.pending_focus.replace((id.to_owned(), sequence));
+        drop(state);
+        if previous.is_some() {
+            self.focus_changed.notify_waiters();
+        }
+        FocusNavigation {
+            screen: self.screen.clone(),
+            changed: self.focus_changed.clone(),
+            sequence,
+        }
+    }
+
+    pub async fn open_session_with_navigation(
+        &self,
+        id: &str,
+        navigation: FocusNavigation,
+    ) -> bool {
         // A tab mount can refresh the list while requesting focus. Resolve
         // the target only after the refresh has settled, never from stale data.
         let _request = self.session_navigation.lock().await;
+        if !Arc::ptr_eq(&self.screen, &navigation.screen)
+            || !self
+                .lock()
+                .pending_focus
+                .as_ref()
+                .is_some_and(|(target, seq)| target == id && *seq == navigation.sequence)
+        {
+            return false;
+        }
         self.focus(id).await.is_ok()
+    }
+
+    async fn wait_for_focus(&self, id: &str) {
+        loop {
+            // Subscribe before checking the condition so a concurrent drop cannot be missed.
+            let changed = self.focus_changed.notified();
+            if !self
+                .lock()
+                .pending_focus
+                .as_ref()
+                .is_some_and(|(target, _)| target == id)
+            {
+                return;
+            }
+            changed.await;
+        }
     }
     pub async fn refresh_approvals(&self) {
         let _ = self.approvals(false).await;
@@ -193,7 +274,10 @@ impl SwitchboardTransport {
         let _ = self.events.send(self.event(kind, data));
     }
     pub(crate) fn listed(&self, id: &str) -> Result<(SessionRef, ListedSession), Response> {
-        let state = self.lock();
+        Self::listed_on(&self.lock(), id)
+    }
+
+    fn listed_on(state: &Screen, id: &str) -> Result<(SessionRef, ListedSession), Response> {
         let SessionListViewState::Loaded { sessions, .. } = state.core.session_list() else {
             return Err(refusal(409, "session list unavailable"));
         };
@@ -280,8 +364,25 @@ impl SwitchboardTransport {
     }
 
     // OpenCode also reads metadata for sessions outside the active view.
-    fn session_metadata(&self, id: &str) -> Reply {
-        let (_, session) = self.listed(id)?;
+    async fn session_metadata(&self, id: &str) -> Reply {
+        self.wait_for_focus(id).await;
+        // Only a list refresh makes the catalog unreadable. Don't queue unrelated
+        // metadata behind a foreground focus RPC that also uses session_navigation.
+        let snapshot = {
+            let state = self.lock();
+            (!matches!(
+                state.core.session_list(),
+                SessionListViewState::Loading { .. }
+            ))
+            .then(|| Self::listed_on(&state, id))
+        };
+        let (_, session) = match snapshot {
+            Some(result) => result?,
+            None => {
+                let _refresh = self.session_navigation.lock().await;
+                self.listed(id)?
+            }
+        };
         Ok(json_response(200, json!({"data":session_info(&session)})))
     }
 
@@ -365,8 +466,10 @@ impl SwitchboardTransport {
             Route::Static(response) => Ok(response),
             Route::Events => Ok(self.event_stream()),
             Route::Sessions => self.sessions().await,
-            Route::SessionMetadata(id) => self.session_metadata(id),
+            Route::SessionMetadata(id) => self.session_metadata(id).await,
             Route::Messages(id) => {
+                let (MessageRoute::Page(session) | MessageRoute::Message(session, _)) = &id;
+                self.wait_for_focus(session).await;
                 // Only explicit navigation changes focus. The page checks the active session.
                 let cursor = request
                     .url

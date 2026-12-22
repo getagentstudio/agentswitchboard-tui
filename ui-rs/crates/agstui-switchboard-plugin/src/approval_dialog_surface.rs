@@ -286,7 +286,10 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let source = handle.clone();
     let keys = [
         NAVIGATION,
-        &["a", "w", "d", "r", "left", "right", "enter", "tab"],
+        &[
+            "a", "w", "d", "r", "left", "right", "enter", "tab", "space", "1", "2", "3", "4", "5",
+            "6", "7", "8", "9",
+        ],
     ]
     .concat();
     setup.surface(
@@ -310,7 +313,13 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                             .is_some_and(|slot| slot.is_refreshing())
                 })
             {
-                return Handled::Pass;
+                return if matches!(event, Event::Change { .. } | Event::Submit { .. })
+                    || key_name(event).is_some_and(|key| keys.contains(&key))
+                {
+                    Handled::Consume
+                } else {
+                    Handled::Pass
+                };
             }
             let key = match event {
                 Event::Closed { .. } => {

@@ -144,6 +144,58 @@ fn structured_request(payload: &str) -> Map<String, Value> {
     .clone()
 }
 
+#[test]
+fn prompt_admission_charges_each_retained_buffer_once() {
+    for (len, structured) in [(12, false), (384 * 1024, false), (384 * 1024, true)] {
+        let text = "x".repeat(len);
+        let mut request = structured_request(&text);
+        if !structured {
+            request["action"]["parts"] = json!([{"kind":"text","text":text}]);
+        }
+        let parsed = read_command_request(&request).unwrap();
+        let DrivingKind::Prompt(prompt) = &parsed.kind else {
+            panic!()
+        };
+        let staged = parsed.inline_arguments.len() > COMMAND_INLINE_MAX_BYTES;
+        let charge = if staged {
+            stage_manifest(&request, prompt).len()
+                + prompt.staged_body.content().len()
+                + if structured { text.len() } else { 0 }
+        } else {
+            parsed.inline_arguments.len() + text.len()
+        };
+        let owner = LinkCommandOwner::new(
+            Arc::new(|_| panic!("no link")),
+            Arc::new(ManualLinkClock::at_unix_ms(0)),
+            None,
+        )
+        .with_structured_staging(true);
+        // Model the bytes already reserved by other requests. Reject before taking this id.
+        owner.lock().held_bytes = HELD_COMMAND_BYTES - charge + 1;
+        assert_eq!(
+            submit(&owner, &request).borrow().outcome,
+            SessionCommandOutcome::NotTaken {
+                reason: CommandNotTakenReason::NoRoom
+            }
+        );
+        assert!(owner.lock().held.is_empty());
+        owner.lock().held_bytes -= 1;
+        let _waiting = submit(&owner, &request);
+        let state = owner.lock();
+        let held = state.held.get(&CommandId(parsed.command_id)).unwrap();
+        assert_eq!(state.held_bytes, HELD_COMMAND_BYTES);
+        assert_eq!(held.bytes(), charge);
+        assert_eq!(held.prompt_text.as_deref(), Some(text.as_str()));
+        assert_eq!(held.staged.is_some(), staged);
+        if let Some((_, body)) = &held.staged {
+            assert_eq!(
+                Arc::ptr_eq(held.prompt_text.as_ref().unwrap(), body),
+                !structured
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn default_owner_rejects_inline_and_large_structured_parts_before_sending() {
     let (owner, sent) = owner();

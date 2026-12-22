@@ -43,6 +43,87 @@ mod native_shell {
     }
 
     #[test]
+    fn already_decided_refreshes_native_prompts_without_local_reply_events() {
+        use adapter_api::generated::{EventKind, V2Event};
+        use relay_server::SESSION;
+        let app = App::headless(Default::default()).unwrap();
+        let (ui, relay) = UnixStream::pair().unwrap();
+        let server = std::thread::spawn(move || relay_server::serve(relay, Arc::default(), false));
+        let replies = Rc::new(Cell::new(0));
+        let count = replies.clone();
+        let done = Rc::new(Cell::new(false));
+        let cleared = done.clone();
+        let mut subscription = None;
+        let result = run_with_stream(
+            app,
+            ui,
+            CliOptions {
+                session: None,
+                workspace: Some(WORKSPACE.parse().unwrap()),
+            },
+            Arc::new(ManualLinkClock::new()),
+            |tui| {
+                subscription = Some(opencode_tui::features::events::subscribe(
+                    tui,
+                    [
+                        EventKind::PermissionReplied,
+                        EventKind::FormReplied,
+                        EventKind::FormCancelled,
+                    ],
+                    move |_, event| {
+                        if matches!(
+                            event,
+                            V2Event::PermissionReplied(_)
+                                | V2Event::FormReplied(_)
+                                | V2Event::FormCancelled(_)
+                        ) {
+                            count.set(count.get() + 1);
+                        }
+                    },
+                ));
+                let weak = tui.weak();
+                let mut step = 0;
+                tui.app.on_headless_frame(move |cx, frame| {
+                    let tui = weak.upgrade().unwrap();
+                    let screen = (0..frame.height).map(|y|frame.row(y)).collect::<String>();
+                    let key = match step {
+                        0 if screen.contains("Native test") => "enter",
+                        1 if screen.contains("Native transcript") && screen.contains("F7 Review requests") => "f7",
+                        2 if screen.contains("Read notebook") && screen.contains("[a] Allow once") => {
+                            // A second pending prompt is also absent from the next authoritative list.
+                            let question: V2Event = serde_json::from_value(serde_json::json!({
+                                "id":"evt_question","created":1,"type":"form.created",
+                                "location":{"directory":"/"},
+                                "data":{"form":{"id":"q","sessionID":SESSION,
+                                "title":"Which notebook?","fields":[{"key":"name","type":"string","title":"Name"}]}}
+                            })).unwrap();
+                            tui.data.apply([question]);
+                            tui.data.read(|s| {
+                                assert!(!s.permissions(SESSION).is_empty());
+                                assert!(!s.forms(SESSION,None).is_empty());
+                            });
+                            "a"
+                        }
+                        3 if tui.data.read(|s|s.permissions(SESSION).is_empty() && s.forms(SESSION,None).is_empty()) => {
+                            cleared.set(true);
+                            cx.quit();
+                            return;
+                        }
+                        _ => return,
+                    };
+                    step+=1;
+                    cx.app().defer(move |cx|cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap())));
+                });
+                let _watchdog = tui.app.set_timeout(Duration::from_secs(10), |cx| cx.quit());
+            },
+        );
+        assert_eq!(result, Ok(()));
+        server.join().unwrap();
+        assert_eq!(replies.get(), 0);
+        assert!(done.get(), "both OpenCode prompt lists must clear");
+    }
+
+    #[test]
     fn f7_opens_approvals_while_an_inline_form_owns_input() {
         use adapter_api::generated::V2Event;
         use opencode_tui::routes::session::form::{FORM_MODE, FormPrompt};

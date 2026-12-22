@@ -83,6 +83,12 @@ fn flush(mut socket: &UnixStream, bytes: &mut Vec<u8>) -> Result<()> {
     }
     Ok(())
 }
+fn read_ui_frame(ui: &mut impl Read, bytes: &mut [u8]) -> Result<Option<usize>> {
+    match ui.read(bytes) {
+        Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => Ok(None),
+        result => result.map(Some),
+    }
+}
 pub fn run_byte_relay(
     mut ui: UnixStream,
     mut connect_upstream: impl FnMut() -> Result<OwnedFd>,
@@ -176,7 +182,10 @@ pub fn run_byte_relay(
             }
             continue;
         }
-        let n = ui.read(scratch.get_mut(..need - input.len()).ok_or(BAD)?)?;
+        let Some(n) = read_ui_frame(&mut ui, scratch.get_mut(..need - input.len()).ok_or(BAD)?)?
+        else {
+            continue;
+        };
         if n == 0 {
             return input.is_empty().then_some(()).ok_or(BAD.into());
         }
