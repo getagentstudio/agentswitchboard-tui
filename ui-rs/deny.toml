@@ -4,7 +4,7 @@ all-features = true
 [advisories]
 
 [licenses]
-# Every workspace crate is `publish = false`; only dependencies need a license.
+# Every workspace crate is publish = false; first-party Apache-2.0 is enforced by workspace-architecture-check and verify-release-licenses.ts.
 private = { ignore = true }
 allow = [
     "Apache-2.0",

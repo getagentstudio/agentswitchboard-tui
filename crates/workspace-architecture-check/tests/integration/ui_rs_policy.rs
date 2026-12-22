@@ -11,6 +11,7 @@ fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui-rs")
 }
 use super::cargo_metadata_model::{CargoMetadata, DependencyKind};
+use super::manifest_standards::valid_member_license;
 #[derive(Deserialize)]
 struct Manifest {
     package: Settings,
@@ -70,6 +71,11 @@ fn ui_rs_crate_layer_boundaries() {
         if !metadata.workspace_members.contains(&package.id) {
             continue;
         }
+        assert!(
+            valid_member_license(package.license.as_deref(), package.license_file.as_deref()),
+            "{}: expected Apache-2.0 without license-file",
+            package.name
+        );
         let manifest: Manifest =
             toml::from_str(&fs::read_to_string(&package.manifest_path).unwrap()).unwrap();
         assert!(

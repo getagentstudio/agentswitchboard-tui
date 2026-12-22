@@ -1,6 +1,7 @@
 {
   "name": "agentswitchboard-tui",
   "private": true,
+  "license": "Apache-2.0",
   "author": "Shravan Sunder, doing business as AskLuna",
   "type": "module",
   "dependencies": {

@@ -8,13 +8,13 @@ export const binaries = ["agstui", "agstui-ui", "agentstudio-daemon", "agentstud
 export const manifests = ["tui-cdhash-manifest.json", "tui-cdhash-manifest.sig.json"];
 export const selections = { "self_cell@1.3.0": "Apache-2.0", "r-efi@6.0.0": "Apache-2.0" };
 export const noticePaths = [
+  "LICENSE-AGENTSWITCHBOARD-TUI",
   "LICENSE-OPENCODE",
   "THIRD_PARTY_NOTICES.md",
   "rust/THIRD-PARTY-NOTICES.txt",
   "rust/RUST-LIBRARY-NOTICES.html",
   "queries/QUERY-NOTICES.md",
   ...nativeNotices.map((name) => "opentui/" + name),
-  ...(existsSync("LICENSE") ? ["LICENSE-AGENTSWITCHBOARD-TUI"] : []),
 ]
   .map((name) => "licenses/" + name)
   .sort();
@@ -199,7 +199,7 @@ if (import.meta.main) {
   if (run(["git", "-C", vendor, "rev-parse", "HEAD"]) !== opencodeCommit)
     throw new Error("L5 stale vendor reference");
   copyFileSync(vendor + "/LICENSE", join(out, "LICENSE-OPENCODE"));
-  if (existsSync("LICENSE")) copyFileSync("LICENSE", join(out, "LICENSE-AGENTSWITCHBOARD-TUI"));
+  copyFileSync("LICENSE", join(out, "LICENSE-AGENTSWITCHBOARD-TUI"));
   const repoNotice = existsSync("THIRD_PARTY_NOTICES.md") ? read("THIRD_PARTY_NOTICES.md") : "";
   const header =
     "# Third-party notices\n\nOpenCode commit " +

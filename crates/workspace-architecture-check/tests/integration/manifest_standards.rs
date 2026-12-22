@@ -1,5 +1,23 @@
-//! Only the audited peer FFI boundary can opt out of workspace lint inheritance.
+//! All members use Apache-2.0. Only the audited peer FFI boundary can opt out of lint inheritance.
 use crate::cargo_metadata_model::{read_metadata, workspace_root};
+
+pub(crate) fn valid_member_license(license: Option<&str>, license_file: Option<&str>) -> bool {
+    license == Some("Apache-2.0") && license_file.is_none()
+}
+
+#[test]
+fn only_the_apache_identifier_without_a_license_file_is_valid() {
+    assert!(valid_member_license(Some("Apache-2.0"), None));
+    for (license, file) in [
+        (None, None),
+        (Some("MIT OR Apache-2.0"), None),
+        (Some("FSL-1.1-ALv2"), None),
+        (None, Some("LICENSE")),
+        (Some("Apache-2.0"), Some("LICENSE")),
+    ] {
+        assert!(!valid_member_license(license, file), "{license:?} {file:?}");
+    }
+}
 
 #[derive(Debug, Eq, PartialEq)]
 enum ManifestGap {
@@ -45,6 +63,9 @@ fn every_workspace_crate_inherits_lints_and_declares_tests()
     let metadata = read_metadata(&workspace_root())?;
     let mut failures = Vec::new();
     for package in metadata.members() {
+        if !valid_member_license(package.license.as_deref(), package.license_file.as_deref()) {
+            failures.push(format!("{}: expected Apache-2.0 only", package.name));
+        }
         let manifest = std::fs::read_to_string(&package.manifest_path)?;
         let gaps = package_gaps(&package.name, &manifest)?;
         if !gaps.is_empty() {
