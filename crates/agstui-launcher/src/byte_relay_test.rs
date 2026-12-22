@@ -400,10 +400,11 @@ fn upstream_read_reset_keeps_the_other_stream_alive() {
 
 #[test]
 fn upstream_shutdown_failure_resets_only_the_failed_stream() {
-    // A listening descriptor has no connected write half and no readable data.
-    let dir = tempfile::tempdir().unwrap();
-    let listener = UnixListener::bind(dir.path().join("s")).unwrap();
-    expect_isolated_reset(Ok(listener.into()), frame(1, 3, &[]));
+    // A pipe read end with an open write end stays quiet under poll(POLLIN) and fails
+    // shutdown(SHUT_WR) with ENOTSOCK on both Linux and macOS.
+    let (read_end, write_end) = io::pipe().unwrap();
+    expect_isolated_reset(Ok(read_end.into()), frame(1, 3, &[]));
+    drop(write_end);
 }
 
 fn close_with_blocked_writer(queue_reply: bool) {
