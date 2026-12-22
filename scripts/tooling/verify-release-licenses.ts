@@ -12,7 +12,13 @@ import {
   selections,
   target,
 } from "./generate-release-notices";
-import { checkAgentCollaborationGitDeps, checkCanonicalApacheLicense } from "./license-boundary-checks";
+import {
+  checkAgentCollaborationGitDeps,
+  checkCanonicalApacheLicense,
+  checkCollaborationMetadataProvenance,
+  expectedCollaborationCratesForManifest,
+  type MetadataPackageLicense,
+} from "./license-boundary-checks";
 
 const hcl = "fad991865fee927dd1de5e172fb3f08ac674d914";
 const manifestPath = "licenses/distribution-manifest.json";
@@ -48,7 +54,14 @@ export function checkFirstPartyLicense(name: string, license: string | null, lic
 export function checkOpenCode(notice: string) {
   requireGate(notice.includes(opencodeCommit) && !notice.includes("521ceac004e5"), "L5 stale OpenCode pin");
 }
-function checkPolicy() {
+
+interface CargoMetadataPackage extends MetadataPackageLicense {
+  readonly id: string;
+  readonly manifest_path: string;
+  readonly dependencies: readonly { name: string }[];
+}
+
+function checkPolicy(): void {
   checkCanonicalApacheLicense(process.cwd());
   checkAgentCollaborationGitDeps(process.cwd());
   const rootTree = run([
@@ -80,19 +93,15 @@ function checkPolicy() {
   );
   for (const manifest of ["Cargo.toml", "ui-rs/Cargo.toml"]) {
     const metadata: {
-      workspace_members: string[];
-      packages: {
-        id: string;
-        name: string;
-        version: string;
-        source: string | null;
-        manifest_path: string;
-        license: string | null;
-        license_file: string | null;
-        dependencies: { name: string }[];
-      }[];
+      workspace_members: readonly string[];
+      packages: readonly CargoMetadataPackage[];
     } = JSON.parse(
       run([cargo, "metadata", "--manifest-path", manifest, "--format-version", "1", "--locked"]),
+    );
+    checkCollaborationMetadataProvenance(
+      manifest,
+      metadata.packages,
+      expectedCollaborationCratesForManifest(manifest),
     );
     const workspaceMembers = new Set(metadata.workspace_members);
     for (const pkg of metadata.packages) {
@@ -184,10 +193,17 @@ export function checkSigningIdentity(details: string) {
 }
 
 export function checkBinaryNoVideoSymbols(symbols: string): void {
-  requireGate(/(?:^|\s)_otv_open$/m.test(symbols) && !hasVideoSymbols(symbols), "L4 final binary video symbols");
+  requireGate(
+    /(?:^|\s)_otv_open$/m.test(symbols) && !hasVideoSymbols(symbols),
+    "L4 final binary video symbols",
+  );
 }
 
-export function verifyNative(directory: string, binary?: string, map?: string): ReturnType<typeof archiveReceipt> {
+export function verifyNative(
+  directory: string,
+  binary?: string,
+  map?: string,
+): ReturnType<typeof archiveReceipt> {
   const recorded: unknown = JSON.parse(read(join(directory, "opentui-novideo-receipt.json")));
   const archive = join(directory, "libopentui.a");
   checkArchive(digest(archive, "sha256"), run(["ar", "-t", archive]), run(["nm", archive]));
