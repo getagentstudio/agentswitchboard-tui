@@ -126,14 +126,13 @@ const gitSource = "git+https://github.com/agent-collaboration/agent-collaboratio
 const pinnedSource = `${gitSource}?rev=${pinnedRevision}#${pinnedRevision}`;
 const otherRevision = "0".repeat(40);
 
-test("L7 retains a full resolved commit even without a rev query", () => {
-  const source = `${gitSource}#${pinnedRevision}`;
+test("L7 retains the reviewed source and matching resolved commit", () => {
   const lock = `[[package]]
 name = "workspace-ids"
 version = "0.1.233"
-source = "${source}"`;
+source = "${pinnedSource}"`;
   expect(resolvedCollaborationPackages(lock)).toEqual([
-    { name: "workspace-ids", version: "0.1.233", source, revision: pinnedRevision },
+    { name: "workspace-ids", version: "0.1.233", source: pinnedSource, revision: pinnedRevision },
   ]);
 });
 
@@ -142,6 +141,7 @@ for (const [source, reason] of [
   [`${gitSource}?rev=${pinnedRevision}`, "malformed revision"],
   [`${gitSource}#${pinnedRevision.toUpperCase()}`, "malformed revision"],
   [pinnedSource.replace("/agent-collaboration/", "/evil/"), "unexpected source URL"],
+  [`${gitSource}#${pinnedRevision}`, "missing rev query"],
   [`${gitSource}?rev=${otherRevision}#${pinnedRevision}`, "mismatched revision"],
 ] as const) {
   test(`L7 rejects lock source ${source}`, () => {
@@ -184,7 +184,8 @@ describe("L7 collaboration package metadata", () => {
   });
 
   for (const [source, reason] of [
-    [pinnedSource.replace("?", "-fork?"), "unexpected source URL"],
+    [`${gitSource}-evil?rev=${pinnedRevision}#${pinnedRevision}`, "unexpected source URL"],
+    [`${gitSource}#${pinnedRevision}`, "missing rev query"],
     [pinnedSource.replaceAll(pinnedRevision, otherRevision), "unreviewed revision"],
     [pinnedSource.replace(pinnedRevision, otherRevision), "mismatched revision"],
   ] as const) {

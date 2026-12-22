@@ -153,7 +153,8 @@ function collaborationRevision(name: string, source: string): string {
   const [repository, query, extraQuery] = location.split("?");
   if (repository !== reviewedCollaborationRepoPrefix)
     throw new Error(`L7 agent-collaboration unexpected source URL for ${name}`);
-  if (extraQuery !== undefined || (query !== undefined && query !== `rev=${revision}`))
+  if (!query) throw new Error(`L7 agent-collaboration missing rev query for ${name}`);
+  if (extraQuery !== undefined || query !== `rev=${revision}`)
     throw new Error(`L7 agent-collaboration mismatched revision for ${name}`);
   return revision;
 }
