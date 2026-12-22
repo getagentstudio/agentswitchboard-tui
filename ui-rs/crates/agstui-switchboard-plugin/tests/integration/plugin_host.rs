@@ -19,6 +19,7 @@ pub struct Desktop {
     pub composer: RefCell<Option<String>>,
     pub fetches: RefCell<Option<Vec<Fetch>>>,
     pub edits: RefCell<Vec<String>>,
+    pub toasts: RefCell<Option<Vec<Toast>>>,
 }
 impl Read for Desktop {
     fn route(&self) -> Route {
@@ -43,8 +44,12 @@ impl Host for Desktop {
         assert!(input.is_none());
         self.dispatched.borrow_mut().push(name.to_owned());
     }
-    fn toast(&self, _: Toast) {
-        panic!("toast")
+    fn toast(&self, toast: Toast) {
+        self.toasts
+            .borrow_mut()
+            .as_mut()
+            .expect("unexpected toast")
+            .push(toast);
     }
     fn attention(&self, _: Attention) {
         panic!("attention")

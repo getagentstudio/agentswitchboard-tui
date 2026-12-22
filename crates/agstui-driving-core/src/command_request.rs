@@ -36,6 +36,9 @@ impl ValidatedCommandRequest {
     pub fn command_id(&self) -> &str {
         &self.command_id
     }
+    pub fn action_kind(&self) -> Option<&str> {
+        self.request.get("action")?.get("kind")?.as_str()
+    }
     pub fn into_arguments(self, target: SessionRef) -> SessionCommandArguments {
         SessionCommandArguments {
             target,

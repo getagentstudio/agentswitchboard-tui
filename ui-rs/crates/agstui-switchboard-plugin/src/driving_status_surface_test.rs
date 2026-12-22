@@ -134,9 +134,10 @@ fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
 fn restored_draft_and_interrupt_are_bound_to_the_actual_outcome_and_turn() {
     let mut session = active();
     let mut prompt = command(Life::Wire(Outcome::OnRecord { receipt: 4 }));
-    assert!(recoverable(&prompt).is_none());
+    let claimed = Default::default();
+    assert!(recoverable(&prompt, &claimed).is_none());
     prompt.router_reply = Some(json!({"ending":{"kind":"refused"}}));
-    assert_eq!(recoverable(&prompt), Some(" exact\ntext "));
+    assert_eq!(recoverable(&prompt, &claimed), Some(" exact\ntext "));
     session.commands.push(prompt);
     let fixture = Fixture::new(ScreenSnapshot {
         active: Some(session),
