@@ -103,24 +103,34 @@ function checkPolicy() {
         requireGate(!pkg.dependencies.some((d) => d.name === "ring"), "L1 direct ring " + pkg.name);
     }
   }
-  for (const dir of ["crates", "ui-rs/crates"]) {
-    for (const relative of new Bun.Glob("**/*.{rs,toml}").scanSync({ cwd: dir, dot: true })) {
-      const file = join(dir, relative);
-      const source = read(file);
-      if (file.endsWith(".rs"))
-        requireGate(!/\bring\s*::|\buse\s+ring\b/.test(source), "L1 direct ring " + file);
-      if (!file.endsWith("_test.rs") && !file.startsWith("crates/workspace-architecture-check/tests/"))
-        checkCloud(source, file);
-    }
-  }
-  for (const file of ["Cargo.toml", "Cargo.lock", "ui-rs/Cargo.toml", "ui-rs/Cargo.lock"])
-    checkCloud(read(file), file);
+  checkWorkspaceCloudFiles(process.cwd());
   checkPins(read("ui-rs/Cargo.lock"));
   requireGate(!read("Cargo.lock").includes('name = "tree-sitter-hcl"'), "L2 root HCL");
   for (const manifest of ["Cargo.toml", "ui-rs/Cargo.toml"])
     run([cargo, "deny", "--manifest-path", manifest, "check"]);
 }
-function checkCloud(source: string, file: string) {
+
+// This integration test must name the rejected FSL license.
+const cloudCheckExemptFiles = new Set([
+  "crates/workspace-architecture-check/tests/integration/manifest_standards.rs",
+]);
+
+export function checkWorkspaceCloudFiles(root: string) {
+  for (const dir of ["crates", "ui-rs/crates"]) {
+    const cwd = join(root, dir);
+    for (const relative of new Bun.Glob("**/*.{rs,toml}").scanSync({ cwd, dot: true })) {
+      const file = join(dir, relative);
+      const source = read(join(root, file));
+      if (file.endsWith(".rs"))
+        requireGate(!/\bring\s*::|\buse\s+ring\b/.test(source), "L1 direct ring " + file);
+      if (!cloudCheckExemptFiles.has(file)) checkCloud(source, file);
+    }
+  }
+  for (const file of ["Cargo.toml", "Cargo.lock", "ui-rs/Cargo.toml", "ui-rs/Cargo.lock"])
+    checkCloud(read(join(root, file)), file);
+}
+
+export function checkCloud(source: string, file: string) {
   requireGate(
     !/switchboard[-_](?:cloud|server)|org[-_]?vault|agentstudio[-_]server|codex[-_]router[-_]central[-_]server|FSL[-\d]/i.test(
       source,

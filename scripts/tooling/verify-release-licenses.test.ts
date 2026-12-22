@@ -7,12 +7,14 @@ import { checkAgentCollaborationGitDeps } from "./license-boundary-checks";
 import {
   checkArchive,
   checkAppleSystemLibs,
+  checkCloud,
   checkFirstPartyLicense,
   checkSigningIdentity,
   checkInventory,
   checkLicense,
   checkOpenCode,
   checkPins,
+  checkWorkspaceCloudFiles,
 } from "./verify-release-licenses";
 
 const sums = [...inventory, "licenses/distribution-manifest.json"];
@@ -120,6 +122,48 @@ test("L6 requires the expected team and all three CodeDirectory flags", () => {
   expect(() => checkSigningIdentity(signed.replace("CodeDirectory", "Other"))).toThrow("L6 signing flags");
 });
 
+for (const literal of ["FSL-1.1-MIT", "FSL-1.1-ALv2", "switchboard-cloud", "switchboard-server", "org-vault"]) {
+  test(`L7 rejects ${literal} in source text`, () => {
+    expect(() => checkCloud(literal, "source.rs")).toThrow("L7 commercial boundary source.rs");
+  });
+}
+
+const architectureTests = "crates/workspace-architecture-check/tests/integration";
+for (const [file, literal] of [
+  ["crates/example/src/license_policy.rs", "FSL-1.1-MIT"],
+  ["ui-rs/crates/example/src/license_policy_test.rs", "FSL-1.1-MIT"],
+  [architectureTests + "/other.rs", "FSL-1.1-ALv2"],
+  ["crates/example/Cargo.toml", "switchboard-server"],
+  ["ui-rs/crates/example/Cargo.toml", "org-vault"],
+  ["Cargo.lock", "switchboard-cloud"],
+  ["Cargo.toml", "switchboard-cloud"],
+  ["ui-rs/Cargo.lock", "switchboard-cloud"],
+  ["ui-rs/Cargo.toml", "switchboard-cloud"],
+] as const) {
+  test(`L7 allows the manifest_standards.rs negative case and rejects ${literal} in ${file}`, () => {
+    const scratch = join(import.meta.dirname, "../../tmp");
+    mkdirSync(scratch, { recursive: true });
+    const fixture = mkdtempSync(join(scratch, "license-cloud-"));
+    try {
+      for (const workspace of [".", "ui-rs"]) {
+        mkdirSync(join(fixture, workspace, "crates"), { recursive: true });
+        writeFileSync(join(fixture, workspace, "Cargo.toml"), "[workspace]\n");
+        writeFileSync(join(fixture, workspace, "Cargo.lock"), "version = 4\n");
+      }
+      mkdirSync(join(fixture, architectureTests), { recursive: true });
+      writeFileSync(join(fixture, architectureTests, "manifest_standards.rs"), 'Some("FSL-1.1-ALv2")');
+      checkWorkspaceCloudFiles(fixture);
+
+      const path = join(fixture, file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, `"${literal}"\n`);
+      expect(() => checkWorkspaceCloudFiles(fixture)).toThrow("L7 commercial boundary " + file);
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+}
+
 const collaborationRepo = "https://github.com/agent-collaboration/agent-collaboration";
 const gatewayManifest = "crates/agentstudio-gateway/Cargo.toml";
 
@@ -174,6 +218,21 @@ test("L7 rejects a stale direct entry even when the package is still locked", ()
 });
 
 for (const file of ["Cargo.lock", "ui-rs/Cargo.lock"]) {
+  test(`L7 rejects a second revision of workspace-ids in ${file}`, () => {
+    const revision = "a".repeat(40);
+    const secondPackage = `
+[[package]]
+name = "workspace-ids"
+version = "0.1.233"
+source = "git+${collaborationRepo}?rev=${revision}#${revision}"
+`;
+    rejectsCargoChange(
+      file,
+      (source) => source + secondPackage,
+      `L7 agent-collaboration ${file}: duplicate [workspace-ids]`,
+    );
+  });
+
   test(`L7 rejects an additional resolved fleet-signin in ${file}`, () => {
     rejectsCargoChange(
       file,

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+// Canonical 201-line Apache-2.0 text from https://www.apache.org/licenses/LICENSE-2.0.txt (no leading blank line, byte-identical across Switchboard repos).
 export const apacheSha512 =
   "dc6b68d13b8cf959644b935f1192b02c71aa7a5cf653bd43b4480fa89eec8d4d3f16a2278ec8c3b40ab1fdb233b3173a78fd83590d6f739e0c9e8ff56c282557";
 
@@ -122,6 +123,19 @@ function checkCrateSet(scope: string, names: string[], allowed: string[]) {
     );
 }
 
+function checkLockCrateSet(scope: string, lock: string, allowed: string[]) {
+  const names = resolvedCollaborationCrates(lock);
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name)) duplicates.add(name);
+    seen.add(name);
+  }
+  if (duplicates.size)
+    throw new Error(`L7 agent-collaboration ${scope}: duplicate [${[...duplicates].sort()}]`);
+  checkCrateSet(scope, names, allowed);
+}
+
 export function checkAgentCollaborationGitDeps(root: string) {
   for (const { workspace, direct, resolved } of [
     { workspace: ".", direct: rootDirect, resolved: rootResolved },
@@ -135,6 +149,6 @@ export function checkAgentCollaborationGitDeps(root: string) {
     );
     checkCrateSet(workspace + " direct", names, direct);
     const lock = readFileSync(join(cwd, "Cargo.lock"), "utf8");
-    checkCrateSet(join(workspace, "Cargo.lock"), resolvedCollaborationCrates(lock), resolved);
+    checkLockCrateSet(join(workspace, "Cargo.lock"), lock, resolved);
   }
 }

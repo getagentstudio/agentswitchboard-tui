@@ -31,6 +31,21 @@ describe("verbatim Apache-2.0 texts", () => {
     });
   }
 
+  test("rejects a symlinked LICENSES directory even when both texts are canonical", () => {
+    mkdirSync(join(root, "tmp"), { recursive: true });
+    const fixture = mkdtempSync(join(root, "tmp/license-directory-"));
+    try {
+      const target = join(fixture, "actual-licenses");
+      mkdirSync(target);
+      writeFileSync(join(fixture, "LICENSE"), canonical);
+      writeFileSync(join(target, "Apache-2.0.txt"), canonical);
+      symlinkSync(target, join(fixture, "LICENSES"), "dir");
+      expect(() => checkCanonicalApacheLicense(fixture)).toThrow("L5 expected a regular LICENSES directory");
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+
   for (const file of ["LICENSE", copy]) {
     test(`rejects a missing, altered or symlinked ${file} even when the other file is intact`, () => {
       mkdirSync(join(root, "tmp"), { recursive: true });
