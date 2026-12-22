@@ -1,5 +1,6 @@
 #[cfg(test)]
 use agentstudio_gateway_contract::session_contract::InspectArguments;
+use agentstudio_gateway_core::ports::runtime_clock::sleep_for;
 use rustix::fs::{AtFlags, FileType, Mode, chmodat, statat, unlinkat};
 #[cfg(test)]
 use std::os::unix::fs::PermissionsExt;
@@ -11,8 +12,6 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-#[cfg(test)]
-use tokio::time;
 
 use http_body_util::{BodyExt, Limited};
 use hyper::{Method, Request, body::Incoming, server::conn::http1, service::service_fn};
@@ -59,6 +58,30 @@ pub enum GatewayError {
     PrivateDirectoryRequired,
     #[error("Gateway socket I/O: {0}")]
     SocketIo(#[from] io::Error),
+}
+
+const TRANSIENT_ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+
+fn transient_accept(error: &io::Error) -> bool {
+    use rustix::io::Errno;
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+    ) || error.raw_os_error().is_some_and(|code| {
+        code == Errno::MFILE.raw_os_error() || code == Errno::NFILE.raw_os_error()
+    })
+}
+
+trait UnixAccept {
+    async fn accept_stream(&mut self) -> io::Result<tokio::net::UnixStream>;
+}
+impl UnixAccept for UnixListener {
+    async fn accept_stream(&mut self) -> io::Result<tokio::net::UnixStream> {
+        self.accept().await.map(|(socket, _)| socket)
+    }
 }
 
 pub const MAX_CONCURRENT_GATEWAY_CONNECTIONS: usize = 32;
@@ -231,65 +254,81 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
         })
     }
     pub async fn serve(self, stop: CancellationToken) -> Result<(), GatewayError> {
-        let service = Arc::new(self.service);
-        let timer = ClockHyperTimer::new(service.clock().clone());
-        let mut connections = JoinSet::new();
-        let slots = Arc::new(Semaphore::new(MAX_CONCURRENT_GATEWAY_CONNECTIONS));
         eprintln!("gateway-peer-auth={}", self.peer_auth.label());
         eprintln!("gateway-ready socket={}", self.socket.path.display());
-        let result = loop {
-            tokio::select! {
-                () = stop.cancelled() => break Ok(()),
-                _ = connections.join_next(), if !connections.is_empty() => {}
-                accepted = self.listener.accept() => {
-                    let (socket, _) = match accepted {
-                        Ok(connection) => connection,
-                        Err(error) => break Err(error.into()),
-                    };
-                    let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
-                    let service = service.clone();
-                    let peer_auth = self.peer_auth.clone();
-                    let timer = timer.clone();
-                    let connection_stop = stop.child_token();
-                    connections.spawn(async move {
-                        let Some(_slot) = peer_auth.authenticate(
-                            &socket, slot, service.clock().as_ref(), &connection_stop,
-                        ).await else {
-                            // A timed-out SecCode worker may still hold a duplicate fd.
-                            if let Ok(peer) = socket.into_std() {
-                                let _ = peer.shutdown(std::net::Shutdown::Both);
-                            }
-                            eprintln!("gateway-peer-refused");
-                            return;
-                        };
-                        let service_stop = connection_stop.clone();
-                        let mut http = http1::Builder::new();
-                        http.timer(timer)
-                            .header_read_timeout(Duration::from_secs(5))
-                            .keep_alive(false);
-                        let server = http.serve_connection(
-                            TokioIo::new(socket),
-                            service_fn(move |request| {
-                                let service = service.clone();
-                                let request_stop = service_stop.child_token();
-                                async move {
-                                    Ok::<_, Infallible>(dispatch(request, service, request_stop).await)
-                                }
-                            }),
-                        );
-                        tokio::select! {
-                            () = connection_stop.cancelled() => {}
-                            _ = server => {}
-                        }
-                        connection_stop.cancel();
-                    });
-                }
-            }
-        };
-        stop.cancel();
-        while connections.join_next().await.is_some() {}
-        result
+        serve_accept_loop(self.listener, self.service, self.peer_auth, stop).await
     }
+}
+
+async fn serve_accept_loop<Source: SessionSource + 'static>(
+    mut listener: impl UnixAccept,
+    service: GatewayService<Source>,
+    peer_auth: Arc<dyn LocalClientAuthenticator>,
+    stop: CancellationToken,
+) -> Result<(), GatewayError> {
+    let service = Arc::new(service);
+    let timer = ClockHyperTimer::new(service.clock().clone());
+    let mut connections = JoinSet::new();
+    let slots = Arc::new(Semaphore::new(MAX_CONCURRENT_GATEWAY_CONNECTIONS));
+    let result = loop {
+        tokio::select! {
+            () = stop.cancelled() => break Ok(()),
+            _ = connections.join_next(), if !connections.is_empty() => {}
+            accepted = listener.accept_stream() => {
+                let socket = match accepted {
+                    Ok(connection) => connection,
+                    Err(error) if transient_accept(&error) => {
+                        eprintln!("gateway-accept-transient error={error}");
+                        tokio::select! {
+                            () = stop.cancelled() => break Ok(()),
+                            () = sleep_for(service.clock().as_ref(),TRANSIENT_ACCEPT_BACKOFF) => continue,
+                        }
+                    }
+                    Err(error) => break Err(error.into()),
+                };
+                let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
+                let service = service.clone();
+                let peer_auth = peer_auth.clone();
+                let timer = timer.clone();
+                let connection_stop = stop.child_token();
+                connections.spawn(async move {
+                    let Some(_slot) = peer_auth.authenticate(
+                        &socket, slot, service.clock().as_ref(), &connection_stop,
+                    ).await else {
+                        // A timed-out SecCode worker may still hold a duplicate fd.
+                        if let Ok(peer) = socket.into_std() {
+                            let _ = peer.shutdown(std::net::Shutdown::Both);
+                        }
+                        eprintln!("gateway-peer-refused");
+                        return;
+                    };
+                    let service_stop = connection_stop.clone();
+                    let mut http = http1::Builder::new();
+                    http.timer(timer)
+                        .header_read_timeout(Duration::from_secs(5))
+                        .keep_alive(false);
+                    let server = http.serve_connection(
+                        TokioIo::new(socket),
+                        service_fn(move |request| {
+                            let service = service.clone();
+                            let request_stop = service_stop.child_token();
+                            async move {
+                                Ok::<_, Infallible>(dispatch(request, service, request_stop).await)
+                            }
+                        }),
+                    );
+                    tokio::select! {
+                        () = connection_stop.cancelled() => {}
+                        _ = server => {}
+                    }
+                    connection_stop.cancel();
+                });
+            }
+        }
+    };
+    stop.cancel();
+    while connections.join_next().await.is_some() {}
+    result
 }
 
 struct OwnedSocket {

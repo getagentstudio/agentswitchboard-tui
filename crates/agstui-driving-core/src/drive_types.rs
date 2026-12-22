@@ -101,6 +101,29 @@ pub struct ApprovalSlot {
     pub terminally_decided: BTreeSet<String>,
 }
 
+impl ApprovalSlot {
+    pub fn fresh_items(&self) -> Option<&[GatewayWaitingApproval]> {
+        match &self.state {
+            ApprovalListState::Ready { generation, items }
+                if *generation > 0 && *generation == self.latest_generation =>
+            {
+                Some(items)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_refreshing(&self) -> bool {
+        match &self.state {
+            ApprovalListState::Ready { generation, .. }
+            | ApprovalListState::Unavailable { generation, .. } => {
+                *generation != self.latest_generation
+            }
+            ApprovalListState::Unknown => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DecisionKey {
     pub target: SessionRef,

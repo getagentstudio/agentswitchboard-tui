@@ -18,7 +18,7 @@ async fn real_socket_refuses_wrong_version_without_waiting_for_body() {
 
     peer.write_all(b"POST /mcp HTTP/1.1\r\nHost: gateway\r\nAgentStudio-Wire-Version: 99\r\nContent-Length: 999\r\n\r\n").await.unwrap();
     let mut raw = String::new();
-    time::timeout(Duration::from_secs(1), peer.read_to_string(&mut raw))
+    watchdog(Duration::from_secs(1), peer.read_to_string(&mut raw))
         .await
         .unwrap()
         .unwrap();
@@ -74,7 +74,7 @@ fn unary_request(body: &str) -> Vec<u8> {
 async fn exchange(socket: &Path, request: &[u8]) -> String {
     let mut peer = tokio::net::UnixStream::connect(socket).await.unwrap();
     let mut raw = String::new();
-    time::timeout(Duration::from_secs(2), async {
+    watchdog(Duration::from_secs(2), async {
         let _ = peer.write_all(request).await;
         let _ = peer.read_to_string(&mut raw).await;
     })
@@ -236,7 +236,7 @@ async fn real_socket_delivers_384_kib_item_in_single_sse_frame_without_splitting
     peer.write_all(observe_request.as_bytes()).await.unwrap();
     let mut raw_stream = Vec::new();
     let mut chunk = vec![0_u8; 65_536];
-    time::timeout(Duration::from_secs(3), async {
+    watchdog(Duration::from_secs(3), async {
         loop {
             let read = peer.read(&mut chunk).await.unwrap();
             assert!(read > 0, "SSE stream ended before snapshotEnd");
@@ -398,14 +398,14 @@ async fn real_socket_cancels_and_retires_source_when_watch_closes_mid_history() 
     let mut peer = tokio::net::UnixStream::connect(&socket).await.unwrap();
     peer.write_all(request.as_bytes()).await.unwrap();
     let mut buf = vec![0_u8; 4096];
-    let n = time::timeout(Duration::from_secs(2), peer.read(&mut buf))
+    let n = watchdog(Duration::from_secs(2), peer.read(&mut buf))
         .await
         .unwrap()
         .unwrap();
     assert!(n > 0);
     // Close the watch mid-history.
     drop(peer);
-    time::timeout(Duration::from_secs(2), cancelled.cancelled())
+    watchdog(Duration::from_secs(2), cancelled.cancelled())
         .await
         .unwrap();
     assert_eq!(read_count.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -563,3 +563,18 @@ async fn real_gateway_and_projection_report_pre_cut_gap_without_committing_histo
     assert_eq!(projection.cursor(), None);
     assert!(projection.request_older().is_none());
 }
+
+pub(super) async fn watchdog<F: Future>(
+    limit: Duration,
+    operation: F,
+) -> Result<F::Output, &'static str> {
+    use agentstudio_link_quiche::{TokioLinkClock, UNREAD_UNIX_ORIGIN_MS};
+    let guard = TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS);
+    tokio::select! {
+        value=operation=>Ok(value),
+        ()=sleep_for(&guard,limit)=>Err("gateway test watchdog elapsed"),
+    }
+}
+
+#[path = "transient_accept_test.rs"]
+mod transient_accept_tests;

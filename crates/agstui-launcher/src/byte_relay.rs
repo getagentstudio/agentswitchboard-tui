@@ -41,22 +41,25 @@ pub fn connect_gateway() -> Result<OwnedFd> {
     }
     // Single-threaded launcher, after spawn. Resolve the socket from the checked directory.
     process::fchdir(dir)?;
-    let fd = net::socket(net::AddressFamily::UNIX, net::SocketType::STREAM, None)?;
-    rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
-    fs::fcntl_setfl(&fd, F::NONBLOCK)?;
-    let result = net::connect(&fd, &net::SocketAddrUnix::new("gateway.sock")?);
-    process::chdir("/")?;
-    if result == Err(rustix::io::Errno::INPROGRESS) {
-        let mut pending = [PollFd::new(&fd, Ready::OUT)];
-        let limit = Duration::from_secs(5).try_into().map_err(|_| BAD)?;
-        if poll(&mut pending, Some(&limit))? == 0 {
-            return Err(ErrorKind::TimedOut.into());
+    let connect = (|| -> Result<OwnedFd> {
+        let fd = net::socket(net::AddressFamily::UNIX, net::SocketType::STREAM, None)?;
+        rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+        fs::fcntl_setfl(&fd, F::NONBLOCK)?;
+        let result = net::connect(&fd, &net::SocketAddrUnix::new("gateway.sock")?);
+        if result == Err(rustix::io::Errno::INPROGRESS) {
+            let mut pending = [PollFd::new(&fd, Ready::OUT)];
+            let limit = Duration::from_secs(5).try_into().map_err(|_| BAD)?;
+            if poll(&mut pending, Some(&limit))? == 0 {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            net::sockopt::socket_error(&fd)??;
+        } else {
+            result?;
         }
-        net::sockopt::socket_error(&fd)??;
-    } else {
-        result?
-    }
-    verify_gateway(fd)
+        Ok(fd)
+    })();
+    process::chdir("/")?;
+    verify_gateway(connect?)
 }
 struct Stream {
     id: u32,
@@ -64,11 +67,18 @@ struct Stream {
     closed: bool,
     last: Duration,
 }
+fn push_frame(output: &mut Vec<u8>, id: u32, op: u8, data: &[u8]) -> Result<()> {
+    output.extend(id.to_le_bytes());
+    output.push(op);
+    output.extend(u32::try_from(data.len()).map_err(|_| BAD)?.to_le_bytes());
+    output.extend_from_slice(data);
+    Ok(())
+}
 fn flush(mut socket: &UnixStream, bytes: &mut Vec<u8>) -> Result<()> {
     match socket.write(bytes) {
         Ok(0) => return Err(ErrorKind::WriteZero.into()),
         Ok(n) => drop(bytes.drain(..n)),
-        Err(e) if e.kind() == ErrorKind::WouldBlock => (),
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => (),
         Err(e) => return Err(e),
     }
     Ok(())
@@ -90,10 +100,16 @@ pub fn run_byte_relay(
     let tick = Duration::from_millis(250).try_into().map_err(|_| BAD)?;
     loop {
         let mut events = Ready::empty();
-        events.set(Ready::IN, writing.is_none());
+        events.set(
+            Ready::IN,
+            writing.is_none() && output.len() <= MAX_CHUNK + 9,
+        );
         events.set(Ready::OUT, !output.is_empty());
         let mut fds = Vec::with_capacity(MAX_CONCURRENT_STREAMS + 1);
-        fds.push(PollFd::new(&ui, events));
+        let poll_ui = !events.is_empty();
+        if poll_ui {
+            fds.push(PollFd::new(&ui, events));
+        }
         for stream in &streams {
             let mut interest = Ready::empty();
             interest.set(Ready::IN, output.is_empty() && writing != Some(stream.id));
@@ -103,8 +119,12 @@ pub fn run_byte_relay(
             }
         }
         rustix::io::retry_on_intr(|| poll(&mut fds, Some(&tick)))?;
-        let (parent, peers) = fds.split_first().ok_or(BAD)?;
-        let ready = parent.revents();
+        let (ready, peers) = if poll_ui {
+            let (parent, peers) = fds.split_first().ok_or(BAD)?;
+            (parent.revents(), peers)
+        } else {
+            (Ready::empty(), fds.as_slice())
+        };
         let ready_peer = peers.iter().find(|p| !p.revents().is_empty());
         let active = ready_peer.map(|p| p.as_fd().as_raw_fd());
         let upstream = streams
@@ -116,23 +136,33 @@ pub fn run_byte_relay(
         if streams.iter().any(expired) {
             return Err(ErrorKind::TimedOut.into());
         }
-        if ready.contains(Ready::OUT) {
+        if ready.intersects(Ready::OUT | Ready::HUP | Ready::ERR) && !output.is_empty() {
             flush(&ui, &mut output)?;
         }
         if let Some(index) = upstream {
             let stream = streams.get_mut(index).ok_or(BAD)?;
             stream.last = now;
             if writing == Some(stream.id) {
-                flush(&stream.socket, &mut input)?;
+                if flush(&stream.socket, &mut input).is_err() {
+                    push_frame(&mut output, stream.id, 4, &[])?;
+                    streams.swap_remove(index);
+                    input.clear();
+                }
                 if input.is_empty() {
                     writing = None
                 }
             } else if output.is_empty() {
-                let n = stream.socket.read(&mut scratch)?;
-                output.extend(stream.id.to_le_bytes());
-                output.push(if n == 0 { 3 } else { 2 });
-                output.extend(u32::try_from(n).map_err(|_| BAD)?.to_le_bytes());
-                output.extend_from_slice(scratch.get(..n).ok_or(BAD)?);
+                let (op, n) = match stream.socket.read(&mut scratch) {
+                    Ok(0) => (3, 0),
+                    Ok(n) => (2, n),
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                    {
+                        continue;
+                    }
+                    Err(_) => (4, 0),
+                };
+                push_frame(&mut output, stream.id, op, scratch.get(..n).ok_or(BAD)?)?;
                 if n == 0 {
                     streams.swap_remove(index);
                 } else {
@@ -163,14 +193,20 @@ pub fn run_byte_relay(
         match (op, len, pos) {
             (1, 0, None) if id > high_water_id && streams.len() < MAX_CONCURRENT_STREAMS => {
                 high_water_id = id;
-                let socket = UnixStream::from(connect_upstream()?);
-                socket.set_nonblocking(true)?;
-                streams.push(Stream {
-                    id,
-                    socket,
-                    last: now,
-                    closed: false,
-                });
+                match connect_upstream().and_then(|fd| {
+                    let socket = UnixStream::from(fd);
+                    socket.set_nonblocking(true)?;
+                    Ok(socket)
+                }) {
+                    Ok(socket) => streams.push(Stream {
+                        id,
+                        socket,
+                        last: now,
+                        closed: false,
+                    }),
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(e),
+                    Err(_) => push_frame(&mut output, id, 4, &[])?,
+                }
             }
             (2, 0..=MAX_CHUNK, _) if known => {
                 if pos.and_then(|i| streams.get(i)).is_some_and(|s| s.closed) {
@@ -190,8 +226,12 @@ pub fn run_byte_relay(
             (3 | 4, 0, None) if known => (),
             (3, 0, Some(i)) => {
                 let stream = streams.get_mut(i).filter(|s| !s.closed).ok_or(BAD)?;
-                stream.socket.shutdown(Shutdown::Write)?;
-                stream.closed = true;
+                if stream.socket.shutdown(Shutdown::Write).is_err() {
+                    streams.swap_remove(i);
+                    push_frame(&mut output, id, 4, &[])?;
+                } else {
+                    stream.closed = true;
+                }
             }
             (4, 0, Some(i)) => {
                 streams.swap_remove(i);

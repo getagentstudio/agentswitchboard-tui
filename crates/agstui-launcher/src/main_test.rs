@@ -10,10 +10,17 @@ fn forbidden_environment_names_are_refused_individually() {
         "HTTP_PROXY",
         "HTTPS_PROXY",
         "ALL_PROXY",
+        "ssl_cert_file",
+        "ssl_cert_dir",
+        "sslkeylogfile",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
     ] {
         assert_eq!(forbidden_env(|key| key == name), Err(name));
     }
     assert_eq!(forbidden_env(|key| key == "NO_PROXY"), Ok(()));
+    assert_eq!(forbidden_env(|key| key == "no_proxy"), Ok(()));
     assert_eq!(forbidden_env(|_| false), Ok(()));
 }
 

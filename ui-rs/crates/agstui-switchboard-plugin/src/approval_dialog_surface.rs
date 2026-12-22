@@ -76,6 +76,10 @@ fn pending_for<'a>(session: &'a ActiveSession, key: &DecisionKey) -> Option<&'a 
     session.pending.iter().find(|p| p.key == *key)
 }
 
+fn approval_input_paused(session: &ActiveSession, state: &crate::SwitchboardPluginState) -> bool {
+    session.approvals_fenced || state.interaction().reconnect.as_ref() == Some(&session.target)
+}
+
 impl ApprovalDialog {
     fn render(
         &mut self,
@@ -83,15 +87,30 @@ impl ApprovalDialog {
         state_handle: &crate::SwitchboardPluginState,
         grid: Grid<'_>,
     ) -> Node {
-        let state = active
-            .and_then(|s| s.approvals.as_ref())
-            .map(|slot| &slot.state);
+        let slot = active.and_then(|s| s.approvals.as_ref());
+        let paused = active.is_some_and(|s| approval_input_paused(s, state_handle));
+        let refreshing = slot.is_some_and(|s| s.is_refreshing());
+        let state = slot.map(|s| &s.state);
         let mut lines = Vec::new();
         let mut footer = Vec::new();
         let mut heading = "Approvals".to_owned();
         let mut current = None;
-        match (active, state) {
-            (Some(session), Some(ApprovalListState::Ready { items, .. })) if !items.is_empty() => {
+        match (active, slot.and_then(|s| s.fresh_items())) {
+            _ if paused || refreshing => {
+                if paused {
+                    lines.extend(grid.wrap(
+                        "Approvals paused — transcript stale or disconnected. Reconnect to review.",
+                    ));
+                }
+                if refreshing {
+                    lines.extend(grid.wrap("Refreshing approvals..."));
+                    if let Some(ApprovalListState::Unavailable { reason, .. }) = state {
+                        lines.extend(grid.wrap("Approvals unavailable:"));
+                        lines.extend(grid.wrap_literal(reason));
+                    }
+                }
+            }
+            (Some(session), Some(items)) if !items.is_empty() => {
                 self.index = self.index.min(items.len() - 1);
                 if let Some(item) = items.get(self.index) {
                     let key = DecisionKey {
@@ -121,7 +140,7 @@ impl ApprovalDialog {
                     }
                     self.was_pending = pending.is_some();
                     if let Some(reason) = &self.refusal {
-                        lines.extend(grid.wrap(reason));
+                        lines.extend(grid.wrap_literal(reason));
                     }
                     let kind = match item {
                         Offer::ProviderApproval {
@@ -131,9 +150,9 @@ impl ApprovalDialog {
                             options,
                             ..
                         } => {
-                            lines.extend(grid.wrap(title));
+                            lines.extend(grid.wrap_literal(title));
                             for value in subject.iter().chain(description) {
-                                lines.extend(grid.wrap(value));
+                                lines.extend(grid.wrap_literal(value));
                             }
                             if pending.is_none() {
                                 for (key, label) in CHOICES {
@@ -156,7 +175,7 @@ impl ApprovalDialog {
                             "Approval"
                         }
                         Offer::ProviderQuestion { prompt, fields, .. } => {
-                            lines.extend(grid.wrap(prompt));
+                            lines.extend(grid.wrap_literal(prompt));
                             self.form.render(
                                 fields,
                                 grid,
@@ -177,7 +196,7 @@ impl ApprovalDialog {
                         };
                         footer.push(grid.row("pending", label, true));
                         if let Some(cause) = &pending.last_error {
-                            lines.extend(grid.wrap(cause));
+                            lines.extend(grid.wrap_literal(cause));
                         }
                     }
                     heading = format!("{kind} {}/{}", self.index + 1, items.len());
@@ -187,23 +206,33 @@ impl ApprovalDialog {
                     current = Some((key, item.clone()));
                 }
             }
-            (_, Some(ApprovalListState::Unavailable { reason, .. })) => {
-                lines.extend(grid.wrap("Approvals unavailable:"));
-                lines.extend(grid.wrap(reason));
+            (_, Some(_)) => lines.push("No waiting requests".into()),
+            _ => {
+                if let Some(ApprovalListState::Unavailable { reason, .. }) = state {
+                    lines.extend(grid.wrap("Approvals unavailable:"));
+                    lines.extend(grid.wrap_literal(reason));
+                } else {
+                    lines.push("Loading approvals...".into());
+                }
             }
-            (_, Some(ApprovalListState::Ready { .. })) => lines.push("No waiting requests".into()),
-            _ => lines.push("Loading approvals...".into()),
         }
-        self.shown = current;
+        if !paused && !refreshing {
+            self.shown = current;
+        }
         footer.push(grid.row("close", "Esc close", false));
         let page = grid.rows.saturating_sub(1 + footer.len()).max(1);
-        self.scroll.fit(page, lines.len().saturating_sub(page));
+        let offset = if paused || refreshing {
+            0
+        } else {
+            self.scroll.fit(page, lines.len().saturating_sub(page));
+            self.scroll.position
+        };
         let mut rows = vec![grid.row("heading", &heading, true)];
         rows.extend(
             lines
                 .iter()
                 .enumerate()
-                .skip(self.scroll.position)
+                .skip(offset)
                 .take(page)
                 .map(|(index, line)| grid.row(format!("line-{index}"), line, false)),
         );
@@ -211,15 +240,21 @@ impl ApprovalDialog {
         Node::column(rows).with_id(NAME)
     }
 
-    fn action(&mut self, session: &ActiveSession, key: &str) -> Option<PluginAction> {
+    fn action(
+        &mut self,
+        session: &ActiveSession,
+        state_handle: &crate::SwitchboardPluginState,
+        key: &str,
+    ) -> Option<PluginAction> {
+        if approval_input_paused(session, state_handle) {
+            return None;
+        }
         let (seen, offer) = self.shown.as_ref()?;
         if seen.target != session.target {
             return None;
         }
         let slot = session.approvals.as_ref()?;
-        let ApprovalListState::Ready { items, .. } = &slot.state else {
-            return None;
-        };
+        let items = slot.fresh_items()?;
         if items.get(self.index) != Some(offer)
             || slot.terminally_decided.contains(&seen.request_id)
         {
@@ -265,6 +300,18 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         .layers(vec![layer(LayerScope::Surface, &keys)])
         .on(move |host, event| {
             let mut dialog = dialog.borrow_mut();
+            let active = handle.state().snapshot().active;
+            if !matches!(event, Event::Closed { .. })
+                && active.as_ref().is_none_or(|session| {
+                    approval_input_paused(session, handle.state())
+                        || session
+                            .approvals
+                            .as_ref()
+                            .is_some_and(|slot| slot.is_refreshing())
+                })
+            {
+                return Handled::Pass;
+            }
             let key = match event {
                 Event::Closed { .. } => {
                     *dialog = ApprovalDialog::default();
@@ -309,8 +356,8 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 };
                 return Handled::Consume;
             }
-            if let Some(active) = handle.state().snapshot().active
-                && let Some(action) = dialog.action(&active, key)
+            if let Some(active) = active
+                && let Some(action) = dialog.action(&active, handle.state(), key)
             {
                 drop(dialog);
                 handle.state().send(action);

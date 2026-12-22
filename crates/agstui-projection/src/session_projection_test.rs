@@ -263,3 +263,58 @@ fn overfull_around_never_trims_past_the_hit() {
         }
     );
 }
+
+#[test]
+fn only_a_clean_fresh_page_restores_approval_context_after_link_loss() {
+    for reason in [
+        EndReason::Lost,
+        EndReason::Cancelled,
+        EndReason::Closed,
+        EndReason::Stop,
+    ] {
+        let (mut p, first, _) =
+            SessionProjection::open(target(), 1, ProjectionLimits::default()).unwrap();
+        assert!(p.approvals_fenced() && !p.observation_lost());
+        p.publish(first, reply(users(3, 4))).unwrap();
+        assert!(!p.approvals_fenced());
+        let (older, _) = p.request_older().unwrap();
+        p.apply_observation(1, SessionObservation::Ended(reason))
+            .unwrap();
+        assert!(p.observation_lost() && p.approvals_fenced() && !p.needs_fresh_cut());
+        assert!(matches!(
+            p.publish(older, reply(users(1, 2))).unwrap(),
+            WindowDelta::PrependedOlder { .. }
+        ));
+        assert!(p.observation_lost() && p.approvals_fenced());
+        let (fresh, _) = p.refresh_newest();
+        p.publish(fresh, reply(users(4, 5))).unwrap();
+        assert!(!p.observation_lost() && !p.approvals_fenced());
+    }
+}
+
+#[test]
+fn approval_fences_distinguish_finite_replay_from_revocation_and_discontinuity() {
+    use agentstudio_gateway_contract::observation_records::OrderedRecord;
+    for (obs, fenced) in [
+        (SessionObservation::Ended(EndReason::Continue), false),
+        (SessionObservation::Ended(EndReason::Completed), false),
+        (SessionObservation::Ended(EndReason::NotAdmitted), true),
+        (SessionObservation::Ended(EndReason::StartAgain), true),
+        (gap(), true),
+        (
+            SessionObservation::Live {
+                cursor: cursor(),
+                record: OrderedRecord {
+                    sequence: 8,
+                    event: TranscriptEvent::ResyncRequired { replay_epoch: 2 },
+                },
+            },
+            true,
+        ),
+    ] {
+        let mut p = loaded(ProjectionLimits::default(), users(1, 1));
+        p.apply_observation(1, obs).unwrap();
+        assert_eq!(p.approvals_fenced(), fenced);
+        assert!(!p.observation_lost());
+    }
+}

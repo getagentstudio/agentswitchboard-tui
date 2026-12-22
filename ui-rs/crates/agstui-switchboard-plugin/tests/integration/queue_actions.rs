@@ -30,6 +30,7 @@ fn queued_session(paused: Option<QueuePauseReason>) -> ActiveSession {
         }))
         .unwrap(),
         approvals: None,
+        approvals_fenced: true,
         pending: vec![],
         commands: vec![],
         running_turn_id: None,

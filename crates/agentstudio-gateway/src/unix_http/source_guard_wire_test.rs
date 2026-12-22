@@ -89,11 +89,11 @@ async fn run_source(records: Vec<SessionObservation>) -> String {
     let mut peer = tokio::net::UnixStream::connect(socket).await.unwrap();
     peer.write_all(request.as_bytes()).await.unwrap();
     let mut result = String::new();
-    time::timeout(Duration::from_secs(2), peer.read_to_string(&mut result))
+    super::tests::watchdog(Duration::from_secs(2), peer.read_to_string(&mut result))
         .await
         .unwrap()
         .unwrap();
-    time::timeout(Duration::from_secs(2), dropped.cancelled())
+    super::tests::watchdog(Duration::from_secs(2), dropped.cancelled())
         .await
         .unwrap();
     stop.cancel();

@@ -313,3 +313,34 @@ fn decision_keys_isolate_services_endpoints_sessions_and_requests() {
         }));
     }
 }
+
+#[test]
+fn detach_invalidates_the_pending_refresh_but_preserves_terminal_decisions() {
+    let mut core = DrivingCore::new();
+    let refresh = || Event::RefreshApprovals { target: target() };
+    core.apply(refresh());
+    core.apply(ready(1));
+    assert_eq!(
+        core.approvals(&target()).unwrap().fresh_items().unwrap(),
+        &[waiting("r"), waiting("s")]
+    );
+    core.apply(decision(1));
+    core.apply(refresh());
+    let slot = core.approvals(&target()).unwrap();
+    assert!(slot.is_refreshing() && slot.fresh_items().is_none());
+    core.apply(Event::SessionDetached { target: target() });
+    core.apply(answer(1, Reply::SavedDecision {}));
+    core.apply(ready(2));
+    let slot = core.approvals(&target()).unwrap();
+    assert_eq!(slot.latest_generation, 3);
+    assert_eq!(slot.state, List::Unknown);
+    assert!(slot.terminally_decided.contains("r"));
+    core.apply(refresh());
+    core.apply(ready(2));
+    assert!(core.approvals(&target()).unwrap().fresh_items().is_none());
+    core.apply(ready(4));
+    assert_eq!(
+        core.approvals(&target()).unwrap().fresh_items().unwrap(),
+        &[waiting("s")]
+    );
+}

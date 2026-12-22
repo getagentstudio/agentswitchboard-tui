@@ -8,7 +8,9 @@ use agstui_projection::SanitizedText;
 use serde_json::{Value, json};
 
 fn safe(text: &str) -> String {
-    SanitizedText::sanitize(text).as_str().to_owned()
+    SanitizedText::escape_controls_single_line(text)
+        .as_str()
+        .to_owned()
 }
 fn options(choices: &[GatewayChoiceOption]) -> Vec<Value> {
     choices

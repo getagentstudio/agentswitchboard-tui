@@ -93,17 +93,19 @@ impl QuestionForm {
     ) {
         for field in fields {
             let (id, label, description, required) = details(field);
-            lines.extend(grid.wrap(&format!(
+            lines.extend(grid.wrap_literal(&format!(
                 "{id}. {label}{}",
                 if required { " *" } else { "" }
             )));
             if let Some(description) = description {
-                lines.extend(grid.wrap(description));
+                lines.extend(grid.wrap_literal(description));
             }
             if let Field::SingleChoice { options, .. } | Field::MultiChoice { options, .. } = field
             {
                 for option in options {
-                    lines.extend(grid.wrap(&format!("{}: {}", option.option_id, option.label)));
+                    lines.extend(
+                        grid.wrap_literal(&format!("{}: {}", option.option_id, option.label)),
+                    );
                 }
             }
         }

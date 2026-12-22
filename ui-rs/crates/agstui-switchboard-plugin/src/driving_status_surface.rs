@@ -214,10 +214,15 @@ impl<'a> Controls<'a> {
 
     fn actions(&self) -> Render {
         let mut rows = Vec::new();
-        if self.active.approvals.as_ref().is_some_and(|slot| {
-            matches!(&slot.state,
-            agstui_driving_core::ApprovalListState::Ready{items,..} if !items.is_empty())
-        }) {
+        if !self.active.approvals_fenced
+            && !self.reconnect
+            && self
+                .active
+                .approvals
+                .as_ref()
+                .and_then(agstui_driving_core::ApprovalSlot::fresh_items)
+                .is_some_and(|items| !items.is_empty())
+        {
             rows.push(
                 Node::text([Span::new("F7 Review requests").underline()])
                     .on_click(Click::new(Action::command(approval_dialog_surface::NAME))),
@@ -291,7 +296,7 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
             }
             Some((CommandKind::Prompt, _, text)) => {
                 host.edit_composer(ComposerEdit::Set {
-                    text: text.to_owned(),
+                    text: SanitizedText::sanitize(text).as_str().into(),
                 });
             }
             _ => return Handled::Pass,

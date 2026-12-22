@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { stockDigest } from "./build-opentui-novideo";
+import { checkArchive, checkBinaryNoVideoSymbols } from "./verify-release-licenses";
 import {
   assertValidTestdriveReceipt,
   parseTestdriveArgs,
+  validateOpenTuiDir,
   type BinaryEvidence,
 } from "./stage-signed-tui-testdrive.ts";
 
@@ -72,5 +78,38 @@ test("receipt rejects entitlements, oversized launcher and invalid signing or di
   ]) {
     const binaries = [...receipt.binaries.slice(0, 3), { ...binary("agstui"), ...change }];
     expect((): void => assertValidTestdriveReceipt({ ...receipt, binaries })).toThrow();
+  }
+});
+
+test("staging validates an absolute OpenTUI directory before building", (): void => {
+  for (const path of [undefined, "", "relative"]) {
+    expect(() => validateOpenTuiDir(path)).toThrow("absolute OPENTUI_LIB_DIR");
+  }
+  const dir = mkdtempSync(join(tmpdir(), "opentui-"));
+  const archive = join(dir, "libopentui.a");
+  writeFileSync(archive, "unverified archive");
+  try {
+    expect(() => validateOpenTuiDir(dir)).toThrow("opentui-novideo-receipt.json");
+    expect(() =>
+      validateOpenTuiDir(dir, (path: string): void => {
+        expect(path).toBe(dir);
+        checkArchive(stockDigest, "video-shim.o", "_otv_open");
+      }),
+    ).toThrow("L3 stock archive");
+    const checkPath = (path: string): void => {
+      expect(path).toBe(dir);
+    };
+    expect(validateOpenTuiDir(dir, checkPath)).toBe(dir);
+  } finally {
+    unlinkSync(archive);
+    rmdirSync(dir);
+  }
+});
+
+test("the UI binary must retain the real shim and exclude video symbols", (): void => {
+  checkBinaryNoVideoSymbols("00000001 t _otv_open\n");
+  checkBinaryNoVideoSymbols("_otv_open");
+  for (const symbols of ["", "_otv_open_extra", "_other", "_otv_open\n_avcodec_open2"]) {
+    expect((): void => checkBinaryNoVideoSymbols(symbols)).toThrow("L4 final binary video symbols");
   }
 });

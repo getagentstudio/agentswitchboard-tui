@@ -30,6 +30,13 @@ impl Approvals {
                 terminally_decided: Default::default(),
             })
     }
+    pub fn detach(&mut self, target: &SessionRef) {
+        if let Some(slot) = self.slots.get_mut(&SessionKey(target.clone())) {
+            slot.latest_generation += 1;
+            slot.state = ApprovalListState::Unknown;
+        }
+    }
+
     pub fn refresh(&mut self, target: SessionRef) -> DriveEffect {
         let slot = self.slot(target.clone());
         slot.latest_generation += 1;

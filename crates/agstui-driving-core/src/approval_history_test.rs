@@ -59,6 +59,34 @@ fn question_reply(reply: Reply) -> E {
     }
 }
 
+// Record the generation at dispatch. Replies keep that anchor even when
+// another queue detaches the target before the completion is delivered.
+fn refresh() -> Step {
+    Step::dynamic("refresh", |m| {
+        let generation = m
+            .approvals
+            .as_ref()
+            .map_or(0, |slot| slot.latest_generation)
+            + 1;
+        m.refresh_generations.push(generation);
+        m.approvals
+            .get_or_insert_with(|| ApprovalSlot {
+                latest_generation: 0,
+                state: ApprovalListState::Unknown,
+                terminally_decided: Default::default(),
+            })
+            .latest_generation = generation;
+        (
+            E::RefreshApprovals { target: target() },
+            Some(Fx::ListApprovals {
+                generation,
+                arguments: SessionApprovalsArguments { target: target() },
+                budget: METADATA,
+            }),
+        )
+    })
+}
+
 pub fn approvals(
     option_id: u8,
     attempts: u64,
@@ -68,26 +96,7 @@ pub fn approvals(
     refresh_first: bool,
 ) -> VecDeque<Step> {
     let mut steps = VecDeque::new();
-    for generation in 1..=2 {
-        steps.push_back(
-            Step::new(
-                E::RefreshApprovals { target: target() },
-                "refresh",
-                move |m| {
-                    m.approvals = Some(ApprovalSlot {
-                        latest_generation: generation,
-                        state: ApprovalListState::Unknown,
-                        terminally_decided: Default::default(),
-                    });
-                },
-            )
-            .emits(Fx::ListApprovals {
-                generation,
-                arguments: SessionApprovalsArguments { target: target() },
-                budget: METADATA,
-            }),
-        );
-    }
+    steps.extend([refresh(), refresh()]);
     let ready = |generation| E::ApprovalsAnswered {
         target: target(),
         generation,
@@ -95,49 +104,51 @@ pub fn approvals(
             items: vec![waiting("r"), waiting("s"), question("q")],
         },
     };
-    let (unavailable, label) = if direct_unavailable {
-        (
+    let label = if direct_unavailable {
+        "wire unavailable"
+    } else {
+        "unavailable"
+    };
+    steps.push_back(Step::dynamic(label, move |m| {
+        let generation = m.refresh_generations[1];
+        let slot = m.approvals.as_mut().unwrap();
+        if slot.latest_generation == generation {
+            slot.state = ApprovalListState::Unavailable {
+                generation,
+                reason: "offline".into(),
+            };
+        }
+        let event = if direct_unavailable {
             E::ApprovalsAnswered {
                 target: target(),
-                generation: 2,
+                generation,
                 reply: SessionApprovalsReply::Unavailable {
                     reason: "offline".into(),
                 },
-            },
-            "wire unavailable",
-        )
-    } else {
-        (
+            }
+        } else {
             E::ApprovalsCallFailed {
                 target: target(),
-                generation: 2,
+                generation,
                 cause: "offline".into(),
-            },
-            "unavailable",
-        )
-    };
-    steps.push_back(Step::new(unavailable, label, |m| {
-        m.approvals.as_mut().unwrap().state = ApprovalListState::Unavailable {
-            generation: 2,
-            reason: "offline".into(),
-        }
-    }));
-    steps.push_back(Step::new(ready(1), "stale list", |_| {}));
-    steps.push_back(
-        Step::new(E::RefreshApprovals { target: target() }, "refresh", |m| {
-            m.approvals.as_mut().unwrap().latest_generation = 3
-        })
-        .emits(Fx::ListApprovals {
-            generation: 3,
-            arguments: SessionApprovalsArguments { target: target() },
-            budget: METADATA,
-        }),
-    );
-    steps.push_back(Step::new(ready(3), "offered", |m| {
-        m.approvals.as_mut().unwrap().state = ApprovalListState::Ready {
-            generation: 3,
-            items: vec![waiting("r"), waiting("s"), question("q")],
+            }
         };
+        (event, None)
+    }));
+    steps.push_back(Step::dynamic("stale list", move |m| {
+        (ready(m.refresh_generations[0]), None)
+    }));
+    steps.push_back(refresh());
+    steps.push_back(Step::dynamic("offered", move |m| {
+        let generation = m.refresh_generations[2];
+        let slot = m.approvals.as_mut().unwrap();
+        if slot.latest_generation == generation {
+            slot.state = ApprovalListState::Ready {
+                generation,
+                items: vec![waiting("r"), waiting("s"), question("q")],
+            };
+        }
+        (ready(generation), None)
     }));
     let completion = |attempt, reply| E::DecisionAnswered {
         target: target(),
@@ -190,16 +201,7 @@ pub fn approvals(
             }),
         );
         if attempt == 1 {
-            steps.push_back(
-                Step::new(E::RefreshApprovals { target: target() }, "refresh", |m| {
-                    m.approvals.as_mut().unwrap().latest_generation = 4;
-                })
-                .emits(Fx::ListApprovals {
-                    generation: 4,
-                    arguments: SessionApprovalsArguments { target: target() },
-                    budget: METADATA,
-                }),
-            );
+            steps.push_back(refresh());
             steps.push_back(
                 Step::new(decision(16), "conflict", |_| {}).emits(Fx::Rejected(
                     Reject::PendingDecisionConflict {
@@ -275,10 +277,17 @@ pub fn approvals(
     };
     steps.push_back(Step::new(completion(attempts, reply), label, |m| {
         m.decisions.clear();
-        m.approvals.as_mut().unwrap().state = ApprovalListState::Ready {
-            generation: 3,
-            items: vec![waiting("s"), question("q")],
-        };
+        let generation = m.refresh_generations[2];
+        let slot = m.approvals.as_mut().unwrap();
+        // The fourth refresh is outstanding. Any additional bump is detach.
+        if slot.latest_generation == generation + 1 {
+            slot.state = ApprovalListState::Ready {
+                generation,
+                items: vec![waiting("s"), question("q")],
+            };
+        } else {
+            assert_eq!(slot.state, ApprovalListState::Unknown);
+        }
         m.approvals
             .as_mut()
             .unwrap()
@@ -325,11 +334,18 @@ pub fn approvals(
     } else {
         "filtered after correction"
     };
-    let refreshed = Step::new(ready(4), refresh_label, |m| {
-        m.approvals.as_mut().unwrap().state = ApprovalListState::Ready {
-            generation: 4,
-            items: vec![waiting("s"), question("q")],
+    let refreshed = Step::dynamic(refresh_label, move |m| {
+        let generation = m.refresh_generations[3];
+        let slot = m.approvals.as_mut().unwrap();
+        if slot.latest_generation == generation {
+            slot.state = ApprovalListState::Ready {
+                generation,
+                items: vec![waiting("s"), question("q")],
+            };
+        } else {
+            assert_eq!(slot.state, ApprovalListState::Unknown);
         }
+        (ready(generation), None)
     });
     let corrected = question_submit("corrected", "main", "corrected question");
     if refresh_first {

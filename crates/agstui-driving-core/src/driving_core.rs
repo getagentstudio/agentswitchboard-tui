@@ -252,6 +252,7 @@ impl DrivingCore {
                 SessionCapabilitiesReply::Unavailable { reason: cause },
             ),
             DriveEvent::SessionDetached { target } => {
+                self.approvals.detach(&target);
                 self.sessions.detach(&target);
                 self.commands.detach(&target);
             }

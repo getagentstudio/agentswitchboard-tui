@@ -3,7 +3,7 @@ use crate::{
     approval_forms::{answer, describe},
     command_routes::PendingEffect,
     opencode_route_table::{json_response, refusal},
-    opencode_transport::Reply,
+    opencode_transport::{Reply, Screen},
 };
 use adapter_api::generated::{
     FormCancelledData, FormRepliedData, PermissionRepliedData, PermissionReply,
@@ -13,10 +13,35 @@ use agentstudio_gateway_contract::local_approval_wire::{
     GatewayWaitingApproval,
 };
 use agstui_driving_core::{
-    ApprovalListState, DecisionKey, DriveEffect, DriveEvent, run_with_budget,
+    ApprovalListState, ApprovalSlot, DecisionKey, DriveEffect, DriveEvent, run_with_budget,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+fn fresh_approval_items<'a>(
+    state: &'a Screen,
+    target: &agentstudio_gateway_contract::session_contract::SessionRef,
+) -> Result<&'a [GatewayWaitingApproval], adapter_api::transport::Response> {
+    if state
+        .attachment
+        .as_ref()
+        .is_some_and(|a| a.projection.revoked())
+    {
+        return Err(refusal(403, "revoked"));
+    }
+    if state
+        .attachment
+        .as_ref()
+        .is_none_or(|a| a.target != *target || a.projection.approvals_fenced())
+    {
+        return Err(refusal(409, "transcript stale; refresh before deciding"));
+    }
+    state
+        .core
+        .approvals(target)
+        .and_then(ApprovalSlot::fresh_items)
+        .ok_or_else(|| refusal(409, "refresh approvals"))
+}
 
 fn plugin_decision_event(
     session: &str,
@@ -101,6 +126,15 @@ impl SwitchboardTransport {
                 return Err(refusal(409, "refresh rejected"));
             };
             let target = arguments.target.clone();
+            // Wake an already visible screen before awaiting the replacement list.
+            if self
+                .lock()
+                .core
+                .approvals(&target)
+                .is_some_and(ApprovalSlot::is_refreshing)
+            {
+                self.notify_change();
+            }
             let response = run_with_budget(
                 self.clock.as_ref(),
                 budget,
@@ -172,18 +206,7 @@ impl SwitchboardTransport {
                 .clone()
                 .filter(|t| t.session_id == session)
                 .ok_or_else(|| refusal(409, "session changed"))?;
-            if state
-                .attachment
-                .as_ref()
-                .is_some_and(|a| a.projection.revoked())
-            {
-                return Err(refusal(403, "revoked"));
-            }
-            let Some(ApprovalListState::Ready { items, .. }) =
-                state.core.approvals(&target).map(|s| &s.state)
-            else {
-                return Err(refusal(409, "refresh approvals"));
-            };
+            let items = fresh_approval_items(&state, &target)?;
             let item = items
                 .iter()
                 .find(|a| a.request_id() == request)
@@ -232,18 +255,10 @@ impl SwitchboardTransport {
     ) -> Option<ApprovalDecideReply> {
         let (effect, (kind, data)) = {
             let mut state = self.lock();
-            if state.focused.as_ref() != Some(&key.target)
-                || state
-                    .attachment
-                    .as_ref()
-                    .is_some_and(|a| a.projection.revoked())
-            {
+            if state.focused.as_ref() != Some(&key.target) {
                 return None;
             }
-            let ApprovalListState::Ready { items, .. } = &state.core.approvals(&key.target)?.state
-            else {
-                return None;
-            };
+            let items = fresh_approval_items(&state, &key.target).ok()?;
             let mut matching = items
                 .iter()
                 .filter(|item| item.request_id() == key.request_id);

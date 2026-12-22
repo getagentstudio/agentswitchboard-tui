@@ -28,3 +28,17 @@ fn reject_prefers_short_decline_then_short_abort() {
         );
     }
 }
+
+#[test]
+fn bridge_fields_show_the_entire_command_on_one_line() {
+    let raw = "# \x1b]foo\nrm -rf ~\n# \x07ok";
+    let item = serde_json::from_value(
+        json!({"kind":"providerApproval","requestId":"r","title":raw,"subject":raw,"options":[]}),
+    )
+    .unwrap();
+    let (_, row) = super::describe("session", &item);
+    for value in [&row["action"], &row["resources"][0]] {
+        assert_eq!(value, r"# \x1b]foo\nrm -rf ~\n# \x07ok");
+        assert!(!value.as_str().unwrap().contains(['\n', '\x1b']));
+    }
+}

@@ -84,14 +84,25 @@ impl RunningProcess {
                     .any(|f| f.trim() == "runtime")
             );
         }
-        let mut child = Command::new(program)
-            .args(arguments)
-            .env_remove("SSL_CERT_DIR")
-            .env_remove("SSL_CERT_FILE")
-            .env_remove("SSLKEYLOGFILE")
-            .env_remove("HTTP_PROXY")
-            .env_remove("HTTPS_PROXY")
-            .env_remove("ALL_PROXY")
+        let mut cmd = Command::new(program);
+        cmd.args(arguments);
+        for (key, _) in std::env::vars_os() {
+            let upper = key.to_ascii_uppercase();
+            if [
+                "SSL_CERT_FILE",
+                "SSL_CERT_DIR",
+                "SSLKEYLOGFILE",
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+            ]
+            .iter()
+            .any(|forbidden| upper == *forbidden)
+            {
+                cmd.env_remove(key);
+            }
+        }
+        let mut child = cmd
             .envs(vars.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

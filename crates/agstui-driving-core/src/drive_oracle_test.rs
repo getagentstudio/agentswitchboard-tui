@@ -21,6 +21,8 @@ pub struct Model {
     pub commands: BTreeMap<String, TrackedCommand>,
     pub ranges: BTreeMap<String, BodyRangeState>,
     pub approvals: Option<ApprovalSlot>,
+    pub refresh_generations: Vec<u64>,
+    pub extra_label: Option<&'static str>,
     pub decisions: BTreeMap<DecisionKey, PendingDecision>,
     pub creates: BTreeMap<String, PendingCreate>,
     pub created: Option<SessionCreateReply>,
@@ -49,11 +51,12 @@ impl Model {
     }
 }
 
+type Stimulus = Box<dyn FnOnce(&mut Model) -> (Event, Option<Effect>)>;
+
 pub struct Step {
-    event: Event,
+    stimulus: Stimulus,
     effect: Option<Effect>,
     label: &'static str,
-    update: Box<dyn FnOnce(&mut Model)>,
 }
 impl Step {
     pub fn new(
@@ -61,11 +64,20 @@ impl Step {
         label: &'static str,
         update: impl FnOnce(&mut Model) + 'static,
     ) -> Self {
+        Self::dynamic(label, move |model| {
+            update(model);
+            (event, None)
+        })
+    }
+
+    pub fn dynamic(
+        label: &'static str,
+        stimulus: impl FnOnce(&mut Model) -> (Event, Option<Effect>) + 'static,
+    ) -> Self {
         Self {
-            event,
+            stimulus: Box::new(stimulus),
             label,
             effect: None,
-            update: Box::new(update),
         }
     }
     /// The full snapshot must survive a stale or mismatched completion unchanged.
@@ -78,9 +90,14 @@ impl Step {
         self
     }
     pub fn run(self, model: &mut Model, core: &mut DrivingCore) -> &'static str {
-        (self.update)(model);
-        let effects = core.apply(self.event);
-        assert_eq!(effects.as_slice(), self.effect.as_slice(), "{}", self.label);
+        let (event, dynamic_effect) = (self.stimulus)(model);
+        let effects = core.apply(event);
+        assert_eq!(
+            effects.as_slice(),
+            dynamic_effect.or(self.effect).as_slice(),
+            "{}",
+            self.label
+        );
         model.check(core);
         self.label
     }
