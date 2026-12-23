@@ -327,83 +327,92 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
         }
         cx.quit();
     });
-    run_shell(&app, transport.clone(), clock, route, &guard, |tui| {
-        let weak = tui.weak();
-        let mut phase = 0;
-        tui.app.on_headless_frame(move |cx, frame| {
-            let tui = weak.upgrade().unwrap();
-            let text = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
-            assert!(
-                !text.contains("UnexpectedStatus: 409"),
-                "foreground tab read failed in phase {phase}"
-            );
-            match phase {
-                0 if text.contains("Transcript ses_one") => {
-                    phase = 1;
-                    cx.app().defer(move |_| tui.show_session(SECOND.into()));
-                }
-                1 if text.contains("Transcript ses_two") => {
-                    assert!(tui.data.read(|s| s.messages_read(&FIRST.into())));
-                    phase = 2;
-                    cx.app().defer(move |_| tui.show_session(FIRST.into()));
-                }
-                2 if text.contains("Transcript ses_one")
-                    && text.contains("F7 Review requests")
-                    && evidence.lock().unwrap().focus == [FIRST, SECOND, FIRST] =>
-                {
-                    phase = 3;
-                    let transport = client.clone();
-                    cx.app().spawn(
-                        async move {
-                            let mut statuses = vec![];
-                            for path in ["session/ses_two", "session/ses_one/message"] {
-                                let request = Request {
-                                    url: Url::parse(&format!(
-                                        "http://switchboard.invalid/api/{path}"
-                                    ))
-                                    .unwrap(),
-                                    method: "GET",
-                                    headers: vec![],
-                                    body: None,
-                                };
-                                statuses.push(transport.send(request).await.unwrap().status);
-                            }
-                            statuses
-                        },
-                        move |cx, statuses| {
-                            assert_eq!(statuses, [200, 200]);
+    let resume = crate::resume_report::ResumeReport::new(transport.clone(), None, None);
+    run_shell(
+        &app,
+        transport.clone(),
+        clock,
+        route,
+        resume,
+        &guard,
+        |tui| {
+            let weak = tui.weak();
+            let mut phase = 0;
+            tui.app.on_headless_frame(move |cx, frame| {
+                let tui = weak.upgrade().unwrap();
+                let text = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
+                assert!(
+                    !text.contains("UnexpectedStatus: 409"),
+                    "foreground tab read failed in phase {phase}"
+                );
+                match phase {
+                    0 if text.contains("Transcript ses_one") => {
+                        phase = 1;
+                        cx.app().defer(move |_| tui.show_session(SECOND.into()));
+                    }
+                    1 if text.contains("Transcript ses_two") => {
+                        assert!(tui.data.read(|s| s.messages_read(&FIRST.into())));
+                        phase = 2;
+                        cx.app().defer(move |_| tui.show_session(FIRST.into()));
+                    }
+                    2 if text.contains("Transcript ses_one")
+                        && text.contains("F7 Review requests")
+                        && evidence.lock().unwrap().focus == [FIRST, SECOND, FIRST] =>
+                    {
+                        phase = 3;
+                        let transport = client.clone();
+                        cx.app().spawn(
+                            async move {
+                                let mut statuses = vec![];
+                                for path in ["session/ses_two", "session/ses_one/message"] {
+                                    let request = Request {
+                                        url: Url::parse(&format!(
+                                            "http://switchboard.invalid/api/{path}"
+                                        ))
+                                        .unwrap(),
+                                        method: "GET",
+                                        headers: vec![],
+                                        body: None,
+                                    };
+                                    statuses.push(transport.send(request).await.unwrap().status);
+                                }
+                                statuses
+                            },
+                            move |cx, statuses| {
+                                assert_eq!(statuses, [200, 200]);
+                                cx.app()
+                                    .dispatch(Event::Key(KeyEvent::from_shortcut("f7").unwrap()));
+                            },
+                        );
+                    }
+                    3 if text.contains("Approval 1/1") && text.contains("Approve ses_one") => {
+                        assert!(!text.contains("Approve ses_two"));
+                        phase = 4;
+                        cx.app().defer(|cx| {
                             cx.app()
-                                .dispatch(Event::Key(KeyEvent::from_shortcut("f7").unwrap()));
-                        },
-                    );
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("a").unwrap()))
+                        });
+                    }
+                    4 if text.contains("Approval decision could not be submitted")
+                        && text.contains("Retry decision") =>
+                    {
+                        phase = 5;
+                        cx.app().defer(|cx| {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("r").unwrap()))
+                        });
+                    }
+                    5 if evidence.lock().unwrap().attempts.len() == 2
+                        && text.contains("Retry decision") =>
+                    {
+                        done.set(true);
+                        cx.quit();
+                    }
+                    _ => {}
                 }
-                3 if text.contains("Approval 1/1") && text.contains("Approve ses_one") => {
-                    assert!(!text.contains("Approve ses_two"));
-                    phase = 4;
-                    cx.app().defer(|cx| {
-                        cx.app()
-                            .dispatch(Event::Key(KeyEvent::from_shortcut("a").unwrap()))
-                    });
-                }
-                4 if text.contains("Approval decision could not be submitted")
-                    && text.contains("Retry decision") =>
-                {
-                    phase = 5;
-                    cx.app().defer(|cx| {
-                        cx.app()
-                            .dispatch(Event::Key(KeyEvent::from_shortcut("r").unwrap()))
-                    });
-                }
-                5 if evidence.lock().unwrap().attempts.len() == 2
-                    && text.contains("Retry decision") =>
-                {
-                    done.set(true);
-                    cx.quit();
-                }
-                _ => {}
-            }
-        });
-    })
+            });
+        },
+    )
     .unwrap();
     guard.stop(&runtime).unwrap();
     server.abort();

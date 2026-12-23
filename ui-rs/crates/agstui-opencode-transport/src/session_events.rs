@@ -1,4 +1,6 @@
-use crate::{SwitchboardTransport, projection_pages::message_row};
+use crate::{
+    SwitchboardTransport, execution_record::ExecutionSignal, transcript_rows::message_row,
+};
 use adapter_api::{
     generated::{
         SessionMessageAssistantFinish, SessionStepEndedData, SessionTextEndedData,
@@ -50,6 +52,7 @@ struct BodyKind {
 fn prior_message_row(
     messages: &[ProjectedMessage],
     observation: &Event,
+    fallback_ms: u64,
 ) -> Option<(String, Value)> {
     let (Event::History { record, .. } | Event::Live { record, .. }) = observation else {
         return None;
@@ -76,7 +79,10 @@ fn prior_message_row(
             .filter(|m| matches!(m.identity, MessageIdentity::AssistantGroup { .. })),
         _ => None,
     })?;
-    Some((message.stable_id.clone(), message_row(message)?))
+    Some((
+        message.stable_id.clone(),
+        message_row(message, fallback_ms)?,
+    ))
 }
 
 impl SwitchboardTransport {
@@ -204,7 +210,9 @@ impl SwitchboardTransport {
             return Ok(());
         };
         let projection = &mut a.projection;
-        let prior_row = prior_message_row(projection.messages(), &observation);
+        let fallback_ms = a.opened_at_ms;
+        let live = matches!(observation, Event::Live { .. });
+        let prior_row = prior_message_row(projection.messages(), &observation, fallback_ms);
         let prior_parts = if matches!(observation, Event::LivePiece { .. }) {
             projection
                 .live_parts()
@@ -222,6 +230,8 @@ impl SwitchboardTransport {
         let delta = projection
             .apply_observation(generation, observation)
             .map_err(|e| e.to_string())?;
+        let signal = ExecutionSignal::of(&delta, live, projection.running_turn_id().is_some());
+        let session_id = a.target.session_id.clone();
         if projection.revoked()
             || matches!(
                 delta,
@@ -255,13 +265,18 @@ impl SwitchboardTransport {
         match delta {
             ObservationDelta::QueueChanged => {}
             ObservationDelta::TitleChanged => {
-                if let Some(title) = projection.title() {
-                    let safe = agstui_projection::SanitizedText::sanitize(title);
+                let title = projection
+                    .title()
+                    .map(agstui_projection::SanitizedText::sanitize);
+                let target = a.target.clone();
+                // A provider replays its own title on later prompts. A rename made here stays.
+                if let Some(safe) = title
+                    && !state.manual_titles.contains_key(&target)
+                {
                     self.emit(
                         "session.renamed",
-                        json!({"sessionID":id,"title":safe.as_str()}),
+                        json!({"sessionID":target.session_id,"title":safe.as_str()}),
                     );
-                    let target = a.target.clone();
                     state.core.apply_confirmed_title(&target, safe.as_str());
                 }
             }
@@ -278,7 +293,7 @@ impl SwitchboardTransport {
                         .filter(|(stable_id, _)| stable_id == &message_stable_id)
                         .map(|(_, row)| row);
                     let streaming = a.started_live_messages.remove(&message_stable_id);
-                    self.emit_message_change(id, message, previous, streaming);
+                    self.emit_message_change(id, message, previous, streaming, fallback_ms);
                 }
             }
             ObservationDelta::LivePieceUpdated { item_id, part_id } => {
@@ -316,7 +331,9 @@ impl SwitchboardTransport {
                     );
                 }
             }
-            ObservationDelta::RunningTurnChanged { running_turn_id } => self.emit(
+            ObservationDelta::RunningTurnChanged {
+                running_turn_id, ..
+            } => self.emit(
                 "switchboard.turn.changed",
                 json!({"sessionID":id,"turnID":running_turn_id}),
             ),
@@ -329,6 +346,7 @@ impl SwitchboardTransport {
             ),
             ObservationDelta::SnapshotEnded { .. } | ObservationDelta::Ignored => {}
         }
+        self.track_execution(&mut state, &session_id, signal);
         drop(state);
         if controls_changed {
             self.notify_change();
@@ -395,8 +413,9 @@ impl SwitchboardTransport {
         message: &ProjectedMessage,
         previous: Option<&Value>,
         streaming: bool,
+        fallback_ms: u64,
     ) {
-        let Some(row) = message_row(message) else {
+        let Some(row) = message_row(message, fallback_ms) else {
             return;
         };
         if !streaming && previous == Some(&row) {

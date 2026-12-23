@@ -32,6 +32,17 @@ impl SanitizedText {
         EscapeState::default().append(&mut text, raw);
         text
     }
+    /// The last eight printable characters of an identifier, for a label with no title.
+    /// UUIDv7s minted in the same second share their leading timestamp, so only their
+    /// tails tell them apart. `None` when nothing printable remains.
+    pub fn short_id(raw: &str) -> Option<String> {
+        const SHOWN: usize = 8;
+        let clean = Self::sanitize(raw);
+        let chars: Vec<char> = clean.0.chars().filter(|c| !c.is_whitespace()).collect();
+        let skipped = chars.len().saturating_sub(SHOWN);
+        let tail: String = chars.into_iter().skip(skipped).collect();
+        (!tail.is_empty()).then_some(tail)
+    }
     /// Show provider text literally, including the payload of terminal sequences.
     pub fn escape_controls(raw: &str) -> Self {
         Self::escape_with(raw, true)

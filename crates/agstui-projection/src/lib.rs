@@ -13,7 +13,7 @@ mod tool_projection;
 pub use projected_item::{
     HistoryScope, MessageIdentity, ProjectedBoundedText, ProjectedFileLocation, ProjectedItem,
     ProjectedMessage, ProjectedPlanEntry, ProjectedToolAction, ProjectedToolCall,
-    ProjectedToolState, UnsupportedRole,
+    ProjectedToolState, SeenSpan, UnsupportedRole,
 };
 pub use projection_events::{
     EphemeralLivePart, ObservationDelta, OlderEdge, PageSelectorKind, PageTicket, ProjectionNotice,

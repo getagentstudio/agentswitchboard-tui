@@ -39,6 +39,8 @@ pub struct Backend {
     pub first_approval_release: Option<tokio::sync::Notify>,
     pub approval_calls: AtomicUsize,
     pub extra_sessions: usize,
+    /// Listed after the demo sessions, such as the same ID on another Mac.
+    pub listed_elsewhere: Vec<ListedSession>,
     pub focus_calls: AtomicUsize,
     pub focus_numbers: Mutex<Vec<u64>>,
     pub gateway_switch: std::sync::atomic::AtomicU64,
@@ -50,6 +52,8 @@ pub struct Backend {
     pub fail: AtomicBool,
     pub stall: AtomicBool,
     pub expected_action: Option<&'static str>,
+    /// Confirm each rename with the title it asked for.
+    pub echo_rename: bool,
     pub command_reply: Option<(SessionCommandOutcome, Option<serde_json::Value>)>,
     pub decision_reply: Option<ApprovalDecideReply>,
     pub answers: Mutex<Vec<ApprovalDecideArguments>>,
@@ -81,14 +85,21 @@ impl Backend {
             .and_then(serde_json::Value::as_str)
             .ok_or_else(offline)?
             .to_owned();
+        let echoed = self
+            .echo_rename
+            .then(|| args.request["action"]["title"].clone());
         self.commands.lock().map_err(|_| offline())?.push(args);
         if self.fail.load(Ordering::SeqCst) {
             return Err(offline());
         }
-        let (outcome, router_reply) = self
+        let (outcome, mut router_reply) = self
             .command_reply
             .clone()
             .unwrap_or((SessionCommandOutcome::OnRecord { receipt: 1 }, None));
+        if let Some(title) = echoed {
+            router_reply =
+                Some(json!({"kind":"answered","ending":{"kind":"renamed","title":title}}));
+        }
         Ok(SessionCommandResult {
             command_id: id,
             outcome,
@@ -113,6 +124,7 @@ impl GatewayBackendPort for Backend {
                 session_id: format!("ses_{index}"),
                 ..demo.clone()
             }));
+            sessions.extend(self.listed_elsewhere.iter().cloned());
             Ok(SessionListReply {
                 partial: true,
                 workspace_filter_applied: None,

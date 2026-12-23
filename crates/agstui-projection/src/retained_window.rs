@@ -2,7 +2,7 @@
 //! needed to replace an individual item without retaining the original JSON.
 use crate::{
     HistoryScope, MessageIdentity, ProjectedMessage, ProjectionLimits, PublishError,
-    RetainedWindowSummary,
+    RetainedWindowSummary, SeenSpan,
     item_decoder::{DecodedItem, ItemPlace},
 };
 use agentstudio_gateway_contract::session_read_wire::{MessageGroup, SessionPosition};
@@ -79,6 +79,7 @@ impl RetainedWindow {
                 stable_id,
                 position,
                 estimated_bytes: 0,
+                seen_at_ms: None,
                 items: Vec::new(),
             };
             for decoded in std::iter::once(Ok(first)).chain(items) {
@@ -101,6 +102,9 @@ impl RetainedWindow {
                     return Err(PublishError::InvalidPage("duplicate item"));
                 }
                 message.estimated_bytes += decoded.place.bytes;
+                if !decoded.usage {
+                    SeenSpan::include(&mut message.seen_at_ms, decoded.first_seen_at_ms);
+                }
                 message.items.push(decoded.item);
             }
             window.bytes += message.estimated_bytes;
@@ -188,6 +192,7 @@ impl RetainedWindow {
     ) -> Result<LiveChange, PublishError> {
         let position = decoded.place.order;
         let item_id = decoded.item.item_id().to_owned();
+        let decoded_seen = decoded.first_seen_at_ms.filter(|_| !decoded.usage);
         let identity = decoded.identity(scope);
         let previous = self.places.get(&item_id).copied();
         if previous.is_some_and(|p| p.order != position) {
@@ -237,6 +242,7 @@ impl RetainedWindow {
                 message.items.insert(at, decoded.item);
             }
             message.estimated_bytes = size;
+            SeenSpan::include(&mut message.seen_at_ms, decoded_seen);
             self.bytes = self.bytes - old_bytes + decoded.place.bytes;
             message.stable_id.clone()
         } else {
@@ -258,6 +264,10 @@ impl RetainedWindow {
                 stable_id: stable_id.clone(),
                 position,
                 estimated_bytes: decoded.place.bytes,
+                seen_at_ms: decoded_seen.map(|at| SeenSpan {
+                    earliest: at,
+                    latest: at,
+                }),
                 items: vec![decoded.item],
             });
             self.bytes += decoded.place.bytes;

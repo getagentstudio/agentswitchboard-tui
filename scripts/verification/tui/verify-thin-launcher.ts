@@ -8,14 +8,23 @@ import {
 } from "./launcher-artifacts.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
-import { userInfo } from "node:os";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 
 const team = "974QD84WVC";
 const launcherId = "dev.shravansunder.agstui";
 const uiId = launcherId + "-ui";
 const session = "01905563-9acd-7123-a923-456789abcdef";
+const machine = "01905563-9acd-7456-a923-0123456789ab";
 const observed: string[] = [];
 const evidence: Record<string, unknown> = { team, observed };
 const stub = String.raw`
@@ -24,6 +33,7 @@ fn main(){
     println!("STUB cwd={}",std::env::current_dir().unwrap().display());
     println!("STUB home={}",std::env::var("HOME").unwrap());
     println!("STUB args={}",args.join(" "));
+    println!("STUB token={}",std::env::var("OSC7577_TOKEN").unwrap_or_default());
     for (key,_) in std::env::vars_os(){println!("KEY {}",key.to_string_lossy());}
 }
 `;
@@ -90,11 +100,12 @@ async function terminal(
   file: string,
   args: string[],
   env: NodeJS.ProcessEnv,
+  cwd: string = dirname(file),
 ): Promise<TerminalRun> {
   const chunks: Buffer[] = [];
   const eof = Promise.withResolvers<void>();
   const proc = Bun.spawn([file, ...args], {
-    cwd: dirname(file),
+    cwd,
     env,
     terminal: {
       data(_terminal, bytes): void {
@@ -130,13 +141,18 @@ async function checkLaunch(file: string): Promise<void> {
     ["--gateway-socket"],
     ["--session", "not-a-uuid"],
     ["--workspace", session.replace("-7123", "-4123")],
+    ["--machine", machine.replace("-7456", "-4456")],
+    ["--machine", "not-a-uuid"],
+    ["--machine", machine, "--machine", machine],
+    ["--machine", machine, "--help"],
+    ["--version", "--machine", machine],
     ["positional"],
   ]) {
     const result = await terminal(file, args, clean);
     assert.equal(result.code, 1);
     assert.match(result.text, /invalid argument|invalid UUIDv7/);
     assert(!result.text.includes("STUB"));
-    observed.push("refused " + args[0]);
+    observed.push("refused " + args.join(" "));
   }
   const hostile = {
     ...clean,
@@ -154,19 +170,36 @@ async function checkLaunch(file: string): Promise<void> {
     ALL_PROXY: "socks5://proxy.invalid",
     XDG_CONFIG_HOME: "/untrusted",
   };
-  const ok = await terminal(file, ["--session", session], hostile);
+  // The sibling runs where the launcher started, for its OSC 7577 resume report.
+  const launchDir = realpathSync(mkdtempSync(join(tmpdir(), "agstui-launch-")));
+  const childKeys = (text: string): string[] =>
+    text
+      .split("\n")
+      .filter((line): boolean => line.startsWith("KEY "))
+      .map((line): string => line.slice(4))
+      .sort();
+  const token = "synthetic-resume-token";
+  const resumable = { ...hostile, OSC7577_TOKEN: token };
+  const args = ["--machine", machine, "--session", session];
+  const ok = await terminal(file, args, resumable, launchDir);
   assert.equal(ok.code, 0);
   assert.match(ok.text, /agstui-launcher build=production/);
   const lines = ok.text.split("\n");
-  assert(lines.includes("STUB cwd=/"));
+  assert(lines.includes("STUB cwd=" + launchDir), ok.text);
   assert(lines.includes("STUB home=" + userInfo().homedir));
-  assert(lines.includes("STUB args=--session " + session));
-  const keys = lines
-    .filter((line): boolean => line.startsWith("KEY "))
-    .map((line): string => line.slice(4))
-    .sort();
-  assert.deepEqual(keys, ["HOME", "TERM"]);
-  Object.assign(evidence, { childKeys: keys, passwdHomeMatched: true, cwd: "/" });
+  assert(lines.includes("STUB args=" + args.join(" ")));
+  assert(lines.includes("STUB token=" + token));
+  const keys = childKeys(ok.text);
+  assert.deepEqual(keys, ["HOME", "OSC7577_TOKEN", "TERM"]);
+  observed.push("OSC7577_TOKEN, --machine and the launch directory reach the sibling");
+  // Without a token nothing about resume reaches the sibling.
+  const inline = await terminal(file, ["--machine=" + machine], hostile, launchDir);
+  assert.equal(inline.code, 0);
+  assert(inline.text.split("\n").includes("STUB args=--machine " + machine), inline.text);
+  assert(inline.text.split("\n").includes("STUB token="));
+  assert.deepEqual(childKeys(inline.text), ["HOME", "TERM"]);
+  observed.push("inline --machine accepted; no token without OSC7577_TOKEN");
+  Object.assign(evidence, { childKeys: keys, passwdHomeMatched: true, cwd: launchDir });
   observed.push("proxy, TLS and XDG settings accepted and scrubbed from the sibling");
   observed.push("signed sibling and clean environment");
 }

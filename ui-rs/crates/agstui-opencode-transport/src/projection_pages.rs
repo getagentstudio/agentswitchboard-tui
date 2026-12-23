@@ -2,13 +2,13 @@ use crate::{
     SearchJump, SwitchboardTransport,
     opencode_route_table::{MessageRoute, json_response, refusal},
     opencode_transport::{Attachment, Reply, Screen},
+    transcript_rows::{message_row, transcript_rows},
 };
 use adapter_api::{error::TaggedError, generated::MessageNotFoundError, transport::Response};
 use agentstudio_gateway_contract::session_read_wire::{DecimalPosition, ReadPageArguments};
 use agstui_driving_core::{DriveEvent, METADATA_CALL_BUDGET, run_with_budget};
 use agstui_projection::{
-    OlderEdge, PageTicket, ProjectedItem, ProjectedMessage, ProjectionNotice, SessionProjection,
-    WindowDelta,
+    OlderEdge, PageTicket, ProjectedMessage, ProjectionNotice, SessionProjection, WindowDelta,
 };
 use serde_json::{Value, json};
 
@@ -71,15 +71,17 @@ impl Attachment {
         self.unavailable_reason = Some(reason);
     }
 
+    /// Rows newest first, with the turn markers OpenCode needs between kept turns.
+    pub(crate) fn rows(&self, keep: impl Fn(usize, &ProjectedMessage) -> bool) -> Vec<Value> {
+        let settled =
+            !self.projection.newer_trimmed() && self.projection.running_turn_id().is_none();
+        transcript_rows(self.projection.messages(), self.opened_at_ms, settled, keep)
+    }
+
     fn unavailable_page(&self, reason: &str) -> Response {
-        let mut rows: Vec<_> = self
-            .projection
-            .messages()
-            .iter()
-            .rev()
-            .filter_map(message_row)
-            .collect();
-        rows.insert(0, json!({"type":"system", "id":"switchboard:unavailable", "description":reason, "text":reason, "time":{"created":0}}));
+        let mut rows = self.rows(|_, _| true);
+        let created = self.opened_at_ms;
+        rows.insert(0, json!({"type":"system", "id":"switchboard:unavailable", "description":reason, "text":reason, "time":{"created":created}}));
         json_response(
             200,
             json!({"data":rows,"cursor":{"next":null,"previous":null},"newerTrimmed":false}),
@@ -138,14 +140,7 @@ impl Attachment {
             .iter()
             .find_map(|(issued, before)| (issued == cursor).then_some(*before))
             .ok_or_else(|| refusal(409, "stale cursor"))?;
-        let rows: Vec<_> = self
-            .projection
-            .messages()
-            .iter()
-            .rev()
-            .filter(|m| m.position < before)
-            .filter_map(message_row)
-            .collect();
+        let rows = self.rows(|_, m| m.position < before);
         if !rows.is_empty() || matches!(self.projection.older(), OlderEdge::Exhausted) {
             return Ok(PageRead::Ready(self.page_response(rows, Some(cursor))));
         }
@@ -186,15 +181,9 @@ impl Attachment {
             }
         };
         self.record_older_edge(ticket);
-        let rows: Vec<_> = self
-            .projection
-            .messages()
-            .iter()
-            .take(count)
-            .rev()
-            .filter(|m| resume_before.is_none_or(|before| m.position < before))
-            .filter_map(message_row)
-            .collect();
+        let rows = self.rows(|index, m| {
+            index < count && resume_before.is_none_or(|before| m.position < before)
+        });
         if resume_before.is_some()
             && rows.is_empty()
             && !matches!(self.projection.older(), OlderEdge::Exhausted)
@@ -326,6 +315,8 @@ impl SwitchboardTransport {
             jump: None,
             started_live_messages: Default::default(),
             unavailable_reason: None,
+            opened_at_ms: self.clock.now_unix_ms(),
+            replayed_end: None,
         });
         self.attached.send_replace(Some((state.generation, target)));
         Ok(PageRead::Gateway {
@@ -353,7 +344,7 @@ impl SwitchboardTransport {
             .messages()
             .iter()
             .find(|message| message.stable_id == message_id)
-            .and_then(message_row)
+            .and_then(|message| message_row(message, attachment.opened_at_ms))
         else {
             return Err(json_response(
                 404,
@@ -456,90 +447,4 @@ impl SwitchboardTransport {
             read = next?;
         }
     }
-}
-
-fn startup_notice(text: &str) -> bool {
-    let text = text.trim();
-    text.is_empty()
-        || (text.starts_with('{')
-            && text.ends_with('}')
-            && [
-                "\"availableCommands\"",
-                "\"configOptions\"",
-                "\"currentModeId\"",
-                "\"modes\"",
-                "\"commands\"",
-            ]
-            .iter()
-            .any(|key| text.contains(key)))
-}
-
-pub(crate) fn message_row(message: &ProjectedMessage) -> Option<Value> {
-    let mut text = Vec::new();
-    let mut assistant = false;
-    let mut user = false;
-    for item in &message.items {
-        let line = match item {
-            ProjectedItem::UserMessage { text, .. } => {
-                user = true;
-                text.text.as_str().to_owned()
-            }
-            ProjectedItem::AssistantMessage { text, .. }
-            | ProjectedItem::AssistantThinking { text, .. } => {
-                assistant = true;
-                text.text.as_str().to_owned()
-            }
-            ProjectedItem::ToolCall(call) => {
-                assistant = true;
-                call.title
-                    .as_ref()
-                    .or(call.source_name.as_ref())
-                    .map_or("Tool call", |v| v.text.as_str())
-                    .to_owned()
-            }
-            ProjectedItem::Plan { entries, .. } => entries
-                .iter()
-                .map(|p| p.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            ProjectedItem::SessionNotice { text, .. }
-            | ProjectedItem::SettingChange { text, .. } => {
-                if startup_notice(text.as_str()) {
-                    continue;
-                }
-                text.as_str().to_owned()
-            }
-            ProjectedItem::OversizedNotice { full_bytes, .. } => {
-                format!("Oversized message ({full_bytes} bytes)")
-            }
-            ProjectedItem::Unsupported { source_kind, .. } => {
-                format!("Unsupported item ({})", source_kind.as_str())
-            }
-            ProjectedItem::Usage { .. } => continue,
-        };
-        text.push(line);
-    }
-    if text.is_empty() {
-        return None;
-    }
-    let body = text.join("\n");
-    Some(if assistant {
-        // OpenCode re-fetches every unfinished answer when rejoining the tail.
-        json!({
-            "id":message.stable_id, "type":"assistant", "agent":"switchboard",
-            "model":{"id":"gateway","providerID":"switchboard"},
-            "time":{"created":0,"completed":0}, "content":[{"type":"text","text":body}]
-        })
-    } else if user {
-        json!({"id":message.stable_id,"type":"user","time":{"created":0},"text":body})
-    } else {
-        let summary: String = body
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())?
-            .chars()
-            .take(240)
-            .collect();
-        json!({"id":message.stable_id,"type":"system","time":{"created":0},"text":body,"description":summary})
-    })
 }

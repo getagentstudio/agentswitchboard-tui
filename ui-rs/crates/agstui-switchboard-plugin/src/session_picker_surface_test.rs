@@ -157,7 +157,7 @@ fn mount_and_new_generation_select_the_focused_session_without_resetting_navigat
 fn picker_uses_short_fallbacks_and_harness_badges_on_every_grid() {
     let mut session = ListedSession {
         session_id: "abcde123-1000-4000-9000-a123456789ab".into(),
-        machine_id: "12345678-1000-7000-9000-a123456789ab".into(),
+        machine_id: "12345678-1000-7000-9000-b987654321cd".into(),
         endpoint: Some(crate::fixture::active().target.endpoint),
         workspace_id: None,
         title: "  \x1b[31m".into(),
@@ -183,7 +183,7 @@ fn picker_uses_short_fallbacks_and_harness_badges_on_every_grid() {
         });
         for grid in GRIDS {
             let view = text(&fixture.view(NAME, grid));
-            assert!(view.contains(&format!("> abcde123  [{badge}]")), "{view}");
+            assert!(view.contains(&format!("> 456789ab  [{badge}]")), "{view}");
             assert!(!view.contains(&session.machine_id) && !view.contains(&session.session_id));
             if grid.0 >= 48 {
                 assert!(view.contains("this-mac · active"), "{view}");
@@ -197,6 +197,26 @@ fn picker_uses_short_fallbacks_and_harness_badges_on_every_grid() {
     session.title = "Terminal".into();
     assert_eq!(
         super::session_row(&session),
-        "Terminal  [cursor]  12345678 · active"
+        "Terminal  [cursor]  654321cd · active"
     );
+}
+
+#[test]
+fn same_second_untitled_sessions_show_distinct_trailing_ids() {
+    let session = |id: &str| ListedSession {
+        session_id: id.into(),
+        machine_id: "01a2a0dd-0000-7000-8000-00000000cafe".into(),
+        endpoint: Some(crate::fixture::active().target.endpoint),
+        workspace_id: None,
+        title: String::new(),
+        session_state: None,
+        registered_at_ms: None,
+        machine_label: None,
+    };
+    let first = super::session_row(&session("01a2a0dd-1234-7000-8000-1111aaaa2222"));
+    let second = super::session_row(&session("01a2a0dd-1234-7000-8000-9999bbbb8888"));
+    assert!(first.starts_with("aaaa2222  ["), "{first}");
+    assert!(second.starts_with("bbbb8888  ["), "{second}");
+    assert!(first.ends_with("  0000cafe") && second.ends_with("  0000cafe"));
+    assert!(!first.contains("01a2a0dd") && !second.contains("01a2a0dd"));
 }

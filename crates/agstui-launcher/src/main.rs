@@ -35,7 +35,7 @@ fn launch() -> Checked<()> {
     if let [flag] = args.as_slice() {
         println!("agstui {}", env!("CARGO_PKG_VERSION"));
         if flag == "--help" {
-            println!("agstui [--session UUIDv4|UUIDv7] [--workspace UUIDv7]")
+            println!("agstui [--machine UUIDv7] [--session UUIDv4|UUIDv7] [--workspace UUIDv7]")
         }
         return Ok(());
     }
@@ -59,14 +59,14 @@ fn parse_args(mut input: impl Iterator<Item = OsString>) -> Checked<Vec<OsString
             let help = matches!(flag, "-h" | "--help");
             return Ok(vec![if help { "--help" } else { "--version" }.into()]);
         }
-        let (key, value) = match flag.strip_prefix("--session=") {
-            Some(id) => ("--session", OsString::from(id)),
-            None => (flag, input.next().ok_or("invalid argument")?),
+        let (key, value) = match flag.split_once('=') {
+            Some((key @ ("--session" | "--machine"), id)) => (key, OsString::from(id)),
+            _ => (flag, input.next().ok_or("invalid argument")?),
         };
         let id = value.to_str().ok_or("invalid argument")?;
         let id = match key {
             "--session" => id.to_ascii_lowercase(),
-            "--workspace" if id.as_bytes().get(14) == Some(&b'7') => id.into(),
+            "--machine" | "--workspace" if id.as_bytes().get(14) == Some(&b'7') => id.into(),
             _ => return Err("invalid argument"),
         };
         if args.iter().any(|arg| arg == key) || !canonical_uuid(&id) {

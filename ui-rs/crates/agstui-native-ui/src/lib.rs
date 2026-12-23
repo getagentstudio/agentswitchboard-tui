@@ -3,6 +3,7 @@ pub mod cli_arguments;
 mod desktop_actions;
 mod fd3_runtime;
 pub mod process_hardening;
+mod resume_report;
 mod shell_assembly;
 mod shutdown_guard;
 pub use cli_arguments::CliOptions;
@@ -11,7 +12,9 @@ pub use shell_assembly::mount_switchboard_shell;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum StartupError {
-    #[error("invalid argument (session requires UUIDv4 or UUIDv7, workspace requires UUIDv7)")]
+    #[error(
+        "invalid argument (session requires UUIDv4 or UUIDv7, machine and workspace require UUIDv7)"
+    )]
     Arguments,
     #[error("process hardening failed")]
     Hardening,

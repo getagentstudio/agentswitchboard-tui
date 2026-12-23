@@ -359,14 +359,15 @@ fn assert_quiet_at(transport: &SwitchboardTransport, events: &mut Response, sequ
 async fn saved_assistant_row_is_settled_for_opencode() {
     let (transport, _) = observe_loaded_page(vec![message_item(1, Some(1), "saved")], vec![]).await;
     let row = transport
-        .with_projection(|p| crate::projection_pages::message_row(&p.messages()[0]))
+        .with_projection(|p| crate::transcript_rows::message_row(&p.messages()[0], 0))
         .flatten()
         .unwrap();
-    assert_eq!(row["time"], json!({"created":0, "completed":0}));
+    // The saved item's own first-seen time, on a test clock that reads before 2001.
+    assert_eq!(row["time"], json!({"created":10, "completed":10}));
     let SessionMessageInfo::Assistant(assistant) = serde_json::from_value(row).unwrap() else {
         panic!("expected assistant row");
     };
-    assert_eq!(assistant.time.completed, Some(0.0));
+    assert_eq!(assistant.time.completed, Some(10.0));
 }
 
 #[tokio::test]

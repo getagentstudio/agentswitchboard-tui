@@ -142,16 +142,20 @@ fn system_rows_hide_only_startup_noise_and_describe_visible_text() {
         SanitizedText,
     };
     let row = |item| {
-        crate::projection_pages::message_row(&ProjectedMessage {
-            identity: MessageIdentity::Item {
-                scope: HistoryScope::SavedHistory("h".into()),
-                item_id: "i".into(),
+        crate::transcript_rows::message_row(
+            &ProjectedMessage {
+                identity: MessageIdentity::Item {
+                    scope: HistoryScope::SavedHistory("h".into()),
+                    item_id: "i".into(),
+                },
+                stable_id: "saved:h:item:i".into(),
+                position: DecimalPosition(1),
+                estimated_bytes: 1,
+                seen_at_ms: None,
+                items: vec![item],
             },
-            stable_id: "saved:h:item:i".into(),
-            position: DecimalPosition(1),
-            estimated_bytes: 1,
-            items: vec![item],
-        })
+            0,
+        )
     };
     let notice = |text: &str| ProjectedItem::SessionNotice {
         item_id: "i".into(),
@@ -207,10 +211,23 @@ fn system_rows_hide_only_startup_noise_and_describe_visible_text() {
 }
 
 #[test]
-fn tab_title_falls_back_after_sanitizing() {
-    let row=serde_json::from_value(json!({"machineId":"m","sessionId":"abcde123-1000-4000-9000-a123456789ab","title":" \u{1b}[31m"})).unwrap();
+fn tab_title_falls_back_to_the_id_tail_after_sanitizing() {
+    let title = |id: &str, title: &str| {
+        let row = serde_json::from_value(json!({"machineId":"m","sessionId":id,"title":title}));
+        crate::opencode_transport::session_info(&row.unwrap(), None)["title"].clone()
+    };
     assert_eq!(
-        crate::opencode_transport::session_info(&row)["title"],
-        "abcde123"
+        title("abcde123-1000-4000-9000-a123456789ab", " \u{1b}[31m"),
+        "456789ab"
     );
+    // Same-second UUIDv7s share their first eight characters.
+    assert_eq!(
+        title("01a2a0dd-1234-7000-8000-1111aaaa2222", ""),
+        "aaaa2222"
+    );
+    assert_eq!(
+        title("01a2a0dd-1234-7000-8000-9999bbbb8888", ""),
+        "bbbb8888"
+    );
+    assert_eq!(title(" \u{1b}[0m", ""), "Session");
 }

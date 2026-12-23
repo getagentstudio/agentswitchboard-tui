@@ -49,7 +49,36 @@ pub struct ProjectedMessage {
     pub position: DecimalPosition,
     /// Sum of raw wire item byte lengths for items in this message (deterministic byte accounting).
     pub estimated_bytes: usize,
+    /// When the Router first saw this message's earliest and latest items, leaving out usage
+    /// readings, which report on an answer rather than add to it. `None` when no item reported
+    /// a time (future item shapes may omit it).
+    pub seen_at_ms: Option<SeenSpan>,
     pub items: Vec<ProjectedItem>,
+}
+
+/// Router first-seen times (Unix ms) of a message's items, as reported. A saved item may report
+/// `0` when its history predates the field; consumers choose how to display such values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SeenSpan {
+    pub earliest: u64,
+    pub latest: u64,
+}
+
+impl SeenSpan {
+    /// Widen `span` to cover one more item's first-seen time.
+    pub(crate) fn include(span: &mut Option<Self>, at: Option<u64>) {
+        let Some(at) = at else { return };
+        *span = Some(span.map_or(
+            Self {
+                earliest: at,
+                latest: at,
+            },
+            |s| Self {
+                earliest: s.earliest.min(at),
+                latest: s.latest.max(at),
+            },
+        ));
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

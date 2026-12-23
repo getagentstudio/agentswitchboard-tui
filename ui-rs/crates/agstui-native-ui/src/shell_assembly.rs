@@ -1,17 +1,21 @@
-use crate::{StartupError, desktop_actions, shutdown_guard::ShutdownGuard};
+use crate::{
+    StartupError, desktop_actions, resume_report::ResumeReport, shutdown_guard::ShutdownGuard,
+};
 use adapter_api::client::Client;
 use agentstudio_link_core::LinkClock;
 use agstui_opencode_transport::{
     RefusingClientMcpConnector, RefusingPtyConnector, SwitchboardTransport,
 };
 use agstui_switchboard_plugin::{PLUGIN_ID, plugin, with_bound_state};
-use opencode_local::cli_config::Resolved;
+use opencode_local::cli_config::{Info, Resolved};
 use opencode_tui::{Args, Deps, Route, Tui, routes::session::form::FORM_MODE};
 use opentui::{
     app::App,
     keymap::{Binding, Condition, Disposer, Layer},
 };
 use std::{rc::Rc, sync::Arc};
+
+const TERMINAL_RESULTS: &str = "terminal-results";
 
 pub fn mount_switchboard_shell(
     app: &App,
@@ -28,9 +32,15 @@ fn mount_with_transport(
 ) -> Result<Rc<Tui>, StartupError> {
     let client = Client::with_transport("http://switchboard.invalid", transport)
         .map_err(|_| StartupError::Shell)?;
-    let config = Resolved::new(Default::default(), |_| None);
+    // OSC 7501 reports an unread result as `done` or `error` only under this experiment.
+    let info = Info {
+        experimental: Some([(TERMINAL_RESULTS.to_owned(), true)].into_iter().collect()),
+        ..Default::default()
+    };
+    let config = Resolved::new(info, |_| None);
     if config.info.experiment("client-mcp")
         || opencode_tui::media::rich_media(&config.info, "test", None)
+        || !config.info.experiment(TERMINAL_RESULTS)
     {
         return Err(StartupError::Shell);
     }
@@ -90,16 +100,25 @@ pub(crate) fn run_shell(
     transport: Arc<SwitchboardTransport>,
     clock: Arc<dyn LinkClock>,
     route: Route,
+    resume: ResumeReport,
     guard: &ShutdownGuard,
     mounted: impl FnOnce(&Rc<Tui>),
 ) -> Result<(), StartupError> {
     let handle = desktop_actions::bind(app, transport.clone());
+    let resume = Rc::new(resume);
     with_bound_state(handle.clone(), || {
         let home = route == Route::Home;
         let tui = mount_switchboard_shell(app, transport.clone(), route)?;
+        // Before the terminal starts: OpenTUI sends the kept report once it has the terminal.
+        resume.sync(app, &tui.route());
         let _form_approvals = bind_form_approvals(&tui);
-        let _route = desktop_actions::watch_session_route(&tui, transport.clone(), handle.clone());
-        desktop_actions::install(&tui, transport, clock, handle);
+        let _route = desktop_actions::watch_session_route(
+            &tui,
+            transport.clone(),
+            handle.clone(),
+            resume.clone(),
+        );
+        desktop_actions::install(&tui, transport, clock, handle, resume);
         if home {
             let weak = tui.weak();
             app.defer(move |_| {

@@ -121,8 +121,7 @@ fn verify_guest(key: &Ref, value: &Owned, rule: &PeerPolicy<'_>) -> Check<Hash> 
         signing_identity(&guest, true, rule)
     }
 }
-const CS_RUNTIME: i64 = 0x10000;
-const REQUIRED_HARDENED: i64 = CS_RUNTIME;
+const REQUIRED_HARDENED: i64 = 0x10000; // CS_RUNTIME
 const CS_GET_TASK_ALLOW: i64 = 4;
 const FORBIDDEN_SIG: i64 = 2 | 0x20000; // ad hoc or linker signed
 const FORBIDDEN_STATUS: i64 = FORBIDDEN_SIG | CS_GET_TASK_ALLOW | 0x20 | 0x10000000;

@@ -1,3 +1,4 @@
+use crate::execution_record::{ReplayedEnd, SessionExecution};
 use crate::opencode_route_table::{
     MessageRoute, Route, json_response, refusal, route, switch_agent, switch_model,
 };
@@ -17,7 +18,7 @@ use agstui_driving_core::{
 use agstui_projection::{ProjectionLimits, SanitizedText, SessionProjection};
 use bytes::Bytes;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
@@ -38,6 +39,10 @@ pub(crate) struct Attachment {
     pub jump: Option<SearchJump>,
     pub started_live_messages: std::collections::HashSet<String>,
     pub unavailable_reason: Option<String>,
+    /// When this attachment opened: the time shown for saved rows that report none.
+    pub opened_at_ms: u64,
+    /// How the newest turn replayed before the snapshot ended, if one ended there.
+    pub replayed_end: Option<ReplayedEnd>,
 }
 
 #[derive(Default)]
@@ -47,6 +52,9 @@ pub(crate) struct Screen {
     pub generation: u64,
     pub focus_revision: Arc<()>,
     pub focused: Option<SessionRef>,
+    pub executions: HashMap<String, SessionExecution>,
+    /// Titles the user set here. A provider replaying its own title cannot replace them.
+    pub manual_titles: HashMap<SessionRef, String>,
     focus_sequence: u64,
     pending_focus: Option<(String, u64)>,
 }
@@ -95,34 +103,30 @@ pub struct SwitchboardTransport {
     session_navigation: Arc<tokio::sync::Mutex<()>>,
     focus_changed: Arc<Notify>,
     initial_workspace_filter: Option<String>,
+    /// `--machine` with `--session`: the Mac that holds that one session ID.
+    pub(crate) launch_machine: Option<(String, String)>,
     serial: Arc<AtomicU64>,
     origin: Url,
 }
 
 pub(crate) type Reply = Result<Response, Response>;
-pub(crate) fn session_info(session: &ListedSession) -> Value {
+pub(crate) fn session_info(session: &ListedSession, execution: Option<&SessionExecution>) -> Value {
     let title = SanitizedText::sanitize(&session.title);
-    let fallback: String = SanitizedText::sanitize(&session.session_id)
-        .as_str()
-        .trim()
-        .chars()
-        .take(8)
-        .collect();
     let title = if title.as_str().trim().is_empty() {
-        if fallback.is_empty() {
-            "Session"
-        } else {
-            &fallback
-        }
+        SanitizedText::short_id(&session.session_id).unwrap_or_else(|| "Session".into())
     } else {
-        title.as_str()
+        title.as_str().to_owned()
     };
-    json!({
+    let mut info = json!({
         "id":session.session_id, "title":title,
         "projectID":"switchboard", "location":{"directory":"/"},
         "cost":0, "time":{"created":0,"updated":0},
         "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
-    })
+    });
+    if let Some(execution) = execution {
+        execution.describe(&mut info);
+    }
+    info
 }
 
 impl SwitchboardTransport {
@@ -147,12 +151,19 @@ impl SwitchboardTransport {
             session_navigation: Arc::default(),
             focus_changed: Arc::default(),
             initial_workspace_filter: None,
+            launch_machine: None,
             serial: Arc::default(),
             origin: Url::parse("http://switchboard.invalid")?,
         })
     }
     pub fn with_workspace_filter(mut self, initial_workspace_filter: Option<String>) -> Self {
         self.initial_workspace_filter = initial_workspace_filter;
+        self
+    }
+    /// Resolves `session` only on `machine`, so a session with the same ID on another Mac is
+    /// never opened in its place. Other sessions resolve as listed.
+    pub fn with_launch_machine(mut self, session: Option<String>, machine: Option<String>) -> Self {
+        self.launch_machine = session.zip(machine);
         self
     }
     pub fn list_arguments(&self) -> SessionListArguments {
@@ -279,6 +290,11 @@ impl SwitchboardTransport {
                 | "session.inbox.enqueued"
                 | "session.inbox.cancelled"
                 | "session.inbox.delivered"
+                | "session.execution.started"
+                | "session.execution.succeeded"
+                | "session.execution.failed"
+                | "session.execution.interrupted"
+                | "session.viewed"
         ) && let Some(fields) = value.as_object_mut()
         {
             fields.insert(
@@ -290,33 +306,6 @@ impl SwitchboardTransport {
     }
     pub(crate) fn emit(&self, kind: &str, data: Value) {
         let _ = self.events.send(self.event(kind, data));
-    }
-    pub(crate) fn listed(&self, id: &str) -> Result<(SessionRef, ListedSession), Response> {
-        Self::listed_on(&self.lock(), id)
-    }
-
-    fn listed_on(state: &Screen, id: &str) -> Result<(SessionRef, ListedSession), Response> {
-        let SessionListViewState::Loaded { sessions, .. } = state.core.session_list() else {
-            return Err(refusal(409, "session list unavailable"));
-        };
-        let mut matches = sessions.iter().filter(|s| s.session_id == id);
-        let session = matches
-            .next()
-            .ok_or_else(|| refusal(404, "unknown session"))?;
-        if matches.next().is_some() {
-            return Err(refusal(409, "ambiguous session"));
-        }
-        let target = SessionRef {
-            session_id: id.into(),
-            endpoint: session
-                .endpoint
-                .clone()
-                .ok_or_else(|| refusal(409, "missing session endpoint"))?,
-        };
-        if !target.is_valid() {
-            return Err(refusal(400, "invalid session reference"));
-        }
-        Ok((target, session.clone()))
     }
     async fn sessions(&self) -> Reply {
         let _refresh = self.session_navigation.lock().await;
@@ -351,6 +340,10 @@ impl SwitchboardTransport {
             {
                 state.core.apply_confirmed_title(&a.target, title);
             }
+            // The list and a provider replay can both carry a stale title. The user's wins.
+            for (target, title) in &state.manual_titles {
+                state.core.apply_confirmed_title(target, title);
+            }
             let SessionListViewState::Loaded {
                 sessions,
                 partial,
@@ -363,7 +356,10 @@ impl SwitchboardTransport {
             if *current != generation {
                 return Err(refusal(409, "superseded list"));
             }
-            let rows: Vec<_> = sessions.iter().map(session_info).collect();
+            let rows: Vec<_> = sessions
+                .iter()
+                .map(|s| session_info(s, state.executions.get(&s.session_id)))
+                .collect();
             for row in &rows {
                 self.emit(
                     "session.created",
@@ -392,7 +388,7 @@ impl SwitchboardTransport {
                 state.core.session_list(),
                 SessionListViewState::Loading { .. }
             ))
-            .then(|| Self::listed_on(&state, id))
+            .then(|| self.listed_on(&state, id))
         };
         let (_, session) = match snapshot {
             Some(result) => result?,
@@ -401,7 +397,14 @@ impl SwitchboardTransport {
                 self.listed(id)?
             }
         };
-        Ok(json_response(200, json!({"data":session_info(&session)})))
+        Ok(json_response(
+            200,
+            json!({"data":self.listed_info(&session)}),
+        ))
+    }
+
+    pub(crate) fn listed_info(&self, session: &ListedSession) -> Value {
+        session_info(session, self.lock().executions.get(&session.session_id))
     }
 
     async fn focus(&self, id: &str) -> Reply {
@@ -414,7 +417,8 @@ impl SwitchboardTransport {
                 && state.core.active_focus() == Some(&target)
                 && matches!(state.core.focus_result(), Some(Ok(result)) if result.accepted)
             {
-                return Ok(json_response(200, json!({"data":session_info(&session)})));
+                let info = session_info(&session, state.executions.get(id));
+                return Ok(json_response(200, json!({"data":info})));
             }
             state
                 .core
@@ -453,7 +457,10 @@ impl SwitchboardTransport {
                     }
                     drop(state);
                     self.notify_change();
-                    return Ok(json_response(200, json!({"data":session_info(&session)})));
+                    return Ok(json_response(
+                        200,
+                        json!({"data":self.listed_info(&session)}),
+                    ));
                 }
                 // Another pane can advance the gateway's counter between attempts.
                 Ok(reply)
@@ -484,7 +491,9 @@ impl SwitchboardTransport {
             Route::Static(response) => Ok(response),
             Route::Events => Ok(self.event_stream()),
             Route::Sessions => self.sessions().await,
+            Route::ActiveSessions => self.active_sessions(),
             Route::SessionMetadata(id) => self.session_metadata(id).await,
+            Route::View(id) => self.view_session(id, body),
             Route::Messages(id) => {
                 let (MessageRoute::Page(session) | MessageRoute::Message(session, _)) = &id;
                 self.wait_for_focus(session).await;
@@ -528,4 +537,4 @@ impl Transport for SwitchboardTransport {
 }
 #[cfg(test)]
 #[path = "opencode_transport_test.rs"]
-mod tests;
+pub(crate) mod tests;

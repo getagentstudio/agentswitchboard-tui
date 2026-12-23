@@ -13,7 +13,10 @@ fn decoder_reports_unavailable() {
     );
 }
 
+mod live_prompt;
 mod relay_server;
+mod scripted_gateway;
+mod turn_footer;
 mod native_shell {
     use super::relay_server;
     use agentstudio_test_support::ManualLinkClock;
@@ -58,10 +61,12 @@ mod native_shell {
             app,
             ui,
             CliOptions {
+                machine: None,
                 session: None,
                 workspace: Some(WORKSPACE.parse().unwrap()),
             },
             Arc::new(ManualLinkClock::new()),
+            None,
             |tui| {
                 subscription = Some(opencode_tui::features::events::subscribe(
                     tui,
@@ -133,6 +138,7 @@ mod native_shell {
         let (ui, relay) = UnixStream::pair().unwrap();
         let server = std::thread::spawn(move || relay_server::serve(relay, Arc::default(), false));
         let options = CliOptions {
+            machine: None,
             session: Some(SESSION.parse().unwrap()),
             workspace: Some(WORKSPACE.parse().unwrap()),
         };
@@ -141,6 +147,7 @@ mod native_shell {
             ui,
             options,
             Arc::new(ManualLinkClock::new()),
+            None,
             |tui| {
                 // Hold the question-first ordering until F7 has been routed.
                 let question: V2Event = serde_json::from_value(serde_json::json!({
@@ -298,10 +305,12 @@ mod native_shell {
             app,
             ui,
             CliOptions {
+                machine: None,
                 session: None,
                 workspace: Some(WORKSPACE.parse().unwrap()),
             },
             Arc::new(ManualLinkClock::new()),
+            None,
             |tui| {
                 assert!(
                     ready.load(Ordering::SeqCst),
@@ -360,6 +369,7 @@ mod native_shell {
                 ui,
                 Default::default(),
                 clock,
+                None,
                 move |tui| {
                     tx.send(()).unwrap();
                     tui.app.quit();
@@ -399,6 +409,7 @@ mod native_shell {
             ui,
             Default::default(),
             clock,
+            None,
             |tui| {
                 mounted = true;
                 tui.app.defer(|cx| cx.quit());

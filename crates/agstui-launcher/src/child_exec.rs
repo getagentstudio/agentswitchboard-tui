@@ -36,20 +36,24 @@ pub fn spawn_ui_and_relay(mut args: Vec<OsString>, clock: impl Fn() -> Duration)
     let mut home = OsString::from("HOME=");
     home.push(current_user_home().map_err(io::Error::other)?);
     let mut environment = vec![encode(home)?];
-    let terminal = "TERM COLORTERM LANG LC_ALL LC_CTYPE COLUMNS LINES NO_COLOR FORCE_COLOR \
-        TERM_PROGRAM TERM_PROGRAM_VERSION TERMINFO TERMINFO_DIRS";
-    for key in terminal.split_ascii_whitespace() {
+    // Terminal settings, plus Rex's OSC 7577 resume token, which agstui-ui takes and unsets.
+    let forwarded = "TERM COLORTERM LANG LC_ALL LC_CTYPE COLUMNS LINES NO_COLOR FORCE_COLOR \
+        TERM_PROGRAM TERM_PROGRAM_VERSION TERMINFO TERMINFO_DIRS OSC7577_TOKEN";
+    for key in forwarded.split_ascii_whitespace() {
         if let Some(value) = env::var_os(key) {
             let mut entry = OsString::from(format!("{key}="));
             entry.push(value);
             environment.push(encode(entry)?);
         }
     }
+    // The UI reports its launch directory for OSC 7577; "/" only when it has none.
+    let cwd = env::current_dir().map(|dir| encode(dir.into_os_string()));
+    let cwd = cwd.ok().and_then(Result::ok).unwrap_or_else(|| c"/".into());
     let (parent, child) = UnixStream::pair()?;
     let spec = VerifiedSpawn {
         argv: &argv,
         environment: &environment,
-        cwd: c"/",
+        cwd: &cwd,
     };
     let process = spawn_verified_with_fd3(&spec, child.into(), &policy)?;
     supervise(process, parent, byte_relay::connect_gateway, clock)

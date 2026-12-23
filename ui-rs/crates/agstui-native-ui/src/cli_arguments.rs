@@ -4,6 +4,8 @@ use uuid::{Uuid, Variant, Version};
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct CliOptions {
+    /// The Mac that holds `session`, when the same session ID could name another Mac's.
+    pub machine: Option<Uuid>,
     pub session: Option<Uuid>,
     pub workspace: Option<Uuid>,
 }
@@ -17,9 +19,12 @@ pub enum Invocation {
 pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, StartupError> {
     let mut options = CliOptions::default();
     while let Some(flag) = args.next() {
-        let name = flag.to_str().ok_or(StartupError::Arguments)?;
-        let inline = name.strip_prefix("--session=");
-        let session = name == "--session" || inline.is_some();
+        let flag = flag.to_str().ok_or(StartupError::Arguments)?;
+        let (name, inline) = match flag.split_once('=') {
+            Some((name @ ("--session" | "--machine"), value)) => (name, Some(value)),
+            _ => (flag, None),
+        };
+        let session = name == "--session";
         let slot = match name {
             "--help" | "--version" | "-h" | "-V"
                 if options == CliOptions::default() && args.next().is_none() =>
@@ -30,7 +35,8 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, Sta
                     Invocation::Version
                 });
             }
-            _ if session && options.session.is_none() => &mut options.session,
+            "--session" if options.session.is_none() => &mut options.session,
+            "--machine" if options.machine.is_none() => &mut options.machine,
             "--workspace" if options.workspace.is_none() => &mut options.workspace,
             _ => return Err(StartupError::Arguments),
         };

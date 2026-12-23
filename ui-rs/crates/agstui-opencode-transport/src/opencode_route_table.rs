@@ -35,7 +35,9 @@ pub(crate) enum MessageRoute<'a> {
 
 pub(crate) enum Route<'a> {
     Sessions,
+    ActiveSessions,
     SessionMetadata(&'a str),
+    View(&'a str),
     Messages(MessageRoute<'a>),
     SwitchAgent,
     SwitchModel,
@@ -124,7 +126,7 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
             Route::Static(refusal(403, "remote PTY disabled"))
         }
         ("GET", ["", "api", "session"]) => Route::Sessions,
-        ("GET", ["", "api", "session", "active"]) => reply(json!({"data":{}})),
+        ("GET", ["", "api", "session", "active"]) => Route::ActiveSessions,
         ("GET", ["", "api", "session", id]) => Route::SessionMetadata(id),
         ("GET", ["", "api", "session", id, "message"]) => Route::Messages(MessageRoute::Page(id)),
         ("GET", ["", "api", "session", id, "message", message_id]) if !message_id.is_empty() => {
@@ -139,6 +141,7 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
         }
         ("PATCH", ["", "api", "session", id]) => Route::Action(id, Action::Rename),
         ("POST", ["", "api", "session", id, "fork"]) => Route::Action(id, Action::Fork),
+        ("POST", ["", "api", "session", id, "view"]) => Route::View(id),
         ("POST", ["", "api", "session", id, "revert", "stage" | "commit"])
         | ("DELETE", ["", "api", "session", id, "revert"]) => Route::Action(id, Action::Rewind),
         ("POST", ["", "api", "session", _, "agent"]) => Route::SwitchAgent,

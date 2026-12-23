@@ -315,6 +315,8 @@ mod native_controls {
         let turn = event(&mut events).await;
         assert_eq!(turn.tag(), "switchboard.turn.changed");
         host.deliver(&registry, &turn);
+        // The running turn also reaches OpenCode's own status, which drives OSC 7501.
+        assert_eq!(event(&mut events).await.tag(), "session.execution.started");
         assert!(host.status(&registry, (32, 24)).contains("Interrupt turn"));
         host.command(&registry, "switchboard.interrupt");
         let PluginAction::Interrupt { target, turn_id } = rx.try_recv().unwrap() else {

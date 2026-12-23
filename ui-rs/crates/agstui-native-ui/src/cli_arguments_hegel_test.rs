@@ -23,6 +23,12 @@ fn launcher_accepts_only_valid_flag_sequences() {
         "inline session v4",
         "short help",
         "short version",
+        "machine with session",
+        "inline machine",
+        "machine v4 rejected",
+        "machine duplicate",
+        "machine with help",
+        "machine noncanonical",
     ];
     let mut reach = ReachTracker::new(&labels);
     Hegel::new(|case| {
@@ -31,6 +37,7 @@ fn launcher_accepts_only_valid_flag_sequences() {
         let second = format!("00000000-0000-7000-a000-{suffix:012x}");
         let v4 = first.replace("-7000-", "-4000-");
         let inline = format!("--session={v4}");
+        let inline_machine = format!("--machine={second}");
         let index = case.draw(draw::integers::<usize>().max_value(labels.len() - 1));
         let compact = first.replace('-', "");
         let args: Vec<&str> = match index {
@@ -51,18 +58,32 @@ fn launcher_accepts_only_valid_flag_sequences() {
             15 => vec![&inline],
             16 => vec!["-h"],
             17 => vec!["-V"],
+            18 => vec!["--machine", &first, "--session", &v4],
+            19 => vec![&inline_machine],
+            20 => vec!["--machine", &v4],
+            21 => vec!["--machine", &first, "--machine", &second],
+            22 => vec!["--machine", &first, "--help"],
+            23 => vec!["--machine", &compact],
             _ => vec![],
         };
         let parsed = parse(args.into_iter().map(Into::into));
-        if matches!(index, 0..=2 | 8 | 12 | 14 | 15) {
+        if matches!(index, 0..=2 | 8 | 12 | 14 | 15 | 18 | 19) {
             let Invocation::Launch(options) = parsed.unwrap() else {
                 panic!("not a launch")
             };
             assert_eq!(
                 options.session.map(|v| v.to_string()),
                 match index {
-                    0 | 2 | 12 => Some(first),
-                    14 | 15 => Some(v4),
+                    0 | 2 | 12 => Some(first.clone()),
+                    14 | 15 | 18 => Some(v4),
+                    _ => None,
+                }
+            );
+            assert_eq!(
+                options.machine.map(|v| v.to_string()),
+                match index {
+                    18 => Some(first),
+                    19 => Some(second.clone()),
                     _ => None,
                 }
             );

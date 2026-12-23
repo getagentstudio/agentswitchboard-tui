@@ -13,11 +13,11 @@ use agentstudio_test_support::ManualLinkClock;
 use futures_util::StreamExt;
 use std::time::Duration;
 
-fn setup() -> (SwitchboardTransport, Arc<Backend>) {
+pub(crate) fn setup() -> (SwitchboardTransport, Arc<Backend>) {
     setup_with_backend(Backend::default())
 }
 
-fn setup_with_backend(backend: Backend) -> (SwitchboardTransport, Arc<Backend>) {
+pub(crate) fn setup_with_backend(backend: Backend) -> (SwitchboardTransport, Arc<Backend>) {
     let backend = Arc::new(backend);
     let serial = AtomicU64::new(0);
     let ids = move || {
@@ -37,7 +37,7 @@ fn setup_with_backend(backend: Backend) -> (SwitchboardTransport, Arc<Backend>) 
         backend,
     )
 }
-async fn send(t: &SwitchboardTransport, path: &str, input: Option<Value>) -> Response {
+pub(crate) async fn send(t: &SwitchboardTransport, path: &str, input: Option<Value>) -> Response {
     let method = if input.is_some() { "POST" } else { "GET" };
     let url = Url::parse(&format!("http://switchboard.invalid/api/{path}")).unwrap();
     t.send(Request {
@@ -49,12 +49,12 @@ async fn send(t: &SwitchboardTransport, path: &str, input: Option<Value>) -> Res
     .await
     .unwrap()
 }
-async fn get(t: &SwitchboardTransport, path: &str) -> Value {
+pub(crate) async fn get(t: &SwitchboardTransport, path: &str) -> Value {
     let response = send(t, path, None).await;
     assert_eq!(response.status, 200, "{path}");
     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
 }
-async fn event(response: &mut Response, kind: &str) -> Value {
+pub(crate) async fn event(response: &mut Response, kind: &str) -> Value {
     let bytes = response.body.next().await.unwrap().unwrap();
     let text = std::str::from_utf8(&bytes).unwrap();
     let value: Value = serde_json::from_str(text.strip_prefix("data: ").unwrap().trim()).unwrap();
@@ -69,7 +69,7 @@ async fn event(response: &mut Response, kind: &str) -> Value {
     }
     value
 }
-async fn open(t: &SwitchboardTransport) {
+pub(crate) async fn open(t: &SwitchboardTransport) {
     assert_eq!(get(t, "session").await["partial"], true);
     assert!(t.open_session("ses_demo").await);
     assert_eq!(get(t, "session/ses_demo").await["data"]["id"], "ses_demo");
@@ -372,6 +372,8 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
     open(&t).await;
     event(&mut events, "session.created").await;
     event(&mut events, "switchboard.turn.changed").await;
+    // OpenCode marks the session working for OSC 7501.
+    event(&mut events, "session.execution.started").await;
     let item = event(&mut events, "session.inbox.enqueued").await;
     assert_eq!(item["data"]["item"]["payload"]["text"], "new text");
     let delivered = event(&mut events, "session.inbox.delivered").await;

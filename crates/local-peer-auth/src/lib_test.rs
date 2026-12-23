@@ -6,6 +6,36 @@ use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::process::Command;
 
 #[test]
+fn take_env_var_returns_a_copy_and_always_removes_the_variable() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let token = "LOCAL_PEER_AUTH_TAKE_TOKEN";
+    let empty = "LOCAL_PEER_AUTH_TAKE_EMPTY";
+    let binary = "LOCAL_PEER_AUTH_TAKE_BINARY";
+    // nextest gives each test its own process, and this test owns its only thread.
+    #[expect(
+        unsafe_code,
+        reason = "single-threaded test process edits its own environment"
+    )]
+    unsafe {
+        std::env::set_var(token, "resume-token-1");
+        std::env::set_var(empty, "");
+        std::env::set_var(binary, OsStr::from_bytes(&[0xff, 0xfe]));
+    }
+    assert_eq!(
+        super::take_env_var(c"LOCAL_PEER_AUTH_TAKE_TOKEN").as_deref(),
+        Some("resume-token-1")
+    );
+    assert_eq!(super::take_env_var(c"LOCAL_PEER_AUTH_TAKE_TOKEN"), None);
+    assert_eq!(super::take_env_var(c"LOCAL_PEER_AUTH_TAKE_EMPTY"), None);
+    assert_eq!(super::take_env_var(c"LOCAL_PEER_AUTH_TAKE_BINARY"), None);
+    for name in [token, empty, binary] {
+        assert!(std::env::var_os(name).is_none(), "{name} still set");
+    }
+    // A name the C library refuses to unset is never trusted.
+    assert_eq!(super::take_env_var(c"LOCAL_PEER_AUTH=BAD"), None);
+}
+
+#[test]
 fn inherited_descriptor_contract() {
     // Re-exec the same signed test in a fresh process for each single-use claim.
     const CASE: &str = "LOCAL_PEER_AUTH_FD3_CASE";

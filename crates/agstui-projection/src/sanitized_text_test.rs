@@ -196,3 +196,21 @@ fn streaming_and_literal_modes_preserve_line_and_payload_invariants() {
     .run();
     reach.assert_all_reached();
 }
+
+#[test]
+fn short_id_keeps_the_tail_that_separates_same_second_uuidv7s() {
+    let first = "01a2a0dd-1234-7000-8000-1111aaaa2222";
+    let second = "01a2a0dd-1234-7000-8000-9999bbbb8888";
+    assert_eq!(SanitizedText::short_id(first).as_deref(), Some("aaaa2222"));
+    assert_eq!(SanitizedText::short_id(second).as_deref(), Some("bbbb8888"));
+    for (raw, expected) in [
+        ("abc", Some("abc")),
+        (" \u{1b}[31mab cd\n", Some("abcd")),
+        ("ééééééééé", Some("éééééééé")),
+        ("x\u{200b}y\u{feff}z", Some("xyz")),
+        (" \n\t\u{1b}[0m", None),
+        ("", None),
+    ] {
+        assert_eq!(SanitizedText::short_id(raw).as_deref(), expected, "{raw:?}");
+    }
+}
