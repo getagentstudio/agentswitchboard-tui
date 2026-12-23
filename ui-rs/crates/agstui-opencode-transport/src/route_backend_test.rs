@@ -34,6 +34,7 @@ use std::sync::{
 pub struct Backend {
     pub newest_order: AtomicUsize,
     pub expire_pin: AtomicBool,
+    pub page_unavailable: AtomicBool,
     pub page_calls: AtomicUsize,
     pub first_approval_release: Option<tokio::sync::Notify>,
     pub approval_calls: AtomicUsize,
@@ -125,6 +126,11 @@ impl GatewayBackendPort for Backend {
     ) -> BoxFuture<'_, Result<ReadPageReply, BackendError>> {
         Box::pin(async move {
             self.page_calls.fetch_add(1, Ordering::SeqCst);
+            if self.page_unavailable.load(Ordering::SeqCst) {
+                return Err(BackendError::Transport {
+                    message: "notFound".into(),
+                });
+            }
             let mut page = json!({
                 "messages":[],"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"},
                 "pinId":"test","asOf":{"kind":"savedHistory","historyId":"h","event":"0"}

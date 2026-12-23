@@ -38,6 +38,28 @@ async fn read_newest(scene: &CentralFeedsScene, name: &str) -> Value {
         .await
 }
 
+/// Picker metadata the gateway derives for every row Central's fixture lists:
+/// `central_link_fixture` sends `sessionState: "active"` and
+/// `registeredAt: "2026-12-10T00:00:00.000Z"`, and each row's machine is the
+/// gateway's own, which it labels `this-mac`.
+const LISTED_SESSION_STATE: &str = "active";
+const LISTED_REGISTERED_AT_MS: u64 = 1_796_860_800_000;
+const OWN_MACHINE_LABEL: &str = "this-mac";
+
+/// One `session_list` row for a session Central lists for this gateway's machine.
+fn listed_row(scene: &CentralFeedsScene, session_id: &str, title: &str) -> Value {
+    json!({
+        "machineId": scene.central.machine_text(),
+        "endpoint": target(FORTY).endpoint,
+        "workspaceId": workspace(0).to_string(),
+        "sessionId": session_id,
+        "title": title,
+        "sessionState": LISTED_SESSION_STATE,
+        "registeredAtMs": LISTED_REGISTERED_AT_MS,
+        "machineLabel": OWN_MACHINE_LABEL,
+    })
+}
+
 /// The watch's history up to its cut.
 async fn baseline(scene: &CentralFeedsScene, events: &mut ObservationEvents) {
     loop {
@@ -134,11 +156,7 @@ async fn live_revocation(mut scene: CentralFeedsScene) {
     // session read across the link under Central's ticket.
     assert_eq!(
         listed["sessions"],
-        json!([{
-            "machineId": scene.central.machine_text(), "endpoint": target(FORTY).endpoint, "workspaceId":workspace(0).to_string(),
-            "sessionId": FORTY,
-            "title": "parser fix",
-        }]),
+        json!([listed_row(&scene, FORTY, "parser fix")]),
         "{listed}"
     );
     assert_eq!(
@@ -281,9 +299,7 @@ async fn cli_central_sighup_reloads_rotated_machine_and_person_tokens_and_refuse
         .await;
     assert_eq!(
         listed["sessions"],
-        json!([{
-            "machineId": scene.central.machine_text(), "endpoint": target(FORTY).endpoint, "workspaceId":workspace(0).to_string(), "sessionId": FORTY, "title": "parser fix"
-        }])
+        json!([listed_row(&scene, FORTY, "parser fix")])
     );
 
     // Check each target independently. A rejected file must not replace the directory.
@@ -423,14 +439,12 @@ async fn cli_central_session_log_discovers_new_sessions_and_multi_page_list_with
     scene.start_gateway().await;
     let guard = scene.guard;
     let listed = scene.call("session_list", json!({})).await;
-    let listed_row = |id: &str| {
-        json!({
-            "machineId": scene.central.machine_text(), "endpoint": target(FORTY).endpoint, "workspaceId":workspace(0).to_string(), "sessionId": id, "title": id,
-        })
-    };
     assert_eq!(
         listed["sessions"],
-        json!([listed_row("s-initial"), listed_row("s-local")])
+        json!([
+            listed_row(&scene, "s-initial", "s-initial"),
+            listed_row(&scene, "s-local", "s-local")
+        ])
     );
     assert_eq!(scene.feeds.record.lock().unwrap().list_calls, 4);
     assert_eq!(read_newest(&scene, "s-initial").await["kind"], "ok");
@@ -449,9 +463,9 @@ async fn cli_central_session_log_discovers_new_sessions_and_multi_page_list_with
     assert_eq!(
         updated["sessions"],
         json!([
-            listed_row("s-initial"),
-            listed_row("s-local"),
-            listed_row("s-dynamic")
+            listed_row(&scene, "s-initial", "s-initial"),
+            listed_row(&scene, "s-local", "s-local"),
+            listed_row(&scene, "s-dynamic", "s-dynamic")
         ])
     );
     assert_eq!(scene.feeds.record.lock().unwrap().list_calls, 7);

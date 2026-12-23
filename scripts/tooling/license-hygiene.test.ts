@@ -124,13 +124,6 @@ ${patentGrant}
       }
       break;
     case rubric:
-      if (
-        /Ed25519 and SHA-256 in .*cdhash_manifest\.rs.*debt pending replacement/i.test(
-          source.replace(/\s+/g, " "),
-        )
-      ) {
-        issues.push("obsolete manifest debt");
-      }
       if (!source.includes(secCodeException)) issues.push("missing SecCode exception");
       break;
     case "package.json":
@@ -301,12 +294,6 @@ for (const path of manifests) {
 }
 
 describe("signing rubric", () => {
-  test("rejects the stale manifest debt sentence", () => {
-    const stale =
-      "The Ed25519 and SHA-256 in `cdhash_manifest.rs` and `sign_cdhash_manifest.rs` are debt pending replacement.";
-    rejectsChange(rubric, (source) => source + stale, "obsolete manifest debt");
-  });
-
   test("keeps the OS CDHash exception", () => {
     rejectsChange(
       rubric,

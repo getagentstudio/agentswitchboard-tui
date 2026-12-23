@@ -168,7 +168,7 @@ impl CentralTextSocket for Socket {
                 self.peer.clock.advance(script.latency);
             }
             if matches!(script.operation, Operation::NoReply | Operation::FirstPage)
-                || (more && script.calls == 2)
+                || (more && script.calls >= 2)
             {
                 return Ok(());
             }
@@ -409,14 +409,16 @@ impl History {
                 "refresh_budget_page1_timeout"
             }
             Operation::Partial => {
-                expected_calls = 2;
-                let reply = at_deadline(
-                    self.list.refresh(None),
-                    clock,
-                    Duration::from_secs(20) - latency,
-                )
-                .await
-                .unwrap();
+                expected_calls = 3;
+                reservations = 2;
+                acquisitions.push(UpgradeAttemptOutcome::LinkLost);
+                let mut refresh = std::pin::pin!(self.list.refresh(None));
+                assert!(futures_util::poll!(&mut refresh).is_pending());
+                self.peer.script.lock().unwrap().token = token.wrapping_add(1);
+                clock.advance(Duration::from_secs(8));
+                let reply = at_deadline(refresh, clock, Duration::from_secs(12) - latency)
+                    .await
+                    .unwrap();
                 assert!(reply.partial);
                 let [row] = reply.sessions.as_slice() else {
                     panic!("expected the first page only")
@@ -510,4 +512,43 @@ fn dial_and_refresh_match_the_history_after_every_operation(case: hegel::TestCas
             .expect("unbounded wait");
     }
     reach.assert_all_reached();
+}
+
+#[tokio::test]
+async fn pooled_socket_expires_at_45_seconds_since_last_answer() {
+    let h = History::new(100);
+    for (delay, connects) in [(0, 1), (44_999, 1), (45_000, 2)] {
+        h.peer.clock.advance(Duration::from_millis(delay));
+        h.peer.script.lock().unwrap().token += 1;
+        assert_eq!(
+            h.client.list_person_sessions(None).await,
+            Ok(response_page(1, false))
+        );
+        assert_eq!(h.peer.script.lock().unwrap().connects, connects);
+    }
+}
+
+#[tokio::test]
+async fn stalled_reuse_redials_once_at_eight_seconds_inside_refresh_budget() {
+    let h = History::new(100);
+    h.list.refresh(None).await.unwrap();
+    {
+        let mut script = h.peer.script.lock().unwrap();
+        script.operation = Operation::NoReply;
+        script.token += 1;
+    }
+    let mut refresh = std::pin::pin!(h.list.refresh(None));
+    assert!(futures_util::poll!(&mut refresh).is_pending());
+    h.peer.clock.advance(Duration::from_millis(7_999));
+    assert!(futures_util::poll!(&mut refresh).is_pending());
+    assert_eq!(h.peer.script.lock().unwrap().connects, 1);
+    h.peer.script.lock().unwrap().operation = Operation::Answer;
+    h.peer.clock.advance(Duration::from_millis(1));
+    let answer = refresh
+        .now_or_never()
+        .expect("fresh connection should have replied")
+        .unwrap();
+    assert_eq!(answer.sessions.len(), 1);
+    let script = h.peer.script.lock().unwrap();
+    assert_eq!((script.connects, script.calls), (2, 3));
 }

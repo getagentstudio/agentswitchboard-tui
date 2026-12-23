@@ -1,6 +1,7 @@
 use local_peer_auth::{PeerPolicy, current_user_home, verify_connected_peer};
 use rustix::event::{PollFd, PollFlags as Ready, poll};
 use rustix::{fs, net, process};
+use std::io::ErrorKind::{Interrupted, WouldBlock};
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -23,22 +24,36 @@ fn verify_gateway(fd: OwnedFd) -> Result<OwnedFd> {
         require_hardened_runtime: true,
         allowed_entitlements: &[],
     };
-    let peer = verify_connected_peer(fd.as_fd(), &rule).map_err(|_| ErrorKind::PermissionDenied)?;
-    crate::require_release_hash(peer.cdhash, option_env!("AGSTUI_GATEWAY_CDHASH"))?;
+    verify_connected_peer(fd.as_fd(), &rule).map_err(|_| ErrorKind::PermissionDenied)?;
     Ok(fd)
 }
-pub fn connect_gateway() -> Result<OwnedFd> {
-    use fs::{Mode, OFlags as F};
+/// `~/.agentstudio` may be `0755` (owner or root, never group/world writable);
+/// `tui` and `gateway.sock` stay private to this user.
+fn open_gateway_directory(home: &std::path::Path) -> Result<OwnedFd> {
+    use fs::{AtFlags, FileType, Mode, OFlags as F};
     let flags = F::DIRECTORY | F::NOFOLLOW | F::CLOEXEC | F::RDONLY;
-    let home = current_user_home().map_err(Error::other)?;
+    let euid = process::geteuid().as_raw();
     let mut dir = fs::open(home, flags, Mode::empty())?;
-    for name in [".agentstudio", "tui"] {
+    for (name, private) in [(".agentstudio", false), ("tui", true)] {
         dir = fs::openat(dir, name, flags, Mode::empty())?;
         let stat = fs::fstat(&dir)?;
-        if stat.st_uid != process::geteuid().as_raw() || stat.st_mode & 0o077 != 0 {
+        let owner = stat.st_uid == euid || (!private && stat.st_uid == 0);
+        if !owner || stat.st_mode & if private { 0o077 } else { 0o022 } != 0 {
             return Err(ErrorKind::PermissionDenied.into());
         }
     }
+    let socket = fs::statat(&dir, "gateway.sock", AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(socket.st_mode) != FileType::Socket
+        || socket.st_uid != euid
+        || socket.st_mode & 0o077 != 0
+    {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Ok(dir)
+}
+pub fn connect_gateway() -> Result<OwnedFd> {
+    use fs::OFlags as F;
+    let dir = open_gateway_directory(&current_user_home().map_err(Error::other)?)?;
     // Single-threaded launcher, after spawn. Resolve the socket from the checked directory.
     process::fchdir(dir)?;
     let connect = (|| -> Result<OwnedFd> {
@@ -78,14 +93,14 @@ fn flush(mut socket: &UnixStream, bytes: &mut Vec<u8>) -> Result<()> {
     match socket.write(bytes) {
         Ok(0) => return Err(ErrorKind::WriteZero.into()),
         Ok(n) => drop(bytes.drain(..n)),
-        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => (),
+        Err(e) if matches!(e.kind(), WouldBlock | Interrupted) => (),
         Err(e) => return Err(e),
     }
     Ok(())
 }
 fn read_ui_frame(ui: &mut impl Read, bytes: &mut [u8]) -> Result<Option<usize>> {
     match ui.read(bytes) {
-        Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => Ok(None),
+        Err(e) if matches!(e.kind(), Interrupted | WouldBlock) => Ok(None),
         result => result.map(Some),
     }
 }
@@ -106,10 +121,8 @@ pub fn run_byte_relay(
     let tick = Duration::from_millis(250).try_into().map_err(|_| BAD)?;
     loop {
         let mut events = Ready::empty();
-        events.set(
-            Ready::IN,
-            writing.is_none() && output.len() <= MAX_CHUNK + 9,
-        );
+        let can_read = writing.is_none() && output.len() <= MAX_CHUNK + 9;
+        events.set(Ready::IN, can_read);
         events.set(Ready::OUT, !output.is_empty());
         let mut fds = Vec::with_capacity(MAX_CONCURRENT_STREAMS + 1);
         let poll_ui = !events.is_empty();
@@ -133,9 +146,8 @@ pub fn run_byte_relay(
         };
         let ready_peer = peers.iter().find(|p| !p.revents().is_empty());
         let active = ready_peer.map(|p| p.as_fd().as_raw_fd());
-        let upstream = streams
-            .iter()
-            .position(|s| Some(s.socket.as_raw_fd()) == active);
+        let selected = |s: &Stream| Some(s.socket.as_raw_fd()) == active;
+        let upstream = streams.iter().position(selected);
         drop(fds);
         let now = clock();
         let expired = |s: &Stream| now.saturating_sub(s.last) > IDLE_LIMIT;
@@ -161,11 +173,7 @@ pub fn run_byte_relay(
                 let (op, n) = match stream.socket.read(&mut scratch) {
                     Ok(0) => (3, 0),
                     Ok(n) => (2, n),
-                    Err(e)
-                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
-                    {
-                        continue;
-                    }
+                    Err(e) if matches!(e.kind(), WouldBlock | Interrupted) => continue,
                     Err(_) => (4, 0),
                 };
                 push_frame(&mut output, stream.id, op, scratch.get(..n).ok_or(BAD)?)?;
@@ -182,8 +190,8 @@ pub fn run_byte_relay(
             }
             continue;
         }
-        let Some(n) = read_ui_frame(&mut ui, scratch.get_mut(..need - input.len()).ok_or(BAD)?)?
-        else {
+        let bytes = scratch.get_mut(..need - input.len()).ok_or(BAD)?;
+        let Some(n) = read_ui_frame(&mut ui, bytes)? else {
             continue;
         };
         if n == 0 {

@@ -27,21 +27,21 @@ fn command(lifecycle: Life) -> TrackedCommand {
 #[test]
 fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
     for (life, wide, narrow, poll) in [
-        (Life::Submitting, "Submitting", "Submit", false),
+        (Life::Submitting, "Sending…", "Sending", false),
         (
             Life::UncertainTransport {
                 cause: "lost".into(),
             },
-            "Uncertain transport",
+            "Connection uncertain",
             "Uncertain",
             true,
         ),
-        (Life::Wire(Outcome::Waiting), "Waiting", "Wait", false),
-        (Life::Wire(Outcome::InFlight), "In flight", "Sent", false),
-        (Life::Wire(Outcome::Staging), "Staging", "Stage", false),
+        (Life::Wire(Outcome::Waiting), "Queued", "Queued", false),
+        (Life::Wire(Outcome::InFlight), "Running", "Running", false),
+        (Life::Wire(Outcome::Staging), "Preparing…", "Prep", false),
         (
             Life::Wire(Outcome::CheckingStatus),
-            "Checking status",
+            "Checking status…",
             "Checking",
             false,
         ),
@@ -49,25 +49,20 @@ fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
             Life::Wire(Outcome::Unknown {
                 cause: UnknownCommandCause::LinkDropped,
             }),
-            "Unknown",
+            "Status unknown",
             "Unknown",
             true,
         ),
         (
             Life::Wire(Outcome::CannotTellYet),
-            "Cannot tell yet",
-            "Not yet",
+            "Status pending",
+            "Pending",
             true,
         ),
-        (
-            Life::Wire(Outcome::Unreachable),
-            "Unreachable",
-            "Offline",
-            true,
-        ),
+        (Life::Wire(Outcome::Unreachable), "Offline", "Offline", true),
         (
             Life::Wire(Outcome::UnknownCommand),
-            "Unknown command",
+            "Command not found",
             "Unknown ID",
             false,
         ),
@@ -75,19 +70,19 @@ fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
             Life::Wire(Outcome::NotTaken {
                 reason: CommandNotTakenReason::BadRequest,
             }),
-            "Not taken",
-            "Not taken",
+            "Not sent",
+            "Not sent",
             false,
         ),
         (
             Life::Wire(Outcome::OnRecord { receipt: 9 }),
-            "On record",
-            "Recorded",
+            "Ready",
+            "Ready",
             false,
         ),
         (
             Life::Wire(Outcome::NotAdmitted),
-            "Not admitted",
+            "Session not admitted",
             "Not admitted",
             false,
         ),
@@ -95,7 +90,7 @@ fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
             Life::Wire(Outcome::Refused {
                 reason: CommandRefusalCause::BadRequest,
             }),
-            "Refused",
+            "Refused: invalid request",
             "Refused",
             false,
         ),
@@ -276,4 +271,46 @@ fn prompt_restore_sets_only_terminal_safe_text() {
         Handled::Consume
     );
     assert!(matches!(host.0.take(),Some(ComposerEdit::Set{text}) if text=="safe\nline2"));
+}
+
+#[test]
+fn recorded_state_distinguishes_refusal_queue_running_and_only_counts_pending() {
+    for (ending, running, expected) in [
+        (
+            json!({"kind":"refused","reason":"busy"}),
+            true,
+            "Refused: busy",
+        ),
+        (json!({"kind":"queued"}), true, "Running"),
+        (json!({"kind":"queued"}), false, "Queued"),
+        (json!({"kind":"started"}), false, "Ready"),
+    ] {
+        let mut session = active();
+        session.running_turn_id = running.then(|| "turn".into());
+        let mut last = command(Life::Wire(Outcome::OnRecord { receipt: 3 }));
+        last.router_reply = Some(json!({"ending":ending}));
+        session.commands = vec![command(Life::Wire(Outcome::Read)), last];
+        let fixture = Fixture::new(ScreenSnapshot {
+            active: Some(session),
+            ..Default::default()
+        });
+        assert_eq!(
+            crate::fixture::text(&fixture.view("switchboard.status", (76, 30))),
+            expected
+        );
+    }
+    let mut session = active();
+    session.commands = vec![
+        command(Life::Wire(Outcome::Cancelled)),
+        command(Life::Submitting),
+        command(Life::Wire(Outcome::Waiting)),
+    ];
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(session),
+        ..Default::default()
+    });
+    assert_eq!(
+        crate::fixture::text(&fixture.view("switchboard.status", (76, 30))),
+        "Queued · 2 pending"
+    );
 }

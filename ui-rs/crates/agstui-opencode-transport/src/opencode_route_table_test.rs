@@ -148,7 +148,7 @@ async fn prompt_transport(mut backend: Backend) -> SwitchboardTransport {
 }
 
 #[tokio::test]
-async fn confirmed_prompt_acknowledges_and_delivers_the_client_inbox_id() {
+async fn confirmed_prompt_acknowledges_and_retires_the_client_inbox_id() {
     let transport = prompt_transport(Backend::default()).await;
     let mut events = Box::pin(adapter_api::sse::events::<Value, _, _>(
         transport.event_stream().body,
@@ -183,7 +183,7 @@ async fn confirmed_prompt_acknowledges_and_delivers_the_client_inbox_id() {
             "type": "user", "delivery": "steer", "payload": {"text": "Verify prompt"}
         })
     );
-    assert!(matches!(next(), V2Event::SessionInboxDelivered(_)));
+    assert!(matches!(next(), V2Event::SessionInboxCancelled(_)));
     assert!(events.next().now_or_never().is_none());
 }
 

@@ -42,12 +42,21 @@ pub(crate) fn decode_result<R: DeserializeOwned>(wire: &[u8], id: &str) -> Resul
     if env.jsonrpc != "2.0"
         || env.id != id
         || content.r#type != "text"
-        || env.result.is_error
         || serde_json::from_str::<Value>(&content.text).map_err(transport)?
             != serde_json::from_str::<Value>(raw).map_err(transport)?
     {
         return Err(transport(
             "gateway refused or returned divergent MCP content",
+        ));
+    }
+    if env.result.is_error {
+        let failure = serde_json::from_str::<Value>(raw).map_err(transport)?;
+        return Err(transport(
+            match failure.get("kind").and_then(Value::as_str) {
+                Some("notFound") => "session not found",
+                Some("unavailable") => "session unavailable",
+                _ => "gateway refused the request",
+            },
         ));
     }
     serde_json::from_str(raw).map_err(transport)

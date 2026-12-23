@@ -1,7 +1,4 @@
-use crate::{
-    BrokerRole,
-    cdhash_manifest::{CdhashManifest, TEAM},
-};
+use crate::BrokerRole;
 use rustix::{
     fs::{AtFlags, CWD, FileType, Mode, OFlags, fstat, openat, statat},
     process::geteuid,
@@ -143,56 +140,38 @@ pub trait LocalPeerAuthenticator: Send + Sync {
     fn verify_connected_peer(&self, socket: &UnixStream, role: BrokerRole) -> io::Result<()>;
 }
 
+/// Apple Developer ID team that signs every broker peer.
+pub const TEAM: &str = "974QD84WVC";
+
+/// Trusts a peer by Developer ID team, exact identifier, hardened runtime and
+/// empty entitlements. No CDHash is pinned.
 pub struct MacOsPeerAuthenticator {
     debug: bool,
-    tui: Option<CdhashManifest>,
-    router: Option<CdhashManifest>,
 }
 impl MacOsPeerAuthenticator {
-    pub fn for_release(tui_manifest: CdhashManifest, router: Option<CdhashManifest>) -> Self {
-        Self {
-            debug: false,
-            tui: Some(tui_manifest),
-            router,
-        }
-    }
     pub fn for_local_client() -> Self {
         Self {
             debug: cfg!(debug_assertions),
-            tui: None,
-            router: None,
         }
     }
-    fn identity(&self, role: BrokerRole) -> io::Result<(String, Option<&[u8; 20]>)> {
+    fn identifier(&self, role: BrokerRole) -> String {
         let binary = match role {
             BrokerRole::Gateway => "agentstudio-gateway",
             BrokerRole::Daemon => "agentstudio-daemon",
             BrokerRole::RouterBroker => "codex-router",
         };
-        let id = format!(
-            "dev.shravansunder.{binary}{}",
-            if self.debug { ".debug" } else { "" }
-        );
-        let manifest = match role {
-            BrokerRole::RouterBroker => self.router.as_ref(),
-            _ if self.debug => None,
-            BrokerRole::Gateway | BrokerRole::Daemon => Some(self.tui.as_ref().ok_or_else(denied)?),
-        };
-        let pin = manifest
-            .map(|m| m.pin(&id).ok_or_else(denied))
-            .transpose()?;
-        Ok((id, pin))
+        let suffix = if self.debug { ".debug" } else { "" };
+        format!("dev.shravansunder.{binary}{suffix}")
     }
 }
 impl LocalPeerAuthenticator for MacOsPeerAuthenticator {
     fn verify_connected_peer(&self, socket: &UnixStream, role: BrokerRole) -> io::Result<()> {
-        let (id, pin) = self.identity(role)?;
         local_peer_auth::verify_connected_peer(
             socket.as_fd(),
             &local_peer_auth::PeerPolicy {
-                identifier: &id,
+                identifier: &self.identifier(role),
                 team_id: TEAM,
-                allowed_cdhashes: pin.map(std::slice::from_ref),
+                allowed_cdhashes: None,
                 require_hardened_runtime: true,
                 require_empty_entitlements: true,
                 allowed_entitlements: &[],

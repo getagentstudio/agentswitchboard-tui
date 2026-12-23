@@ -62,6 +62,42 @@ pub enum GatewayError {
 
 const TRANSIENT_ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
+fn recover_stale_socket(
+    path: &Path,
+    directory: &OwnedFd,
+    name: &std::ffi::OsStr,
+) -> io::Result<()> {
+    use rustix::{fs, io::Errno, net, process::geteuid};
+    let before = match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => return Ok(()),
+        result => result?,
+    };
+    if FileType::from_raw_mode(before.st_mode) != FileType::Socket
+        || before.st_uid != geteuid().as_raw()
+    {
+        return Err(io::ErrorKind::AddrInUse.into());
+    }
+    let probe = net::socket(net::AddressFamily::UNIX, net::SocketType::STREAM, None)?;
+    rustix::io::fcntl_setfd(&probe, rustix::io::FdFlags::CLOEXEC)?;
+    fs::fcntl_setfl(&probe, fs::OFlags::NONBLOCK)?;
+    match net::connect(&probe, &net::SocketAddrUnix::new(path)?) {
+        Err(Errno::CONNREFUSED | Errno::NOENT) => {}
+        _ => return Err(io::ErrorKind::AddrInUse.into()),
+    }
+    let after = match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => return Ok(()),
+        result => result?,
+    };
+    if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino)
+        || FileType::from_raw_mode(after.st_mode) != FileType::Socket
+        || after.st_uid != geteuid().as_raw()
+    {
+        return Err(io::ErrorKind::AddrInUse.into());
+    }
+    unlinkat(directory, name, AtFlags::empty())?;
+    Ok(())
+}
+
 fn transient_accept(error: &io::Error) -> bool {
     use rustix::io::Errno;
     matches!(
@@ -225,6 +261,17 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
                     }
                     _ => GatewayError::SocketIo(error),
                 })?;
+        // Serialize recovery through listen so a second gateway cannot unlink
+        // the first one's newly bound socket before it starts accepting.
+        use rustix::fs::{FlockOperation, flock};
+        flock(&directory, FlockOperation::NonBlockingLockExclusive).map_err(|error| {
+            if error == rustix::io::Errno::AGAIN {
+                io::Error::from(io::ErrorKind::AddrInUse)
+            } else {
+                io::Error::from(error)
+            }
+        })?;
+        recover_stale_socket(&path, &directory, &name)?;
         let listener = UnixListener::bind(&path)?;
         let entry =
             statat(&directory, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(io::Error::from)?;
@@ -245,6 +292,7 @@ impl<Source: SessionSource + 'static> GatewayServer<Source> {
             AtFlags::empty(),
         )
         .map_err(io::Error::from)?;
+        flock(&socket.directory, FlockOperation::Unlock).map_err(io::Error::from)?;
         Ok(Self {
             listener,
             socket,

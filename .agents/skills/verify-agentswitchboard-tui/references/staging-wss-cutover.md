@@ -89,8 +89,11 @@ and resize the same child without restarting it. Record its PID across the resiz
 Use a scoped staging machine known to have a session with a non-empty
 transcript. Correlate the following observations in one private receipt.
 
-1. Observe successful ML-DSA-65 manifest verification, then a successful
-   bearer mint over `mint.sock` for the pinned target.
+1. Observe the Router broker accept the gateway and daemon by Apple Developer
+   ID team `974QD84WVC`, exact identifier and their sealed `__info_plist`
+   versions (`MIN_GATEWAY_VERSION`, `MIN_DAEMON_VERSION`), with the Router's
+   isolated `DebugFileFleetCredentialStore`, then a successful bearer mint
+   over `mint.sock` for the pinned target.
 2. Observe the live `wss://` upgrade on `/ws/cli` with `rxbytes > 0` and
    `txbytes > 0`. Fail on a 10s `CONNECT_LIMIT` timeout. Confirm a successful
    `IssueMachineCapabilityTicket` response, then a `gateway.sock` bind with
@@ -98,10 +101,10 @@ transcript. Correlate the following observations in one private receipt.
 3. At each grid, count rendered live session rows for that machine. Require
    `>= 1` with a valid endpoint and zero `(endpoint unavailable)` or fallback
    errors. Checking only for errors lets an empty picker pass.
-   `SessionRoutes::endpoint_for` uses the staged map in
-   `crates/agentstudio-gateway/src/session/gateway_scope.rs:93-112`.
-   Without `staged-authority`, the release branch returns `None` for
-   `GatewayScope::Machine` (lines `113-114`).
+   For `GatewayScope::Machine`, `SessionRoutes::endpoint_for` maps the
+   summary’s agent program to an admitted endpoint on the scoped machine.
+   Detached sessions and sessions on another machine have no route.
+   See `crates/agentstudio-gateway-core/src/session/gateway_scope.rs:125-149`.
 4. Press `Enter` on a real row. Confirm the selected session opens and
    renders its non-empty transcript. Press `F6` and confirm the picker returns.
    Capture the picker, open transcript and return at each grid and after resize.

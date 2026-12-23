@@ -1,17 +1,20 @@
 use super::*;
 #[test]
-fn release_clients_require_pins_and_router_always_requires_its_identifier() {
-    let auth = MacOsPeerAuthenticator {
-        debug: false,
-        tui: None,
-        router: None,
-    };
-    assert!(auth.identity(BrokerRole::Gateway).is_err());
-    assert!(auth.identity(BrokerRole::Daemon).is_err());
-    assert_eq!(
-        auth.identity(BrokerRole::RouterBroker).unwrap(),
-        ("dev.shravansunder.codex-router".to_string(), None)
-    );
+fn each_role_has_its_exact_release_or_debug_identifier() {
+    for (debug, suffix) in [(false, ""), (true, ".debug")] {
+        let auth = MacOsPeerAuthenticator { debug };
+        for (role, binary) in [
+            (BrokerRole::Gateway, "agentstudio-gateway"),
+            (BrokerRole::Daemon, "agentstudio-daemon"),
+            (BrokerRole::RouterBroker, "codex-router"),
+        ] {
+            assert_eq!(
+                auth.identifier(role),
+                format!("dev.shravansunder.{binary}{suffix}")
+            );
+        }
+    }
+    assert_eq!(TEAM, "974QD84WVC");
 }
 
 #[test]
@@ -203,10 +206,7 @@ async fn release_profile_enforces_production_root_and_refuses_debug_roots() {
     );
     let auth = MacOsPeerAuthenticator::for_local_client();
     assert_eq!(
-        auth.identity(BrokerRole::RouterBroker).unwrap(),
-        ("dev.shravansunder.codex-router".to_owned(), None)
+        auth.identifier(BrokerRole::RouterBroker),
+        "dev.shravansunder.codex-router"
     );
-    for role in [BrokerRole::Gateway, BrokerRole::Daemon] {
-        assert_denied(auth.identity(role));
-    }
 }

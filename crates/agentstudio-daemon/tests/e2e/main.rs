@@ -37,6 +37,8 @@ mod launcher_chain;
 mod live_link_scene;
 mod paired_link_timing;
 mod row_oracles;
+#[cfg(target_os = "macos")]
+mod sealed_info_plist;
 mod signed_process;
 mod v2_addendum_cases;
 mod v2_idle_link;

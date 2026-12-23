@@ -267,6 +267,9 @@ impl SessionWorkspaceExtSource for FixtureWorkspaceExt {
 impl FixtureWorkspaceExt {
     pub fn list_sessions(&self, filter: Option<&TitleFilter>) -> SessionListReply {
         let row = |id: &str, title: &str, workspace_id| ListedSession {
+            session_state: None,
+            registered_at_ms: None,
+            machine_label: None,
             machine_id: MACHINE.into(),
             session_id: id.into(),
             title: title.into(),

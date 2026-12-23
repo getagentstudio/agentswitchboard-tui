@@ -76,7 +76,7 @@ fn prior_message_row(
             .filter(|m| matches!(m.identity, MessageIdentity::AssistantGroup { .. })),
         _ => None,
     })?;
-    Some((message.stable_id.clone(), message_row(message)))
+    Some((message.stable_id.clone(), message_row(message)?))
 }
 
 impl SwitchboardTransport {
@@ -131,16 +131,32 @@ impl SwitchboardTransport {
         while updates.changed().await.is_ok() {
             let mut next = updates.borrow_and_update().clone();
             while let Some((generation, target)) = next {
+                if self
+                    .lock()
+                    .attachment
+                    .as_ref()
+                    .is_some_and(|a| a.unavailable_reason.is_some())
+                {
+                    break;
+                }
                 tokio::select! {
                     changed = updates.changed() => {
                         changed.map_err(|e| e.to_string())?;
                         next = updates.borrow_and_update().clone();
                     }
                     result = self.observe_session(generation, target.clone()) => {
-                        if result.is_err() {
-                            self.apply_event(generation, Event::Ended(EndReason::Lost))?;
+                        if let Err(error) = result {
+                            let mut state = self.lock();
+                            if state.generation == generation
+                                && let Some(a) = state.attachment.as_mut()
+                                && a.target == target && !a.projection.revoked()
+                                && a.unavailable_reason.is_none()
+                            {
+                                a.mark_unavailable(&error);
+                                drop(state);
+                                self.apply_event(generation, Event::Ended(EndReason::Lost))?;
+                            }
                         }
-                        result?;
                         next = None;
                     }
                 }
@@ -179,7 +195,7 @@ impl SwitchboardTransport {
         Ok(())
     }
 
-    fn apply_event(&self, generation: u64, observation: Event) -> Result<(), String> {
+    pub(crate) fn apply_event(&self, generation: u64, observation: Event) -> Result<(), String> {
         let mut state = self.lock();
         if state.generation != generation {
             return Ok(());
@@ -219,6 +235,12 @@ impl SwitchboardTransport {
         }
         let id = &a.target.session_id;
         let projection = &a.projection;
+        if matches!(
+            delta,
+            ObservationDelta::StreamEnded { .. } | ObservationDelta::NeedsFreshCut { .. }
+        ) {
+            a.started_live_messages.clear();
+        }
         // Stream termination can clear the running turn or revoke the session.
         // Text deltas alone do not change the plugin's controls.
         let controls_changed = was_trimmed != projection.newer_trimmed()
@@ -255,7 +277,8 @@ impl SwitchboardTransport {
                         .as_ref()
                         .filter(|(stable_id, _)| stable_id == &message_stable_id)
                         .map(|(_, row)| row);
-                    self.emit_message_change(id, message, previous);
+                    let streaming = a.started_live_messages.remove(&message_stable_id);
+                    self.emit_message_change(id, message, previous, streaming);
                 }
             }
             ObservationDelta::LivePieceUpdated { item_id, part_id } => {
@@ -269,11 +292,22 @@ impl SwitchboardTransport {
                         .map_or(0, |(_, len)| *len);
                     let text = part.text.as_str();
                     let delta = text.get(start..).unwrap_or(text);
-                    let message = projection
+                    let projected = projection
                         .messages()
                         .iter()
-                        .find(|m| m.items.iter().any(|p| p.item_id() == item_id))
-                        .map_or(&item_id, |m| &m.stable_id);
+                        .find(|m| m.items.iter().any(|p| p.item_id() == item_id));
+                    // A raw item has no known assistant group yet. Starting it would
+                    // leave an orphan row when the saved group arrives.
+                    let message = if let Some(row) = projected {
+                        if matches!(row.identity, MessageIdentity::AssistantGroup { .. })
+                            && a.started_live_messages.insert(row.stable_id.clone())
+                        {
+                            self.start_assistant_text(id, &row.stable_id, true);
+                        }
+                        &row.stable_id
+                    } else {
+                        &item_id
+                    };
                     self.emit(
                         "session.text.delta",
                         json!({
@@ -302,14 +336,17 @@ impl SwitchboardTransport {
         Ok(())
     }
 
-    // The store replaces text at ordinal zero on revisions and ends the spinner
-    // only when it receives the matching step completion.
-    fn emit_assistant_text(&self, session: &str, id: &str, content: &[Value]) {
-        let text = content
-            .iter()
-            .filter_map(|part| part.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n");
+    fn start_assistant_text(&self, session: &str, id: &str, start_step: bool) {
+        if start_step {
+            self.emit(
+                "session.step.started",
+                json!({
+                    "sessionID":session, "assistantMessageID":id,
+                    "agent":"switchboard","model":{"id":"gateway","providerID":"switchboard"},
+                    "started":self.clock.now_unix_ms()
+                }),
+            );
+        }
         self.emit(
             "session.text.started",
             json!(SessionTextStartedData {
@@ -318,6 +355,14 @@ impl SwitchboardTransport {
                 ordinal: 0,
             }),
         );
+    }
+
+    fn finish_assistant_text(&self, session: &str, id: &str, content: &[Value]) {
+        let text = content
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n");
         self.emit(
             "session.text.ended",
             json!(SessionTextEndedData {
@@ -349,24 +394,20 @@ impl SwitchboardTransport {
         session: &str,
         message: &ProjectedMessage,
         previous: Option<&Value>,
+        streaming: bool,
     ) {
-        let row = message_row(message);
-        if previous == Some(&row) {
+        let Some(row) = message_row(message) else {
+            return;
+        };
+        if !streaming && previous == Some(&row) {
             return;
         }
         let id = &message.stable_id;
         if let Some(content) = row.get("content").and_then(Value::as_array) {
-            if previous.is_none() {
-                self.emit(
-                    "session.step.started",
-                    json!({
-                        "sessionID":session, "assistantMessageID":id,
-                        "agent":row.get("agent"),"model":row.get("model"),
-                        "started":self.clock.now_unix_ms()
-                    }),
-                );
+            if !streaming {
+                self.start_assistant_text(session, id, previous.is_none());
             }
-            self.emit_assistant_text(session, id, content);
+            self.finish_assistant_text(session, id, content);
             self.emit(
                 "session.message.content.updated",
                 json!({

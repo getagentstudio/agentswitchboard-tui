@@ -18,6 +18,9 @@ use agentstudio_gateway_contract::{
 };
 use futures_util::{FutureExt, StreamExt, stream};
 
+#[path = "live_transcript_test.rs"]
+mod live_transcript;
+
 const PAGE: &str = "session/ses_demo/message";
 
 async fn first_older_page() -> (SwitchboardTransport, Arc<Backend>, String, String) {
@@ -357,6 +360,7 @@ async fn saved_assistant_row_is_settled_for_opencode() {
     let (transport, _) = observe_loaded_page(vec![message_item(1, Some(1), "saved")], vec![]).await;
     let row = transport
         .with_projection(|p| crate::projection_pages::message_row(&p.messages()[0]))
+        .flatten()
         .unwrap();
     assert_eq!(row["time"], json!({"created":0, "completed":0}));
     let SessionMessageInfo::Assistant(assistant) = serde_json::from_value(row).unwrap() else {

@@ -1356,8 +1356,28 @@
         "machineId": {
           "type": "string"
         },
+        "machineLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registeredAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "sessionId": {
           "type": "string"
+        },
+        "sessionState": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "title": {
           "type": "string"

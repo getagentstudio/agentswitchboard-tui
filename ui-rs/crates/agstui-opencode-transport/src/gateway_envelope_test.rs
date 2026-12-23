@@ -48,3 +48,19 @@ fn session_item_raw_tokens_survive_the_wire_tag() {
     };
     assert_eq!(item.as_str(), raw);
 }
+
+#[test]
+fn unavailable_transcript_kind_survives_the_gateway_error_envelope() {
+    for (kind, expected) in [
+        ("notFound", "session not found"),
+        ("unavailable", "session unavailable"),
+    ] {
+        let error = json!({"mcpResult":"error","kind":kind,"message":"private detail"});
+        let wire = json!({"jsonrpc":"2.0","id":"1","result":{"isError":true,
+            "content":[{"type":"text","text":error.to_string()}],"structuredContent":error}});
+        assert_eq!(
+            decode_result::<Value>(wire.to_string().as_bytes(), "1").unwrap_err(),
+            super::transport(expected)
+        );
+    }
+}

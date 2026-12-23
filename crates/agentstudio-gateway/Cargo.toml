@@ -47,7 +47,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["net"] }
 thiserror.workspace = true
 state-machine-core.workspace = true
 tokio.workspace = true

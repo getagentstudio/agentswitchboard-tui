@@ -46,6 +46,9 @@ async fn v2_the_session_list_comes_from_central_and_nothing_crosses_the_link() {
     let mut scene = LiveLinkScene::start_default().await;
     scene.connect().await;
     let listed = |id: &str, title: &str| ListedSession {
+        session_state: None,
+        registered_at_ms: None,
+        machine_label: None,
         endpoint: None,
         workspace_id: None,
         machine_id: scene.central.machine_text(),

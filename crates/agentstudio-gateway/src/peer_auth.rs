@@ -44,12 +44,13 @@ pub enum GatewayPeerAuth {
     },
 }
 
-/// The release check uses this same policy. Debug cargo tests of agstui share
-/// its debug identifier. Local signing authority remains a TUI-D3 limitation.
+/// The release check uses this same policy. The debug signing runner signs the
+/// debug `agstui` bin with this debug identifier. Local signing authority
+/// remains a TUI-D3 limitation.
 pub fn launcher_policy() -> PeerPolicy<'static> {
     PeerPolicy {
         identifier: if cfg!(debug_assertions) {
-            "dev.shravansunder.test.agstui"
+            "dev.shravansunder.agstui.debug"
         } else {
             "dev.shravansunder.agstui"
         },

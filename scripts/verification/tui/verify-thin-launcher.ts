@@ -125,19 +125,6 @@ async function checkLaunch(file: string): Promise<void> {
   assert.equal(piped.status, 1);
   assert.match(piped.stderr, /interactive terminal required/);
   observed.push("piped launch refused");
-  for (const key of [
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "SSLKEYLOGFILE",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-  ]) {
-    const result = await terminal(file, [], { ...clean, [key]: "forbidden-value" });
-    assert.equal(result.code, 1);
-    assert.equal(result.text.trim(), "agstui: " + key);
-    observed.push("refused " + key);
-  }
   for (const args of [
     ["--extra-plugin"],
     ["--gateway-socket"],
@@ -158,6 +145,14 @@ async function checkLaunch(file: string): Promise<void> {
     NODE_OPTIONS: "--require=/invalid",
     DYLD_INSERT_LIBRARIES: "/invalid.dylib",
     TMPDIR: "/untrusted",
+    // Ordinary shell settings start the launcher and never reach the sibling.
+    SSL_CERT_FILE: "/untrusted.pem",
+    SSL_CERT_DIR: "/untrusted",
+    SSLKEYLOGFILE: "/untrusted.log",
+    HTTP_PROXY: "http://proxy.invalid",
+    HTTPS_PROXY: "http://proxy.invalid",
+    ALL_PROXY: "socks5://proxy.invalid",
+    XDG_CONFIG_HOME: "/untrusted",
   };
   const ok = await terminal(file, ["--session", session], hostile);
   assert.equal(ok.code, 0);
@@ -172,6 +167,7 @@ async function checkLaunch(file: string): Promise<void> {
     .sort();
   assert.deepEqual(keys, ["HOME", "TERM"]);
   Object.assign(evidence, { childKeys: keys, passwdHomeMatched: true, cwd: "/" });
+  observed.push("proxy, TLS and XDG settings accepted and scrubbed from the sibling");
   observed.push("signed sibling and clean environment");
 }
 
@@ -220,13 +216,11 @@ async function run(output: string): Promise<void> {
     ]),
   );
   copyFileSync(join(rootTarget, "release/agentstudio-gateway"), gateway);
-  const gatewayPin = sign(gateway, identity, "dev.shravansunder.agentstudio-gateway");
+  const gatewayHash = sign(gateway, identity, "dev.shravansunder.agentstudio-gateway");
   const releaseUi = buildSignedUi(release, identity);
   const launcher = join(release, "agstui");
   const releaseEnv = {
     ...process.env,
-    AGSTUI_GATEWAY_CDHASH: gatewayPin,
-    AGSTUI_UI_CDHASH: releaseUi.hash,
     RUSTFLAGS: "-C link-arg=-Wl,-dead_strip_dylibs",
   };
   command("cargo", cargoArgs(["build", "-p", "agstui-launcher", "--release", "--locked"]), {
@@ -243,15 +237,15 @@ async function run(output: string): Promise<void> {
   const result = command(policy, [launcher, relay.path, releaseUi.path]);
   assert.match(result.stdout, /release-launcher-accepted relay-and-ui-rejected/);
   evidence.release = {
-    gatewayPin,
-    uiPin: releaseUi.hash,
+    gatewayHash,
+    uiHash: releaseUi.hash,
     launcherHash,
     relayHash: relay.hash,
     sha256: evidence.sha256,
   };
   observed.push("release LauncherOnly accepts signed agstui and rejects test relay and UI");
 
-  // Keep the PTY controls on a separate launcher pinned to their instrumented sibling.
+  // Keep the PTY controls on a separate launcher beside their instrumented sibling.
   command("cargo", cargoArgs(["build", "--locked", "-p", "local-peer-auth", "--release"]));
   const buildStub = (source: string): void => {
     command(
@@ -274,42 +268,37 @@ async function run(output: string): Promise<void> {
     chmodSync(ui, 0o700);
   };
   buildStub(stub);
-  const pin = sign(ui, identity, uiId);
-  evidence.uiPin = pin;
+  const uiHash = sign(ui, identity, uiId);
+  evidence.uiHash = uiHash;
   const target = join(bin, "target");
   // Drop the unused libiconv load command before checking the Mach-O allowlist.
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    AGSTUI_UI_CDHASH: pin,
     CARGO_TARGET_DIR: target,
     RUSTFLAGS: "-C link-arg=-Wl,-dead_strip_dylibs",
   };
-  delete env.AGSTUI_GATEWAY_CDHASH;
-  const pinLauncher = (hash: string): string => {
-    command("cargo", cargoArgs(["build", "-p", "agstui-launcher", "--release", "--locked"]), {
-      env: { ...env, AGSTUI_UI_CDHASH: hash },
-    });
-    copyFileSync(join(target, "release", "agstui"), file);
-    command("strip", ["-x", file]);
-    return sign(file, identity, launcherId);
-  };
-  evidence.cdhash = pinLauncher(pin);
+  // The launcher compiles in no sibling hash, so one build serves every control.
+  command("cargo", cargoArgs(["build", "-p", "agstui-launcher", "--release", "--locked"]), {
+    env,
+  });
+  copyFileSync(join(target, "release", "agstui"), file);
+  command("strip", ["-x", file]);
+  evidence.cdhash = sign(file, identity, launcherId);
   await checkBinary(file);
-  const original = join(bin, "pinned-ui");
+  const original = join(bin, "signed-ui");
   copyFileSync(ui, original);
   try {
     await checkLaunch(file);
     buildStub(invalidFrameStub);
-    pinLauncher(sign(ui, identity, uiId));
+    sign(ui, identity, uiId);
     await checkInvalidFrame(file, ui);
     copyFileSync(original, ui);
-    // Match the CDHash for each control. Only its entitlements should deny launch.
+    // The identity matches for each control. Only its entitlements should deny launch.
     for (const [key, label] of [
       ["com.apple.security.cs.allow-jit", "allow-jit sibling refused before exec"],
       ["com.apple.security.get-task-allow", "get-task-allow sibling refused before exec"],
     ] as const) {
-      const entitledPin = sign(ui, identity, uiId, key);
-      assert.notEqual(entitledPin, pin);
+      sign(ui, identity, uiId, key);
       const plist = command("codesign", ["-d", "--entitlements", "-", "--xml", ui]).stdout;
       assert.deepEqual(
         JSON.parse(
@@ -317,24 +306,29 @@ async function run(output: string): Promise<void> {
         ),
         { [key]: true },
       );
-      pinLauncher(entitledPin);
       const entitled = await terminal(file, [], { TERM: "xterm" });
       assert.equal(entitled.code, 1);
       assert.match(entitled.text, /launch or relay failed/);
       assert(!entitled.text.includes("STUB"));
       observed.push(label);
     }
-    evidence.cdhash = pinLauncher(pin);
+    // A debug-identity sibling never stands in for the release UI.
+    copyFileSync(original, ui);
+    sign(ui, identity, uiId + ".debug");
+    const debugIdentity = await terminal(file, [], { TERM: "xterm" });
+    assert.equal(debugIdentity.code, 1);
+    assert.match(debugIdentity.text, /launch or relay failed/);
+    assert(!debugIdentity.text.includes("STUB"));
+    observed.push("sibling signed under the debug identifier refused");
+    // Option A: no CDHash pin. Another Team-signed build under the exact identifier,
+    // with hardened runtime and no entitlements, is trusted.
     buildStub(stub.replace("STUB cwd", "STUB other"));
-    const wrongHash = sign(ui, identity, uiId);
-    assert.notEqual(wrongHash, pin);
-    const blocked = await terminal(file, [], { TERM: "xterm", AGSTUI_UI_CDHASH: wrongHash });
-    assert.equal(blocked.code, 1);
-    assert.match(blocked.text, /launch or relay failed/);
-    assert(!blocked.text.includes("STUB"));
-    observed.push(
-      "different Team-signed UI with matching identifier rejected despite runtime pin override",
-    );
+    const rebuiltHash = sign(ui, identity, uiId);
+    assert.notEqual(rebuiltHash, uiHash);
+    const rebuilt = await terminal(file, ["--session", session], { TERM: "xterm" });
+    assert.equal(rebuilt.code, 0);
+    assert.match(rebuilt.text, /STUB other=\//);
+    observed.push("rebuilt Team-signed UI with the exact identifier accepted without a pin");
   } finally {
     copyFileSync(original, ui);
     command("codesign", ["--verify", "--strict", ui]);

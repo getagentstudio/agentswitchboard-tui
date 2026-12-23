@@ -1,7 +1,7 @@
 #[test]
 fn developer_id_requirement_rejects_interpolated_syntax() {
     let mut rule = super::PeerPolicy {
-        identifier: "dev.shravansunder.test.agstui",
+        identifier: "dev.shravansunder.agstui.debug",
         team_id: "974QD84WVC",
         allowed_cdhashes: None,
         require_hardened_runtime: true,

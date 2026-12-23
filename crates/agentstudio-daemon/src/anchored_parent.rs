@@ -5,6 +5,16 @@ use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
 use std::path::{Component, Path};
 
+fn directory_for_walk(parent: &Path) -> std::path::PathBuf {
+    #[cfg(target_vendor = "apple")]
+    for (alias, directory) in [("/tmp", "/private/tmp"), ("/var", "/private/var")] {
+        if let Ok(rest) = parent.strip_prefix(alias) {
+            return Path::new(directory).join(rest);
+        }
+    }
+    parent.to_owned()
+}
+
 pub(crate) fn anchored_parent(path: &Path) -> Result<(OwnedFd, &OsStr), Errno> {
     let name = path.file_name().ok_or(Errno::INVAL)?;
     let parent = path.parent().ok_or(Errno::INVAL)?;
@@ -13,7 +23,7 @@ pub(crate) fn anchored_parent(path: &Path) -> Result<(OwnedFd, &OsStr), Errno> {
         return Err(Errno::INVAL);
     }
     let mut directory = openat(CWD, "/", flags, Mode::empty())?;
-    for part in parent.components() {
+    for part in directory_for_walk(parent).components() {
         match part {
             Component::RootDir => {}
             Component::Normal(component) => {
@@ -24,3 +34,7 @@ pub(crate) fn anchored_parent(path: &Path) -> Result<(OwnedFd, &OsStr), Errno> {
     }
     Ok((directory, name))
 }
+
+#[cfg(test)]
+#[path = "anchored_parent_test.rs"]
+mod tests;

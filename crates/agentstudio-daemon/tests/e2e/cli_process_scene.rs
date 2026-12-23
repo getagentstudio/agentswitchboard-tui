@@ -142,6 +142,9 @@ impl CliProcessScene {
         )
         .await;
         let listed = |id: &str, title: &str| ListedSession {
+            session_state: None,
+            registered_at_ms: None,
+            machine_label: None,
             endpoint: None,
             workspace_id: None,
             machine_id: central.machine_text(),

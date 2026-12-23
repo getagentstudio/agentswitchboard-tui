@@ -36,6 +36,8 @@ pub(crate) struct Attachment {
     pub newer_cursors: VecDeque<String>,
     pub older_cursors: VecDeque<(String, DecimalPosition)>,
     pub jump: Option<SearchJump>,
+    pub started_live_messages: std::collections::HashSet<String>,
+    pub unavailable_reason: Option<String>,
 }
 
 #[derive(Default)]
@@ -99,8 +101,24 @@ pub struct SwitchboardTransport {
 
 pub(crate) type Reply = Result<Response, Response>;
 pub(crate) fn session_info(session: &ListedSession) -> Value {
+    let title = SanitizedText::sanitize(&session.title);
+    let fallback: String = SanitizedText::sanitize(&session.session_id)
+        .as_str()
+        .trim()
+        .chars()
+        .take(8)
+        .collect();
+    let title = if title.as_str().trim().is_empty() {
+        if fallback.is_empty() {
+            "Session"
+        } else {
+            &fallback
+        }
+    } else {
+        title.as_str()
+    };
     json!({
-        "id":session.session_id, "title":SanitizedText::sanitize(&session.title).as_str(),
+        "id":session.session_id, "title":title,
         "projectID":"switchboard", "location":{"directory":"/"},
         "cost":0, "time":{"created":0,"updated":0},
         "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}

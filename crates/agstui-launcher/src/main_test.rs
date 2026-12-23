@@ -1,40 +1,39 @@
-use super::{canonical_uuid, forbidden_env, parse_args};
+use super::{canonical_uuid, parse_args};
 use std::ffi::OsString;
 
 #[test]
-fn forbidden_environment_names_are_refused_individually() {
-    for name in [
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "SSLKEYLOGFILE",
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "ssl_cert_file",
-        "ssl_cert_dir",
-        "sslkeylogfile",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ] {
-        assert_eq!(forbidden_env(|key| key == name), Err(name));
-    }
-    assert_eq!(forbidden_env(|key| key == "NO_PROXY"), Ok(()));
-    assert_eq!(forbidden_env(|key| key == "no_proxy"), Ok(()));
-    assert_eq!(forbidden_env(|_| false), Ok(()));
-}
-
-#[test]
-fn launch_arguments_require_unique_known_flags_and_uuidv7_values() {
+fn launch_arguments_require_unique_flags_and_distinguish_sessions_from_workspaces() {
     let id = "01905563-9acd-7123-a923-456789abcdef";
     let v4 = "01905563-9acd-4123-a923-456789abcdef";
     let valid = ["--session", id, "--workspace", id].map(OsString::from);
     assert_eq!(parse_args(valid.clone().into_iter()).unwrap(), valid);
+    for input in [
+        vec!["--session".into(), v4.into()],
+        vec![format!("--session={}", v4.to_uppercase()).into()],
+    ] {
+        assert_eq!(
+            parse_args(input.into_iter()).unwrap(),
+            ["--session", v4].map(OsString::from)
+        );
+    }
+    for (alias, flag) in [("-h", "--help"), ("-V", "--version")] {
+        assert_eq!(
+            parse_args([alias.into()].into_iter()).unwrap(),
+            [OsString::from(flag)]
+        );
+    }
     for args in [
         vec!["--session", id, "--session", id],
         vec!["--workspace", id, "--workspace", id],
         vec!["--unknown", id],
-        vec!["--session", v4],
+        vec!["--workspace", v4],
+        vec![
+            "--session=01905563-9acd-4123-a923-456789abcdef",
+            "--session",
+            id,
+        ],
+        vec!["--session="],
+        vec!["-V", id],
         vec!["--workspace", "invalid"],
         vec!["--session"],
         vec!["--version", "--help"],
@@ -48,7 +47,7 @@ fn launch_arguments_require_unique_known_flags_and_uuidv7_values() {
 }
 
 #[test]
-fn only_canonical_uuidv7() {
+fn only_canonical_session_versions() {
     let valid = "01905563-9acd-7123-a923-456789abcdef";
     assert!(canonical_uuid(valid));
     for (position, original) in valid.bytes().enumerate() {
@@ -56,7 +55,7 @@ fn only_canonical_uuidv7() {
             let mut candidate = valid.as_bytes().to_vec();
             candidate[position] = byte;
             let expected = match position {
-                14 => byte == b'7',
+                14 => matches!(byte, b'4' | b'7'),
                 19 => b"89ab".contains(&byte),
                 _ if original == b'-' => byte == b'-',
                 _ => b"0123456789abcdef".contains(&byte),

@@ -56,7 +56,7 @@ Keep the D175 dependency and D130 signing checks until the protected path retire
 | If the diff changes | Re-check |
 | --- | --- |
 | `review/sunstack.lint.json`, `review/rules/review.rules.json`, or R001–R003 in `REVIEW.md` | Rulebook pointers and `review/` test contracts |
-| `Cargo.toml`, `.cargo/config.toml`, `cdhash_manifest.rs`, `ml_dsa_identity.rs`, `peer_pop.rs` or `thin_launcher_policy.rs` | Recheck native linkage, identity and manifest algorithms, port boundaries and launcher obligations in the DI checklist |
+| `Cargo.toml`, `.cargo/config.toml`, `build.rs`, `ml_dsa_identity.rs`, `peer_pop.rs` or `thin_launcher_policy.rs` | Recheck native linkage, identity and signing algorithms, sealed `__info_plist` identity, port boundaries and launcher obligations in the DI checklist |
 | `Cargo.toml` workspace members or lints | Layer table in `crate_layers.rs`; routing tables in `REVIEW.md` and this skill |
 | `crates/workspace-architecture-check/src/source_file_policy.rs` | File-size and naming statements in `AGENTS.md`, `REVIEW.md` and this skill |
 | `architecture/module-cycle-baseline.json` | Ratchet statements in `AGENTS.md` and `architecture/README.md` |

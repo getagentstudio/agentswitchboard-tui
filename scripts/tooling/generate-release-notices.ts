@@ -5,7 +5,6 @@ import { archiveReceipt, digest, nativeNotices, run } from "./build-opentui-novi
 export const opencodeCommit = "224ee6e2b793f63aec5e52a31f3a96ae7349a738";
 export const target = "aarch64-apple-darwin";
 export const binaries = ["agstui", "agstui-ui", "agentstudio-daemon", "agentstudio-gateway"];
-export const manifests = ["tui-cdhash-manifest.json", "tui-cdhash-manifest.sig.json"];
 export const selections = { "self_cell@1.3.0": "Apache-2.0", "r-efi@6.0.0": "Apache-2.0" };
 export const noticePaths = [
   "LICENSE-AGENTSWITCHBOARD-TUI",
@@ -18,7 +17,7 @@ export const noticePaths = [
 ]
   .map((name) => "licenses/" + name)
   .sort();
-export const inventory = [...binaries, ...manifests, ...noticePaths].sort();
+export const inventory = [...binaries, ...noticePaths].sort();
 export const cargo = process.env.GITHUB_ACTIONS === "true" ? "cargo" : "mbx";
 const vendor = "vendors/opencode";
 const queryManifest = vendor + "/packages/cli-rs/assets/queries/manifest.json";

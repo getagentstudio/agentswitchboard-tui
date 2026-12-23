@@ -20,16 +20,22 @@ describe("cargo debug signing runner", () => {
     (): void => {
       const scratch = mkdtempSync(join(tmpdir(), "signing-flags-"));
       try {
-        const copy = join(scratch, "agstui-ui");
-        copyFileSync("/usr/bin/true", copy);
-        const run = Bun.spawnSync(["bash", runner, "--sign-only", copy], {
-          env: { PATH: "/usr/bin:/bin", TMPDIR: tmpdir() },
-          stderr: "pipe",
-        });
-        expect(run.exitCode).toBe(0);
-        const signature = codesignDetails(copy);
-        expect(signature).toContain("Identifier=dev.shravansunder.agstui-ui.debug");
-        expect(signature).toMatch(/flags=0x[0-9a-f]+\(hard,kill,runtime\)/);
+        // The debug launcher must carry the identifier the debug gateway's launcher policy expects.
+        for (const [name, identifier] of [
+          ["agstui-ui", "dev.shravansunder.agstui-ui.debug"],
+          ["agstui", "dev.shravansunder.agstui.debug"],
+        ] as const) {
+          const copy = join(scratch, name);
+          copyFileSync("/usr/bin/true", copy);
+          const run = Bun.spawnSync(["bash", runner, "--sign-only", copy], {
+            env: { PATH: "/usr/bin:/bin", TMPDIR: tmpdir() },
+            stderr: "pipe",
+          });
+          expect(run.exitCode).toBe(0);
+          const signature = codesignDetails(copy);
+          expect(signature).toContain(`Identifier=${identifier}\n`);
+          expect(signature).toMatch(/flags=0x[0-9a-f]+\(hard,kill,runtime\)/);
+        }
       } finally {
         rmSync(scratch, { recursive: true, force: true });
       }

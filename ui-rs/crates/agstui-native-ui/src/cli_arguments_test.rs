@@ -3,6 +3,8 @@ use super::{Invocation, parse};
 fn informational_flags_stand_alone() {
     for (flag, expected) in [
         ("--help", Invocation::Help),
+        ("-h", Invocation::Help),
+        ("-V", Invocation::Version),
         ("--version", Invocation::Version),
     ] {
         assert_eq!(parse([flag.into()].into_iter()).unwrap(), expected);
@@ -12,9 +14,9 @@ fn informational_flags_stand_alone() {
 #[test]
 fn launcher_grammar_requires_canonical_ids() {
     for bad in [
-        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-5000-8000-000000000001",
         "00000000-0000-7000-7000-000000000001",
-        "00000000-0000-7000-8000-00000000000A",
+        "00000000-0000-7000-8000-00000000000X",
         "00000000000070008000000000000001",
     ] {
         assert!(parse(["--session".into(), bad.into()].into_iter()).is_err());
@@ -28,4 +30,30 @@ fn launcher_grammar_requires_canonical_ids() {
     ] {
         assert!(parse([bad.into()].into_iter()).is_err());
     }
+}
+
+#[test]
+fn session_v4_is_normalized_and_workspace_remains_v7() {
+    let id = "00000000-0000-4000-8000-00000000000A";
+    for input in [
+        vec!["--session".into(), id.into()],
+        vec![format!("--session={id}").into()],
+    ] {
+        let Invocation::Launch(options) = parse(input.into_iter()).unwrap() else {
+            panic!("expected launch")
+        };
+        assert_eq!(options.session.unwrap().to_string(), id.to_lowercase());
+    }
+    assert!(parse(["--workspace".into(), id.into()].into_iter()).is_err());
+    assert!(
+        parse(
+            [
+                format!("--session={id}").into(),
+                "--session".into(),
+                id.into()
+            ]
+            .into_iter()
+        )
+        .is_err()
+    );
 }
