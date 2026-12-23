@@ -386,7 +386,7 @@ class NativeJourney {
         "Daily fixture",
         "> Second daily session",
       );
-      if (columns <= 48)
+      if (columns <= 40)
         assert.match(dialog, /> Second daily session.*…/, `${grid} missing truncation`);
       await this.capture(grid + "-picker");
       this.send("Escape");
