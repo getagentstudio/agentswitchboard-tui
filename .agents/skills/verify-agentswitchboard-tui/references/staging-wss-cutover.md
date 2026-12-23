@@ -89,8 +89,11 @@ and resize the same child without restarting it. Record its PID across the resiz
 Use a scoped staging machine known to have a session with a non-empty
 transcript. Correlate the following observations in one private receipt.
 
-1. Observe successful ML-DSA-65 manifest verification, then a successful
-   bearer mint over `mint.sock` for the pinned target.
+1. Observe the Router broker accept the gateway and daemon by Apple Developer
+   ID team `974QD84WVC`, exact identifier and their sealed `__info_plist`
+   versions (`MIN_GATEWAY_VERSION`, `MIN_DAEMON_VERSION`), with the Router's
+   isolated `DebugFileFleetCredentialStore`, then a successful bearer mint
+   over `mint.sock` for the pinned target.
 2. Observe the live `wss://` upgrade on `/ws/cli` with `rxbytes > 0` and
    `txbytes > 0`. Fail on a 10s `CONNECT_LIMIT` timeout. Confirm a successful
    `IssueMachineCapabilityTicket` response, then a `gateway.sock` bind with

@@ -13,8 +13,6 @@ pub use shell_assembly::mount_switchboard_shell;
 pub enum StartupError {
     #[error("invalid argument (session requires UUIDv4 or UUIDv7, workspace requires UUIDv7)")]
     Arguments,
-    #[error("unsupported environment override")]
-    Environment,
     #[error("process hardening failed")]
     Hardening,
     #[error("interactive terminal required")]

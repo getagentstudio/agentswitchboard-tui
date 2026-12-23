@@ -1,28 +1,5 @@
-use super::{canonical_uuid, forbidden_env, parse_args};
+use super::{canonical_uuid, parse_args};
 use std::ffi::OsString;
-
-#[test]
-fn forbidden_environment_names_are_refused_individually() {
-    for name in [
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "SSLKEYLOGFILE",
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "ssl_cert_file",
-        "ssl_cert_dir",
-        "sslkeylogfile",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ] {
-        assert_eq!(forbidden_env(|key| key == name), Err(name));
-    }
-    assert_eq!(forbidden_env(|key| key == "NO_PROXY"), Ok(()));
-    assert_eq!(forbidden_env(|key| key == "no_proxy"), Ok(()));
-    assert_eq!(forbidden_env(|_| false), Ok(()));
-}
 
 #[test]
 fn launch_arguments_require_unique_flags_and_distinguish_sessions_from_workspaces() {

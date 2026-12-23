@@ -57,7 +57,7 @@ bun scripts/tooling/stage-signed-tui-testdrive.ts --out <new-absolute-dir>
 bun scripts/tooling/stage-signed-tui-testdrive.ts --verify-only --out <existing-absolute-dir>
 ```
 
-Builds all four binaries in release order (`--release --locked --no-default-features` for gateway and daemon; `-Wl,-dead_strip_dylibs` + `strip -x` + embedded `AGSTUI_GATEWAY_CDHASH` / `AGSTUI_UI_CDHASH` for `agstui`), signs each under team `974QD84WVC` with `--options runtime,hard,kill --timestamp=none` and empty entitlements `{}`, verifies Apple system-only dynamic libraries and launcher size `<= 1.5 MiB`, actively probes `agentstudio-gateway --fixture-socket` refusal in isolation, and writes `<out>/testdrive-receipt.json`. `--verify-only` re-verifies every staged binary against `<out>/testdrive-receipt.json` without rebuilding or re-signing.
+Builds all four binaries in release order (`--release --locked --no-default-features` for gateway and daemon; `-Wl,-dead_strip_dylibs` + `strip -x` for `agstui`, which compiles in no sibling CDHash), signs each under team `974QD84WVC` with `--options runtime,hard,kill --timestamp=none` and empty entitlements `{}`, verifies Apple system-only dynamic libraries and launcher size `<= 1.5 MiB`, actively probes `agentstudio-gateway --fixture-socket` refusal in isolation, and writes `<out>/testdrive-receipt.json`. `--verify-only` re-verifies every staged binary against `<out>/testdrive-receipt.json` without rebuilding or re-signing.
 
 ## Explicit boundaries
 

@@ -123,29 +123,6 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn refuse_forbidden_env(names: impl IntoIterator<Item = OsString>) -> Result<(), String> {
-    for name in names {
-        let upper = name.to_ascii_uppercase();
-        if [
-            "SSL_CERT_FILE",
-            "SSL_CERT_DIR",
-            "SSLKEYLOGFILE",
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-        ]
-        .iter()
-        .any(|key| upper == *key)
-        {
-            return Err(format!(
-                "forbidden environment variable {}",
-                name.to_string_lossy()
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn launch_daemon() -> Result<(), Box<dyn std::error::Error>> {
     use rustix::process::{Resource, Rlimit, setrlimit, umask};
     setrlimit(
@@ -158,7 +135,6 @@ fn launch_daemon() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)?;
     umask(rustix::fs::Mode::from_raw_mode(0o077));
-    refuse_forbidden_env(std::env::vars_os().map(|(name, _)| name))?;
     #[cfg(not(feature = "staged-authority"))]
     let features = "none";
     #[cfg(all(feature = "staged-authority", not(feature = "staged-bearer-file")))]
@@ -381,7 +357,3 @@ impl Drop for FeedTask {
         self.0.abort();
     }
 }
-
-#[cfg(test)]
-#[path = "main_test.rs"]
-mod tests;

@@ -41,8 +41,9 @@ Builds in order with mbx build (or cargo gc build):
   --release --locked --no-default-features -p agentstudio-daemon --bin agentstudio-daemon
   --manifest-path ui-rs/Cargo.toml --release --locked -p agstui-native-ui --bin agstui-ui
   --release --locked -p agstui-launcher --bin agstui
-The launcher embeds AGSTUI_GATEWAY_CDHASH and AGSTUI_UI_CDHASH with
-RUSTFLAGS="-C link-arg=-Wl,-dead_strip_dylibs" and is stripped with strip -x.
+The launcher builds with RUSTFLAGS="-C link-arg=-Wl,-dead_strip_dylibs" and is
+stripped with strip -x. It trusts its siblings by team, identifier, hardened runtime
+and empty entitlements; no CDHash is compiled in.
 All four use --options runtime,hard,kill --timestamp=none and empty entitlements.
 
 --verify-only checks an existing stage against its receipt without rebuilding or signing.
@@ -182,8 +183,6 @@ function buildStage(directory: string): readonly BinaryEvidence[] {
   const signedUi = signRelease(ui);
   buildNative(["--release", "--locked", "-p", "agstui-launcher", "--bin", launcher], {
     ...process.env,
-    AGSTUI_GATEWAY_CDHASH: signedGateway.cdhash,
-    AGSTUI_UI_CDHASH: signedUi.cdhash,
     RUSTFLAGS: "-C link-arg=-Wl,-dead_strip_dylibs",
   });
   copyRelease(launcher);

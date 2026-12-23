@@ -522,3 +522,44 @@ fn closed_ui_with_queued_output_reports_broken_pipe_without_spinning() {
     // mutant hit the spin tripwire instead of returning BrokenPipe.
     close_with_blocked_writer(true);
 }
+
+#[test]
+fn gateway_directory_allows_shared_agentstudio_but_keeps_tui_and_socket_private() {
+    use std::{fs, os::unix::fs::PermissionsExt, os::unix::fs::symlink, path::Path};
+    let home = tempfile::tempdir().unwrap();
+    let studio = home.path().join(".agentstudio");
+    let tui = studio.join("tui");
+    fs::create_dir_all(&tui).unwrap();
+    let socket = tui.join("gateway.sock");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    let chmod = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    let opens = || super::open_gateway_directory(home.path()).is_ok();
+    for (studio_mode, tui_mode, socket_mode, accepted) in [
+        (0o755, 0o700, 0o600, true),
+        (0o700, 0o700, 0o600, true),
+        (0o777, 0o700, 0o600, false),
+        (0o775, 0o700, 0o600, false),
+        (0o757, 0o700, 0o600, false),
+        (0o755, 0o755, 0o600, false),
+        (0o755, 0o710, 0o600, false),
+        (0o755, 0o700, 0o660, false),
+        (0o755, 0o700, 0o604, false),
+    ] {
+        chmod(&studio, studio_mode).unwrap();
+        chmod(&tui, tui_mode).unwrap();
+        chmod(&socket, socket_mode).unwrap();
+        let modes = format!("{studio_mode:o}/{tui_mode:o}/{socket_mode:o}");
+        assert_eq!(opens(), accepted, "{modes}");
+    }
+    chmod(&socket, 0o600).unwrap();
+    fs::rename(&tui, studio.join("real-tui")).unwrap();
+    symlink(studio.join("real-tui"), &tui).unwrap();
+    assert!(!opens(), "symlinked tui directory");
+    fs::remove_file(&tui).unwrap();
+    fs::rename(studio.join("real-tui"), &tui).unwrap();
+    assert!(opens());
+    fs::remove_file(&socket).unwrap();
+    fs::write(&socket, b"").unwrap();
+    chmod(&socket, 0o600).unwrap();
+    assert!(!opens(), "regular file in place of gateway.sock");
+}

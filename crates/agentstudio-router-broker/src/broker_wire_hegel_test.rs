@@ -1,7 +1,4 @@
 use super::*;
-use crate::cdhash_manifest::{
-    CdhashManifest, MIN_TUI_RELEASE_VERSION, ReleaseVersion, tests::signed_fixture,
-};
 use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::generators as gs;
 
@@ -208,44 +205,6 @@ fn typed_frames_keep_their_payload() {
         reach.mark("bindings");
     })
     .settings(campaign_settings("broker wire", 1000))
-    .run();
-    reach.assert_all_reached();
-}
-#[test]
-fn manifest_rejects_tampering_and_rollback() {
-    let (raw, sig, key) = signed_fixture();
-    let mut reach = ReachTracker::new(&["signature", "floor", "trusted"]);
-    hegel::Hegel::new(|tc| {
-        let mut bytes = raw.clone();
-        let mut floor = MIN_TUI_RELEASE_VERSION;
-        let bucket = match tc.draw(gs::integers::<u8>().max_value(2)) {
-            0 => {
-                let at = tc.draw(gs::integers::<usize>().max_value(bytes.len() - 1));
-                bytes[at] ^= tc.draw(gs::integers::<u8>().min_value(1));
-                "signature"
-            }
-            1 => {
-                floor = ReleaseVersion {
-                    major: tc.draw(gs::integers::<u64>().min_value(1)),
-                    minor: 0,
-                    patch: 0,
-                };
-                "floor"
-            }
-            _ => "trusted",
-        };
-        let result = CdhashManifest::verify(&bytes, &sig, &key, floor);
-        if bucket == "trusted" {
-            assert_eq!(
-                result.unwrap().pin("dev.shravansunder.agentstudio-gateway"),
-                Some(&[0xab; 20])
-            );
-        } else {
-            assert!(result.is_err());
-        }
-        reach.mark(bucket);
-    })
-    .settings(campaign_settings("manifest integrity", 1000))
     .run();
     reach.assert_all_reached();
 }

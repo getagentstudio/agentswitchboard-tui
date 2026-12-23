@@ -24,22 +24,36 @@ fn verify_gateway(fd: OwnedFd) -> Result<OwnedFd> {
         require_hardened_runtime: true,
         allowed_entitlements: &[],
     };
-    let peer = verify_connected_peer(fd.as_fd(), &rule).map_err(|_| ErrorKind::PermissionDenied)?;
-    crate::require_release_hash(peer.cdhash, option_env!("AGSTUI_GATEWAY_CDHASH"))?;
+    verify_connected_peer(fd.as_fd(), &rule).map_err(|_| ErrorKind::PermissionDenied)?;
     Ok(fd)
 }
-pub fn connect_gateway() -> Result<OwnedFd> {
-    use fs::{Mode, OFlags as F};
+/// `~/.agentstudio` may be `0755` (owner or root, never group/world writable);
+/// `tui` and `gateway.sock` stay private to this user.
+fn open_gateway_directory(home: &std::path::Path) -> Result<OwnedFd> {
+    use fs::{AtFlags, FileType, Mode, OFlags as F};
     let flags = F::DIRECTORY | F::NOFOLLOW | F::CLOEXEC | F::RDONLY;
-    let home = current_user_home().map_err(Error::other)?;
+    let euid = process::geteuid().as_raw();
     let mut dir = fs::open(home, flags, Mode::empty())?;
-    for name in [".agentstudio", "tui"] {
+    for (name, private) in [(".agentstudio", false), ("tui", true)] {
         dir = fs::openat(dir, name, flags, Mode::empty())?;
         let stat = fs::fstat(&dir)?;
-        if stat.st_uid != process::geteuid().as_raw() || stat.st_mode & 0o077 != 0 {
+        let owner = stat.st_uid == euid || (!private && stat.st_uid == 0);
+        if !owner || stat.st_mode & if private { 0o077 } else { 0o022 } != 0 {
             return Err(ErrorKind::PermissionDenied.into());
         }
     }
+    let socket = fs::statat(&dir, "gateway.sock", AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(socket.st_mode) != FileType::Socket
+        || socket.st_uid != euid
+        || socket.st_mode & 0o077 != 0
+    {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Ok(dir)
+}
+pub fn connect_gateway() -> Result<OwnedFd> {
+    use fs::OFlags as F;
+    let dir = open_gateway_directory(&current_user_home().map_err(Error::other)?)?;
     // Single-threaded launcher, after spawn. Resolve the socket from the checked directory.
     process::fchdir(dir)?;
     let connect = (|| -> Result<OwnedFd> {

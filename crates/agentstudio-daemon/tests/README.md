@@ -132,6 +132,10 @@ for `sessions/DEL-22`).
   before any Router call, discovers a new committed binding without a signal, and keeps the
   original log on a refused path change. The reload case holds a Person-Link reply open
   and reads a page through a new gateway socket connection while the reload is queued.
+- `sealed_info_plist` (macOS) — the built daemon executable embeds the `build.rs` Info.plist
+  (`CFBundleIdentifier` for this profile and `CFBundleShortVersionString` from the package
+  version), and an ad-hoc signature of a copy binds it (`Info.plist entries=2`). The copy is
+  only inspected. The Router broker reads this sealed version for its minimum-version check.
 - `cli_gateway_redial` — the same signed gateway and Unix socket across two daemon
   processes on the loopback Central feeds. A new key and UDP port require a generation-2
   peer reload. A generation-1 rollback is refused. Restarting at the original address

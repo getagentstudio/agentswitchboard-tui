@@ -4,7 +4,7 @@ use agentstudio_router_broker::{
     broker_wire::{
         BrokerOpeningRequest, RegistrationProof, RegistrationReply, read_control, write_control,
     },
-    cdhash_manifest::decode_hex,
+    hex_encoding::decode_hex,
     is_v7,
     peer_pop::transcript,
     peer_transport::BrokerEndpoint,

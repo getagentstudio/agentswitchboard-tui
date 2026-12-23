@@ -17,15 +17,7 @@ use std::{env, io, time::Duration};
 pub fn spawn_ui_and_relay(mut args: Vec<OsString>, clock: impl Fn() -> Duration) -> io::Result<()> {
     let launcher = env::current_exe()?.canonicalize()?;
     let ui = launcher.with_file_name("agstui-ui");
-    let mut pin = [0u8; 20];
-    if !cfg!(debug_assertions) {
-        let encoded = option_env!("AGSTUI_UI_CDHASH").unwrap_or_default();
-        for (byte, pair) in pin.iter_mut().zip(encoded.as_bytes().as_chunks::<2>().0) {
-            *byte = u8::from_str_radix(std::str::from_utf8(pair).map_err(io::Error::other)?, 16)
-                .map_err(io::Error::other)?;
-        }
-        crate::require_release_hash(pin, Some(encoded))?;
-    }
+    // The suspended child must still match its on-disk CDHash; no build-time pin.
     let policy = PeerPolicy {
         identifier: if cfg!(debug_assertions) {
             "dev.shravansunder.agstui-ui.debug"
@@ -36,7 +28,7 @@ pub fn spawn_ui_and_relay(mut args: Vec<OsString>, clock: impl Fn() -> Duration)
         require_empty_entitlements: true,
         require_hardened_runtime: true,
         allowed_entitlements: &[],
-        allowed_cdhashes: (!cfg!(debug_assertions)).then_some(std::slice::from_ref(&pin)),
+        allowed_cdhashes: None,
     };
     let encode = |s: OsString| CString::new(s.into_vec()).map_err(io::Error::other);
     args.insert(0, ui.into_os_string());

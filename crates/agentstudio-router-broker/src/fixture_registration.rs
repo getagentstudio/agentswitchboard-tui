@@ -6,8 +6,9 @@ use crate::{
         Algorithm, BrokerPeerRecord, RegistrationProof, RegistrationReply, read_control,
         write_control,
     },
-    cdhash_manifest::lowercase_hex,
-    fresh_id, peer_pop,
+    fresh_id,
+    hex_encoding::lowercase_hex,
+    peer_pop,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{fs::OpenOptions, io, net::SocketAddr, os::unix::fs::OpenOptionsExt, path::Path};

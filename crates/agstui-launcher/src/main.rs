@@ -5,13 +5,6 @@ mod child_exec;
 use rustix::{process, termios::isatty};
 use std::{env, ffi::OsString, io, process::ExitCode};
 type Checked<T> = Result<T, &'static str>;
-fn require_release_hash(hash: [u8; 20], pin: Option<&str>) -> io::Result<()> {
-    let actual: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    if !cfg!(debug_assertions) && Some(actual.as_str()) != pin {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(())
-}
 fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(i, b)| match i {
@@ -38,7 +31,6 @@ fn launch() -> Checked<()> {
     process::set_dumpable_behavior(process::DumpableBehavior::NotDumpable)
         .map_err(|_| "dumpable")?;
     process::umask(rustix::fs::Mode::from_raw_mode(0o077));
-    forbidden_env(|key| env::var_os(key).is_some())?;
     let args = parse_args(env::args_os().skip(1))?;
     if let [flag] = args.as_slice() {
         println!("agstui {}", env!("CARGO_PKG_VERSION"));
@@ -57,13 +49,6 @@ fn launch() -> Checked<()> {
         io::ErrorKind::PermissionDenied => "launch or relay failed: check peer permissions",
         _ => "launch or relay failed: check UI and gateway logs",
     })
-}
-fn forbidden_env(lookup: impl Fn(&str) -> bool) -> Checked<()> {
-    let keys = "SSL_CERT_FILE SSL_CERT_DIR SSLKEYLOGFILE HTTP_PROXY HTTPS_PROXY ALL_PROXY \
-                ssl_cert_file ssl_cert_dir sslkeylogfile http_proxy https_proxy all_proxy";
-    keys.split_ascii_whitespace()
-        .find(|key| lookup(key))
-        .map_or(Ok(()), Err)
 }
 fn parse_args(mut input: impl Iterator<Item = OsString>) -> Checked<Vec<OsString>> {
     let mut args: Vec<OsString> = Vec::new();

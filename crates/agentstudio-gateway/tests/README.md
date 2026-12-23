@@ -17,6 +17,10 @@ cargo gc nextest run -p agentstudio-gateway --features fixture-gateway
   page that carries them, dirty ranges starting again, and the copy dropped when the attachment
   closes. Held reads run on a tracked `ManualLinkClock`. Tests wait on the clock's held reads and the
   Gateway's counters, never on elapsed time.
+- `sealed_info_plist` (macOS) — the built executable embeds the `build.rs` Info.plist
+  (`CFBundleIdentifier` for this profile and `CFBundleShortVersionString` from the package
+  version), and an ad-hoc signature of a copy binds it (`Info.plist entries=2`). The copy is
+  only inspected. The Router broker reads this sealed version for its minimum-version check.
 
 The portable Hegel campaigns moved with their owners to `agentstudio-gateway-core`. Desktop unit tests remain in `src/**/*_test.rs`. Among them, `remote/central_session_list_test` and
 `unix_http/session_list_route_test` read the session list from a stand-in Central on a loopback

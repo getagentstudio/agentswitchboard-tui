@@ -1,9 +1,8 @@
-pub mod cdhash_manifest;
 #[cfg(any(test, feature = "fixture-broker"))]
 pub mod fixture_broker;
+pub mod hex_encoding;
 pub mod peer_pop;
 pub mod peer_transport;
-pub use cdhash_manifest::{MIN_TUI_RELEASE_VERSION, ReleaseVersion};
 pub use peer_transport::broker_socket_paths;
 pub mod broker_wire;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

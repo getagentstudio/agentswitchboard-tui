@@ -280,7 +280,7 @@ fn check_tree(dir: &Path, launcher: bool) -> Check {
 fn check_sources(files: &[String], launcher: bool) -> Check {
     // Structure governs thinness. Line caps are engineering sanity checks only.
     // They grant no feature budget and never trigger owner escalation.
-    // The launcher supplies the UI pin and an explicit environment. Peer auth owns
+    // The launcher supplies the UI identity and an explicit environment. Peer auth owns
     // suspended spawn, live identity verification, FD 3 handoff and reaping.
     let (max_files, max_lines) = if launcher { (3, 442) } else { (2, 450) };
     let lines: usize = files.iter().map(|s| s.lines().count()).sum();

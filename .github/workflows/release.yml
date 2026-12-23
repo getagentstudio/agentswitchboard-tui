@@ -11,13 +11,13 @@ jobs:
   release:
     runs-on: macos-15
     steps:
-      - name: Require a release tag and the detached signing key
+      - name: Require a release tag and the Developer ID certificate
         env:
-          HAS_KEY: ${{ secrets.AGSTUI_MANIFEST_SIGNING_SEED_B64 != '' }}
+          HAS_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' }}
         run: |
           test "$GITHUB_REF_TYPE" = tag
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$HAS_KEY" = true || { echo "Manifest signing key required" >&2; exit 1; }
+          test "$HAS_CERTIFICATE" = true || { echo "Developer ID certificate required" >&2; exit 1; }
           test "$(uname -m)" = arm64
       - uses: actions/checkout@v4
         with:
@@ -45,21 +45,20 @@ jobs:
           echo "OPENTUI_LIB_DIR=$OPENTUI_LIB_DIR" >> "$GITHUB_ENV"
           bun run scripts/tooling/verify-release-licenses.ts --mode archive
           cargo nextest run --manifest-path ui-rs/Cargo.toml --locked -p agstui-native-ui --test integration --run-ignored only --no-tests fail decoder_reports_unavailable
-          cargo build --release --locked -p agentstudio-router-broker --example sign_cdhash_manifest
       - uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466
         with:
           p12-file-base64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      - name: Verify tag against the compiled rollback floor
+      - name: Verify the release tag and signing identity
         run: |
           set -euo pipefail
+          # vMAJOR.MINOR.PATCH, never below 0.1.0.
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          (( BASH_REMATCH[1] > 0 || BASH_REMATCH[2] > 0 ))
           identity="$(security find-identity -v -p codesigning | awk '/Developer ID Application:.*\(974QD84WVC\)/ && !found {print $2;found=1}')"
           [[ "$identity" =~ ^[A-F0-9]{40}$ ]]
           echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
-          codesign --force --options runtime --timestamp --sign "$identity" target/release/examples/sign_cdhash_manifest
-          codesign --verify --strict target/release/examples/sign_cdhash_manifest
-          target/release/examples/sign_cdhash_manifest "$GITHUB_REF_NAME" --check-tag
-      - name: Build and verify the pinned executables in dependency order
+      - name: Build and verify the signed executables in dependency order
         run: |
           set -euo pipefail
           mkdir bundle
@@ -82,25 +81,28 @@ jobs:
             if [[ -s "$RUNNER_TEMP/actual.plist" ]]; then
               plutil -convert json -o - "$RUNNER_TEMP/actual.plist" | jq -e '. == {}' >&2
             fi
-            hash="$(awk -F= '/^CDHash=/{print $2}' <<< "$receipt")"
-            [[ "$hash" =~ ^[a-f0-9]{40}$ ]]
-            printf '%s\n' "$hash"
+          }
+          # The Router broker reads this sealed Info.plist for its minimum-version check.
+          require_sealed_info_plist() {
+            set -euo pipefail
+            codesign -dvvv "bundle/$1" 2>&1 | grep -Fxq 'Info.plist entries=2'
           }
           cargo build --release --locked --no-default-features -p agentstudio-gateway
           cp target/release/agentstudio-gateway bundle/
-          AGSTUI_GATEWAY_CDHASH="$(sign_binary agentstudio-gateway)"
+          sign_binary agentstudio-gateway
+          require_sealed_info_plist agentstudio-gateway
           cargo build --release --locked --no-default-features -p agentstudio-daemon
           cp target/release/agentstudio-daemon bundle/
-          DAEMON_CDHASH="$(sign_binary agentstudio-daemon)"
+          sign_binary agentstudio-daemon
+          require_sealed_info_plist agentstudio-daemon
           cargo rustc --manifest-path ui-rs/Cargo.toml --release --locked -p agstui-native-ui --bin agstui-ui -- -C "link-arg=-Wl,-map,$RUNNER_TEMP/agstui-ui.linkmap"
           cp ui-rs/target/release/agstui-ui bundle/
           bun run scripts/tooling/verify-release-licenses.ts --mode binary --binary bundle/agstui-ui --link-map "$RUNNER_TEMP/agstui-ui.linkmap"
-          AGSTUI_UI_CDHASH="$(sign_binary agstui-ui)"
-          export AGSTUI_GATEWAY_CDHASH AGSTUI_UI_CDHASH
+          sign_binary agstui-ui
           RUSTFLAGS="-C link-arg=-Wl,-dead_strip_dylibs" cargo build --release --locked -p agstui-launcher
           cp target/release/agstui bundle/
           strip -x bundle/agstui
-          LAUNCHER_CDHASH="$(sign_binary agstui)"
+          sign_binary agstui
           test "$(stat -f %z bundle/agstui)" -le 1572864
           otool -L bundle/agstui | awk 'NR>1{print $1}' > "$RUNNER_TEMP/libs"
           grep -Fxq /usr/lib/libSystem.B.dylib "$RUNNER_TEMP/libs"
@@ -110,14 +112,6 @@ jobs:
               *) exit 1 ;;
             esac
           done < "$RUNNER_TEMP/libs"
-          for variable in AGSTUI_GATEWAY_CDHASH DAEMON_CDHASH AGSTUI_UI_CDHASH LAUNCHER_CDHASH; do
-            echo "$variable=${!variable}" >> "$GITHUB_ENV"
-          done
-      - name: Sign and verify the raw manifest
-        env:
-          AGSTUI_MANIFEST_SIGNING_SEED_B64: ${{ secrets.AGSTUI_MANIFEST_SIGNING_SEED_B64 }}
-        run: |
-          target/release/examples/sign_cdhash_manifest "$GITHUB_REF_NAME" bundle
       - name: Bind notices and verify the extracted release
         run: |
           set -euo pipefail
@@ -128,9 +122,9 @@ jobs:
           tar -xzf release.tar.gz -C "$extract"
           (cd "$extract" && shasum -a 512 -c SHA512SUMS)
           bun run scripts/tooling/verify-release-licenses.ts --extracted "$extract" --manifest "$extract/licenses/distribution-manifest.json"
-          # Homebrew keeps all four siblings and both manifests in libexec,
+          # Homebrew keeps all four siblings in libexec,
           # links the three public commands into bin, installs licenses in
-          # prefix/licenses, and tests the manifest and agstui --version.
+          # prefix/licenses, and tests agstui --version.
       - uses: actions/upload-artifact@v4
         with:
           name: agentswitchboard-tui-aarch64-apple-darwin

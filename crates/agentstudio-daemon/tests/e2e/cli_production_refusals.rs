@@ -7,7 +7,9 @@ use agentstudio_link_quiche::TokioLinkClock;
 use serde_json::{Value, json};
 use std::path::Path;
 
-const FORBIDDEN_ENV: [&str; 8] = [
+/// Ordinary shell TLS and proxy settings. They never decide a refusal: TLS uses
+/// the platform verifier and no HTTP client reads proxy variables.
+const SHELL_SETTINGS: [&str; 8] = [
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
     "SSLKEYLOGFILE",
@@ -17,6 +19,25 @@ const FORBIDDEN_ENV: [&str; 8] = [
     "https_proxy",
     "ssl_cert_file",
 ];
+
+/// The refusal line a process printed, with no canary and no environment complaint.
+async fn refusal(mut process: RunningProcess, guard: &TokioLinkClock, prefix: &str) -> String {
+    assert!(!process.exit_status(guard).await.success());
+    assert!(
+        process
+            .seen
+            .iter()
+            .all(|line| !line.contains("secret-canary") && !line.contains("environment")),
+        "{:?}",
+        process.seen
+    );
+    process
+        .seen
+        .iter()
+        .find(|line| line.starts_with(prefix))
+        .cloned()
+        .unwrap_or_else(|| panic!("missing {prefix}: {:?}", process.seen))
+}
 
 async fn assert_refused(mut process: RunningProcess, guard: &TokioLinkClock, reason: &str) {
     assert!(!process.exit_status(guard).await.success());
@@ -48,7 +69,7 @@ fn launch(dir: &Path, value: &Value, env: &[(&str, &str)]) -> RunningProcess {
 }
 
 #[tokio::test]
-async fn compiled_default_rejects_staging_retired_keys_and_unsafe_environment_before_startup() {
+async fn compiled_default_rejects_staging_and_retired_keys_whatever_the_shell_tls_settings() {
     let guard = TokioLinkClock::starting_now(UTC_START_MS);
     let tmp = tempfile::tempdir().unwrap();
     let central = Central::new();
@@ -126,19 +147,20 @@ async fn compiled_default_rejects_staging_retired_keys_and_unsafe_environment_be
         assert_eq!(daemon.printed("daemon-build staged=", &guard).await, "none");
         assert_refused(daemon, &guard, reason).await;
     }
-    for name in FORBIDDEN_ENV {
+    // Each setting leaves the outcome exactly as the bare launch decides it.
+    let baseline = refusal(launch(dir, &input, &[]), &guard, "daemon-refused").await;
+    for name in SHELL_SETTINGS {
         let daemon = launch(dir, &input, &[(name, "secret-canary")]);
-        assert_refused(
-            daemon,
-            &guard,
-            &format!("forbidden environment variable {name}"),
-        )
-        .await;
+        assert_eq!(
+            refusal(daemon, &guard, "daemon-refused").await,
+            baseline,
+            "{name}"
+        );
     }
 }
 
 #[tokio::test]
-async fn default_gateway_refuses_fixture_socket_peer_and_unsafe_environment_before_bind() {
+async fn default_gateway_refuses_fixture_socket_and_peer_whatever_the_shell_tls_settings() {
     let tmp = tempfile::tempdir().unwrap();
     isolated_path(tmp.path());
     let socket = tmp.path().join("gw.sock");
@@ -171,19 +193,18 @@ async fn default_gateway_refuses_fixture_socket_peer_and_unsafe_environment_befo
         assert_refused(gateway, &guard, reason).await;
         assert!(!socket.exists());
     }
-    for name in FORBIDDEN_ENV {
+    for name in SHELL_SETTINGS {
         let gateway = RunningProcess::spawn_with_env(
             "agentstudio-gateway",
             &program,
             &args,
             &[(name, "secret-canary")],
         );
-        assert_refused(
-            gateway,
-            &guard,
-            &format!("forbidden environment variable {name}"),
-        )
-        .await;
+        assert_eq!(
+            refusal(gateway, &guard, "gateway-refused").await,
+            "gateway-refused reason=peer requires a staged build",
+            "{name}"
+        );
         assert!(!socket.exists());
     }
 }
