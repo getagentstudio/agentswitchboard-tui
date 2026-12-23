@@ -13,7 +13,9 @@ fn decoder_reports_unavailable() {
     );
 }
 
+mod live_prompt;
 mod relay_server;
+mod scripted_gateway;
 mod turn_footer;
 mod native_shell {
     use super::relay_server;

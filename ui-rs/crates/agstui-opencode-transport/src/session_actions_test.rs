@@ -157,7 +157,10 @@ fn observation(sequence: u64, event: TranscriptEvent) -> SessionObservation {
 }
 #[tokio::test]
 async fn follow_notices_update_title_and_inbox_without_placing_messages() {
-    let (t, b) = setup();
+    let (mut t, b) = setup();
+    let clock = Arc::new(agentstudio_test_support::ManualLinkClock::new());
+    clock.advance(std::time::Duration::from_millis(1_798_000_000_000));
+    t.clock = clock;
     open(&t).await;
     let queue=serde_json::from_value(json!({"kind":"queueSnapshot","paused":"restart","entries":[{
         "entryId":"01900000-0000-7000-8000-000000000001","version":7,"order":1,"state":"paused","preview":"hi\u{1b}]52;c;abc\u{7}"
@@ -186,6 +189,8 @@ async fn follow_notices_update_title_and_inbox_without_placing_messages() {
     let inbox = get(&t, "session/ses_demo/inbox").await;
     assert_eq!(inbox["data"][0]["preview"], "hi");
     assert_eq!(inbox["data"][0]["version"], 7);
+    // A waiting prompt has no Router time; it shows as of when the attachment opened.
+    assert_eq!(inbox["data"][0]["time"]["created"], 1_798_000_000_000_u64);
     assert_eq!(inbox["paused"], "restart");
     assert_eq!(t.with_projection(|p| p.messages().len()), Some(0));
 }

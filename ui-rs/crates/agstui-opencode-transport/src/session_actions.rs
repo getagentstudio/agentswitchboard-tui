@@ -188,10 +188,12 @@ impl SwitchboardTransport {
         if a.projection.revoked() {
             return Err(refusal(403, "attachment revoked"));
         }
+        // The Router reports no time for a waiting prompt. Show it as of this attachment.
+        let created = a.opened_at_ms;
         let rows:Vec<_>=a.projection.waiting_prompts().iter().map(|entry|{
             let text=SanitizedText::sanitize(&entry.preview);
             json!({"id":format!("{}:{}",entry.entry_id,entry.version),"sessionID":id,"type":"user",
-                "time":{"created":0},"payload":{"text":text.as_str()},"delivery":"queue",
+                "time":{"created":created},"payload":{"text":text.as_str()},"delivery":"queue",
                 "entry_id":entry.entry_id,"version":entry.version,"state":entry.state,"order":entry.order,"preview":text.as_str()})
         }).collect();
         Ok(json_response(
