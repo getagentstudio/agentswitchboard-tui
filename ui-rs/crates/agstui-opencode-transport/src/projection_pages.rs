@@ -48,6 +48,44 @@ fn remember_cursor<T>(history: &mut std::collections::VecDeque<T>, entry: T) {
 }
 
 impl Attachment {
+    pub(crate) fn mark_unavailable(&mut self, error: &str) {
+        let clean = agstui_projection::SanitizedText::sanitize(error);
+        let detail = clean
+            .as_str()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let lower = detail.to_ascii_lowercase();
+        let reason = if self.target.endpoint.endpoint_id == "codex-local"
+            && ["notfound", "not found", "unavailable", "404"]
+                .iter()
+                .any(|part| lower.contains(part))
+        {
+            "Codex native sessions are not yet bridged to Switchboard live transcripts (use Claude sessions in agstui for now)".to_owned()
+        } else {
+            format!("Live transcript unavailable: {detail}")
+                .chars()
+                .take(240)
+                .collect()
+        };
+        self.unavailable_reason = Some(reason);
+    }
+
+    fn unavailable_page(&self, reason: &str) -> Response {
+        let mut rows: Vec<_> = self
+            .projection
+            .messages()
+            .iter()
+            .rev()
+            .filter_map(message_row)
+            .collect();
+        rows.insert(0, json!({"type":"system", "id":"switchboard:unavailable", "description":reason, "text":reason, "time":{"created":0}}));
+        json_response(
+            200,
+            json!({"data":rows,"cursor":{"next":null,"previous":null},"newerTrimmed":false}),
+        )
+    }
+
     pub(crate) fn clear_page_cursors(&mut self) {
         self.cursor = None;
         self.older_cursors.clear();
@@ -106,7 +144,7 @@ impl Attachment {
             .iter()
             .rev()
             .filter(|m| m.position < before)
-            .map(message_row)
+            .filter_map(message_row)
             .collect();
         if !rows.is_empty() || matches!(self.projection.older(), OlderEdge::Exhausted) {
             return Ok(PageRead::Ready(self.page_response(rows, Some(cursor))));
@@ -155,7 +193,7 @@ impl Attachment {
             .take(count)
             .rev()
             .filter(|m| resume_before.is_none_or(|before| m.position < before))
-            .map(message_row)
+            .filter_map(message_row)
             .collect();
         if resume_before.is_some()
             && rows.is_empty()
@@ -250,6 +288,10 @@ impl SwitchboardTransport {
             if let Some(cursor) = cursor {
                 return a.read_from_cursor(cursor);
             }
+            if let Some(reason) = &a.unavailable_reason {
+                return Ok(PageRead::Ready(a.unavailable_page(reason)));
+            }
+            a.started_live_messages.clear();
             if a.jump.is_some() {
                 a.clear_page_cursors();
             }
@@ -282,6 +324,8 @@ impl SwitchboardTransport {
             newer_cursors: Default::default(),
             older_cursors: Default::default(),
             jump: None,
+            started_live_messages: Default::default(),
+            unavailable_reason: None,
         });
         self.attached.send_replace(Some((state.generation, target)));
         Ok(PageRead::Gateway {
@@ -304,11 +348,12 @@ impl SwitchboardTransport {
             .ok_or_else(|| refusal(403, "attachment unavailable"))?;
         let message_id =
             decode_message_id(message_id).ok_or_else(|| refusal(400, "invalid message ID"))?;
-        let Some(message) = attachment
+        let Some(row) = attachment
             .projection
             .messages()
             .iter()
             .find(|message| message.stable_id == message_id)
+            .and_then(message_row)
         else {
             return Err(json_response(
                 404,
@@ -320,7 +365,7 @@ impl SwitchboardTransport {
                 }),
             ));
         };
-        Ok(json_response(200, json!({"data":message_row(message)})))
+        Ok(json_response(200, json!({"data":row})))
     }
 
     pub(crate) async fn page(&self, route: MessageRoute<'_>, cursor: Option<&str>) -> Reply {
@@ -362,11 +407,33 @@ impl SwitchboardTransport {
             if a.target != target || a.projection.revoked() {
                 return Err(refusal(403, "attachment unavailable"));
             }
-            let reply = answer.map_err(|err| {
-                a.projection
-                    .fail_in_flight(pending.ticket.clone(), err.to_string());
-                refusal(502, "page unavailable")
-            })?;
+            let reply = match answer {
+                Ok(reply) => reply,
+                Err(err) => {
+                    let error = err.to_string();
+                    let failed = a
+                        .projection
+                        .fail_in_flight(pending.ticket.clone(), error.clone());
+                    if matches!(failed, WindowDelta::IgnoredStale) {
+                        return Err(refusal(409, "superseded page"));
+                    }
+                    if a.projection.as_of().is_some() || cursor.is_some() {
+                        return Err(refusal(502, "page unavailable"));
+                    }
+                    a.mark_unavailable(&error);
+                    let response =
+                        a.unavailable_page(a.unavailable_reason.as_deref().unwrap_or_default());
+                    let lost = a.projection.observation_lost();
+                    self.attached.send_replace(None);
+                    drop(state);
+                    if !lost {
+                        self.apply_event(pending.ticket.open_id, agentstudio_gateway_contract::observation_records::SessionObservation::Ended(
+                            agentstudio_gateway_contract::observation_records::EndReason::Lost
+                        )).map_err(|_|refusal(502,"invalid attachment"))?;
+                    }
+                    return Ok(response);
+                }
+            };
             let was_trimmed = a.projection.newer_trimmed();
             let needed_fresh_cut = a.projection.needs_fresh_cut();
             let delta = a
@@ -391,7 +458,23 @@ impl SwitchboardTransport {
     }
 }
 
-pub(crate) fn message_row(message: &ProjectedMessage) -> Value {
+fn startup_notice(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty()
+        || (text.starts_with('{')
+            && text.ends_with('}')
+            && [
+                "\"availableCommands\"",
+                "\"configOptions\"",
+                "\"currentModeId\"",
+                "\"modes\"",
+                "\"commands\"",
+            ]
+            .iter()
+            .any(|key| text.contains(key)))
+}
+
+pub(crate) fn message_row(message: &ProjectedMessage) -> Option<Value> {
     let mut text = Vec::new();
     let mut assistant = false;
     let mut user = false;
@@ -420,7 +503,12 @@ pub(crate) fn message_row(message: &ProjectedMessage) -> Value {
                 .collect::<Vec<_>>()
                 .join("\n"),
             ProjectedItem::SessionNotice { text, .. }
-            | ProjectedItem::SettingChange { text, .. } => text.as_str().to_owned(),
+            | ProjectedItem::SettingChange { text, .. } => {
+                if startup_notice(text.as_str()) {
+                    continue;
+                }
+                text.as_str().to_owned()
+            }
             ProjectedItem::OversizedNotice { full_bytes, .. } => {
                 format!("Oversized message ({full_bytes} bytes)")
             }
@@ -431,15 +519,27 @@ pub(crate) fn message_row(message: &ProjectedMessage) -> Value {
         };
         text.push(line);
     }
+    if text.is_empty() {
+        return None;
+    }
     let body = text.join("\n");
-    if assistant {
+    Some(if assistant {
         // OpenCode re-fetches every unfinished answer when rejoining the tail.
         json!({
             "id":message.stable_id, "type":"assistant", "agent":"switchboard",
             "model":{"id":"gateway","providerID":"switchboard"},
             "time":{"created":0,"completed":0}, "content":[{"type":"text","text":body}]
         })
+    } else if user {
+        json!({"id":message.stable_id,"type":"user","time":{"created":0},"text":body})
     } else {
-        json!({"id":message.stable_id,"type":if user{"user"}else{"system"},"time":{"created":0},"text":body})
-    }
+        let summary: String = body
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())?
+            .chars()
+            .take(240)
+            .collect();
+        json!({"id":message.stable_id,"type":"system","time":{"created":0},"text":body,"description":summary})
+    })
 }

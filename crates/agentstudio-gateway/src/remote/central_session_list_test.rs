@@ -98,6 +98,9 @@ async fn the_list_and_its_title_filter_are_read_from_central() {
         reply.sessions,
         vec![
             ListedSession {
+                session_state: None,
+                registered_at_ms: None,
+                machine_label: None,
                 endpoint: None,
                 workspace_id: None,
                 machine_id: "m-1".to_owned(),
@@ -105,6 +108,9 @@ async fn the_list_and_its_title_filter_are_read_from_central() {
                 title: "Fix the parser".to_owned(),
             },
             ListedSession {
+                session_state: None,
+                registered_at_ms: None,
+                machine_label: None,
                 endpoint: None,
                 workspace_id: None,
                 machine_id: "m-1".to_owned(),

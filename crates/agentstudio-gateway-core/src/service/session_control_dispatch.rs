@@ -69,6 +69,7 @@ pub(super) async fn answer_session_control<Source: SessionSource + 'static>(
             }
         }
         "session_list" => {
+            context.record("session_list", String::new());
             let Ok(arguments) = serde_json::from_str::<SessionListArguments>(arguments) else {
                 return refusal(EnvelopeCode::InvalidFrame);
             };

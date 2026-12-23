@@ -93,6 +93,9 @@ fn scoped_list(workspace: Option<&str>, rows: &[(&str, Option<&str>)]) -> Sessio
     let sessions = rows
         .iter()
         .map(|(name, id)| ListedSession {
+            session_state: None,
+            registered_at_ms: None,
+            machine_label: None,
             machine_id: "m".into(),
             session_id: (*name).into(),
             title: String::new(),

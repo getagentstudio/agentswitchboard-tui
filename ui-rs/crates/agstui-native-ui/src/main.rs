@@ -27,7 +27,7 @@ fn launch() -> Result<(), StartupError> {
         flag => {
             println!("agstui {}", env!("CARGO_PKG_VERSION"));
             if flag == Invocation::Help {
-                println!("agstui [--session UUIDv7] [--workspace UUIDv7]");
+                println!("agstui [--session UUIDv4|UUIDv7] [--workspace UUIDv7]");
             }
             Ok(())
         }

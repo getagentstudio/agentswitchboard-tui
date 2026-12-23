@@ -1,7 +1,7 @@
 use crate::approval_dialog_surface;
 use crate::{ActiveSession, PluginAction, PluginHandle, SwitchboardPluginState};
 use agentstudio_gateway_contract::session_command_wire::{
-    SessionCommandOutcome as Outcome, SessionCommandStatusArguments,
+    CommandRefusalCause, SessionCommandOutcome as Outcome, SessionCommandStatusArguments,
 };
 use agstui_driving_core::{CommandKind, CommandLifecycle as Life, TrackedCommand};
 use agstui_projection::SanitizedText;
@@ -27,21 +27,32 @@ const COMMANDS: [(&str, &str); 5] = [
 
 fn label(lifecycle: &Life, compact: bool) -> &'static str {
     let (full, short) = match lifecycle {
-        Life::Submitting => ("Submitting", "Submit"),
-        Life::UncertainTransport { .. } => ("Uncertain transport", "Uncertain"),
+        Life::Submitting => ("Sending…", "Sending"),
+        Life::UncertainTransport { .. } => ("Connection uncertain", "Uncertain"),
         Life::Wire(outcome) => match outcome {
-            Outcome::Waiting => ("Waiting", "Wait"),
-            Outcome::InFlight => ("In flight", "Sent"),
-            Outcome::Staging => ("Staging", "Stage"),
-            Outcome::CheckingStatus => ("Checking status", "Checking"),
-            Outcome::Unknown { .. } => ("Unknown", "Unknown"),
-            Outcome::CannotTellYet => ("Cannot tell yet", "Not yet"),
-            Outcome::Unreachable => ("Unreachable", "Offline"),
-            Outcome::UnknownCommand => ("Unknown command", "Unknown ID"),
-            Outcome::NotTaken { .. } => ("Not taken", "Not taken"),
-            Outcome::OnRecord { .. } => ("On record", "Recorded"),
-            Outcome::NotAdmitted => ("Not admitted", "Not admitted"),
-            Outcome::Refused { .. } => ("Refused", "Refused"),
+            Outcome::Waiting => ("Queued", "Queued"),
+            Outcome::InFlight => ("Running", "Running"),
+            Outcome::Staging => ("Preparing…", "Prep"),
+            Outcome::CheckingStatus => ("Checking status…", "Checking"),
+            Outcome::Unknown { .. } => ("Status unknown", "Unknown"),
+            Outcome::CannotTellYet => ("Status pending", "Pending"),
+            Outcome::Unreachable => ("Offline", "Offline"),
+            Outcome::UnknownCommand => ("Command not found", "Unknown ID"),
+            Outcome::NotTaken { .. } => ("Not sent", "Not sent"),
+            Outcome::OnRecord { .. } => ("Ready", "Ready"),
+            Outcome::NotAdmitted => ("Session not admitted", "Not admitted"),
+            Outcome::Refused { reason } => (
+                match reason {
+                    CommandRefusalCause::NotAdmitted => "Refused: session not admitted",
+                    CommandRefusalCause::BadRequest => "Refused: invalid request",
+                    CommandRefusalCause::TicketRequired => "Refused: ticket required",
+                    CommandRefusalCause::NoRoom => "Refused: queue full",
+                    CommandRefusalCause::IdentityNotCurrent => {
+                        "Refused: identity no longer current"
+                    }
+                },
+                "Refused",
+            ),
             Outcome::Cancelled => ("Cancelled", "Cancelled"),
             Outcome::Read => ("Read", "Read"),
         },
@@ -55,6 +66,56 @@ fn pollable(lifecycle: &Life) -> bool {
         Life::UncertainTransport { .. }
             | Life::Wire(Outcome::Unknown { .. } | Outcome::CannotTellYet | Outcome::Unreachable)
     )
+}
+
+fn pending(life: &Life) -> bool {
+    pollable(life)
+        || matches!(
+            life,
+            Life::Submitting
+                | Life::Wire(
+                    Outcome::Waiting
+                        | Outcome::InFlight
+                        | Outcome::Staging
+                        | Outcome::CheckingStatus
+                )
+        )
+}
+
+fn command_label(command: &TrackedCommand, running: bool, compact: bool) -> String {
+    if matches!(command.lifecycle, Life::Wire(Outcome::OnRecord { .. })) {
+        let ending = command
+            .router_reply
+            .as_ref()
+            .and_then(|value| value.get("ending"));
+        let kind = ending.and_then(|value| value.get("kind")?.as_str());
+        if kind == Some("refused") {
+            if compact {
+                return "Refused".into();
+            }
+            let reason = ending
+                .and_then(|value| value.get("reason")?.as_str())
+                .unwrap_or_default();
+            let reason = SanitizedText::sanitize(reason);
+            let reason = reason
+                .as_str()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            return if reason.is_empty() {
+                "Refused".into()
+            } else {
+                format!("Refused: {}", reason.chars().take(40).collect::<String>())
+            };
+        }
+        if running {
+            return "Running".into();
+        }
+        if kind == Some("queued") {
+            return "Queued".into();
+        }
+    }
+    label(&command.lifecycle, compact).into()
 }
 
 fn recorded_pull_back(command: &TrackedCommand) -> Option<&str> {
@@ -159,17 +220,7 @@ pub(crate) fn interrupt_turn(active: &ActiveSession) -> Option<&str> {
     let busy = active.commands.iter().any(|c| {
         c.kind == CommandKind::Interrupt
             && c.turn_id.as_deref() == Some(turn)
-            && (pollable(&c.lifecycle)
-                || matches!(
-                    c.lifecycle,
-                    Life::Submitting
-                        | Life::Wire(
-                            Outcome::Waiting
-                                | Outcome::InFlight
-                                | Outcome::Staging
-                                | Outcome::CheckingStatus
-                        )
-                ))
+            && pending(&c.lifecycle)
     });
     (!busy).then_some(turn)
 }
@@ -346,33 +397,27 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 .find(|c| {
                     c.kind == CommandKind::Interrupt
                         && c.turn_id == active.running_turn_id
-                        && (pollable(&c.lifecycle)
-                            || matches!(
-                                c.lifecycle,
-                                Life::Submitting
-                                    | Life::Wire(
-                                        Outcome::Waiting
-                                            | Outcome::InFlight
-                                            | Outcome::Staging
-                                            | Outcome::CheckingStatus
-                                    )
-                            ))
+                        && pending(&c.lifecycle)
                 })
                 .map_or_else(
-                    || label(&command.lifecycle, cols <= 48),
+                    || command_label(command, active.running_turn_id.is_some(), cols <= 48),
                     |c| {
                         if pollable(&c.lifecycle) {
-                            "stopping… (not confirmed)"
+                            "stopping… (not confirmed)".into()
                         } else {
-                            "stopping…"
+                            "stopping…".into()
                         }
                     },
                 );
-            let count = active.commands.len();
+            let count = active
+                .commands
+                .iter()
+                .filter(|c| pending(&c.lifecycle))
+                .count();
             let text = if count > 1 {
-                format!("{lifecycle} · {count} commands")
+                format!("{lifecycle} · {count} pending")
             } else {
-                lifecycle.into()
+                lifecycle
             };
             v2::Node::column(vec![
                 v2::Node::text([Span::new(text).bold()]).with_id("lifecycle"),

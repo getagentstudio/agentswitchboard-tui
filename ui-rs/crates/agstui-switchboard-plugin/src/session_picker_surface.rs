@@ -13,6 +13,45 @@ use std::{cell::RefCell, rc::Rc};
 
 pub const NAME: &str = "switchboard.sessions";
 
+fn display_text(raw: &str) -> String {
+    agstui_projection::SanitizedText::sanitize(raw)
+        .as_str()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn session_row(session: &agentstudio_gateway_contract::session_list_wire::ListedSession) -> String {
+    let mut title = display_text(&session.title);
+    if title.is_empty() {
+        title = display_text(&session.session_id).chars().take(8).collect();
+    }
+    let badge = session
+        .endpoint
+        .as_ref()
+        .map(|endpoint| match endpoint.endpoint_id.as_str() {
+            "claude-local" => "claude".into(),
+            "codex-local" => "codex".into(),
+            "antigravity-local" => "agy".into(),
+            "cursor-local" => "cursor".into(),
+            other => display_text(other),
+        })
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("  [{name}]"))
+        .unwrap_or_default();
+    let machine = session
+        .machine_label
+        .as_deref()
+        .map(display_text)
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| display_text(&session.machine_id).chars().take(8).collect());
+    let state = match session.session_state.as_deref() {
+        Some(state @ ("active" | "ended" | "detached")) => format!(" · {state}"),
+        _ => String::new(),
+    };
+    format!("{title}{badge}  {machine}{state}")
+}
+
 #[derive(Default)]
 struct Picker {
     cursor: Cursor,
@@ -106,14 +145,10 @@ impl Picker {
                     if let Some(session) = sessions.get(index) {
                         let active = self.cursor.position == index;
                         let marker = if active { ">" } else { " " };
-                        let name = if session.title.is_empty() {
-                            &session.session_id
-                        } else {
-                            &session.title
-                        };
+                        let name = session_row(session);
                         rows.push(grid.row(
                             format!("session-{generation}-{index}"),
-                            &format!("{marker} {name}  {}", session.machine_id),
+                            &format!("{marker} {name}"),
                             active,
                         ));
                     }

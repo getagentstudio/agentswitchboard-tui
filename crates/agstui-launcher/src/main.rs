@@ -16,7 +16,7 @@ fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(i, b)| match i {
             8 | 13 | 18 | 23 => b == b'-',
-            14 => b == b'7',
+            14 => matches!(b, b'4' | b'7'),
             19 => matches!(b, b'8' | b'9' | b'a' | b'b'),
             _ => b.is_ascii_digit() || matches!(b, b'a'..=b'f'),
         })
@@ -43,7 +43,7 @@ fn launch() -> Checked<()> {
     if let [flag] = args.as_slice() {
         println!("agstui {}", env!("CARGO_PKG_VERSION"));
         if flag == "--help" {
-            println!("agstui [--session UUIDv7] [--workspace UUIDv7]")
+            println!("agstui [--session UUIDv4|UUIDv7] [--workspace UUIDv7]")
         }
         return Ok(());
     }
@@ -52,7 +52,11 @@ fn launch() -> Checked<()> {
     }
     eprintln!("agstui-launcher build=production");
     let start = std::time::Instant::now();
-    child_exec::spawn_ui_and_relay(args, || start.elapsed()).map_err(|_| "launch or relay failed")
+    child_exec::spawn_ui_and_relay(args, || start.elapsed()).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => "launch or relay failed: agstui-ui missing",
+        io::ErrorKind::PermissionDenied => "launch or relay failed: check peer permissions",
+        _ => "launch or relay failed: check UI and gateway logs",
+    })
 }
 fn forbidden_env(lookup: impl Fn(&str) -> bool) -> Checked<()> {
     let keys = "SSL_CERT_FILE SSL_CERT_DIR SSLKEYLOGFILE HTTP_PROXY HTTPS_PROXY ALL_PROXY \
@@ -62,21 +66,28 @@ fn forbidden_env(lookup: impl Fn(&str) -> bool) -> Checked<()> {
         .map_or(Ok(()), Err)
 }
 fn parse_args(mut input: impl Iterator<Item = OsString>) -> Checked<Vec<OsString>> {
-    let mut args = Vec::new();
+    let mut args: Vec<OsString> = Vec::new();
+    let info = ["-h", "-V", "--help", "--version"];
     while let Some(flag) = input.next() {
-        match flag.to_str() {
-            Some("--help" | "--version") if args.is_empty() && input.next().is_none() => {
-                return Ok(vec![flag]);
-            }
-            Some("--session" | "--workspace") if !args.contains(&flag) => {
-                let id = input.next().ok_or("invalid UUIDv7")?;
-                if !id.to_str().is_some_and(canonical_uuid) {
-                    return Err("invalid UUIDv7");
-                }
-                args.extend([flag, id]);
-            }
-            _ => return Err("invalid argument"),
+        let flag = flag.to_str().ok_or("invalid argument")?;
+        if args.is_empty() && info.contains(&flag) && input.next().is_none() {
+            let help = matches!(flag, "-h" | "--help");
+            return Ok(vec![if help { "--help" } else { "--version" }.into()]);
         }
+        let (key, value) = match flag.strip_prefix("--session=") {
+            Some(id) => ("--session", OsString::from(id)),
+            None => (flag, input.next().ok_or("invalid argument")?),
+        };
+        let id = value.to_str().ok_or("invalid argument")?;
+        let id = match key {
+            "--session" => id.to_ascii_lowercase(),
+            "--workspace" if id.as_bytes().get(14) == Some(&b'7') => id.into(),
+            _ => return Err("invalid argument"),
+        };
+        if args.iter().any(|arg| arg == key) || !canonical_uuid(&id) {
+            return Err("invalid argument or UUID");
+        }
+        args.extend([key.into(), id.into()]);
     }
     Ok(args)
 }

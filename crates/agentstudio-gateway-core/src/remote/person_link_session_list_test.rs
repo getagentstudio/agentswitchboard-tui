@@ -30,6 +30,9 @@ fn machine_list_resolves_the_admitted_harness_without_staged_authority() {
         &summary(1, "01938a3e-7c2d-7a11-8b22-334455667741", "a"),
     );
     assert_eq!(row.session_id, "a");
+    assert_eq!(row.machine_label.as_deref(), Some("this-mac"));
+    assert_eq!(row.session_state.as_deref(), Some("active"));
+    assert_eq!(row.registered_at_ms, Some(1_796_860_800_000));
     assert_eq!(row.endpoint.unwrap().endpoint_id, "claude-local");
     assert_eq!(
         row.workspace_id.as_deref(),
@@ -75,6 +78,7 @@ async fn ended_history_is_readable_and_a_router_refusal_is_preserved() {
     let machine = ended.read_address.machine_id.clone();
     let row =
         super::PersonLinkSessionList::<PersonLinkUrl>::listed_session(&routes, &machine, &ended);
+    assert_eq!(row.session_state.as_deref(), Some("ended"));
     let target = SessionRef {
         endpoint: row.endpoint.unwrap(),
         session_id: row.session_id,
@@ -158,4 +162,17 @@ async fn ended_history_is_readable_and_a_router_refusal_is_preserved() {
     detached.session_state = PersonSessionState::Detached;
     addresses.replace_from_summaries(&routes, &machine, &[detached], false);
     assert_eq!(addresses.link_session(&target), None);
+}
+
+#[test]
+fn registration_time_is_unsigned_utc_millis_including_leap_days() {
+    for (raw, expected) in [
+        ("1969-12-31T23:59:59.999Z", None),
+        ("1970-01-01T00:00:00.000Z", Some(0)),
+        ("2000-03-01T00:00:00.123Z", Some(951_868_800_123)),
+        ("2100-03-01T00:00:00.000Z", Some(4_107_542_400_000)),
+    ] {
+        let time = fleet_identity_protocol::SessionTime::try_from(raw.to_string()).unwrap();
+        assert_eq!(super::registration_millis(&time), expected);
+    }
 }

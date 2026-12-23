@@ -197,8 +197,7 @@ impl SwitchboardTransport {
             return Err(refusal(409, "command not confirmed"));
         }
         if let Some((inbox_id, delivery, text)) = client_prompt {
-            // Retire a queued client's temporary outbox alias without placing it
-            // in history. Only Router's waiting list owns the queued row.
+            // Only the observed Router item belongs in transcript history.
             self.emit(
                 "session.inbox.enqueued",
                 json!({
@@ -207,11 +206,7 @@ impl SwitchboardTransport {
                 }),
             );
             self.emit(
-                if delivery == "queue" {
-                    "session.inbox.cancelled"
-                } else {
-                    "session.inbox.delivered"
-                },
+                "session.inbox.cancelled",
                 json!({"sessionID": id, "inboxID": inbox_id}),
             );
         }

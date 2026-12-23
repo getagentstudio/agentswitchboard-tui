@@ -11,7 +11,7 @@ pub use shell_assembly::mount_switchboard_shell;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum StartupError {
-    #[error("invalid argument or UUIDv7")]
+    #[error("invalid argument (session requires UUIDv4 or UUIDv7, workspace requires UUIDv7)")]
     Arguments,
     #[error("unsupported environment override")]
     Environment,

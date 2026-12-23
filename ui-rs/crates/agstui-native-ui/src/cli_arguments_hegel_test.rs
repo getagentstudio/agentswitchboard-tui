@@ -9,7 +9,7 @@ fn launcher_accepts_only_valid_flag_sequences() {
         "workspace",
         "both",
         "duplicate",
-        "v4",
+        "workspace v4 rejected",
         "unknown",
         "positional",
         "missing",
@@ -19,6 +19,10 @@ fn launcher_accepts_only_valid_flag_sequences() {
         "workspace duplicate",
         "reverse order",
         "noncanonical",
+        "session v4",
+        "inline session v4",
+        "short help",
+        "short version",
     ];
     let mut reach = ReachTracker::new(&labels);
     Hegel::new(|case| {
@@ -26,7 +30,8 @@ fn launcher_accepts_only_valid_flag_sequences() {
         let first = format!("00000000-0000-7000-8000-{suffix:012x}");
         let second = format!("00000000-0000-7000-a000-{suffix:012x}");
         let v4 = first.replace("-7000-", "-4000-");
-        let index = case.draw(draw::integers::<usize>().max_value(13));
+        let inline = format!("--session={v4}");
+        let index = case.draw(draw::integers::<usize>().max_value(labels.len() - 1));
         let compact = first.replace('-', "");
         let args: Vec<&str> = match index {
             0 => vec!["--session", &first],
@@ -42,24 +47,32 @@ fn launcher_accepts_only_valid_flag_sequences() {
             11 => vec!["--workspace", &second, "--workspace", &first],
             12 => vec!["--session", &first, "--workspace", &second],
             13 => vec!["--session", &compact],
+            14 => vec!["--session", &v4],
+            15 => vec![&inline],
+            16 => vec!["-h"],
+            17 => vec!["-V"],
             _ => vec![],
         };
         let parsed = parse(args.into_iter().map(Into::into));
-        if matches!(index, 0..=2 | 8 | 12) {
+        if matches!(index, 0..=2 | 8 | 12 | 14 | 15) {
             let Invocation::Launch(options) = parsed.unwrap() else {
                 panic!("not a launch")
             };
             assert_eq!(
                 options.session.map(|v| v.to_string()),
-                matches!(index, 0 | 2 | 12).then_some(first)
+                match index {
+                    0 | 2 | 12 => Some(first),
+                    14 | 15 => Some(v4),
+                    _ => None,
+                }
             );
             assert_eq!(
                 options.workspace.map(|v| v.to_string()),
                 matches!(index, 1 | 2 | 12).then_some(second)
             );
-        } else if index == 9 {
+        } else if matches!(index, 9 | 16) {
             assert_eq!(parsed, Ok(Invocation::Help));
-        } else if index == 10 {
+        } else if matches!(index, 10 | 17) {
             assert_eq!(parsed, Ok(Invocation::Version));
         } else {
             assert_eq!(parsed, Err(crate::StartupError::Arguments));

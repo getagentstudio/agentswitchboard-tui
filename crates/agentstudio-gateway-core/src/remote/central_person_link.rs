@@ -27,7 +27,7 @@ use crate::ports::{
     },
     id_issuer::CorrelationIdIssuer,
 };
-use agentstudio_link_core::LinkClock;
+use agentstudio_link_core::{LinkClock, LinkInstant};
 use agentstudio_link_wire::WorkspaceTicketBytes;
 use central_link_protocol::person_link_rpc::{
     IssueMachineCapabilityTicket, IssueMachineCapabilityTicketRefusal,
@@ -48,6 +48,8 @@ pub const LINK_SUBPROTOCOL: &str = "switchboard.v1";
 pub const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 /// The longest one call may wait for its reply.
 pub const CALL_LIMIT: Duration = Duration::from_secs(30);
+pub const IDLE_SOCKET_MAX_AGE: Duration = Duration::from_secs(45);
+pub const REUSED_SOCKET_CALL_LIMIT: Duration = Duration::from_secs(8);
 
 type PersonSocket = Box<dyn CentralTextSocket>;
 
@@ -214,7 +216,7 @@ pub(super) enum SendPhase {
 }
 struct DialOwner<T> {
     provider: Box<dyn PersonUpgradeCredentialProvider<T>>,
-    socket: Option<PersonSocket>,
+    socket: Option<(PersonSocket, LinkInstant)>,
     ledger: SpentBearerLedger,
     previous: UpgradeAttemptOutcome,
     reported_503: bool,
@@ -359,20 +361,19 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         request: CentralCall,
     ) -> Result<CentralCallReply, PersonLinkError> {
         let mut dial = self.dial.lock().await;
-        let reused = dial.socket.is_some();
+        let cached = self.take_recent_socket(&mut dial);
+        let reused = cached.is_some();
         match self
-            .call_on(&mut dial, request.clone(), &mut SendPhase::BeforeSend)
+            .call_on(
+                &mut dial,
+                cached,
+                request.clone(),
+                &mut SendPhase::BeforeSend,
+            )
             .await
         {
-            Err(error)
-                if reused
-                    && error.ends_socket()
-                    && !matches!(
-                        error,
-                        PersonLinkError::TimedOut | PersonLinkError::DialTimedOut { .. }
-                    ) =>
-            {
-                self.call_on(&mut dial, request, &mut SendPhase::BeforeSend)
+            Err(error) if reused && error.ends_socket() => {
+                self.call_on(&mut dial, None, request, &mut SendPhase::BeforeSend)
                     .await
             }
             outcome => outcome,
@@ -391,10 +392,20 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             () = cancel.cancelled() => Err(PersonLinkError::Closed),
             result = async {
                 let mut dial = self.dial.lock().await;
-                self.call_on(&mut dial,request,&mut phase).await
+                let cached = self.take_recent_socket(&mut dial);
+                self.call_on(&mut dial,cached,request,&mut phase).await
             } => result,
         };
         result.map_err(|_| phase)
+    }
+
+    fn take_recent_socket(&self, dial: &mut DialOwner<T>) -> Option<PersonSocket> {
+        let (socket, last_used) = dial.socket.take()?;
+        (!self
+            .clock
+            .now()
+            .has_reached(last_used.after(IDLE_SOCKET_MAX_AGE)))
+        .then_some(socket)
     }
 
     /// The socket is taken out of `socket` for the whole call and put back only when the call
@@ -403,6 +414,7 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
     async fn call_on(
         &self,
         dial: &mut DialOwner<T>,
+        cached: Option<PersonSocket>,
         request: CentralCall,
         phase: &mut SendPhase,
     ) -> Result<CentralCallReply, PersonLinkError> {
@@ -415,28 +427,29 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             FrameDirection::ToCentral,
         )
         .map_err(|_| PersonLinkError::RequestRefused)?;
-        let mut open = match dial.socket.take() {
-            Some(open) => open,
+        let (mut open, limit) = match cached {
+            Some(open) => (open, REUSED_SOCKET_CALL_LIMIT),
             None => {
                 let dial_stage = DialStageSlot::new_acquire();
                 let connect_limit = self
                     .clock
                     .sleep_until(self.clock.now().after(CONNECT_LIMIT));
                 // Boxed: the TLS and WebSocket handshake state is large.
-                tokio::select! {
+                let open = tokio::select! {
                     opened = Box::pin(self.dial_once(dial, &dial_stage)) => opened,
                     () = connect_limit => Err(PersonLinkError::DialTimedOut { stage: dial_stage.current() }),
-                }?
+                }?;
+                (open, CALL_LIMIT)
             }
         };
         *phase = SendPhase::Attempted;
-        let call_limit = self.clock.sleep_until(self.clock.now().after(CALL_LIMIT));
+        let call_limit = self.clock.sleep_until(self.clock.now().after(limit));
         let outcome = tokio::select! {
             outcome = exchange(&mut open, call, &correlation_id) => outcome,
             () = call_limit => Err(PersonLinkError::TimedOut),
         };
         if !outcome.as_ref().is_err_and(PersonLinkError::ends_socket) {
-            dial.socket = Some(open);
+            dial.socket = Some((open, self.clock.now()));
         }
         outcome
     }

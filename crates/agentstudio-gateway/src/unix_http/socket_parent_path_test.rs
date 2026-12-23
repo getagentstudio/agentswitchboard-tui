@@ -10,6 +10,34 @@ fn set_mode(path: &Path, mode: u32) {
     fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
 }
 
+#[tokio::test]
+async fn dead_gateway_socket_is_recovered_but_a_live_socket_is_never_replaced() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    set_mode(tmp.path(), 0o700);
+    let path = tmp.path().join("gateway.sock");
+    let bind = || {
+        GatewayServer::bind(
+            &path,
+            Arc::new(FixtureSessionSource::default()),
+            fixture_target(),
+        )
+    };
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    let first = bind().await.unwrap();
+    let inode = fs::metadata(&path).unwrap().ino();
+    assert!(
+        matches!(bind().await,Err(GatewayError::SocketIo(err)) if err.kind()==std::io::ErrorKind::AddrInUse)
+    );
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    let _client = tokio::net::UnixStream::connect(&path).await.unwrap();
+    drop(first);
+    assert!(!path.exists());
+    fs::write(&path, b"keep").unwrap();
+    assert!(bind().await.is_err());
+    assert_eq!(fs::read(path).unwrap(), b"keep");
+}
+
 #[track_caller]
 fn assert_denied(path: &Path) {
     assert_eq!(

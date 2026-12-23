@@ -30,6 +30,25 @@ use super::link_session_addresses::ReplaceableLinkSessions;
 pub const MAX_SESSION_PAGES: usize = 32;
 pub const SESSION_LIST_REFRESH_BUDGET: Duration = Duration::from_secs(20);
 
+// SessionTime has already validated the fixed-width UTC calendar fields.
+fn registration_millis(time: &fleet_identity_protocol::SessionTime) -> Option<u64> {
+    let field = |range: std::ops::Range<usize>| time.as_str().get(range)?.parse::<u64>().ok();
+    let year = field(0..4)?;
+    let month = usize::try_from(field(5..7)?).ok()?;
+    let day = field(8..10)?;
+    let leap_days = |y: u64| y / 4 - y / 100 + y / 400;
+    let leap = leap_days(year) - leap_days(year.checked_sub(1)?);
+    let months = [31, 28 + leap, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let days = year.checked_sub(1970)? * 365 + leap_days(year - 1) - leap_days(1969)
+        + months.get(..month.checked_sub(1)?)?.iter().sum::<u64>()
+        + day
+        - 1;
+    Some(
+        (((days * 24 + field(11..13)?) * 60 + field(14..16)?) * 60 + field(17..19)?) * 1000
+            + field(20..23)?,
+    )
+}
+
 /// Central's person session list for the far Mac at `endpoint`.
 pub struct PersonLinkSessionList<T: CentralEndpointTarget = PersonLinkUrl> {
     client: Arc<CentralPersonLinkClient<T>>,
@@ -45,7 +64,19 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
         machine_id: &workspace_ids::MachineId,
         summary: &central_link_protocol::person_link_rpc::PersonSessionSummary,
     ) -> ListedSession {
+        use central_link_protocol::person_link_rpc::PersonSessionState;
         ListedSession {
+            session_state: Some(
+                match summary.session_state {
+                    PersonSessionState::Active => "active",
+                    PersonSessionState::Detached => "detached",
+                    PersonSessionState::Ended => "ended",
+                }
+                .into(),
+            ),
+            registered_at_ms: registration_millis(&summary.registered_at),
+            machine_label: (&summary.read_address.machine_id == machine_id)
+                .then(|| "this-mac".into()),
             endpoint: routes.endpoint_for(summary, machine_id),
             workspace_id: Some(summary.workspace_id.to_string()),
             machine_id: summary.read_address.machine_id.to_string(),

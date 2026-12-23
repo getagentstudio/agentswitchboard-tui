@@ -34,6 +34,9 @@ fn loading_and_error_are_distinct_from_no_matches() {
 fn partial_notice_survives_navigation_selection_and_resize() {
     let sessions = (0..50)
         .map(|index| ListedSession {
+            session_state: None,
+            registered_at_ms: None,
+            machine_label: None,
             machine_id: "m".into(),
             session_id: index.to_string(),
             title: format!("\x1b]0;hidden\x07\x1b[31mTitle-{index}\u{202e}"),
@@ -98,6 +101,9 @@ fn idle_is_not_a_pending_load() {
 fn mount_and_new_generation_select_the_focused_session_without_resetting_navigation() {
     let active = crate::fixture::active();
     let sessions = ["first", "ses_test", "third"].map(|id| ListedSession {
+        session_state: None,
+        registered_at_ms: None,
+        machine_label: None,
         machine_id: "m".into(),
         session_id: id.into(),
         title: id.into(),
@@ -145,4 +151,52 @@ fn mount_and_new_generation_select_the_focused_session_without_resetting_navigat
         "mount":{"surface":NAME,"key":NAME,"generation":3}}),
     );
     assert!(rows().contains("> first"));
+}
+
+#[test]
+fn picker_uses_short_fallbacks_and_harness_badges_on_every_grid() {
+    let mut session = ListedSession {
+        session_id: "abcde123-1000-4000-9000-a123456789ab".into(),
+        machine_id: "12345678-1000-7000-9000-a123456789ab".into(),
+        endpoint: Some(crate::fixture::active().target.endpoint),
+        workspace_id: None,
+        title: "  \x1b[31m".into(),
+        session_state: Some("active".into()),
+        registered_at_ms: Some(100),
+        machine_label: Some("\x1b[31mthis-mac".into()),
+    };
+    for (endpoint, badge) in [
+        ("codex-local", "codex"),
+        ("claude-local", "claude"),
+        ("antigravity-local", "agy"),
+        ("cursor-local", "cursor"),
+    ] {
+        session.endpoint.as_mut().unwrap().endpoint_id = endpoint.into();
+        let fixture = Fixture::new(ScreenSnapshot {
+            sessions: SessionListViewState::Loaded {
+                generation: 1,
+                sessions: vec![session.clone()],
+                partial: false,
+                workspace_filter_applied: None,
+            },
+            ..Default::default()
+        });
+        for grid in GRIDS {
+            let view = text(&fixture.view(NAME, grid));
+            assert!(view.contains(&format!("> abcde123  [{badge}]")), "{view}");
+            assert!(!view.contains(&session.machine_id) && !view.contains(&session.session_id));
+            if grid.0 >= 48 {
+                assert!(view.contains("this-mac · active"), "{view}");
+            }
+            if grid.0 == 32 {
+                assert!(view.contains('…'), "{view}");
+            }
+        }
+    }
+    session.machine_label = None;
+    session.title = "Terminal".into();
+    assert_eq!(
+        super::session_row(&session),
+        "Terminal  [cursor]  12345678 · active"
+    );
 }

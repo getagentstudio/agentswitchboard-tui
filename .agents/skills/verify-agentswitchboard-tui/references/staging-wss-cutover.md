@@ -98,10 +98,10 @@ transcript. Correlate the following observations in one private receipt.
 3. At each grid, count rendered live session rows for that machine. Require
    `>= 1` with a valid endpoint and zero `(endpoint unavailable)` or fallback
    errors. Checking only for errors lets an empty picker pass.
-   `SessionRoutes::endpoint_for` uses the staged map in
-   `crates/agentstudio-gateway/src/session/gateway_scope.rs:93-112`.
-   Without `staged-authority`, the release branch returns `None` for
-   `GatewayScope::Machine` (lines `113-114`).
+   For `GatewayScope::Machine`, `SessionRoutes::endpoint_for` maps the
+   summary’s agent program to an admitted endpoint on the scoped machine.
+   Detached sessions and sessions on another machine have no route.
+   See `crates/agentstudio-gateway-core/src/session/gateway_scope.rs:125-149`.
 4. Press `Enter` on a real row. Confirm the selected session opens and
    renders its non-empty transcript. Press `F6` and confirm the picker returns.
    Capture the picker, open transcript and return at each grid and after resize.
