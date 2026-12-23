@@ -1,0 +1,147 @@
+//! Turns the attached session's observations into OpenCode's execution events, which drive
+//! OSC 7501 `working`, `done` and `error` (approvals add `blocked`), and serves the routes
+//! OpenCode reads that state back through.
+use crate::{
+    SwitchboardTransport,
+    execution_record::{ExecutionOutcome, ExecutionSignal, ReplayedEnd},
+    opencode_route_table::{json_response, refusal},
+    opencode_transport::{Reply, Screen},
+};
+use adapter_api::generated::{
+    SessionArchivedData, SessionExecutionFailedData, SessionExecutionInterruptedData,
+    SessionExecutionInterruptedDataReason, SessionStructuredError, SessionViewedData,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ViewRequest {
+    idle: f64,
+}
+
+impl SwitchboardTransport {
+    /// Applies one signal for the attached session. Call with the screen locked.
+    pub(crate) fn track_execution(
+        &self,
+        state: &mut Screen,
+        session: &str,
+        signal: ExecutionSignal,
+    ) {
+        let Some(attachment) = state.attachment.as_mut() else {
+            return;
+        };
+        let replayed = &mut attachment.replayed_end;
+        let record = state.executions.entry(session.to_owned()).or_default();
+        let ended = match signal {
+            ExecutionSignal::Unchanged => return,
+            ExecutionSignal::Replayed(outcome) => {
+                *replayed = Some(ReplayedEnd(outcome));
+                return;
+            }
+            ExecutionSignal::Started => None,
+            ExecutionSignal::Ended(outcome) => Some(ExecutionOutcome::of_turn(outcome.as_ref())),
+            ExecutionSignal::LinkLost => Some(ExecutionOutcome::Failed {
+                message: "The live link to this session was lost",
+            }),
+            ExecutionSignal::SnapshotSettled { running } => {
+                let replayed = replayed.take();
+                if running {
+                    None
+                } else if record.running() {
+                    // The turn ended while unobserved. Only a replayed end says how.
+                    Some(
+                        replayed.map_or(ExecutionOutcome::Interrupted, |ReplayedEnd(end)| {
+                            ExecutionOutcome::of_turn(end.as_ref())
+                        }),
+                    )
+                } else {
+                    return;
+                }
+            }
+        };
+        match ended {
+            None => {
+                if record.start() {
+                    let data = SessionArchivedData {
+                        session_id: session.into(),
+                    };
+                    self.emit("session.execution.started", json!(data));
+                }
+            }
+            Some(outcome) => {
+                let event = Self::execution_end_event(session, &outcome);
+                if record.finish(outcome, self.clock.now_unix_ms()) {
+                    self.emit(event.0, event.1);
+                }
+            }
+        }
+    }
+
+    fn execution_end_event(session: &str, outcome: &ExecutionOutcome) -> (&'static str, Value) {
+        match outcome {
+            ExecutionOutcome::Succeeded => (
+                "session.execution.succeeded",
+                json!(SessionArchivedData {
+                    session_id: session.into()
+                }),
+            ),
+            ExecutionOutcome::Failed { message } => (
+                "session.execution.failed",
+                json!(SessionExecutionFailedData {
+                    session_id: session.into(),
+                    error: SessionStructuredError {
+                        r#type: "unknown".into(),
+                        message: (*message).into(),
+                        ..Default::default()
+                    },
+                }),
+            ),
+            ExecutionOutcome::Interrupted => (
+                "session.execution.interrupted",
+                json!(SessionExecutionInterruptedData {
+                    session_id: session.into(),
+                    reason: SessionExecutionInterruptedDataReason::User,
+                }),
+            ),
+        }
+    }
+
+    /// `GET /api/session/active`: the sessions this terminal last saw running.
+    pub(crate) fn active_sessions(&self) -> Reply {
+        let state = self.lock();
+        let active: serde_json::Map<String, Value> = state
+            .executions
+            .iter()
+            .filter(|(_, execution)| execution.running())
+            .map(|(id, _)| (id.clone(), json!({"type":"busy"})))
+            .collect();
+        Ok(json_response(200, json!({"data":active})))
+    }
+
+    /// `POST /api/session/:id/view`: OpenCode acknowledges the result it showed a focused user.
+    pub(crate) fn view_session(&self, id: &str, body: &[u8]) -> Reply {
+        let ViewRequest { idle } =
+            serde_json::from_slice(body).map_err(|_| refusal(400, "invalid view"))?;
+        if !idle.is_finite() || idle < 0.0 {
+            return Err(refusal(400, "invalid view"));
+        }
+        let acknowledged = self
+            .lock()
+            .executions
+            .get_mut(id)
+            .and_then(|record| record.acknowledge(idle));
+        if let Some(idle) = acknowledged {
+            let data = SessionViewedData {
+                session_id: id.into(),
+                idle,
+            };
+            self.emit("session.viewed", json!(data));
+        }
+        Ok(json_response(204, Value::Null))
+    }
+}
+
+#[cfg(test)]
+#[path = "session_execution_test.rs"]
+mod tests;

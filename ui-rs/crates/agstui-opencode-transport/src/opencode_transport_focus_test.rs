@@ -354,6 +354,7 @@ async fn lagged_listener_keeps_the_same_gateway_observation() {
         event(&mut events, "switchboard.turn.changed").await["data"]["turnID"],
         "turn-1"
     );
+    event(&mut events, "session.execution.started").await;
 
     // Leave the receiver idle through the 70-row refresh and one later event.
     let list = get(&transport, "session").await;

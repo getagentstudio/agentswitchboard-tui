@@ -15,6 +15,9 @@ use switchboard_session_payloads::{
 struct ItemHead {
     id: ItemId,
     order: DecimalPosition,
+    // A future shape's malformed time must not make the whole item unreadable.
+    #[serde(rename = "firstSeenAtMs")]
+    first_seen_at_ms: Option<serde_json::Value>,
     body: BodyHead,
 }
 #[derive(Deserialize)]
@@ -45,6 +48,7 @@ pub(crate) struct DecodedItem {
     pub place: ItemPlace,
     pub group: Option<String>,
     pub usage: bool,
+    pub first_seen_at_ms: Option<u64>,
     pub item: ProjectedItem,
 }
 
@@ -64,7 +68,11 @@ impl DecodedItem {
     pub fn decode(raw: &RawRouterItem) -> Result<Self, PublishError> {
         let bytes = raw.byte_len();
         if let Ok(Item {
-            id, order, body, ..
+            id,
+            order,
+            first_seen_at_ms,
+            body,
+            ..
         }) = serde_json::from_str::<Item>(raw.as_str())
         {
             let place = ItemPlace {
@@ -80,10 +88,16 @@ impl DecodedItem {
                 place,
                 group,
                 usage: matches!(item, ProjectedItem::Usage { .. }),
+                first_seen_at_ms: Some(first_seen_at_ms.get()),
                 item,
             });
         }
-        let ItemHead { id, order, body } = serde_json::from_str(raw.as_str())
+        let ItemHead {
+            id,
+            order,
+            first_seen_at_ms,
+            body,
+        } = serde_json::from_str(raw.as_str())
             .map_err(|_| PublishError::InvalidPage("invalid item head"))?;
         if body.kind.is_empty() {
             return Err(PublishError::InvalidPage("missing body kind"));
@@ -106,6 +120,9 @@ impl DecodedItem {
             place: ItemPlace { order, bytes },
             group,
             usage: body.kind == "session" && subkind == "usage",
+            first_seen_at_ms: first_seen_at_ms
+                .as_ref()
+                .and_then(serde_json::Value::as_u64),
             item: ProjectedItem::Unsupported {
                 item_id: id.into(),
                 role: UnsupportedRole::Unknown(SanitizedText::sanitize(&body.kind)),

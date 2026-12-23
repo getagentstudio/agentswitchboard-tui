@@ -370,3 +370,56 @@ fn every_tool_action_and_state_sanitizes_display_fields_and_preserves_metadata()
         }
     }
 }
+
+#[test]
+fn message_seen_span_covers_every_item_and_tolerates_future_times() {
+    use crate::SeenSpan;
+    let at = |order: u64, ms: serde_json::Value, body| {
+        raw(
+            json!({"id":format!("i{order}"),"order":order.to_string(),"firstSeenAtMs":ms,"body":body}),
+        )
+    };
+    let answer = || {
+        json!({"kind":"assistant","group":{"id":"g2","order":"2"},
+        "body":{"kind":"message","text":bounded("ok")}})
+    };
+    let group = MessageGroup {
+        items: vec![
+            at(2, json!(3_000), answer()),
+            at(3, json!(1_000), answer()),
+            at(4, json!(2_000), answer()),
+        ],
+    };
+    let future = at(6, json!("not a time"), json!({"kind":"alien"}));
+    let dated_future = at(7, json!(5_000), json!({"kind":"alien"}));
+    let mut projection = loaded(
+        ProjectionLimits::default(),
+        page(2, vec![group, single(future), single(dated_future)]),
+    );
+    let spans: Vec<_> = projection.messages().iter().map(|m| m.seen_at_ms).collect();
+    assert_eq!(
+        spans,
+        [
+            Some(SeenSpan {
+                earliest: 1_000,
+                latest: 3_000
+            }),
+            None,
+            Some(SeenSpan {
+                earliest: 5_000,
+                latest: 5_000
+            }),
+        ]
+    );
+    // A later live item in the same answer widens only its own message.
+    projection
+        .apply_observation(1, live(at(5, json!(9_000), answer())))
+        .unwrap();
+    assert_eq!(
+        projection.messages()[0].seen_at_ms,
+        Some(SeenSpan {
+            earliest: 1_000,
+            latest: 9_000
+        })
+    );
+}

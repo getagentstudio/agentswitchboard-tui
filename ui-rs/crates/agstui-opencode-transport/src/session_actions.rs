@@ -1,7 +1,7 @@
 use crate::{
     SwitchboardTransport,
     opencode_route_table::{ActionRoute, json_response, refusal},
-    opencode_transport::{Reply, session_info},
+    opencode_transport::Reply,
 };
 use adapter_api::transport::Response;
 use agentstudio_gateway_contract::{
@@ -281,6 +281,10 @@ impl SwitchboardTransport {
                     .ok_or_else(unconfirmed)?;
                 let safe = SanitizedText::sanitize(title);
                 self.update_screen(|state| {
+                    // A later provider title replay must not undo what the user chose here.
+                    state
+                        .manual_titles
+                        .insert(target.clone(), safe.as_str().to_owned());
                     state.core.apply_confirmed_title(&target, safe.as_str())
                 });
                 self.emit(
@@ -307,7 +311,10 @@ impl SwitchboardTransport {
             && let Ok((target, session)) = self.listed(id)
             && target.endpoint == parent.endpoint
         {
-            return Ok(json_response(200, json!({"data":session_info(&session)})));
+            return Ok(json_response(
+                200,
+                json!({"data":self.listed_info(&session)}),
+            ));
         }
         Err(conflict("Fork created, refresh sessions to open it"))
     }

@@ -1,0 +1,291 @@
+use crate::{
+    SwitchboardTransport,
+    opencode_transport::tests::{event, get, open, send, setup},
+    route_backend::Backend,
+};
+use adapter_api::transport::Response;
+use agentstudio_gateway_contract::observation_records::{
+    Cursor, EndReason, OrderedRecord, SessionObservation, StopReason, TranscriptEvent,
+    TurnActivity, TurnLostReason, TurnOutcome,
+};
+use futures_util::{FutureExt, StreamExt, stream};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+type Feed = tokio::sync::mpsc::UnboundedSender<SessionObservation>;
+
+fn live(sequence: u64, event: TranscriptEvent) -> SessionObservation {
+    SessionObservation::Live {
+        cursor: Cursor { epoch: 9, sequence },
+        record: OrderedRecord { sequence, event },
+    }
+}
+
+fn history(sequence: u64, event: TranscriptEvent) -> SessionObservation {
+    SessionObservation::History {
+        cursor: Cursor { epoch: 9, sequence },
+        record: OrderedRecord { sequence, event },
+    }
+}
+
+fn snapshot_end(sequence: u64) -> SessionObservation {
+    SessionObservation::SnapshotEnd(Cursor { epoch: 9, sequence })
+}
+
+fn started(turn: &str) -> TranscriptEvent {
+    TranscriptEvent::TurnStarted {
+        turn_id: turn.into(),
+        input_id: format!("{turn}-input"),
+    }
+}
+
+fn ended(turn: &str, outcome: TurnOutcome) -> TranscriptEvent {
+    TranscriptEvent::TurnEnded {
+        turn_id: turn.into(),
+        outcome,
+    }
+}
+
+fn stopped(stop_reason: StopReason) -> TurnOutcome {
+    TurnOutcome::Ended {
+        stop_reason,
+        local_cause: None,
+    }
+}
+
+fn feed_into(backend: &Backend) -> Feed {
+    let (feed, observations) = tokio::sync::mpsc::unbounded_channel();
+    let observations = stream::unfold(observations, |mut queue| async move {
+        queue
+            .recv()
+            .await
+            .map(|observation| (Ok(observation), queue))
+    });
+    *backend.observation.lock().unwrap() = Some(observations.boxed());
+    feed
+}
+
+/// Attaches `ses_demo` and opens the event stream, which starts following `feed`.
+async fn attached() -> (SwitchboardTransport, Arc<Backend>, Feed, Response) {
+    let (t, backend) = setup();
+    let feed = feed_into(&backend);
+    open(&t).await;
+    let mut events = send(&t, "event", None).await;
+    event(&mut events, "server.connected").await;
+    (t, backend, feed, events)
+}
+
+/// Every frame the stream has ready, decoded and checked against OpenCode's event types.
+fn ready_kinds(events: &mut Response) -> Vec<(String, Value)> {
+    let mut frames = Vec::new();
+    while let Some(Some(chunk)) = events.body.next().now_or_never() {
+        let bytes = chunk.unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let value: Value =
+            serde_json::from_str(text.strip_prefix("data: ").unwrap().trim()).unwrap();
+        let kind = value["type"].as_str().unwrap().to_owned();
+        if !kind.starts_with("switchboard.") {
+            let decoded = serde_json::from_value::<adapter_api::generated::V2Event>(value.clone());
+            assert_eq!(decoded.unwrap().tag(), kind);
+        }
+        frames.push((kind, value));
+    }
+    frames
+}
+
+fn execution_frames(events: &mut Response) -> Vec<(String, Value)> {
+    ready_kinds(events)
+        .into_iter()
+        .filter(|(kind, _)| kind.starts_with("session.execution.") || kind == "session.viewed")
+        .collect()
+}
+
+async fn info(t: &SwitchboardTransport) -> Value {
+    get(t, "session/ses_demo").await["data"].clone()
+}
+
+#[tokio::test]
+async fn a_live_turn_reports_working_then_its_unread_result() {
+    let (t, _, feed, mut events) = attached().await;
+    feed.send(live(1, started("turn-a"))).unwrap();
+    let frames = ready_kinds(&mut events);
+    let kinds: Vec<_> = frames.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["switchboard.turn.changed", "session.execution.started"]
+    );
+    assert_eq!(frames[1].1["data"]["sessionID"], "ses_demo");
+    assert_eq!(
+        get(&t, "session/active").await,
+        json!({"data":{"ses_demo":{"type":"busy"}}})
+    );
+    assert!(info(&t).await.get("outcome").is_none());
+
+    feed.send(live(2, ended("turn-a", stopped(StopReason::EndTurn))))
+        .unwrap();
+    let frames = execution_frames(&mut events);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].0, "session.execution.succeeded");
+    let session = info(&t).await;
+    assert_eq!(session["outcome"], "succeeded");
+    assert!(session["time"]["idle"].as_u64().unwrap() > 0);
+    assert!(session["time"].get("viewed").is_none());
+    assert_eq!(get(&t, "session/active").await, json!({"data":{}}));
+}
+
+#[tokio::test]
+async fn each_turn_end_maps_to_the_outcome_opencode_shows() {
+    let lost = |reason| TurnOutcome::Lost { reason };
+    let cases = [
+        (Some(stopped(StopReason::MaxTokens)), "succeeded", None),
+        (None, "succeeded", None),
+        (Some(stopped(StopReason::Cancelled)), "interrupted", None),
+        (
+            Some(stopped(StopReason::Refusal)),
+            "failed",
+            Some("The provider refused the turn"),
+        ),
+        (
+            Some(lost(TurnLostReason::ProviderTurnFailed)),
+            "failed",
+            Some("The provider reported the turn failed"),
+        ),
+    ];
+    for (outcome, expected, message) in cases {
+        let (t, _, feed, mut events) = attached().await;
+        feed.send(live(1, started("turn-a"))).unwrap();
+        let end = match &outcome {
+            Some(outcome) => ended("turn-a", outcome.clone()),
+            None => TranscriptEvent::TurnActivity {
+                turn_id: "turn-a".into(),
+                activity: TurnActivity::Ended,
+            },
+        };
+        feed.send(live(2, end)).unwrap();
+        let frames = execution_frames(&mut events);
+        let kinds: Vec<_> = frames.iter().map(|(kind, _)| kind.as_str()).collect();
+        let finished = format!("session.execution.{expected}");
+        assert_eq!(kinds, ["session.execution.started", finished.as_str()]);
+        if let Some(message) = message {
+            assert_eq!(frames[1].1["data"]["error"]["message"], message);
+        }
+        if expected == "interrupted" {
+            assert_eq!(frames[1].1["data"]["reason"], "user");
+        }
+        assert_eq!(info(&t).await["outcome"], expected, "{outcome:?}");
+    }
+}
+
+#[tokio::test]
+async fn replayed_history_never_reports_an_old_result() {
+    let (t, _, feed, mut events) = attached().await;
+    feed.send(history(1, started("turn-a"))).unwrap();
+    feed.send(history(2, ended("turn-a", stopped(StopReason::Refusal))))
+        .unwrap();
+    feed.send(snapshot_end(2)).unwrap();
+    assert_eq!(execution_frames(&mut events), []);
+    assert!(info(&t).await.get("outcome").is_none());
+    // A session already running when attached is working, not finished.
+    feed.send(live(3, started("turn-b"))).unwrap();
+    assert_eq!(
+        execution_frames(&mut events)[0].0,
+        "session.execution.started"
+    );
+}
+
+#[tokio::test]
+async fn attaching_mid_turn_reports_working_and_a_missed_end_reports_how_it_ended() {
+    let (t, backend, feed, mut events) = attached().await;
+    feed.send(history(1, started("turn-a"))).unwrap();
+    feed.send(snapshot_end(1)).unwrap();
+    assert_eq!(
+        execution_frames(&mut events)[0].0,
+        "session.execution.started"
+    );
+
+    // Detached while running: the next replay shows the turn failed while unobserved.
+    t.detach();
+    let feed = {
+        drop(feed);
+        feed_into(&backend)
+    };
+    assert!(t.open_session("ses_demo").await);
+    get(&t, "session/ses_demo/message").await;
+    feed.send(history(1, started("turn-a"))).unwrap();
+    let lost = TurnOutcome::Lost {
+        reason: TurnLostReason::EndNotObservable,
+    };
+    feed.send(history(2, ended("turn-a", lost))).unwrap();
+    feed.send(snapshot_end(2)).unwrap();
+    let frames = execution_frames(&mut events);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].0, "session.execution.failed");
+    assert_eq!(info(&t).await["outcome"], "failed");
+}
+
+#[tokio::test]
+async fn a_lost_link_ends_only_a_running_turn() {
+    let (t, _, feed, mut events) = attached().await;
+    feed.send(SessionObservation::Ended(EndReason::Lost))
+        .unwrap();
+    assert_eq!(execution_frames(&mut events), []);
+    assert!(info(&t).await.get("outcome").is_none());
+
+    let (t, _, feed, mut events) = attached().await;
+    feed.send(live(1, started("turn-a"))).unwrap();
+    feed.send(SessionObservation::Ended(EndReason::Lost))
+        .unwrap();
+    let frames = execution_frames(&mut events);
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[1].0, "session.execution.failed");
+    assert_eq!(
+        frames[1].1["data"]["error"]["message"],
+        "The live link to this session was lost"
+    );
+    assert_eq!(info(&t).await["outcome"], "failed");
+}
+
+#[tokio::test]
+async fn viewing_acknowledges_only_the_reported_result() {
+    let (t, _, feed, mut events) = attached().await;
+    let view = |idle: Value| {
+        let t = t.clone();
+        async move {
+            send(&t, "session/ses_demo/view", Some(json!({"idle":idle})))
+                .await
+                .status
+        }
+    };
+    // Nothing has ended yet: nothing to acknowledge.
+    assert_eq!(view(json!(5)).await, 204);
+    assert_eq!(execution_frames(&mut events), []);
+
+    feed.send(live(1, started("turn-a"))).unwrap();
+    feed.send(live(2, ended("turn-a", stopped(StopReason::EndTurn))))
+        .unwrap();
+    execution_frames(&mut events);
+    let idle = info(&t).await["time"]["idle"].as_u64().unwrap();
+    assert_eq!(view(json!(idle - 1)).await, 204);
+    assert_eq!(execution_frames(&mut events), []);
+    assert_eq!(view(json!(idle)).await, 204);
+    let frames = execution_frames(&mut events);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].0, "session.viewed");
+    assert_eq!(frames[0].1["data"]["idle"], idle);
+    assert_eq!(info(&t).await["time"]["viewed"], idle);
+    // The same watermark again is already acknowledged.
+    assert_eq!(view(json!(idle)).await, 204);
+    assert_eq!(execution_frames(&mut events), []);
+    for invalid in [json!("soon"), json!(-1)] {
+        assert_eq!(view(invalid).await, 400);
+    }
+
+    // On a clock that has not moved, the next result is still newer than the view.
+    feed.send(live(3, started("turn-b"))).unwrap();
+    feed.send(live(4, ended("turn-b", stopped(StopReason::EndTurn))))
+        .unwrap();
+    execution_frames(&mut events);
+    let next = info(&t).await;
+    assert!(next["time"]["idle"].as_u64().unwrap() > idle);
+    assert_eq!(next["time"]["viewed"], idle);
+}

@@ -1,11 +1,12 @@
 //! Thin loader OS boundary only: peer verification, suspended spawn and FD 3 handoff.
 use std::ffi::{CStr, CString, OsStr};
 use std::io::{Error, ErrorKind as Kind, Result as Io};
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 type Check<T> = Result<T, PeerAuthError>;
 #[cfg(target_os = "macos")]
 mod macos_security;
@@ -39,10 +40,7 @@ impl std::fmt::Display for PeerAuthError {
 impl std::error::Error for PeerAuthError {}
 use PeerAuthError::{HomeUnavailable, Rejected};
 #[cfg(target_os = "linux")]
-pub fn verify_connected_peer(
-    _: std::os::fd::BorrowedFd<'_>,
-    _: &PeerPolicy<'_>,
-) -> Check<VerifiedPeer> {
+pub fn verify_connected_peer(_: std::os::fd::BorrowedFd, _: &PeerPolicy) -> Check<VerifiedPeer> {
     Err(PeerAuthError::UnsupportedPlatform)
 }
 pub fn verify_executable_on_disk(path: &Path, _policy: &PeerPolicy<'_>) -> Check<[u8; 20]> {
@@ -88,20 +86,25 @@ pub fn spawn_with_fd3(command: &mut Command, child_fd: OwnedFd) -> Io<Child> {
     }
     command.spawn()
 }
-
+/// Copy, then unset, one variable. Call only at single-threaded process entry.
+pub fn take_env_var(name: &CStr) -> Option<String> {
+    #[expect(unsafe_code, reason = "copy getenv before unsetenv at entry")]
+    unsafe {
+        let raw = libc::getenv(name.as_ptr());
+        let copy = raw.as_ref().map(|p| CStr::from_ptr(p).to_owned());
+        (libc::unsetenv(name.as_ptr()) == 0).then_some(())?;
+        copy?.into_string().ok().filter(|value| !value.is_empty())
+    }
+}
 /// Duplicate the launcher's socket once at process entry without taking ownership of FD 3.
-pub fn adopt_fd3_socket() -> Io<std::os::unix::net::UnixStream> {
-    use std::os::{fd::FromRawFd, unix::net::UnixStream};
-    use std::sync::atomic::{AtomicBool, Ordering};
+pub fn adopt_fd3_socket() -> Io<UnixStream> {
     static CLAIMED: AtomicBool = AtomicBool::new(false);
     if CLAIMED.swap(true, Ordering::AcqRel) {
         return Err(Kind::AlreadyExists.into());
     }
     #[expect(unsafe_code, reason = "duplicate FD 3 atomically")]
     let raw = unsafe { libc::fcntl(3, libc::F_DUPFD_CLOEXEC, 4) };
-    if raw < 0 {
-        return Err(Kind::InvalidInput.into());
-    }
+    os_result(raw).map_err(|_| Error::from(Kind::InvalidInput))?;
     #[expect(unsafe_code, reason = "raw is a new descriptor from F_DUPFD_CLOEXEC")]
     let fd = unsafe { OwnedFd::from_raw_fd(raw) };
     let num = fd.as_raw_fd();
@@ -215,9 +218,7 @@ fn spawn_suspended(spec: &VerifiedSpawn<'_>, fd: i32) -> Io<VerifiedChild> {
     let (mut a, mut attr, mut pid) = (Actions::default(), Attr::default(), 0);
     #[expect(unsafe_code, reason = "live C strings and Darwin spawn attributes")]
     unsafe {
-        if fd < 3 {
-            return Err(Kind::InvalidInput.into());
-        }
+        (fd >= 3).then_some(()).ok_or(Kind::InvalidInput)?;
         let mut current: libc::sigaction = std::mem::zeroed();
         os_result(libc::sigaction(libc::SIGCHLD, ptr::null(), &mut current))?;
         if current.sa_sigaction == libc::SIG_IGN || current.sa_flags & libc::SA_NOCLDWAIT != 0 {

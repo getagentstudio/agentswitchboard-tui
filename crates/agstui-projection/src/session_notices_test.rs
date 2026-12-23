@@ -100,3 +100,59 @@ fn late_end_of_a_different_turn_cannot_clear_the_running_turn() {
         .unwrap();
     assert_eq!(projection.running_turn_id(), None);
 }
+
+#[test]
+fn only_a_turn_ended_record_reports_how_the_running_turn_ended() {
+    use agentstudio_gateway_contract::observation_records::{StopReason, TurnOutcome};
+    let mut projection = loaded(Default::default(), page(1, vec![]));
+    let started = TranscriptEvent::TurnStarted {
+        turn_id: "turn-a".into(),
+        input_id: "input-a".into(),
+    };
+    assert_eq!(
+        projection
+            .apply_observation(1, live_notice(1, started))
+            .unwrap(),
+        ObservationDelta::RunningTurnChanged {
+            running_turn_id: Some("turn-a".into()),
+            ended_outcome: None,
+        }
+    );
+    let cancelled = TurnOutcome::Ended {
+        stop_reason: StopReason::Cancelled,
+        local_cause: None,
+    };
+    let ended = TranscriptEvent::TurnEnded {
+        turn_id: "turn-a".into(),
+        outcome: cancelled.clone(),
+    };
+    assert_eq!(
+        projection
+            .apply_observation(1, live_notice(2, ended))
+            .unwrap(),
+        ObservationDelta::RunningTurnChanged {
+            running_turn_id: None,
+            ended_outcome: Some(cancelled),
+        }
+    );
+    let running = TranscriptEvent::TurnActivity {
+        turn_id: "turn-b".into(),
+        activity: TurnActivity::Running,
+    };
+    projection
+        .apply_observation(1, live_notice(3, running))
+        .unwrap();
+    let activity_end = TranscriptEvent::TurnActivity {
+        turn_id: "turn-b".into(),
+        activity: TurnActivity::Ended,
+    };
+    assert_eq!(
+        projection
+            .apply_observation(1, live_notice(4, activity_end))
+            .unwrap(),
+        ObservationDelta::RunningTurnChanged {
+            running_turn_id: None,
+            ended_outcome: None,
+        }
+    );
+}

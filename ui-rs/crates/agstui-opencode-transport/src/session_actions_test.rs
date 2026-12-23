@@ -231,6 +231,7 @@ async fn fresh_cut_after_resync_reopens_follow_and_restores_paused_inbox() {
     let mut events = send(&t, "event", None).await;
     event(&mut events, "server.connected").await;
     event(&mut events, "switchboard.turn.changed").await;
+    event(&mut events, "session.execution.started").await;
     t.with_projection(|p| {
         assert_eq!(p.running_turn_id(), Some("first"));
         assert_eq!(p.queue_paused(), Some(QueuePauseReason::Restart));
@@ -392,4 +393,54 @@ async fn queue_commands_bind_the_selected_version_and_never_edit_a_snapshot_loca
         );
         assert_eq!(t.with_projection(|p| p.waiting_prompts().len()), Some(1));
     }
+}
+
+#[tokio::test]
+async fn the_latest_rename_made_here_outlives_provider_title_replays() {
+    use futures_util::{FutureExt, stream};
+    let (t, backend) = setup_with_backend(Backend {
+        expected_action: Some("renameSession"),
+        echo_rename: true,
+        extra_sessions: 1,
+        ..Default::default()
+    });
+    get(&t, "session").await;
+    assert!(t.open_session("ses_demo").await);
+    get(&t, "session/ses_demo/message").await;
+    for title in ["Alpha", "Beta"] {
+        assert_eq!(action(&t, "PATCH", "", json!({"title":title})).await.0, 204);
+        assert_eq!(get(&t, "session/ses_demo").await["data"]["title"], title);
+    }
+    let (feed, replays) = tokio::sync::mpsc::unbounded_channel();
+    let replays = stream::unfold(replays, |mut queue| async move {
+        queue
+            .recv()
+            .await
+            .map(|observation| (Ok(observation), queue))
+    });
+    *backend.observation.lock().unwrap() = Some(replays.boxed());
+    let mut events = send(&t, "event", None).await;
+    event(&mut events, "server.connected").await;
+    let stale = TranscriptEvent::TitleChanged {
+        title: "Stale".into(),
+    };
+    feed.send(observation(1, stale)).unwrap();
+    while let Some(Some(frame)) = events.body.next().now_or_never() {
+        let text = String::from_utf8(frame.unwrap().to_vec()).unwrap();
+        assert!(!text.contains("session.renamed"), "{text}");
+    }
+    assert_eq!(
+        t.with_projection(|p| p.title().map(str::to_owned)),
+        Some(Some("Stale".into()))
+    );
+    assert_eq!(get(&t, "session/ses_demo").await["data"]["title"], "Beta");
+    // A list refresh carries the provider's title; only the renamed session keeps its own.
+    let list = get(&t, "session").await;
+    let titles: Vec<_> = list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["id"].as_str().unwrap(), row["title"].as_str().unwrap()))
+        .collect();
+    assert_eq!(titles, [("ses_demo", "Beta"), ("ses_1", "Demo")]);
 }

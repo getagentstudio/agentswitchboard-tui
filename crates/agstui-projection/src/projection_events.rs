@@ -1,6 +1,6 @@
 use crate::SanitizedText;
 use agentstudio_gateway_contract::{
-    observation_records::{Cursor, EndReason},
+    observation_records::{Cursor, EndReason, TurnOutcome},
     session_contract::SessionRef,
     session_read_wire::{DecimalPosition, HitMatch, SessionPosition, StartAgainReason},
 };
@@ -145,9 +145,11 @@ pub enum ObservationDelta {
         item_id: String,
         part_id: String,
     },
-    /// Running turn state updated from `TurnStarted` / `TurnEnded`.
+    /// Running turn state updated from `TurnStarted` / `TurnEnded`. `ended_outcome` is set only
+    /// when a `TurnEnded` record ended it; `TurnActivity::Ended` reports no outcome.
     RunningTurnChanged {
         running_turn_id: Option<String>,
+        ended_outcome: Option<TurnOutcome>,
     },
     /// Snapshot end cursor reached.
     SnapshotEnded {

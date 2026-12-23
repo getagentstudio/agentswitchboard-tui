@@ -23,7 +23,7 @@ fn transcript_message(number: usize, position: usize) -> Value {
 }
 
 #[tokio::test]
-async fn mixed_transcript_returns_from_message_400_to_the_live_tail_at_520() {
+async fn mixed_transcript_pages_back_to_the_start_and_returns_to_the_live_tail_at_520() {
     tokio::task::LocalSet::new()
         .run_until(async {
             // Preserve the relay's 100-position pin boundaries, placing 60 messages
@@ -72,25 +72,34 @@ async fn mixed_transcript_returns_from_message_400_to_the_live_tail_at_520() {
                 bridge.older(0..20).await.unwrap();
             }
             assert_eq!(transport.with_projection(|p| p.newer_trimmed()), Some(true));
-            bridge.data().read(|state| {
+            let loaded = bridge.data().read(|state| {
                 assert!(state.has_newer_messages(&id));
                 let rows = state.messages(&id);
-                assert_eq!(rows.len(), 400);
-                assert_eq!(rows.last().unwrap().id(), "saved:book:group:g400");
+                // Turn markers share the store's row budget with the messages.
+                assert!(rows.len() <= opencode_store::MAX_MESSAGES);
+                let numbers = turn_numbers(rows);
+                assert_eq!(numbers.first(), Some(&1));
+                assert!(*numbers.last().unwrap() < 520);
                 // An unsettled row in the prefix would trigger a per-message
                 // refresh even if the declared 404 let the head read finish.
-                let mut assistants = 0;
                 for row in rows {
                     if let SessionMessageInfo::Assistant(answer) = row {
-                        assert_eq!(answer.time.completed, Some(0.0));
-                        assistants += 1;
+                        assert_eq!(answer.time.completed, Some(10.0));
                     }
                 }
-                assert_eq!(assistants, 200);
+                numbers
             });
+            let message_id = |n: usize| {
+                if n.is_multiple_of(2) {
+                    format!("saved:book:group:g{n}")
+                } else {
+                    format!("saved:book:item:m{n}")
+                }
+            };
+            let newest = *loaded.last().unwrap();
             let keep = opencode_store::Keep {
-                oldest: "saved:book:item:m381".into(),
-                newest: "saved:book:group:g400".into(),
+                oldest: message_id(newest - 19),
+                newest: message_id(newest),
             };
             assert!(
                 bridge
@@ -100,7 +109,8 @@ async fn mixed_transcript_returns_from_message_400_to_the_live_tail_at_520() {
                     .unwrap()
             );
             bridge.data().message_sync(&id).await.unwrap();
-            assert_eq!(fixture.pages.load(Ordering::SeqCst), 12);
+            // Markers leave room for fewer messages, so the return starts one page lower.
+            assert_eq!(fixture.pages.load(Ordering::SeqCst), 13);
             assert_eq!(
                 transport.with_projection(|p| p.newer_trimmed()),
                 Some(false)
@@ -108,16 +118,12 @@ async fn mixed_transcript_returns_from_message_400_to_the_live_tail_at_520() {
             bridge.data().read(|state| {
                 assert!(!state.has_newer_messages(&id));
                 let rows = state.messages(&id);
-                assert_eq!(rows.last().unwrap().id(), "saved:book:group:g520");
-                assert_eq!(rows.len(), 520);
-                for (n, row) in (1..=520).zip(rows) {
-                    let expected = if n % 2 == 0 {
-                        format!("saved:book:group:g{n}")
-                    } else {
-                        format!("saved:book:item:m{n}")
-                    };
-                    assert_eq!(row.id(), expected);
-                }
+                // At the settled live tail the newest answer also ends its turn.
+                assert_eq!(rows.last().unwrap().id(), "saved:book:group:g520:idle");
+                let numbers = turn_numbers(rows);
+                assert_eq!(numbers.last(), Some(&520));
+                assert!(rows.len() <= opencode_store::MAX_MESSAGES);
+                assert!(numbers.len() > 20);
             });
             drop(bridge);
             drop(transport);
@@ -339,4 +345,37 @@ async fn fifty_pages_are_contiguous_bounded_and_evicted_on_switch() {
             fixture.shutdown().await;
         })
         .await;
+}
+
+/// Message numbers in `rows`, checking the turn shape OpenCode times turns by: messages
+/// are contiguous, every answer a prompt follows is closed by exactly its own idle marker,
+/// and a marker only follows its answer (or leads a window whose answer was trimmed).
+fn turn_numbers(rows: &[SessionMessageInfo]) -> Vec<usize> {
+    let mut numbers = Vec::new();
+    let mut previous: Option<&str> = None;
+    for (index, row) in rows.iter().enumerate() {
+        let id = row.id();
+        if let Some(answer) = id.strip_suffix(":idle") {
+            assert!(matches!(row, SessionMessageInfo::Idle(_)), "{id}");
+            assert!(index == 0 || previous == Some(answer), "stray marker {id}");
+        } else {
+            let unclosed = previous.is_some_and(|p| p.contains(":group:") && !p.ends_with(":idle"));
+            assert!(
+                !(id.contains(":item:") && unclosed),
+                "{id} follows an open turn"
+            );
+            let number = id.rsplit(':').next().and_then(|tail| tail.get(1..));
+            let number = number.and_then(|digits| digits.parse::<usize>().ok());
+            assert!(number.is_some(), "unnumbered row {id}");
+            numbers.extend(number);
+        }
+        previous = Some(id);
+    }
+    assert!(
+        numbers
+            .windows(2)
+            .all(|pair| matches!(pair, [older, newer] if *newer == older + 1)),
+        "{numbers:?}"
+    );
+    numbers
 }

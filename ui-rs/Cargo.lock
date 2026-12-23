@@ -66,6 +66,7 @@ dependencies = [
  "agstui-opencode-transport",
  "agstui-switchboard-plugin",
  "futures-timer",
+ "futures-util",
  "hegeltest",
  "local-peer-auth",
  "log",

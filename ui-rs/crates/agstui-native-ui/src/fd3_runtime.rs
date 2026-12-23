@@ -1,4 +1,7 @@
-use crate::{CliOptions, StartupError, shell_assembly, shutdown_guard::ShutdownGuard};
+use crate::{
+    CliOptions, StartupError, resume_report::ResumeReport, shell_assembly,
+    shutdown_guard::ShutdownGuard,
+};
 use agentstudio_link_core::LinkClock;
 use agstui_opencode_transport::{
     Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient, SwitchboardTransport,
@@ -10,11 +13,13 @@ use uuid::Uuid;
 
 /// The caller owns terminal selection. The mounted hook runs on the UI thread
 /// after the gateway readiness exchange, before the first terminal frame.
+/// `launch_cwd` is where the launcher started, reported for OSC 7577 resume.
 pub fn run_with_stream(
     app: App,
     stream: UnixStream,
     options: CliOptions,
     clock: Arc<dyn LinkClock>,
+    launch_cwd: Option<String>,
     mounted: impl FnOnce(&Rc<Tui>),
 ) -> Result<(), StartupError> {
     let runtime = app.runtime();
@@ -35,7 +40,16 @@ pub fn run_with_stream(
             Default::default(),
         )
         .map_err(|_| StartupError::Shell)?
-        .with_workspace_filter(options.workspace.map(|id| id.to_string())),
+        .with_workspace_filter(options.workspace.map(|id| id.to_string()))
+        .with_launch_machine(
+            options.session.map(|id| id.to_string()),
+            options.machine.map(|id| id.to_string()),
+        ),
+    );
+    let resume = ResumeReport::new(
+        transport.clone(),
+        launch_cwd,
+        options.workspace.map(|id| id.to_string()),
     );
     let mut driver = Box::pin(driver);
     // Poll the relay and startup on the same task. A lost relay cannot race a
@@ -48,7 +62,7 @@ pub fn run_with_stream(
         }
     })?;
     let guard = ShutdownGuard::monitor(&runtime, app.proxy(), driver);
-    let result = shell_assembly::run_shell(&app, transport, clock, route, &guard, mounted);
+    let result = shell_assembly::run_shell(&app, transport, clock, route, resume, &guard, mounted);
     guard.stop(&runtime)?;
     result
 }

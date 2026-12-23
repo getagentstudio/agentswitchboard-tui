@@ -5,6 +5,7 @@ use std::ffi::OsString;
 fn launch_arguments_require_unique_flags_and_distinguish_sessions_from_workspaces() {
     let id = "01905563-9acd-7123-a923-456789abcdef";
     let v4 = "01905563-9acd-4123-a923-456789abcdef";
+    let upper = id.to_uppercase();
     let valid = ["--session", id, "--workspace", id].map(OsString::from);
     assert_eq!(parse_args(valid.clone().into_iter()).unwrap(), valid);
     for input in [
@@ -14,6 +15,19 @@ fn launch_arguments_require_unique_flags_and_distinguish_sessions_from_workspace
         assert_eq!(
             parse_args(input.into_iter()).unwrap(),
             ["--session", v4].map(OsString::from)
+        );
+    }
+    for input in [
+        vec!["--machine".into(), id.into(), "--session".into(), v4.into()],
+        vec![
+            format!("--machine={id}").into(),
+            "--session".into(),
+            v4.into(),
+        ],
+    ] {
+        assert_eq!(
+            parse_args(input.into_iter()).unwrap(),
+            ["--machine", id, "--session", v4].map(OsString::from)
         );
     }
     for (alias, flag) in [("-h", "--help"), ("-V", "--version")] {
@@ -33,6 +47,14 @@ fn launch_arguments_require_unique_flags_and_distinguish_sessions_from_workspace
             id,
         ],
         vec!["--session="],
+        vec!["--machine", v4],
+        vec!["--machine", "invalid"],
+        vec!["--machine", upper.as_str()],
+        vec!["--machine", id, "--machine", id],
+        vec!["--machine=", id],
+        vec!["--workspace=01905563-9acd-7123-a923-456789abcdef"],
+        vec!["--help", "--machine", id],
+        vec!["--machine", id, "--version"],
         vec!["-V", id],
         vec!["--workspace", "invalid"],
         vec!["--session"],

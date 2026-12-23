@@ -1,3 +1,4 @@
+use crate::resume_report::ResumeReport;
 use adapter_api::generated::SessionMessageInfo;
 use agentstudio_gateway_contract::{
     local_approval_wire::{ApprovalDecideReply, GatewayApprovalAnswer},
@@ -49,10 +50,11 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
 
 // Session actions register a key layer after route publication and before
 // message_sync. Data::on_change is reserved for OpenCode's own store listener.
-pub fn watch_session_route(
+pub(crate) fn watch_session_route(
     tui: &Tui,
     transport: Arc<SwitchboardTransport>,
     handle: PluginHandle,
+    resume: Rc<ResumeReport>,
 ) -> Disposer {
     let previous = RefCell::new(tui.route());
     let weak = tui.weak();
@@ -74,6 +76,7 @@ pub fn watch_session_route(
             return;
         }
         previous.replace(route.clone());
+        resume.sync(&tui.app, &route);
         let Route::Session { id } = &*route else {
             return;
         };
@@ -92,15 +95,22 @@ pub fn watch_session_route(
     })
 }
 
-pub fn install(
+pub(crate) fn install(
     tui: &Rc<Tui>,
     transport: Arc<SwitchboardTransport>,
     clock: Arc<dyn LinkClock>,
     handle: PluginHandle,
+    resume: Rc<ResumeReport>,
 ) {
     let listener = handle.clone();
-    tui.app
-        .on_message(move |_, _: &Refresh| listener.state().refresh());
+    let weak = tui.weak();
+    tui.app.on_message(move |_, _: &Refresh| {
+        listener.state().refresh();
+        // A settled focus can name the Mac the session lives on.
+        if let Some(tui) = weak.upgrade() {
+            resume.sync(&tui.app, &tui.route());
+        }
+    });
     let weak = tui.weak();
     tui.app.on_message(move |_, message: &Dispatch| {
         let Some(tui) = weak.upgrade() else {

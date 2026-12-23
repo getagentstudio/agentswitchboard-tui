@@ -8,6 +8,7 @@
 mod approval_forms;
 mod approval_routes;
 mod command_routes;
+mod execution_record;
 mod fd3_gateway_backend;
 mod fd3_http_client;
 mod fd3_mux_client;
@@ -20,7 +21,10 @@ mod projection_pages;
 mod projection_store_bridge;
 mod refusing_connectors;
 mod session_actions;
+mod session_catalog;
 mod session_events;
+mod session_execution;
+mod transcript_rows;
 
 #[cfg(test)]
 #[path = "route_backend_test.rs"]

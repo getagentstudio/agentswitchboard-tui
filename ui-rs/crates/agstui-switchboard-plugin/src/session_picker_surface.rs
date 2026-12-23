@@ -4,6 +4,7 @@ use crate::{
     plugin_state::PluginAction,
 };
 use agstui_driving_core::SessionListViewState;
+use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
     Setup,
     interact::{Event, Handled, LayerScope},
@@ -14,7 +15,7 @@ use std::{cell::RefCell, rc::Rc};
 pub const NAME: &str = "switchboard.sessions";
 
 fn display_text(raw: &str) -> String {
-    agstui_projection::SanitizedText::sanitize(raw)
+    SanitizedText::sanitize(raw)
         .as_str()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -22,9 +23,10 @@ fn display_text(raw: &str) -> String {
 }
 
 fn session_row(session: &agentstudio_gateway_contract::session_list_wire::ListedSession) -> String {
+    let short_id = |raw: &str| SanitizedText::short_id(raw).unwrap_or_default();
     let mut title = display_text(&session.title);
     if title.is_empty() {
-        title = display_text(&session.session_id).chars().take(8).collect();
+        title = short_id(&session.session_id);
     }
     let badge = session
         .endpoint
@@ -44,7 +46,7 @@ fn session_row(session: &agentstudio_gateway_contract::session_list_wire::Listed
         .as_deref()
         .map(display_text)
         .filter(|label| !label.is_empty())
-        .unwrap_or_else(|| display_text(&session.machine_id).chars().take(8).collect());
+        .unwrap_or_else(|| short_id(&session.machine_id));
     let state = match session.session_state.as_deref() {
         Some(state @ ("active" | "ended" | "detached")) => format!(" · {state}"),
         _ => String::new(),

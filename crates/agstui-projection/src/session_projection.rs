@@ -461,6 +461,7 @@ impl SessionProjection {
     }
 
     fn apply_event(&mut self, event: TranscriptEvent) -> Result<ObservationDelta, PublishError> {
+        let mut ended_outcome = None;
         match event {
             TranscriptEvent::TitleChanged { title } => {
                 self.title = Some(title);
@@ -489,7 +490,10 @@ impl SessionProjection {
                 self.running_turn_id = None;
             }
             TranscriptEvent::TurnStarted { turn_id, .. } => self.running_turn_id = Some(turn_id),
-            TranscriptEvent::TurnEnded { .. } => self.running_turn_id = None,
+            TranscriptEvent::TurnEnded { outcome, .. } => {
+                self.running_turn_id = None;
+                ended_outcome = Some(outcome);
+            }
             TranscriptEvent::ResyncRequired { .. } => return Ok(self.resync("resync required")),
             TranscriptEvent::ReceiptStep
             | TranscriptEvent::ItemStarted { .. }
@@ -536,6 +540,7 @@ impl SessionProjection {
         }
         Ok(ObservationDelta::RunningTurnChanged {
             running_turn_id: self.running_turn_id.clone(),
+            ended_outcome,
         })
     }
 
