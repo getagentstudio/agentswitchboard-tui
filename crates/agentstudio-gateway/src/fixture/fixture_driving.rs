@@ -374,6 +374,10 @@ impl FixtureSessionSource {
             }
             (_, "renameSession") => self.rename_fixture(action)?,
             #[cfg(any(test, feature = "fixture-gateway"))]
+            (_, "compactSession") if self.daily_turn_running()? => {
+                self.refuse_fixture("turnRunning")?
+            }
+            #[cfg(any(test, feature = "fixture-gateway"))]
             (_, "compactSession") => {
                 let cursor =
                     self.append_message(TranscriptItemKind::Notice, "Session compacted")?;

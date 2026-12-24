@@ -25,6 +25,31 @@ fn command(lifecycle: Life) -> TrackedCommand {
 }
 
 #[test]
+fn compact_status_keeps_the_recorded_refusal_ahead_of_running_state() {
+    for (reason, expected) in [
+        ("forkUnsupported", "Refused: forkUnsupported"),
+        ("turnRunning", "Refused: turnRunning"),
+        ("\x1b[31m   ", "Refused"),
+        (
+            "abcdefghijklmnopqrstuvwxyz",
+            "Refused: abcdefghijklmnopqrstuvwx",
+        ),
+    ] {
+        let mut last = command(Life::Wire(Outcome::OnRecord { receipt: 3 }));
+        last.router_reply = Some(json!({"ending":{"kind":"refused","reason":reason}}));
+        let mut session = active();
+        session.running_turn_id = Some("turn".into());
+        session.commands.push(last);
+        let fixture = Fixture::new(ScreenSnapshot {
+            active: Some(session),
+            ..Default::default()
+        });
+        let view = fixture.view("switchboard.status", (48, 24));
+        assert_eq!(crate::fixture::text(&view), expected);
+    }
+}
+
+#[test]
 fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
     for (life, wide, narrow, poll) in [
         (Life::Submitting, "Sending…", "Sending", false),

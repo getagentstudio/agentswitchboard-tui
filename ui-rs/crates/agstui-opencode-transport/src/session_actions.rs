@@ -82,6 +82,16 @@ fn invalid() -> Response {
 fn unconfirmed() -> Response {
     refusal(409, "command not confirmed")
 }
+
+fn action_refusal(route: ActionRoute<'_>, reason: &str) -> Response {
+    // The generated fork client discards the body for 409. It declares 400.
+    if matches!(route, ActionRoute::Fork) {
+        let safe = SanitizedText::sanitize(reason);
+        return json_response(400, json!({"error":safe.as_str(),"message":safe.as_str()}));
+    }
+    conflict(reason)
+}
+
 fn conflict(reason: &str) -> Response {
     let safe = SanitizedText::sanitize(reason);
     json_response(
@@ -239,7 +249,7 @@ fn parse_action(
                         .find(|m| m.stable_id == stable)
                         .and_then(|m| m.items.first())
                     else {
-                        return Err(conflict("Unknown fork point"));
+                        return Err(action_refusal(route, "Unknown fork point"));
                     };
                     json!({"kind":"forkSession","cutItemId":item_id})
                 }
@@ -303,11 +313,11 @@ impl SwitchboardTransport {
                 return Err(refusal(403, "attachment revoked"));
             }
             if a.projection.needs_fresh_cut() {
-                return Err(conflict("Refresh session first"));
+                return Err(action_refusal(route, "Refresh session first"));
             }
             let target = a.target.clone();
             if state.archived.contains(&target) && !matches!(route, ActionRoute::CloseSideChat(_)) {
-                return Err(conflict("Archived session is read-only"));
+                return Err(action_refusal(route, "Archived session is read-only"));
             }
             let (action, expected) = parse_action(route, body, &a.projection)?;
             let wire = json!({"requestId":command_id,"expiresAtMs":self.clock.now_unix_ms().saturating_add(60_000),"action":action});
@@ -412,7 +422,8 @@ impl SwitchboardTransport {
                     json!({"data":{"sideChatId":thread,"answer":SanitizedText::sanitize(answer).as_str()}}),
                 ))
             }
-            Some("refused") => Err(conflict(
+            Some("refused") => Err(action_refusal(
+                route,
                 match ending.get("reason").and_then(Value::as_str) {
                     Some("forkUnsupported") => "ForkUnsupported",
                     Some("compactUnsupported") => "CompactUnsupported",

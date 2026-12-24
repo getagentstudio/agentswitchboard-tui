@@ -13,6 +13,47 @@ use crate::session::session_source::{
 use super::fixture_session;
 
 #[tokio::test]
+async fn daily_compaction_refuses_a_running_turn_without_publishing_a_notice_then_succeeds_idle() {
+    use agentstudio_gateway_contract::observation_records::{TranscriptEvent, TranscriptItemKind};
+
+    let source = Arc::new(FixtureSessionSource::from_records(1, vec![]));
+    source.enable_daily_driving();
+    submit(
+        &source,
+        1,
+        json!({"kind":"autoPrompt","parts":[{"kind":"text","text":"start"}]}),
+    )
+    .await;
+    let before = source.snapshot().unwrap().1.len();
+    let compact = json!({"kind":"compactSession"});
+
+    let refused = submit(&source, 2, compact.clone()).await;
+    assert_eq!(refused["kind"], "refused");
+    assert_eq!(refused["reason"], "turnRunning");
+    let (_, records) = source.snapshot().unwrap();
+    assert_eq!(records.len(), before + 1);
+    assert!(matches!(
+        records[before].event,
+        TranscriptEvent::ReceiptStep
+    ));
+
+    submit(&source, 3, json!({"kind":"closeSession"})).await;
+    let accepted = submit(&source, 4, compact).await;
+    assert_eq!(accepted["kind"], "compactionStarted");
+    let (_, records) = source.snapshot().unwrap();
+    let notices = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            TranscriptEvent::ItemStarted { item } if item.kind == TranscriptItemKind::Notice => {
+                item.text.as_deref()
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(notices, ["Session compacted"]);
+}
+
+#[tokio::test]
 async fn held_side_chat_leaves_main_commands_live_until_a_separate_release_signal() {
     use futures_util::FutureExt;
     let source = Arc::new(FixtureSessionSource::default());

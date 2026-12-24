@@ -90,9 +90,6 @@ fn command_label(command: &TrackedCommand, running: bool, compact: bool) -> Stri
             .and_then(|value| value.get("ending"));
         let kind = ending.and_then(|value| value.get("kind")?.as_str());
         if kind == Some("refused") {
-            if compact {
-                return "Refused".into();
-            }
             let reason = ending
                 .and_then(|value| value.get("reason")?.as_str())
                 .unwrap_or_default();
@@ -105,7 +102,11 @@ fn command_label(command: &TrackedCommand, running: bool, compact: bool) -> Stri
             return if reason.is_empty() {
                 "Refused".into()
             } else {
-                format!("Refused: {}", reason.chars().take(40).collect::<String>())
+                let limit = if compact { 24 } else { 40 };
+                format!(
+                    "Refused: {}",
+                    reason.chars().take(limit).collect::<String>()
+                )
             };
         }
         if running {

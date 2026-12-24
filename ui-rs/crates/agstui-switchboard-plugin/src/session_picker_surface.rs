@@ -49,7 +49,7 @@ fn session_row(session: &agentstudio_gateway_contract::session_list_wire::Listed
         .filter(|label| !label.is_empty())
         .unwrap_or_else(|| short_id(&session.machine_id));
     let state = match session.session_state.as_deref() {
-        Some(state @ ("active" | "ended" | "detached")) => format!(" · {state}"),
+        Some(state @ ("active" | "detached")) => format!(" · {state}"),
         _ => String::new(),
     };
     format!("{title}{badge}  {machine}{state}")
@@ -175,10 +175,16 @@ impl Picker {
                         let active = self.cursor.position == index;
                         let marker = if active { ">" } else { " " };
                         let name = session_row(session);
+                        let suffix = if session.session_state.as_deref() == Some("ended") {
+                            " · ended"
+                        } else {
+                            ""
+                        };
                         rows.push(
-                            grid.row(
+                            grid.row_with_suffix(
                                 format!("session-{generation}-{index}"),
                                 &format!("{marker} {name}"),
+                                suffix,
                                 active,
                             )
                             .on_click(

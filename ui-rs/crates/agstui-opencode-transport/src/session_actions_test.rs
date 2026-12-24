@@ -131,7 +131,7 @@ async fn rename_and_fork_only_publish_confirmed_results() {
     )
     .await;
     let (status, reply) = action(&t, "POST", "/fork", json!({"cut_item_id":"user-item"})).await;
-    assert_eq!(status, 409);
+    assert_eq!(status, 400);
     assert_eq!(reply["error"], "ForkUnsupported");
     assert_eq!(
         b.commands.lock().unwrap()[0].request["action"]["cutItemId"],
@@ -147,6 +147,25 @@ async fn rename_and_fork_only_publish_confirmed_results() {
     assert_eq!(reply["data"]["id"], "ses_1");
     assert!(t.open_session("ses_1").await);
     assert!(t.with_projection(|_| ()).is_none());
+}
+
+#[tokio::test]
+async fn native_fork_refusal_displays_the_declared_reason() {
+    let (transport, _) = ready(
+        "forkSession",
+        json!({"kind":"refused","reason":"forkUnsupported"}),
+    )
+    .await;
+    let client = Client::with_transport("http://switchboard.invalid", Arc::new(transport)).unwrap();
+    let error = client
+        .session_fork(&adapter_api::generated::SessionForkInput {
+            session_id: "ses_demo".into(),
+            before: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("ForkUnsupported"), "{error}");
+    assert_eq!(error.declared().unwrap().status, 400);
 }
 
 fn observation(sequence: u64, event: TranscriptEvent) -> SessionObservation {

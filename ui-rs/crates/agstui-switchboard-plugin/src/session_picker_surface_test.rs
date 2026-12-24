@@ -7,6 +7,52 @@ use agentstudio_gateway_contract::session_list_wire::ListedSession;
 use agstui_driving_core::SessionListViewState;
 
 #[test]
+fn archived_rows_keep_ended_visible_before_long_metadata_at_narrow_widths() {
+    let sessions = ["Daily fixture".to_owned(), "Very long title ".repeat(8)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, title)| ListedSession {
+            session_id: format!("ses_{index}"),
+            machine_id: "m".into(),
+            title,
+            session_state: Some("ended".into()),
+            registered_at_ms: None,
+            machine_label: Some("long machine ".repeat(8)),
+            endpoint: Some(crate::fixture::active().target.endpoint),
+            workspace_id: None,
+        })
+        .collect();
+    let fixture = Fixture::new(ScreenSnapshot {
+        sessions: SessionListViewState::Loaded {
+            generation: 1,
+            sessions,
+            partial: false,
+            workspace_filter_applied: None,
+        },
+        ..Default::default()
+    });
+    fixture.key(NAME, "a");
+    for width in [44, 48, 50] {
+        let view = fixture.view(NAME, (width, 24));
+        let rows: Vec<_> = view
+            .children()
+            .iter()
+            .filter(|row| row.id().is_some_and(|id| id.starts_with("session-")))
+            .map(text)
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows[0].contains("Daily fixture") && rows[0].contains("· ended"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[1].contains("Very long") && rows[1].contains("· ended"),
+            "{rows:?}"
+        );
+    }
+}
+
+#[test]
 fn archived_toggle_filters_the_action_target_and_handles_an_empty_active_list() {
     let sessions = ["old", "live"].map(|id| ListedSession {
         session_id: id.into(),

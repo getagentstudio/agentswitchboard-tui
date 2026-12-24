@@ -89,6 +89,14 @@ impl FixtureSessionSource {
         Ok(self.daily()?.is_some())
     }
 
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    pub(super) fn daily_turn_running(&self) -> Result<bool, SessionSourceError> {
+        Ok(self
+            .daily()?
+            .as_ref()
+            .is_some_and(|session| session.turn.is_some()))
+    }
+
     pub(super) fn publish_queue(&self) -> Result<Cursor, SessionSourceError> {
         let paused = self.daily()?.as_ref().and_then(|s| s.pause);
         let waiting = self
