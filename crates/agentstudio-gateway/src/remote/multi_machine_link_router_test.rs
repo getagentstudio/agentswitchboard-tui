@@ -13,6 +13,7 @@ use central_link_protocol::person_link_rpc::PersonSessionSummary;
 use futures_util::FutureExt as _;
 use hegel::{TestCase, generators as gs};
 use std::{cell::RefCell, rc::Rc};
+use tokio::sync::oneshot;
 
 /// Three machines in scope. The last index is a machine no scope names.
 const MACHINES: [&str; 4] = [
@@ -75,11 +76,25 @@ pub(super) fn listed_on(machines: &[usize]) -> ReplaceableLinkSessions {
     addresses
 }
 
+/// How a link answers a switch that reached it.
+#[derive(Clone, Copy, Debug, Default)]
+enum SwitchAnswer {
+    #[default]
+    Accepts,
+    Denied,
+    Unavailable,
+    /// It already took this newer switch.
+    IsPast(u64),
+}
+
 /// One machine's link, recording what reached it.
 #[derive(Default)]
 struct RecordingLink {
     calls: Mutex<Vec<(&'static str, EndpointRef)>>,
     takes_structured_bodies: bool,
+    switch_answer: Mutex<SwitchAnswer>,
+    /// While set, the next switch answers only once the sender fires.
+    held_switch: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 impl RecordingLink {
@@ -151,10 +166,22 @@ impl SessionSource for RecordingLink {
         switch_number: u64,
     ) -> Result<SessionFocusResult, SessionSourceError> {
         self.record("switch focus", target.endpoint);
-        Ok(SessionFocusResult {
-            accepted: true,
-            current_switch_number: switch_number,
-        })
+        let held = self.held_switch.lock().unwrap().take();
+        if let Some(held) = held {
+            held.await.unwrap();
+        }
+        match *self.switch_answer.lock().unwrap() {
+            SwitchAnswer::Accepts => Ok(SessionFocusResult {
+                accepted: true,
+                current_switch_number: switch_number,
+            }),
+            SwitchAnswer::Denied => Err(SessionSourceError::Denied),
+            SwitchAnswer::Unavailable => Err(SessionSourceError::Unavailable),
+            SwitchAnswer::IsPast(current_switch_number) => Ok(SessionFocusResult {
+                accepted: false,
+                current_switch_number,
+            }),
+        }
     }
 }
 
@@ -251,6 +278,8 @@ struct RouterMachine {
     /// Each machine's link as installed now. Machine 2 is in scope and never listed.
     links: [Option<Arc<RecordingLink>>; 4],
     newest_switch: u64,
+    /// The newest number a link was sent and did not accept.
+    failed_after_sending: Option<u64>,
     marks: Rc<RefCell<Vec<&'static str>>>,
 }
 
@@ -324,6 +353,16 @@ impl RouterMachine {
         let machine = tc.draw(gs::integers::<usize>().max_value(3));
         let late = tc.draw(gs::integers::<u64>().max_value(2));
         let number = (self.newest_switch + 1).saturating_sub(late);
+        let answer = tc.draw(gs::sampled_from(vec![
+            SwitchAnswer::Accepts,
+            SwitchAnswer::Accepts,
+            SwitchAnswer::Denied,
+            SwitchAnswer::Unavailable,
+            SwitchAnswer::IsPast(self.newest_switch + 5),
+        ]));
+        if let Some(link) = &self.links[machine] {
+            *link.switch_answer.lock().unwrap() = answer;
+        }
 
         let outcome = switch(&self.router, machine, number);
 
@@ -340,8 +379,31 @@ impl RouterMachine {
             self.mark("switch not sent and not counted");
             return;
         }
+        if newer && !matches!(answer, SwitchAnswer::Accepts) {
+            self.failed_after_sending = Some(number);
+            let (expected, label) = match answer {
+                SwitchAnswer::Denied => (Err(Ended::Denied), "switch denied after it was sent"),
+                SwitchAnswer::Unavailable => (
+                    Err(Ended::Unavailable),
+                    "switch unavailable after it was sent",
+                ),
+                _ => (
+                    Ok(SessionFocusResult {
+                        accepted: false,
+                        current_switch_number: self.newest_switch + 5,
+                    }),
+                    "switch refused by its machine",
+                ),
+            };
+            assert_eq!(outcome, expected);
+            self.mark(label);
+            return;
+        }
         if newer {
             self.newest_switch = number;
+            if self.failed_after_sending.take() == Some(number) {
+                self.mark("the number that failed after sending was accepted on a retry");
+            }
         }
         assert_eq!(
             outcome,
@@ -368,6 +430,10 @@ fn every_call_reaches_the_machine_that_owns_its_session_and_no_other() {
         "switch not sent and not counted",
         "newest switch taken",
         "late switch refused",
+        "switch denied after it was sent",
+        "switch unavailable after it was sent",
+        "switch refused by its machine",
+        "the number that failed after sending was accepted on a retry",
     ]);
     hegel::Hegel::new(|tc| {
         let marks = Rc::new(RefCell::new(Vec::new()));
@@ -375,6 +441,7 @@ fn every_call_reaches_the_machine_that_owns_its_session_and_no_other() {
             router: MultiMachineLinkRouter::new(scope(), listed_on(&[0, 1])),
             links: Default::default(),
             newest_switch: 0,
+            failed_after_sending: None,
             marks: marks.clone(),
         };
         hegel::stateful::machine(machine).steps(30).run(tc);
@@ -387,15 +454,64 @@ fn every_call_reaches_the_machine_that_owns_its_session_and_no_other() {
     reach.assert_all_reached();
 }
 
-/// The screen moved from machine 0 to machine 1; machine 0 alone would take the late switch.
-#[test]
-fn a_late_switch_is_refused_even_by_a_machine_that_never_saw_the_newer_one() {
+fn two_machines() -> (Router, [Arc<RecordingLink>; 2]) {
     let router = MultiMachineLinkRouter::new(scope(), listed_on(&[0, 1]));
     let links = [0, 1].map(|machine| {
         let link = Arc::new(RecordingLink::default());
         router.install_link(machine_id(machine), link.clone());
         link
     });
+    (router, links)
+}
+
+const fn switched(accepted: bool, current_switch_number: u64) -> SessionFocusResult {
+    SessionFocusResult {
+        accepted,
+        current_switch_number,
+    }
+}
+
+/// Machine 1's link takes the switch and fails: the screen is still on machine 0, and the
+/// number is free for it.
+#[test]
+fn a_switch_that_failed_after_it_was_sent_leaves_its_number_to_another_machine() {
+    for (answer, seen) in [
+        (SwitchAnswer::Denied, Ended::Denied),
+        (SwitchAnswer::Unavailable, Ended::Unavailable),
+    ] {
+        let (router, links) = two_machines();
+        assert_eq!(switch(&router, 0, 1), Ok(switched(true, 1)));
+        *links[1].switch_answer.lock().unwrap() = answer;
+
+        assert_eq!(switch(&router, 1, 2), Err(seen));
+
+        assert_eq!(links[1].taken(), [("switch focus", endpoint(1))]);
+        assert_eq!(switch(&router, 0, 2), Ok(switched(true, 2)), "{answer:?}");
+    }
+}
+
+#[test]
+fn a_switch_answered_after_a_newer_one_was_accepted_is_late_and_rolls_nothing_back() {
+    let (router, links) = two_machines();
+    assert_eq!(switch(&router, 0, 1), Ok(switched(true, 1)));
+    let (release, held) = oneshot::channel();
+    *links[1].held_switch.lock().unwrap() = Some(held);
+    let mut older = std::pin::pin!(router.switch_focus(shared_session(1), 2));
+    assert!(older.as_mut().now_or_never().is_none());
+    assert_eq!(links[1].taken(), [("switch focus", endpoint(1))]);
+    assert_eq!(switch(&router, 0, 3), Ok(switched(true, 3)));
+
+    release.send(()).unwrap();
+    let older = older.now_or_never().expect("the switch was released");
+
+    assert_eq!(older.unwrap(), switched(false, 3));
+    assert_eq!(switch(&router, 0, 2), Ok(switched(false, 3)));
+}
+
+/// The screen moved from machine 0 to machine 1; machine 0 alone would take the late switch.
+#[test]
+fn a_late_switch_is_refused_even_by_a_machine_that_never_saw_the_newer_one() {
+    let (router, links) = two_machines();
     assert!(switch(&router, 0, 1).unwrap().accepted);
     assert!(switch(&router, 1, 2).unwrap().accepted);
     links[0].taken();

@@ -1,6 +1,7 @@
 use super::*;
 use crate::remote_broker_launch::evaluate_broker_reload;
 use crate::remote_reload_loop::ServedIdentity;
+use agentstudio_gateway_core::ports::diagnostic_sink::NoopDiagnosticSink;
 use agentstudio_link_quiche::ManualLinkClock;
 use agentstudio_router_broker::peer_transport::FixtureUidAuthenticator;
 use std::collections::VecDeque;
@@ -272,6 +273,7 @@ async fn a_stop_ends_the_wait_for_a_router_and_a_reload_does_not() {
         Arc::new(ManualLinkClock::at_unix_ms(START_MS)),
         Arc::new(FixtureUidAuthenticator),
         ScriptedSignals(&mut signals),
+        Arc::new(NoopDiagnosticSink),
     )
     .await
     .unwrap();

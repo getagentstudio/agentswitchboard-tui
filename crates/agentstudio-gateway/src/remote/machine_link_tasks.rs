@@ -1,0 +1,274 @@
+//! One machine's link as the desktop runs it: its first introduced dial and ticket answer,
+//! then the tasks that hand on its outputs, dial it again and keep its ticket fresh.
+use super::central_person_link::PersonLinkError;
+use super::gateway_link_reconnector::{
+    LinkLifecycleEvent, ReconnectPorts, ReconnectTicketSource, TICKET_ANSWER_LIMIT,
+    run_link_reconnector,
+};
+use super::link_session_addresses::LinkSessionAddresses;
+use super::link_session_source::LinkSessionSource;
+use super::person_link_ticket_refresh::{TicketScope, keep_ticket_fresh};
+use crate::desktop_link_dialer::{QuicheLinkDialer, QuichePeerDirectoryAdapter};
+use agentstudio_gateway_core::ports::{
+    central_endpoint::CentralEndpointTarget,
+    diagnostic_sink::DiagnosticSink,
+    link_dialer::{LinkDialError, LinkDialer},
+};
+use agentstudio_gateway_core::remote::central_person_link::CentralPersonLinkClient;
+use agentstudio_link_quiche::{
+    GatewayCommand, GatewayHandle, GatewayOutput, GatewayOutputs, LinkClock, NegativeControls,
+};
+use agentstudio_link_wire::{ConnectionNumber, WorkspaceTicketBytes};
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot, watch};
+use workspace_capability_ticket::MachineId;
+
+const HANDOFF_QUEUE_CAPACITY: usize = 64;
+
+/// A spawned task, stopped when its owner lets go of it.
+pub(crate) struct OwnedTask(pub(crate) tokio::task::JoinHandle<()>);
+
+impl Drop for OwnedTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Why a machine's link did not open.
+#[derive(Debug, thiserror::Error)]
+pub enum MachineLinkRefusal {
+    #[error("the machine id is not one a ticket names")]
+    MachineId,
+    #[error("Central issued no workspace ticket: {0}")]
+    NoTicket(#[from] PersonLinkError),
+    #[error(transparent)]
+    Dial(#[from] LinkDialError),
+    #[error("the daemon refused the workspace ticket")]
+    TicketRefused,
+    #[error("the daemon never answered the workspace ticket")]
+    TicketUnanswered,
+}
+
+/// The daemon's first answer to the presented ticket.
+enum TicketAnswer {
+    Accepted,
+    Refused(String),
+}
+
+/// Leaves the link's connection when dropped: its transport task would keep it open.
+pub(crate) struct OpenConnection(GatewayHandle);
+
+impl Drop for OpenConnection {
+    fn drop(&mut self) {
+        self.0.send(GatewayCommand::AbandonConnection);
+    }
+}
+
+/// A machine's link whose daemon proved its identity and accepted the ticket.
+pub(crate) struct OpenedMachineLink {
+    pub(crate) gateway: GatewayHandle,
+    /// The connection admitting reads and commands.
+    pub(crate) connection: ConnectionNumber,
+    pub(crate) outputs: mpsc::Receiver<GatewayOutput>,
+    pub(crate) redial: MachineRedial,
+    /// Before the connection, so leaving that is not told as a loss.
+    pub(crate) handoff: OwnedTask,
+    pub(crate) open_connection: OpenConnection,
+}
+
+/// What the reconnector takes over once the link is open.
+pub(crate) struct MachineRedial {
+    machine_id: MachineId,
+    connection: ConnectionNumber,
+    dialer: Arc<QuicheLinkDialer>,
+    clock: Arc<dyn LinkClock>,
+    lifecycle: mpsc::UnboundedReceiver<LinkLifecycleEvent>,
+}
+
+/// Dials `machine_id` by its record in `directory` and waits for its daemon to accept `ticket`.
+pub(crate) async fn open_machine_link(
+    machine_id: MachineId,
+    ticket: WorkspaceTicketBytes,
+    directory: QuichePeerDirectoryAdapter,
+    clock: Arc<dyn LinkClock>,
+) -> Result<OpenedMachineLink, MachineLinkRefusal> {
+    let (gateway, link_outputs) = GatewayHandle::new(clock.clone(), NegativeControls::none());
+    let open_connection = OpenConnection(gateway.clone());
+    let (first_answer, answered) = oneshot::channel();
+    let (to_source, outputs) = mpsc::channel(HANDOFF_QUEUE_CAPACITY);
+    let (events, lifecycle) = mpsc::unbounded_channel();
+    let handoff = OwnedTask(tokio::spawn(hand_on_outputs(
+        link_outputs,
+        to_source,
+        first_answer,
+        events,
+    )));
+    let dialer = Arc::new(QuicheLinkDialer {
+        gateway: gateway.clone(),
+        directory,
+    });
+    let connection = match dialer.dial_introduced(machine_id, ticket).await {
+        Ok(connection) => connection,
+        Err(error) => {
+            eprintln!("gateway-link-refused stage=dial reason={error}");
+            return Err(error.into());
+        }
+    };
+    let limit = clock.sleep_until(clock.now().after(TICKET_ANSWER_LIMIT));
+    let answer = tokio::select! {
+        answer = answered => answer.ok(),
+        () = limit => None,
+    };
+    match answer {
+        Some(TicketAnswer::Accepted) => {}
+        Some(TicketAnswer::Refused(reason)) => {
+            eprintln!("gateway-link-refused stage=ticket reason={reason}");
+            return Err(MachineLinkRefusal::TicketRefused);
+        }
+        None => {
+            eprintln!("gateway-link-refused stage=ticket reason=no-answer");
+            return Err(MachineLinkRefusal::TicketUnanswered);
+        }
+    }
+    Ok(OpenedMachineLink {
+        gateway,
+        connection,
+        outputs,
+        redial: MachineRedial {
+            machine_id,
+            connection,
+            dialer,
+            clock,
+            lifecycle,
+        },
+        handoff,
+        open_connection,
+    })
+}
+
+impl MachineRedial {
+    /// Dials again after each loss, with a new ticket from `tickets`. `wake` asks for one now;
+    /// the task ends once its sender is gone.
+    pub(crate) fn keep_connected<T: CentralEndpointTarget>(
+        self,
+        tickets: ReconnectTicketSource<T>,
+        diagnostics: Arc<dyn DiagnosticSink>,
+        wake: watch::Receiver<u64>,
+    ) -> OwnedTask {
+        OwnedTask(tokio::spawn(run_link_reconnector(
+            ReconnectPorts {
+                gateway: self.dialer,
+                clock: self.clock,
+                diagnostics,
+            },
+            self.machine_id,
+            tickets,
+            self.connection,
+            self.lifecycle,
+            wake,
+        )))
+    }
+}
+
+/// Presents a new ticket on `gateway`'s live connection before each one expires.
+pub(crate) fn keep_link_ticket_fresh<T: CentralEndpointTarget>(
+    gateway: GatewayHandle,
+    client: Arc<CentralPersonLinkClient<T>>,
+    diagnostics: Arc<dyn DiagnosticSink>,
+    clock: Arc<dyn LinkClock>,
+    scope: TicketScope,
+    first_expires_at_ms: u64,
+    refresh_now: mpsc::Receiver<()>,
+) -> OwnedTask {
+    OwnedTask(tokio::spawn(keep_ticket_fresh(
+        client,
+        diagnostics,
+        clock,
+        scope,
+        first_expires_at_ms,
+        refresh_now,
+        move |ticket| gateway.send(GatewayCommand::RefreshWorkspaceTicket(ticket)),
+    )))
+}
+
+/// The link's session source, reading and driving on `connection` from the start.
+pub(crate) fn link_session_source(
+    gateway: GatewayHandle,
+    connection: ConnectionNumber,
+    outputs: impl futures_util::Stream<Item = GatewayOutput> + Send + 'static,
+    addresses: Arc<dyn LinkSessionAddresses>,
+    clock: Arc<dyn LinkClock>,
+) -> LinkSessionSource {
+    LinkSessionSource::new(
+        Arc::new(move |command| gateway.send(command)),
+        outputs,
+        addresses,
+    )
+    .with_command_driving(clock, Some(connection))
+}
+
+/// Reads the link's outputs for as long as the link is held: names each link event on stderr,
+/// tells the launcher the daemon's first answer to the ticket, and hands every output on to
+/// the session source.
+async fn hand_on_outputs(
+    mut outputs: GatewayOutputs,
+    to_source: mpsc::Sender<GatewayOutput>,
+    first_answer: oneshot::Sender<TicketAnswer>,
+    events: mpsc::UnboundedSender<LinkLifecycleEvent>,
+) {
+    let mut first_answer = Some(first_answer);
+    while let Some(output) = outputs.recv().await {
+        let event = match &output {
+            GatewayOutput::WorkspaceTicketAccepted { connection, .. } => {
+                Some(LinkLifecycleEvent::TicketAccepted(*connection))
+            }
+            GatewayOutput::WorkspaceTicketRefused { connection, .. } => {
+                Some(LinkLifecycleEvent::TicketRefused(*connection))
+            }
+            // A reload during the handshake can retire the dial before it ever establishes.
+            GatewayOutput::IntroductionRefused { connection, .. }
+            | GatewayOutput::ConnectionLost { connection } => {
+                Some(LinkLifecycleEvent::ConnectionLost(*connection))
+            }
+            _ => None,
+        };
+        let answer = match &output {
+            GatewayOutput::WorkspaceTicketAccepted {
+                grant_generation, ..
+            } => {
+                eprintln!("gateway-link ticket-accepted grant_generation={grant_generation}");
+                Some(TicketAnswer::Accepted)
+            }
+            GatewayOutput::WorkspaceTicketRefused { reason, .. } => {
+                eprintln!("gateway-link ticket-refused reason={reason:?}");
+                Some(TicketAnswer::Refused(format!("{reason:?}")))
+            }
+            GatewayOutput::ConnectionLost { .. } => {
+                eprintln!("gateway-link connection-lost");
+                Some(TicketAnswer::Refused("connection-lost".to_owned()))
+            }
+            GatewayOutput::PeerIdentityNotCurrent { reason, .. } => {
+                eprintln!("gateway-link peer-identity-not-current reason={reason:?}");
+                Some(TicketAnswer::Refused(
+                    "peer-identity-not-current".to_owned(),
+                ))
+            }
+            GatewayOutput::IntroductionRefused { refusal, .. } => {
+                eprintln!("gateway-link introduction-refused reason={refusal:?}");
+                Some(TicketAnswer::Refused("introduction-refused".to_owned()))
+            }
+            _ => None,
+        };
+        if let Some(answer) = answer
+            && let Some(waiting) = first_answer.take()
+        {
+            let _ = waiting.send(answer);
+        }
+        if to_source.send(output).await.is_err() {
+            return;
+        }
+        if let Some(event) = event {
+            let _ = events.send(event);
+        }
+    }
+}

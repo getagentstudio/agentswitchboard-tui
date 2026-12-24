@@ -13,7 +13,7 @@ use agentstudio_gateway_contract::{
     session_focus_wire::SessionFocusResult,
 };
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use tokio_util::sync::CancellationToken;
 use workspace_ids::MachineId;
 
@@ -23,7 +23,7 @@ pub struct MultiMachineLinkRouter<S = LinkSessionSource> {
     scope: Arc<GatewayScope>,
     addresses: ReplaceableLinkSessions,
     links: Arc<RwLock<BTreeMap<MachineId, Arc<S>>>>,
-    /// The newest switch taken on any machine: the screen counts its switches once (R10).
+    /// The newest switch any machine accepted: the screen counts its switches once (R10).
     newest_switch: Arc<Mutex<u64>>,
 }
 
@@ -82,17 +82,14 @@ impl<S: SessionSource> MultiMachineLinkRouter<S> {
         self.link_of_machine(&machine_id)
     }
 
-    /// Takes `switch_number` if it is the newest; otherwise answers the one that is.
-    fn take_switch(&self, switch_number: u64) -> Result<(), u64> {
-        let mut newest = self
-            .newest_switch
+    pub(super) fn addresses(&self) -> &ReplaceableLinkSessions {
+        &self.addresses
+    }
+
+    fn newest_switch(&self) -> MutexGuard<'_, u64> {
+        self.newest_switch
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if switch_number <= *newest {
-            return Err(*newest);
-        }
-        *newest = switch_number;
-        Ok(())
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -155,26 +152,49 @@ impl<S: SessionSource> SessionSource for MultiMachineLinkRouter<S> {
     }
 
     /// A machine only knows the switches it was sent, so a late one is refused here, before
-    /// its machine could take it. A switch that cannot be sent takes no number.
+    /// its machine could take it. Only a switch its machine accepted takes a number, so one
+    /// that failed can be tried again; one answered after a newer was accepted is late.
     async fn switch_focus(
         &self,
         target: SessionRef,
         switch_number: u64,
     ) -> Result<SessionFocusResult, SessionSourceError> {
         let link = self.link_of_session(&target)?;
-        if let Err(current_switch_number) = self.take_switch(switch_number) {
-            return Ok(SessionFocusResult {
-                accepted: false,
-                current_switch_number,
-            });
+        let refused = |current_switch_number| SessionFocusResult {
+            accepted: false,
+            current_switch_number,
+        };
+        let current = *self.newest_switch();
+        if switch_number <= current {
+            return Ok(refused(current));
         }
-        link.switch_focus(target, switch_number).await
+        let reply = link.switch_focus(target, switch_number).await?;
+        let mut newest = self.newest_switch();
+        if !reply.accepted {
+            return Ok(refused((*newest).max(reply.current_switch_number)));
+        }
+        if switch_number <= *newest {
+            return Ok(refused(*newest));
+        }
+        *newest = switch_number;
+        Ok(SessionFocusResult {
+            accepted: true,
+            current_switch_number: switch_number,
+        })
     }
 }
 
 #[cfg(test)]
 #[path = "multi_machine_link_router_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "loopback_macs_test.rs"]
+mod loopback_macs;
+
+#[cfg(test)]
+#[path = "loopback_ticket_desk_test.rs"]
+mod loopback_ticket_desk;
 
 #[cfg(test)]
 #[path = "multi_machine_loopback_test.rs"]

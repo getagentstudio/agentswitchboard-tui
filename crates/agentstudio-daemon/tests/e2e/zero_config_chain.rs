@@ -14,6 +14,7 @@ use std::time::Duration;
 use agentstudio_daemon::broker_peer_registration::DaemonPeerRegistrationClient;
 use agentstudio_daemon::daemon_auto_launch::{DaemonLaunchSource, parse_daemon_arguments};
 use agentstudio_daemon::daemon_bridge_server::{DaemonBridgeServer, RegisteredDaemonConfig};
+use agentstudio_gateway::desktop_diagnostics::{DiagnosticSink, GatewayDiagnostic};
 use agentstudio_gateway::desktop_lifecycle::{LifecycleEvent, LifecycleSignal};
 use agentstudio_gateway::gateway_auto_launch::{parse_auto_arguments, run_auto_launch};
 use agentstudio_link_quiche::{
@@ -53,6 +54,37 @@ struct TestSignals(mpsc::UnboundedReceiver<LifecycleEvent>);
 impl LifecycleSignal for TestSignals {
     async fn next(&mut self) -> LifecycleEvent {
         self.0.recv().await.unwrap_or(LifecycleEvent::Stop)
+    }
+}
+
+/// Hands the story each event the gateway tells.
+struct ToldEvents(mpsc::UnboundedSender<GatewayDiagnostic>);
+
+impl DiagnosticSink for ToldEvents {
+    fn emit(&self, event: GatewayDiagnostic) {
+        // The story may be over while the gateway stops.
+        let _ = self.0.send(event);
+    }
+}
+
+/// The two ends a story drives a running gateway by.
+struct GatewayControls {
+    signals: mpsc::UnboundedSender<LifecycleEvent>,
+    told: mpsc::UnboundedReceiver<GatewayDiagnostic>,
+}
+
+impl GatewayControls {
+    fn send(&self, event: LifecycleEvent) {
+        self.signals.send(event).unwrap();
+    }
+
+    /// Why the next refused reload was refused. Events of other kinds are passed over.
+    async fn next_reload_refusal(&mut self) -> String {
+        loop {
+            if let GatewayDiagnostic::ReloadRefused(reason) = self.told.recv().await.unwrap() {
+                return reason;
+            }
+        }
     }
 }
 
@@ -255,9 +287,10 @@ impl EnrolledMac {
 
     /// Runs both binaries' automatic launches, then `story` once the gateway serves its
     /// socket. The story ends the gateway with `Stop`, which must end it cleanly.
-    async fn while_serving(&self, story: impl AsyncFnOnce(mpsc::UnboundedSender<LifecycleEvent>)) {
+    async fn while_serving(&self, story: impl AsyncFnOnce(GatewayControls)) {
         let (authority_out, authority) = tokio::sync::oneshot::channel::<DaemonAuthority>();
         let (signals, received) = mpsc::unbounded_channel();
+        let (tell, told) = mpsc::unbounded_channel();
         let gateway_and_story = async {
             let authority = authority.await.unwrap();
             let mut changed = authority.subscribe();
@@ -273,13 +306,14 @@ impl EnrolledMac {
                 self.clock.clone(),
                 Arc::new(FixtureUidAuthenticator),
                 TestSignals(received),
+                Arc::new(ToldEvents(tell)),
             );
             // The gateway asks for its first list only once its socket is bound.
             let (listing, release) = self.feeds.hold_next_list();
             let screen = async {
                 listing.await.unwrap();
                 release.send(()).unwrap();
-                story(signals).await;
+                story(GatewayControls { signals, told }).await;
             };
             let (served, ()) = tokio::join!(gateway, screen);
             served.unwrap();
@@ -308,7 +342,7 @@ fn forty() -> Value {
 #[tokio::test]
 async fn an_enrolled_mac_serves_list_page_search_and_prompt_with_no_config_file() {
     let mac = EnrolledMac::start().await;
-    mac.while_serving(async |signals| {
+    mac.while_serving(async |gateway| {
         let listed = mac.call("session_list", json!({})).await;
         let mut listed_sessions = listed["sessions"].as_array().unwrap().iter();
         assert!(
@@ -371,7 +405,7 @@ async fn an_enrolled_mac_serves_list_page_search_and_prompt_with_no_config_file(
                 "gw.sock"
             ]
         );
-        signals.send(LifecycleEvent::Stop).unwrap();
+        gateway.send(LifecycleEvent::Stop);
     })
     .await;
     assert!(!mac.root.join("gw.sock").exists());
@@ -394,33 +428,43 @@ async fn next_ask(broker: &UnixListener) -> UnixStream {
 #[tokio::test]
 async fn a_reload_waiting_on_the_router_blocks_neither_reads_nor_a_stop_and_moves_nothing() {
     let mac = EnrolledMac::start().await;
-    mac.while_serving(async |signals| {
+    mac.while_serving(async |mut gateway| {
         assert_eq!(mac.page_kind().await, "ok");
         // From here the test answers at the broker's path. Open subscriptions stay as they are.
         let path = mac.root.join("broker/broker.sock");
         std::fs::rename(&path, mac.root.join("broker/moved.sock")).unwrap();
         let broker = private_socket(&path);
 
-        signals.send(LifecycleEvent::Reload).unwrap();
+        gateway.send(LifecycleEvent::Reload);
         let mut asker = next_ask(&broker).await;
         assert_eq!(mac.page_kind().await, "ok");
 
-        // Another Mac's enrollment changes nothing the gateway serves.
+        // Another Mac's enrollment, with its own Person-Link, changes nothing the gateway
+        // serves.
+        let organization = uuid_of(*mac.central.organization.as_bytes());
         let elsewhere = LocalEnrollmentReply::Described {
             machine_id: fresh_id(UTC_START_MS),
-            organization_id: uuid_of(*mac.central.organization.as_bytes()),
+            organization_id: organization,
             person_id: uuid_of(*mac.central.persons[0].as_bytes()),
             service_id: SERVICE.parse::<Uuid>().unwrap(),
             endpoint_ids: vec![ENDPOINT.to_owned()],
-            person_link_url: Some(mac.feeds.person_link_url(&mac.central)),
+            person_link_url: Some(format!(
+                "wss://elsewhere.invalid/v1/organizations/{organization}/ws/cli"
+            )),
         };
         write_control(&mut asker, &elsewhere).await.unwrap();
 
-        // The next ask starts only once the first reload was decided.
-        signals.send(LifecycleEvent::Reload).unwrap();
+        // Refused as another Mac's, before its Person-Link was looked at.
+        assert_eq!(
+            gateway.next_reload_refusal().await,
+            "the machine id changed"
+        );
+        assert_eq!(mac.page_kind().await, "ok");
+
+        gateway.send(LifecycleEvent::Reload);
         let _unanswered = next_ask(&broker).await;
         assert_eq!(mac.page_kind().await, "ok");
-        signals.send(LifecycleEvent::Stop).unwrap();
+        gateway.send(LifecycleEvent::Stop);
     })
     .await;
 }

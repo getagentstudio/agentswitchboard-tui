@@ -25,6 +25,7 @@ fn stderr_markers_retain_their_wire_spelling() {
         Event::TicketRefused("ticket".into()),
         Event::RefreshSent,
         Event::RefreshRefused("expired".into()),
+        Event::ReloadRefused("the machine id changed".into()),
     ];
     assert_eq!(
         events.map(marker),
@@ -39,7 +40,8 @@ fn stderr_markers_retain_their_wire_spelling() {
             "gateway-link reconnect-dial-refused reason=dial",
             "gateway-link reconnect-ticket-refused reason=ticket",
             "gateway-ticket-refresh-sent",
-            "gateway-ticket-refresh-refused reason=expired"
+            "gateway-ticket-refresh-refused reason=expired",
+            "gateway-reload-refused reason=the machine id changed"
         ]
     );
 }

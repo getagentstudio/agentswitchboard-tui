@@ -2,6 +2,7 @@
 use crate::remote::{
     broker_credential_provider::SignedRouterBrokerProvider,
     broker_peer_directory_feed::{BrokerPeerDirectoryFeed, wait_for_initial_peer},
+    machine_link_tasks::OwnedTask,
     person_link_settings::{PersonLinkSettings, PersonLinkUrl},
     remote_cli_config::{GatewayLinkMode, RouterBrokerGatewayConfig},
 };
@@ -11,15 +12,6 @@ use agentstudio_router_broker::peer_transport::{
 };
 use std::{io, sync::Arc};
 use workspace_capability_ticket::MachineId;
-
-/// A spawned task, stopped when the gateway ends.
-pub(crate) struct OwnedTask(pub(crate) tokio::task::JoinHandle<()>);
-
-impl Drop for OwnedTask {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum BrokerReloadRefusal {

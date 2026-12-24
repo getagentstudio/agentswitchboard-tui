@@ -57,10 +57,13 @@ The `fixture-broker` integration target exercises the gateway against private Un
 `gateway_auto_launch_test` covers the command line of a gateway with no config, what the
 Router's enrollment decides, each refused Person-Link, and what a reload may not change.
 `remote/multi_machine_link_router_test` checks routing over several machines against a model,
-with links that come and go. `remote/multi_machine_loopback_test` runs it for real: two daemons
-with their own keys and tickets on loopback QUIC behind one Unix socket, with concurrent reads,
-searches and prompts, switches across machines, and one machine going away. Both stay beside
-their owner because no public API binds a server for several machines yet.
+with links that come and go and links that fail a switch after it was sent.
+`remote/multi_machine_loopback_test` runs it for real: two daemons with their own keys on loopback
+QUIC, linked by one `MultiMachineLinkPool` behind one Unix socket. It covers concurrent reads,
+searches and prompts, switches across machines, one machine's ticket running out, one going away
+and coming back, one withdrawn, and a link replaced. `loopback_macs_test` holds the two Macs and
+`loopback_ticket_desk_test` each one's Central. All stay beside their owner because no public API
+binds a server for several machines yet.
 
 The Unix limits tests compare actual socket replies with in-process dispatch and drive
 header and body deadlines through the injected clock. Desktop transport tests check

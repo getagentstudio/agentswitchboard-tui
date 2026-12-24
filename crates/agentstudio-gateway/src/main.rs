@@ -11,6 +11,7 @@ use agentstudio_gateway::{
     unix_http::unix_gateway_server::GatewayServer,
 };
 use agentstudio_gateway::{
+    desktop_diagnostics::StderrDiagnosticSink,
     desktop_lifecycle::UnixSignalLifecycle,
     gateway_auto_launch::{parse_auto_arguments, run_auto_launch},
     remote_link_launch::run_remote_link,
@@ -199,7 +200,8 @@ async fn serve_gateway() -> Result<(), Box<dyn std::error::Error>> {
     let signals = UnixSignalLifecycle::install()?;
     // The process's one clock, made here and passed down.
     let clock = Arc::new(SystemLinkClock::starting_now());
-    run_auto_launch(auto, clock, broker_authenticator, signals).await
+    let diagnostics = Arc::new(StderrDiagnosticSink);
+    run_auto_launch(auto, clock, broker_authenticator, signals, diagnostics).await
 }
 
 #[cfg(feature = "fixture-gateway")]

@@ -4,15 +4,19 @@ use crate::{
     remote::{
         central_person_link::CentralPersonLinkClient,
         gateway_reconnect_plan::{PeerReloadAction, PeerReloadRefusal, evaluate_peer_reload},
+        machine_link_tasks::OwnedTask,
         person_link_settings::{PersonLinkUrl, PersonUpgradeCredentialProvider},
         remote_cli_config::{
             GatewayLinkMode, GatewayTicketSource, RemoteLinkConfigError, RemoteLinkLaunch,
             RouterBrokerGatewayConfig,
         },
     },
-    remote_broker_launch::{BrokerReloadRefusal, OwnedTask, evaluate_broker_reload},
+    remote_broker_launch::{BrokerReloadRefusal, evaluate_broker_reload},
 };
-use agentstudio_gateway_core::ports::peer_directory::PeerDirectoryPort;
+use agentstudio_gateway_core::ports::{
+    diagnostic_sink::{DiagnosticSink, GatewayDiagnostic},
+    peer_directory::PeerDirectoryPort,
+};
 use agentstudio_link_core::{FeedApplyRefusal, PeerIdentityRecord};
 use agentstudio_link_quiche::{GatewayCommand, GatewayHandle};
 use agentstudio_link_wire::WorkspaceTicketBytes;
@@ -216,6 +220,7 @@ pub(crate) struct RunningGateway {
     pub live_peer: ActivePeer,
     pub gateway: GatewayHandle,
     pub reconnect_wake: watch::Sender<u64>,
+    pub diagnostics: Arc<dyn DiagnosticSink>,
 }
 impl RunningGateway {
     pub async fn run_reload_loop<S: crate::session::session_source::SessionSource + 'static>(
@@ -230,6 +235,7 @@ impl RunningGateway {
             mut live_peer,
             gateway,
             reconnect_wake,
+            diagnostics,
         } = self;
         let stop = CancellationToken::new();
         let serving = server.serve(stop.clone());
@@ -253,7 +259,7 @@ impl RunningGateway {
                         }
                     };
                     if let Err(reason) = identity.check_unchanged(&next) {
-                        eprintln!("gateway-reload-refused reason={reason}");
+                        diagnostics.emit(GatewayDiagnostic::ReloadRefused(reason.to_owned()));
                         continue;
                     }
                     if let Err(refusal) = refresh.reload(

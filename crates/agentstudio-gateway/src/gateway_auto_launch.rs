@@ -17,6 +17,7 @@ use crate::{
     unix_http::create_private_directories,
 };
 use agentstudio_gateway_contract::session_contract::EndpointRef;
+use agentstudio_gateway_core::ports::diagnostic_sink::DiagnosticSink;
 use agentstudio_link_quiche::LinkClock;
 use agentstudio_router_broker::{
     enrollment_discovery::{
@@ -120,12 +121,13 @@ pub fn parse_auto_arguments(
 }
 
 /// Runs the gateway for this Mac's enrollment until `signals` stops it. The caller supplies
-/// the process's one clock and how a broker peer is trusted.
+/// the process's one clock, how a broker peer is trusted and where link events are told.
 pub async fn run_auto_launch(
     auto: GatewayAutoLaunch,
     clock: Arc<dyn LinkClock>,
     broker_authenticator: Arc<dyn LocalPeerAuthenticator>,
     mut signals: impl LifecycleSignal,
+    diagnostics: Arc<dyn DiagnosticSink>,
 ) -> Result<(), Box<dyn Error>> {
     let sockets = router_socket_paths(
         #[cfg(debug_assertions)]
@@ -159,7 +161,15 @@ pub async fn run_auto_launch(
         broker,
         clock: clock.clone(),
     };
-    serve_remote_link(launch, clock, broker_authenticator, config, signals).await
+    serve_remote_link(
+        launch,
+        clock,
+        broker_authenticator,
+        config,
+        signals,
+        diagnostics,
+    )
+    .await
 }
 
 /// A reload has nothing to compare while the gateway is still starting, so it is passed over.

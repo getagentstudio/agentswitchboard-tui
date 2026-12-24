@@ -15,7 +15,7 @@ pub mod unix_http;
 mod clock_tracker;
 pub mod desktop_central_transport;
 pub mod desktop_clock;
-mod desktop_diagnostics;
+pub mod desktop_diagnostics;
 pub mod desktop_lifecycle;
 mod desktop_link_dialer;
 mod remote_reload_loop;
