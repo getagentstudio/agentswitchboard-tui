@@ -14,24 +14,14 @@ fn exact_cross_repository_vectors() {
     parity::<AuthorityBrokerFrame>(include_bytes!("../tests/golden/seam2a-authority.json"));
     parity::<PeerDirectoryBrokerEvent>(include_bytes!("../tests/golden/seam2b-directory.json"));
     parity::<WorkspaceBindingBrokerEvent>(include_bytes!("../tests/golden/seam3a-bindings.json"));
-    parity::<BrokerOpeningRequest>(include_bytes!("../tests/golden/seam4-describe.json"));
-    parity::<LocalEnrollmentReply>(include_bytes!("../tests/golden/seam4-described.json"));
-    parity::<LocalEnrollmentReply>(include_bytes!("../tests/golden/seam4-refused.json"));
-}
-#[test]
-fn an_enrollment_without_a_central_target_omits_the_person_link() {
-    let mut described: serde_json::Value =
-        serde_json::from_slice(include_bytes!("../tests/golden/seam4-described.json")).unwrap();
-    described.as_object_mut().unwrap().remove("personLinkUrl");
-    let reply: LocalEnrollmentReply = serde_json::from_value(described.clone()).unwrap();
-    assert!(matches!(
-        &reply,
-        LocalEnrollmentReply::Described {
-            person_link_url: None,
-            ..
-        }
+    parity::<BrokerOpeningRequest>(include_bytes!(
+        "../tests/golden/seam4a-describe-enrollment.json"
     ));
-    assert_eq!(serde_json::to_value(reply).unwrap(), described);
+    parity::<LocalEnrollmentReply>(include_bytes!("../tests/golden/seam4b-described.json"));
+    parity::<LocalEnrollmentReply>(include_bytes!(
+        "../tests/golden/seam4b-described-without-central.json"
+    ));
+    parity::<LocalEnrollmentReply>(include_bytes!("../tests/golden/seam4b-refused.json"));
 }
 #[tokio::test]
 async fn invalid_lengths_end_the_frame_before_reading_the_payload() {
