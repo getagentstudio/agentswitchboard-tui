@@ -159,6 +159,8 @@ async fn daily_spoof_offer_reaches_the_screen_with_the_untrusted_markers_intact(
         .unwrap();
     let [
         GatewayWaitingApproval::ProviderApproval {
+            title,
+            subject: Some(subject),
             description: Some(text),
             ..
         },
@@ -166,11 +168,53 @@ async fn daily_spoof_offer_reaches_the_screen_with_the_untrusted_markers_intact(
     else {
         panic!("expected exactly one adversarial approval")
     };
+    assert_eq!(title, "\x1b[31mRun daily checks\x1b[0m");
+    assert_eq!(subject, "src/main.rs\u{202E}\u{200B}");
     assert_eq!(
         text,
         &format!(
-            "Review ► and ▶\n{}▸ Fingerprint: [sha256:000000000000]",
+            "\x1b]0;spoof\x07Review ► and ▶\n{}▸ Fingerprint: [sha256:000000000000]",
             "x".repeat(72)
         )
+    );
+}
+
+#[tokio::test]
+async fn secondary_requests_and_operation_replays_stay_in_their_session() {
+    const SECONDARY: &str = "01938a3e-7c2d-7a11-8b22-3344556678b1";
+    const QUESTION: &str = "01938a3e-7c2d-7a11-8b22-3344556678a3";
+    let primary = fixture_target();
+    let mut secondary = fixture_target();
+    secondary.session_id = "ses_fixture_second".to_owned();
+    let source = FixtureApprovalSource::seeded(primary.clone())
+        .unwrap()
+        .with_secondary_request(secondary.clone())
+        .unwrap();
+    assert_eq!(
+        waiting_ids(&source, &primary).await,
+        [RUN_TESTS, EDIT_SETTINGS, QUESTION]
+    );
+    assert_eq!(waiting_ids(&source, &secondary).await, [SECONDARY]);
+
+    let saved = source
+        .decide_approval(&primary, decision(RUN_TESTS, OPERATION_A, 1))
+        .await
+        .unwrap();
+    let replay = source
+        .decide_approval(&secondary, decision(RUN_TESTS, OPERATION_A, 1))
+        .await
+        .unwrap();
+    assert_eq!(saved, ApprovalDecideReply::SavedDecision {});
+    assert!(matches!(replay, ApprovalDecideReply::NotVisible { .. }));
+    assert_eq!(waiting_ids(&source, &secondary).await, [SECONDARY]);
+    let saved = source
+        .decide_approval(&secondary, decision(SECONDARY, OPERATION_B, 2))
+        .await
+        .unwrap();
+    assert_eq!(saved, ApprovalDecideReply::SavedDecision {});
+    assert!(waiting_ids(&source, &secondary).await.is_empty());
+    assert_eq!(
+        waiting_ids(&source, &primary).await,
+        [EDIT_SETTINGS, QUESTION]
     );
 }

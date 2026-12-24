@@ -22,6 +22,7 @@ pub mod daemon_auto_launch;
 pub mod daemon_bridge_server;
 pub mod daemon_broker_reload;
 pub mod daemon_cli_config;
+pub mod daemon_telemetry;
 pub mod machine_link_settings;
 pub mod paired_timing;
 pub mod peer_diagnostic;

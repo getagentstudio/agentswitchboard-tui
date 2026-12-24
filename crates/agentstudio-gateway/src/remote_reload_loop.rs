@@ -1,6 +1,7 @@
 use crate::{
     desktop_lifecycle::{ConfigSource, LaunchReadError, LifecycleEvent, LifecycleSignal},
     desktop_link_dialer::QuichePeerDirectoryAdapter,
+    gateway_telemetry::format_gateway_stats_line,
     remote::{
         central_person_link::CentralPersonLinkClient,
         gateway_reconnect_plan::{PeerReloadAction, PeerReloadRefusal, evaluate_peer_reload},
@@ -244,9 +245,17 @@ impl RunningGateway {
         let mut reload_due = false;
         loop {
             tokio::select! {
-                result = &mut serving => return result.map_err(Into::into),
+                result = &mut serving => {
+                    result?;
+                    break;
+                },
                 event = signals.next() => match event {
-                    LifecycleEvent::Stop => break,
+                    LifecycleEvent::Stop => {
+                        stop.cancel();
+                        serving.await?;
+                        break;
+                    }
+                    LifecycleEvent::Stats => eprintln!("{}", format_gateway_stats_line(&gateway.stats())),
                     LifecycleEvent::Reload => reload_due = true,
                 },
                 next = config.read(), if reload_due => {
@@ -270,8 +279,7 @@ impl RunningGateway {
                 },
             }
         }
-        stop.cancel();
-        serving.await?;
+        eprintln!("{}", format_gateway_stats_line(&gateway.stats()));
         Ok(())
     }
 }

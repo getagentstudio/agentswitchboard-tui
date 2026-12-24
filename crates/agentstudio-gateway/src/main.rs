@@ -253,7 +253,14 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
     let approvals = if launch.spoof_approval {
         FixtureApprovalSource::daily_spoof(fixture_target())?
     } else if launch.approvals_fixture {
-        FixtureApprovalSource::seeded(fixture_target())?
+        let primary = FixtureApprovalSource::seeded(fixture_target())?;
+        if launch.endpoint_scope || launch.daily_use {
+            let mut secondary = fixture_target();
+            secondary.session_id = "ses_fixture_second".to_owned();
+            primary.with_secondary_request(secondary)?
+        } else {
+            primary
+        }
     } else {
         FixtureApprovalSource::empty(fixture_target())
     };

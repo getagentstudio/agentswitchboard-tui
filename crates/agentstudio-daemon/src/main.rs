@@ -25,6 +25,7 @@ use agentstudio_daemon::daemon_cli_config::{
     DaemonAuthoritySource, DaemonLaunchMode, DaemonSessionWorkspaceSource,
     RouterBrokerDaemonConfig, read_daemon_config,
 };
+use agentstudio_daemon::daemon_telemetry::format_quic_config_line;
 use agentstudio_daemon::session_log_workspace_directory::SessionLogWorkspaceDirectory;
 use agentstudio_daemon::session_workspace_directory::{
     ReplaceableSessionWorkspaces, SessionWorkspaceDirectory,
@@ -156,6 +157,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut stats_dump = signal(SignalKind::user_defined2())?;
     // The process's one clock, made here and passed down.
     let (launch, clock): (_, Arc<dyn LinkClock>) = match &source {
         DaemonLaunchSource::ConfigFile(path) => {
@@ -199,6 +201,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
                 machine_id: uuid::Uuid::from_bytes(*launch.machine_id.as_bytes()),
                 organization_id: uuid::Uuid::from_bytes(*launch.organization_id.as_bytes()),
             };
+            let (stats_requested, stats_ticks) = watch::channel(0_u64);
             let stop = async {
                 // A reload may wait on the Router, so the stop signals stay in the same select.
                 let mut reload_due = false;
@@ -206,6 +209,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
                     tokio::select! {
                         _ = terminate.recv()=>break,
                         _ = interrupt.recv()=>break,
+                        Some(()) = stats_dump.recv() => stats_requested.send_modify(|tick| *tick = tick.wrapping_add(1)),
                         _ = hangup.recv()=>reload_due = true,
                         next = source.read_again(&endpoint, clock.as_ref()), if reload_due => {
                             reload_due = false;
@@ -227,11 +231,12 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
                 profile: WindowProfile::Narrow,
                 controls: NegativeControls::none(),
             };
-            DaemonBridgeServer::serve_registered_with_ready(
+            DaemonBridgeServer::serve_registered_with_telemetry(
                 config,
                 &identity,
                 registration,
                 stop,
+                stats_ticks,
                 |addr| eprintln!("daemon-ready addr={addr}"),
             )
             .await?;
@@ -286,6 +291,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
         tokio::task::spawn_blocking(move || diagnostic.publish(&path)).await??;
     }
     drop(identity);
+    eprintln!("{}", format_quic_config_line(daemon.receipt()));
     eprintln!("daemon-ready addr={}", daemon.address);
 
     loop {
@@ -362,8 +368,10 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
             },
             _ = terminate.recv() => break,
             _ = interrupt.recv() => break,
+            Some(()) = stats_dump.recv() => daemon.emit_stats(),
         }
     }
+    daemon.emit_stats();
     daemon.shutdown().await;
     Ok(())
 }

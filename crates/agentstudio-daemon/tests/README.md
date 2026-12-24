@@ -10,6 +10,32 @@ The signed picker driver runs the ignored `launcher_chain` case with
 second pins the test relay and routes two sessions using the staged mapping.
 Both use the real daemon, synthetic Central and the fixture Router.
 
+With `staged-authority`, `cli_daemon_telemetry` reads a page and a live
+item over the signed loopback chain. It checks the configured QUIC settings,
+both processes' tracked memory peaks on SIGUSR2 and SIGTERM, a second session
+read after the live dump, and zero ticket or live canary leaks. The daemon
+budget is per connection. The configured reserve alone cannot prove A21.
+
+The ignored `two_mac_far_runner::signed_two_mac_far_side` is the driver’s
+far end. Run the signed staged e2e executable with `--ignored --exact
+two_mac_far_runner::signed_two_mac_far_side --quiet --nocapture`. Set
+`TWO_MAC_DAEMON_BIN` to the signed staged daemon on that host and
+`TWO_MAC_BIND_ADDR` to its reachable UDP address with port zero.
+Read only JSON lines from stdout and keep this pipe private. The `ready`
+object includes the peer record, QUIC settings and a five-minute ticket.
+Never retain ticket-bearing lines in evidence.
+
+Send one JSON object per stdin line with a `cmd` field. Use `issue_ticket`
+before each block, `hold_pages` with boolean `hold`, or `push_live` and
+`append` with `session` and `text`. The sessions are `s-forty`, `s-quiet`
+and `s-deep` (620 messages). A push targets the current follow and an
+append saves the next item. Their epoch timestamps use microsecond units
+with millisecond resolution. Check `snapshot` for page, follow, admission
+and open follow state before timing. `stats_signal` returns live
+`daemon_stats`. End with `quit` for final stats and `exit_status`.
+The non-ignored codec test checks the commands and a renewed ticket
+against the fake Router's authority.
+
 The default CLI suite (`cli_production_refusals`) exercises the compiled daemon's
 refusals and the passive Person-Link provider. The signed gateway presents a
 fixture ticket while the daemon has no authenticated authority.
