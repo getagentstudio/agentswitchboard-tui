@@ -1,8 +1,7 @@
-use crate::gateway_auto_launch::GatewayAutoLaunchError;
 use crate::remote::remote_cli_config::{
     RemoteLinkConfigError, RemoteLinkLaunch, read_remote_link_config,
 };
-use std::{io, path::Path};
+use std::{error::Error, io, path::Path};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 /// Why the launch settings could not be read again. The gateway keeps serving as it was.
@@ -10,8 +9,9 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 pub(crate) enum LaunchReadError {
     #[error(transparent)]
     Config(#[from] RemoteLinkConfigError),
+    /// The Router's answer, refused by whoever asked for it.
     #[error(transparent)]
-    Enrollment(#[from] GatewayAutoLaunchError),
+    Enrollment(Box<dyn Error + Send + Sync>),
 }
 
 /// Where a reload reads the launch settings from. A read may wait, and may be dropped.

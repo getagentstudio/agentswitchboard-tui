@@ -233,10 +233,13 @@ struct EnrollmentConfigSource {
 }
 impl ConfigSource for EnrollmentConfigSource {
     async fn read(&self) -> Result<RemoteLinkLaunch, LaunchReadError> {
+        let refused = |error: GatewayAutoLaunchError| LaunchReadError::Enrollment(error.into());
         let enrollment = describe_local_enrollment(&self.broker, self.clock.as_ref())
             .await
-            .map_err(GatewayAutoLaunchError::from)?;
-        Ok(self.auto.launch_for(&enrollment, self.socket.clone())?)
+            .map_err(|error| refused(error.into()))?;
+        self.auto
+            .launch_for(&enrollment, self.socket.clone())
+            .map_err(refused)
     }
 }
 
