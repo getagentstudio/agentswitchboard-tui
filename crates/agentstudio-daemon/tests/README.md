@@ -132,6 +132,15 @@ for `sessions/DEL-22`).
   before any Router call, discovers a new committed binding without a signal, and keeps the
   original log on a refused path change. The reload case holds a Person-Link reply open
   and reads a page through a new gateway socket connection while the reload is queued.
+- `zero_config_chain` (`staged-authority`, debug builds) — a Mac with no config files: the
+  daemon's and the gateway's automatic launches each ask a fixture broker who the Mac is, find
+  each other through it, and answer list, page, search and prompt, leaving nothing but sockets
+  on disk. A reload waiting on the Router blocks neither a read nor a stop. Both launches run in
+  the test process on same-UID authentication, so this case does not verify the compiled
+  binaries against a signed Router.
+- `cli_auto_refusals` (default build) — the compiled binaries refuse a non-loopback `--bind`,
+  a staged flag and mixed launch modes before anything is served, and drop an unsigned process
+  at the broker's path before asking it anything.
 - `sealed_info_plist` (macOS) — the built daemon executable embeds the `build.rs` Info.plist
   (`CFBundleIdentifier` for this profile and `CFBundleShortVersionString` from the package
   version), and an ad-hoc signature of a copy binds it (`Info.plist entries=2`). The copy is

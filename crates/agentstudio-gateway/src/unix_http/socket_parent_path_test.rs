@@ -1,4 +1,4 @@
-use super::validate_private_socket_parent;
+use super::{create_private_directories, validate_private_socket_parent};
 use crate::fixture::fixture_session_source::{FixtureSessionSource, fixture_target};
 use crate::unix_http::unix_gateway_server::{GatewayError, GatewayServer};
 use std::fs::{self, Permissions};
@@ -162,4 +162,62 @@ async fn socket_cleanup_stays_in_the_verified_directory_after_a_rename() {
 
     assert!(!moved.join("s").exists());
     assert_eq!(fs::read(&socket).unwrap(), b"replacement");
+}
+
+fn mode_of(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// A home whose default socket directories do not exist yet.
+fn empty_home() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    set_mode(tmp.path(), 0o700);
+    let home = tmp.path().canonicalize().unwrap();
+    (tmp, home)
+}
+
+const NAMES: [&str; 2] = [".agentstudio", "tui"];
+
+#[test]
+fn missing_socket_directories_are_made_private_and_pass_the_socket_check() {
+    let (_tmp, home) = empty_home();
+    create_private_directories(&home, &NAMES).unwrap();
+    assert_eq!(mode_of(&home.join(".agentstudio")), 0o700);
+    assert_eq!(mode_of(&home.join(".agentstudio/tui")), 0o700);
+    let socket = home.join(".agentstudio/tui/gateway.sock");
+    validate_private_socket_parent(&socket).unwrap();
+    // A second start finds them and changes nothing.
+    create_private_directories(&home, &NAMES).unwrap();
+}
+
+#[test]
+fn an_existing_directory_keeps_its_mode_and_a_loose_one_is_still_refused() {
+    let (_tmp, home) = empty_home();
+    let shared = home.join(".agentstudio");
+    fs::create_dir(&shared).unwrap();
+    set_mode(&shared, 0o755);
+    let socket = shared.join("tui/gateway.sock");
+    create_private_directories(&home, &NAMES).unwrap();
+    assert_eq!(mode_of(&shared), 0o755);
+    validate_private_socket_parent(&socket).unwrap();
+
+    set_mode(&shared.join("tui"), 0o755);
+    create_private_directories(&home, &NAMES).unwrap();
+    assert_eq!(mode_of(&shared.join("tui")), 0o755);
+    assert_denied(&socket);
+}
+
+#[test]
+fn nothing_is_made_through_a_symlink() {
+    let (_tmp, home) = empty_home();
+    let elsewhere = home.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    symlink(&elsewhere, home.join(".agentstudio")).unwrap();
+    create_private_directories(&home, &NAMES).unwrap_err();
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+
+    let alias = home.join("alias");
+    symlink(&elsewhere, &alias).unwrap();
+    create_private_directories(&alias, &NAMES).unwrap_err();
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
 }

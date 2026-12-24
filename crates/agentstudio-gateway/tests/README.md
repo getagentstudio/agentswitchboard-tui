@@ -54,6 +54,17 @@ oversize gap requires a fresh cut without committing a history snapshot.
 
 The `fixture-broker` integration target exercises the gateway against private Unix sockets and a manual clock. Run `cargo gc nextest run -p agentstudio-gateway --features fixture-broker --test integration broker_sockets`.
 
+`gateway_auto_launch_test` covers the command line of a gateway with no config, what the
+Router's enrollment decides, each refused Person-Link, and what a reload may not change.
+`remote/multi_machine_link_router_test` checks routing over several machines against a model,
+with links that come and go and links that fail a switch after it was sent.
+`remote/multi_machine_loopback_test` runs it for real: two daemons with their own keys on loopback
+QUIC, linked by one `MultiMachineLinkPool` behind one Unix socket. It covers concurrent reads,
+searches and prompts, switches across machines, one machine's ticket running out, one going away
+and coming back, one withdrawn, a link replaced, and a pool dropped. `loopback_macs_test` holds the two Macs and
+`loopback_ticket_desk_test` each one's Central. All stay beside their owner because no public API
+binds a server for several machines yet.
+
 The Unix limits tests compare actual socket replies with in-process dispatch and drive
 header and body deadlines through the injected clock. Desktop transport tests check
 URL and R60 compatibility, sensitive headers, diagnostic markers and refusal of a

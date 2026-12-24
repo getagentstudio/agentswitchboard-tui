@@ -1,6 +1,7 @@
-//! `agentstudio-daemon --config <absolute path to JSON>`: the daemon on the session's Mac as
-//! its own process (gw/DEL-02). It generates its ML-DSA-65 identity, checks every read against
-//! the ticket authority its config names, bridges admitted reads to the Router, and prints
+//! `agentstudio-daemon`: the daemon on the session's Mac as its own process (gw/DEL-02). With
+//! no arguments (or `--auto`) it serves the Mac the local Router is enrolled as; `--config`
+//! names a JSON file instead. It generates its ML-DSA-65 identity, checks every read against
+//! its ticket authority, bridges admitted reads to the Router, and prints
 //! `daemon-ready addr=<local UDP address>` to stderr once it listens.
 //!
 //! The Router broker or a direct Central link supplies authority. Static authority
@@ -12,16 +13,17 @@ use agentstudio_daemon::machine_link_settings::MachineLinkSettings;
 use agentstudio_daemon::person_authority_settings::{
     PersonAuthoritySettings, UnconfiguredProvider,
 };
-use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::watch;
 
 use agentstudio_daemon::central_machine_link::run_central_machine_link_with_updates;
+use agentstudio_daemon::daemon_auto_launch::{DaemonLaunchSource, parse_daemon_arguments};
 use agentstudio_daemon::daemon_bridge_server::{DaemonBridgeConfig, DaemonBridgeServer};
 use agentstudio_daemon::daemon_broker_reload::evaluate_broker_reload;
 use agentstudio_daemon::daemon_cli_config::{
-    DaemonAuthoritySource, DaemonLaunchMode, DaemonSessionWorkspaceSource, read_daemon_config,
+    DaemonAuthoritySource, DaemonLaunchMode, DaemonSessionWorkspaceSource,
+    RouterBrokerDaemonConfig, read_daemon_config,
 };
 use agentstudio_daemon::session_log_workspace_directory::SessionLogWorkspaceDirectory;
 use agentstudio_daemon::session_workspace_directory::{
@@ -31,15 +33,15 @@ use agentstudio_link_quiche::{
     DaemonAuthority, LinkClock, MlDsa65DaemonIdentity, NegativeControls, SystemLinkClock,
     TokioLinkClock, WindowProfile,
 };
+use agentstudio_router_broker::peer_transport::{BrokerEndpoint, MacOsPeerAuthenticator};
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "Usage: agentstudio-daemon --config <absolute path to JSON>";
-
-fn config_path(arguments: Vec<OsString>) -> Result<PathBuf, &'static str> {
-    match <[OsString; 2]>::try_from(arguments) {
-        Ok([flag, path]) if flag == "--config" => Ok(PathBuf::from(path)),
-        _ => Err(USAGE),
-    }
+/// The Router's broker, trusted by its code signature.
+fn router_broker_endpoint(broker: &RouterBrokerDaemonConfig) -> std::io::Result<BrokerEndpoint> {
+    Ok(BrokerEndpoint {
+        path: broker.socket_paths()?.broker,
+        authenticator: Arc::new(MacOsPeerAuthenticator::for_local_client()),
+    })
 }
 
 enum ActiveSessionWorkspaces {
@@ -149,16 +151,30 @@ fn launch_daemon() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
-    let path = config_path(std::env::args_os().skip(1).collect())?;
+    let source = parse_daemon_arguments(std::env::args_os().skip(1).collect())?;
     // Installed first, so a SIGHUP that arrives while starting never ends the process.
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let launch = read_daemon_config(&path)?;
     // The process's one clock, made here and passed down.
-    let clock: Arc<dyn LinkClock> = match launch.utc_origin_unix_ms {
-        Some(origin) => Arc::new(TokioLinkClock::starting_now(origin)),
-        None => Arc::new(SystemLinkClock::starting_now()),
+    let (launch, clock): (_, Arc<dyn LinkClock>) = match &source {
+        DaemonLaunchSource::ConfigFile(path) => {
+            let launch = read_daemon_config(path)?;
+            match launch.utc_origin_unix_ms {
+                Some(origin) => (launch, Arc::new(TokioLinkClock::starting_now(origin))),
+                None => (launch, Arc::new(SystemLinkClock::starting_now())),
+            }
+        }
+        DaemonLaunchSource::LocalEnrollment(options) => {
+            let clock = SystemLinkClock::starting_now();
+            let endpoint = router_broker_endpoint(options.broker())?;
+            let launch = tokio::select! {
+                _ = terminate.recv() => return Ok(()),
+                _ = interrupt.recv() => return Ok(()),
+                launch = options.discover_launch(&endpoint, &clock) => launch?,
+            };
+            (launch, Arc::new(clock))
+        }
     };
     let identity = MlDsa65DaemonIdentity::generate_ephemeral()?;
     let machine_id = launch.machine_text();
@@ -177,29 +193,29 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
                 broker_peer_registration::DaemonPeerRegistrationClient,
                 daemon_bridge_server::RegisteredDaemonConfig,
             };
-            use agentstudio_router_broker::peer_transport::{
-                BrokerEndpoint, MacOsPeerAuthenticator,
-            };
-            let paths = broker.socket_paths()?;
+            let endpoint = router_broker_endpoint(broker)?;
             let registration = DaemonPeerRegistrationClient {
-                endpoint: BrokerEndpoint {
-                    path: paths.broker,
-                    authenticator: Arc::new(MacOsPeerAuthenticator::for_local_client()),
-                },
+                endpoint: endpoint.clone(),
                 machine_id: uuid::Uuid::from_bytes(*launch.machine_id.as_bytes()),
                 organization_id: uuid::Uuid::from_bytes(*launch.organization_id.as_bytes()),
             };
             let stop = async {
+                // A reload may wait on the Router, so the stop signals stay in the same select.
+                let mut reload_due = false;
                 loop {
                     tokio::select! {
                         _ = terminate.recv()=>break,
                         _ = interrupt.recv()=>break,
-                        _ = hangup.recv()=>match read_daemon_config(&path) {
-                            Ok(next) => match evaluate_broker_reload(&launch, broker, &next) {
-                                Ok(()) => eprintln!("daemon-reloaded unchanged"),
-                                Err(reason) => eprintln!("daemon-reload-refused reason={reason}"),
-                            },
-                            Err(error)=>eprintln!("daemon-reload-refused reason={error}"),
+                        _ = hangup.recv()=>reload_due = true,
+                        next = source.read_again(&endpoint, clock.as_ref()), if reload_due => {
+                            reload_due = false;
+                            match next {
+                                Ok(next) => match evaluate_broker_reload(&launch, broker, &next) {
+                                    Ok(()) => eprintln!("daemon-reloaded unchanged"),
+                                    Err(reason) => eprintln!("daemon-reload-refused reason={reason}"),
+                                },
+                                Err(error)=>eprintln!("daemon-reload-refused reason={error}"),
+                            }
                         }
                     }
                 }
@@ -221,6 +237,9 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
             return Ok(());
         }
+    };
+    let DaemonLaunchSource::ConfigFile(path) = &source else {
+        return Err("an automatic launch always registers through the Router".into());
     };
     let central = match direct.authority {
         DaemonAuthoritySource::CentralMachineLink(initial) => {
@@ -271,7 +290,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
 
     loop {
         tokio::select! {
-            _ = hangup.recv() => match read_daemon_config(&path) {
+            _ = hangup.recv() => match read_daemon_config(path) {
                 Ok(next) => {
                     let DaemonLaunchMode::Direct(settings)=next.mode else {
                         eprintln!("daemon-reload-refused reason=the authority source changed");

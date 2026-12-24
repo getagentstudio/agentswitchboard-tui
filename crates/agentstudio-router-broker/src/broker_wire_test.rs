@@ -14,6 +14,14 @@ fn exact_cross_repository_vectors() {
     parity::<AuthorityBrokerFrame>(include_bytes!("../tests/golden/seam2a-authority.json"));
     parity::<PeerDirectoryBrokerEvent>(include_bytes!("../tests/golden/seam2b-directory.json"));
     parity::<WorkspaceBindingBrokerEvent>(include_bytes!("../tests/golden/seam3a-bindings.json"));
+    parity::<BrokerOpeningRequest>(include_bytes!(
+        "../tests/golden/seam4a-describe-enrollment.json"
+    ));
+    parity::<LocalEnrollmentReply>(include_bytes!("../tests/golden/seam4b-described.json"));
+    parity::<LocalEnrollmentReply>(include_bytes!(
+        "../tests/golden/seam4b-described-without-central.json"
+    ));
+    parity::<LocalEnrollmentReply>(include_bytes!("../tests/golden/seam4b-refused.json"));
 }
 #[tokio::test]
 async fn invalid_lengths_end_the_frame_before_reading_the_payload() {

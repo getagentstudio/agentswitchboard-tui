@@ -17,14 +17,12 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-use base64::Engine as _;
 use central_link_protocol::person_link_rpc::{
     IssueMachineCapabilityTicketResult, IssueMachineCapabilityTicketRpc,
     IssuedMachineCapabilityTicket, ListPersonSessionsRpc, PersonSessionCursor, PersonSessionPage,
 };
 use central_link_protocol::ticket_authority_feed::{
-    AuthorityDelta, AuthorityFloor, PublishedKeyState, PublishedTicketKey, RevocationPush,
-    RevocationSyncChunk, RevocationSyncReady,
+    AuthorityDelta, RevocationPush, RevocationSyncChunk, RevocationSyncReady,
 };
 use central_link_protocol::{
     CentralCall, CentralCallReply, CentralLinkRpc, DataFrame, FrameDirection, LinkFrame,
@@ -40,6 +38,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
+use crate::central_authority_snapshot::{published_floors, published_keys};
 use crate::central_ticket_fixture::{Central, TICKET_TTL_MS, UTC_START_MS, workspace};
 use crate::fake_router_sessions::FakeSession;
 
@@ -313,51 +312,13 @@ impl Served {
     }
 
     fn snapshot(&self, sync_id: &str) -> RevocationSyncChunk {
-        let fence = self.central.fence(1);
-        let mut floors = vec![AuthorityFloor::Organization {
-            revision: 1,
-            admits: true,
-        }];
-        floors.extend(fence.person_revisions.iter().map(|(person, revision)| {
-            AuthorityFloor::Person {
-                person_id: ids(person),
-                revision: *revision,
-                admits: true,
-            }
-        }));
-        floors.extend(
-            fence
-                .workspace_auth_epochs
-                .iter()
-                .map(|((person, workspace), epoch)| AuthorityFloor::Membership {
-                    person_id: ids(person),
-                    workspace_id: ids(workspace),
-                    workspace_auth_epoch: *epoch,
-                    reads_sessions: true,
-                }),
-        );
-        floors.extend(
-            fence
-                .allowance_generations
-                .iter()
-                .map(|(workspace, generation)| AuthorityFloor::Allowance {
-                    workspace_id: ids(workspace),
-                    allowance_generation: *generation,
-                    active: true,
-                }),
-        );
         RevocationSyncChunk {
             sync_id: ids(sync_id),
             snapshot_seq: 1,
             chunk_index: 0,
             is_last_chunk: true,
-            ticket_keys: vec![PublishedTicketKey {
-                kid: ids(self.central.kid),
-                lifecycle: PublishedKeyState::Active,
-                public_key: base64::engine::general_purpose::URL_SAFE_NO_PAD
-                    .encode(self.central.signing_public_key()),
-            }],
-            floors,
+            ticket_keys: published_keys(&self.central),
+            floors: published_floors(&self.central),
         }
     }
 

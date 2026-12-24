@@ -274,6 +274,13 @@ impl agentstudio_gateway_core::session::gateway_scope::SessionEndpointResolver
         }
         .endpoint_for_session_id(id)
     }
+
+    fn serves_machine(&self, machine_id: &workspace_ids::MachineId) -> bool {
+        agentstudio_gateway_core::session::gateway_scope::SessionRoutes {
+            scope: self.scope.clone(),
+        }
+        .serves_machine(machine_id)
+    }
 }
 #[cfg(feature = "staged-authority")]
 pub struct SingleUseConfigBearerProvider(

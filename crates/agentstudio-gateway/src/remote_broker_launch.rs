@@ -2,24 +2,16 @@
 use crate::remote::{
     broker_credential_provider::SignedRouterBrokerProvider,
     broker_peer_directory_feed::{BrokerPeerDirectoryFeed, wait_for_initial_peer},
+    machine_link_tasks::OwnedTask,
     person_link_settings::{PersonLinkSettings, PersonLinkUrl},
     remote_cli_config::{GatewayLinkMode, RouterBrokerGatewayConfig},
 };
 use agentstudio_link_quiche::{LinkClock, PeerDirectory};
 use agentstudio_router_broker::peer_transport::{
-    BrokerEndpoint, BrokerSocketPaths, MacOsPeerAuthenticator,
+    BrokerEndpoint, BrokerSocketPaths, LocalPeerAuthenticator,
 };
 use std::{io, sync::Arc};
 use workspace_capability_ticket::MachineId;
-
-/// A spawned task, stopped when the gateway ends.
-pub(crate) struct OwnedTask(pub(crate) tokio::task::JoinHandle<()>);
-
-impl Drop for OwnedTask {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum BrokerReloadRefusal {
@@ -59,9 +51,12 @@ pub(crate) fn evaluate_broker_reload(
     Ok(())
 }
 
-fn socket_paths(_broker: &RouterBrokerGatewayConfig) -> io::Result<BrokerSocketPaths> {
+/// The Router's sockets on this Mac. Only a debug build can be sent to another Router's.
+pub(crate) fn router_socket_paths(
+    #[cfg(debug_assertions)] router_root: Option<&std::path::Path>,
+) -> io::Result<BrokerSocketPaths> {
     #[cfg(debug_assertions)]
-    if let Some(root) = &_broker.router_root {
+    if let Some(root) = router_root {
         return agentstudio_router_broker::peer_transport::broker_socket_paths_for_router_root(
             root,
         );
@@ -81,9 +76,12 @@ impl BrokerLaunch {
         url: PersonLinkUrl,
         machine: MachineId,
         clock: Arc<dyn LinkClock>,
+        authenticator: Arc<dyn LocalPeerAuthenticator>,
     ) -> io::Result<(Self, PersonLinkSettings)> {
-        let paths = socket_paths(broker)?;
-        let authenticator = Arc::new(MacOsPeerAuthenticator::for_local_client());
+        let paths = router_socket_paths(
+            #[cfg(debug_assertions)]
+            broker.router_root.as_deref(),
+        )?;
         let provider = SignedRouterBrokerProvider {
             endpoint: BrokerEndpoint {
                 path: paths.mint,

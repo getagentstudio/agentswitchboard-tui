@@ -8,6 +8,6 @@ pub mod gateway_scope {
     #[cfg(not(feature = "staged-authority"))]
     pub use agentstudio_gateway_core::session::gateway_scope::SessionRoutes;
     pub use agentstudio_gateway_core::session::gateway_scope::{
-        GatewayScope, SessionEndpointResolver,
+        GatewayScope, MachineScope, SessionEndpointResolver,
     };
 }

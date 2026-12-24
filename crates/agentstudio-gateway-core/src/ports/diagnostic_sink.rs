@@ -22,6 +22,8 @@ pub enum GatewayDiagnostic {
     TicketRefused(String),
     RefreshSent,
     RefreshRefused(String),
+    /// A reload described another gateway and changed nothing.
+    ReloadRefused(String),
 }
 pub trait DiagnosticSink: Send + Sync + 'static {
     fn emit(&self, event: GatewayDiagnostic);

@@ -1,6 +1,5 @@
-use std::{ffi::OsString, path::PathBuf};
+use std::{ffi::OsString, path::PathBuf, sync::Arc};
 
-use agentstudio_gateway::remote_link_launch::run_remote_link;
 #[cfg(feature = "fixture-gateway")]
 use agentstudio_gateway::{
     approvals::fixture_approval_source::FixtureApprovalSource,
@@ -11,8 +10,14 @@ use agentstudio_gateway::{
     session::page_service::ReadLimits,
     unix_http::unix_gateway_server::GatewayServer,
 };
-#[cfg(feature = "fixture-gateway")]
-use std::sync::Arc;
+use agentstudio_gateway::{
+    desktop_diagnostics::StderrDiagnosticSink,
+    desktop_lifecycle::UnixSignalLifecycle,
+    gateway_auto_launch::{parse_auto_arguments, run_auto_launch},
+    remote_link_launch::run_remote_link,
+};
+use agentstudio_link_quiche::SystemLinkClock;
+use agentstudio_router_broker::peer_transport::MacOsPeerAuthenticator;
 #[cfg(feature = "fixture-gateway")]
 use tokio::signal::unix::{SignalKind, signal};
 #[cfg(feature = "fixture-gateway")]
@@ -22,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 const USAGE: &str = "Usage: agentstudio-gateway --fixture-socket <absolute socket path> \
 [--recorded-turns | --oversized-fixture | --fixture-file <path>] \
 [--copy-session-bytes N] [--copy-global-bytes N] [--unloaded-changes N] [--unloaded-change-bytes N] \
-[--page-bytes N] [--endpoint-scope] [--approvals-fixture] [--daily-use-fixture] [--daily-use-spoof-approval]\n       agentstudio-gateway --remote-link <absolute config path>";
+[--page-bytes N] [--endpoint-scope] [--approvals-fixture] [--daily-use-fixture] [--daily-use-spoof-approval]";
 
 #[cfg(feature = "fixture-gateway")]
 enum FixtureMode {
@@ -173,16 +178,30 @@ where
 
 async fn serve_gateway() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if arguments
+        .iter()
+        .any(|argument| argument == "--fixture-socket")
+    {
+        #[cfg(feature = "fixture-gateway")]
+        return run_fixture(arguments).await;
+        #[cfg(not(feature = "fixture-gateway"))]
+        return Err("fixture-socket requires a fixture-gateway build".into());
+    }
+    let broker_authenticator = Arc::new(MacOsPeerAuthenticator::for_local_client());
     // `--remote-link <config>`: the gateway in front of a daemon on another Mac.
     if let [flag, config] = arguments.as_slice()
         && flag == "--remote-link"
     {
-        return run_remote_link(&PathBuf::from(config)).await;
+        // Installed first, so a SIGHUP while starting never ends the process.
+        let signals = UnixSignalLifecycle::install()?;
+        return run_remote_link(&PathBuf::from(config), broker_authenticator, signals).await;
     }
-    #[cfg(feature = "fixture-gateway")]
-    return run_fixture(arguments).await;
-    #[cfg(not(feature = "fixture-gateway"))]
-    Err("fixture-socket requires a fixture-gateway build".into())
+    let auto = parse_auto_arguments(arguments)?;
+    let signals = UnixSignalLifecycle::install()?;
+    // The process's one clock, made here and passed down.
+    let clock = Arc::new(SystemLinkClock::starting_now());
+    let diagnostics = Arc::new(StderrDiagnosticSink);
+    run_auto_launch(auto, clock, broker_authenticator, signals, diagnostics).await
 }
 
 #[cfg(feature = "fixture-gateway")]

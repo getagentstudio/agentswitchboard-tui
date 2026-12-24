@@ -1,7 +1,7 @@
-use agentstudio_gateway_core::ports::diagnostic_sink::{
-    DiagnosticSink, GatewayDiagnostic as Event,
-};
-pub(crate) struct StderrDiagnosticSink;
+use agentstudio_gateway_core::ports::diagnostic_sink::GatewayDiagnostic as Event;
+pub use agentstudio_gateway_core::ports::diagnostic_sink::{DiagnosticSink, GatewayDiagnostic};
+/// Names each event on stderr.
+pub struct StderrDiagnosticSink;
 impl DiagnosticSink for StderrDiagnosticSink {
     fn emit(&self, event: Event) {
         eprintln!("{}", marker(event))
@@ -32,6 +32,7 @@ fn marker(event: Event) -> String {
         }
         Event::RefreshSent => "gateway-ticket-refresh-sent".into(),
         Event::RefreshRefused(reason) => format!("gateway-ticket-refresh-refused reason={reason}"),
+        Event::ReloadRefused(reason) => format!("gateway-reload-refused reason={reason}"),
     }
 }
 #[cfg(test)]

@@ -1,8 +1,10 @@
 //! Independent record of daemon upgrades, separate from the gateway RPC socket.
 use super::{
-    AUTHORIZATION, AuthorityFloor, Central, ErrorResponse, ORIGIN, PERSON_BEARER, PERSON_BEARER_V2,
-    Request, RevocationSyncChunk, Route, SEC_WEBSOCKET_PROTOCOL, StatusCode,
+    AUTHORIZATION, Central, ErrorResponse, ORIGIN, PERSON_BEARER, PERSON_BEARER_V2, Request,
+    RevocationSyncChunk, Route, SEC_WEBSOCKET_PROTOCOL, StatusCode,
 };
+
+use central_link_protocol::ticket_authority_feed::AuthorityFloor;
 
 pub const TOKENS: [&str; 3] = [
     "synthetic.authority.alpha",

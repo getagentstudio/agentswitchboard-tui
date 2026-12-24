@@ -66,7 +66,15 @@ fn typed_frames_keep_their_payload() {
     use central_link_protocol::ticket_authority_feed::{
         AuthorityDelta, AuthorityFloor, TicketAuthorityRefusal,
     };
-    let mut reach = ReachTracker::new(&["mint", "authority", "directory", "bindings"]);
+    let mut reach = ReachTracker::new(&[
+        "mint",
+        "authority",
+        "directory",
+        "bindings",
+        "described with a person link",
+        "described without a person link",
+        "enrollment refused",
+    ]);
     hegel::Hegel::new(|tc| {
         let n = tc.draw(gs::integers::<u64>());
         let id = uuid::Uuid::parse_str("01938a3e-7c2d-7a11-8b22-334455667741").unwrap();
@@ -203,6 +211,33 @@ fn typed_frames_keep_their_payload() {
             },
         });
         reach.mark("bindings");
+        let (enrollment, outcome) = match tc.draw(gs::integers::<u8>().max_value(2)) {
+            0 => (
+                LocalEnrollmentReply::Refused {
+                    reason: FeedRefusal::Unavailable,
+                    detail: n.to_string(),
+                },
+                "enrollment refused",
+            ),
+            case => {
+                let reply = LocalEnrollmentReply::Described {
+                    machine_id: id,
+                    organization_id: id,
+                    person_id: id,
+                    service_id: id,
+                    endpoint_ids: vec![n.to_string()],
+                    person_link_url: (case == 1).then(|| n.to_string()),
+                };
+                let outcome = if case == 1 {
+                    "described with a person link"
+                } else {
+                    "described without a person link"
+                };
+                (reply, outcome)
+            }
+        };
+        roundtrip(enrollment);
+        reach.mark(outcome);
     })
     .settings(campaign_settings("broker wire", 1000))
     .run();
