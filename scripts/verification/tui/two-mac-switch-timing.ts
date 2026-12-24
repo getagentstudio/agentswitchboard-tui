@@ -3,6 +3,7 @@
 // wanted frame. That is later than the UI's own store, so it is an upper bound on store time.
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { driverNow } from "./driver-clock.ts";
 import {
   pickerTitle,
   takeCapture,
@@ -22,8 +23,6 @@ const restMs = 60;
 /** Far more than a heartbeat, so the relay's byte counts tell the two apart. */
 const unsavedTextBytes = 600;
 
-const epochNow = (): number => performance.timeOrigin + performance.now();
-
 interface TimedAction {
   readonly sentMs: number;
   /** Absent when the frame never came. */
@@ -41,7 +40,7 @@ export async function timeAction(
   screen.pty.onOutput = (arrivedMs) => {
     if (drawn(screen.raw())) resolve(arrivedMs);
   };
-  const sentMs = epochNow();
+  const sentMs = driverNow();
   try {
     await act();
     return { sentMs, drawnMs: await promise };
@@ -81,12 +80,12 @@ async function timePage(screen: NativeScreen, key: PageKey): Promise<TimedAction
     latest = now;
     changedMs = arrivedMs;
   };
-  const sentMs = epochNow();
+  const sentMs = driverNow();
   try {
     screen.send(key);
-    while (epochNow() - sentMs < actionLimitMs) {
+    while (driverNow() - sentMs < actionLimitMs) {
       await Bun.sleep(5);
-      if (changedMs === undefined || epochNow() - changedMs < restMs) continue;
+      if (changedMs === undefined || driverNow() - changedMs < restMs) continue;
       if (pageMoved(key, before, latest)) return { sentMs, drawnMs: changedMs };
     }
     return { sentMs };
@@ -304,9 +303,9 @@ export async function runBlock(plan: BlockPlan): Promise<BlockResult> {
       return taken(action);
     });
     // Paging runs on the deep session, which the last open left on screen.
-    const pagingFromMs = epochNow();
+    const pagingFromMs = driverNow();
     const pageUp = await timed(pagePairs, (path) => path.page("PageUp"));
-    const pagingToMs = epochNow();
+    const pagingToMs = driverNow();
     const pageDown = await timed(pagePairs, (path) => path.page("PageDown"));
     const switches = await timed(pairs, async (path, pair) => {
       const action = await path.switchTo(pair % 2 ? "s-quiet" : "s-forty", `switch-${block}-${pair}-end`);

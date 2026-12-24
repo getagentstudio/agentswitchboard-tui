@@ -17,7 +17,7 @@ type RelayEventName = (typeof eventNames)[number];
 export interface RelayEvent {
   readonly stream: number;
   readonly event: RelayEventName;
-  /** Epoch milliseconds, from the relay's start anchor and its monotonic clock. */
+  /** The relay's start anchor plus its monotonic clock, on the reader's clock. */
   readonly atMs: number;
   readonly tool?: string;
   readonly bytes?: number;
@@ -28,13 +28,16 @@ function wholeNumber(value: unknown, label: string): number {
   return value;
 }
 
-/** Complete lines only: the relay may be writing its last one. */
-export function parseRelayTimingLog(text: string): readonly RelayEvent[] {
+/**
+ * Complete lines only: the relay may be writing its last one. The relay's anchor is a system time,
+ * and `systemToReaderMs` moves it onto the clock the reader timed its own actions with.
+ */
+export function parseRelayTimingLog(text: string, systemToReaderMs: number = 0): readonly RelayEvent[] {
   const lines = text.split("\n").slice(0, -1);
   if (!lines.length) return [];
   const [start, ...rest] = lines.map((line) => jsonObject(JSON.parse(line), "timing line"));
   assert(start?.event === "start" && start.mono_ns === 0, "timing log has no start anchor");
-  const anchorMs = wholeNumber(start.epoch_us, "epoch_us") / 1000;
+  const anchorMs = wholeNumber(start.epoch_us, "epoch_us") / 1000 + systemToReaderMs;
   return rest.map((line): RelayEvent => {
     const event = eventNames.find((name) => name === line.event);
     assert(event, `unknown timing event ${String(line.event)}`);

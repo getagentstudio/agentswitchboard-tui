@@ -141,6 +141,17 @@ export function unmeasured(blocks: readonly BlockResult[]): readonly string[] {
   );
 }
 
+/** A switch without its FD 3 times means the relay's log and the frames did not line up. */
+export function missingBreakdowns(blocks: readonly BlockResult[]): readonly string[] {
+  return (["local", "remote"] as const).flatMap((side) => {
+    const switches = blocks.flatMap((block) => block[side].switches);
+    const missing = switches.filter(({ parts }) => !parts).length;
+    return switches.length && !missing
+      ? []
+      : [`${side} switches: ${missing} of ${switches.length} have no FD 3 breakdown`];
+  });
+}
+
 function summarize(blocks: readonly BlockResult[]) {
   const summaries = Object.entries(measurements).flatMap(([name, read]) => {
     const pairs = blocks.flatMap(read);
@@ -240,7 +251,7 @@ async function measure(options: TwoMacOptions, root: string): Promise<"MEASURED"
   } catch (error) {
     errors.push(String(error).slice(0, 500));
   }
-  if (results.length) errors.push(...unmeasured(results));
+  if (results.length) errors.push(...unmeasured(results), ...missingBreakdowns(results));
   const complete = results.length === blocks && errors.length === 0;
   const verdict = complete ? "MEASURED" : "FAIL";
   saveJson(join(root, "samples.json"), results.map(({ captures: _captures, ...samples }) => samples));

@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { readSystemToDriverMs } from "./driver-clock.ts";
 import { startProcess, until, verifySocket } from "./fixture-terminal.ts";
 import type { JsonObject } from "./gateway-tool-client.ts";
 import { relayId } from "./launcher-artifacts.ts";
@@ -66,6 +67,7 @@ export class NearSide {
   private list?: Bun.Server<undefined>;
   private gateway?: Bun.Subprocess;
   private opened?: NativeScreen;
+  private systemToDriverMs?: number;
 
   constructor(
     private readonly artifacts: TwoMacArtifacts,
@@ -121,6 +123,8 @@ export class NearSide {
       return this.readLog().includes("gateway-ready socket=") ? true : undefined;
     });
     verifySocket(this.socket);
+    // Read right beside the relay's own anchor, so no clock adjustment falls between the two.
+    this.systemToDriverMs = readSystemToDriverMs();
     this.opened = await launchNativeScreen({
       artifacts: this.artifacts,
       socket: this.socket,
@@ -131,9 +135,10 @@ export class NearSide {
     });
   }
 
-  /** The relay's FD 3 traffic so far. */
+  /** The relay's FD 3 traffic so far, on the driver's clock. */
   relayEvents(): readonly RelayEvent[] {
-    return parseRelayTimingLog(readFileSync(this.timingLog, "utf8"));
+    assert(this.systemToDriverMs !== undefined, "the relay has not started");
+    return parseRelayTimingLog(readFileSync(this.timingLog, "utf8"), this.systemToDriverMs);
   }
 
   /** The gateway reports on SIGUSR2 and goes on serving. */

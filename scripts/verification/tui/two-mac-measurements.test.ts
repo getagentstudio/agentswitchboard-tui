@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { driverNow, readSystemToDriverMs } from "./driver-clock.ts";
 import {
   checkedDaemonStats,
   checkedGatewayStats,
@@ -13,6 +14,8 @@ import {
   summarizePairs,
 } from "./paired-sample-stats.ts";
 import { pageBreakdown, parseRelayTimingLog, relayCalls } from "./relay-timing-log.ts";
+import type { BlockResult, PathSamples } from "./two-mac-switch-timing.ts";
+import { missingBreakdowns } from "./verify-two-mac-screen-switching.ts";
 
 const start = '{"event":"start","mono_ns":0,"epoch_us":1000000}\n';
 const line = (stream: number, event: string, atMs: number, extra: object = {}): string =>
@@ -68,6 +71,69 @@ test("a switch splits into key, request, page and draw times that add up", (): v
   // No page inside the window means no breakdown, rather than one borrowed from another switch.
   expect(pageBreakdown(calls, 1040, 1050)).toBeUndefined();
   expect(pageBreakdown(calls, 1000, 1033)).toBeUndefined();
+});
+
+test("the live anchor lines the relay's log up with frames after the system clock moved", (): void => {
+  // The system clock runs 40 ms ahead of the driver's, which was fixed at start. Each reading takes
+  // 0.1 ms, and one driver reading comes 3 ms late.
+  let trueMs = 5000.37;
+  let driverReadings = 0;
+  const systemToDriverMs = readSystemToDriverMs({
+    system: () => Math.floor((trueMs += 0.1) + 40),
+    driver: () => (trueMs += driverReadings++ === 1 ? 3 : 0.1),
+  });
+  expect(Math.abs(systemToDriverMs + 40)).toBeLessThan(0.25);
+
+  // A switch at 960 to 1010 on the driver's clock is 1000 to 1050 on the relay's.
+  const aligned = pageBreakdown(relayCalls(parseRelayTimingLog(switchLog, systemToDriverMs)), 960, 1010);
+  expect(aligned?.keyToRequestMs).toBeCloseTo(5, 0);
+  expect(aligned?.lastByteToDrawnMs).toBeCloseTo(16, 0);
+  // Without the anchor the page falls outside the switch, as it did for all 600 in the first run.
+  expect(pageBreakdown(relayCalls(parseRelayTimingLog(switchLog)), 960, 1010)).toBeUndefined();
+});
+
+test("the anchor read from the real clocks puts the system time on the driver's clock", (): void => {
+  const systemToDriverMs = readSystemToDriverMs();
+  const before = Date.now();
+  const onDriver = driverNow() - systemToDriverMs;
+  const after = Date.now();
+  expect(onDriver).toBeGreaterThanOrEqual(before - 1);
+  expect(onDriver).toBeLessThanOrEqual(after + 2);
+});
+
+test("one switch without its FD 3 breakdown on either path fails the run", (): void => {
+  const parts = { keyToRequestMs: 1, requestToFirstByteMs: 2, firstByteToLastByteMs: 3, lastByteToDrawnMs: 4 };
+  const action = { sentMs: 0, drawnMs: 10 };
+  const side = (...switches: PathSamples["switches"]): PathSamples => ({
+    switches,
+    savedTextMs: [],
+    unsavedTextToFd3Ms: [],
+    olderPageMs: [],
+  });
+  const block = (local: PathSamples, remote: PathSamples): BlockResult => ({
+    block: 0,
+    milliseconds: 1,
+    opens: [],
+    switches: [],
+    pageUp: [],
+    pageDown: [],
+    savedText: [],
+    unsavedTextToFd3: [],
+    olderPages: [],
+    local,
+    remote,
+    captures: [],
+  });
+  const whole = { action, parts };
+  expect(missingBreakdowns([block(side(whole), side(whole))])).toEqual([]);
+  expect(missingBreakdowns([block(side(whole), side(whole)), block(side(whole), side(whole, { action }))])).toEqual([
+    "remote switches: 1 of 3 have no FD 3 breakdown",
+  ]);
+  expect(missingBreakdowns([block(side({ action }), side(whole))])).toEqual([
+    "local switches: 1 of 1 have no FD 3 breakdown",
+  ]);
+  // No switches at all is not a complete breakdown either.
+  expect(missingBreakdowns([block(side(), side(whole))])).toHaveLength(1);
 });
 
 const daemon =

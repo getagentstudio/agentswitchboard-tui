@@ -3,6 +3,7 @@
 // carries short-lived tickets, so its lines are parsed in memory and never written anywhere.
 import assert from "node:assert/strict";
 import { basename } from "node:path";
+import { driverNow } from "./driver-clock.ts";
 import { until } from "./fixture-terminal.ts";
 import { jsonObject, type JsonObject } from "./gateway-tool-client.ts";
 import { command } from "./launcher-artifacts.ts";
@@ -214,12 +215,11 @@ export class FarSide {
 
   /** A ticket's expiry is the far clock plus a fixed life, read inside the round trip. */
   async compareClocks(samples: number = 25): Promise<ClockComparison> {
-    const now = (): number => performance.timeOrigin + performance.now();
     const trips = [];
     for (let sample = 0; sample < samples; sample++) {
-      const sentMs = now();
+      const sentMs = driverNow();
       const { expiresAtMs } = await this.issueTicket();
-      trips.push({ sentMs, farMs: expiresAtMs - ticketLifeMs, receivedMs: now() });
+      trips.push({ sentMs, farMs: expiresAtMs - ticketLifeMs, receivedMs: driverNow() });
     }
     return compareClocks(trips);
   }
