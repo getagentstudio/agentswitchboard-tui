@@ -8,8 +8,7 @@ import { until } from "./fixture-terminal.ts";
 import { jsonObject, type JsonObject } from "./gateway-tool-client.ts";
 import { command } from "./launcher-artifacts.ts";
 import { compareClocks, type ClockComparison } from "./paired-sample-stats.ts";
-import type { SignedArtifact } from "./native-tui-harness.ts";
-import type { TwoMacArtifacts } from "./two-mac-artifacts.ts";
+import type { TransferredArtifact, TwoMacArtifacts } from "./two-mac-artifacts.ts";
 
 const ticketLifeMs = 300_000;
 const redacted = "[ticket]";
@@ -298,6 +297,22 @@ export interface FarHost {
   readonly address: string;
 }
 
+type SentFile = Pick<TransferredArtifact, "path" | "sha512">;
+
+/** Prints the SHA-512 of each file, by its name in the current directory. */
+export function sha512Command(files: readonly SentFile[]): string {
+  return `shasum -a 512 ${files.map(({ path }) => basename(path)).join(" ")}`;
+}
+
+/** Refuses the run unless `sha512Command` printed every file's own SHA-512. */
+export function assertArrivedIntact(sums: string, files: readonly SentFile[]): void {
+  const lines = new Set(sums.split("\n"));
+  for (const { path, sha512 } of files) {
+    assert(/^[0-9a-f]{128}$/.test(sha512), `${basename(path)} has no SHA-512`);
+    assert(lines.has(`${sha512}  ${basename(path)}`), `${basename(path)} changed on the way`);
+  }
+}
+
 const remoteDirectory = /^\/private\/tmp\/two-mac-far\.[A-Za-z0-9]{8}$/;
 
 export async function startOver(
@@ -321,11 +336,9 @@ export async function startOver(
     remote(`rm -R -- ${directory}`);
   };
   try {
-    const files: readonly SignedArtifact[] = [daemon, farRunner];
+    const files = [daemon, farRunner];
     command("scp", [...options, "-q", ...files.map(({ path }) => path), `${ssh}:${directory}/`]);
-    const sums = remote(`cd ${directory} && shasum -a 256 ${files.map(({ path }) => basename(path)).join(" ")}`);
-    for (const { path, sha256 } of files)
-      assert(sums.includes(`${sha256}  ${basename(path)}`), `${basename(path)} changed on the way`);
+    assertArrivedIntact(remote(`cd ${directory} && ${sha512Command(files)}`), files);
     return new FarSide({
       label: "far Mac",
       argv: ["/usr/bin/ssh", ...options, ssh, runnerScript(directory, `${address}:0`)],

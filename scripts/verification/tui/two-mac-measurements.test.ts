@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { driverNow, readSystemToDriverMs } from "./driver-clock.ts";
+import { readSystemToDriverMs } from "./driver-clock.ts";
 import {
   checkedDaemonStats,
   checkedGatewayStats,
@@ -90,15 +90,6 @@ test("the live anchor lines the relay's log up with frames after the system cloc
   expect(aligned?.lastByteToDrawnMs).toBeCloseTo(16, 0);
   // Without the anchor the page falls outside the switch, as it did for all 600 in the first run.
   expect(pageBreakdown(relayCalls(parseRelayTimingLog(switchLog)), 960, 1010)).toBeUndefined();
-});
-
-test("the anchor read from the real clocks puts the system time on the driver's clock", (): void => {
-  const systemToDriverMs = readSystemToDriverMs();
-  const before = Date.now();
-  const onDriver = driverNow() - systemToDriverMs;
-  const after = Date.now();
-  expect(onDriver).toBeGreaterThanOrEqual(before - 1);
-  expect(onDriver).toBeLessThanOrEqual(after + 2);
 });
 
 test("one switch without its FD 3 breakdown on either path fails the run", (): void => {

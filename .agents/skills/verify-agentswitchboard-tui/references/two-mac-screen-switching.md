@@ -34,6 +34,7 @@ bun run scripts/verification/tui/verify-two-mac-screen-switching.ts --out <new-a
 
 - Each number is what one pair adds. The intervals for p50, p90 and p99 come from resampling runs of neighbouring pairs inside each block.
 - A failed or timed-out action counts as slower than any threshold. A measurement with no completed pair fails the run.
+- Any switch without its FD 3 breakdown, on either path, fails the run closed (exit `1`).
 - The two clocks are compared once per block. `clock.errorMs` bounds the error, and an added text time smaller than it means nothing.
 - `daemon-stats` and `gateway-stats` are checked live and at shutdown against 4,718,592 and 3,145,728 bytes. `daemon-quic-config` must show the 262,144-byte control reserve. Peaks are the largest over connections.
 

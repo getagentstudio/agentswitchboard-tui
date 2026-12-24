@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { expect, test } from "bun:test";
 import {
   deepCount,
@@ -69,15 +70,36 @@ test("message order rejects reversed, doubled and missing rows", (): void => {
 });
 
 test("batches keep their order and their limit", async (): Promise<void> => {
-  let running = 0;
+  // Each item is held until the test lets it go, so the finishing order is chosen and not timed.
+  const items = [0, 1, 2, 3].map((value) => ({
+    value,
+    started: Promise.withResolvers<void>(),
+    release: Promise.withResolvers<void>(),
+  }));
+  const [first, second, third, fourth] = items;
+  assert(first && second && third && fourth);
+  const running = new Set<number>();
   let most = 0;
-  const results = await inBatches([5, 1, 3, 2], 2, async (value) => {
-    most = Math.max(most, ++running);
-    await Bun.sleep(value);
-    running--;
+  const results = inBatches(items, 2, async ({ value, started, release }) => {
+    running.add(value);
+    most = Math.max(most, running.size);
+    started.resolve();
+    await release.promise;
+    running.delete(value);
     return value * 2;
   });
-  expect(results).toEqual([10, 2, 6, 4]);
+  await Promise.all([first.started.promise, second.started.promise]);
+  expect([...running]).toEqual([0, 1]);
+  // The first item stays held while the others finish, so completion order differs from item order.
+  second.release.resolve();
+  await third.started.promise;
+  expect([...running]).toEqual([0, 2]);
+  third.release.resolve();
+  await fourth.started.promise;
+  expect([...running]).toEqual([0, 3]);
+  fourth.release.resolve();
+  first.release.resolve();
+  expect(await results).toEqual([0, 2, 4, 6]);
   expect(most).toBe(2);
 });
 

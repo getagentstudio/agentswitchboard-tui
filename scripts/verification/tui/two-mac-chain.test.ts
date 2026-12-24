@@ -1,9 +1,14 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import { inspect } from "node:util";
+import { digest } from "../../tooling/build-opentui-novideo.ts";
+import { command } from "./launcher-artifacts.ts";
 import {
+  assertArrivedIntact,
   parseReady,
   runnerScript,
   safeTail,
+  sha512Command,
   takeControlLines,
   WorkspaceTicket,
 } from "./two-mac-far-side.ts";
@@ -49,6 +54,25 @@ test("the ticket reaches the gateway's configuration and nothing else does it", 
   expect(configuration.machine_id).toBe("machine");
   expect(configuration.peer).toEqual({ key: "public" });
   expect(JSON.stringify(configuration)).not.toContain(secret);
+});
+
+test("a copied binary must have its own SHA-512 on the far Mac", (): void => {
+  const files = ["two-mac-artifacts.ts", "two-mac-far-side.ts"].map((name) => {
+    const path = join(import.meta.dir, name);
+    return { path, sha512: digest(path, "sha512") };
+  });
+  const [first, second] = files;
+  if (!first || !second) throw new Error("two files expected");
+  const sums = command("/bin/sh", ["-c", `cd "$1" && ${sha512Command(files)}`, "sh", import.meta.dir]).stdout;
+  expect(() => assertArrivedIntact(sums.trim(), files)).not.toThrow();
+  // Another file's digest, a missing line and a SHA-256 are each refused.
+  const swapped = { path: first.path, sha512: second.sha512 };
+  expect(() => assertArrivedIntact(sums, [swapped, second])).toThrow("two-mac-artifacts.ts changed");
+  expect(() => assertArrivedIntact(sums.split("\n")[0] ?? "", files)).toThrow("two-mac-far-side.ts changed");
+  const weak = digest(first.path, "sha256");
+  expect(() =>
+    assertArrivedIntact(`${weak}  two-mac-artifacts.ts`, [{ path: first.path, sha512: weak }]),
+  ).toThrow("no SHA-512");
 });
 
 test("a ready line without its ticket or its expiry is refused", (): void => {
