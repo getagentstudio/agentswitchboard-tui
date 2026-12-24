@@ -5,6 +5,7 @@ pub mod peer_pop;
 pub mod peer_transport;
 pub use peer_transport::broker_socket_paths;
 pub mod broker_wire;
+pub mod enrollment_discovery;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BrokerRole {
     Gateway,

@@ -1,5 +1,6 @@
 use rustix::{
-    fs::{AtFlags, CWD, FileType, Mode, OFlags, fstat, openat, statat},
+    fs::{AtFlags, CWD, FileType, Mode, OFlags, fstat, mkdirat, openat, statat},
+    io::Errno,
     process::geteuid,
 };
 use std::{
@@ -76,6 +77,22 @@ pub(super) fn validate_private_socket_parent(
             }
         })?;
     }
+}
+
+/// Makes each missing directory of `names` under `base`, private to this user. One that
+/// exists is left exactly as it is, and a symlink is never followed;
+/// `validate_private_socket_parent` still decides whether the socket may live there.
+pub(crate) fn create_private_directories(base: &Path, names: &[&str]) -> io::Result<()> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut parent = openat(CWD, base, flags, Mode::empty())?;
+    for name in names {
+        match mkdirat(&parent, *name, Mode::RWXU) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(error) => return Err(error.into()),
+        }
+        parent = openat(&parent, *name, flags, Mode::empty())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

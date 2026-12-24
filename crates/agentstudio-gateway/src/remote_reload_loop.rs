@@ -1,12 +1,13 @@
 use crate::{
-    desktop_lifecycle::{ConfigSource, LifecycleEvent, LifecycleSignal},
+    desktop_lifecycle::{ConfigSource, LaunchReadError, LifecycleEvent, LifecycleSignal},
     desktop_link_dialer::QuichePeerDirectoryAdapter,
     remote::{
         central_person_link::CentralPersonLinkClient,
         gateway_reconnect_plan::{PeerReloadAction, PeerReloadRefusal, evaluate_peer_reload},
         person_link_settings::{PersonLinkUrl, PersonUpgradeCredentialProvider},
         remote_cli_config::{
-            GatewayLinkMode, GatewayTicketSource, RemoteLinkConfigError, RouterBrokerGatewayConfig,
+            GatewayLinkMode, GatewayTicketSource, RemoteLinkConfigError, RemoteLinkLaunch,
+            RouterBrokerGatewayConfig,
         },
     },
     remote_broker_launch::{BrokerReloadRefusal, OwnedTask, evaluate_broker_reload},
@@ -25,6 +26,16 @@ pub(crate) fn config_refusal(error: RemoteLinkConfigError) -> String {
             "the config is not the gateway's remote-link config".to_owned()
         }
         other => other.to_string(),
+    }
+}
+
+fn unread_launch(error: LaunchReadError) -> String {
+    match error {
+        LaunchReadError::Config(error) => format!(
+            "gateway-ticket-refresh-refused reason={}",
+            config_refusal(error)
+        ),
+        LaunchReadError::Enrollment(error) => format!("gateway-reload-refused reason={error}"),
     }
 }
 
@@ -161,12 +172,46 @@ impl TicketMode<CentralRefresh> {
     }
 }
 
+/// What a running gateway serves and to whom. No reload may change it.
+pub(crate) struct ServedIdentity {
+    socket: PathBuf,
+    machine_id: workspace_capability_ticket::MachineId,
+    peer_auth: crate::peer_auth::GatewayPeerAuth,
+    endpoint: agentstudio_gateway_contract::session_contract::EndpointRef,
+    routes: crate::session::gateway_scope::SessionRoutes,
+}
+
+impl ServedIdentity {
+    pub(crate) fn of(launch: &RemoteLinkLaunch) -> Self {
+        Self {
+            socket: launch.socket.clone(),
+            machine_id: launch.machine_id,
+            peer_auth: launch.peer_auth.clone(),
+            endpoint: launch.endpoint.clone(),
+            routes: launch.routes.clone(),
+        }
+    }
+
+    /// Refuses settings that describe another gateway, naming the first difference.
+    pub(crate) fn check_unchanged(&self, next: &RemoteLinkLaunch) -> Result<(), &'static str> {
+        if next.socket != self.socket {
+            return Err("the gateway socket changed");
+        }
+        if next.machine_id != self.machine_id {
+            return Err("the machine id changed");
+        }
+        if next.peer_auth != self.peer_auth {
+            return Err("the peer policy changed");
+        }
+        if next.endpoint != self.endpoint || next.routes != self.routes {
+            return Err("the endpoint changed");
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct RunningGateway {
-    pub socket: PathBuf,
-    pub machine_id: workspace_capability_ticket::MachineId,
-    pub peer_auth: crate::peer_auth::GatewayPeerAuth,
-    pub endpoint: agentstudio_gateway_contract::session_contract::EndpointRef,
-    pub routes: crate::session::gateway_scope::SessionRoutes,
+    pub identity: ServedIdentity,
     pub refresh: TicketMode<CentralRefresh>,
     pub live_peer: ActivePeer,
     pub gateway: GatewayHandle,
@@ -180,11 +225,7 @@ impl RunningGateway {
         mut signals: impl LifecycleSignal,
     ) -> Result<(), Box<dyn Error>> {
         let Self {
-            socket,
-            machine_id,
-            peer_auth,
-            endpoint,
-            routes,
+            identity,
             refresh,
             mut live_peer,
             gateway,
@@ -193,32 +234,26 @@ impl RunningGateway {
         let stop = CancellationToken::new();
         let serving = server.serve(stop.clone());
         tokio::pin!(serving);
+        // A read may wait on the Router, so serving and stopping stay in the same select.
+        let mut reload_due = false;
         loop {
             tokio::select! {
                 result = &mut serving => return result.map_err(Into::into),
-                event = signals.next() => {
-                    if matches!(event, LifecycleEvent::Stop) { break; }
-                    let next = match config.read() {
+                event = signals.next() => match event {
+                    LifecycleEvent::Stop => break,
+                    LifecycleEvent::Reload => reload_due = true,
+                },
+                next = config.read(), if reload_due => {
+                    reload_due = false;
+                    let next = match next {
                         Ok(next) => next,
                         Err(error) => {
-                            eprintln!("gateway-ticket-refresh-refused reason={}", config_refusal(error));
+                            eprintln!("{}", unread_launch(error));
                             continue;
                         }
                     };
-                    if next.socket != socket {
-                        eprintln!("gateway-reload-refused reason=the gateway socket changed");
-                        continue;
-                    }
-                    if next.machine_id != machine_id {
-                        eprintln!("gateway-reload-refused reason=the machine id changed");
-                        continue;
-                    }
-                    if next.peer_auth != peer_auth {
-                        eprintln!("gateway-reload-refused reason=the peer policy changed");
-                        continue;
-                    }
-                    if next.endpoint != endpoint || next.routes != routes {
-                        eprintln!("gateway-reload-refused reason=the endpoint changed");
+                    if let Err(reason) = identity.check_unchanged(&next) {
+                        eprintln!("gateway-reload-refused reason={reason}");
                         continue;
                     }
                     if let Err(refusal) = refresh.reload(

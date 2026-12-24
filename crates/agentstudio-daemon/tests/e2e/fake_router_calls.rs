@@ -150,6 +150,9 @@ pub async fn answer(shared: Arc<Shared>, request: Request<Incoming>) -> Response
         "session_read_inspect" => {
             unary(&shared.with(|state| state.inspect(&reader, ticket.as_ref(), arguments)))
         }
+        "session_command_submit" => {
+            unary(&shared.with(|state| state.submit(&reader, ticket.as_ref(), arguments)))
+        }
         "session_read_follow" => follow(&shared, &reader, ticket.as_ref(), arguments),
         _ => unary(&refused_reply()),
     };
@@ -307,6 +310,32 @@ impl RouterState {
             return refused_reply();
         }
         inspect_reply(request.address, &self.sessions[&session_id])
+    }
+
+    /// Takes a command the ticket admits on record; anything else is refused.
+    fn submit(
+        &mut self,
+        reader: &str,
+        ticket: Option<&WorkspaceTicketBytes>,
+        arguments: &str,
+    ) -> String {
+        #[derive(Deserialize)]
+        struct Addressed {
+            address: SessionReadAddress,
+        }
+        let address = serde_json::from_str::<Addressed>(arguments)
+            .ok()
+            .map(|call| call.address);
+        let session_id = address.as_ref().map(|address| address.session_id.as_str());
+        let admitted = address
+            .as_ref()
+            .is_some_and(|address| self.admitted(address, ticket));
+        self.record("submit", reader, session_id, admitted, arguments);
+        if admitted {
+            r#"{"kind":"answered","ending":{"kind":"received","eventNumber":42}}"#.to_owned()
+        } else {
+            refused_reply()
+        }
     }
 
     fn search(

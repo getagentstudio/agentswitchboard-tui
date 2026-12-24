@@ -4,6 +4,7 @@ use hyper::Response;
 use std::convert::Infallible;
 mod http_response_encoding;
 mod socket_parent_path;
+pub(crate) use socket_parent_path::create_private_directories;
 pub mod unix_gateway_server;
 type GatewayBody = UnsyncBoxBody<Bytes, Infallible>;
 type GatewayResponse = Response<GatewayBody>;

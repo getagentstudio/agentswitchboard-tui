@@ -22,14 +22,15 @@ use agentstudio_link_quiche::{
 };
 
 use crate::{
-    desktop_lifecycle::{ConfigSource, FileConfigSource, UnixSignalLifecycle},
+    desktop_lifecycle::{ConfigSource, FileConfigSource, LifecycleSignal},
     desktop_link_dialer::{QuicheLinkDialer, QuichePeerDirectoryAdapter},
     remote_reload_loop::{
-        ActivePeer, CentralRefresh, LivePeer, PendingProvider, RunningGateway, TicketMode,
-        config_refusal, run_central_bearer_reloader,
+        ActivePeer, CentralRefresh, LivePeer, PendingProvider, RunningGateway, ServedIdentity,
+        TicketMode, config_refusal, run_central_bearer_reloader,
     },
 };
 use agentstudio_gateway_core::ports::{link_dialer::LinkDialer, peer_directory::PeerDirectoryPort};
+use agentstudio_router_broker::peer_transport::LocalPeerAuthenticator;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::approvals::central_approval_source::CentralPersonLinkApprovalSource;
@@ -44,7 +45,9 @@ use crate::remote::link_session_source::LinkSessionSource;
 use crate::remote::person_link_session_list::PersonLinkSessionList;
 use crate::remote::person_link_settings::{PersonLinkSettings, PersonLinkUrl};
 use crate::remote::person_link_ticket_refresh::{TicketScope, keep_ticket_fresh};
-use crate::remote::remote_cli_config::{GatewayLinkMode, GatewayTicketSource, RemoteLinkLaunch};
+use crate::remote::remote_cli_config::{
+    GatewayLinkMode, GatewayTicketSource, RemoteLinkLaunch, read_remote_link_config,
+};
 use crate::session::page_service::ReadLimits;
 use crate::unix_http::unix_gateway_server::GatewayServer;
 
@@ -62,23 +65,36 @@ struct CentralReader {
     expires_at_ms: u64,
 }
 
-/// Runs the gateway for the config at `config_path` until `SIGTERM` or `SIGINT`.
-pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
-    // Installed first, so a SIGHUP while starting never ends the process.
-    let signals = UnixSignalLifecycle::install()?;
-    let config = FileConfigSource(config_path);
-    let launch = config.read().map_err(config_refusal)?;
+/// Runs the gateway for the config at `config_path` until `signals` stops it.
+pub async fn run_remote_link(
+    config_path: &Path,
+    broker_authenticator: Arc<dyn LocalPeerAuthenticator>,
+    signals: impl LifecycleSignal,
+) -> Result<(), Box<dyn Error>> {
+    let launch = read_remote_link_config(config_path).map_err(config_refusal)?;
     // The process's one clock, made here and passed down.
     let clock: Arc<dyn LinkClock> = match launch.utc_origin_unix_ms {
         Some(origin) => Arc::new(TokioLinkClock::starting_now(origin)),
         None => Arc::new(SystemLinkClock::starting_now()),
     };
+    let config = FileConfigSource(config_path);
+    serve_remote_link(launch, clock, broker_authenticator, config, signals).await
+}
+
+/// Serves `launch` until `signals` stops it, reading `config` again on each reload.
+pub(crate) async fn serve_remote_link(
+    launch: RemoteLinkLaunch,
+    clock: Arc<dyn LinkClock>,
+    broker_authenticator: Arc<dyn LocalPeerAuthenticator>,
+    config: impl ConfigSource,
+    signals: impl LifecycleSignal,
+) -> Result<(), Box<dyn Error>> {
     let central_machine_id = launch
         .central_machine_id()
         .ok_or("the machine id is not one Central names")?;
+    let identity = ServedIdentity::of(&launch);
     let RemoteLinkLaunch {
         socket,
-        endpoint,
         routes,
         peer_auth,
         machine_id,
@@ -127,8 +143,13 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
             url,
             workspace_ids,
         } => {
-            let (launch, settings) =
-                BrokerLaunch::prepare(&broker, url, machine_id, clock.clone())?;
+            let (launch, settings) = BrokerLaunch::prepare(
+                &broker,
+                url,
+                machine_id,
+                clock.clone(),
+                broker_authenticator,
+            )?;
             let tickets = central_ticket(settings, workspace_ids).await?;
             let live = ActivePeer::Broker {
                 broker,
@@ -313,11 +334,7 @@ pub async fn run_remote_link(config_path: &Path) -> Result<(), Box<dyn Error>> {
         }
     };
     RunningGateway {
-        socket,
-        machine_id,
-        peer_auth,
-        endpoint,
-        routes,
+        identity,
         refresh,
         live_peer,
         gateway,

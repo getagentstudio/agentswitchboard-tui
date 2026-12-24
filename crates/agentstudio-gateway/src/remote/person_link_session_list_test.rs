@@ -305,6 +305,112 @@ mod staged {
         (ids, addresses)
     }
 
+    /// Answers one page per list, whatever is asked for.
+    async fn central_listing(pages: Vec<PersonSessionPage>) -> FakePersonCentral {
+        let replies = Mutex::new(pages.into_iter());
+        let answer = move |call: &CentralCall| {
+            let CentralCall::ListPersonSessions(request) = call else {
+                panic!("expected a list")
+            };
+            TypedCallResult::Answered {
+                reply: ListPersonSessionsRpc::reply(Envelope {
+                    target: request.target.clone(),
+                    body: replies.lock().unwrap().next().expect("one page per list"),
+                }),
+            }
+        };
+        FakePersonCentral::start(
+            Arc::new(answer),
+            Some(LINK_SUBPROTOCOL),
+            AfterReply::KeepOpen,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_multi_machine_list_keeps_every_served_machine_and_labels_only_this_one() {
+        use crate::session::gateway_scope::{GatewayScope, MachineScope, SessionRoutes};
+        const UNKNOWN_MACHINE: &str = "01938a3e-7c2d-7a11-8b22-334455667743";
+        const REMOTE_SERVICE: &str = "01900000-0000-7000-8000-000000000051";
+        let session_on = |service_id: &str| SessionRef {
+            endpoint: EndpointRef {
+                service_id: service_id.into(),
+                endpoint_id: "claude-local".into(),
+            },
+            session_id: "s1".into(),
+        };
+        let local = session_on(&target("s1").endpoint.service_id);
+        let remote = session_on(REMOTE_SERVICE);
+        let machines = [(MACHINE, &local), (OTHER_MACHINE, &remote)].map(|(machine, session)| {
+            let scope = MachineScope {
+                service_id: session.endpoint.service_id.clone(),
+                endpoints: ["claude-local".into()].into(),
+            };
+            (machine.parse().unwrap(), scope)
+        });
+        let everywhere = [MACHINE, OTHER_MACHINE, UNKNOWN_MACHINE];
+        let rows = everywhere
+            .iter()
+            .enumerate()
+            .map(|(index, machine)| summary(index + 1, machine, "s1"))
+            .collect();
+        let central = central_listing(vec![
+            page(rows, false),
+            page(vec![summary(9, OTHER_MACHINE, "s1")], false),
+        ])
+        .await;
+        let clock = Arc::new(ManualLinkClock::at_unix_ms(1));
+        let client =
+            crate::desktop_central_transport::desktop_client(central.settings(), clock.clone());
+        let addresses = ReplaceableLinkSessions::default();
+        let list = PersonLinkSessionList::new_multi_machine(
+            Arc::new(client),
+            addresses.clone(),
+            SessionRoutes {
+                scope: GatewayScope::multi_machine(machines.into()).unwrap(),
+                session_endpoints: Default::default(),
+            },
+            MACHINE.parse().unwrap(),
+            clock,
+        );
+
+        let reply = bounded("whole list", list.refresh(None)).await.unwrap();
+
+        let rows: Vec<_> = reply
+            .sessions
+            .iter()
+            .map(|row| {
+                (
+                    row.machine_id.as_str(),
+                    row.machine_label.as_deref(),
+                    row.endpoint.as_ref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (MACHINE, Some("this-mac"), Some(&local.endpoint)),
+                (OTHER_MACHINE, None, Some(&remote.endpoint)),
+            ]
+        );
+        let address = |session: &SessionRef| {
+            let (machine, link) = addresses.machine_and_link_session(session).unwrap();
+            (machine.to_string(), link.history)
+        };
+        assert_eq!(address(&local), (MACHINE.to_owned(), 1));
+        assert_eq!(address(&remote), (OTHER_MACHINE.to_owned(), 2));
+
+        // A filtered list names the remote "s1" alone.
+        let filter = TitleFilter::try_from("parser".to_owned()).unwrap();
+        bounded("filtered list", list.refresh(Some(&filter)))
+            .await
+            .unwrap();
+
+        assert_eq!(address(&local), (MACHINE.to_owned(), 1));
+        assert_eq!(address(&remote), (OTHER_MACHINE.to_owned(), 9));
+    }
+
     #[tokio::test]
     async fn complete_walk_keeps_first_address_in_order_and_evicts_stale_targets() {
         let pages = vec![

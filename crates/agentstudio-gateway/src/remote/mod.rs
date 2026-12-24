@@ -12,6 +12,7 @@ pub use agentstudio_gateway_core::remote::{
     link_inspect_search, link_page_calls, link_session_addresses,
 };
 pub mod link_session_source;
+pub mod multi_machine_link_router;
 pub mod person_link_approvals;
 pub mod person_link_session_create;
 pub mod person_link_session_list;

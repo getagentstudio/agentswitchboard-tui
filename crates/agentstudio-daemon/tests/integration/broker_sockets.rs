@@ -148,6 +148,7 @@ async fn lease_renewal_withdrawal_and_subscription_loss() -> Check {
     let person = fresh_id(clock.now_unix_ms());
     let url = format!("wss://central.example/v1/organizations/{organization}/ws/cli");
     let mut config = FixtureConfig {
+        enrollment: None,
         machine,
         organization,
         person,
@@ -359,6 +360,7 @@ async fn registered_daemon_lifetime() -> Result<std::net::SocketAddr, Box<dyn st
             .ok_or("missing isolated root")?,
     )?;
     let config = FixtureConfig {
+        enrollment: None,
         machine,
         organization,
         person,

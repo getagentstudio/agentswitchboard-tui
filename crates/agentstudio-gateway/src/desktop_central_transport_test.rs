@@ -83,6 +83,55 @@ fn staged_machine_routes_use_the_configured_endpoint_only() {
     assert_eq!(routes.endpoint_for_session_id("unknown"), None);
 }
 
+/// A staged session mapping belongs to one machine, so several machines ignore it.
+#[cfg(feature = "staged-authority")]
+#[test]
+fn staged_routes_serve_each_machine_of_a_multi_machine_scope() {
+    use super::StagedSessionRoutes;
+    use crate::session::gateway_scope::{GatewayScope, MachineScope, SessionEndpointResolver};
+    let machine = |last: u8| -> workspace_ids::MachineId {
+        format!("01938a3e-7c2d-7a11-8b22-33445566774{last}")
+            .parse()
+            .unwrap()
+    };
+    let machines = [1, 2].map(|last| {
+        let scope = MachineScope {
+            service_id: format!("01900000-0000-7000-8000-00000000006{last}"),
+            endpoints: ["claude-local".into(), "mapped".into()].into(),
+        };
+        (machine(last), scope)
+    });
+    let staged = StagedSessionRoutes {
+        scope: GatewayScope::multi_machine(machines.into()).unwrap(),
+        session_endpoints: [("s1".into(), "mapped".into())].into(),
+    };
+    for last in 1..=3 {
+        let row = serde_json::from_value(serde_json::json!({
+            "centralSessionId": "01938a3e-7c2d-7a11-8b22-3344556677c1",
+            "readAddress": { "machineId": machine(last), "sessionId": "s1" },
+            "attachmentGeneration": 1,
+            "workspaceId": "01938a3e-7c2d-7a11-8b22-334455667755",
+            "agentProgram": "claude", "title": null, "sessionState": "active",
+            "registeredAt": "2026-12-10T00:00:00.000Z", "settledAt": null,
+        }))
+        .unwrap();
+        let resolved = staged
+            .endpoint_for(&row, &machine(last))
+            .map(|endpoint| (endpoint.service_id, endpoint.endpoint_id));
+        let served = last < 3;
+        assert_eq!(staged.serves_machine(&machine(last)), served);
+        assert_eq!(
+            resolved,
+            served.then(|| {
+                (
+                    format!("01900000-0000-7000-8000-00000000006{last}"),
+                    "claude-local".to_owned(),
+                )
+            })
+        );
+    }
+}
+
 #[test]
 fn gateway_endpoint_names_match_router_providers() {
     use agentstudio_gateway_core::session::gateway_scope::canonical_endpoint_id;

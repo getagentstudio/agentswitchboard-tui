@@ -209,6 +209,8 @@ dependencies = [
 name = "agentstudio-router-broker"
 version = "0.1.0"
 dependencies = [
+ "agentstudio-gateway-contract",
+ "agentstudio-link-core",
  "agentstudio-test-support",
  "aws-lc-rs",
  "base64 0.22.1",
@@ -219,6 +221,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "uuid",
  "workspace-ids",

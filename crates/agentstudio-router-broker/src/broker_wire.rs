@@ -85,6 +85,34 @@ pub enum BrokerOpeningRequest {
         protocol_version: u8,
         machine_id: Uuid,
     },
+    DescribeLocalEnrollment {
+        protocol_version: u8,
+    },
+}
+/// Who this Mac is enrolled as. The Router sends one reply, then closes. It never
+/// carries a credential.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum LocalEnrollmentReply {
+    Described {
+        machine_id: Uuid,
+        organization_id: Uuid,
+        person_id: Uuid,
+        service_id: Uuid,
+        endpoint_ids: Vec<String>,
+        /// Absent while the Router has no Central target.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person_link_url: Option<String>,
+    },
+    Refused {
+        reason: FeedRefusal,
+        detail: String,
+    },
 }
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
 #[serde(

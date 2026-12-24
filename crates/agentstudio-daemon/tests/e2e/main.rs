@@ -11,11 +11,15 @@
 )]
 
 #[cfg(feature = "staged-authority")]
+mod central_authority_snapshot;
+#[cfg(feature = "staged-authority")]
 mod central_feeds_scene;
 #[cfg(feature = "staged-authority")]
 mod central_link_fixture;
 mod central_list_fixture;
 mod central_ticket_fixture;
+#[cfg(not(feature = "staged-authority"))]
+mod cli_auto_refusals;
 #[cfg(feature = "staged-authority")]
 mod cli_central_feeds;
 #[cfg(feature = "staged-authority")]
@@ -46,3 +50,5 @@ mod v2_live_link;
 mod v2_reconnect_baselines;
 mod v2_router_restarts;
 mod v9_switching;
+#[cfg(all(feature = "staged-authority", debug_assertions))]
+mod zero_config_chain;

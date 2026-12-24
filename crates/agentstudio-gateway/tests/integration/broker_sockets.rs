@@ -36,6 +36,7 @@ async fn remote_mint_is_pinned_and_broker_loss_invalidates_directory()
     let person = fresh_id(clock.now_unix_ms());
     let url = format!("wss://central.example/v1/organizations/{organization}/ws/cli");
     let mut config = FixtureConfig {
+        enrollment: None,
         machine,
         organization,
         person,

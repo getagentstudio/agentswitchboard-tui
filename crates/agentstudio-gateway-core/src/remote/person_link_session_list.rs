@@ -55,7 +55,17 @@ pub struct PersonLinkSessionList<T: CentralEndpointTarget = PersonLinkUrl> {
     addresses: ReplaceableLinkSessions,
     routes: Box<dyn SessionEndpointResolver>,
     machine_id: workspace_ids::MachineId,
+    listed_machines: ListedMachines,
     clock: Arc<dyn LinkClock>,
+}
+
+/// Which machines' sessions the list keeps. Any other machine's are dropped unread.
+#[derive(Clone, Copy)]
+enum ListedMachines {
+    /// Only the list's own machine.
+    Own,
+    /// Every machine its routes serve.
+    Routed,
 }
 
 impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
@@ -77,7 +87,7 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             registered_at_ms: registration_millis(&summary.registered_at),
             machine_label: (&summary.read_address.machine_id == machine_id)
                 .then(|| "this-mac".into()),
-            endpoint: routes.endpoint_for(summary, machine_id),
+            endpoint: routes.endpoint_for(summary, &summary.read_address.machine_id),
             workspace_id: Some(summary.workspace_id.to_string()),
             machine_id: summary.read_address.machine_id.to_string(),
             session_id: summary.read_address.session_id.to_string(),
@@ -101,7 +111,30 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             addresses,
             routes: Box::new(routes),
             machine_id,
+            listed_machines: ListedMachines::Own,
             clock,
+        }
+    }
+
+    /// Lists the sessions of every machine `routes` serves. Only `local_machine_id`'s are
+    /// labelled as this Mac; the others keep their machine id and no label.
+    pub fn new_multi_machine(
+        client: Arc<CentralPersonLinkClient<T>>,
+        addresses: ReplaceableLinkSessions,
+        routes: impl SessionEndpointResolver,
+        local_machine_id: workspace_ids::MachineId,
+        clock: Arc<dyn LinkClock>,
+    ) -> Self {
+        Self {
+            listed_machines: ListedMachines::Routed,
+            ..Self::new(client, addresses, routes, local_machine_id, clock)
+        }
+    }
+
+    fn keeps_machine(&self, machine_id: &workspace_ids::MachineId) -> bool {
+        match self.listed_machines {
+            ListedMachines::Own => machine_id == &self.machine_id,
+            ListedMachines::Routed => self.routes.serves_machine(machine_id),
         }
     }
 
@@ -138,7 +171,7 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             })?;
             for summary in page.sessions {
                 let address = &summary.read_address;
-                if address.machine_id == self.machine_id
+                if self.keeps_machine(&address.machine_id)
                     && seen_addresses
                         .insert((address.machine_id.clone(), address.session_id.clone()))
                 {
@@ -155,12 +188,20 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             seen_cursors.push(next.clone());
             cursor = Some(next);
         }
-        self.addresses.replace_from_summaries(
-            self.routes.as_ref(),
-            &self.machine_id,
-            &collected,
-            unfiltered && reached_end,
-        );
+        let complete = unfiltered && reached_end;
+        match self.listed_machines {
+            ListedMachines::Own => self.addresses.replace_from_summaries(
+                self.routes.as_ref(),
+                &self.machine_id,
+                &collected,
+                complete,
+            ),
+            ListedMachines::Routed => self.addresses.replace_from_routed_machines(
+                self.routes.as_ref(),
+                &collected,
+                complete,
+            ),
+        }
         Ok(SessionListReply {
             workspace_filter_applied: None,
             partial: !reached_end,

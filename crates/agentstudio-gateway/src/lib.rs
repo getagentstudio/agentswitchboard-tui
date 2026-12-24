@@ -1,5 +1,6 @@
 pub mod approvals;
 pub mod fixture;
+pub mod gateway_auto_launch;
 pub mod peer_auth;
 pub mod remote;
 mod remote_broker_launch;
@@ -15,6 +16,6 @@ mod clock_tracker;
 pub mod desktop_central_transport;
 pub mod desktop_clock;
 mod desktop_diagnostics;
-mod desktop_lifecycle;
+pub mod desktop_lifecycle;
 mod desktop_link_dialer;
 mod remote_reload_loop;

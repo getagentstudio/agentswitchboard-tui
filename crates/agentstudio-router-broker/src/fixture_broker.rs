@@ -2,8 +2,8 @@
 use crate::{
     BROKER, BrokerRole, MINT, SocketLimits,
     broker_wire::{
-        Binding, BrokerOpeningRequest as Open, BrokerPeerRecord, FeedRefusal, MintBearerRequest,
-        MintBearerResponse, MintRefusalReason, PeerDirectoryBrokerEvent as Peer,
+        Binding, BrokerOpeningRequest as Open, BrokerPeerRecord, FeedRefusal, LocalEnrollmentReply,
+        MintBearerRequest, MintBearerResponse, MintRefusalReason, PeerDirectoryBrokerEvent as Peer,
         WorkspaceBindingBrokerEvent as Workspace, read_control, write_control,
     },
     fresh_id, is_v7,
@@ -40,7 +40,16 @@ pub struct FixtureClock {
     pub now_ms: Box<dyn Fn() -> u64 + Send + Sync>,
     pub wait_ms: Box<dyn Fn(u64) -> Wait + Send + Sync>,
 }
+/// What `DescribeLocalEnrollment` adds to the fixture's machine, organization and person.
+#[derive(Clone)]
+pub struct FixtureEnrollment {
+    pub service: Uuid,
+    pub endpoint_ids: Vec<String>,
+    pub person_link_url: Option<String>,
+}
 pub struct FixtureConfig {
+    /// Without one the broker refuses to describe its enrollment.
+    pub enrollment: Option<FixtureEnrollment>,
     pub machine: Uuid,
     pub organization: Uuid,
     pub person: Uuid,
@@ -294,6 +303,24 @@ impl FixtureBroker {
         };
         write_control(socket, &response).await
     }
+    fn describe_enrollment(&self) -> LocalEnrollmentReply {
+        let state = self.lock();
+        let config = &state.config;
+        match config.enrollment.clone() {
+            Some(enrollment) => LocalEnrollmentReply::Described {
+                machine_id: config.machine,
+                organization_id: config.organization,
+                person_id: config.person,
+                service_id: enrollment.service,
+                endpoint_ids: enrollment.endpoint_ids,
+                person_link_url: enrollment.person_link_url,
+            },
+            None => LocalEnrollmentReply::Refused {
+                reason: FeedRefusal::Unavailable,
+                detail: "not enrolled".into(),
+            },
+        }
+    }
     async fn dispatch(
         &self,
         request: Open,
@@ -302,6 +329,16 @@ impl FixtureBroker {
     ) -> io::Result<()> {
         let local = self.lock().config.machine;
         match request {
+            Open::DescribeLocalEnrollment {
+                protocol_version: 1,
+            } => {
+                let reply = self.describe_enrollment();
+                tokio::select! {
+                    biased;
+                    () = deadline => Err(io::ErrorKind::TimedOut.into()),
+                    result = write_control(&mut socket, &reply) => result,
+                }
+            }
             Open::RegisterDaemonPeerStart {
                 protocol_version: 1,
                 machine_id,
