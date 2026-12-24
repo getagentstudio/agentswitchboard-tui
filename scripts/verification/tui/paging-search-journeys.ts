@@ -344,8 +344,8 @@ export const depthBound: Scenario = {
       screen.send("C-f");
       await screen.visible("search-during-open", search);
       screen.send("C-l");
-      await Bun.sleep(100);
       screen.send("Escape");
+      await screen.gone("search-closed", search);
       await rig.countersWhen("reads done", ({ activeSlots }) => activeSlots === 0);
       const raw = await screen.settle("race-settled", 900);
       assertUnbroken(messageNumbers(raw), "after the race");
@@ -387,12 +387,21 @@ export const beyondBound: Scenario = {
       if (messageNumbers(screen.raw()).at(-1) === 620) return;
       screen.send("C-f");
       await screen.visible("search-again", search);
+      const offset = rig.gatewayLog().length;
       screen.send("C-l");
-      await Bun.sleep(800);
+      const reread = /fixture-read-page id=\d+ selector=Newest /;
+      const asked = await rig.logged("tail reload", offset, reread).then(
+        () => true,
+        () => false,
+      );
       screen.send("Escape");
       await screen.gone("search-closed", search);
-      const numbers = messageNumbers(await screen.settle("after-ctrl-l", 1200));
-      adopted(numbers.at(-1) === 620, `after Ctrl+L the screen shows ${numbers.length} messages`);
+      const numbers = messageNumbers(await screen.settle("after-ctrl-l"));
+      const request = asked ? "read the newest page" : "asked the gateway for nothing";
+      adopted(
+        numbers.at(-1) === 620,
+        `Ctrl+L ${request}, and the screen shows ${numbers.length} messages`,
+      );
     });
     await screen.exitCleanly();
   },

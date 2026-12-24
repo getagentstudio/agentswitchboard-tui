@@ -96,9 +96,11 @@ export function takeControlLines(buffered: string): { lines: readonly JsonObject
   return { lines, rest };
 }
 
-/** Errors from the far side's stderr, without anything long enough to be a ticket or a key. */
-export function safeTail(stderr: string): string {
-  return stderr.slice(-1200).replace(/[A-Za-z0-9+/=_.-]{40,}/g, "[removed]");
+/** The end of the far side's stderr, with every ticket it issued removed before anything is cut. */
+export function safeTail(stderr: string, issued: Iterable<string>): string {
+  let safe = stderr;
+  for (const ticket of issued) safe = safe.replaceAll(ticket, redacted);
+  return safe.slice(-1200);
 }
 
 export type FarSession = "s-forty" | "s-quiet" | "s-deep";
@@ -127,6 +129,8 @@ export class FarSide {
   private stderr = "";
   private failure?: Error;
   private readonly received: JsonObject[] = [];
+  /** Kept only to remove them from error text. */
+  readonly #issued = new Set<string>();
   private readonly child: Bun.Subprocess<"pipe", "pipe", "pipe">;
   private readonly cleanUp: FarLaunch["cleanUp"];
   private stats?: string;
@@ -137,7 +141,8 @@ export class FarSide {
     this.child = Bun.spawn([...argv], { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     void this.follow(this.child.stdout, (part) => this.receive(part));
     void this.follow(this.child.stderr, (part) => {
-      this.stderr = (this.stderr + part).slice(-8000);
+      // Far longer than a ticket, so one cut at the start never reaches the reported tail.
+      this.stderr = (this.stderr + part).slice(-65_536);
     });
   }
 
@@ -155,6 +160,7 @@ export class FarSide {
   private receive(part: string): void {
     const { lines, rest } = takeControlLines(this.buffered + part);
     this.buffered = rest;
+    for (const { ticket } of lines) if (typeof ticket === "string" && ticket) this.#issued.add(ticket);
     this.received.push(...lines);
   }
 
@@ -168,7 +174,7 @@ export class FarSide {
       }
       if (this.failure) throw this.failure;
       const running = this.child.exitCode === null && this.child.signalCode === null;
-      assert(running, `${this.label} runner exited before ${event}: ${safeTail(this.stderr)}`);
+      assert(running, `${this.label} runner exited before ${event}: ${safeTail(this.stderr, this.#issued)}`);
       assert(performance.now() < end, `${this.label}: no ${event} in time`);
       await Bun.sleep(1);
     }

@@ -75,9 +75,16 @@ test("a broken control line is reported without quoting it", (): void => {
   expect(message).not.toContain(secret);
 });
 
-test("an stderr tail keeps the words and drops anything long enough to be a ticket", (): void => {
-  const tail = safeTail(`panicked at far runner: ${secret} refused`);
-  expect(tail).toBe("panicked at far runner: [removed] refused");
+test("an stderr tail drops issued tickets and keeps long paths and symbols", (): void => {
+  const place = "crates/agentstudio-daemon/tests/e2e/two_mac_far_runner.rs:199:5";
+  const symbol = "two_mac_far_runner::signed_two_mac_far_side::a_very_long_symbol_name";
+  const tail = safeTail(`panicked at ${place}: ${secret} in ${symbol}, ${secret}`, ["other", secret]);
+  expect(tail).toBe(`panicked at ${place}: [ticket] in ${symbol}, [ticket]`);
+});
+
+test("a ticket that the tail would cut in two leaves no part behind", (): void => {
+  const tail = safeTail(secret + "x".repeat(1200 - secret.length / 2), [secret]);
+  expect(tail).not.toContain(secret.slice(-10));
 });
 
 test("the runner script accepts only a plain directory and an IPv4 address", (): void => {
