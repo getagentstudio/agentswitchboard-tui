@@ -158,6 +158,8 @@ impl TicketSigner {
 /// One Mac's Router. A search finds nothing and says so; a command goes on record.
 struct ScriptedRouter {
     workspace: WorkspaceId,
+    /// The event number it puts every command on record at, its own among the Macs.
+    receipt: u64,
     calls: Vec<&'static str>,
     /// While set, a page read is reported here and answered by the test.
     hold_pages: Option<mpsc::UnboundedSender<ReadKey>>,
@@ -209,10 +211,14 @@ impl ScriptedSource for ScriptedRouter {
         _: Option<&WorkspaceTicketBytes>,
     ) -> CommandAnswer {
         self.calls.push("command");
-        let reply =
-            json!({ "kind": "answered", "ending": { "kind": "received", "eventNumber": 42 } });
+        let reply = json!({ "kind": "answered", "ending": { "kind": "received", "eventNumber": self.receipt } });
         CommandAnswer::Now(CommandWireOutcome::Answered(router_reply(&reply)))
     }
+}
+
+/// The receipt only machine `machine`'s Router gives.
+fn receipt_of(machine: usize) -> u64 {
+    [42, 43][machine]
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -246,6 +252,7 @@ impl LoopbackMac {
         let identity = MlDsa65DaemonIdentity::generate_ephemeral().unwrap();
         let router = Arc::new(Mutex::new(ScriptedRouter {
             workspace,
+            receipt: receipt_of(machine),
             calls: Vec::new(),
             hold_pages: None,
         }));
@@ -459,8 +466,12 @@ async fn each_call_on_one_socket_reaches_the_mac_that_owns_it_and_no_other() {
         let read = (200, json!("ok"));
         assert_eq!(pages, (read.clone(), read.clone()));
         assert_eq!(searches, ((200, json!([])), (200, json!([]))));
-        let on_record = (200, json!({ "kind": "onRecord", "receipt": 42 }));
-        assert_eq!(prompts, (on_record.clone(), on_record));
+        // Each prompt came back with the receipt of its own Mac's Router.
+        let on_record = |machine| {
+            let receipt = receipt_of(machine);
+            (200, json!({ "kind": "onRecord", "receipt": receipt }))
+        };
+        assert_eq!(prompts, (on_record(0), on_record(1)));
         assert_eq!(first.taken(), ["command", "page", "search"]);
         assert_eq!(second.taken(), ["command", "page", "search"]);
 

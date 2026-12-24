@@ -343,8 +343,20 @@ async fn a_loose_broker_socket_is_refused_without_a_retry() {
 /// first fault in reply order.
 #[test]
 fn a_described_enrollment_is_accepted_only_without_any_fault() {
+    // The endpoints a Host serves today, in its order.
+    const HOST_ENDPOINTS: [&str; 4] = [
+        "claude-local",
+        "codex-local",
+        "antigravity-local",
+        "cursor-local",
+    ];
+    let too_long = "e".repeat(65);
+    let invalid_ids = ["", "Codex", "a_b", "9x", &too_long];
     let mut reach = ReachTracker::new(&[
-        "accepted",
+        "accepted the Host's four with a person link",
+        "accepted the Host's four without a person link",
+        "accepted one endpoint",
+        "accepted more than sixteen endpoints",
         "machine id",
         "organization id",
         "person id",
@@ -371,31 +383,50 @@ fn a_described_enrollment_is_accepted_only_without_any_fault() {
                 }
             })
             .collect();
-        let pool = ["claude-local", "codex-local", "x", "", "Codex", "a_b", "9x"];
-        let count = tc.draw(gs::integers::<usize>().max_value(3));
-        let endpoints: Vec<&str> = (0..count)
-            .map(|_| pool[tc.draw(gs::integers::<usize>().max_value(pool.len() - 1))])
+        let one_in_four = || tc.draw(gs::integers::<u8>().max_value(3)) == 0;
+        let count = match tc.draw(gs::integers::<u8>().max_value(2)) {
+            0 => HOST_ENDPOINTS.len(),
+            1 => tc.draw(gs::integers::<usize>().max_value(3)),
+            _ => tc.draw(gs::integers::<usize>().max_value(64)),
+        };
+        let mut endpoints: Vec<String> = HOST_ENDPOINTS
+            .map(str::to_owned)
+            .into_iter()
+            .chain((5..).map(|number| format!("endpoint-{number}")))
+            .take(count)
             .collect();
-        let person_link_url = (count == 1).then(|| PERSON_LINK.to_owned());
-
-        let outcome = checked_enrollment(LocalEnrollmentReply::Described {
+        let draw_place = |last| tc.draw(gs::integers::<usize>().max_value(last));
+        let repeated = !endpoints.is_empty() && one_in_four();
+        if repeated {
+            let again = endpoints[draw_place(endpoints.len() - 1)].clone();
+            endpoints.insert(draw_place(endpoints.len()), again);
+        }
+        let invalid = one_in_four();
+        if invalid {
+            let id = invalid_ids[draw_place(invalid_ids.len() - 1)].to_owned();
+            endpoints.insert(draw_place(endpoints.len()), id);
+        }
+        let linked = tc.draw(gs::integers::<u8>().max_value(1)) == 0;
+        let enrollment = LocalEnrollment {
             machine_id: ids[0],
             organization_id: ids[1],
             person_id: ids[2],
             service_id: ids[3],
-            endpoint_ids: endpoints.iter().map(|&text| text.to_owned()).collect(),
-            person_link_url: person_link_url.clone(),
-        });
+            endpoint_ids: endpoints.clone(),
+            person_link_url: linked.then(|| PERSON_LINK.to_owned()),
+        };
 
-        // The pool's first three name an endpoint; the rest cannot.
-        let invalid = endpoints.iter().any(|text| !pool[..3].contains(text));
-        let repeated = endpoints.iter().collect::<BTreeSet<_>>().len() < endpoints.len();
-        match outcome {
+        match checked_enrollment(described(enrollment.clone())) {
             Ok(accepted) => {
                 assert!(faulty_id >= 4 && !endpoints.is_empty() && !invalid && !repeated);
-                assert_eq!(accepted.endpoint_ids, endpoints);
-                assert_eq!(accepted.person_link_url, person_link_url);
-                reach.mark("accepted");
+                assert_eq!(accepted, enrollment);
+                match (count, linked) {
+                    (1, _) => reach.mark("accepted one endpoint"),
+                    (4, true) => reach.mark("accepted the Host's four with a person link"),
+                    (4, false) => reach.mark("accepted the Host's four without a person link"),
+                    (17.., _) => reach.mark("accepted more than sixteen endpoints"),
+                    _ => {}
+                }
             }
             Err(EnrollmentDiscoveryError::NotUuidV7 { field }) => {
                 let fields = ["machine id", "organization id", "person id", "service id"];

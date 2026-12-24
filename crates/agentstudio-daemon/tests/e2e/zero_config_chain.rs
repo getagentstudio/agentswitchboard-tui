@@ -42,7 +42,7 @@ use crate::fake_router_sessions::FakeSession;
 use crate::fake_session_router::{FakeSessionRouter, RouterFaults};
 use crate::fixture_isolation::isolated_path;
 use crate::gateway_socket_client::tool_call;
-use crate::live_link_scene::{FORTY, OUTCOME_LIMIT, sessions};
+use crate::live_link_scene::{FORTY, IN_MEMORY, OUTCOME_LIMIT, sessions};
 
 const SERVICE: &str = "01900000-0000-7000-8000-000000000050";
 const ENDPOINT: &str = "claude-local";
@@ -294,11 +294,15 @@ impl EnrolledMac {
     }
 }
 
-fn forty() -> Value {
+fn target(session_id: &str) -> Value {
     json!({
         "endpoint": { "serviceId": SERVICE, "endpointId": ENDPOINT },
-        "sessionId": FORTY,
+        "sessionId": session_id,
     })
+}
+
+fn forty() -> Value {
+    target(FORTY)
 }
 
 #[tokio::test]
@@ -316,10 +320,23 @@ async fn an_enrolled_mac_serves_list_page_search_and_prompt_with_no_config_file(
 
         let search = json!({
             "scope": { "kind": "workspace", "endpoint": forty()["endpoint"] },
-            "words": "message", "limit": 5,
+            "words": "message 5", "limit": 5,
         });
         let found = mac.call("session_search", search).await;
-        assert!(found["hits"].is_array(), "{found}");
+        // Two of the person's sessions hold a fifth message. The third that does is in a
+        // workspace they were not granted.
+        let hits: Vec<(&Value, &Value)> = found["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| (&hit["target"], &hit["hit"]["itemId"]))
+            .collect();
+        let fifth = json!("item-0005");
+        assert_eq!(
+            hits,
+            [(&forty(), &fifth), (&target(IN_MEMORY), &fifth)],
+            "{found}"
+        );
 
         let request = json!({
             "requestId": "01936b2e-1a2b-7c3d-8e4f-000000000001",

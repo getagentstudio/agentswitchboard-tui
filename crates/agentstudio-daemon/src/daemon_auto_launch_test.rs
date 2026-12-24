@@ -134,14 +134,18 @@ fn only_a_loopback_bind_is_ever_accepted() {
             };
             (IpAddr::from(octets), loopback, reached)
         } else {
-            // `::1` and its neighbours, or an address with a high half.
-            let low = tc.draw(gs::integers::<u128>().max_value(3));
+            // `::1` and its neighbours or any low half, with or without a high half.
+            let low = if tc.draw(gs::integers::<u8>().max_value(1)) == 0 {
+                tc.draw(gs::integers::<u64>().max_value(3))
+            } else {
+                tc.draw(gs::integers::<u64>())
+            };
             let high = if near_loopback {
                 0
             } else {
                 u128::from(tc.draw(gs::integers::<u64>())) << 64
             };
-            let bits = high | low;
+            let bits = high | u128::from(low);
             let reached = if bits == 1 {
                 "IPv6 loopback"
             } else {

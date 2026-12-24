@@ -236,9 +236,9 @@ fn a_reload_keeps_only_the_enrollment_the_gateway_launched_with() {
     }
 }
 
-/// Signals a case wrote down, then silence.
-struct ScriptedSignals(VecDeque<LifecycleEvent>);
-impl LifecycleSignal for ScriptedSignals {
+/// Signals a case wrote down, then silence. The case keeps the ones never taken.
+struct ScriptedSignals<'a>(&'a mut VecDeque<LifecycleEvent>);
+impl LifecycleSignal for ScriptedSignals<'_> {
     async fn next(&mut self) -> LifecycleEvent {
         match self.0.pop_front() {
             Some(event) => event,
@@ -266,14 +266,15 @@ async fn a_stop_ends_the_wait_for_a_router_and_a_reload_does_not() {
         socket.to_str().unwrap(),
     ])
     .unwrap();
-    let signals = ScriptedSignals([LifecycleEvent::Reload, LifecycleEvent::Stop].into());
+    let mut signals = VecDeque::from([LifecycleEvent::Reload, LifecycleEvent::Stop]);
     run_auto_launch(
         auto,
         Arc::new(ManualLinkClock::at_unix_ms(START_MS)),
         Arc::new(FixtureUidAuthenticator),
-        signals,
+        ScriptedSignals(&mut signals),
     )
     .await
     .unwrap();
+    assert_eq!(signals.len(), 0, "the reload ended the wait");
     assert!(!socket.exists());
 }
