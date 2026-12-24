@@ -231,3 +231,59 @@ async fn a_failed_connect_changes_nothing_and_a_new_one_takes_the_old_links_plac
     })
     .await;
 }
+
+/// The server keeps its own clone of the router, so it outlives the pool.
+#[tokio::test]
+async fn a_dropped_pool_leaves_its_macs_unavailable_and_their_switch_to_a_successor() {
+    on_two_macs([LONG, LONG], async |mut scene| {
+        let accepted = |number| json!({ "accepted": true, "currentSwitchNumber": number });
+        assert_eq!(focus(&scene.socket, 0, 1).await, accepted(1));
+
+        let successor = scene.successor_pool();
+        drop(std::mem::replace(&mut scene.pool, successor));
+
+        scene.assert_away(0).await;
+        scene.assert_away(1).await;
+        let away = focus(&scene.socket, 1, 2).await;
+        assert_eq!(away["kind"], "unavailable", "{away}");
+        let mac = &scene.macs[1];
+        scene
+            .pool
+            .connect_machine(mac.desk.person_link(), mac.tickets())
+            .await
+            .unwrap();
+        assert_eq!(focus(&scene.socket, 1, 2).await, accepted(2));
+        scene.assert_serves(1).await;
+        scene.assert_away(0).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_replaced_pool_never_takes_away_its_successors_links() {
+    on_two_macs([LONG, LONG], async |mut scene| {
+        let successor = scene.successor_pool();
+        let old = std::mem::replace(&mut scene.pool, successor);
+        for mac in &scene.macs {
+            scene
+                .pool
+                .connect_machine(mac.desk.person_link(), mac.tickets())
+                .await
+                .unwrap();
+        }
+
+        old.withdraw_machine(&scene.macs[0].tickets().machine_id);
+        scene.assert_serves(0).await;
+        drop(old);
+        scene.assert_serves(0).await;
+        // Its connection is over by now, and the successor's is not.
+        scene
+            .read_until(1, |_| {
+                let told = scene.macs[1].daemon.stats().last_peer_close_code;
+                told.is_some()
+            })
+            .await;
+        scene.assert_serves(1).await;
+    })
+    .await;
+}

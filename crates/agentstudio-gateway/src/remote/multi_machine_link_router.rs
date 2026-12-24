@@ -65,6 +65,27 @@ impl<S: SessionSource> MultiMachineLinkRouter<S> {
             .remove(machine_id);
     }
 
+    /// Makes `machine_id` unavailable only while `source` is the link serving it, so whoever
+    /// installed that one never takes away a link that replaced it.
+    pub fn withdraw_link_if_same(&self, machine_id: &MachineId, source: &Arc<S>) {
+        let mut links = self.links.write().unwrap_or_else(PoisonError::into_inner);
+        if links
+            .get(machine_id)
+            .is_some_and(|installed| Arc::ptr_eq(installed, source))
+        {
+            links.remove(machine_id);
+        }
+    }
+
+    /// Serves `machine_id` through `link` unless another link already does.
+    pub(super) fn install_link_if_vacant(&self, machine_id: MachineId, link: Arc<S>) {
+        self.links
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(machine_id)
+            .or_insert(link);
+    }
+
     fn link_of_machine(&self, machine_id: &MachineId) -> Result<Arc<S>, SessionSourceError> {
         self.links
             .read()

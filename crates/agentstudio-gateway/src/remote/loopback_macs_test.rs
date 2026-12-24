@@ -261,6 +261,8 @@ pub(super) struct TwoMacs {
     pub(super) pool: MultiMachineLinkPool,
     pub(super) clock: ManualLinkClock,
     pub(super) told: mpsc::UnboundedReceiver<GatewayDiagnostic>,
+    tell: Arc<ToldEvents>,
+    peers: PeerDirectory,
     prompts: AtomicU64,
 }
 
@@ -297,10 +299,21 @@ impl TwoMacs {
     }
 
     /// Reads `machine` until `holds`. Each read is a round trip to its daemon, so what the
-    /// link was already doing gets done.
+    /// link was already doing gets done, and nothing but those reads may reach its Router.
     pub(super) async fn read_until(&self, machine: usize, holds: impl Fn(&(u16, Value)) -> bool) {
         while !holds(&self.page(machine).await) {}
-        self.macs[machine].taken();
+        let taken = self.macs[machine].taken();
+        assert!(taken.iter().all(|call| *call == "page"), "{taken:?}");
+    }
+
+    /// Another pool behind the same router and socket, with no links yet.
+    pub(super) fn successor_pool(&self) -> MultiMachineLinkPool {
+        MultiMachineLinkPool::new(
+            self.pool.router().clone(),
+            self.peers.clone(),
+            Arc::new(self.clock.clone()),
+            self.tell.clone(),
+        )
     }
 }
 
@@ -394,11 +407,12 @@ pub(super) async fn on_two_macs(lifetimes: [Duration; 2], story: impl AsyncFnOnc
         })
         .unwrap();
     let (tell, told) = mpsc::unbounded_channel();
+    let tell = Arc::new(ToldEvents(tell));
     let pool = MultiMachineLinkPool::new(
         MultiMachineLinkRouter::new(scope(), addresses),
-        peers,
+        peers.clone(),
         shared_clock.clone(),
-        Arc::new(ToldEvents(tell)),
+        tell.clone(),
     );
     for mac in &macs {
         pool.connect_machine(mac.desk.person_link(), mac.tickets())
@@ -426,6 +440,8 @@ pub(super) async fn on_two_macs(lifetimes: [Duration; 2], story: impl AsyncFnOnc
         pool,
         clock,
         told,
+        tell,
+        peers,
         prompts: AtomicU64::new(0),
     };
     // Only bounds a wait that would otherwise hang; nothing here passes by waiting.

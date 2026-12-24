@@ -528,6 +528,26 @@ fn a_late_switch_is_refused_even_by_a_machine_that_never_saw_the_newer_one() {
     assert!(links[0].taken().is_empty());
 }
 
+/// Links to machine 1 that nobody serves by now neither take it away nor take it over.
+#[test]
+fn a_replaced_link_neither_withdraws_nor_displaces_its_successor() {
+    let (router, [_, old]) = two_machines();
+    let successor = Arc::new(RecordingLink::default());
+    router.install_link(machine_id(1), successor.clone());
+
+    router.withdraw_link_if_same(&machine_id(1), &old);
+    router.install_link_if_vacant(machine_id(1), old.clone());
+    assert_eq!(call(&router, "drive", 1), Ended::Answered);
+    assert_eq!(successor.taken(), [("drive", endpoint(1))]);
+    assert!(old.taken().is_empty());
+
+    router.withdraw_link_if_same(&machine_id(1), &successor);
+    assert_eq!(call(&router, "drive", 1), Ended::Unavailable);
+    router.install_link_if_vacant(machine_id(1), old.clone());
+    assert_eq!(call(&router, "drive", 1), Ended::Answered);
+    assert_eq!(old.taken(), [("drive", endpoint(1))]);
+}
+
 #[test]
 fn structured_bodies_are_offered_only_when_every_link_takes_them() {
     let router = MultiMachineLinkRouter::new(scope(), listed_on(&[0, 1]));

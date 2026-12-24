@@ -159,14 +159,30 @@ impl MultiMachineLinkPool {
         Ok(())
     }
 
-    /// Makes `machine_id` unavailable and stops its tasks. The other machines keep serving.
+    /// Stops this pool's link to `machine_id` and makes the machine unavailable, unless another
+    /// pool's link serves it by now. The other machines keep serving.
     /// A `connect_machine` still under way is its caller's to drop.
     pub fn withdraw_machine(&self, machine_id: &MachineId) {
         let mut slots = lock(&self.slots);
-        self.router.withdraw_link(machine_id);
         let withdrawn = slots.by_machine.remove(machine_id);
+        if let Some(slot) = &withdrawn {
+            self.router.withdraw_link_if_same(machine_id, &slot.source);
+        }
         drop(slots);
         drop(withdrawn);
+    }
+}
+
+/// A clone of the router can outlive the pool, and must not serve links nobody keeps.
+impl Drop for MultiMachineLinkPool {
+    fn drop(&mut self) {
+        let mut slots = lock(&self.slots);
+        let closing = std::mem::take(&mut slots.by_machine);
+        for (machine_id, slot) in &closing {
+            self.router.withdraw_link_if_same(machine_id, &slot.source);
+        }
+        drop(slots);
+        drop(closing);
     }
 }
 
@@ -217,7 +233,8 @@ impl ServingOutputs {
         self.on_slot(|slot| {
             if slot.serving == Some(connection) {
                 slot.serving = None;
-                self.router.withdraw_link(&self.machine_id);
+                self.router
+                    .withdraw_link_if_same(&self.machine_id, &slot.source);
             }
         });
     }
@@ -227,7 +244,7 @@ impl ServingOutputs {
             if slot.serving.is_none() {
                 slot.serving = Some(connection);
                 self.router
-                    .install_link(self.machine_id.clone(), slot.source.clone());
+                    .install_link_if_vacant(self.machine_id.clone(), slot.source.clone());
             }
         });
     }
