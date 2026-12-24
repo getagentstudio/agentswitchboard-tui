@@ -31,13 +31,16 @@ fn setup_requires_a_scoped_binding_and_registers_controls() {
         "check_status",
         "jump_latest",
         "reconnect",
+        "btw",
+        "close",
+        "archive",
     ] {
         assert!(
             commands.contains(&format!("switchboard.{name}").as_str()),
             "{name}"
         );
     }
-    assert_eq!(registry.surfaces().len(), 4);
+    assert_eq!(registry.surfaces().len(), 5);
     assert_eq!(
         registry.renders().next().unwrap().1.path,
         "session.composer.top"
@@ -48,7 +51,7 @@ fn setup_requires_a_scoped_binding_and_registers_controls() {
         .iter()
         .map(|b| b.key.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(keys, ["f6", "f7", "ctrl+f", "/"]);
+    assert_eq!(keys, ["f6", "f7", "f8", "ctrl+f", "/"]);
 }
 
 #[test]

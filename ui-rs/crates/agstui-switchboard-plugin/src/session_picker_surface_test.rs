@@ -7,6 +7,77 @@ use agentstudio_gateway_contract::session_list_wire::ListedSession;
 use agstui_driving_core::SessionListViewState;
 
 #[test]
+fn archived_toggle_filters_the_action_target_and_handles_an_empty_active_list() {
+    let sessions = ["old", "live"].map(|id| ListedSession {
+        session_id: id.into(),
+        machine_id: "m".into(),
+        title: id.into(),
+        session_state: (id == "old").then(|| "ended".into()),
+        registered_at_ms: None,
+        machine_label: None,
+        endpoint: None,
+        workspace_id: None,
+    });
+    let fixture = Fixture::new(ScreenSnapshot {
+        sessions: SessionListViewState::Loaded {
+            generation: 1,
+            sessions: sessions.into(),
+            partial: false,
+            workspace_filter_applied: None,
+        },
+        ..Default::default()
+    });
+    let rows = || text(&fixture.view(NAME, (48, 24)));
+    assert!(rows().contains("[a] Show archived (1)") && !rows().contains("> old"));
+    let view = fixture.view(NAME, (48, 24));
+    let Some(opencode_plugin_abi::Action::Command { name, input }) =
+        view.children().iter().find_map(|row| match row {
+            opencode_plugin_abi::v2::Node::Text {
+                on_click: Some(click),
+                ..
+            } => Some(&click.action),
+            _ => None,
+        })
+    else {
+        panic!("missing session row action")
+    };
+    let (_, open) = fixture
+        .registry
+        .commands()
+        .find(|(c, _)| &c.name == name)
+        .unwrap();
+    open(
+        opencode_plugin_abi::Registered::new("host", None)
+            .setup()
+            .host(),
+        input.as_deref(),
+    );
+    assert!(
+        matches!(fixture.actions.try_recv(),Ok(PluginAction::Focus(s)) if s.session_id=="live")
+    );
+    fixture.key(NAME, "enter");
+    assert!(
+        matches!(fixture.actions.try_recv(),Ok(PluginAction::Focus(s)) if s.session_id=="live")
+    );
+    if let SessionListViewState::Loaded {
+        sessions,
+        generation,
+        ..
+    } = &mut fixture.screen.lock().unwrap().sessions
+    {
+        sessions.pop();
+        *generation += 1;
+    }
+    assert!(rows().contains("No sessions"));
+    fixture.key(NAME, "enter");
+    assert!(fixture.actions.try_recv().is_err());
+    fixture.key(NAME, "a");
+    assert!(rows().contains("> old") && rows().contains("[a] Hide archived"));
+    fixture.key(NAME, "enter");
+    assert!(matches!(fixture.actions.try_recv(),Ok(PluginAction::Focus(s)) if s.session_id=="old"));
+}
+
+#[test]
 fn loading_and_error_are_distinct_from_no_matches() {
     let fixture = Fixture::new(ScreenSnapshot {
         sessions: SessionListViewState::Loading {

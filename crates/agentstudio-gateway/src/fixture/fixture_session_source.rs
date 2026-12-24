@@ -211,6 +211,10 @@ impl FixtureSessionSource {
 
     /// Publish the next scripted live batch. Returns `false` when the script is spent.
     pub fn publish_next_scripted_batch(&self) -> Result<bool, SessionSourceError> {
+        #[cfg(any(test, feature = "fixture-gateway"))]
+        if self.release_side_chat() {
+            return Ok(true);
+        }
         if self.publish_daily_transition()? {
             return Ok(true);
         }
@@ -414,8 +418,15 @@ impl SessionSource for FixtureSessionSource {
                     () = subscription.cancellation.cancelled() => SessionObservation::Ended(EndReason::Cancelled),
                     () = &mut subscription.deadline => SessionObservation::Result { epoch: cursor.epoch, reason: ResultReason::DeadlineReached, records: Vec::new() },
                     received = receiver.recv() => match received {
-                        Ok(FixtureUpdate::Item { cursor: next, record }) => {
+                        Ok(FixtureUpdate::Item { cursor: next, mut record }) => {
                             cursor = next;
+                            // A fixture prompt starts as a legacy record. Live readers consume
+                            // the same Router item (including its stable ID and order) as paging.
+                            if matches!(&record.event, TranscriptEvent::ItemStarted { item } if item.kind == TranscriptItemKind::UserMessage || item.kind == TranscriptItemKind::Notice)
+                                && let Some(saved) = items_as_of(std::slice::from_ref(&record), record.sequence).pop()
+                            {
+                                record.event = TranscriptEvent::SessionItem { item: saved.item };
+                            }
                             SessionObservation::Live { cursor: next, record }
                         }
                         Ok(FixtureUpdate::EpochReset) => SessionObservation::Gap { cursor, reason: GapReason::Epoch },
@@ -527,6 +538,8 @@ impl SessionSource for FixtureSessionSource {
     }
 
     async fn drive(&self, call: DrivingCall) -> Result<SessionCommandResult, SessionSourceError> {
+        #[cfg(any(test, feature = "fixture-gateway"))]
+        self.wait_for_script(&call).await?;
         self.session_named(call.target())?.drive_fixture(call)
     }
 }

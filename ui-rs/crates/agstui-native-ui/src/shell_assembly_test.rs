@@ -26,6 +26,21 @@ use url::Url;
 
 const WATCHDOG: Duration = Duration::from_secs(5);
 
+#[test]
+fn mounted_switchboard_owns_btw_without_the_builtin() {
+    observe_mounted_shell(|_, tui| {
+        let active = |name: &str| {
+            tui.plugins
+                .entries()
+                .iter()
+                .any(|e| e.id == name && e.status == opencode_plugin::Status::Active)
+        };
+        assert!(active(agstui_switchboard_plugin::PLUGIN_ID));
+        assert!(!active("opencode.btw"));
+        String::new()
+    });
+}
+
 struct LoopbackTransport {
     base: Url,
     http: Memory,
@@ -194,8 +209,13 @@ fn mounted_terminal_refuses_without_dialing() {
 const FIRST: &str = "ses_one";
 const SECOND: &str = "ses_two";
 
+#[path = "side_chat_shell_test.rs"]
+mod side_chat_shell;
+
 #[derive(Default, Debug)]
 struct TabCalls {
+    no_approvals: bool,
+    actions: Vec<serde_json::Value>,
     focus: Vec<String>,
     observations: Vec<String>,
     pages: Vec<String>,
@@ -213,6 +233,20 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             }));
             json!({"partial":false,"sessions":sessions})
         }
+        "session_command_submit" if calls.no_approvals => {
+            let request = &args["request"];
+            let action = &request["action"];
+            calls.actions.push(action.clone());
+            let ending = match action["kind"].as_str().unwrap() {
+                "sideChat" => {
+                    json!({"kind":"sideChatAnswered","sideChatId":"thread","answerMarkdown":"**First response**"})
+                }
+                "closeSideChat" => json!({"kind":"sideChatClosed"}),
+                other => panic!("unexpected command {other}"),
+            };
+            json!({"commandId":request["requestId"],"outcome":{"kind":"onRecord","receipt":2},
+                "routerReply":{"kind":"answered","ending":ending}})
+        }
         "session_focus" => {
             calls.focus.push(session().into());
             json!({"accepted":true,"currentSwitchNumber":args["switchNumber"]})
@@ -226,6 +260,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
                 "asOf":{"kind":"savedHistory","historyId":"book","event":"1"},"pinId":"pin",
                 "messages":[{"items":[item]}],"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"}}})
         }
+        "session_approvals_list" if calls.no_approvals => json!({"status":"ready","items":[]}),
         "session_approvals_list" => json!({"status":"ready","items":[
             {"kind":"providerApproval","requestId":session(),"title":format!("Approve {}",session()),
              "options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]}

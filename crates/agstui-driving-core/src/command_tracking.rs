@@ -125,8 +125,10 @@ impl CommandBook {
             (
                 kind,
                 DriveEffect::SubmitCommand {
+                    budget: if agentstudio_gateway_contract::session_command_wire::is_long_session_command(&arguments.request) {
+                        crate::backend_port::LONG_COMMAND_CLIENT_BUDGET
+                    } else { COMMAND_CALL_BUDGET },
                     arguments,
-                    budget: COMMAND_CALL_BUDGET,
                 },
             )
         };

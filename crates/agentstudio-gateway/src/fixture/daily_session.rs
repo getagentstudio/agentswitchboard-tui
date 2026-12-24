@@ -12,6 +12,25 @@ pub(super) struct DailySession {
     pause: Option<QueuePauseReason>,
 }
 
+#[cfg(any(test, feature = "fixture-gateway"))]
+impl DailySession {
+    pub(super) fn end_turn(
+        &mut self,
+        source: &FixtureSessionSource,
+    ) -> Result<(), SessionSourceError> {
+        if let Some(turn_id) = self.turn.take() {
+            source.append_event(
+                1,
+                TranscriptEvent::TurnActivity {
+                    turn_id,
+                    activity: TurnActivity::Ended,
+                },
+            )?;
+        }
+        Ok(())
+    }
+}
+
 impl FixtureSessionSource {
     pub(in crate::fixture) fn append_event(
         &self,

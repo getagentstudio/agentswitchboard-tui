@@ -26,6 +26,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+pub use agentstudio_link_wire::wire_limits::LONG_COMMAND_GATEWAY_BUDGET;
 use agentstudio_link_wire::wire_limits::{COMMAND_CALL_LIMIT, COMMAND_INLINE_MAX_BYTES};
 use agentstudio_link_wire::wire_messages::MAX_SESSION_ID_BYTES;
 use agentstudio_link_wire::{CommandPriority, MAX_STAGE_ID_BYTES, RequestId, SessionRef};
@@ -175,11 +176,15 @@ impl CommandCallMachine {
     ) -> Result<Vec<CommandEffect>, SubmitRefusal> {
         let plan = match action {
             CommandAction::Prompt { body_bytes } => Some(StagePiecePlan::Fixed { body_bytes }),
-            CommandAction::Interrupt | CommandAction::BodyRange => None,
+            CommandAction::Interrupt
+            | CommandAction::BodyRange
+            | CommandAction::LongSessionAction => None,
         };
         let request_bytes = match action {
             CommandAction::Prompt { body_bytes } => body_bytes,
-            CommandAction::Interrupt | CommandAction::BodyRange => 0,
+            CommandAction::Interrupt
+            | CommandAction::BodyRange
+            | CommandAction::LongSessionAction => 0,
         };
         self.take(
             command_id,
@@ -264,6 +269,7 @@ impl CommandCallMachine {
                 }
             }
             (CommandAction::Interrupt, _) => CallStep::Interrupt,
+            (CommandAction::LongSessionAction, _) => CallStep::Submit,
             (CommandAction::BodyRange, _) => CallStep::BodyRange,
         };
         self.commands.insert(
@@ -363,7 +369,21 @@ impl CommandCallMachine {
         let queued = self.queue.pop_next()?;
         let call = RequestId(self.next_call);
         self.next_call += 1;
-        let deadline = now.after(COMMAND_CALL_LIMIT);
+        let long_submit = queued.step == CallStep::Submit
+            && self.commands.get(&queued.command_id).is_some_and(|record| {
+                matches!(
+                    record.action,
+                    HeldAction::Taken {
+                        action: CommandAction::LongSessionAction,
+                        ..
+                    }
+                )
+            });
+        let deadline = now.after(if long_submit {
+            LONG_COMMAND_GATEWAY_BUDGET
+        } else {
+            COMMAND_CALL_LIMIT
+        });
         if let Some(record) = self.commands.get_mut(&queued.command_id) {
             match queued.step {
                 CallStep::Status => {

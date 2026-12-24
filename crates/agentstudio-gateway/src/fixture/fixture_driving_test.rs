@@ -12,6 +12,131 @@ use crate::session::session_source::{
 
 use super::fixture_session;
 
+#[tokio::test]
+async fn held_side_chat_leaves_main_commands_live_until_a_separate_release_signal() {
+    use futures_util::FutureExt;
+    let source = Arc::new(FixtureSessionSource::default());
+    let mut held = std::pin::pin!(submit(
+        &source,
+        1,
+        json!({"kind":"sideChat","question":"[hold] why?"})
+    ));
+    assert!(held.as_mut().now_or_never().is_none());
+    assert_eq!(
+        submit(
+            &source,
+            2,
+            json!({"kind":"autoPrompt","parts":[{"kind":"text","text":"main"}]})
+        )
+        .await["kind"],
+        "received"
+    );
+    assert!(!source.publish_next_scripted_batch().unwrap());
+    source.append_notice("main update".into()).unwrap();
+    assert!(held.as_mut().now_or_never().is_none());
+    assert!(source.publish_next_scripted_batch().unwrap());
+    assert_eq!(held.now_or_never().unwrap()["kind"], "sideChatAnswered");
+    assert!(!source.publish_next_scripted_batch().unwrap());
+}
+
+#[tokio::test]
+async fn only_the_second_daily_session_forks_and_lists_its_child() {
+    use crate::fixture::fixture_workspace_ext::FixtureWorkspaceExt;
+    let source = Arc::new(FixtureSessionSource::default());
+    let workspace = FixtureWorkspaceExt::new(
+        source.clone(),
+        Arc::new(agentstudio_test_support::ManualLinkClock::new()),
+    )
+    .unwrap();
+    assert_eq!(
+        submit(&source, 1, json!({"kind":"forkSession"})).await["reason"],
+        "forkUnsupported"
+    );
+    let second = fixture_session("ses_fixture_second");
+    let fork = source
+        .drive(DrivingCall::Submit {
+            target: second.clone(),
+            request: request(2, json!({"kind":"forkSession"})),
+        })
+        .await
+        .unwrap()
+        .router_reply
+        .unwrap();
+    let id = fork["ending"]["child"]["sessionId"].as_str().unwrap();
+    assert!(
+        workspace
+            .list_sessions(None)
+            .sessions
+            .iter()
+            .any(|s| s.session_id == id)
+    );
+    assert_eq!(
+        source
+            .drive(DrivingCall::Submit {
+                target: second,
+                request: request(3, json!({"kind":"forkSession","cutItemId":"x"}))
+            })
+            .await
+            .unwrap()
+            .router_reply
+            .unwrap()["ending"]["reason"],
+        "forkUnsupported"
+    );
+}
+
+#[tokio::test]
+async fn side_chat_continues_once_per_request_and_never_enters_the_transcript() {
+    let source = Arc::new(FixtureSessionSource::default());
+    let before = source.snapshot().unwrap().1.len();
+    let first = submit(&source, 1, json!({"kind":"sideChat","question":"why?"})).await;
+    assert_eq!(first["kind"], "sideChatAnswered");
+    let id = first["sideChatId"].as_str().unwrap();
+    let follow = json!({"kind":"sideChat","question":"again?","sideChatId":id});
+    let second = submit(&source, 2, follow.clone()).await;
+    assert_eq!(second["sideChatId"], id);
+    assert!(second["answerMarkdown"].as_str().unwrap().contains("2"));
+    assert_eq!(submit(&source, 2, follow.clone()).await, second);
+    let close = submit(&source, 3, json!({"kind":"closeSideChat","sideChatId":id})).await;
+    assert_eq!(close["kind"], "sideChatClosed");
+    assert_eq!(submit(&source, 4, follow).await["kind"], "refused");
+    let records = source.snapshot().unwrap().1;
+    assert!(records.iter().skip(before).all(|record| matches!(
+        record.event,
+        agentstudio_gateway_contract::observation_records::TranscriptEvent::ReceiptStep
+    )));
+}
+
+#[tokio::test]
+async fn only_archive_ends_the_listed_session() {
+    use crate::fixture::fixture_workspace_ext::FixtureWorkspaceExt;
+    let source = Arc::new(FixtureSessionSource::default());
+    let workspace = FixtureWorkspaceExt::new(
+        source.clone(),
+        Arc::new(agentstudio_test_support::ManualLinkClock::new()),
+    )
+    .unwrap();
+    let compact = submit(&source, 1, json!({"kind":"compactSession"})).await;
+    assert_eq!(compact["kind"], "compactionStarted");
+    assert!(compact["turnId"].is_string());
+    assert_eq!(
+        submit(&source, 2, json!({"kind":"closeSession"})).await["kind"],
+        "closed"
+    );
+    assert_ne!(
+        workspace.list_sessions(None).sessions[0]
+            .session_state
+            .as_deref(),
+        Some("ended")
+    );
+    assert_eq!(
+        submit(&source, 3, json!({"kind":"archiveSession"})).await["kind"],
+        "archived"
+    );
+    let rows = workspace.list_sessions(None).sessions;
+    assert_eq!(rows[0].session_state.as_deref(), Some("ended"));
+    assert_ne!(rows[1].session_state.as_deref(), Some("ended"));
+}
+
 fn request(sequence: u8, action: Value) -> Map<String, Value> {
     let mut request = Map::new();
     request.insert(
@@ -199,4 +324,65 @@ async fn pulling_back_a_mixed_prompt_returns_only_composer_text() {
         ending["change"]["parts"],
         json!([{"kind":"text","text":"check"}])
     );
+}
+
+#[tokio::test]
+async fn live_submitted_user_item_matches_its_saved_page_before_the_running_signal() {
+    use agentstudio_gateway_contract::{
+        observation_records::{SessionObservation, TranscriptEvent},
+        session_contract::ObserveArguments,
+    };
+    use futures_util::{FutureExt, StreamExt};
+    let source = Arc::new(FixtureSessionSource::from_records(1, vec![]));
+    source.enable_daily_driving();
+    let mut stream = source
+        .observe(
+            ObserveArguments {
+                target: fixture_target(),
+                timeout_seconds: 5,
+                max_events: 20,
+                max_bytes: 2048,
+                after_sequence: None,
+                epoch: None,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        stream.next().await,
+        Some(SessionObservation::SnapshotEnd(_))
+    ));
+    submit(
+        &source,
+        1,
+        json!({"kind":"autoPrompt","parts":[{"kind":"text","text":"saved question"}]}),
+    )
+    .await;
+    let Some(Some(SessionObservation::Live { record, .. })) = stream.next().now_or_never() else {
+        panic!("no live record")
+    };
+    let TranscriptEvent::SessionItem { item } = record.event else {
+        panic!("prompt was not published as a session item")
+    };
+    let (_, history) = source.snapshot().unwrap();
+    let saved = super::super::items_as_of(&history, record.sequence);
+    assert_eq!(item.as_str(), saved[0].item.as_str());
+    assert!(item.as_str().contains("saved question"));
+    let Some(Some(SessionObservation::Live { record, .. })) = stream.next().now_or_never() else {
+        panic!("missing running signal")
+    };
+    assert!(matches!(record.event, TranscriptEvent::TurnActivity { .. }));
+    submit(&source, 2, json!({"kind":"closeSession"})).await;
+    submit(&source, 3, json!({"kind":"compactSession"})).await;
+    let mut notices = Vec::new();
+    while let Some(Some(SessionObservation::Live { record, .. })) = stream.next().now_or_never() {
+        if let TranscriptEvent::SessionItem { item } = record.event {
+            notices.push(
+                serde_json::from_str::<Value>(item.as_str()).unwrap()["body"]["body"]["text"]
+                    .clone(),
+            );
+        }
+    }
+    assert_eq!(notices, [json!("Session compacted")]);
 }

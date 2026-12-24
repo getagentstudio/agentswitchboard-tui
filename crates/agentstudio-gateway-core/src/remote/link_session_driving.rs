@@ -24,11 +24,15 @@ use crate::session::command_requests::{
 };
 use crate::session::session_source::{DrivingCall, SessionSourceError};
 
+#[cfg(test)]
+#[path = "link_session_driving_test.rs"]
+mod tests;
+
 /// What a waiting call answers on.
 #[derive(Clone, Copy)]
 enum AnswerWhen {
     /// The command ended or its text came back.
-    Submitted,
+    Submitted(std::time::Duration),
     /// The status question is no longer on the link.
     Asked,
 }
@@ -77,7 +81,15 @@ impl<S: crate::ports::task_spawner::TaskSpawner> LinkSessionSource<S> {
                 }
                 let command_id = read.command_id;
                 let waiting = owner.submit(session, read, &request, DrivingTool::Command);
-                (command_id, waiting, AnswerWhen::Submitted)
+                let limit =
+                    if agentstudio_gateway_contract::session_command_wire::is_long_session_command(
+                        &request,
+                    ) {
+                        agentstudio_link_wire::wire_limits::LONG_COMMAND_GATEWAY_BUDGET
+                    } else {
+                        COMMAND_CALL_LIMIT
+                    };
+                (command_id, waiting, AnswerWhen::Submitted(limit))
             }
             DrivingCall::BodyRange {
                 command_id,
@@ -89,7 +101,11 @@ impl<S: crate::ports::task_spawner::TaskSpawner> LinkSessionSource<S> {
                 };
                 let command_id = read.command_id;
                 let waiting = owner.submit(session, read, &request, DrivingTool::BodyRange);
-                (command_id, waiting, AnswerWhen::Submitted)
+                (
+                    command_id,
+                    waiting,
+                    AnswerWhen::Submitted(COMMAND_CALL_LIMIT),
+                )
             }
             DrivingCall::Status { command_id, .. } => {
                 let Some(parsed) = parse_command_id(&command_id) else {
@@ -111,12 +127,16 @@ async fn answer_within_bound(
     when: AnswerWhen,
 ) -> SessionCommandResult {
     let clock = owner.clock();
-    let mut bound = clock.sleep_until(clock.now().after(COMMAND_CALL_LIMIT));
+    let limit = match when {
+        AnswerWhen::Submitted(limit) => limit,
+        AnswerWhen::Asked => COMMAND_CALL_LIMIT,
+    };
+    let mut bound = clock.sleep_until(clock.now().after(limit));
     loop {
         {
             let view = waiting.borrow_and_update();
             let answers = match when {
-                AnswerWhen::Submitted => view.answers_a_submit(),
+                AnswerWhen::Submitted(_) => view.answers_a_submit(),
                 AnswerWhen::Asked => view.answers_a_status(),
             };
             if answers {

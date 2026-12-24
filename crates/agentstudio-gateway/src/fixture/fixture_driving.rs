@@ -44,9 +44,24 @@ struct QueuedPrompt {
 /// Waiting prompts and the child sessions this fixture serves.
 #[derive(Default)]
 pub(super) struct FixtureDrivingState {
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    chat_hold: scripted_chat::ChatHold,
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    archived: std::sync::atomic::AtomicBool,
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    side_chat: Mutex<Option<FixtureSideChat>>,
     daily: Mutex<Option<DailySession>>,
     waiting: Mutex<BTreeMap<String, QueuedPrompt>>,
     children: Mutex<BTreeMap<String, Arc<FixtureSessionSource>>>,
+}
+
+#[cfg(any(test, feature = "fixture-gateway"))]
+#[path = "scripted_chat.rs"]
+mod scripted_chat;
+#[cfg(any(test, feature = "fixture-gateway"))]
+struct FixtureSideChat {
+    id: String,
+    turns: u64,
 }
 
 #[path = "daily_session.rs"]
@@ -75,6 +90,100 @@ impl std::ops::Deref for SelectedSession<'_> {
     }
 }
 impl FixtureSessionSource {
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    pub(in crate::fixture) fn archived(&self) -> bool {
+        self.driving
+            .archived
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    pub(in crate::fixture) fn fork_ids(&self) -> Vec<String> {
+        self.driving
+            .children
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    pub(super) async fn wait_for_script(
+        &self,
+        call: &DrivingCall,
+    ) -> Result<(), SessionSourceError> {
+        self.driving.chat_hold.wait_for_script(call).await
+    }
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    pub(super) fn release_side_chat(&self) -> bool {
+        self.driving.chat_hold.advance()
+    }
+
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    fn side_chat_action(
+        &self,
+        id: &str,
+        action: &Value,
+        close: bool,
+    ) -> Result<(Cursor, Value), SessionSourceError> {
+        let mut chat = self
+            .driving
+            .side_chat
+            .lock()
+            .map_err(|_| SessionSourceError::Unavailable)?;
+        let supplied = action.get("sideChatId");
+        if let Some(thread) = supplied {
+            if !chat
+                .as_ref()
+                .is_some_and(|current| thread.as_str() == Some(&current.id))
+            {
+                return self.refuse_fixture("sideChatUnsupported");
+            }
+        } else if close {
+            return self.refuse_fixture("sideChatUnsupported");
+        }
+        let receipt = || {
+            self.append_event(
+                1,
+                agentstudio_gateway_contract::observation_records::TranscriptEvent::ReceiptStep,
+            )
+        };
+        if close {
+            let cursor = receipt()?;
+            *chat = None;
+            return Ok((
+                cursor,
+                json!({"kind":"sideChatClosed","eventNumber":cursor.sequence}),
+            ));
+        }
+        let Some(question) = action
+            .get("question")
+            .and_then(Value::as_str)
+            .filter(|q| agentstudio_gateway_contract::session_command_wire::valid_side_question(q))
+        else {
+            return self.refuse_fixture("sideChatUnsupported");
+        };
+        let mut next = FixtureSideChat {
+            id: format!("side-{id}"),
+            turns: 1,
+        };
+        if supplied.is_some()
+            && let Some(current) = chat.as_ref()
+        {
+            next.id.clone_from(&current.id);
+            next.turns = current
+                .turns
+                .checked_add(1)
+                .ok_or(SessionSourceError::Unavailable)?;
+        }
+        let cursor = receipt()?;
+        let ending = json!({"kind":"sideChatAnswered","eventNumber":cursor.sequence,"sideChatId":next.id,
+            "answerMarkdown":format!("**Fixture answer {}**\n\n{}",next.turns,question)});
+        *chat = Some(next);
+        Ok((cursor, ending))
+    }
+
     /// The source holding the session `target` names: this one, or a child created or forked here.
     pub(in crate::fixture) fn session_named(
         &self,
@@ -264,9 +373,51 @@ impl FixtureSessionSource {
                 (cursor, received(cursor))
             }
             (_, "renameSession") => self.rename_fixture(action)?,
+            #[cfg(any(test, feature = "fixture-gateway"))]
+            (_, "compactSession") => {
+                let cursor =
+                    self.append_message(TranscriptItemKind::Notice, "Session compacted")?;
+                (
+                    cursor,
+                    json!({"kind":"compactionStarted","turnId":id,"eventNumber":cursor.sequence}),
+                )
+            }
+            #[cfg(any(test, feature = "fixture-gateway"))]
+            (_, "closeSession" | "archiveSession") => {
+                let mut daily = self
+                    .driving
+                    .daily
+                    .lock()
+                    .map_err(|_| SessionSourceError::Unavailable)?;
+                if let Some(session) = daily.as_mut() {
+                    session.end_turn(self)?;
+                }
+                let cursor = self.append_event(
+                    1,
+                    agentstudio_gateway_contract::observation_records::TranscriptEvent::ReceiptStep,
+                )?;
+                let ending = if action_kind == "archiveSession" {
+                    self.driving
+                        .archived
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    "archived"
+                } else {
+                    "closed"
+                };
+                (cursor, json!({"kind":ending,"eventNumber":cursor.sequence}))
+            }
+            #[cfg(any(test, feature = "fixture-gateway"))]
+            (_, "sideChat" | "closeSideChat") => self.side_chat_action(
+                &id,
+                action.ok_or(SessionSourceError::Denied)?,
+                action_kind == "closeSideChat",
+            )?,
             (_, "resumeQueue") => self.resume_fixture()?,
             (_, "rewindSession") => self.refuse_fixture("rewindUnsupported")?,
-            (_, "forkSession") if self.daily_enabled()? => {
+            (_, "forkSession")
+                if self.daily_enabled()?
+                    || action.is_some_and(|a| a.get("cutItemId").is_some()) =>
+            {
                 self.refuse_fixture("forkUnsupported")?
             }
             (DrivingKind::Interrupt, _) if self.daily_enabled()? => self.stop_daily_turn(action)?,

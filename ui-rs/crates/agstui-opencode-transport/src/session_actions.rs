@@ -46,10 +46,34 @@ enum QueueAction {
 }
 
 enum Expected {
+    Compacted(Option<String>),
+    Closed,
+    Archived,
+    Answered(Option<String>),
+    ChatClosed,
     Renamed,
     Forked,
     RewindRefusal,
     Queue(QueueAction),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompactInput {
+    id: Option<String>,
+    delivery: Option<adapter_api::generated::SessionInboxDelivery>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Question {
+    question: String,
+    #[serde(default, deserialize_with = "provided_thread")]
+    side_chat_id: Option<String>,
+}
+
+fn provided_thread<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 
 fn invalid() -> Response {
@@ -135,7 +159,62 @@ fn parse_action(
     } else {
         body
     };
+    if !body
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| *b == b'{')
+    {
+        return Err(invalid());
+    }
     match route {
+        ActionRoute::Compact => {
+            let input: CompactInput = serde_json::from_slice(body).map_err(|_| invalid())?;
+            if input
+                .id
+                .as_ref()
+                .is_some_and(|id| id.trim().is_empty() || id.chars().any(char::is_control))
+                || matches!(
+                    input.delivery,
+                    Some(adapter_api::generated::SessionInboxDelivery::Queue)
+                )
+            {
+                return Err(invalid());
+            }
+            Ok((
+                json!({"kind":"compactSession"}),
+                Expected::Compacted(input.id),
+            ))
+        }
+        ActionRoute::SideChat => {
+            let input: Question = serde_json::from_slice(body).map_err(|_| invalid())?;
+            let action = match &input.side_chat_id {
+                Some(thread) => {
+                    json!({"kind":"sideChat","question":input.question,"sideChatId":thread})
+                }
+                None => json!({"kind":"sideChat","question":input.question}),
+            };
+            Ok((action, Expected::Answered(input.side_chat_id)))
+        }
+        ActionRoute::Close | ActionRoute::Archive | ActionRoute::CloseSideChat(_) => {
+            let fields: serde_json::Map<String, Value> =
+                serde_json::from_slice(body).map_err(|_| invalid())?;
+            if !fields.is_empty() {
+                return Err(invalid());
+            }
+            match route {
+                ActionRoute::Close => Ok((json!({"kind":"closeSession"}), Expected::Closed)),
+                ActionRoute::Archive => Ok((json!({"kind":"archiveSession"}), Expected::Archived)),
+                ActionRoute::CloseSideChat(thread) => {
+                    let id =
+                        crate::projection_pages::decode_path_segment(thread).ok_or_else(invalid)?;
+                    Ok((
+                        json!({"kind":"closeSideChat","sideChatId":id}),
+                        Expected::ChatClosed,
+                    ))
+                }
+                _ => Err(invalid()),
+            }
+        }
         ActionRoute::Delete(key) | ActionRoute::Update(key) => {
             queue_request(route, key, body, projection)
         }
@@ -227,6 +306,9 @@ impl SwitchboardTransport {
                 return Err(conflict("Refresh session first"));
             }
             let target = a.target.clone();
+            if state.archived.contains(&target) && !matches!(route, ActionRoute::CloseSideChat(_)) {
+                return Err(conflict("Archived session is read-only"));
+            }
             let (action, expected) = parse_action(route, body, &a.projection)?;
             let wire = json!({"requestId":command_id,"expiresAtMs":self.clock.now_unix_ms().saturating_add(60_000),"action":action});
             let request = ValidatedCommandRequest::parse(
@@ -255,20 +337,88 @@ impl SwitchboardTransport {
             .ok_or_else(unconfirmed)?;
         {
             let state = self.lock();
-            if state.generation != generation
-                || state.focused.as_ref() != Some(&target)
-                || state
-                    .attachment
-                    .as_ref()
-                    .is_none_or(|a| a.projection.revoked())
+            // Chat replies are delivered to the originating SessionRef in the plugin.
+            // A different tab must never consume them, and revocation still wins.
+            if state
+                .attachment
+                .as_ref()
+                .is_some_and(|a| a.target == target && a.projection.revoked())
+            {
+                return Err(refusal(403, "attachment revoked"));
+            }
+            if !matches!(expected, Expected::Answered(_) | Expected::ChatClosed)
+                && (state.generation != generation
+                    || state.focused.as_ref() != Some(&target)
+                    || state.attachment.is_none())
             {
                 return Err(conflict("Session changed"));
             }
         }
         match ending.get("kind").and_then(Value::as_str) {
+            Some("mayHaveHappened") => Err(conflict(
+                "Command outcome unknown. Check status before retrying.",
+            )),
+            Some("compactionStarted") if matches!(expected, Expected::Compacted(_)) => {
+                let Expected::Compacted(proposed) = expected else {
+                    return Err(unconfirmed());
+                };
+                let turn = ending
+                    .get("turnId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(unconfirmed)?;
+                let inbox = proposed.unwrap_or_else(|| format!("msg_{command_id}"));
+                self.emit(
+                    "session.inbox.delivered",
+                    json!({"sessionID":id,"inboxID":inbox}),
+                );
+                Ok(json_response(
+                    200,
+                    json!({"data":{
+                        "id":inbox,"sessionID":id,"time":{"created":self.clock.now_unix_ms()},
+                        "type":"compaction","payload":{},"delivery":"steer","compacted":true,"turnId":turn
+                    }}),
+                ))
+            }
+            Some("closed") if matches!(expected, Expected::Closed) => {
+                Ok(json_response(200, json!({"data":{"closed":true}})))
+            }
+            Some("archived") if matches!(expected, Expected::Archived) => {
+                self.lock().archived.insert(target);
+                Ok(json_response(200, json!({"data":{"archived":true}})))
+            }
+            Some("sideChatClosed") if matches!(expected, Expected::ChatClosed) => {
+                Ok(json_response(200, json!({"data":{"closed":true}})))
+            }
+            Some("sideChatAnswered") => {
+                let Expected::Answered(previous) = expected else {
+                    return Err(unconfirmed());
+                };
+                let thread = ending
+                    .get("sideChatId")
+                    .and_then(Value::as_str)
+                    .filter(|id| {
+                        agentstudio_gateway_contract::session_command_wire::valid_side_chat_id(id)
+                            && previous.as_deref().is_none_or(|old| old == *id)
+                    })
+                    .ok_or_else(unconfirmed)?;
+                let answer = ending
+                    .get("answerMarkdown")
+                    .and_then(Value::as_str)
+                    .filter(|text| text.len() <= 128 * 1024 && !text.trim().is_empty())
+                    .ok_or_else(unconfirmed)?;
+                Ok(json_response(
+                    200,
+                    json!({"data":{"sideChatId":thread,"answer":SanitizedText::sanitize(answer).as_str()}}),
+                ))
+            }
             Some("refused") => Err(conflict(
                 match ending.get("reason").and_then(Value::as_str) {
                     Some("forkUnsupported") => "ForkUnsupported",
+                    Some("compactUnsupported") => "CompactUnsupported",
+                    Some("turnRunning") => "TurnRunning",
+                    Some("stopNotSettled") => "StopNotSettled",
+                    Some("sideChatUnsupported") => "SideChatUnsupported",
                     Some("rewindUnsupported") => "RewindUnsupported",
                     Some(other) => other,
                     None => "Refused",

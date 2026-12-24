@@ -6,13 +6,14 @@ use crate::{
 use agstui_driving_core::SessionListViewState;
 use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
-    Setup,
+    Click, Command, Setup,
     interact::{Event, Handled, LayerScope},
     v2::{Node, Place, Surface},
 };
 use std::{cell::RefCell, rc::Rc};
 
 pub const NAME: &str = "switchboard.sessions";
+const OPEN_ROW: &str = "switchboard.open_row";
 
 fn display_text(raw: &str) -> String {
     SanitizedText::sanitize(raw)
@@ -56,11 +57,23 @@ fn session_row(session: &agentstudio_gateway_contract::session_list_wire::Listed
 
 #[derive(Default)]
 struct Picker {
+    show_archived: bool,
     cursor: Cursor,
     generation: Option<u64>,
 }
 
 impl Picker {
+    fn visible<'a>(
+        &self,
+        sessions: &'a [agentstudio_gateway_contract::session_list_wire::ListedSession],
+    ) -> impl Iterator<Item = &'a agentstudio_gateway_contract::session_list_wire::ListedSession> + use<'a>
+    {
+        let show = self.show_archived;
+        sessions
+            .iter()
+            .filter(move |s| show || s.session_state.as_deref() != Some("ended"))
+    }
+
     fn select_focused(&mut self, screen: &ScreenSnapshot) {
         self.cursor.position = 0;
         self.generation = None;
@@ -72,9 +85,12 @@ impl Picker {
         {
             self.generation = Some(*generation);
             if let Some(active) = &screen.active {
-                self.cursor.position = sessions
-                    .iter()
-                    .position(|session| session.session_id == active.target.session_id)
+                self.cursor.position = self
+                    .visible(sessions)
+                    .position(|session| {
+                        session.session_id == active.target.session_id
+                            && session.endpoint.as_ref() == Some(&active.target.endpoint)
+                    })
                     .unwrap_or_default();
             }
         }
@@ -82,6 +98,7 @@ impl Picker {
 
     fn render(&mut self, screen: &ScreenSnapshot, grid: Grid<'_>) -> Node {
         let mut rows = vec![grid.row("heading", "Sessions  F6", true)];
+        let mut keys = "Enter switch · Esc close".to_owned();
         match &screen.sessions {
             SessionListViewState::Idle => {
                 rows.push(grid.row("idle", "Session list not loaded", false))
@@ -139,6 +156,16 @@ impl Picker {
                         false,
                     ));
                 }
+                let archived = sessions
+                    .iter()
+                    .filter(|s| s.session_state.as_deref() == Some("ended"))
+                    .count();
+                if self.show_archived {
+                    keys = "[a] Hide archived · Enter · Esc".into();
+                } else if archived != 0 {
+                    keys = format!("[a] Show archived ({archived}) · Enter · Esc");
+                }
+                let sessions = self.visible(sessions).collect::<Vec<_>>();
                 if sessions.is_empty() {
                     rows.push(grid.row("empty", "No sessions", false));
                 }
@@ -148,11 +175,17 @@ impl Picker {
                         let active = self.cursor.position == index;
                         let marker = if active { ">" } else { " " };
                         let name = session_row(session);
-                        rows.push(grid.row(
-                            format!("session-{generation}-{index}"),
-                            &format!("{marker} {name}"),
-                            active,
-                        ));
+                        rows.push(
+                            grid.row(
+                                format!("session-{generation}-{index}"),
+                                &format!("{marker} {name}"),
+                                active,
+                            )
+                            .on_click(
+                                Click::command(OPEN_ROW)
+                                    .input(format!("{generation}:{}:{index}", self.show_archived)),
+                            ),
+                        );
                     }
                 }
             }
@@ -164,14 +197,14 @@ impl Picker {
                     "[r] Refresh · Esc close"
                 }
                 SessionListViewState::Loading { .. } => "Esc close",
-                SessionListViewState::Loaded { .. } => "Enter switch · Esc close",
+                SessionListViewState::Loaded { .. } => &keys,
             },
             false,
         ));
         Node::column(rows).with_id(NAME)
     }
 
-    fn selected(&self, screen: &ScreenSnapshot) -> Option<PluginAction> {
+    fn selected(&self, screen: &ScreenSnapshot, index: usize) -> Option<PluginAction> {
         let SessionListViewState::Loaded {
             sessions,
             generation,
@@ -183,8 +216,8 @@ impl Picker {
         if Some(*generation) != self.generation {
             return None;
         }
-        sessions
-            .get(self.cursor.position)
+        self.visible(sessions)
+            .nth(index)
             .cloned()
             .map(PluginAction::Focus)
     }
@@ -193,6 +226,28 @@ impl Picker {
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     register_dialog(setup, NAME, "Switch session");
     let picker = Rc::new(RefCell::new(Picker::default()));
+    let clicked = picker.clone();
+    let controls = handle.clone();
+    setup.command(Command::new(OPEN_ROW), move |host, input| {
+        let picker = clicked.borrow();
+        let Some(generation) = picker.generation else {
+            return Handled::Pass;
+        };
+        let prefix = format!("{generation}:{}:", picker.show_archived);
+        let Some(index) = input
+            .and_then(|s| s.strip_prefix(&prefix))
+            .and_then(|s| s.parse().ok())
+        else {
+            return Handled::Pass;
+        };
+        let Some(action) = picker.selected(&controls.state().snapshot(), index) else {
+            return Handled::Pass;
+        };
+        drop(picker);
+        controls.state().send(action);
+        close(host, NAME);
+        Handled::Consume
+    });
     let view_picker = picker.clone();
     let source = handle.clone();
     setup.surface(
@@ -204,10 +259,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         .mounts()
         .layers(vec![layer(
             LayerScope::Surface,
-            &[NAVIGATION, &["enter", "r"]].concat(),
+            &[NAVIGATION, &["enter", "r", "a"]].concat(),
         )])
         .on(move |host, event| {
             if let Event::Mount { mounted: true, .. } = event {
+                picker.borrow_mut().show_archived = false;
                 picker
                     .borrow_mut()
                     .select_focused(&handle.state().snapshot());
@@ -217,6 +273,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 return Handled::Pass;
             };
             match key {
+                "a" => {
+                    let mut picker = picker.borrow_mut();
+                    picker.show_archived = !picker.show_archived;
+                    picker.select_focused(&handle.state().snapshot());
+                }
                 "r" if matches!(
                     handle.state().snapshot().sessions,
                     SessionListViewState::Idle | SessionListViewState::Error { .. }
@@ -225,7 +286,9 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     handle.state().send(PluginAction::RefreshSessions)
                 }
                 "enter" => {
-                    let action = picker.borrow().selected(&handle.state().snapshot());
+                    let action = picker
+                        .borrow()
+                        .selected(&handle.state().snapshot(), picker.borrow().cursor.position);
                     if let Some(action) = action {
                         handle.state().send(action);
                         close(host, NAME);

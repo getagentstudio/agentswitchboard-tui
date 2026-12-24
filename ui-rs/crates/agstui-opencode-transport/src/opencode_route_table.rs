@@ -25,6 +25,11 @@ pub(crate) enum ActionRoute<'a> {
     Update(&'a str),
     Rename,
     Fork,
+    Compact,
+    Close,
+    Archive,
+    SideChat,
+    CloseSideChat(&'a str),
     Rewind,
 }
 
@@ -141,6 +146,13 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
         }
         ("PATCH", ["", "api", "session", id]) => Route::Action(id, Action::Rename),
         ("POST", ["", "api", "session", id, "fork"]) => Route::Action(id, Action::Fork),
+        ("POST", ["", "api", "session", id, "compact"]) => Route::Action(id, Action::Compact),
+        ("POST", ["", "api", "session", id, "close"]) => Route::Action(id, Action::Close),
+        ("POST", ["", "api", "session", id, "archive"]) => Route::Action(id, Action::Archive),
+        ("POST", ["", "api", "session", id, "side-chat"]) => Route::Action(id, Action::SideChat),
+        ("DELETE", ["", "api", "session", id, "side-chat", thread]) => {
+            Route::Action(id, Action::CloseSideChat(thread))
+        }
         ("POST", ["", "api", "session", id, "view"]) => Route::View(id),
         ("POST", ["", "api", "session", id, "revert", "stage" | "commit"])
         | ("DELETE", ["", "api", "session", id, "revert"]) => Route::Action(id, Action::Rewind),

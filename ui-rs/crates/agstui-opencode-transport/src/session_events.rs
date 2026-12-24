@@ -433,6 +433,16 @@ impl SwitchboardTransport {
                     "sessionID":session,"messageID":id,"content":content
                 }),
             );
+        } else if previous.is_none() && row.get("type").and_then(Value::as_str) == Some("system") {
+            // An inbox synthetic item can carry the saved notice ID across a reload.
+            self.emit("session.inbox.enqueued",json!({
+                "sessionID":session,"inboxID":id,
+                "item":{"type":"synthetic","delivery":"steer","payload":{"text":row.get("text"),"description":row.get("description")}}
+            }));
+            self.emit(
+                "session.inbox.delivered",
+                json!({"sessionID":session,"inboxID":id}),
+            );
         } else if previous.is_none() && row.get("type").and_then(Value::as_str) == Some("user") {
             // OpenCode moves a delivered prompt to the tail. Only new prompts belong there.
             self.emit(

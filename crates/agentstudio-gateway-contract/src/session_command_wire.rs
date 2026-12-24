@@ -21,6 +21,31 @@ use serde_json::{Map, Value};
 
 use crate::session_contract::SessionRef;
 
+/// A submit that can wait for a provider response before returning its receipt.
+pub fn is_long_session_command(request: &Map<String, Value>) -> bool {
+    matches!(
+        request
+            .get("action")
+            .and_then(|action| action.get("kind"))
+            .and_then(Value::as_str),
+        Some("compactSession" | "closeSession" | "archiveSession" | "sideChat" | "closeSideChat")
+    )
+}
+
+pub fn valid_side_question(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.len() <= 32 * 1024
+        && !text
+            .bytes()
+            .any(|byte| matches!(byte,0..=8|11..=12|14..=31|127))
+}
+
+pub fn valid_side_chat_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().count() <= 128
+        && !id.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 /// The arguments of `session_command_submit` and `session_command_interrupt`.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
