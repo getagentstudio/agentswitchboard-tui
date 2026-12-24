@@ -230,7 +230,7 @@ function run(output: string): void {
     timeout: 8000,
   });
   assert.equal(invalid.status, 1);
-  assert.match(invalid.stderr, /agstui-ui: invalid argument or UUIDv7/);
+  assert.match(invalid.stderr, /agstui-ui: invalid argument \(session requires UUIDv4 or UUIDv7, machine and workspace require UUIDv7\)/);
   const digest = (path: string): string =>
     new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex");
   const artifacts = [gateway, staged, relay.path, wrong, ui.path].map((path) => ({
