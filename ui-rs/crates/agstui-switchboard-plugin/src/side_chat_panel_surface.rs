@@ -155,18 +155,34 @@ impl SidePanel {
         host.open_panel(OpenPanel::new(PANEL).session(target.session_id.clone()));
         host.focus(INPUT);
         if let Some(question) = args.filter(|text| !text.trim().is_empty()) {
-            self.send(host, target, Some(question.to_owned()));
+            self.send(host, target, Some(question.to_owned()), false);
         }
         Handled::Consume
     }
 
-    fn send(&self, host: &dyn Host, target: SessionRef, question: Option<String>) {
+    fn send(
+        &self,
+        host: &dyn Host,
+        target: SessionRef,
+        question: Option<String>,
+        from_draft: bool,
+    ) {
         let mut fetch = Fetch::default();
         fetch.path = format!("/api/session/{}/side-chat", target.session_id);
         {
             let mut chats = self.chats.borrow_mut();
             let chat = chats.entry(target.clone()).or_default();
             if chat.pending() {
+                if !from_draft && let Some(text) = question {
+                    if chat.draft.is_empty() {
+                        chat.draft = text;
+                    }
+                    drop(chats);
+                    host.toast(Toast::new(
+                        Variant::Info,
+                        "Wait for the current side-chat reply before sending another",
+                    ));
+                }
                 return;
             }
             if let Some(text) = &question {
@@ -179,7 +195,9 @@ impl SidePanel {
                     fields.push(("sideChatId", id.clone()))
                 }
                 fetch.body = Some(fields.into_iter().collect());
-                chat.draft.clear();
+                if from_draft {
+                    chat.draft.clear();
+                }
                 chat.progress = Progress::Asking(SanitizedText::sanitize(text).as_str().into());
             } else if let Some(id) = &chat.thread {
                 fetch.method = "DELETE".into();
@@ -201,13 +219,18 @@ impl SidePanel {
                     return;
                 };
                 let mut error = "Command outcome unknown".to_owned();
+                if question.is_none() {
+                    // New always retires the local thread, even if the Router lost it.
+                    chat.thread = None;
+                    chat.turns.clear();
+                }
                 match result {
                     Ok(reply)
                         if question.is_none()
                             && reply.pointer("/data/closed").and_then(|v| v.as_bool())
                                 == Some(true) =>
                     {
-                        *chat = Conversation::default();
+                        chat.progress = Progress::Ready;
                     }
                     Ok(reply) => {
                         if let (Some(question), Some(id), Some(answer)) = (
@@ -225,21 +248,23 @@ impl SidePanel {
                             chat.progress = Progress::Ready;
                         }
                     }
-                    Err(reason) => {
-                        error = SanitizedText::sanitize(&reason)
+                    Err(reason) => error = reason,
+                }
+                if chat.pending() {
+                    if let Some(text) = question {
+                        if chat.draft.is_empty() {
+                            chat.draft = text;
+                        }
+                    } else {
+                        error = format!("Previous side chat may still be open: {error}");
+                    }
+                    chat.progress = Progress::Failed(
+                        SanitizedText::sanitize(&error)
                             .as_str()
                             .chars()
                             .take(240)
-                            .collect()
-                    }
-                }
-                if chat.pending() {
-                    if let Some(text) = question
-                        && chat.draft.is_empty()
-                    {
-                        chat.draft = text;
-                    }
-                    chat.progress = Progress::Failed(error);
+                            .collect(),
+                    );
                 }
             }
             panel.handle.state().refresh();
@@ -260,7 +285,7 @@ impl SidePanel {
                     .clone_from(text);
             }
             Event::Submit { node, text, .. } if node == INPUT => {
-                self.send(host, target, Some(text.clone()))
+                self.send(host, target, Some(text.clone()), true)
             }
             Event::Key(key) => {
                 let editing = host.focused().node.as_deref() == Some(INPUT);
@@ -292,7 +317,7 @@ impl SidePanel {
                         }
                     }
                     "ctrl+n" => {
-                        self.send(host, target, None);
+                        self.send(host, target, None, false);
                         host.focus(INPUT);
                     }
                     _ => return Handled::Pass,

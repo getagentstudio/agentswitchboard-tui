@@ -11,6 +11,19 @@ fn long_session_actions_leave_five_seconds_of_transport_slack() {
 }
 
 #[test]
+fn side_question_rejects_carriage_return_but_accepts_line_feed_and_tab() {
+    let parse = |question: &str| {
+        let wire = json!({"requestId":"request","action":{"kind":"sideChat","question":question}});
+        ValidatedCommandRequest::parse(serde_json::from_value(wire).unwrap())
+    };
+    assert_eq!(
+        parse("before\rafter"),
+        Err(CommandValidationError::InvalidSessionAction)
+    );
+    assert!(parse("before\nafter\tmore").is_ok());
+}
+
+#[test]
 fn session_commands_reject_extra_fields_and_bound_the_question_and_thread() {
     let accepts = |action: Value| {
         let wire = json!({"requestId":"request","action":action});
@@ -26,7 +39,7 @@ fn session_commands_reject_extra_fields_and_bound_the_question_and_thread() {
     for byte in 0..=31u8 {
         assert_eq!(
             accepts(question(&format!("a{}b", char::from(byte)))),
-            matches!(byte, 9 | 10 | 13)
+            matches!(byte, 9 | 10)
         );
     }
     for text in ["", " ", "a\x7fb", "a\0b", &"é".repeat(16385)] {

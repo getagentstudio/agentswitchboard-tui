@@ -20,8 +20,10 @@ fn submitted_session_actions_carry_their_client_deadline_to_the_backend() {
         (json!({"kind":"archiveSession"}), 70),
         (json!({"kind":"sideChat","question":"why?"}), 70),
         (json!({"kind":"closeSideChat","sideChatId":"chat"}), 70),
-        (json!({"kind":"forkSession"}), 15),
+        (json!({"kind":"forkSession"}), 70),
         (json!({"kind":"renameSession","title":"title"}), 15),
+        (json!({"kind":"rewindSession"}), 15),
+        (json!({"kind":"resumeQueue"}), 15),
     ] {
         let mut core = DrivingCore::new();
         let wire = json!({"requestId":"command","action":action});

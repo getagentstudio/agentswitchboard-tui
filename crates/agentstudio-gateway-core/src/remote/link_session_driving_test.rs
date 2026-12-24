@@ -53,8 +53,10 @@ async fn link_and_caller_expire_each_action_at_the_same_deadline() {
         (json!({"kind":"archiveSession"}), 65),
         (json!({"kind":"sideChat","question":"why?"}), 65),
         (json!({"kind":"closeSideChat","sideChatId":"chat"}), 65),
-        (json!({"kind":"forkSession"}), 10),
+        (json!({"kind":"forkSession"}), 65),
         (json!({"kind":"renameSession","title":"title"}), 10),
+        (json!({"kind":"rewindSession"}), 10),
+        (json!({"kind":"resumeQueue"}), 10),
     ] {
         let (source, clock, mut commands) = connected_source();
         let mut waiting = std::pin::pin!(source.drive_on_link(submit(action.clone())));
