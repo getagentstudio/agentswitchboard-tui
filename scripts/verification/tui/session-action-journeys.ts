@@ -42,6 +42,12 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
           .includes("action=" + action),
     );
   };
+  // Without an idle wait, the second scripted batch is still pending. Its order is fixed
+  // just after the first prompt, so publish it before any later prompt takes a higher one.
+  if ((log().match(/fixture-live-batch items=/g) ?? []).length === 1) {
+    advance();
+    await visible("pending-text", "Post-idle live SSE update");
+  }
   await enqueue("parked");
   advance();
   await visible("paused", "Paused (Restart)");
@@ -65,12 +71,6 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
     "running",
     (s) => s.includes("Interrupt turn") && log().slice(start).includes("action=autoPrompt"),
   );
-  // Core mode omits the long idle wait. Consume its pending text batch
-  // before using the fixture's next signal to replace the running turn.
-  if ((log().match(/fixture-live-batch items=/g) ?? []).length === 1) {
-    advance();
-    await visible("pending-text", "Post-idle live SSE update");
-  }
   send("Escape");
   await visible("first-turn-armed", "Press again to interrupt");
   advance();
