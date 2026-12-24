@@ -1,5 +1,7 @@
 //! A desktop consumer driving the same callbacks and transport as the UI.
 #[cfg(test)]
+mod daily_controls;
+#[cfg(test)]
 mod gateway_fixture;
 #[cfg(test)]
 mod plugin_host;

@@ -30,10 +30,11 @@ fn approvals_visible(
     {
         return Err(refusal(403, "revoked"));
     }
-    Ok(state
-        .attachment
-        .as_ref()
-        .is_some_and(|a| a.target == *target && !a.projection.approvals_fenced()))
+    Ok(!state.archived.contains(target)
+        && state
+            .attachment
+            .as_ref()
+            .is_some_and(|a| a.target == *target && !a.projection.approvals_fenced()))
 }
 
 fn fresh_approval_items<'a>(

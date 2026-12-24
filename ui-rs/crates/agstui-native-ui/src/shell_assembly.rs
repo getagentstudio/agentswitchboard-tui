@@ -34,6 +34,9 @@ fn mount_with_transport(
         .map_err(|_| StartupError::Shell)?;
     // OSC 7501 reports an unread result as `done` or `error` only under this experiment.
     let info = Info {
+        plugins: Some(vec![opencode_local::cli_config::Plugin::Name(
+            "-opencode.btw".to_owned(),
+        )]),
         experimental: Some([(TERMINAL_RESULTS.to_owned(), true)].into_iter().collect()),
         ..Default::default()
     };
@@ -65,6 +68,11 @@ fn mount_with_transport(
     );
     if tui.client_mcp.connected()
         || tui.rich_media()
+        || tui
+            .plugins
+            .entries()
+            .iter()
+            .any(|e| e.id == "opencode.btw" && e.status == opencode_plugin::Status::Active)
         || !tui
             .plugins
             .entries()
@@ -95,6 +103,34 @@ fn bind_form_approvals(tui: &Tui) -> Disposer {
     )
 }
 
+// Argument-taking completions normally append a space. Submit the exact bare
+// command through OpenCode's normal slash parser on that first Enter instead.
+fn bind_bare_side_chat(tui: &Tui) -> Disposer {
+    let weak = tui.weak();
+    let submit = weak.clone();
+    tui.keymap.keymap().register_layer(
+        Layer::new()
+            .priority(1)
+            .enabled(Condition::when(move || {
+                weak.upgrade().is_some_and(|tui| {
+                    !tui.dialogs.is_open()
+                        && matches!(&*tui.route(), Route::Session { .. })
+                        && tui.keymap.mode() == "autocomplete"
+                        && tui.textarea.borrow().as_ref().is_some_and(|field| {
+                            tui.app.focused().is_some_and(|focus| focus.is(field))
+                                && field.text() == "/btw"
+                        })
+                })
+            }))
+            .binding(Binding::new("enter").run(move |_| {
+                if let Some(tui) = submit.upgrade() {
+                    tui.keymap.dispatch("prompt.autocomplete.hide", None);
+                    tui.keymap.dispatch("prompt.submit", None);
+                }
+            })),
+    )
+}
+
 pub(crate) fn run_shell(
     app: &App,
     transport: Arc<SwitchboardTransport>,
@@ -112,6 +148,7 @@ pub(crate) fn run_shell(
         // Before the terminal starts: OpenTUI sends the kept report once it has the terminal.
         resume.sync(app, &tui.route());
         let _form_approvals = bind_form_approvals(&tui);
+        let _bare_side_chat = bind_bare_side_chat(&tui);
         let _route = desktop_actions::watch_session_route(
             &tui,
             transport.clone(),

@@ -267,7 +267,14 @@ impl SessionWorkspaceExtSource for FixtureWorkspaceExt {
 impl FixtureWorkspaceExt {
     pub fn list_sessions(&self, filter: Option<&TitleFilter>) -> SessionListReply {
         let row = |id: &str, title: &str, workspace_id| ListedSession {
-            session_state: None,
+            session_state: self
+                .source
+                .session_named(&SessionRef {
+                    endpoint: fixture_target().endpoint,
+                    session_id: id.into(),
+                })
+                .is_ok_and(|session| session.archived())
+                .then(|| "ended".to_owned()),
             registered_at_ms: None,
             machine_label: None,
             machine_id: MACHINE.into(),
@@ -299,6 +306,18 @@ impl FixtureWorkspaceExt {
                 entry.args.workspace_id.clone(),
             )
         }));
+        if let Ok(second) = self.source.session_named(&SessionRef {
+            endpoint: fixture_target().endpoint,
+            session_id: SECOND.into(),
+        }) {
+            sessions.extend(second.fork_ids().iter().map(|id| {
+                row(
+                    id,
+                    "Fork of second daily session",
+                    Some(SECOND_WORKSPACE.into()),
+                )
+            }));
+        }
         if let Some(filter) = filter {
             sessions.retain(|entry| entry.title.contains(filter.as_str()));
         }

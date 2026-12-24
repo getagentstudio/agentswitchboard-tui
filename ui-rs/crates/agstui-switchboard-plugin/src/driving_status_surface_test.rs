@@ -25,6 +25,71 @@ fn command(lifecycle: Life) -> TrackedCommand {
 }
 
 #[test]
+fn side_chat_commands_never_replace_or_inflate_the_main_turn_status() {
+    use agstui_driving_core::{DriveEvent, DrivingCore, ValidatedCommandRequest};
+
+    let mut session = active();
+    session.running_turn_id = Some("main".into());
+    session
+        .commands
+        .push(command(Life::Wire(Outcome::OnRecord { receipt: 1 })));
+    let mut core = DrivingCore::new();
+    for (id, action) in [
+        ("ask", json!({"kind":"sideChat","question":"why?"})),
+        ("close", json!({"kind":"closeSideChat","sideChatId":"chat"})),
+    ] {
+        let wire = json!({"requestId":id,"action":action});
+        core.apply(DriveEvent::SubmitSessionAction {
+            target: session.target.clone(),
+            request: ValidatedCommandRequest::parse(serde_json::from_value(wire).unwrap()).unwrap(),
+        });
+        session.commands.push(core.commands()[id].clone());
+        let fixture = Fixture::new(ScreenSnapshot {
+            active: Some(session.clone()),
+            ..Default::default()
+        });
+        assert_eq!(
+            crate::fixture::text(&fixture.view("switchboard.status", (76, 30))),
+            "Running"
+        );
+    }
+    session.commands.remove(0);
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(session),
+        ..Default::default()
+    });
+    assert_eq!(
+        crate::fixture::text(&fixture.view("switchboard.status", (48, 24))),
+        "Running"
+    );
+}
+
+#[test]
+fn compact_status_keeps_the_recorded_refusal_ahead_of_running_state() {
+    for (reason, expected) in [
+        ("forkUnsupported", "Refused: forkUnsupported"),
+        ("turnRunning", "Refused: turnRunning"),
+        ("\x1b[31m   ", "Refused"),
+        (
+            "abcdefghijklmnopqrstuvwxyz",
+            "Refused: abcdefghijklmnopqrstuvwx",
+        ),
+    ] {
+        let mut last = command(Life::Wire(Outcome::OnRecord { receipt: 3 }));
+        last.router_reply = Some(json!({"ending":{"kind":"refused","reason":reason}}));
+        let mut session = active();
+        session.running_turn_id = Some("turn".into());
+        session.commands.push(last);
+        let fixture = Fixture::new(ScreenSnapshot {
+            active: Some(session),
+            ..Default::default()
+        });
+        let view = fixture.view("switchboard.status", (48, 24));
+        assert_eq!(crate::fixture::text(&view), expected);
+    }
+}
+
+#[test]
 fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
     for (life, wide, narrow, poll) in [
         (Life::Submitting, "Sending…", "Sending", false),

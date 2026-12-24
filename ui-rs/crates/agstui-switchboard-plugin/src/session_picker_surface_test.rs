@@ -7,6 +7,123 @@ use agentstudio_gateway_contract::session_list_wire::ListedSession;
 use agstui_driving_core::SessionListViewState;
 
 #[test]
+fn archived_rows_keep_ended_visible_before_long_metadata_at_narrow_widths() {
+    let sessions = ["Daily fixture".to_owned(), "Very long title ".repeat(8)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, title)| ListedSession {
+            session_id: format!("ses_{index}"),
+            machine_id: "m".into(),
+            title,
+            session_state: Some("ended".into()),
+            registered_at_ms: None,
+            machine_label: Some("long machine ".repeat(8)),
+            endpoint: Some(crate::fixture::active().target.endpoint),
+            workspace_id: None,
+        })
+        .collect();
+    let fixture = Fixture::new(ScreenSnapshot {
+        sessions: SessionListViewState::Loaded {
+            generation: 1,
+            sessions,
+            partial: false,
+            workspace_filter_applied: None,
+        },
+        ..Default::default()
+    });
+    fixture.key(NAME, "a");
+    for width in [44, 48, 50] {
+        let view = fixture.view(NAME, (width, 24));
+        let rows: Vec<_> = view
+            .children()
+            .iter()
+            .filter(|row| row.id().is_some_and(|id| id.starts_with("session-")))
+            .map(text)
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows[0].contains("Daily fixture") && rows[0].contains("· ended"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[1].contains("Very long") && rows[1].contains("· ended"),
+            "{rows:?}"
+        );
+    }
+}
+
+#[test]
+fn archived_toggle_filters_the_action_target_and_handles_an_empty_active_list() {
+    let sessions = ["old", "live"].map(|id| ListedSession {
+        session_id: id.into(),
+        machine_id: "m".into(),
+        title: id.into(),
+        session_state: (id == "old").then(|| "ended".into()),
+        registered_at_ms: None,
+        machine_label: None,
+        endpoint: None,
+        workspace_id: None,
+    });
+    let fixture = Fixture::new(ScreenSnapshot {
+        sessions: SessionListViewState::Loaded {
+            generation: 1,
+            sessions: sessions.into(),
+            partial: false,
+            workspace_filter_applied: None,
+        },
+        ..Default::default()
+    });
+    let rows = || text(&fixture.view(NAME, (48, 24)));
+    assert!(rows().contains("[a] Show archived (1)") && !rows().contains("> old"));
+    let view = fixture.view(NAME, (48, 24));
+    let Some(opencode_plugin_abi::Action::Command { name, input }) =
+        view.children().iter().find_map(|row| match row {
+            opencode_plugin_abi::v2::Node::Text {
+                on_click: Some(click),
+                ..
+            } => Some(&click.action),
+            _ => None,
+        })
+    else {
+        panic!("missing session row action")
+    };
+    let (_, open) = fixture
+        .registry
+        .commands()
+        .find(|(c, _)| &c.name == name)
+        .unwrap();
+    open(
+        opencode_plugin_abi::Registered::new("host", None)
+            .setup()
+            .host(),
+        input.as_deref(),
+    );
+    assert!(
+        matches!(fixture.actions.try_recv(),Ok(PluginAction::Focus(s)) if s.session_id=="live")
+    );
+    fixture.key(NAME, "enter");
+    assert!(
+        matches!(fixture.actions.try_recv(),Ok(PluginAction::Focus(s)) if s.session_id=="live")
+    );
+    if let SessionListViewState::Loaded {
+        sessions,
+        generation,
+        ..
+    } = &mut fixture.screen.lock().unwrap().sessions
+    {
+        sessions.pop();
+        *generation += 1;
+    }
+    assert!(rows().contains("No sessions"));
+    fixture.key(NAME, "enter");
+    assert!(fixture.actions.try_recv().is_err());
+    fixture.key(NAME, "a");
+    assert!(rows().contains("> old") && rows().contains("[a] Hide archived"));
+    fixture.key(NAME, "enter");
+    assert!(matches!(fixture.actions.try_recv(),Ok(PluginAction::Focus(s)) if s.session_id=="old"));
+}
+
+#[test]
 fn loading_and_error_are_distinct_from_no_matches() {
     let fixture = Fixture::new(ScreenSnapshot {
         sessions: SessionListViewState::Loading {

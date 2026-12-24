@@ -116,6 +116,11 @@ fn each_router_ending_and_standing_is_read_as_its_own_state() {
         ("queueChanged", RouterCommandState::Ended),
         ("renamed", RouterCommandState::Ended),
         ("forked", RouterCommandState::Ended),
+        ("compactionStarted", RouterCommandState::Placed),
+        ("closed", RouterCommandState::Ended),
+        ("archived", RouterCommandState::Ended),
+        ("sideChatAnswered", RouterCommandState::Ended),
+        ("sideChatClosed", RouterCommandState::Ended),
     ];
     for (ending, state) in endings {
         assert_eq!(

@@ -12,6 +12,25 @@ pub(super) struct DailySession {
     pause: Option<QueuePauseReason>,
 }
 
+#[cfg(any(test, feature = "fixture-gateway"))]
+impl DailySession {
+    pub(super) fn end_turn(
+        &mut self,
+        source: &FixtureSessionSource,
+    ) -> Result<(), SessionSourceError> {
+        if let Some(turn_id) = self.turn.take() {
+            source.append_event(
+                1,
+                TranscriptEvent::TurnActivity {
+                    turn_id,
+                    activity: TurnActivity::Ended,
+                },
+            )?;
+        }
+        Ok(())
+    }
+}
+
 impl FixtureSessionSource {
     pub(in crate::fixture) fn append_event(
         &self,
@@ -68,6 +87,14 @@ impl FixtureSessionSource {
     }
     pub(super) fn daily_enabled(&self) -> Result<bool, SessionSourceError> {
         Ok(self.daily()?.is_some())
+    }
+
+    #[cfg(any(test, feature = "fixture-gateway"))]
+    pub(super) fn daily_turn_running(&self) -> Result<bool, SessionSourceError> {
+        Ok(self
+            .daily()?
+            .as_ref()
+            .is_some_and(|session| session.turn.is_some()))
     }
 
     pub(super) fn publish_queue(&self) -> Result<Cursor, SessionSourceError> {

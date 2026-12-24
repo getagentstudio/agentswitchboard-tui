@@ -216,6 +216,8 @@ impl LinkCommandOwner {
                     .machine
                     .submit(command_id, session, CommandAction::Interrupt, fingerprint)
             }
+            (DrivingKind::Other, DrivingTool::Command, None) if inline && agentstudio_gateway_contract::session_command_wire::is_long_session_command(raw_request) =>
+                state.machine.submit(command_id,session,CommandAction::LongSessionAction,fingerprint),
             (_, DrivingTool::Command, None) if inline => state.machine.submit(
                 command_id,
                 session,

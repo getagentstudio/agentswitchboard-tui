@@ -20,6 +20,9 @@ pub struct Desktop {
     pub fetches: RefCell<Option<Vec<Fetch>>>,
     pub edits: RefCell<Vec<String>>,
     pub toasts: RefCell<Option<Vec<Toast>>>,
+    pub copied: RefCell<Option<String>>,
+    pub focus: RefCell<Option<String>>,
+    pub select: RefCell<Option<opencode_plugin_abi::Select>>,
 }
 impl Read for Desktop {
     fn route(&self) -> Route {
@@ -70,11 +73,25 @@ impl Host for Desktop {
             .map(RequestId)
             .map_err(|_| "request count overflow".into())
     }
-    fn copy(&self, _: &str, _: Option<Action>) {
-        panic!("copy")
+    fn copy(&self, text: &str, then: Option<Action>) {
+        self.copied.replace(Some(text.into()));
+        if let Some(Action::Command { name, input }) = then {
+            self.dispatch(&name, input.as_deref());
+        }
+    }
+    fn open_panel(&self, open: opencode_plugin_abi::interact::OpenPanel) {
+        self.opened.replace(Some(open.surface));
+    }
+    fn close_panel(&self, surface: &str) {
+        assert_eq!(self.opened.take().as_deref(), Some(surface));
+    }
+    fn focus(&self, node: &str) {
+        self.focus.replace(Some(node.into()));
     }
     fn dialog(&self, dialog: Dialog) {
         match dialog {
+            Dialog::Dismissable { dialog, .. } => self.dialog(*dialog),
+            Dialog::Select(select) => *self.select.borrow_mut() = Some(select),
             Dialog::Surface(surface) => *self.opened.borrow_mut() = Some(surface.surface),
             Dialog::Close { key } => assert_eq!(self.opened.take(), Some(key)),
             _ => panic!("unexpected dialog"),

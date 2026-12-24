@@ -90,9 +90,6 @@ fn command_label(command: &TrackedCommand, running: bool, compact: bool) -> Stri
             .and_then(|value| value.get("ending"));
         let kind = ending.and_then(|value| value.get("kind")?.as_str());
         if kind == Some("refused") {
-            if compact {
-                return "Refused".into();
-            }
             let reason = ending
                 .and_then(|value| value.get("reason")?.as_str())
                 .unwrap_or_default();
@@ -105,7 +102,11 @@ fn command_label(command: &TrackedCommand, running: bool, compact: bool) -> Stri
             return if reason.is_empty() {
                 "Refused".into()
             } else {
-                format!("Refused: {}", reason.chars().take(40).collect::<String>())
+                let limit = if compact { 24 } else { 40 };
+                format!(
+                    "Refused: {}",
+                    reason.chars().take(limit).collect::<String>()
+                )
             };
         }
         if running {
@@ -379,10 +380,17 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 .snapshot()
                 .active
                 .filter(|a| id.is_none_or(|id| *id == a.target.session_id));
-            let Some(active) = active else {
+            let Some(mut active) = active else {
                 return v2::Node::column(vec![]).visible(false);
             };
+            // Only the panel presents side-chat progress. Keep the command book intact.
+            active
+                .commands
+                .retain(|c| !matches!(c.kind, CommandKind::SideChat | CommandKind::CloseSideChat));
             let Some(command) = active.commands.last() else {
+                if active.running_turn_id.is_some() {
+                    return status_line("Running".into());
+                }
                 return v2::Node::column(vec![]).visible(false);
             };
             let cols = if view.input.width > 0 {
@@ -419,10 +427,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             } else {
                 lifecycle
             };
-            v2::Node::column(vec![
-                v2::Node::text([Span::new(text).bold()]).with_id("lifecycle"),
-            ])
-            .with_id("switchboard.status")
+            status_line(text)
         },
     ));
     let source = handle.clone();
@@ -478,6 +483,13 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             update_commands(host, state);
         },
     );
+}
+
+fn status_line(text: String) -> v2::Node {
+    v2::Node::column(vec![
+        v2::Node::text([Span::new(text).bold()]).with_id("lifecycle"),
+    ])
+    .with_id("switchboard.status")
 }
 
 #[cfg(test)]

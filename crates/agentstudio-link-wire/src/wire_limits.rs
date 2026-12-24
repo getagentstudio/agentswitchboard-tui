@@ -117,6 +117,8 @@ pub const STALLED_FOLLOW_CUTOFF: Duration = Duration::from_secs(30);
 /// begin, each piece, its finalize and a status question (A17, R44). It
 /// bounds one call, never a whole upload.
 pub const COMMAND_CALL_LIMIT: Duration = Duration::from_secs(10);
+/// Provider-backed session actions can take a full minute to answer.
+pub const LONG_COMMAND_GATEWAY_BUDGET: Duration = Duration::from_secs(65);
 /// The largest command that goes up inline in one frame; a larger prompt
 /// goes in pieces (A19, R50, D18). Matches the Router's item limit.
 pub const COMMAND_INLINE_MAX_BYTES: usize = MAX_ITEM_BYTES;

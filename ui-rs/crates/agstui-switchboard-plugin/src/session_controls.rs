@@ -19,7 +19,11 @@ const RESUME: &str = "switchboard.queue_resume";
 const RENAME: &str = "switchboard.rename";
 const FORK: &str = "switchboard.fork";
 const REWIND: &str = "switchboard.rewind";
-const COMMANDS: [(&str, &str); 7] = [
+const CLOSE: &str = "switchboard.close";
+const ARCHIVE: &str = "switchboard.archive";
+const COMMANDS: [(&str, &str); 9] = [
+    (CLOSE, "Close session (at rest)"),
+    (ARCHIVE, "Archive session (end at Central)"),
     (REWIND, "Undo Switchboard message"),
     (SEND, "Send queued prompt now"),
     (DELETE, "Delete queued prompt"),
@@ -31,7 +35,7 @@ const COMMANDS: [(&str, &str); 7] = [
 
 fn enabled(active: &ActiveSession, name: &str) -> bool {
     match name {
-        RENAME | FORK | REWIND => true,
+        RENAME | FORK | REWIND | CLOSE | ARCHIVE => true,
         RESUME => {
             !active.waiting_prompts.is_empty()
                 && matches!(
@@ -139,6 +143,26 @@ async fn request(cx: &Cx, active: &ActiveSession, name: &str, title: &str) -> Op
     fetch.path = format!("/api/session/{id}");
     fetch.method = "PATCH".into();
     match name {
+        CLOSE => {
+            fetch.method = "POST".into();
+            fetch.path.push_str("/close");
+        }
+        ARCHIVE => {
+            let choice = cx
+                .select(Select::ask(
+                    "Archive this session permanently?",
+                    vec![
+                        SelectOption::new("Cancel", "cancel"),
+                        SelectOption::new("Archive permanently", "archive"),
+                    ],
+                ))
+                .await?;
+            if choice != "archive" {
+                return None;
+            }
+            fetch.method = "POST".into();
+            fetch.path.push_str("/archive");
+        }
         RENAME => {
             let text = cx.prompt(Prompt::ask("New session title")).await?;
             fetch.body = Some([("title", text)].into_iter().collect());
@@ -205,7 +229,13 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     for (name, title) in COMMANDS {
         let tasks = tasks.clone();
         let source = handle.clone();
-        setup.command(Command::new(name).title(title).palette(), move |host, _| {
+        let command = Command::new(name).title(title).group("Session").palette();
+        let command = match name {
+            CLOSE => command.slash("close"),
+            ARCHIVE => command.slash("archive"),
+            _ => command,
+        };
+        setup.command(command, move |host, _| {
             let Some(active) = source
                 .state()
                 .snapshot()
@@ -242,6 +272,24 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                             Variant::Error,
                             SanitizedText::sanitize(reason).as_str(),
                         ))
+                    }
+                    Ok(value)
+                        if name == CLOSE
+                            && value.pointer("/data/closed").and_then(|v| v.as_bool())
+                                == Some(true) =>
+                    {
+                        host.toast(Toast::new(Variant::Info, "Session closed (reloadable)"));
+                    }
+                    Ok(value)
+                        if name == ARCHIVE
+                            && value.pointer("/data/archived").and_then(|v| v.as_bool())
+                                == Some(true) =>
+                    {
+                        source.state().send(crate::PluginAction::RefreshSessions);
+                        host.toast(Toast::new(Variant::Info, "Session archived"));
+                    }
+                    Ok(_) if matches!(name, CLOSE | ARCHIVE) => {
+                        host.toast(Toast::new(Variant::Error, "Command not confirmed"))
                     }
                     Ok(value) if name == PULL => {
                         let command_id = value.pointer("/data/command_id").and_then(|s| s.as_str());

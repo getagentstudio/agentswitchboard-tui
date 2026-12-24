@@ -3,10 +3,16 @@ use agentstudio_gateway_contract::{
 };
 use serde_json::{Map, Value};
 
+#[cfg(test)]
+#[path = "command_request_test.rs"]
+mod tests;
+
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum CommandValidationError {
     #[error("command request must contain a non-empty string requestId")]
     MissingRequestId,
+    #[error("invalid session action fields")]
+    InvalidSessionAction,
     #[error(
         "interrupt request must contain action.kind == \"interruptTurn\" and a non-empty string action.targetTurnId"
     )]
@@ -28,6 +34,9 @@ impl ValidatedCommandRequest {
             .filter(|id| !id.is_empty())
             .ok_or(CommandValidationError::MissingRequestId)?
             .to_owned();
+        if let Some(action) = request.get("action").and_then(Value::as_object) {
+            validate_session_action(action)?;
+        }
         Ok(Self {
             command_id,
             request,
@@ -45,6 +54,35 @@ impl ValidatedCommandRequest {
             request: self.request,
         }
     }
+}
+
+fn validate_session_action(action: &Map<String, Value>) -> Result<(), CommandValidationError> {
+    use agentstudio_gateway_contract::session_command_wire::{
+        valid_side_chat_id, valid_side_question,
+    };
+    let thread = action.get("sideChatId");
+    let valid_thread = || {
+        thread
+            .and_then(Value::as_str)
+            .is_some_and(valid_side_chat_id)
+    };
+    let valid = match action.get("kind").and_then(Value::as_str) {
+        Some("closeSession" | "archiveSession" | "compactSession") => action.len() == 1,
+        Some("closeSideChat") => action.len() == 2 && valid_thread(),
+        Some("sideChat") => {
+            action.len() == 2 + usize::from(thread.is_some())
+                && (thread.is_none() || valid_thread())
+                && action
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .is_some_and(valid_side_question)
+        }
+        // Other actions retain their existing command-specific validation.
+        _ => true,
+    };
+    valid
+        .then_some(())
+        .ok_or(CommandValidationError::InvalidSessionAction)
 }
 
 /// The interrupt guard and the gateway use the same turn identity.

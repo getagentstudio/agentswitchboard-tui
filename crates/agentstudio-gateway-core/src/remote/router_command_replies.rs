@@ -115,9 +115,10 @@ fn ending_state(ending: &Value) -> Option<RouterCommandState> {
     Some(match kind(ending)? {
         "received" => RouterCommandState::Received,
         "queued" => RouterCommandState::Queued,
-        "started" | "steered" => RouterCommandState::Placed,
+        "started" | "steered" | "compactionStarted" => RouterCommandState::Placed,
         "mayHaveHappened" => RouterCommandState::MayHaveHappened,
-        "stopRequested" | "queueChanged" | "renamed" | "forked" => RouterCommandState::Ended,
+        "stopRequested" | "queueChanged" | "renamed" | "forked" | "closed" | "archived"
+        | "sideChatAnswered" | "sideChatClosed" => RouterCommandState::Ended,
         "refused" => RouterCommandState::Refused {
             reason: ending.get("reason")?.as_str()?.to_owned(),
         },

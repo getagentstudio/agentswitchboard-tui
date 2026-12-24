@@ -1,6 +1,125 @@
 use super::*;
 use agstui_driving_core::BackendError;
 
+fn apply_ready_frames(data: &opencode_store::Data, events: &mut Response) {
+    while let Some(Some(frame)) = events.body.next().now_or_never() {
+        let frame = frame.unwrap();
+        let text = std::str::from_utf8(&frame)
+            .unwrap()
+            .strip_prefix("data: ")
+            .unwrap();
+        data.apply([serde_json::from_str::<V2Event>(text).unwrap()]);
+    }
+}
+
+#[tokio::test]
+async fn native_compact_clears_pending_and_renders_the_live_notice() {
+    use agentstudio_gateway_contract::session_command_wire::SessionCommandOutcome;
+    let scenario = async {
+        let (transport, backend) = super::super::setup_with_backend(Backend {
+            expected_action: Some("compactSession"),
+            command_reply: Some((
+                SessionCommandOutcome::OnRecord { receipt: 1 },
+                Some(
+                    json!({"kind":"answered","ending":{"kind":"compactionStarted","turnId":"turn","eventNumber":1}}),
+                ),
+            )),
+            ..Default::default()
+        });
+        let transport = Arc::new(transport);
+        assert!(transport.refresh_sessions().await);
+        let mut bridge = crate::ProjectionStoreBridge::local(transport.clone()).unwrap();
+        let id = adapter_api::generated::SessionID::from("ses_demo");
+        bridge.open(id.clone()).await.unwrap();
+        let item = serde_json::from_str(
+            r#"{
+            "id":"notice","order":"1","firstSeenAtMs":10,
+            "body":{"kind":"session","body":{"kind":"notice","text":"Session compacted"}}
+        }"#,
+        )
+        .unwrap();
+        *backend.observation.lock().unwrap() = Some(
+            stream::iter([Ok(live_item(1, item))])
+                .chain(stream::pending())
+                .boxed(),
+        );
+        let mut events = send(&transport, "event", None).await;
+        event(&mut events, "server.connected").await;
+        let data = bridge.data();
+        let compact = data.compact(&id, None).await.unwrap();
+        assert!(
+            data.state()
+                .pending(&id)
+                .iter()
+                .any(|item| item.id() == compact.id.as_str())
+        );
+        apply_ready_frames(data, &mut events);
+        data.read(|state| {
+            assert!(state.pending(&id).is_empty());
+            let [SessionMessageInfo::Synthetic(item)] = state.messages(&id) else {
+                panic!("missing compaction notice")
+            };
+            assert_eq!(item.text, "Session compacted");
+        });
+    };
+    tokio::task::LocalSet::new().run_until(scenario).await;
+}
+
+#[tokio::test]
+async fn live_user_message_after_around_and_newest_reaches_the_store_once() {
+    let scenario = async {
+        let (transport, backend) = setup();
+        backend.newest_order.store(520, Ordering::SeqCst);
+        let transport = Arc::new(transport);
+        let mut bridge = crate::ProjectionStoreBridge::local(transport.clone()).unwrap();
+        assert!(transport.refresh_sessions().await);
+        let id = adapter_api::generated::SessionID::from("ses_demo");
+        bridge.open(id.clone()).await.unwrap();
+        backend.newest_order.store(120, Ordering::SeqCst);
+        bridge
+            .jump(SearchJump::Around(SearchHitRef {
+                history_id: "h".into(),
+                item_id: "m120".into(),
+                place: DecimalPosition(120),
+                revision: DecimalPosition(1),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(transport.with_projection(|p| p.newer_trimmed()), Some(true));
+        let data = bridge.data();
+        assert!(data.state().message(&id, "saved:h:item:m120").is_some());
+        backend.newest_order.store(520, Ordering::SeqCst);
+        data.evict_session(&id);
+        data.message_sync(&id).await.unwrap();
+        assert!(data.state().message(&id, "saved:h:item:m520").is_some());
+        assert!(!data.state().has_newer_messages(&id));
+        let live = live_item(521, message_item(521, None, "saved question"));
+        *backend.observation.lock().unwrap() =
+            Some(stream::iter([Ok(live)]).chain(stream::pending()).boxed());
+        let mut events = send(&transport, "event", None).await;
+        event(&mut events, "server.connected").await;
+        let reply = send(
+            &transport,
+            "session/ses_demo/prompt",
+            Some(json!({"id":"msg_client","text":"saved question"})),
+        )
+        .await;
+        assert_eq!(reply.status, 200);
+        apply_ready_frames(data, &mut events);
+        data.read(|state| {
+            assert!(state.pending(&id).is_empty());
+            assert!(state.message(&id, "msg_client").is_none());
+            let Some(SessionMessageInfo::User(user)) = state.messages(&id).last() else {
+                panic!("missing saved prompt: {:?}", state.messages(&id))
+            };
+            assert_eq!(user.id.as_str(), "saved:h:item:i521");
+            assert_eq!(user.text, "saved question");
+            assert_eq!(state.messages(&id).len(), 3);
+        });
+    };
+    tokio::task::LocalSet::new().run_until(scenario).await;
+}
+
 fn piece(value: Value) -> SessionObservation {
     SessionObservation::LivePiece {
         frame: serde_json::from_str(&value.to_string()).unwrap(),

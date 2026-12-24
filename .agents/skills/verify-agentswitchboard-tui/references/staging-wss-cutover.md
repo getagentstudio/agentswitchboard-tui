@@ -47,10 +47,27 @@ Choose the route before collecting evidence.
 
 Record the commit, target, package selection and exact build commands,
 including `--release --locked --no-default-features` and any explicit features.
-Capture `cargo tree --locked -e features -p agentstudio-gateway` with the same
-feature and target flags. Check the actual build's resolved features alongside
-the tree. Require zero `fixture-gateway`, zero `fixture-broker` and zero
-`staged-*` features across the release binaries.
+Capture both feature trees for each release binary's package, with the same
+feature and target flags as its build. For the gateway:
+
+```sh
+cargo tree --locked --no-default-features -p agentstudio-gateway \
+  -e features,normal,build
+cargo tree --locked --no-default-features -p agentstudio-gateway \
+  -e features,normal,build -i agentstudio-gateway
+```
+
+The first tree shows the dependency features a release build compiles. The
+second, inverted tree shows the gateway's own selected features, which the
+first never prints. Pass both outputs, joined, to
+`assertReleaseFeatureTreeClean`. Do not use `-e features` alone: it includes
+dev-dependencies, so a clean build is refused for the dev-only
+`fixture-broker`. As a control, add `--features fixture-gateway` to both
+commands and require the check to reject the result.
+
+Check the actual build's resolved features alongside the trees. Require zero
+`fixture-gateway`, zero `fixture-broker` and zero `staged-*` features across
+the release binaries.
 
 `staged=none` alone misses both independent fixture features
 (`crates/agentstudio-gateway/Cargo.toml:11-17`); a `fixture-gateway` build can

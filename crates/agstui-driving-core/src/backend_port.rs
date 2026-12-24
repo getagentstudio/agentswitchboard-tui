@@ -26,6 +26,8 @@ use std::{future::Future, pin::pin, time::Duration};
 pub const SESSION_LIST_CALL_BUDGET: Duration = Duration::from_secs(25);
 /// Link driving command call bound (gateway A17 10s + 5s transport slack).
 pub const COMMAND_CALL_BUDGET: Duration = Duration::from_secs(15);
+/// The provider gets 60 s, the link 65 s, and the screen five more seconds.
+pub const LONG_COMMAND_CLIENT_BUDGET: Duration = Duration::from_secs(70);
 /// Allows a queued 20s refresh plus 10s connect, 30s call and 5s transport slack.
 /// Longer queues require retrying with the original operation ID.
 pub const APPROVAL_CALL_BUDGET: Duration = Duration::from_secs(65);

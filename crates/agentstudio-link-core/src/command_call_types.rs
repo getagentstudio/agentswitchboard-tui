@@ -30,6 +30,8 @@ pub enum CommandAction {
     /// A prompt of `body_bytes` encoded bytes: inline up to the inline bound
     /// (A19), otherwise begin, pieces and finalize (R50, D18).
     Prompt { body_bytes: usize },
+    /// Inline session action awaiting a provider response, without a composer draft.
+    LongSessionAction,
     /// A stop for the running turn; it cancels the session's stages not yet
     /// admitted (R49).
     Interrupt,

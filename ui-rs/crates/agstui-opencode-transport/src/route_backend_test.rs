@@ -162,9 +162,11 @@ impl GatewayBackendPort for Backend {
                         }
                         usize::try_from(before.0).unwrap() - 1
                     }
-                    PageSelector::Newest
-                    | PageSelector::Around { .. }
-                    | PageSelector::NewestThroughHit { .. } => newest,
+                    PageSelector::Around { .. } => {
+                        page["newer"] = json!({"kind":"more","from":newest.to_string()});
+                        newest
+                    }
+                    PageSelector::Newest | PageSelector::NewestThroughHit { .. } => newest,
                 };
                 let start = end.saturating_sub(1).max(1);
                 page["messages"] = (start..=end)

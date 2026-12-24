@@ -11,6 +11,37 @@ use agentstudio_gateway_contract::session_command_wire::{
 use serde_json::json;
 
 #[test]
+fn submitted_session_actions_carry_their_client_deadline_to_the_backend() {
+    use std::time::Duration;
+
+    for (action, seconds) in [
+        (json!({"kind":"compactSession"}), 70),
+        (json!({"kind":"closeSession"}), 70),
+        (json!({"kind":"archiveSession"}), 70),
+        (json!({"kind":"sideChat","question":"why?"}), 70),
+        (json!({"kind":"closeSideChat","sideChatId":"chat"}), 70),
+        (json!({"kind":"forkSession"}), 70),
+        (json!({"kind":"renameSession","title":"title"}), 15),
+        (json!({"kind":"rewindSession"}), 15),
+        (json!({"kind":"resumeQueue"}), 15),
+    ] {
+        let mut core = DrivingCore::new();
+        let wire = json!({"requestId":"command","action":action});
+        let request =
+            ValidatedCommandRequest::parse(serde_json::from_value(wire).unwrap()).unwrap();
+        let effects = core.apply(Event::SubmitSessionAction {
+            target: target(),
+            request,
+        });
+        let [Effect::SubmitCommand { arguments, budget }] = effects.as_slice() else {
+            panic!("expected a single submission for {action}")
+        };
+        assert_eq!(arguments.request["action"], action);
+        assert_eq!(*budget, Duration::from_secs(seconds), "{action}");
+    }
+}
+
+#[test]
 fn wire_request_is_the_only_source_of_both_ids() {
     for id in [json!(null), json!(""), json!(1), json!(false)] {
         let body = json!({"requestId":id,"action":{"kind":"interruptTurn","targetTurnId":"turn"}})

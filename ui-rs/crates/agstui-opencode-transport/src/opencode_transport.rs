@@ -55,6 +55,7 @@ pub(crate) struct Screen {
     pub executions: HashMap<String, SessionExecution>,
     /// Titles the user set here. A provider replaying its own title cannot replace them.
     pub manual_titles: HashMap<SessionRef, String>,
+    pub archived: std::collections::HashSet<SessionRef>,
     focus_sequence: u64,
     pending_focus: Option<(String, u64)>,
 }
@@ -360,6 +361,17 @@ impl SwitchboardTransport {
                 .iter()
                 .map(|s| session_info(s, state.executions.get(&s.session_id)))
                 .collect();
+            state.archived.extend(
+                sessions
+                    .iter()
+                    .filter(|s| s.session_state.as_deref() == Some("ended"))
+                    .filter_map(|s| {
+                        Some(SessionRef {
+                            endpoint: s.endpoint.clone()?,
+                            session_id: s.session_id.clone(),
+                        })
+                    }),
+            );
             for row in &rows {
                 self.emit(
                     "session.created",

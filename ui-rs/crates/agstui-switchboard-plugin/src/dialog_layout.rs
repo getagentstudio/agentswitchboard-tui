@@ -114,22 +114,34 @@ impl<'a> Grid<'a> {
     }
 
     pub fn row(self, id: impl Into<String>, text: &str, emphasis: bool) -> Node {
-        let mut lines = self.wrap(text).into_iter();
+        self.row_with_suffix(id, text, "", emphasis)
+    }
+
+    pub fn row_with_suffix(
+        self,
+        id: impl Into<String>,
+        text: &str,
+        suffix: &str,
+        emphasis: bool,
+    ) -> Node {
+        let reserved = suffix.chars().map(|ch| self.char_cells(ch)).sum::<usize>();
+        let width = self.width.saturating_sub(reserved);
+        let mut lines = Self { width, ..self }.wrap(text).into_iter();
         let mut first = lines.next().unwrap_or_default();
-        if lines.next().is_some() && self.width > 0 {
+        if lines.next().is_some() && width > 0 {
             first.truncate(
                 first
                     .trim_end_matches(|ch: char| ch.is_ascii_whitespace())
                     .len(),
             );
             while !first.is_empty()
-                && usize::try_from(self.read.measure(&first).cells).unwrap_or(usize::MAX)
-                    >= self.width
+                && first.chars().map(|ch| self.char_cells(ch)).sum::<usize>() >= width
             {
                 first.pop();
             }
             first.push('…');
         }
+        first.push_str(suffix);
         let span = Span::new(first);
         Node::text([if emphasis { span.bold() } else { span }]).with_id(id)
     }

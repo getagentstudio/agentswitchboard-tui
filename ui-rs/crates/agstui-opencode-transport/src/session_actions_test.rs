@@ -5,6 +5,10 @@ use agentstudio_gateway_contract::{
     },
     session_command_wire::SessionCommandOutcome,
 };
+
+#[path = "fork_errors_test.rs"]
+mod fork_errors;
+
 #[tokio::test]
 async fn only_named_interrupts_can_stop_the_observed_turn() {
     let (transport, backend) = setup();
@@ -131,7 +135,7 @@ async fn rename_and_fork_only_publish_confirmed_results() {
     )
     .await;
     let (status, reply) = action(&t, "POST", "/fork", json!({"cut_item_id":"user-item"})).await;
-    assert_eq!(status, 409);
+    assert_eq!(status, 400);
     assert_eq!(reply["error"], "ForkUnsupported");
     assert_eq!(
         b.commands.lock().unwrap()[0].request["action"]["cutItemId"],
@@ -147,6 +151,25 @@ async fn rename_and_fork_only_publish_confirmed_results() {
     assert_eq!(reply["data"]["id"], "ses_1");
     assert!(t.open_session("ses_1").await);
     assert!(t.with_projection(|_| ()).is_none());
+}
+
+#[tokio::test]
+async fn native_fork_refusal_displays_the_declared_reason() {
+    let (transport, _) = ready(
+        "forkSession",
+        json!({"kind":"refused","reason":"forkUnsupported"}),
+    )
+    .await;
+    let client = Client::with_transport("http://switchboard.invalid", Arc::new(transport)).unwrap();
+    let error = client
+        .session_fork(&adapter_api::generated::SessionForkInput {
+            session_id: "ses_demo".into(),
+            before: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("ForkUnsupported"), "{error}");
+    assert_eq!(error.declared().unwrap().status, 400);
 }
 
 fn observation(sequence: u64, event: TranscriptEvent) -> SessionObservation {
@@ -448,4 +471,128 @@ async fn the_latest_rename_made_here_outlives_provider_title_replays() {
         .map(|row| (row["id"].as_str().unwrap(), row["title"].as_str().unwrap()))
         .collect();
     assert_eq!(titles, [("ses_demo", "Beta"), ("ses_1", "Demo")]);
+}
+
+#[tokio::test]
+async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
+    for (kind, method, path, body, wire, ending, response) in [
+        (
+            "closeSession",
+            "POST",
+            "/close",
+            json!({}),
+            json!({"kind":"closeSession"}),
+            json!({"kind":"closed"}),
+            json!({"closed":true}),
+        ),
+        (
+            "archiveSession",
+            "POST",
+            "/archive",
+            json!({}),
+            json!({"kind":"archiveSession"}),
+            json!({"kind":"archived"}),
+            json!({"archived":true}),
+        ),
+        (
+            "sideChat",
+            "POST",
+            "/side-chat",
+            json!({"question":"next?","sideChatId":"thread"}),
+            json!({"kind":"sideChat","question":"next?","sideChatId":"thread"}),
+            json!({"kind":"sideChatAnswered","sideChatId":"thread","answerMarkdown":"**two**"}),
+            json!({"sideChatId":"thread","answer":"**two**"}),
+        ),
+        (
+            "closeSideChat",
+            "DELETE",
+            "/side-chat/thread",
+            Value::Null,
+            json!({"kind":"closeSideChat","sideChatId":"thread"}),
+            json!({"kind":"sideChatClosed"}),
+            json!({"closed":true}),
+        ),
+    ] {
+        let (t, b) = ready(kind, ending).await;
+        assert_eq!(
+            action(&t, method, path, body.clone()).await,
+            (200, json!({"data":response}))
+        );
+        assert_eq!(b.commands.lock().unwrap()[0].request["action"], wire);
+        if kind == "archiveSession" {
+            assert_eq!(
+                action(&t, "POST", "/prompt", json!({"text":"no write"}))
+                    .await
+                    .0,
+                409
+            );
+            assert_eq!(action(&t, "POST", "/compact", json!({})).await.0, 409);
+            assert_eq!(b.commands.lock().unwrap().len(), 1);
+            assert!(get(&t, "session/ses_demo/message").await["data"].is_array());
+        }
+        let (t, _) = ready(kind, json!({"kind":"mayHaveHappened"})).await;
+        let (status, unknown) = action(&t, method, path, body.clone()).await;
+        assert_eq!(status, 409);
+        assert!(
+            unknown["message"]
+                .as_str()
+                .unwrap()
+                .contains("outcome unknown")
+        );
+        let (t, _) = ready(kind, json!({"kind":"received"})).await;
+        assert_eq!(action(&t, method, path, body).await.0, 409);
+    }
+    let (t, _) = ready(
+        "compactSession",
+        json!({"kind":"compactionStarted","turnId":"turn"}),
+    )
+    .await;
+    let (status, body) = action(&t, "POST", "/compact", json!({"id":"msg_one"})).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["data"]["compacted"], true);
+    assert_eq!(body["data"]["turnId"], "turn");
+    let compact: adapter_api::generated::SessionCompactOutput =
+        serde_json::from_value(body["data"].clone()).unwrap();
+    assert_eq!(compact.id.as_str(), "msg_one");
+    assert_eq!(compact.session_id.as_str(), "ses_demo");
+    let (t, _) = ready("compactSession", json!({"kind":"mayHaveHappened"})).await;
+    let (status, unknown) = action(&t, "POST", "/compact", json!({})).await;
+    assert_eq!(status, 409);
+    assert!(
+        unknown["message"]
+            .as_str()
+            .unwrap()
+            .contains("outcome unknown")
+    );
+}
+
+#[tokio::test]
+async fn side_chat_rejects_malformed_input_before_dispatch_and_preserves_refusals() {
+    let (t, b) = ready(
+        "sideChat",
+        json!({"kind":"refused","reason":"sideChatUnsupported"}),
+    )
+    .await;
+    for body in [
+        json!({"question":"a","extra":0}),
+        json!({"question":"a","sideChatId":null}),
+        json!({"question":" "}),
+        json!(["hi"]),
+    ] {
+        assert_eq!(action(&t, "POST", "/side-chat", body).await.0, 400);
+    }
+    assert!(b.commands.lock().unwrap().is_empty());
+    let (status, reply) = action(&t, "POST", "/side-chat", json!({"question":"hi"})).await;
+    assert_eq!(status, 409);
+    assert_eq!(reply["error"], "SideChatUnsupported");
+    for (reason, display) in [
+        ("compactUnsupported", "CompactUnsupported"),
+        ("turnRunning", "TurnRunning"),
+        ("stopNotSettled", "StopNotSettled"),
+    ] {
+        let (t, _) = ready("compactSession", json!({"kind":"refused","reason":reason})).await;
+        let (status, reply) = action(&t, "POST", "/compact", json!({})).await;
+        assert_eq!(status, 409);
+        assert_eq!(reply["error"], display);
+    }
 }

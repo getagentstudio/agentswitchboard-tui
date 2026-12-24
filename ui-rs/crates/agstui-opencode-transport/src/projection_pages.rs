@@ -17,7 +17,7 @@ const MAX_CURSORS: usize = 64;
 const MAX_RESYNC_STEPS: usize = 8;
 
 // Decode one path segment exactly once. A literal '+' is part of the ID.
-fn decode_message_id(segment: &str) -> Option<String> {
+pub(crate) fn decode_path_segment(segment: &str) -> Option<String> {
     let mut decoded = Vec::with_capacity(segment.len());
     let mut bytes = segment.bytes();
     while let Some(byte) = bytes.next() {
@@ -338,7 +338,7 @@ impl SwitchboardTransport {
             .filter(|a| &a.target == target && !a.projection.revoked())
             .ok_or_else(|| refusal(403, "attachment unavailable"))?;
         let message_id =
-            decode_message_id(message_id).ok_or_else(|| refusal(400, "invalid message ID"))?;
+            decode_path_segment(message_id).ok_or_else(|| refusal(400, "invalid message ID"))?;
         let Some(row) = attachment
             .projection
             .messages()

@@ -14,6 +14,7 @@ mod question_fields;
 mod search_dialog_surface;
 mod session_controls;
 mod session_picker_surface;
+mod side_chat_panel_surface;
 
 use opencode_plugin_abi::{Plugin, Setup};
 pub use plugin_binding::{PluginHandle, with_bound_state};
@@ -37,11 +38,15 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
     search_dialog_surface::register(setup, handle.clone());
     driving_status_surface::register(setup, handle.clone());
     setup.layer(
-        dialog_layout::layer(LayerScope::Global, &["f6", "f7", "ctrl+f", "/"]),
+        dialog_layout::layer(LayerScope::Global, &["f6", "f7", "f8", "ctrl+f", "/"]),
         |host, event| {
             let name = match dialog_layout::key_name(event) {
                 Some("f6") => session_picker_surface::NAME,
                 Some("f7") => approval_dialog_surface::NAME,
+                Some("f8") => {
+                    host.dispatch(side_chat_panel_surface::COMMAND, None);
+                    return Handled::Consume;
+                }
                 Some("ctrl+f" | "/") => search_dialog_surface::NAME,
                 _ => return Handled::Pass,
             };
@@ -50,6 +55,7 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
         },
     );
     interrupt_gesture::register(setup, handle.clone());
+    side_chat_panel_surface::register(setup, handle.clone());
     session_controls::register(setup, handle);
     Ok(())
 }

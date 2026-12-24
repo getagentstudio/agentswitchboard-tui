@@ -99,10 +99,11 @@ impl DrivingCore {
                 result,
             } => self.sessions.focused(switch_number, result),
             DriveEvent::SubmitSessionAction { target, request } => {
-                let kind = if request.action_kind() == Some("pullBackQueued") {
-                    CommandKind::PullBack
-                } else {
-                    CommandKind::SessionAction
+                let kind = match request.action_kind() {
+                    Some("pullBackQueued") => CommandKind::PullBack,
+                    Some("sideChat") => CommandKind::SideChat,
+                    Some("closeSideChat") => CommandKind::CloseSideChat,
+                    _ => CommandKind::SessionAction,
                 };
                 return vec![self.commands.submit(
                     request.command_id().to_owned(),

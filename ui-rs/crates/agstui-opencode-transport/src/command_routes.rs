@@ -111,6 +111,9 @@ impl SwitchboardTransport {
                 .clone()
                 .filter(|t| t.session_id == id)
                 .ok_or_else(|| refusal(409, "session is not focused"))?;
+            if state.archived.contains(&target) {
+                return Err(refusal(409, "Archived session is read-only"));
+            }
             if state
                 .attachment
                 .as_ref()
