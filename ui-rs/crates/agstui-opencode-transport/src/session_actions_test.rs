@@ -5,6 +5,10 @@ use agentstudio_gateway_contract::{
     },
     session_command_wire::SessionCommandOutcome,
 };
+
+#[path = "fork_errors_test.rs"]
+mod fork_errors;
+
 #[tokio::test]
 async fn only_named_interrupts_can_stop_the_observed_turn() {
     let (transport, backend) = setup();

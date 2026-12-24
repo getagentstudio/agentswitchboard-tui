@@ -76,11 +76,11 @@ fn provided_thread<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<
     String::deserialize(input).map(Some)
 }
 
-fn invalid() -> Response {
-    refusal(400, "invalid session action")
-}
-fn unconfirmed() -> Response {
-    refusal(409, "command not confirmed")
+fn request_error(route: ActionRoute<'_>, status: u16, reason: &str) -> Response {
+    match route {
+        ActionRoute::Fork => action_refusal(route, reason),
+        _ => refusal(status, reason),
+    }
 }
 
 fn action_refusal(route: ActionRoute<'_>, reason: &str) -> Response {
@@ -106,6 +106,7 @@ fn queue_request(
     body: &[u8],
     projection: &SessionProjection,
 ) -> Result<(Value, Expected), Response> {
+    let invalid = || refusal(400, "invalid session action");
     let update: QueueUpdate = serde_json::from_slice(body).map_err(|_| invalid())?;
     let action = match (route, update.action) {
         (ActionRoute::Delete(_), None | Some(QueueAction::Delete)) => QueueAction::Delete,
@@ -164,6 +165,7 @@ fn parse_action(
     body: &[u8],
     projection: &SessionProjection,
 ) -> Result<(Value, Expected), Response> {
+    let invalid = || request_error(route, 400, "invalid session action");
     let body = if body.is_empty() {
         b"{}".as_slice()
     } else {
@@ -297,7 +299,11 @@ impl SwitchboardTransport {
         route: ActionRoute<'_>,
         body: &[u8],
     ) -> Reply {
-        let command_id = self.fresh_id()?;
+        let unconfirmed = || request_error(route, 409, "command not confirmed");
+        let command_id = self.fresh_id().map_err(|error| match route {
+            ActionRoute::Fork => action_refusal(route, "Could not create a fork request ID"),
+            _ => error,
+        })?;
         let (target, expected, effect, generation) = {
             let mut state = self.lock();
             let a = state
@@ -308,7 +314,7 @@ impl SwitchboardTransport {
                         && Some(&a.target) == state.focused.as_ref()
                         && state.core.active_focus() == Some(&a.target)
                 })
-                .ok_or_else(|| refusal(409, "session is not focused"))?;
+                .ok_or_else(|| request_error(route, 409, "session is not focused"))?;
             if a.projection.revoked() {
                 return Err(refusal(403, "attachment revoked"));
             }
@@ -321,6 +327,7 @@ impl SwitchboardTransport {
             }
             let (action, expected) = parse_action(route, body, &a.projection)?;
             let wire = json!({"requestId":command_id,"expiresAtMs":self.clock.now_unix_ms().saturating_add(60_000),"action":action});
+            let invalid = || request_error(route, 400, "invalid session action");
             let request = ValidatedCommandRequest::parse(
                 serde_json::from_value(wire).map_err(|_| invalid())?,
             )
@@ -336,7 +343,13 @@ impl SwitchboardTransport {
         };
         let result = self
             .submit_effect(target.clone(), command_id.clone(), effect)
-            .await?;
+            .await
+            .map_err(|error| match (route, error.status) {
+                (ActionRoute::Fork, 403) => error,
+                (ActionRoute::Fork, 409) => action_refusal(route, "command rejected"),
+                (ActionRoute::Fork, _) => action_refusal(route, "command outcome unknown"),
+                _ => error,
+            })?;
         if !matches!(result.outcome, SessionCommandOutcome::OnRecord { .. }) {
             return Err(unconfirmed());
         }
@@ -361,11 +374,12 @@ impl SwitchboardTransport {
                     || state.focused.as_ref() != Some(&target)
                     || state.attachment.is_none())
             {
-                return Err(conflict("Session changed"));
+                return Err(action_refusal(route, "Session changed"));
             }
         }
         match ending.get("kind").and_then(Value::as_str) {
-            Some("mayHaveHappened") => Err(conflict(
+            Some("mayHaveHappened") => Err(action_refusal(
+                route,
                 "Command outcome unknown. Check status before retrying.",
             )),
             Some("compactionStarted") if matches!(expected, Expected::Compacted(_)) => {
@@ -435,8 +449,8 @@ impl SwitchboardTransport {
                     None => "Refused",
                 },
             )),
-            Some("beingDelivered") => Err(conflict("BeingDelivered")),
-            Some("alreadyPlaced") => Err(conflict("AlreadyPlaced")),
+            Some("beingDelivered") => Err(action_refusal(route, "BeingDelivered")),
+            Some("alreadyPlaced") => Err(action_refusal(route, "AlreadyPlaced")),
             Some("renamed") if matches!(expected, Expected::Renamed) => {
                 let title = ending
                     .get("title")
@@ -459,7 +473,9 @@ impl SwitchboardTransport {
             Some("forked") if matches!(expected, Expected::Forked) => {
                 self.fork_reply(&target, ending).await
             }
-            Some("queueChanged") => queue_reply(expected, &command_id, ending),
+            Some("queueChanged") if matches!(expected, Expected::Queue(_)) => {
+                queue_reply(expected, &command_id, ending)
+            }
             _ => Err(unconfirmed()),
         }
     }
@@ -469,7 +485,7 @@ impl SwitchboardTransport {
             .pointer("/child/sessionId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty() && *id != parent.session_id)
-            .ok_or_else(unconfirmed)?;
+            .ok_or_else(|| action_refusal(ActionRoute::Fork, "command not confirmed"))?;
         if self.refresh_sessions().await
             && let Ok((target, session)) = self.listed(id)
             && target.endpoint == parent.endpoint
@@ -479,11 +495,15 @@ impl SwitchboardTransport {
                 json!({"data":self.listed_info(&session)}),
             ));
         }
-        Err(conflict("Fork created, refresh sessions to open it"))
+        Err(action_refusal(
+            ActionRoute::Fork,
+            "Fork created, refresh sessions to open it",
+        ))
     }
 }
 
 fn queue_reply(expected: Expected, command_id: &str, ending: &Value) -> Reply {
+    let unconfirmed = || refusal(409, "command not confirmed");
     let change = ending.pointer("/change/kind").and_then(Value::as_str);
     match (expected, change) {
         (Expected::Queue(QueueAction::SendNow), Some("released"))

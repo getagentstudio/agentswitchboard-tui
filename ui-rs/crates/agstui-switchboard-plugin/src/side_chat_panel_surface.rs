@@ -66,12 +66,18 @@ impl Conversation {
                 "Ask about this session without interrupting its turn.",
             ));
         }
-        for turn in &self.turns {
+        for (index, turn) in self.turns.iter().enumerate() {
+            if index > 0 {
+                history.push(line(""));
+            }
             history.push(line(format!("You: {}", turn.question)));
             history.push(Node::markdown(Source::Text(turn.answer.clone())));
         }
         match &self.progress {
             Progress::Asking(question) => {
+                if !self.turns.is_empty() {
+                    history.push(line(""));
+                }
                 history.push(line(format!("You: {question}")));
                 history.push(Node::spinner("Thinking..."));
             }

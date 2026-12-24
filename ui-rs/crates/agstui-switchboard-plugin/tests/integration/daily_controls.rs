@@ -5,7 +5,7 @@ use agstui_switchboard_plugin::{
 use opencode_plugin_abi::{
     Registered, RequestId, Route,
     interact::Handled,
-    v2::{Memo, MountId, SurfaceInput, View},
+    v2::{Memo, MountId, Node, SurfaceInput, View},
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -47,6 +47,21 @@ fn panel(host: &Desktop, registry: &Registered, width: u16, height: u16, forced:
         &mut |_| {},
     ));
     serde_json::to_string(&tree).unwrap()
+}
+
+fn assert_follow_up_spacing(rendered: &str) {
+    let panel: Node = serde_json::from_str(rendered).unwrap();
+    let history = panel
+        .children()
+        .iter()
+        .find(|node| node.id() == Some("side-history"))
+        .unwrap();
+    let [first, Node::Markdown { .. }, gap, next, _] = history.children() else {
+        panic!("expected two turns separated by one blank row: {history:?}")
+    };
+    assert_eq!(super::plugin_host::view_text(first), "You: first?");
+    assert_eq!(super::plugin_host::view_text(gap), "");
+    assert_eq!(super::plugin_host::view_text(next), "You: follow?");
 }
 
 #[test]
@@ -104,6 +119,7 @@ fn side_chat_uses_the_current_parent_and_confirms_thread_reset() {
             .unwrap()(host, &event);
     };
     submit(&host, "follow?");
+    assert_follow_up_spacing(&panel(&host, &registry, 120, 36, false));
     complete(&host, 2, Err("SideChatUnsupported".into()));
     let failure = panel(&host, &registry, 76, 30, false);
     assert!(failure.contains("SideChatUnsupported") && failure.contains("follow?"));
@@ -125,6 +141,7 @@ fn side_chat_uses_the_current_parent_and_confirms_thread_reset() {
         id: "ses_one".into(),
     };
     let settled = panel(&host, &registry, 76, 30, true);
+    assert_follow_up_spacing(&settled);
     assert!(settled.contains("second answer") && !settled.contains("Thinking"));
     host.key(&registry, PANEL, "ctrl+y");
     assert_eq!(host.copied.take().as_deref(), Some("second answer"));
