@@ -23,6 +23,8 @@ export class ManagedPty {
   readonly corePromise: Promise<void>;
   readonly exitReceipt: Promise<number>;
   core?: GhosttyCore;
+  /** Called after each chunk is in the core. `arrivedMs` was read before parsing it. */
+  onOutput?: (arrivedMs: number) => void;
   private readonly rawChunks: Uint8Array[] = [];
   private totalBytes = 0;
   private stopped = false;
@@ -36,12 +38,14 @@ export class ManagedPty {
         rows: initial.rows,
         data: (_term, chunk): void => {
           if (this.stopped) return;
+          const arrivedMs = performance.timeOrigin + performance.now();
           const copy = Uint8Array.from(chunk);
           this.rawChunks.push(copy);
           this.totalBytes += copy.byteLength;
           if (this.core) {
             this.core.writeRaw(copy);
             this.drainReplies(this.core);
+            this.onOutput?.(arrivedMs);
           }
         },
       },
