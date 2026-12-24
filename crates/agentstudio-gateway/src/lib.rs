@@ -1,6 +1,7 @@
 pub mod approvals;
 pub mod fixture;
 pub mod gateway_auto_launch;
+pub mod gateway_telemetry;
 pub mod peer_auth;
 pub mod remote;
 mod remote_broker_launch;

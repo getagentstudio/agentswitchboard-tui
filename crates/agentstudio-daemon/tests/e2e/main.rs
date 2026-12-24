@@ -23,6 +23,8 @@ mod cli_auto_refusals;
 #[cfg(feature = "staged-authority")]
 mod cli_central_feeds;
 #[cfg(feature = "staged-authority")]
+mod cli_daemon_telemetry;
+#[cfg(feature = "staged-authority")]
 mod cli_gateway_redial;
 #[cfg(feature = "staged-authority")]
 mod cli_live_link;
@@ -44,6 +46,8 @@ mod row_oracles;
 #[cfg(target_os = "macos")]
 mod sealed_info_plist;
 mod signed_process;
+#[cfg(feature = "staged-authority")]
+mod two_mac_far_runner;
 mod v2_addendum_cases;
 mod v2_idle_link;
 mod v2_live_link;

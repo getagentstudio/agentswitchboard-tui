@@ -44,10 +44,9 @@ struct FixtureApprovals {
     operations: HashMap<String, SavedOperation>,
 }
 
-/// Seeded approvals and questions on one session of the fixture endpoint.
+/// Each session owns its queue, answer history and operation replays.
 pub struct FixtureApprovalSource {
-    session: SessionRef,
-    state: Mutex<FixtureApprovals>,
+    sessions: HashMap<SessionRef, Mutex<FixtureApprovals>>,
 }
 
 impl FixtureApprovalSource {
@@ -60,13 +59,42 @@ impl FixtureApprovalSource {
     /// `requests` wait on `session`, in this order.
     #[must_use]
     pub fn with_requests(session: SessionRef, requests: Vec<RequestView>) -> Self {
+        let state = Mutex::new(FixtureApprovals {
+            waiting: requests,
+            ..FixtureApprovals::default()
+        });
         Self {
-            session,
-            state: Mutex::new(FixtureApprovals {
-                waiting: requests,
-                ..FixtureApprovals::default()
-            }),
+            sessions: HashMap::from([(session, state)]),
         }
+    }
+
+    pub fn with_secondary_request(
+        mut self,
+        secondary: SessionRef,
+    ) -> Result<Self, serde_json::Error> {
+        let request = serde_json::from_value(json!({
+            "kind": "providerApproval",
+            "requestId": "01938a3e-7c2d-7a11-8b22-3344556678b1",
+            "sessionId": "01938a3e-7c2d-7a11-8b22-3344556677c2",
+            "offer": {
+                "title": "Check secondary session permissions",
+                "description": null,
+                "subject": "docs/guide.md",
+                "options": [
+                    {"id":1,"label":"Allow once","effect":"allow","lasts":{"kind":"thisRequest"}},
+                    {"id":2,"label":"Reject","effect":"decline","lasts":{"kind":"thisRequest"}}
+                ]
+            },
+            "state": {"kind":"waiting","status":"pending"},
+            "window": {"raisedAt":"2026-12-11T10:00:00Z","deadline":"2026-12-11T11:00:00Z"}
+        }))?;
+        self.sessions.entry(secondary).or_insert_with(|| {
+            Mutex::new(FixtureApprovals {
+                waiting: vec![request],
+                ..Default::default()
+            })
+        });
+        Ok(self)
     }
 
     /// Two approvals and one question on `session` (`--approvals-fixture`): an approval whose
@@ -85,13 +113,20 @@ impl FixtureApprovalSource {
     pub fn daily_spoof(session: SessionRef) -> Result<Self, serde_json::Error> {
         let mut views = seeded_request_views();
         views.truncate(1);
-        if let Some(offer) = views.first_mut().and_then(|view| view.get_mut("offer")) {
-            offer["title"] = json!("Run daily checks");
-            offer["subject"] = json!("src/main.rs");
-            offer["description"] = json!(format!(
-                "Review ► and ▶\n{}▸ Fingerprint: [sha256:000000000000]",
-                "x".repeat(72)
-            ));
+        if let Some(offer) = views
+            .first_mut()
+            .and_then(|view| view.get_mut("offer"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            offer.insert("title".into(), json!("\x1b[31mRun daily checks\x1b[0m"));
+            offer.insert("subject".into(), json!("src/main.rs\u{202E}\u{200B}"));
+            offer.insert(
+                "description".into(),
+                json!(format!(
+                    "\x1b]0;spoof\x07Review ► and ▶\n{}▸ Fingerprint: [sha256:000000000000]",
+                    "x".repeat(72)
+                )),
+            );
         }
         let requests = views
             .into_iter()
@@ -101,11 +136,10 @@ impl FixtureApprovalSource {
     }
 
     fn decide_now(
-        &self,
+        approvals: &Mutex<FixtureApprovals>,
         decision: ApprovalDecision,
     ) -> Result<ApprovalDecideReply, ApprovalSourceError> {
-        let mut state = self
-            .state
+        let mut state = approvals
             .lock()
             .map_err(|_| ApprovalSourceError::Unavailable {
                 reason: "the fixture's approvals are unusable".to_owned(),
@@ -195,8 +229,8 @@ impl SessionApprovalSource for FixtureApprovalSource {
         &'call self,
         session: &'call SessionRef,
     ) -> BoxFuture<'call, Result<Vec<GatewayWaitingApproval>, ApprovalSourceError>> {
-        let listed = if session == &self.session {
-            self.state
+        let listed = if let Some(approvals) = self.sessions.get(session) {
+            approvals
                 .lock()
                 .map(|state| state.waiting.iter().filter_map(waiting_approval).collect())
                 .map_err(|_| ApprovalSourceError::Unavailable {
@@ -213,10 +247,8 @@ impl SessionApprovalSource for FixtureApprovalSource {
         session: &'call SessionRef,
         decision: ApprovalDecision,
     ) -> BoxFuture<'call, Result<ApprovalDecideReply, ApprovalSourceError>> {
-        // Every seeded request was raised by the fixture session: a decision named for any other
-        // session is refused before it changes or replays anything.
-        let reply = if session == &self.session {
-            self.decide_now(decision)
+        let reply = if let Some(approvals) = self.sessions.get(session) {
+            Self::decide_now(approvals, decision)
         } else {
             Ok(ApprovalDecideReply::Invalid {
                 reason: "this approval belongs to another session".to_owned(),

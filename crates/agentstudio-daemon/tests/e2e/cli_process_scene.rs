@@ -85,6 +85,44 @@ fn fence_config(fence: &AuthorityFenceState) -> AuthorityFenceConfig {
     }
 }
 
+pub fn staged_daemon_config(
+    central: &Central,
+    router: std::net::SocketAddr,
+    directory: &Path,
+    session_workspaces: BTreeMap<String, Uuid>,
+    bind: std::net::SocketAddr,
+    utc_origin_unix_ms: Option<u64>,
+) -> DaemonCliConfig {
+    DaemonCliConfig {
+        bind,
+        router: Some(router),
+        router_broker: None,
+        machine_id: uuid_of(*central.machine.as_bytes()),
+        organization_id: uuid_of(*central.organization.as_bytes()),
+        serving_generation: 1,
+        cert_pem_path: None,
+        key_pem_path: None,
+        peer_public_key_out: Some(
+            directory
+                .canonicalize()
+                .unwrap()
+                .join("daemon-peer.pub.json"),
+        ),
+        central_authority_link: None,
+        central_person_authority_link: None,
+        key_set_generation: Some(1),
+        verifying_keys: Some(vec![VerifyingKeyConfig {
+            kid: uuid_of(*central.kid.as_bytes()),
+            public_key_base64: base64::engine::general_purpose::STANDARD
+                .encode(central.signing_public_key()),
+        }]),
+        authority_fence: Some(fence_config(&central.fence(1))),
+        session_log_path: None,
+        sessions: session_workspaces,
+        utc_origin_unix_ms,
+    }
+}
+
 /// One run: Central, the Router and Central's list here; the daemon and the gateway as
 /// processes.
 pub struct CliProcessScene {
@@ -112,6 +150,14 @@ impl CliProcessScene {
     pub async fn launch_configured(
         pinned: PinnedKey,
         configure: impl FnOnce(&mut RemoteLinkConfig),
+    ) -> Self {
+        Self::launch_in(pinned, configure, tempfile::tempdir_in("/tmp").unwrap()).await
+    }
+
+    pub async fn launch_in(
+        pinned: PinnedKey,
+        configure: impl FnOnce(&mut RemoteLinkConfig),
+        directory: tempfile::TempDir,
     ) -> Self {
         let central = Central::new();
         let guard = TokioLinkClock::starting_now(UNREAD_UNIX_ORIGIN_MS);
@@ -158,37 +204,15 @@ impl CliProcessScene {
         .await;
 
         // Owner-private, short enough for a Unix socket path.
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let daemon_config = DaemonCliConfig {
-            bind: "127.0.0.1:0".parse().unwrap(),
-            router: Some(router.address),
-            router_broker: None,
-            machine_id: uuid_of(*central.machine.as_bytes()),
-            organization_id: uuid_of(*central.organization.as_bytes()),
-            serving_generation: 1,
-            cert_pem_path: None,
-            key_pem_path: None,
-            peer_public_key_out: Some(
-                directory
-                    .path()
-                    .canonicalize()
-                    .unwrap()
-                    .join("daemon-peer.pub.json"),
-            ),
-            central_authority_link: None,
-            central_person_authority_link: None,
-            key_set_generation: Some(1),
-            verifying_keys: Some(vec![VerifyingKeyConfig {
-                kid: uuid_of(*central.kid.as_bytes()),
-                public_key_base64: base64::engine::general_purpose::STANDARD
-                    .encode(central.signing_public_key()),
-            }]),
-            authority_fence: Some(fence_config(&central.fence(1))),
-            session_log_path: None,
-            sessions: session_workspaces,
-            utc_origin_unix_ms: Some(UTC_START_MS),
-        };
+        let daemon_config = staged_daemon_config(
+            &central,
+            router.address,
+            directory.path(),
+            session_workspaces,
+            "127.0.0.1:0".parse().unwrap(),
+            Some(UTC_START_MS),
+        );
         let daemon_config_path = directory.path().join("daemon.json");
         crate::fixture_isolation::isolated_config(&daemon_config);
         write_json(&daemon_config_path, &daemon_config);
