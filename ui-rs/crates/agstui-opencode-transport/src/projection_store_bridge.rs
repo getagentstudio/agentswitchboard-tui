@@ -92,8 +92,7 @@ impl ProjectionStoreBridge {
         let target = target
             .filter(|target| target.session_id == id.as_str())
             .ok_or(BridgeError::Detached)?;
-        self.transport
-            .open_hit(&target, jump)
+        jump.open(&self.transport, &target)
             .await
             .map_err(|refusal| BridgeError::Store(refusal.to_string()))?;
         self.data.evict_session(id);

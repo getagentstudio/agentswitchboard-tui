@@ -53,8 +53,9 @@ pub(crate) enum PageEdge {
 
 #[derive(Default)]
 pub(crate) struct PageCursors {
-    /// Past the oldest message loaded, when older ones remain.
-    next: Option<String>,
+    /// Past the oldest message loaded, when older ones remain. The store has it only once a
+    /// page carried it, and only then does it take a place among the edges kept.
+    next: Option<(String, DecimalPosition)>,
     older: VecDeque<(String, PageEdge)>,
     newer: VecDeque<(String, PageEdge)>,
 }
@@ -64,12 +65,13 @@ impl PageCursors {
         *self = Self::default();
     }
 
-    pub fn next(&self) -> Option<&str> {
-        self.next.as_deref()
+    pub fn set_next(&mut self, edge: Option<(String, DecimalPosition)>) {
+        self.next = edge;
     }
 
-    pub fn set_next(&mut self, edge: Option<(String, DecimalPosition)>) {
-        self.next = edge.map(|(token, before)| self.issue(token, PageEdge::OlderThan(before)));
+    pub fn issue_next(&mut self) -> Option<String> {
+        let (token, before) = self.next.clone()?;
+        Some(self.issue(token, PageEdge::OlderThan(before)))
     }
 
     pub fn issue(&mut self, token: String, edge: PageEdge) -> String {
@@ -77,6 +79,9 @@ impl PageCursors {
             PageEdge::OlderThan(_) | PageEdge::OlderThanAscending(_) => &mut self.older,
             PageEdge::NewerThanAscending(_) | PageEdge::LiveTail => &mut self.newer,
         };
+        if issued.iter().any(|(kept, _)| *kept == token) {
+            return token;
+        }
         if issued.len() == MAX_CURSORS {
             issued.pop_front();
         }

@@ -357,7 +357,7 @@ fn reload(
     let target = target.clone();
     tui.app.spawn(
         async move {
-            let opened = transport.open_hit(&target, hit).await;
+            let opened = hit.open(&transport, &target).await;
             (transport, target, opened)
         },
         move |_, (transport, target, opened)| {

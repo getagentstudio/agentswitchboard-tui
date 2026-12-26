@@ -2,7 +2,7 @@
 //!
 //! Saved items that arrive during a fresh cut join the new window when it publishes. The
 //! store learns of them from the page it asked for, except when that page is an older one.
-use crate::{SwitchboardTransport, opencode_transport::Attachment, transcript_rows::message_row};
+use crate::{SwitchboardTransport, attached_session::Attachment, transcript_rows::message_row};
 use agentstudio_gateway_contract::session_read_wire::DecimalPosition;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -18,29 +18,31 @@ pub(crate) enum ShownMessages {
     ShortOfTail,
 }
 
-impl Attachment {
-    pub(crate) fn shown_messages(&self) -> ShownMessages {
-        if self.projection.newer_trimmed() {
+impl ShownMessages {
+    pub(crate) fn of(attachment: &Attachment) -> Self {
+        if attachment.projection.newer_trimmed() {
             return ShownMessages::ShortOfTail;
         }
-        let messages = self.projection.messages();
+        let messages = attachment.projection.messages();
         ShownMessages::ToTail {
             newest: messages.last().map(|message| message.position),
             rows: messages
                 .iter()
                 .filter_map(|message| {
-                    let row = message_row(message, self.opened_at_ms)?;
+                    let row = message_row(message, attachment.opened_at_ms)?;
                     Some((message.stable_id.clone(), row))
                 })
                 .collect(),
         }
     }
-}
 
-impl SwitchboardTransport {
     /// Emits each message the fresh cut added after the ones shown, or changed among them.
-    pub(crate) fn emit_missed_messages(&self, attachment: &mut Attachment, shown: &ShownMessages) {
-        let ShownMessages::ToTail { newest, rows } = shown else {
+    pub(crate) fn emit_missed(
+        &self,
+        transport: &SwitchboardTransport,
+        attachment: &mut Attachment,
+    ) {
+        let ShownMessages::ToTail { newest, rows } = self else {
             return;
         };
         let session = &attachment.target.session_id;
@@ -51,7 +53,7 @@ impl SwitchboardTransport {
             }
             let streaming = attachment.started_live_messages.remove(&message.stable_id);
             let opened_at_ms = attachment.opened_at_ms;
-            self.emit_message_change(session, message, previous, streaming, opened_at_ms);
+            transport.emit_message_change(session, message, previous, streaming, opened_at_ms);
         }
     }
 }

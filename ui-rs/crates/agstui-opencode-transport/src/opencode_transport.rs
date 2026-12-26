@@ -1,9 +1,9 @@
-use crate::execution_record::{ReplayedEnd, SessionExecution};
+use crate::attached_session::Attachment;
+use crate::execution_record::SessionExecution;
 use crate::opencode_route_table::{
     MessageRoute, Route, json_response, refusal, route, switch_agent, switch_model,
 };
-use crate::page_cursors::{PageCursors, PageQuery};
-use crate::page_in_flight::PageOnItsWay;
+use crate::page_cursors::PageQuery;
 use crate::session_folder::UNREPORTED_FOLDER;
 use adapter_api::{
     client::Auth,
@@ -17,7 +17,7 @@ use agentstudio_link_core::LinkClock;
 use agstui_driving_core::{
     DriveEffect, DriveEvent, DrivingCore, GatewayBackendPort, SessionListViewState, run_with_budget,
 };
-use agstui_projection::{ProjectionLimits, SanitizedText, SessionProjection};
+use agstui_projection::{ProjectionLimits, SanitizedText};
 use bytes::Bytes;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -27,41 +27,6 @@ use std::sync::{
 };
 use tokio::sync::{Notify, broadcast, watch};
 use url::Url;
-
-pub(crate) struct Attachment {
-    pub target: SessionRef,
-    pub projection: SessionProjection,
-    pub cursors: PageCursors,
-    pub page_on_its_way: Option<PageOnItsWay>,
-    /// The window holds a search hit's page that no request has carried to the store yet.
-    pub jump_published: bool,
-    pub started_live_messages: std::collections::HashSet<String>,
-    pub unavailable_reason: Option<String>,
-    /// When this attachment opened: the time shown for saved rows that report none.
-    pub opened_at_ms: u64,
-    /// How the newest turn replayed before the snapshot ended, if one ended there.
-    pub replayed_end: Option<ReplayedEnd>,
-}
-
-impl Attachment {
-    pub(crate) fn new(
-        target: SessionRef,
-        projection: SessionProjection,
-        opened_at_ms: u64,
-    ) -> Self {
-        Self {
-            target,
-            projection,
-            cursors: PageCursors::default(),
-            page_on_its_way: None,
-            jump_published: false,
-            started_live_messages: Default::default(),
-            unavailable_reason: None,
-            opened_at_ms,
-            replayed_end: None,
-        }
-    }
-}
 
 #[derive(Default)]
 pub(crate) struct Screen {
