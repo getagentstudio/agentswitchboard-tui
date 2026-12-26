@@ -7,7 +7,7 @@ use agstui_opencode_transport::{
     RefusingClientMcpConnector, RefusingPtyConnector, SwitchboardTransport,
 };
 use agstui_switchboard_plugin::{PLUGIN_ID, plugin, with_bound_state};
-use opencode_local::cli_config::{Info, Resolved};
+use opencode_local::cli_config::{Info, Resolved, Session, Verbosity};
 use opencode_tui::{Args, Deps, Route, Tui, routes::session::form::FORM_MODE};
 use opentui::{
     app::App,
@@ -37,6 +37,11 @@ fn mount_with_transport(
         plugins: Some(vec![opencode_local::cli_config::Plugin::Name(
             "-opencode.btw".to_owned(),
         )]),
+        // OpenCode's own default folds commands, diffs and plans into a count of tools.
+        session: Some(Session {
+            verbosity: Some(Verbosity::Medium),
+            ..Default::default()
+        }),
         experimental: Some([(TERMINAL_RESULTS.to_owned(), true)].into_iter().collect()),
         ..Default::default()
     };

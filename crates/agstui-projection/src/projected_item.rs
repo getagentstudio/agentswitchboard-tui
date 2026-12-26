@@ -1,4 +1,4 @@
-use crate::SanitizedText;
+use crate::{ProjectedToolInput, SanitizedText};
 use agentstudio_gateway_contract::session_read_wire::DecimalPosition;
 use switchboard_session_payloads::{
     LargeBodyRef, PlanEntryPriority, PlanEntryState, SearchOver, ToolKind, UsageReading,
@@ -123,7 +123,7 @@ pub enum ProjectedToolAction {
         folder: Option<ProjectedBoundedText>,
     },
     FileChange {
-        changed_paths: Vec<ProjectedBoundedText>,
+        changes: Vec<ProjectedFileChange>,
         omitted_changes: Option<u64>,
     },
     FileRead {
@@ -143,8 +143,39 @@ pub enum ProjectedToolAction {
         child_session_id: Option<String>,
     },
     Other {
-        summary: SanitizedText,
-        truncated_bytes: Option<u64>,
+        input: ProjectedToolInput,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectedFileChange {
+    pub path: ProjectedBoundedText,
+    pub kind: ProjectedChangeKind,
+    pub diff: ProjectedFileDiff,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProjectedChangeKind {
+    Added,
+    Changed,
+    Removed,
+    Moved { from: SanitizedText },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProjectedFileDiff {
+    NotReported,
+    /// The file's text before and after. `old` is `None` when the agent did not report it.
+    Texts {
+        old: Option<SanitizedText>,
+        new: SanitizedText,
+    },
+    UnifiedPatch {
+        patch: SanitizedText,
+    },
+    /// The diff did not fit the item; only its full size is kept.
+    Cut {
+        bytes: u64,
     },
 }
 

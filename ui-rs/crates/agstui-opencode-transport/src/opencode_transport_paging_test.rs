@@ -490,7 +490,7 @@ async fn loaded_prompt_revision_never_redelivers_the_inbox_item() {
     assert_quiet_at(&transport, &mut events, 62);
 }
 
-fn assert_completed_text(events: &mut Response, id: &str, text: &str) {
+fn assert_completed_text(events: &mut Response, id: &str, place: usize, text: &str) {
     let start = next_frame(events, "session.text.started");
     let end = next_frame(events, "session.text.ended");
     let step = next_frame(events, "session.step.ended");
@@ -499,8 +499,8 @@ fn assert_completed_text(events: &mut Response, id: &str, text: &str) {
         assert_eq!(frame["data"]["sessionID"], "ses_demo");
         assert_eq!(frame["data"]["assistantMessageID"], id);
     }
-    assert_eq!(start["data"]["ordinal"], 0);
-    assert_eq!(end["data"]["ordinal"], 0);
+    assert_eq!(start["data"]["ordinal"], place);
+    assert_eq!(end["data"]["ordinal"], place);
     assert_eq!(end["data"]["text"], text);
     assert_eq!(step["data"]["finish"], "stop");
 }
@@ -553,11 +553,12 @@ async fn assistant_revision_and_group_extension_only_update_visible_content() {
         ],
     )
     .await;
-    for text in ["changed", "changed\nmore"] {
-        assert_completed_text(&mut events, "saved:h:group:g2", text);
+    for (place, text) in [(0, "changed"), (1, "more")] {
+        assert_completed_text(&mut events, "saved:h:group:g2", place, text);
         let update = next_frame(&mut events, "session.message.content.updated");
         assert_eq!(update["data"]["messageID"], "saved:h:group:g2");
-        assert_eq!(update["data"]["content"][0]["text"], text);
+        assert_eq!(update["data"]["content"][0]["text"], "changed");
+        assert_eq!(update["data"]["content"][place]["text"], text);
     }
     assert_quiet_at(&transport, &mut events, 63);
     assert_eq!(
@@ -582,7 +583,7 @@ async fn new_live_prompt_and_answer_still_publish_both_event_pairs() {
     assert_eq!(delivered["data"]["inboxID"], "saved:h:item:i1");
     let started = next_frame(&mut events, "session.step.started");
     assert_eq!(started["data"]["assistantMessageID"], "saved:h:group:g2");
-    assert_completed_text(&mut events, "saved:h:group:g2", "new answer");
+    assert_completed_text(&mut events, "saved:h:group:g2", 0, "new answer");
     let updated = next_frame(&mut events, "session.message.content.updated");
     assert_eq!(updated["data"]["content"][0]["text"], "new answer");
     assert_quiet_at(&transport, &mut events, 62);

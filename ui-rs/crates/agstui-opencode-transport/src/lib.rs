@@ -7,6 +7,7 @@
 
 mod approval_forms;
 mod approval_routes;
+mod assistant_content;
 mod command_routes;
 mod execution_record;
 mod fd3_gateway_backend;
@@ -15,8 +16,11 @@ mod fd3_mux_client;
 mod fd3_mux_protocol;
 mod gateway_envelope;
 mod gateway_events;
+mod line_diff;
 mod opencode_route_table;
 mod opencode_transport;
+mod patch_files;
+mod plain_rows;
 mod projection_pages;
 mod projection_store_bridge;
 mod refusing_connectors;
@@ -24,6 +28,7 @@ mod session_actions;
 mod session_catalog;
 mod session_events;
 mod session_execution;
+mod tool_parts;
 mod transcript_rows;
 
 #[cfg(test)]
