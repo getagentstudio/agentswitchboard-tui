@@ -230,6 +230,8 @@ impl SwitchboardTransport {
         let delta = projection
             .apply_observation(generation, observation)
             .map_err(|e| e.to_string())?;
+        a.release_settled_page();
+        let projection = &a.projection;
         let signal = ExecutionSignal::of(&delta, live, projection.running_turn_id().is_some());
         let session_id = a.target.session_id.clone();
         if projection.revoked()
@@ -241,7 +243,7 @@ impl SwitchboardTransport {
                 }
             )
         {
-            a.clear_page_cursors();
+            a.cursors.clear();
         }
         let id = &a.target.session_id;
         let projection = &a.projection;
@@ -407,7 +409,7 @@ impl SwitchboardTransport {
         );
     }
 
-    fn emit_message_change(
+    pub(crate) fn emit_message_change(
         &self,
         session: &str,
         message: &ProjectedMessage,

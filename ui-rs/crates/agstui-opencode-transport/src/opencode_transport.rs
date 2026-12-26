@@ -2,6 +2,8 @@ use crate::execution_record::{ReplayedEnd, SessionExecution};
 use crate::opencode_route_table::{
     MessageRoute, Route, json_response, refusal, route, switch_agent, switch_model,
 };
+use crate::page_cursors::{PageCursors, PageQuery};
+use crate::page_in_flight::PageOnItsWay;
 use adapter_api::{
     client::Auth,
     transport::{BoxFuture, Request, Response, Transport},
@@ -9,7 +11,6 @@ use adapter_api::{
 use agentstudio_gateway_contract::{
     session_contract::SessionRef,
     session_list_wire::{ListedSession, SessionListArguments},
-    session_read_wire::{DecimalPosition, SearchHitRef},
 };
 use agentstudio_link_core::LinkClock;
 use agstui_driving_core::{
@@ -18,7 +19,7 @@ use agstui_driving_core::{
 use agstui_projection::{ProjectionLimits, SanitizedText, SessionProjection};
 use bytes::Bytes;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
@@ -26,23 +27,39 @@ use std::sync::{
 use tokio::sync::{Notify, broadcast, watch};
 use url::Url;
 
-pub enum SearchJump {
-    Around(SearchHitRef),
-    NewestThroughHit(SearchHitRef),
-}
 pub(crate) struct Attachment {
     pub target: SessionRef,
     pub projection: SessionProjection,
-    pub cursor: Option<String>,
-    pub newer_cursors: VecDeque<String>,
-    pub older_cursors: VecDeque<(String, DecimalPosition)>,
-    pub jump: Option<SearchJump>,
+    pub cursors: PageCursors,
+    pub page_on_its_way: Option<PageOnItsWay>,
+    /// The window holds a search hit's page that no request has carried to the store yet.
+    pub jump_published: bool,
     pub started_live_messages: std::collections::HashSet<String>,
     pub unavailable_reason: Option<String>,
     /// When this attachment opened: the time shown for saved rows that report none.
     pub opened_at_ms: u64,
     /// How the newest turn replayed before the snapshot ended, if one ended there.
     pub replayed_end: Option<ReplayedEnd>,
+}
+
+impl Attachment {
+    pub(crate) fn new(
+        target: SessionRef,
+        projection: SessionProjection,
+        opened_at_ms: u64,
+    ) -> Self {
+        Self {
+            target,
+            projection,
+            cursors: PageCursors::default(),
+            page_on_its_way: None,
+            jump_published: false,
+            started_live_messages: Default::default(),
+            unavailable_reason: None,
+            opened_at_ms,
+            replayed_end: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -510,12 +527,7 @@ impl SwitchboardTransport {
                 let (MessageRoute::Page(session) | MessageRoute::Message(session, _)) = &id;
                 self.wait_for_focus(session).await;
                 // Only explicit navigation changes focus. The page checks the active session.
-                let cursor = request
-                    .url
-                    .query_pairs()
-                    .find(|(key, _)| key == "cursor")
-                    .map(|(_, v)| v.into_owned());
-                self.page(id, cursor.as_deref()).await
+                self.page(id, PageQuery::from_url(&request.url)).await
             }
             Route::SwitchAgent => Ok(switch_agent(body)),
             Route::SwitchModel => Ok(switch_model(body)),
