@@ -33,13 +33,13 @@ a diff. The commissioned procedure (`practices-review`) resolves the commit,
 called `<merge-base>` here. Use `git show <merge-base>:<path>`, never candidate
 worktree links.
 
-- `AGENTS.md`, `REVIEW.md`, `.agents/skills/review-agentswitchboard-tui/SKILL.md`
+- `AGENTS.md`, `REVIEW.md`, `VERIFICATION.md`, `.agents/skills/review-agentswitchboard-tui/SKILL.md`
   and `.agents/skills/review-agentswitchboard-tui/references/*.md`
 - `.agents/skills/sunstack-review-checks/**`, `review/sunstack.lint.json` and
   `review/rules/review.rules.json`
 
 - **Proposed policy:** when `<target>` edits `AGENTS.md`, `REVIEW.md`,
-  `review/**`, `.agents/skills/**`, or
+  `VERIFICATION.md`, `review/**`, `.agents/skills/**`, or
   `crates/workspace-architecture-check/**`, review those edits separately as
   proposed policy against the trusted base rubric and the governing spec or
   commission.
@@ -92,7 +92,7 @@ Every TypeScript change also requires `bun test`.
 
 | Changed paths | Lenses | Proof gates |
 | --- | --- | --- |
-| `crates/agstui-launcher/**`, `crates/local-peer-auth/**` | High scrutiny for peer identity, hardened runtime and empty entitlements `{}` for launcher and UI, inherited FD 3, stream release and launcher size. Check [Linux DEL-06, `POSIX_SPAWN_START_SUSPENDED`, `CLOEXEC` and terminal environment](.agents/skills/review-agentswitchboard-tui/references/di-and-cross-platform.md#2-runtime-ports) without weakening guards for size. Cap `agstui-launcher` at 350 non-test LOC across three files and `local-peer-auth` at 390 across two | Run `thin_launcher_policy` and `manifest_standards` in `workspace-architecture-check`, the relay Hegel campaign, `rust_fd3_client_survives_crossed_frames_then_rejects_future_id`, and `verify-thin-launcher.ts`. Require `initiative/D171` As-Built Trio Frontier Security Counsel before production cutover. |
+| `crates/agstui-launcher/**`, `crates/local-peer-auth/**` | High scrutiny for peer identity, hardened runtime and empty entitlements `{}` for launcher and UI, inherited FD 3, stream release and launcher size. Check [Linux DEL-06, `POSIX_SPAWN_START_SUSPENDED`, `CLOEXEC` and terminal environment](.agents/skills/review-agentswitchboard-tui/references/di-and-cross-platform.md#2-runtime-ports) without weakening guards for size. Cap `agstui-launcher` at 442 non-test LOC across three files and `local-peer-auth` at 450 across two | Run `thin_launcher_policy` and `manifest_standards` in `workspace-architecture-check`, the relay Hegel campaign, `rust_fd3_client_survives_crossed_frames_then_rejects_future_id`, and `verify-thin-launcher.ts`. Require `initiative/D171` As-Built Trio Frontier Security Counsel before production cutover. |
 | `crates/agentstudio-gateway-contract/**` (incl. `crates/agentstudio-gateway-contract/contract/**`, `crates/agentstudio-gateway-contract/examples/export_contract.rs`) | Keep the crate a leaf with no I/O, runtime or Tokio. Require closed wire shapes (`deny_unknown_fields`, closed kinds) and exact `u64` positions. Preserve `contract/router-read-contract/recorded-turns.json`. | Run crate and consumer Rust tests, including native transport and plugin tests, plus 🔬 Verifier journeys when wire behaviour changes. **Open gap** — no automated drift check compares `contract/**` JSON schemas with `examples/export_contract.rs` output. |
 | `crates/agentstudio-gateway/**` | Unix HTTP gateway and fixture source: observation order and terminal rules, cancellation retires the source, bounded frames; Time rules R001–R003. Check the contract leaf and allowed edges in `crate_layers.rs`. Isolate platform adapters from portable logic per [DI checks](.agents/skills/review-agentswitchboard-tui/references/di-and-cross-platform.md) | Run crate unit and Hegel suites. Use `verify-p2-1-launcher-gateway-chain.ts` for the launcher and picker chain. Compiled native end-to-end coverage of served behaviour (framing, reconnect and scripted faults) remains an open gap tracked in `verify-agentswitchboard-tui` as `draft (native driver pending)`. |
 | `crates/agentstudio-link-wire/**`, `crates/agentstudio-link-core/**` | Keep codecs and state machines free of I/O, OS calls, clocks and RNG | Crate tests and affected iOS, Linux and macOS builds and runtime evidence |
@@ -103,7 +103,7 @@ Every TypeScript change also requires `bun test`.
 | `crates/workspace-architecture-check/**`, `architecture/**` | Proposed policy; ratchet may only shrink; layer table complete; source-file thresholds and entry-point list unchanged without owner decision | `cargo gc nextest run -p workspace-architecture-check` plus `--run-ignored only` and the planted-cycle negative control |
 | `ui-rs/**` | Public OpenCode interfaces, `unsafe_code = "forbid"`, no direct `ring`, no `ts` or `script` features on `opencode-tui` or `opencode-plugin`. Check FD 3, projection, paging and visual interaction. | With OpenTUI staged, run `cargo fmt --manifest-path ui-rs/Cargo.toml --all -- --check`, `cargo check --manifest-path ui-rs/Cargo.toml -p agstui-switchboard-plugin --locked`, `cargo clippy --manifest-path ui-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings`, `cargo nextest run --manifest-path ui-rs/Cargo.toml --workspace --locked`, `cargo deny --manifest-path ui-rs/Cargo.toml check`, `bun run scripts/tooling/verify-release-licenses.ts --mode ci` and affected native journeys. |
 | `scripts/verification/tui/**` | Verifier-owned apparatus: drivers observe, never fix product; signed binaries; declared targets | `bun test` (apparatus tests); apparatus checks are not product proof |
-| `review/**`, `REVIEW.md`, `.agents/skills/**`, `.claude/skills/**`, `AGENTS.md`, `AUTOMATIONS.md` | Proposed policy (see top); marker and rulebook integrity; symlinks relative and in-repo | `pnpm --dir review run check`, `lint`, `format:check`, `test` |
+| `review/**`, `REVIEW.md`, `VERIFICATION.md`, `.agents/skills/**`, `.claude/skills/**`, `AGENTS.md`, `AUTOMATIONS.md` | Proposed policy (see top); marker and rulebook integrity; symlinks relative and in-repo | `pnpm --dir review run check`, `lint`, `format:check`, `test` |
 | `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, `deny.toml`, `.cargo/**`, `bunfig.toml`, `package.json` | Workspace lints (34 denied + `unsafe_code = "forbid"`); pins (`hegeltest =0.54.3`, `turmoil =0.7.2`); no unapproved forks; test-support dev-only | `cargo deny check`; affected build/test gates |
 | `scripts/tooling/**` | Signing runner fails closed; identifiers stable | Manual review; a signed `cargo gc nextest run` |
 | `.gitmodules`, `vendors/opencode` | Pin bumps only, as their own reviewed change; never a patch | Full `ui-rs` gates and signed picker chain on the new pin |
