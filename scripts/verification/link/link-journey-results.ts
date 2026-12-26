@@ -187,7 +187,7 @@ export function targetProblems(start: TargetState, end: TargetState): readonly s
 }
 
 /**
- * Executables whose fenced identity (a SHA-256, or a code-directory hash for
+ * Executables whose fenced identity (a SHA-512, or a code-directory hash for
  * a binary re-signed at each launch) changed between the run's start and
  * its end, or that appeared or vanished: the run cannot say which build it
  * observed.

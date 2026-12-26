@@ -8,6 +8,7 @@ use agentstudio_gateway_contract::local_approval_wire::{
     GatewayOptionLifetime as Lifetime, GatewayWaitingApproval as Offer,
 };
 use agstui_driving_core::{ApprovalListState, DecisionKey, PendingDecision};
+use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
     Setup,
     interact::{Event, Handled, LayerScope},
@@ -17,6 +18,37 @@ use std::{cell::RefCell, rc::Rc};
 
 pub const NAME: &str = "switchboard.approvals";
 const CHOICES: [(&str, &str); 3] = [("a", "Allow once"), ("w", "Allow always"), ("d", "Decline")];
+
+/// Declining is always possible; allowing needs the whole request to have been on the screen.
+fn waits_for_the_end(key: &str) -> bool {
+    matches!(key, "a" | "w")
+}
+
+/// Sending an earlier Allow again allows the request as it stands now, so it waits like Allow does.
+fn retry_waits_for_the_end(offer: &Offer, answer: &GatewayApprovalAnswer) -> bool {
+    match (offer, answer) {
+        (
+            Offer::ProviderApproval { options, .. },
+            GatewayApprovalAnswer::Approval { option_id },
+        ) => options
+            .iter()
+            .any(|option| option.id == *option_id && option.effect == Effect::Allow),
+        _ => false,
+    }
+}
+
+fn choice_row(grid: Grid<'_>, id: String, choice: &str, enabled: bool) -> Node {
+    if enabled {
+        return grid.row(id, choice, true);
+    }
+    let full = format!("{choice} · read to the end first");
+    let text = if full.chars().count() <= grid.width {
+        full
+    } else {
+        format!("{choice} · ↓ first")
+    };
+    grid.row(id, &text, false)
+}
 
 fn option_id(options: &[GatewayApprovalOption], key: &str) -> Option<u8> {
     let short = |o: &GatewayApprovalOption| {
@@ -62,9 +94,18 @@ fn retry_offered(offer: &Offer, pending: &PendingDecision) -> bool {
     }
 }
 
+struct Choice {
+    id: String,
+    label: String,
+    /// It works only once the whole request has been on the screen.
+    waits: bool,
+}
+
 #[derive(Default)]
 struct ApprovalDialog {
     scroll: Cursor,
+    /// The last row of `shown` has been on the screen.
+    read_to_end: bool,
     index: usize,
     shown: Option<(DecisionKey, Offer)>,
     form: QuestionForm,
@@ -92,6 +133,7 @@ impl ApprovalDialog {
         let refreshing = slot.is_some_and(|s| s.is_refreshing());
         let state = slot.map(|s| &s.state);
         let mut lines = Vec::new();
+        let mut choices = Vec::new();
         let mut footer = Vec::new();
         let mut heading = "Approvals".to_owned();
         let mut current = None;
@@ -123,6 +165,7 @@ impl ApprovalDialog {
                         .is_none_or(|(old, offer)| old != &key || offer != item)
                     {
                         self.scroll = Cursor::default();
+                        self.read_to_end = false;
                         self.form = QuestionForm::default();
                         self.was_pending = false;
                         self.refusal = None;
@@ -136,6 +179,7 @@ impl ApprovalDialog {
                     {
                         self.form = QuestionForm::default();
                         self.scroll = Cursor::default();
+                        self.read_to_end = false;
                         self.refusal = Some(reason);
                     }
                     self.was_pending = pending.is_some();
@@ -150,21 +194,30 @@ impl ApprovalDialog {
                             options,
                             ..
                         } => {
-                            lines.extend(grid.wrap_literal(title));
-                            for value in subject.iter().chain(description) {
-                                lines.extend(grid.wrap_literal(value));
+                            // A title is one line, so a line break in it is shown, not followed.
+                            let title = SanitizedText::escape_controls_single_line(title);
+                            lines.push("The agent asks:".into());
+                            lines.extend(grid.agent_text(title.as_str()));
+                            if let Some(subject) = subject {
+                                lines.push("Exact request:".into());
+                                lines.extend(grid.agent_text(subject));
+                            }
+                            if let Some(description) = description {
+                                lines.push("Its description:".into());
+                                lines.extend(grid.agent_text(description));
                             }
                             if pending.is_none() {
-                                for (key, label) in CHOICES {
-                                    if option_id(options, key).is_some() {
-                                        footer.push(grid.row(
-                                            format!("choice-{key}"),
-                                            &format!("[{key}] {label}"),
-                                            true,
-                                        ));
-                                    }
-                                }
-                                if footer.is_empty() {
+                                choices.extend(
+                                    CHOICES
+                                        .into_iter()
+                                        .filter(|(key, _)| option_id(options, key).is_some())
+                                        .map(|(key, label)| Choice {
+                                            id: format!("choice-{key}"),
+                                            label: format!("[{key}] {label}"),
+                                            waits: waits_for_the_end(key),
+                                        }),
+                                );
+                                if choices.is_empty() {
                                     footer.push(grid.row(
                                         "unsupported",
                                         "No supported option",
@@ -175,7 +228,8 @@ impl ApprovalDialog {
                             "Approval"
                         }
                         Offer::ProviderQuestion { prompt, fields, .. } => {
-                            lines.extend(grid.wrap_literal(prompt));
+                            lines.push("The agent asks:".into());
+                            lines.extend(grid.agent_text(prompt));
                             self.form.render(
                                 fields,
                                 grid,
@@ -187,14 +241,17 @@ impl ApprovalDialog {
                         }
                     };
                     if let Some(pending) = pending {
-                        let label = if pending.in_flight {
-                            "Decision pending..."
+                        if pending.in_flight {
+                            footer.push(grid.row("pending", "Decision pending...", true));
                         } else if retry_offered(item, pending) {
-                            "[r] Retry decision"
+                            choices.push(Choice {
+                                id: "pending".into(),
+                                label: "[r] Retry decision".into(),
+                                waits: retry_waits_for_the_end(item, &pending.answer),
+                            });
                         } else {
-                            "Offer changed · refresh"
-                        };
-                        footer.push(grid.row("pending", label, true));
+                            footer.push(grid.row("pending", "Offer changed · refresh", true));
+                        }
                         if let Some(cause) = &pending.last_error {
                             lines.extend(grid.wrap_literal(cause));
                         }
@@ -216,15 +273,18 @@ impl ApprovalDialog {
                 }
             }
         }
+        let divided = current.is_some();
         if !paused && !refreshing {
             self.shown = current;
         }
         footer.push(grid.row("close", "Esc close", false));
-        let page = grid.rows.saturating_sub(1 + footer.len()).max(1);
+        let controls = usize::from(divided) + choices.len() + footer.len();
+        let page = grid.rows.saturating_sub(1 + controls).max(1);
         let offset = if paused || refreshing {
             0
         } else {
             self.scroll.fit(page, lines.len().saturating_sub(page));
+            self.read_to_end |= divided && self.scroll.position == self.scroll.last;
             self.scroll.position
         };
         let mut rows = vec![grid.row("heading", &heading, true)];
@@ -236,6 +296,13 @@ impl ApprovalDialog {
                 .take(page)
                 .map(|(index, line)| grid.row(format!("line-{index}"), line, false)),
         );
+        if divided {
+            let below = lines.len().saturating_sub(offset + page);
+            rows.push(grid.row("divider", &grid.divider(below), false));
+        }
+        rows.extend(choices.into_iter().map(|Choice { id, label, waits }| {
+            choice_row(grid, id, &label, self.read_to_end || !waits)
+        }));
         rows.extend(footer);
         Node::column(rows).with_id(NAME)
     }
@@ -261,10 +328,14 @@ impl ApprovalDialog {
             return None;
         }
         if let Some(pending) = pending_for(session, seen) {
-            return (key == "r" && retry_offered(offer, pending))
+            let read = self.read_to_end || !retry_waits_for_the_end(offer, &pending.answer);
+            return (key == "r" && read && retry_offered(offer, pending))
                 .then(|| PluginAction::RetryPendingDecision(pending.clone()));
         }
         let answer = match offer {
+            Offer::ProviderApproval { .. } if waits_for_the_end(key) && !self.read_to_end => {
+                return None;
+            }
             Offer::ProviderApproval { options, .. } => GatewayApprovalAnswer::Approval {
                 option_id: option_id(options, key)?,
             },

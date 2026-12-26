@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { readSystemToDriverMs } from "./driver-clock.ts";
 import {
   checkedDaemonStats,
@@ -14,8 +17,10 @@ import {
   summarizePairs,
 } from "./paired-sample-stats.ts";
 import { pageBreakdown, parseRelayTimingLog, relayCalls } from "./relay-timing-log.ts";
-import type { BlockResult, PathSamples } from "./two-mac-switch-timing.ts";
-import { missingBreakdowns } from "./verify-two-mac-screen-switching.ts";
+import { timeAction, type BlockResult, type PathSamples } from "./two-mac-switch-timing.ts";
+import { ManagedPty } from "./wterm-pty-session.ts";
+import { gridText, snapshotGrid } from "./wterm-terminal-core.ts";
+import { measurementProblems, missingBreakdowns } from "./verify-two-mac-screen-switching.ts";
 
 const start = '{"event":"start","mono_ns":0,"epoch_us":1000000}\n';
 const line = (stream: number, event: string, atMs: number, extra: object = {}): string =>
@@ -37,7 +42,7 @@ const switchLog =
   line(2, "reset", 40);
 
 test("a timing log becomes calls on the wall clock, with each response's bytes", (): void => {
-  const calls = relayCalls(parseRelayTimingLog(switchLog));
+  const calls = relayCalls(parseRelayTimingLog(switchLog, 0));
   expect(calls).toHaveLength(2);
   expect(calls[1]).toEqual({
     stream: 2,
@@ -49,18 +54,18 @@ test("a timing log becomes calls on the wall clock, with each response's bytes",
     reset: false,
     responseBytes: 150,
   });
-  const cancelled = relayCalls(parseRelayTimingLog(start + line(1, "open", 1) + line(1, "reset", 2)));
+  const cancelled = relayCalls(parseRelayTimingLog(start + line(1, "open", 1) + line(1, "reset", 2), 0));
   expect(cancelled[0]?.reset).toBe(true);
 });
 
 test("a half-written last line is left alone, and a foreign or anchorless log is refused", (): void => {
-  expect(parseRelayTimingLog(switchLog + '{"stream":3,"ev')).toHaveLength(13);
-  expect(() => parseRelayTimingLog(line(1, "open", 1))).toThrow("start anchor");
-  expect(() => parseRelayTimingLog(start + line(1, "body", 1))).toThrow("unknown timing event");
+  expect(parseRelayTimingLog(switchLog + '{"stream":3,"ev', 0)).toHaveLength(13);
+  expect(() => parseRelayTimingLog(line(1, "open", 1), 0)).toThrow("start anchor");
+  expect(() => parseRelayTimingLog(start + line(1, "body", 1), 0)).toThrow("unknown timing event");
 });
 
 test("a switch splits into key, request, page and draw times that add up", (): void => {
-  const calls = relayCalls(parseRelayTimingLog(switchLog));
+  const calls = relayCalls(parseRelayTimingLog(switchLog, 0));
   const parts = pageBreakdown(calls, 1000, 1050);
   expect(parts).toEqual({
     keyToRequestMs: 5,
@@ -89,7 +94,42 @@ test("the live anchor lines the relay's log up with frames after the system cloc
   expect(aligned?.keyToRequestMs).toBeCloseTo(5, 0);
   expect(aligned?.lastByteToDrawnMs).toBeCloseTo(16, 0);
   // Without the anchor the page falls outside the switch, as it did for all 600 in the first run.
-  expect(pageBreakdown(relayCalls(parseRelayTimingLog(switchLog)), 960, 1010)).toBeUndefined();
+  expect(pageBreakdown(relayCalls(parseRelayTimingLog(switchLog, 0)), 960, 1010)).toBeUndefined();
+});
+
+test("a key, the frame it draws and the relay's calls are timed by one injected clock", async (): Promise<void> => {
+  const directory = mkdtempSync(join(tmpdir(), "one-clock-"));
+  // Far from any real clock, so a time read elsewhere can't pass for one of these.
+  let nowMs = 960;
+  const now = (): number => nowMs;
+  const pty = new ManagedPty({
+    argv: ["/bin/cat"],
+    env: {},
+    initial: { columns: 40, rows: 5 },
+    exitFile: join(directory, "cat.exit"),
+    now,
+  });
+  try {
+    await pty.corePromise;
+    const raw = (): string => (pty.core ? gridText(snapshotGrid(pty.core)) : "");
+    const press = (): void => {
+      nowMs = 1010;
+      pty.pty.write("drawn");
+    };
+    const action = await timeAction({ pty, raw }, press, (frame) => frame.includes("drawn"), now);
+    expect(action).toEqual({ sentMs: 960, drawnMs: 1010 });
+    const calls = relayCalls(parseRelayTimingLog(switchLog, -40));
+    expect(pageBreakdown(calls, action.sentMs, action.drawnMs ?? 0)).toEqual({
+      keyToRequestMs: 5,
+      requestToFirstByteMs: 25,
+      firstByteToLastByteMs: 4,
+      lastByteToDrawnMs: 16,
+    });
+  } finally {
+    pty.stop();
+    await pty.exitReceipt;
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("one switch without its FD 3 breakdown on either path fails the run", (): void => {
@@ -123,6 +163,10 @@ test("one switch without its FD 3 breakdown on either path fails the run", (): v
   expect(missingBreakdowns([block(side({ action }), side(whole))])).toEqual([
     "local switches: 1 of 1 have no FD 3 breakdown",
   ]);
+  // The run's own list of problems carries the count, and any problem makes it FAIL.
+  expect(measurementProblems([block(side(whole), side({ action }, { action }))], 1)).toContain(
+    "remote switches: 2 of 2 have no FD 3 breakdown",
+  );
   // No switches at all is not a complete breakdown either.
   expect(missingBreakdowns([block(side(), side(whole))])).toHaveLength(1);
 });

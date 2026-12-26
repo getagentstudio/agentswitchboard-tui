@@ -1,6 +1,6 @@
 # Stage 1, paging, search, approvals and queues on the signed UI
 
-Drives the signed native `agstui-ui` through `fixture-relay` against the signed fixture gateway, in 25 scenarios with 59 checks. Each scenario has its own gateway, socket and home. It covers Stage 1 (V1, V3, V4, V10, V11, V12), gw/DEL-07 (V7, V14), the P2-2 approval and size bounds (DEL-11, DEL-05) and J3, J5 and J6.
+Drives the signed native `agstui-ui` through `fixture-relay` against the signed fixture gateway, in 25 scenarios with 63 checks. Each scenario has its own gateway, socket and home. It covers Stage 1 (V1, V3, V4, V10, V11, V12), gw/DEL-07 (V7, V14), the P2-2 approval and size bounds (DEL-11, DEL-05) and J3, J5 and J6.
 
 Everything is on one Mac with scripted history. The real link and a second Mac are in [two-mac-screen-switching.md](two-mac-screen-switching.md).
 
@@ -30,20 +30,20 @@ Send a `FINDING` to the Implementer or the Lead with its evidence. Never edit th
 
 | Scenarios | What decides them |
 | --- | --- |
-| `recorded-turns` | Recorded Claude, Cursor and Antigravity turns in order. Tool rows with command, output, exit code and changes, both diffs of a two-file change, the plan entry in progress and the sub-agent's description |
+| `recorded-turns` | Recorded Claude, Cursor and Antigravity turns in order. The driver pages from the first turn to the last. Tool rows with command, output, exit code and changes, both diffs of a two-file change, the plan entry in progress and the sub-agent's description |
 | `item-at-limit`, `item-over-limit`, `closed-mid-read` | A 384 KiB item drawn whole from one page. A larger one refused with nothing half drawn. Closing the UI cancels the source read |
 | `history-reset`, `changed-while-away`, `lost-gateway` | The screen says when its history was replaced or its gateway went, and keeps its rows. Reconnecting or returning shows only the new rows |
 | `refused-actions`, `live-races-pages` | `/fork`, `/rewind` and an archived `/btw` refused in words. Live text that races a page drawn once, in order |
 | `newest-page`, `oldest-jump`, `unloaded-changes`, `grouped-short-pages`, `abandoned-page` | Page, source-read and copy counters from `gateway_stats`, compared with the message numbers on screen |
 | `edited-search`, `hit-in-context`, `depth-600`, `depth-601` | The newer search wins and the older one is cancelled. A hit opens in context. The depth limit holds, with a reason and a transcript still on screen |
-| `approval-spoof-<grid>` at `120x36`, `76x30`, `48x24` | Hostile text drawn whole as visible escapes, and no control, bidi or zero-width character in the terminal's bytes |
+| `approval-spoof-<grid>` at `120x36`, `76x30`, `48x24` | The request is shown and answered only in the F7 dialog. The driver pages to its end: Allow does nothing before that, every row is drawn whole behind the agent's bar or is one of the dialog's own labels, and the exact option is decided. No control, bidi or zero-width character in the terminal's bytes |
 | `prompt-bounds` | An image prompt refused before the gateway. The 4 MiB + 64 KiB command cap and the 256 KiB cap on other requests, each at the limit and one byte over |
-| `queued-prompts`, `separate-approvals`, `repeated-attaches` | Queue order and pause. A decision that changes only its own session. Eleven attaches that leave no process, socket, observation or growing copy |
+| `queued-prompts`, `separate-approvals`, `repeated-attaches` | Queue order and pause. Allow and Decline each send exactly their option and change only their own session. Eleven attaches that leave no process, socket, observation or growing copy |
 
 ## Read the result
 
 - `receipt.json` has the verdict, the commit, the binary digests and every check with what was observed.
-- `captures/` has 17 Chrome pictures. Open them: the driver checks text, not looks.
+- `captures/` has 23 Chrome pictures. Open them: the driver checks text, not looks.
 - `<scenario>/` has `cases.json`, `gateway.log`, the fixture and the screen at each step under `ui/`.
 - `scope` says `all scenarios` only for a run without `--only`.
 

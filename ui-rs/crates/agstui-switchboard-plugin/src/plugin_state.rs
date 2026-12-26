@@ -32,6 +32,8 @@ pub enum PluginAction {
         generation: u64,
         arguments: SearchArguments,
     },
+    /// The words changed, so nobody wants the search on its way.
+    CancelSearch,
     Around {
         target: SessionRef,
         hit: SearchHitRef,

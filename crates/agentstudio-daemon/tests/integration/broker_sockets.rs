@@ -399,12 +399,18 @@ async fn registered_daemon_lifetime() -> Result<std::net::SocketAddr, Box<dyn st
     let identity = MlDsa65DaemonIdentity::generate_ephemeral()?;
     let (ready_tx, ready_rx) = oneshot::channel();
     let (stop_tx, stop_rx) = oneshot::channel();
-    let serving = DaemonBridgeServer::serve_registered_with_ready(
+    let (dump_stats, stats_dump) = tokio::sync::watch::channel(0);
+    let (report, mut reported) = tokio::sync::mpsc::unbounded_channel();
+    let serving = DaemonBridgeServer::serve_registered_with_telemetry(
         listener,
         &identity,
         registration,
         async {
             let _ = stop_rx.await;
+        },
+        stats_dump,
+        |line| {
+            let _ = report.send(line.to_string());
         },
         |address| {
             let _ = ready_tx.send(address);
@@ -435,6 +441,21 @@ async fn registered_daemon_lifetime() -> Result<std::net::SocketAddr, Box<dyn st
             authority.fence().daemon_identity_generation
         );
         assert_ne!(pin.generation(), 0);
+        // A counter report on request leaves the registration and the listener as they are.
+        assert!(reported.try_recv()?.starts_with("daemon-quic-config "));
+        for request in 1..=2 {
+            dump_stats.send(request)?;
+            let line = reported.recv().await.ok_or("daemon ended")?;
+            assert!(line.starts_with("daemon-stats tracked_bytes="), "{line}");
+        }
+        assert_eq!(
+            directory
+                .dial_target(gateway.machine_id, clock.now_unix_ms())
+                .map_err(|_| "the report withdrew the daemon")?
+                .address(),
+            address
+        );
+        assert!(reported.try_recv().is_err());
         let mut changes = directory.subscribe();
         stop_tx
             .send(())
@@ -449,6 +470,8 @@ async fn registered_daemon_lifetime() -> Result<std::net::SocketAddr, Box<dyn st
             directory.cursor().is_some(),
             "subscription lost instead of withdrawal"
         );
+        let last = reported.recv().await.ok_or("no closing report")?;
+        assert!(last.starts_with("daemon-stats tracked_bytes="), "{last}");
         Ok::<_, Box<dyn std::error::Error>>(address)
     };
     let run = async {

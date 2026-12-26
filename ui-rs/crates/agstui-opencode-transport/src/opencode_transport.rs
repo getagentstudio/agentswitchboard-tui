@@ -1,7 +1,10 @@
-use crate::execution_record::{ReplayedEnd, SessionExecution};
+use crate::attached_session::Attachment;
+use crate::execution_record::SessionExecution;
 use crate::opencode_route_table::{
     MessageRoute, Route, json_response, refusal, route, switch_agent, switch_model,
 };
+use crate::page_cursors::PageQuery;
+use crate::session_folder::UNREPORTED_FOLDER;
 use adapter_api::{
     client::Auth,
     transport::{BoxFuture, Request, Response, Transport},
@@ -9,41 +12,21 @@ use adapter_api::{
 use agentstudio_gateway_contract::{
     session_contract::SessionRef,
     session_list_wire::{ListedSession, SessionListArguments},
-    session_read_wire::{DecimalPosition, SearchHitRef},
 };
 use agentstudio_link_core::LinkClock;
 use agstui_driving_core::{
     DriveEffect, DriveEvent, DrivingCore, GatewayBackendPort, SessionListViewState, run_with_budget,
 };
-use agstui_projection::{ProjectionLimits, SanitizedText, SessionProjection};
+use agstui_projection::{ProjectionLimits, SanitizedText};
 use bytes::Bytes;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
 };
 use tokio::sync::{Notify, broadcast, watch};
 use url::Url;
-
-pub enum SearchJump {
-    Around(SearchHitRef),
-    NewestThroughHit(SearchHitRef),
-}
-pub(crate) struct Attachment {
-    pub target: SessionRef,
-    pub projection: SessionProjection,
-    pub cursor: Option<String>,
-    pub newer_cursors: VecDeque<String>,
-    pub older_cursors: VecDeque<(String, DecimalPosition)>,
-    pub jump: Option<SearchJump>,
-    pub started_live_messages: std::collections::HashSet<String>,
-    pub unavailable_reason: Option<String>,
-    /// When this attachment opened: the time shown for saved rows that report none.
-    pub opened_at_ms: u64,
-    /// How the newest turn replayed before the snapshot ended, if one ended there.
-    pub replayed_end: Option<ReplayedEnd>,
-}
 
 #[derive(Default)]
 pub(crate) struct Screen {
@@ -120,7 +103,7 @@ pub(crate) fn session_info(session: &ListedSession, execution: Option<&SessionEx
     };
     let mut info = json!({
         "id":session.session_id, "title":title,
-        "projectID":"switchboard", "location":{"directory":"/"},
+        "projectID":"switchboard", "location":{"directory":UNREPORTED_FOLDER},
         "cost":0, "time":{"created":0,"updated":0},
         "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
     });
@@ -277,7 +260,7 @@ impl SwitchboardTransport {
         let sequence = self.serial.fetch_add(1, Ordering::Relaxed);
         let mut value = json!({
             "id":format!("evt_{sequence}"), "type":kind,
-            "created":self.clock.now_unix_ms(), "location":{"directory":"/"}, "data":data
+            "created":self.clock.now_unix_ms(), "location":{"directory":UNREPORTED_FOLDER}, "data":data
         });
         if matches!(
             kind,
@@ -377,7 +360,7 @@ impl SwitchboardTransport {
                     "session.created",
                     json!({
                         "sessionID":row.get("id"), "projectID":"switchboard",
-                        "location":{"directory":"/"}, "slug":row.get("id"),
+                        "location":{"directory":UNREPORTED_FOLDER}, "slug":row.get("id"),
                         "title":row.get("title"), "version":"1"
                     }),
                 );
@@ -510,12 +493,7 @@ impl SwitchboardTransport {
                 let (MessageRoute::Page(session) | MessageRoute::Message(session, _)) = &id;
                 self.wait_for_focus(session).await;
                 // Only explicit navigation changes focus. The page checks the active session.
-                let cursor = request
-                    .url
-                    .query_pairs()
-                    .find(|(key, _)| key == "cursor")
-                    .map(|(_, v)| v.into_owned());
-                self.page(id, cursor.as_deref()).await
+                self.page(id, PageQuery::from_url(&request.url)).await
             }
             Route::SwitchAgent => Ok(switch_agent(body)),
             Route::SwitchModel => Ok(switch_model(body)),
@@ -523,11 +501,9 @@ impl SwitchboardTransport {
             Route::Inbox(id) => self.inbox(id),
             Route::Action(id, action) => self.session_action(id, action, body).await,
             Route::Approvals { form } => self.approvals(form).await,
-            Route::Decision {
-                session,
-                request,
-                form,
-            } => self.decide(session, request, form, body).await,
+            Route::FormAnswer { session, request } => {
+                self.answer_form(session, request, body).await
+            }
         }
     }
 }

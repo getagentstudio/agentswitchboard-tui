@@ -276,7 +276,7 @@ impl<'a> Controls<'a> {
                 .is_some_and(|items| !items.is_empty())
         {
             rows.push(
-                Node::text([Span::new("F7 Review requests").underline()])
+                Node::text([Span::new("F7 Review requests").bold().underline()])
                     .on_click(Click::new(Action::command(approval_dialog_surface::NAME))),
             );
         }

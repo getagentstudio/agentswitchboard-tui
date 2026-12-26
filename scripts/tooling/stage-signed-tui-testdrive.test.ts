@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stockDigest } from "./build-opentui-novideo";
+import { verifyDigest } from "../verification/tui/fixture-terminal.ts";
+import { digest, stockDigest } from "./build-opentui-novideo";
 import { checkArchive, checkBinaryNoVideoSymbols } from "./verify-release-licenses";
 import {
   assertValidTestdriveReceipt,
@@ -38,13 +39,28 @@ test("missing, ambiguous and relative output paths are refused", (): void => {
 function binary(name: string): BinaryEvidence {
   return {
     path: `/tmp/stage/bin/${name}`,
-    sha256: "a".repeat(64),
+    sha512: "a".repeat(128),
     cdhash: "b".repeat(40),
     bytes: 1_572_864,
     identifier: `dev.shravansunder.${name}`,
     entitlements: [],
   };
 }
+
+test("a staged binary's evidence is what the shared digest check reads", async (): Promise<void> => {
+  const directory = mkdtempSync(join(tmpdir(), "testdrive-digest-"));
+  const path = join(directory, "agstui");
+  try {
+    writeFileSync(path, "signed build");
+    const staged = { ...binary("agstui"), path, sha512: digest(path) };
+    await verifyDigest(staged);
+    writeFileSync(path, "another build");
+    await expect(verifyDigest(staged)).rejects.toThrow("Executable digest changed");
+  } finally {
+    unlinkSync(path);
+    rmdirSync(directory);
+  }
+});
 
 const receipt = {
   commitSha: "c".repeat(40),
@@ -73,7 +89,7 @@ test("receipt rejects entitlements, oversized launcher and invalid signing or di
     { bytes: 1_572_865 },
     { identifier: "wrong" },
     { cdhash: "" },
-    { sha256: "00" },
+    { sha512: "00" },
     { path: "agstui" },
   ]) {
     const binaries = [...receipt.binaries.slice(0, 3), { ...binary("agstui"), ...change }];

@@ -32,7 +32,10 @@ async fn fenced_and_revoked_reads_do_not_list_or_publish_offers() {
             if status == 403 {
                 assert_eq!(body, json!({"error":"revoked"}));
             } else {
-                assert_eq!(body, json!({"location":{"directory":"/"},"data":[]}));
+                assert_eq!(
+                    body,
+                    json!({"location":{"directory":crate::UNREPORTED_FOLDER},"data":[]})
+                );
             }
         }
         assert_eq!(backend.approval_calls.load(Ordering::SeqCst), 0);
@@ -59,7 +62,7 @@ async fn duplicate_request_ids_are_refused_before_deciding() {
         };
         let item = items
             .iter()
-            .find(|a| a.request_id() == "per_demo")
+            .find(|a| a.request_id() == "frm_demo")
             .unwrap()
             .clone();
         let Some(DriveEffect::ListApprovals { generation, .. }) = state
@@ -81,8 +84,8 @@ async fn duplicate_request_ids_are_refused_before_deciding() {
     }
     let response = send(
         &transport,
-        "session/ses_demo/permission/per_demo/reply",
-        Some(json!({"decision":"once"})),
+        "session/ses_demo/form/frm_demo/reply",
+        Some(json!({"answer":{"2":"test"}})),
     )
     .await;
     assert_eq!(response.status, 409);
@@ -218,8 +221,8 @@ async fn refocusing_does_not_resurrect_the_previous_attachments_offers() {
         assert_eq!(
             send(
                 &t,
-                "session/ses_demo/permission/per_demo/reply",
-                Some(json!({"decision":"once"}))
+                "session/ses_demo/form/frm_demo/reply",
+                Some(json!({"answer":{"2":"test"}}))
             )
             .await
             .status,

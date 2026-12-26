@@ -156,7 +156,7 @@ async fn real_event_restarts_the_keepalive_interval() {
 }
 
 #[tokio::test]
-async fn overlapping_permission_and_form_refreshes_publish_both_results() {
+async fn overlapping_approval_and_form_refreshes_publish_only_the_question_to_opencode() {
     let (t, backend) = setup_with_backend(Backend {
         first_approval_release: Some(Default::default()),
         observation: std::sync::Mutex::new(Some(futures_util::stream::pending().boxed())),
@@ -175,16 +175,19 @@ async fn overlapping_permission_and_form_refreshes_publish_both_results() {
         .unwrap()
         .notify_one();
     let (permission, form) = pair.await;
-    for (response, id) in [(permission, "per_demo"), (form, "frm_demo")] {
-        assert_eq!(response.status, 200, "{id}");
+    for (response, ids) in [(permission, vec![]), (form, vec!["frm_demo"])] {
+        assert_eq!(response.status, 200, "{ids:?}");
         let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-        assert_eq!(body["data"][0]["id"], id);
+        let rows = body["data"].as_array().unwrap();
+        assert_eq!(rows.iter().map(|row| &row["id"]).collect::<Vec<_>>(), ids);
     }
+    // The approval dialog reads the whole request from the core.
+    t.with_driving_core(|core| {
+        let slot = core.approvals(core.active_focus().unwrap()).unwrap();
+        let items = slot.fresh_items().unwrap();
+        assert!(items.iter().any(|item| item.request_id() == "per_demo"));
+    });
     assert_eq!(backend.approval_calls.load(Ordering::SeqCst), 2);
-    assert_eq!(
-        event(&mut events, "permission.asked").await["data"]["id"],
-        "per_demo"
-    );
     assert_eq!(
         event(&mut events, "form.created").await["data"]["form"]["id"],
         "frm_demo"
@@ -386,27 +389,24 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
         event(&mut events, "session.text.delta").await["data"]["delta"],
         " text"
     );
-    assert_eq!(
-        get(&t, "permission/request").await["data"][0]["id"],
-        "per_demo"
-    );
-    event(&mut events, "permission.asked").await;
+    assert_eq!(get(&t, "permission/request").await["data"], json!([]));
     assert_eq!(get(&t, "form").await["data"][0]["id"], "frm_demo");
     event(&mut events, "form.created").await;
     let permission = "session/ses_demo/permission/per_demo/reply";
     let form = "session/ses_demo/form/frm_demo/reply";
-    let once = json!({"decision":"once"});
-    assert_eq!(
-        send(&t, permission, Some(json!({"decision":"always"})))
-            .await
-            .status,
-        400
-    );
+    for decision in ["once", "always", "reject"] {
+        let refused = send(&t, permission, Some(json!({"decision":decision}))).await;
+        assert_eq!(refused.status, 409);
+        let body: Value = serde_json::from_slice(&refused.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"error":"decide this request in the approval dialog (F7)"})
+        );
+    }
     assert!(backend.answers.lock().unwrap().is_empty());
     backend.fail.store(true, Ordering::SeqCst);
     for (path, input) in [
         ("session/ses_demo/prompt", json!({"text":"draft"})),
-        (permission, once.clone()),
         (form, json!({"answer":{"2":"test"}})),
     ] {
         assert_eq!(send(&t, path, Some(input)).await.status, 502, "{path}");
@@ -414,10 +414,8 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
     let target = t.lock().focused.clone().unwrap();
     t.interrupt_turn(&target, "turn-a").await;
     assert_eq!(backend.commands.lock().unwrap().len(), 2);
-    assert_eq!(t.with_driving_core(|c| c.pending_decisions().len()), 2);
+    assert_eq!(t.with_driving_core(|c| c.pending_decisions().len()), 1);
     backend.fail.store(false, Ordering::SeqCst);
-    assert_eq!(send(&t, permission, Some(once)).await.status, 204);
-    event(&mut events, "permission.replied").await;
     assert_eq!(
         send(&t, form, Some(json!({"answer":{"2":"test"}})))
             .await
@@ -427,10 +425,8 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
     event(&mut events, "form.replied").await;
     {
         let answers = backend.answers.lock().unwrap();
-        assert_eq!(answers.len(), 4);
-        assert_eq!(answers[0], answers[2]);
-        assert_eq!(answers[1], answers[3]);
-        assert_ne!(answers[0].operation_id, answers[1].operation_id);
+        assert_eq!(answers.len(), 2);
+        assert_eq!(answers[0], answers[1]);
     }
     let client = Client::with_transport("http://switchboard.invalid", Arc::new(t)).unwrap();
     let prompt = SessionPromptInput {
@@ -504,7 +500,7 @@ async fn unconfirmed_commands_never_acknowledge_a_prompt_or_interrupt() {
 }
 
 #[tokio::test]
-async fn unsaved_decisions_never_acknowledge_a_permission_or_form() {
+async fn unsaved_decisions_never_acknowledge_a_form() {
     use agentstudio_gateway_contract::local_approval_wire::ApprovalDecideReply;
     for reply in [
         ApprovalDecideReply::AlreadyDecided {
@@ -524,24 +520,18 @@ async fn unsaved_decisions_never_acknowledge_a_permission_or_form() {
         open(&transport).await;
         get(&transport, "permission/request").await;
         get(&transport, "form").await;
-        for (path, input) in [
-            (
-                "session/ses_demo/permission/per_demo/reply",
-                json!({"decision":"once"}),
-            ),
-            (
-                "session/ses_demo/form/frm_demo/reply",
-                json!({"answer":{"2":"test"}}),
-            ),
-        ] {
-            let response = send(&transport, path, Some(input)).await;
-            assert_eq!(response.status, 409, "{path} {reply:?}");
-            assert_eq!(
-                serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
-                json!({"error":"decision not saved"})
-            );
-        }
-        assert_eq!(backend.answers.lock().unwrap().len(), 2);
+        let response = send(
+            &transport,
+            "session/ses_demo/form/frm_demo/reply",
+            Some(json!({"answer":{"2":"test"}})),
+        )
+        .await;
+        assert_eq!(response.status, 409, "{reply:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
+            json!({"error":"decision not saved"})
+        );
+        assert_eq!(backend.answers.lock().unwrap().len(), 1);
     }
 }
 
@@ -557,8 +547,8 @@ async fn one_decision_keeps_its_operation_id_across_timeout_and_cancellation() {
     let answer = || {
         send(
             &transport,
-            "session/ses_demo/permission/per_demo/reply",
-            Some(json!({"decision":"once"})),
+            "session/ses_demo/form/frm_demo/reply",
+            Some(json!({"answer":{"2":"test"}})),
         )
     };
     let mut attempt = Box::pin(answer());

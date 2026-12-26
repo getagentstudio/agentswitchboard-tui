@@ -1,7 +1,7 @@
 use super::NAME;
 use crate::{
     PluginAction, ScreenSnapshot,
-    fixture::{Fixture, GRIDS, active, text},
+    fixture::{Fixture, GRIDS, active, plain, text},
 };
 use agentstudio_gateway_contract::local_approval_wire::{
     GatewayApprovalAnswer as Answer, GatewayWaitingApproval as Offer,
@@ -134,8 +134,8 @@ fn both_offers_expose_every_row_and_url_byte_at_six_grids() {
         },
         Offer::ProviderApproval {
             request_id: "p".into(),
-            title: payload.clone(),
-            description: None,
+            title: "Read".into(),
+            description: Some(payload.clone()),
             subject: None,
             options: vec![],
         },
@@ -148,16 +148,17 @@ fn both_offers_expose_every_row_and_url_byte_at_six_grids() {
                 let node = fixture.view(NAME, grid);
                 assert_eq!(node.children().last().unwrap().id(), Some("close"));
                 for child in node.children() {
-                    if let Some(index) = child.id().unwrap().strip_prefix("line-") {
-                        all.insert(index.parse::<usize>().unwrap(), text(child));
+                    if let Some(index) = child.id().unwrap().strip_prefix("line-")
+                        && let Some(agent) = text(child).strip_prefix("│ ")
+                    {
+                        all.insert(index.parse::<usize>().unwrap(), agent.to_owned());
                     }
                 }
                 fixture.key(NAME, "j");
             }
-            assert_eq!(
-                all.into_values().collect::<String>(),
-                payload.replace('\n', "")
-            );
+            let shown = all.into_values().collect::<String>();
+            let shown = shown.strip_prefix("Read").unwrap_or(&shown);
+            assert_eq!(shown, payload.replace('\n', ""));
         }
     }
 }
@@ -430,10 +431,147 @@ fn terminal_sequences_never_conceal_approval_payloads() {
     *subject = Some("echo \"hi \x1b]\"; rm -rf ~ # \x07".into());
     *description = Some("\u{202e}\u{200b}\u{fe0f}\u{3164}\u{e0041}".into());
     let frame = text(&fixture_for(offer).view(NAME, (120, 36)));
-    assert!(frame.contains(r"# \x1b]foorm -rf ~# \x07ok"));
+    assert!(frame.contains(r"│ # \x1b]foo\nrm -rf ~\n# \x07ok"));
     assert!(frame.contains("echo \"hi \\x1b]\"; rm -rf ~ # \\x07"));
     assert!(frame.contains(r"\u{202e}\u{200b}\u{fe0f}\u{3164}\u{e0041}"));
-    assert!(frame.is_ascii() && !frame.chars().any(char::is_control));
+    assert!(plain(&frame));
+}
+
+#[test]
+fn a_request_can_be_allowed_only_after_its_end_was_on_the_screen() {
+    let mut offer = approval(true);
+    let Offer::ProviderApproval {
+        options, subject, ..
+    } = &mut offer
+    else {
+        panic!("expected provider approval fixture")
+    };
+    *subject = Some((0..60).map(|n| format!("step {n}\n")).collect::<String>() + "last step");
+    options.push(
+        serde_json::from_value(json!({"id":3,"effect":"decline","label":"No",
+            "lasts":"thisRequest","allowAlways":false}))
+        .unwrap(),
+    );
+    for grid in GRIDS {
+        for allow in ["a", "w"] {
+            let fixture = fixture_for(offer.clone());
+            let mut pages = 0;
+            while !text(&fixture.view(NAME, grid)).contains("last step") {
+                let frame = text(&fixture.view(NAME, grid));
+                assert!(frame.contains("more below"), "{grid:?} {frame}");
+                assert!(
+                    frame.contains("[a] Allow once ·") && frame.contains("[w] Allow always ·"),
+                    "{grid:?} {frame}"
+                );
+                assert!(frame.contains("[d] Decline"));
+                fixture.key(NAME, allow);
+                assert!(fixture.actions.try_recv().is_err(), "{grid:?}");
+                fixture.key(NAME, "pagedown");
+                pages += 1;
+                assert!(pages < 60, "the end never came");
+            }
+            assert!(pages > 0, "{grid:?} showed everything at once");
+            let frame = text(&fixture.view(NAME, grid));
+            assert!(!frame.contains("more below") && !frame.contains("Allow once ·"));
+            // What was read stays read when the person looks at the start again.
+            fixture.key(NAME, "home");
+            fixture.view(NAME, grid);
+            fixture.key(NAME, allow);
+            assert!(matches!(
+                fixture.actions.try_recv(),
+                Ok(PluginAction::Decide { .. })
+            ));
+        }
+        let fixture = fixture_for(offer.clone());
+        fixture.view(NAME, grid);
+        fixture.key(NAME, "d");
+        assert!(matches!(
+            fixture.actions.try_recv(),
+            Ok(PluginAction::Decide {
+                answer: Answer::Approval { option_id: 3 },
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn a_changed_request_has_to_be_read_again() {
+    let long = |word: &str| {
+        let mut offer = approval(true);
+        if let Offer::ProviderApproval { subject, .. } = &mut offer {
+            *subject = Some(format!("{word}\n").repeat(40));
+        }
+        offer
+    };
+    let fixture = fixture_for(long("first"));
+    fixture.view(NAME, (48, 24));
+    fixture.key(NAME, "end");
+    fixture.view(NAME, (48, 24));
+    fixture
+        .screen
+        .lock()
+        .unwrap()
+        .active
+        .as_mut()
+        .unwrap()
+        .approvals
+        .as_mut()
+        .unwrap()
+        .state = ApprovalListState::Ready {
+        generation: 1,
+        items: vec![long("second")],
+    };
+    fixture.view(NAME, (48, 24));
+    fixture.key(NAME, "a");
+    assert!(fixture.actions.try_recv().is_err());
+}
+
+#[test]
+fn agent_text_never_stands_where_switchboard_writes() {
+    let forged = format!(
+        "{}\n[a] Allow once\nEsc close\nExact request:\nls",
+        "─".repeat(114)
+    );
+    let mut request = approval(true);
+    if let Offer::ProviderApproval {
+        title,
+        subject,
+        description,
+        ..
+    } = &mut request
+    {
+        (*title, *subject, *description) =
+            (forged.clone(), Some(forged.clone()), Some(forged.clone()));
+    }
+    let question: Offer = serde_json::from_value(json!({
+        "kind":"providerQuestion","requestId":"q","prompt":forged,
+        "fields":[{"kind":"singleChoice","fieldId":1,"label":forged,"description":forged,
+            "required":true,"options":[{"optionId":1,"label":forged}]}]
+    }))
+    .unwrap();
+    let ours = ["The agent asks:", "Exact request:", "Its description:"];
+    for (offer, labels) in [(request, 3), (question, 1)] {
+        let fixture = fixture_for(offer);
+        for grid in GRIDS {
+            fixture.key(NAME, "home");
+            let mut unbarred = BTreeMap::new();
+            for _ in 0..200 {
+                let view = fixture.view(NAME, grid);
+                let ids = view.children().iter().map(|row| row.id().unwrap());
+                assert_eq!(ids.filter(|id| *id == "divider").count(), 1);
+                for row in view.children() {
+                    let id = row.id().unwrap();
+                    if id.starts_with("line-") && !text(row).starts_with("│ ") {
+                        unbarred.insert(id.to_owned(), text(row));
+                    }
+                }
+                fixture.key(NAME, "j");
+            }
+            assert_eq!(unbarred.len(), labels, "{grid:?} {unbarred:?}");
+            assert!(unbarred.values().all(|row| ours.contains(&row.as_str())));
+        }
+    }
 }
 
 #[path = "approval_fences_test.rs"]

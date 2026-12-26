@@ -4,10 +4,10 @@ use crate::{
 use adapter_api::client::Client;
 use agentstudio_link_core::LinkClock;
 use agstui_opencode_transport::{
-    RefusingClientMcpConnector, RefusingPtyConnector, SwitchboardTransport,
+    RefusingClientMcpConnector, RefusingPtyConnector, SwitchboardTransport, UNREPORTED_FOLDER,
 };
 use agstui_switchboard_plugin::{PLUGIN_ID, plugin, with_bound_state};
-use opencode_local::cli_config::{Info, Resolved};
+use opencode_local::cli_config::{Info, Resolved, Session, Verbosity, Visibility};
 use opencode_tui::{Args, Deps, Route, Tui, routes::session::form::FORM_MODE};
 use opentui::{
     app::App,
@@ -37,6 +37,13 @@ fn mount_with_transport(
         plugins: Some(vec![opencode_local::cli_config::Plugin::Name(
             "-opencode.btw".to_owned(),
         )]),
+        // OpenCode's own default folds commands, diffs and plans into a count of tools.
+        session: Some(Session {
+            verbosity: Some(Verbosity::Medium),
+            // A thought keeps its text on screen, as every other part does.
+            thinking: Some(Visibility::Show),
+            ..Default::default()
+        }),
         experimental: Some([(TERMINAL_RESULTS.to_owned(), true)].into_iter().collect()),
         ..Default::default()
     };
@@ -49,7 +56,7 @@ fn mount_with_transport(
     }
     let deps = Deps {
         client,
-        directory: "/".into(),
+        directory: UNREPORTED_FOLDER.into(),
         config,
         roots: None,
         route,
@@ -90,8 +97,8 @@ fn mount_with_transport(
 }
 
 // A plugin's global key layer is limited to base mode. The inline question
-// can own input before a permission arrives, or for the whole request.
-fn bind_form_approvals(tui: &Tui) -> Disposer {
+// can own input for as long as it waits, so the keys that leave it are bound there too.
+fn bind_form_navigation(tui: &Tui) -> Disposer {
     let weak = tui.weak();
     tui.keymap.keymap().register_layer(
         Layer::new()
@@ -99,7 +106,9 @@ fn bind_form_approvals(tui: &Tui) -> Disposer {
                 weak.upgrade()
                     .is_some_and(|tui| !tui.dialogs.is_open() && tui.keymap.mode() == FORM_MODE)
             }))
-            .binding(Binding::new("f7").cmd("switchboard.approvals")),
+            .binding(Binding::new("f6").cmd("switchboard.sessions"))
+            .binding(Binding::new("f7").cmd("switchboard.approvals"))
+            .binding(Binding::new("ctrl+f").cmd("switchboard.search")),
     )
 }
 
@@ -147,7 +156,7 @@ pub(crate) fn run_shell(
         let tui = mount_switchboard_shell(app, transport.clone(), route)?;
         // Before the terminal starts: OpenTUI sends the kept report once it has the terminal.
         resume.sync(app, &tui.route());
-        let _form_approvals = bind_form_approvals(&tui);
+        let _form_navigation = bind_form_navigation(&tui);
         let _bare_side_chat = bind_bare_side_chat(&tui);
         let _route = desktop_actions::watch_session_route(
             &tui,

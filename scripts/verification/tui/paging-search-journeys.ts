@@ -53,7 +53,7 @@ export const newestPage: Scenario = {
   name: "newest-page",
   outcomes: {
     "V7.newest-only": "Opening asks once for the newest page; no other history is read",
-    "V7.page-size": "That one request is for the newest twenty messages",
+    "V7.page-size": "That one request is for the newest sixty messages",
     "V7.older-on-scroll": "Scrolling to the top asks for older pages one after another, in order",
     "V7.copy-dropped": "Closing a session discards its copy and the memory counter falls back",
   },
@@ -70,7 +70,7 @@ export const newestPage: Scenario = {
     });
     await cases.check("V7.page-size", () => {
       const asked = /selector=Newest messages=(\d+)/.exec(rig.gatewayLog())?.[1];
-      adopted(asked === "20", `the screen asked for ${asked} messages`);
+      adopted(asked === "60", `the screen asked for ${asked} messages`);
     });
     await cases.check("V7.older-on-scroll", async () => {
       await pageUpTo(screen, 390);
@@ -157,7 +157,7 @@ export const groupedPages: Scenario = {
     await screen.visible("newest", `Message #${count} `, `check-second-${count}`);
     await cases.check("V7.grouped-whole", async () => {
       const seen = new Map<number, number>();
-      for (let page = 0; page < 40 && !seen.has(1); page++) {
+      for (let page = 0; page < 90 && !seen.has(1); page++) {
         const raw = await screen.settle(`grouped-${page}`, 120);
         const numbers = messageNumbers(raw);
         assertUnbroken(numbers, `page up ${page}`);
@@ -384,6 +384,11 @@ export const beyondBound: Scenario = {
       );
     });
     await cases.check("V14.after-refusal", async () => {
+      // The dialog keeps its hit and the reason until the reader closes it.
+      if (screen.raw().includes(search)) {
+        screen.send("Escape");
+        await screen.gone("refusal-closed", search);
+      }
       if (messageNumbers(screen.raw()).at(-1) === 620) return;
       screen.send("C-f");
       await screen.visible("search-again", search);

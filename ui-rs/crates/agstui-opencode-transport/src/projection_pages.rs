@@ -1,20 +1,18 @@
 use crate::{
-    SearchJump, SwitchboardTransport,
+    SwitchboardTransport,
+    attached_session::Attachment,
+    missed_messages::ShownMessages,
     opencode_route_table::{MessageRoute, json_response, refusal},
-    opencode_transport::{Attachment, Reply, Screen},
-    transcript_rows::{message_row, transcript_rows},
+    opencode_transport::{Reply, Screen},
+    page_cursors::PageQuery,
+    page_in_flight::PagePurpose,
+    page_steps::{PageGoal, PageJob, PageStep, retired_pin},
+    transcript_rows::message_row,
 };
 use adapter_api::{error::TaggedError, generated::MessageNotFoundError, transport::Response};
-use agentstudio_gateway_contract::session_read_wire::{DecimalPosition, ReadPageArguments};
-use agstui_driving_core::{DriveEvent, METADATA_CALL_BUDGET, run_with_budget};
-use agstui_projection::{
-    OlderEdge, PageTicket, ProjectedMessage, ProjectionNotice, SessionProjection, WindowDelta,
-};
-use serde_json::{Value, json};
-
-// OpenCode retains at most CUT_LIMIT edges for a session.
-const MAX_CURSORS: usize = 64;
-const MAX_RESYNC_STEPS: usize = 8;
+use agstui_driving_core::DriveEvent;
+use agstui_projection::{PageSelectorKind, SessionProjection, WindowDelta};
+use serde_json::json;
 
 // Decode one path segment exactly once. A literal '+' is part of the ID.
 pub(crate) fn decode_path_segment(segment: &str) -> Option<String> {
@@ -32,184 +30,6 @@ pub(crate) fn decode_path_segment(segment: &str) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
-enum PageRead {
-    Gateway {
-        request: (PageTicket, ReadPageArguments),
-        resume_before: Option<DecimalPosition>,
-    },
-    Ready(Response),
-}
-
-fn remember_cursor<T>(history: &mut std::collections::VecDeque<T>, entry: T) {
-    if history.len() == MAX_CURSORS {
-        history.pop_front();
-    }
-    history.push_back(entry);
-}
-
-impl Attachment {
-    pub(crate) fn mark_unavailable(&mut self, error: &str) {
-        let clean = agstui_projection::SanitizedText::sanitize(error);
-        let detail = clean
-            .as_str()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let lower = detail.to_ascii_lowercase();
-        let reason = if self.target.endpoint.endpoint_id == "codex-local"
-            && ["notfound", "not found", "unavailable", "404"]
-                .iter()
-                .any(|part| lower.contains(part))
-        {
-            "Codex native sessions are not yet bridged to Switchboard live transcripts (use Claude sessions in agstui for now)".to_owned()
-        } else {
-            format!("Live transcript unavailable: {detail}")
-                .chars()
-                .take(240)
-                .collect()
-        };
-        self.unavailable_reason = Some(reason);
-    }
-
-    /// Rows newest first, with the turn markers OpenCode needs between kept turns.
-    pub(crate) fn rows(&self, keep: impl Fn(usize, &ProjectedMessage) -> bool) -> Vec<Value> {
-        let settled =
-            !self.projection.newer_trimmed() && self.projection.running_turn_id().is_none();
-        transcript_rows(self.projection.messages(), self.opened_at_ms, settled, keep)
-    }
-
-    fn unavailable_page(&self, reason: &str) -> Response {
-        let mut rows = self.rows(|_, _| true);
-        let created = self.opened_at_ms;
-        rows.insert(0, json!({"type":"system", "id":"switchboard:unavailable", "description":reason, "text":reason, "time":{"created":created}}));
-        json_response(
-            200,
-            json!({"data":rows,"cursor":{"next":null,"previous":null},"newerTrimmed":false}),
-        )
-    }
-
-    pub(crate) fn clear_page_cursors(&mut self) {
-        self.cursor = None;
-        self.older_cursors.clear();
-        self.newer_cursors.clear();
-    }
-
-    fn record_older_edge(&mut self, ticket: &PageTicket) {
-        self.cursor = if let OlderEdge::PinnedMore { before, .. } = self.projection.older() {
-            let token = format!("{}-{}-{}", ticket.open_id, ticket.epoch, ticket.sequence);
-            remember_cursor(&mut self.older_cursors, (token.clone(), *before));
-            Some(token)
-        } else {
-            None
-        };
-    }
-
-    fn page_response(&mut self, rows: Vec<Value>, cursor: Option<&str>) -> Response {
-        let previous = cursor.map(|value| {
-            let token = format!("latest-{value}");
-            remember_cursor(&mut self.newer_cursors, token.clone());
-            token
-        });
-        json_response(
-            200,
-            json!({
-                "data":rows, "cursor":{"next":self.cursor,"previous":previous},
-                "newerTrimmed":self.projection.newer_trimmed()
-            }),
-        )
-    }
-
-    fn read_from_cursor(&mut self, cursor: &str) -> Result<PageRead, Response> {
-        if self.newer_cursors.iter().any(|issued| issued == cursor) {
-            // A short newer page makes OpenCode request a fresh head.
-            return Ok(PageRead::Ready(json_response(
-                200,
-                json!({
-                    "data": [], "cursor": {"next": null, "previous": null},
-                    "newerTrimmed": self.projection.newer_trimmed()
-                }),
-            )));
-        }
-        if self.cursor.as_deref() == Some(cursor) {
-            return self.request_older_page(None);
-        }
-        // OpenCode can keep a prefix across a head refresh. Only the
-        // boundary survives. Every read must use the gateway's current pin.
-        let before = self
-            .older_cursors
-            .iter()
-            .find_map(|(issued, before)| (issued == cursor).then_some(*before))
-            .ok_or_else(|| refusal(409, "stale cursor"))?;
-        let rows = self.rows(|_, m| m.position < before);
-        if !rows.is_empty() || matches!(self.projection.older(), OlderEdge::Exhausted) {
-            return Ok(PageRead::Ready(self.page_response(rows, Some(cursor))));
-        }
-        self.request_older_page(Some(before))
-    }
-
-    fn request_older_page(
-        &mut self,
-        resume_before: Option<DecimalPosition>,
-    ) -> Result<PageRead, Response> {
-        let request = self
-            .projection
-            .request_older()
-            .ok_or_else(|| refusal(409, "no older pin"))?;
-        Ok(PageRead::Gateway {
-            request,
-            resume_before,
-        })
-    }
-
-    fn published_page(
-        &mut self,
-        ticket: &PageTicket,
-        delta: WindowDelta,
-        cursor: Option<&str>,
-        resume_before: Option<DecimalPosition>,
-        steps: usize,
-    ) -> Result<PageRead, Response> {
-        let count = match delta {
-            WindowDelta::Replaced { .. } => self.projection.messages().len(),
-            WindowDelta::PrependedOlder { added_count, .. } => added_count,
-            WindowDelta::IgnoredStale => return Err(refusal(409, "superseded page")),
-            WindowDelta::Notice(notice) => {
-                if matches!(notice, ProjectionNotice::StartAgain { .. }) {
-                    self.clear_page_cursors();
-                }
-                return Err(refusal(409, &format!("{notice:?}")));
-            }
-        };
-        self.record_older_edge(ticket);
-        let rows = self.rows(|index, m| {
-            index < count && resume_before.is_none_or(|before| m.position < before)
-        });
-        if resume_before.is_some()
-            && rows.is_empty()
-            && !matches!(self.projection.older(), OlderEdge::Exhausted)
-        {
-            if steps >= MAX_RESYNC_STEPS {
-                return Err(refusal(409, "stale cursor"));
-            }
-            return self.request_older_page(resume_before);
-        }
-        Ok(PageRead::Ready(self.page_response(rows, cursor)))
-    }
-}
-
-// A cancelled HTTP future also retires its projection ticket.
-struct PendingRead<'a> {
-    transport: &'a SwitchboardTransport,
-    ticket: PageTicket,
-}
-impl Drop for PendingRead<'_> {
-    fn drop(&mut self) {
-        if let Some(a) = self.transport.lock().attachment.as_mut() {
-            a.projection.cancel_in_flight(self.ticket.clone());
-        }
-    }
-}
-
 impl SwitchboardTransport {
     pub(crate) fn detach_locked(&self, state: &mut Screen) {
         state.focus_revision = Default::default();
@@ -221,22 +41,6 @@ impl SwitchboardTransport {
             state.core.apply(DriveEvent::SessionDetached { target });
         }
         state.focused = None;
-    }
-    pub fn set_jump(
-        &self,
-        target: &agentstudio_gateway_contract::session_contract::SessionRef,
-        jump: Option<SearchJump>,
-    ) -> bool {
-        let mut state = self.lock();
-        let Some(active) = state
-            .attachment
-            .as_mut()
-            .filter(|a| &a.target == target && !a.projection.revoked())
-        else {
-            return false;
-        };
-        active.jump = jump;
-        true
     }
     pub fn detach(&self) {
         self.detach_locked(&mut self.lock());
@@ -262,7 +66,7 @@ impl SwitchboardTransport {
             .map(|message| message.stable_id.clone())
     }
 
-    fn begin_page(&self, id: &str, cursor: Option<&str>) -> Result<PageRead, Response> {
+    fn begin_page(&self, id: &str, query: PageQuery) -> Result<(PageJob, PageStep), Response> {
         let mut state = self.lock();
         let target = state
             .focused
@@ -274,29 +78,28 @@ impl SwitchboardTransport {
             if a.target != target || a.projection.revoked() {
                 return Err(refusal(403, "attachment unavailable"));
             }
-            if let Some(cursor) = cursor {
-                return a.read_from_cursor(cursor);
+            if let PageQuery::Cursor { token, limit } = query {
+                let mut job = PageJob::new(PageGoal::Newest);
+                let step = job.answer_edge(a, &token, limit)?;
+                return Ok((job, step));
             }
+            let mut job = PageJob::new(PageGoal::Newest);
             if let Some(reason) = &a.unavailable_reason {
-                return Ok(PageRead::Ready(a.unavailable_page(reason)));
+                let page = a.unavailable_page(reason);
+                return Ok((job, PageStep::Ready(page)));
             }
-            a.started_live_messages.clear();
-            if a.jump.is_some() {
-                a.clear_page_cursors();
-            }
-            let request = match a.jump.take() {
-                Some(SearchJump::Around(hit)) => a.projection.request_around(hit),
-                Some(SearchJump::NewestThroughHit(hit)) => {
-                    a.projection.request_newest_through_hit(hit)
-                }
-                None => a.projection.refresh_newest(),
+            let jump_published =
+                std::mem::take(&mut a.jump_published) && !a.projection.needs_fresh_cut();
+            let step = if !jump_published {
+                a.started_live_messages.clear();
+                let request = a.projection.refresh_newest();
+                PageStep::Read(a.send_page(request, PagePurpose::Transcript))
+            } else {
+                job.next_step(a)?
             };
-            return Ok(PageRead::Gateway {
-                request,
-                resume_before: None,
-            });
+            return Ok((job, step));
         }
-        if cursor.is_some() {
+        if matches!(query, PageQuery::Cursor { .. }) {
             return Err(refusal(409, "stale cursor"));
         }
         state.generation = state
@@ -306,23 +109,11 @@ impl SwitchboardTransport {
         let (projection, ticket, args) =
             SessionProjection::open(target.clone(), state.generation, self.limits)
                 .map_err(|_| refusal(409, "invalid attachment"))?;
-        state.attachment = Some(Attachment {
-            target: target.clone(),
-            projection,
-            cursor: None,
-            newer_cursors: Default::default(),
-            older_cursors: Default::default(),
-            jump: None,
-            started_live_messages: Default::default(),
-            unavailable_reason: None,
-            opened_at_ms: self.clock.now_unix_ms(),
-            replayed_end: None,
-        });
+        let mut attachment = Attachment::new(target.clone(), projection, self.clock.now_unix_ms());
+        let request = attachment.send_page((ticket, args), PagePurpose::Transcript);
+        state.attachment = Some(attachment);
         self.attached.send_replace(Some((state.generation, target)));
-        Ok(PageRead::Gateway {
-            request: (ticket, args),
-            resume_before: None,
-        })
+        Ok((PageJob::new(PageGoal::Newest), PageStep::Read(request)))
     }
 
     pub(crate) fn message(&self, id: &str, message_id: &str) -> Reply {
@@ -343,6 +134,12 @@ impl SwitchboardTransport {
             .projection
             .messages()
             .iter()
+            .chain(
+                attachment
+                    .first_window
+                    .iter()
+                    .flat_map(|first| first.messages.messages()),
+            )
             .find(|message| message.stable_id == message_id)
             .and_then(|message| message_row(message, attachment.opened_at_ms))
         else {
@@ -359,36 +156,52 @@ impl SwitchboardTransport {
         Ok(json_response(200, json!({"data":row})))
     }
 
-    pub(crate) async fn page(&self, route: MessageRoute<'_>, cursor: Option<&str>) -> Reply {
-        let id = match route {
-            MessageRoute::Message(id, message_id) => return self.message(id, message_id),
-            MessageRoute::Page(id) => id,
-        };
-        let mut read = self.begin_page(id, cursor)?;
-        let mut steps = 0;
+    pub(crate) async fn page(&self, route: MessageRoute<'_>, query: PageQuery) -> Reply {
+        match route {
+            MessageRoute::Message(id, message_id) => self.message(id, message_id),
+            MessageRoute::Page(id) => {
+                if let PageQuery::Oldest { limit } = query
+                    && let Some(reply) = self.first_page(id, limit).await
+                {
+                    return reply;
+                }
+                let (job, step) = self.begin_page(id, query)?;
+                job.finish(self, step).await
+            }
+        }
+    }
+}
+
+impl PageJob {
+    /// Reads until the goal is met, and answers with its page.
+    pub(crate) async fn finish(
+        mut self,
+        transport: &SwitchboardTransport,
+        mut step: PageStep,
+    ) -> Reply {
         loop {
-            let ((ticket, args), resume_before) = match read {
-                PageRead::Ready(response) => return Ok(response),
-                PageRead::Gateway {
-                    request,
-                    resume_before,
-                } => (request, resume_before),
+            let request = match step {
+                PageStep::Ready(response) => return Ok(response),
+                PageStep::Read(request) => request,
             };
-            steps += 1;
-            let target = args.target.clone();
-            let pending = PendingRead {
-                transport: self,
-                ticket,
+            let target = request.args.target.clone();
+            let open_id = request.ticket.open_id;
+            let shown = |state: &Screen| {
+                state.focused.as_ref() == Some(&target) && state.generation == open_id
             };
-            let answer = run_with_budget(
-                self.clock.as_ref(),
-                METADATA_CALL_BUDGET,
-                self.backend.read_page(args),
-            )
-            .await;
-            let mut state = self.lock();
-            if state.focused.as_ref() != Some(&target) || state.generation != pending.ticket.open_id
-            {
+            let Some((pending, answer)) = transport.exchange_page(request).await else {
+                return Err(refusal(
+                    409,
+                    if shown(&transport.lock()) {
+                        "superseded page"
+                    } else {
+                        "session changed"
+                    },
+                ));
+            };
+            // Taken after the pending read, which locks the screen itself as it ends.
+            let mut state = transport.lock();
+            if !shown(&state) {
                 return Err(refusal(409, "session changed"));
             }
             let a = state
@@ -408,17 +221,17 @@ impl SwitchboardTransport {
                     if matches!(failed, WindowDelta::IgnoredStale) {
                         return Err(refusal(409, "superseded page"));
                     }
-                    if a.projection.as_of().is_some() || cursor.is_some() {
+                    if a.projection.as_of().is_some() || !matches!(self.goal, PageGoal::Newest) {
                         return Err(refusal(502, "page unavailable"));
                     }
                     a.mark_unavailable(&error);
                     let response =
                         a.unavailable_page(a.unavailable_reason.as_deref().unwrap_or_default());
                     let lost = a.projection.observation_lost();
-                    self.attached.send_replace(None);
+                    transport.attached.send_replace(None);
                     drop(state);
                     if !lost {
-                        self.apply_event(pending.ticket.open_id, agentstudio_gateway_contract::observation_records::SessionObservation::Ended(
+                        transport.apply_event(open_id, agentstudio_gateway_contract::observation_records::SessionObservation::Ended(
                             agentstudio_gateway_contract::observation_records::EndReason::Lost
                         )).map_err(|_|refusal(502,"invalid attachment"))?;
                     }
@@ -427,24 +240,39 @@ impl SwitchboardTransport {
             };
             let was_trimmed = a.projection.newer_trimmed();
             let needed_fresh_cut = a.projection.needs_fresh_cut();
-            let delta = a
-                .projection
-                .publish(pending.ticket.clone(), reply)
-                .map_err(|_| refusal(502, "invalid page"))?;
-            let restart_follow = needed_fresh_cut
-                && !a.projection.needs_fresh_cut()
-                && matches!(delta, WindowDelta::Replaced { .. });
-            let next = a.published_page(&pending.ticket, delta, cursor, resume_before, steps);
+            let next = if let Some(reason) = retired_pin(&pending.ticket, &reply) {
+                a.projection.cancel_in_flight(pending.ticket.clone());
+                self.fresh_cut(a, &format!("StartAgain {{ reason: {reason:?} }}"))
+            } else {
+                // Only a request for the newest page carries what a fresh cut holds.
+                let shown = (pending.ticket.selector_kind != PageSelectorKind::OlderThan
+                    && !matches!(self.goal, PageGoal::Newest))
+                .then(|| ShownMessages::of(a));
+                match a.publish_page(&pending.ticket, reply) {
+                    Ok(()) => {
+                        if let Some(shown) = shown {
+                            shown.emit_missed(transport, a);
+                        }
+                        self.next_step(a)
+                    }
+                    Err(refused) => Err(refused.response()),
+                }
+            };
             let newer_trimmed = a.projection.newer_trimmed();
+            let restart_follow = needed_fresh_cut && !a.projection.needs_fresh_cut();
             if restart_follow {
                 // The page replaces messages. Only a fresh observation replays the paused queue.
-                self.attached.send_replace(Some((state.generation, target)));
+                transport.attached.send_replace(Some((open_id, target)));
             }
             drop(state);
             if restart_follow || was_trimmed != newer_trimmed {
-                self.notify_change();
+                transport.notify_change();
             }
-            read = next?;
+            step = next?;
         }
     }
 }
+
+#[cfg(test)]
+#[path = "projection_pages_test.rs"]
+mod tests;

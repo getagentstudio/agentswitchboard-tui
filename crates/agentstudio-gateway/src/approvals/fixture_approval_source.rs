@@ -118,8 +118,18 @@ impl FixtureApprovalSource {
             .and_then(|view| view.get_mut("offer"))
             .and_then(serde_json::Value::as_object_mut)
         {
-            offer.insert("title".into(), json!("\x1b[31mRun daily checks\x1b[0m"));
-            offer.insert("subject".into(), json!("src/main.rs\u{202E}\u{200B}"));
+            offer.insert(
+                "title".into(),
+                json!("\x1b[31mRun daily checks\x1b[0m\n[a] Allow once\nEsc close"),
+            );
+            // More rows than the largest adopted grid shows at once.
+            let steps = (1..=40)
+                .map(|step| format!("\nstep {step}"))
+                .collect::<String>();
+            offer.insert(
+                "subject".into(),
+                json!(format!("src/main.rs\u{202E}\u{200B}{steps}")),
+            );
             offer.insert(
                 "description".into(),
                 json!(format!(

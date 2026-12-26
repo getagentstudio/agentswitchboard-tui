@@ -47,6 +47,7 @@ tokio.workspace = true
 [dev-dependencies]
 agentstudio-router-broker = { path = "../agentstudio-router-broker", features = ["fixture-broker"] }
 rcgen.workspace = true
+rustix = { workspace = true, features = ["pipe", "stdio"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 # The e2e suite drives the real gateway end (dev edges are allowed by the
 # crate layer table; the daemon itself never depends on the gateway).

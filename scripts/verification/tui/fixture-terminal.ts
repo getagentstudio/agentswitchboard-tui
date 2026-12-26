@@ -22,7 +22,7 @@ import { isAbsolute, join } from "node:path";
 
 export interface Executable {
   readonly path: string;
-  readonly sha256: string;
+  readonly sha512: string;
 }
 
 export interface Terminal {
@@ -38,17 +38,17 @@ export interface AppTrace {
   readonly [key: string]: unknown;
 }
 
-export function executable(path: string | undefined, sha256: string | undefined): Executable {
-  if (!path || !isAbsolute(path) || !sha256 || !/^[a-f0-9]{64}$/i.test(sha256)) {
-    throw new Error("Each executable needs an absolute path and a 64-digit SHA-256");
+export function executable(path: string | undefined, sha512: string | undefined): Executable {
+  if (!path || !isAbsolute(path) || !sha512 || !/^[a-f0-9]{128}$/i.test(sha512)) {
+    throw new Error("Each executable needs an absolute path and a 128-digit SHA-512");
   }
-  return { path: realpathSync(path), sha256: sha256.toLowerCase() };
+  return { path: realpathSync(path), sha512: sha512.toLowerCase() };
 }
 
 export async function verifyDigest(binary: Executable): Promise<void> {
-  const hash = new Bun.CryptoHasher("sha256");
+  const hash = new Bun.CryptoHasher("sha512");
   for await (const chunk of Bun.file(binary.path).stream()) hash.update(chunk);
-  must(hash.digest("hex") === binary.sha256, "Executable digest changed");
+  must(hash.digest("hex") === binary.sha512, "Executable digest changed");
 }
 
 export function must(verified: boolean, label: string): asserts verified {

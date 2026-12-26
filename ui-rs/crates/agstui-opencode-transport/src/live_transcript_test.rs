@@ -174,6 +174,56 @@ async fn live_text_starts_only_projected_rows_and_finishes_once() {
     }
 }
 
+/// Catches live words added to a part of another item: OpenCode extends the last part of a type.
+#[tokio::test]
+async fn live_words_extend_only_their_own_part_of_a_longer_answer() {
+    let thinking = |text: &str| {
+        serde_json::from_value(json!({"id":"t2","order":"2","firstSeenAtMs":10,
+            "body":{"kind":"assistant","group":{"id":"g2","order":"2"},
+            "body":{"kind":"thinking","text":{"text":text,"cut":false}}}}))
+        .unwrap()
+    };
+    let open = |item: &str| {
+        piece(
+            json!({"kind":"openText","ordinal":1,"partRevision":2,"itemId":item,"partId":"p",
+            "text":{"text":format!("live {item}"),"cut":false}}),
+        )
+    };
+    let (_transport, mut events) = observe_loaded_page(
+        vec![thinking("thought")],
+        vec![
+            live_item(61, message_item(3, Some(2), "first")),
+            live_item(62, message_item(4, Some(2), "second")),
+            open("t2"),
+            open("i3"),
+            open("i4"),
+        ],
+    )
+    .await;
+    let mut deltas = Vec::new();
+    while let Some(Some(frame)) = events.body.next().now_or_never() {
+        let frame = frame.unwrap();
+        let text = std::str::from_utf8(&frame).unwrap();
+        let event: Value = serde_json::from_str(text.strip_prefix("data: ").unwrap()).unwrap();
+        if event["type"].as_str().unwrap().ends_with(".delta") {
+            deltas.push((
+                event["type"].clone(),
+                event["data"]["ordinal"].clone(),
+                event["data"]["delta"].clone(),
+            ));
+        }
+    }
+    // The first text part is not the last one, so its words wait for the saved item.
+    let expected = [
+        ("session.reasoning.delta", 0, "live t2"),
+        ("session.text.delta", 1, "live i4"),
+    ];
+    assert_eq!(
+        deltas,
+        expected.map(|(kind, place, words)| (json!(kind), json!(place), json!(words)))
+    );
+}
+
 #[tokio::test]
 async fn only_saved_prompts_are_delivered_after_submission() {
     for (delivery, action) in [("steer", "autoPrompt"), ("queue", "queuePrompt")] {
@@ -257,8 +307,7 @@ async fn initial_page_failure_is_one_readable_notice_until_reconnect() {
 #[test]
 fn system_rows_hide_only_startup_noise_and_describe_visible_text() {
     use agstui_projection::{
-        HistoryScope, MessageIdentity, ProjectedItem, ProjectedMessage, ProjectedPlanEntry,
-        SanitizedText,
+        HistoryScope, MessageIdentity, ProjectedItem, ProjectedMessage, SanitizedText,
     };
     let row = |item| {
         crate::transcript_rows::message_row(
@@ -307,17 +356,6 @@ fn system_rows_hide_only_startup_noise_and_describe_visible_text() {
                 full_bytes: 100,
             },
             "Oversized message (100 bytes)",
-        ),
-        (
-            ProjectedItem::Plan {
-                item_id: "i".into(),
-                entries: vec![ProjectedPlanEntry {
-                    text: SanitizedText::sanitize("Read logs"),
-                    state: serde_json::from_value(json!("inProgress")).unwrap(),
-                    priority: None,
-                }],
-            },
-            "Read logs",
         ),
     ] {
         let row = row(item).unwrap();

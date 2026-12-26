@@ -1,7 +1,12 @@
 //! OpenCode message rows for projected messages: their text, their times and the idle
 //! markers that end each turn. OpenCode's footer times a turn from its first prompt after
 //! the previous idle marker, so every saved turn needs one once any marker exists.
-use agstui_projection::{ProjectedItem, ProjectedMessage, UnsupportedRole};
+use crate::{
+    assistant_content::assistant_content,
+    plain_rows::{message_words, plain_line},
+    tool_parts::CallTime,
+};
+use agstui_projection::{ProjectedItem, ProjectedMessage};
 use serde_json::{Value, json};
 
 /// Saved times before this (2001-09-09 UTC) were never reported, such as a `0` written
@@ -22,97 +27,47 @@ fn shown_time(reported: Option<u64>, fallback_ms: u64) -> u64 {
     }
 }
 
-fn startup_notice(text: &str) -> bool {
-    let text = text.trim();
-    text.is_empty()
-        || (text.starts_with('{')
-            && text.ends_with('}')
-            && [
-                "\"availableCommands\"",
-                "\"configOptions\"",
-                "\"currentModeId\"",
-                "\"modes\"",
-                "\"commands\"",
-            ]
-            .iter()
-            .any(|key| text.contains(key)))
-}
-
-/// A provider's session metadata record. Its title already reaches the session list.
-fn session_metadata(role: &UnsupportedRole, source_kind: &str) -> bool {
-    source_kind == "sessionInfo"
-        && match role {
-            UnsupportedRole::Session => true,
-            UnsupportedRole::Unknown(kind) => kind.as_str() == "session",
-            UnsupportedRole::Assistant => false,
-        }
-}
-
 pub(crate) fn message_row(message: &ProjectedMessage, fallback_ms: u64) -> Option<Value> {
-    let mut text = Vec::new();
-    let mut assistant = false;
-    let mut user = false;
-    for item in &message.items {
-        let line = match item {
-            ProjectedItem::UserMessage { text, .. } => {
-                user = true;
-                text.text.as_str().to_owned()
-            }
-            ProjectedItem::AssistantMessage { text, .. }
-            | ProjectedItem::AssistantThinking { text, .. } => {
-                assistant = true;
-                text.text.as_str().to_owned()
-            }
-            ProjectedItem::ToolCall(call) => {
-                assistant = true;
-                call.title
-                    .as_ref()
-                    .or(call.source_name.as_ref())
-                    .map_or("Tool call", |v| v.text.as_str())
-                    .to_owned()
-            }
-            ProjectedItem::Plan { entries, .. } => entries
-                .iter()
-                .map(|p| p.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            ProjectedItem::SessionNotice { text, .. }
-            | ProjectedItem::SettingChange { text, .. } => {
-                if startup_notice(text.as_str()) {
-                    continue;
-                }
-                text.as_str().to_owned()
-            }
-            ProjectedItem::OversizedNotice { full_bytes, .. } => {
-                format!("Oversized message ({full_bytes} bytes)")
-            }
-            ProjectedItem::Unsupported {
-                role, source_kind, ..
-            } => {
-                if session_metadata(role, source_kind.as_str()) {
-                    continue;
-                }
-                format!("Unsupported item ({})", source_kind.as_str())
-            }
-            ProjectedItem::Usage { .. } => continue,
-        };
-        text.push(line);
-    }
-    if text.is_empty() {
-        return None;
-    }
-    let body = text.join("\n");
     let span = message.seen_at_ms;
     let created = shown_time(span.map(|s| s.earliest), fallback_ms);
-    Some(if assistant {
+    let answer = message.items.iter().any(|item| {
+        matches!(
+            item,
+            ProjectedItem::AssistantMessage { .. }
+                | ProjectedItem::AssistantThinking { .. }
+                | ProjectedItem::ToolCall(_)
+                | ProjectedItem::Plan { .. }
+        )
+    });
+    if answer {
         // OpenCode re-fetches every unfinished answer when rejoining the tail.
         let completed = shown_time(span.map(|s| s.latest), fallback_ms).max(created);
-        json!({
+        let time = CallTime {
+            created: epoch_ms(created),
+            completed: epoch_ms(completed),
+        };
+        return Some(json!({
             "id":message.stable_id, "type":"assistant", "agent":"switchboard",
             "model":{"id":"gateway","providerID":"switchboard"},
-            "time":{"created":created,"completed":completed}, "content":[{"type":"text","text":body}]
-        })
-    } else if user {
+            "time":{"created":created,"completed":completed},
+            "content":assistant_content(&message.items, time)
+        }));
+    }
+    let mut user = false;
+    let mut lines = Vec::new();
+    for item in &message.items {
+        if let ProjectedItem::UserMessage { text, .. } = item {
+            user = true;
+            lines.push(message_words(text));
+        } else {
+            lines.extend(plain_line(item));
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let body = lines.join("\n");
+    Some(if user {
         json!({"id":message.stable_id,"type":"user","time":{"created":created},"text":body})
     } else {
         let summary: String = body
@@ -124,6 +79,11 @@ pub(crate) fn message_row(message: &ProjectedMessage, fallback_ms: u64) -> Optio
             .collect();
         json!({"id":message.stable_id,"type":"system","time":{"created":created},"text":body,"description":summary})
     })
+}
+
+/// OpenCode's own type for a time. Milliseconds since 1970 stay whole in it.
+fn epoch_ms(at: u64) -> f64 {
+    Value::from(at).as_f64().unwrap_or_default()
 }
 
 fn turn_end_marker(answer: &Value) -> Value {
@@ -178,3 +138,7 @@ pub(crate) fn transcript_rows(
 #[cfg(test)]
 #[path = "transcript_rows_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "assistant_content_test.rs"]
+mod assistant_content_tests;

@@ -117,6 +117,13 @@ impl Fixture {
     }
 }
 
+/// Whether every character is plain, but for the bars and marks the dialogs draw themselves.
+pub fn plain(shown: &str) -> bool {
+    shown
+        .chars()
+        .all(|ch| (ch.is_ascii() && !ch.is_control()) || "│─·↓←→…".contains(ch))
+}
+
 pub fn text(node: &Node) -> String {
     match node {
         Node::Text { spans, .. } => spans.iter().map(|s| s.text.as_str()).collect(),

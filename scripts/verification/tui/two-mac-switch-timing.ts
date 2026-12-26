@@ -30,9 +30,10 @@ interface TimedAction {
 }
 
 export async function timeAction(
-  screen: NativeScreen,
+  screen: Pick<NativeScreen, "raw" | "pty">,
   act: () => Promise<void> | void,
   drawn: (frame: string) => boolean,
+  now: () => number = driverNow,
 ): Promise<TimedAction> {
   assert(!drawn(screen.raw()), "the awaited frame was already on screen");
   const { promise, resolve } = Promise.withResolvers<number | undefined>();
@@ -40,7 +41,7 @@ export async function timeAction(
   screen.pty.onOutput = (arrivedMs) => {
     if (drawn(screen.raw())) resolve(arrivedMs);
   };
-  const sentMs = driverNow();
+  const sentMs = now();
   try {
     await act();
     return { sentMs, drawnMs: await promise };

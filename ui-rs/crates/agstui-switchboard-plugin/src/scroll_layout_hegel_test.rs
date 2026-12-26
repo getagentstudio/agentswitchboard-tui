@@ -1,15 +1,16 @@
 use super::{NAME, tests::fixture_for};
-use crate::fixture::text;
+use crate::fixture::{plain, text};
 use agentstudio_gateway_contract::local_approval_wire::GatewayWaitingApproval as Offer;
 use agentstudio_test_support::{ReachTracker, campaign_settings};
 use hegel::{Hegel, TestCase, generators as draw};
 use serde_json::json;
+use std::cell::Cell;
 
 #[test]
 fn scrolling_preserves_the_sanitized_document() {
     let mut reach = ReachTracker::new(&[
         "approval", "question", "wrapped", "overflow", "fits", "up", "down", "pageup", "pagedown",
-        "home", "end", "j", "k",
+        "home", "end", "j", "k", "locked", "allowed",
     ]);
     Hegel::new(|case| scroll_history(case, &mut reach))
         .settings(campaign_settings("switchboard scroll", 1000))
@@ -47,47 +48,56 @@ fn scroll_history(case: TestCase, reach: &mut ReachTracker) {
     let safe = agstui_projection::SanitizedText::escape_controls(&raw);
     // Generated visible text is ASCII. A word that fits moves to the next
     // row intact, while a longer token fills all remaining cells first.
-    let mut expected = Vec::new();
+    let width = width - 2;
+    let bar = |row: String| format!("│ {row}");
+    let mut expected = vec!["The agent asks:".to_owned()];
+    if !question {
+        expected.extend([bar("Read".into()), "Its description:".into()]);
+    }
     for paragraph in safe.as_str().split('\n') {
         let mut line = String::new();
         for token in paragraph.split_inclusive(' ') {
             let word = token.trim_end().len();
             if word <= width && word + line.len() > width {
-                expected.push(std::mem::take(&mut line));
+                expected.push(bar(std::mem::take(&mut line)));
             }
             line.push_str(token);
             while line.len() > width {
                 let rest = line.split_off(width);
-                expected.push(std::mem::replace(&mut line, rest));
+                expected.push(bar(std::mem::replace(&mut line, rest)));
             }
         }
-        expected.push(line);
+        expected.push(bar(line));
     }
     let item = if question {
         json!({"kind":"providerQuestion","requestId":"Q","prompt":raw,
                 "fields":[{"kind":"text","fieldId":1,"label":"Name","required":true}]})
     } else {
-        json!({"kind":"providerApproval","requestId":"A","title":raw,"options":[
+        json!({"kind":"providerApproval","requestId":"A","title":"Read","description":raw,"options":[
             {"id":1,"label":"once","effect":"allow","lasts":"thisRequest","allowAlways":false},
             {"id":2,"label":"always","effect":"allow","lasts":"keptUntilChanged","allowAlways":true},
             {"id":3,"label":"deny","effect":"decline","lasts":"thisRequest","allowAlways":false}
         ]})
     };
     if question {
-        expected.push("1. Name *".into());
+        expected.push(bar("1. Name *".into()));
     }
     let fixture = fixture_for(serde_json::from_value::<Offer>(item).unwrap());
-    // Three rows for the frame, one heading, three actions and a close row.
-    let page = usize::from(rows) - 3 - 5;
+    // Three rows for the frame, one heading, a divider, three actions and a close row.
+    let page = usize::from(rows) - 3 - 6;
     let last = expected.len().saturating_sub(page);
+    let read_to_end = Cell::new(false);
     let check = |offset: usize| {
         let tree = fixture.view(NAME, (cols, rows));
         let children = tree.children();
         assert_eq!(text(children.last().unwrap()), "Esc close");
-        assert!(
-            text(&tree).is_ascii()
-                && !text(&tree).chars().any(|c| c.is_control()
-                    || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        assert!(plain(&text(&tree)));
+        // A request can be allowed from the first time its last row is on the screen.
+        read_to_end.set(read_to_end.get() || offset == last);
+        fixture.key(NAME, "a");
+        assert_eq!(
+            fixture.actions.try_recv().is_ok(),
+            !question && read_to_end.get()
         );
         let actual = children
             .iter()
@@ -118,6 +128,9 @@ fn scroll_history(case: TestCase, reach: &mut ReachTracker) {
     }
     reach.mark(if question { "question" } else { "approval" });
     reach.mark(if last > 0 { "overflow" } else { "fits" });
+    if !question {
+        reach.mark(if last > 0 { "locked" } else { "allowed" });
+    }
     for _ in 0..case.draw(draw::integers::<u8>().min_value(1).max_value(32)) {
         let key = keys[case.draw(draw::integers::<usize>().max_value(keys.len() - 1))];
         fixture.key(NAME, key);

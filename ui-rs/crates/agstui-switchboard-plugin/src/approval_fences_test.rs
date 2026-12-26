@@ -8,7 +8,7 @@ use agentstudio_gateway_contract::{
     session_focus_wire::SessionFocusResult,
     session_read_wire::ReadPageReply,
 };
-use agstui_driving_core::{DriveEffect, DriveEvent, DrivingCore};
+use agstui_driving_core::{ApprovalListState, DriveEffect, DriveEvent, DrivingCore};
 use agstui_projection::SessionProjection;
 use serde_json::json;
 
@@ -55,6 +55,63 @@ fn paused_dialog_consumes_actions_navigation_and_edits_but_allows_dismissal() {
             Handled::Pass
         );
         assert!(fixture.actions.try_recv().is_err());
+    }
+}
+
+/// Catches an earlier Allow sent again for a request whose words changed and were not read.
+#[test]
+fn an_earlier_allow_is_sent_again_only_for_a_request_read_to_its_end() {
+    let offer = |word: &str| {
+        serde_json::from_value(json!({
+            "kind":"providerApproval","requestId":"r","title":"Read",
+            "subject":format!("{word}\n").repeat(40),
+            "options":[
+                {"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false},
+                {"id":3,"effect":"decline","label":"No","lasts":"thisRequest","allowAlways":false}
+            ]
+        }))
+        .unwrap()
+    };
+    for (option_id, waits) in [(1, true), (3, false)] {
+        let fixture = fixture_for(offer("first"));
+        fixture.view(NAME, (48, 24));
+        fixture.key(NAME, "end");
+        fixture.view(NAME, (48, 24));
+        {
+            let mut screen = fixture.screen.lock().unwrap();
+            let session = screen.active.as_mut().unwrap();
+            session.pending.push(PendingDecision {
+                key: DecisionKey {
+                    target: active().target,
+                    request_id: "r".into(),
+                },
+                operation_id: "earlier".into(),
+                answer: Answer::Approval { option_id },
+                attempt: 1,
+                in_flight: false,
+                last_error: None,
+            });
+        }
+        assert!(text(&fixture.view(NAME, (48, 24))).contains("[r] Retry decision"));
+        {
+            let mut screen = fixture.screen.lock().unwrap();
+            let session = screen.active.as_mut().unwrap();
+            session.approvals.as_mut().unwrap().state = ApprovalListState::Ready {
+                generation: 1,
+                items: vec![offer("second")],
+            };
+        }
+        let frame = text(&fixture.view(NAME, (48, 24)));
+        assert_eq!(frame.contains("[r] Retry decision ·"), waits, "{frame}");
+        fixture.key(NAME, "r");
+        assert_eq!(fixture.actions.try_recv().is_err(), waits);
+        fixture.key(NAME, "end");
+        fixture.view(NAME, (48, 24));
+        fixture.key(NAME, "r");
+        assert!(matches!(
+            fixture.actions.try_recv(),
+            Ok(crate::PluginAction::RetryPendingDecision(_))
+        ));
     }
 }
 

@@ -30,6 +30,7 @@ use agentstudio_daemon::session_log_workspace_directory::SessionLogWorkspaceDire
 use agentstudio_daemon::session_workspace_directory::{
     ReplaceableSessionWorkspaces, SessionWorkspaceDirectory,
 };
+use agentstudio_daemon::{status_line, status_output::write_status_line};
 use agentstudio_link_quiche::{
     DaemonAuthority, LinkClock, MlDsa65DaemonIdentity, NegativeControls, SystemLinkClock,
     TokioLinkClock, WindowProfile,
@@ -120,7 +121,7 @@ fn main() -> std::process::ExitCode {
     match launch_daemon() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("daemon-refused reason={error}");
+            status_line!("daemon-refused reason={error}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -144,7 +145,7 @@ fn launch_daemon() -> Result<(), Box<dyn std::error::Error>> {
     let features = "staged-authority";
     #[cfg(feature = "staged-bearer-file")]
     let features = "staged-authority,staged-bearer-file";
-    eprintln!("daemon-build staged={features}");
+    status_line!("daemon-build staged={features}");
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -215,10 +216,10 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
                             reload_due = false;
                             match next {
                                 Ok(next) => match evaluate_broker_reload(&launch, broker, &next) {
-                                    Ok(()) => eprintln!("daemon-reloaded unchanged"),
-                                    Err(reason) => eprintln!("daemon-reload-refused reason={reason}"),
+                                    Ok(()) => status_line!("daemon-reloaded unchanged"),
+                                    Err(reason) => status_line!("daemon-reload-refused reason={reason}"),
                                 },
-                                Err(error)=>eprintln!("daemon-reload-refused reason={error}"),
+                                Err(error)=>status_line!("daemon-reload-refused reason={error}"),
                             }
                         }
                     }
@@ -237,7 +238,8 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
                 registration,
                 stop,
                 stats_ticks,
-                |addr| eprintln!("daemon-ready addr={addr}"),
+                write_status_line,
+                |addr| status_line!("daemon-ready addr={addr}"),
             )
             .await?;
             return Ok(());
@@ -252,7 +254,7 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
             let feed = FeedTask(tokio::spawn(run_central_machine_link_with_updates(
                 rx,
                 authority.clone(),
-                |event| eprintln!("{event}"),
+                |event| status_line!("{event}"),
             )));
             ActiveFeed::Machine(tx, feed)
         }
@@ -291,43 +293,43 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
         tokio::task::spawn_blocking(move || diagnostic.publish(&path)).await??;
     }
     drop(identity);
-    eprintln!("{}", format_quic_config_line(daemon.receipt()));
-    eprintln!("daemon-ready addr={}", daemon.address);
+    status_line!("{}", format_quic_config_line(daemon.receipt()));
+    status_line!("daemon-ready addr={}", daemon.address);
 
     loop {
         tokio::select! {
             _ = hangup.recv() => match read_daemon_config(path) {
                 Ok(next) => {
                     let DaemonLaunchMode::Direct(settings)=next.mode else {
-                        eprintln!("daemon-reload-refused reason=the authority source changed");
+                        status_line!("daemon-reload-refused reason=the authority source changed");
                         continue;
                     };
                     let next_workspaces=settings.session_workspaces;
                     match (&central, settings.authority) {
                     (ActiveFeed::Person(initial,tx,_task),DaemonAuthoritySource::CentralPersonAuthorityLink(settings))=>{
                         if initial!=&settings || next.machine_id!=launch.machine_id || next.organization_id!=launch.organization_id {
-                            eprintln!("daemon-reload-refused reason=the central link target changed");
+                            status_line!("daemon-reload-refused reason=the central link target changed");
                             continue;
                         }
                         if let Err(reason)=workspaces.reload(next_workspaces){
-                            eprintln!("daemon-reload-refused reason={reason}");
+                            status_line!("daemon-reload-refused reason={reason}");
                             continue;
                         }
                         if authority.fence().feed_epoch.is_some(){
-                            eprintln!("daemon-reload-skipped reason=person-authority-feed-already-ready");
+                            status_line!("daemon-reload-skipped reason=person-authority-feed-already-ready");
                         }else if tx.send(()).is_err(){
-                            eprintln!("daemon-reload-refused reason=provider-closed");
+                            status_line!("daemon-reload-refused reason=provider-closed");
                         }
                     }
                     (ActiveFeed::Machine(tx,_task), DaemonAuthoritySource::CentralMachineLink(settings)) => {
                         if settings.url != tx.borrow().url || settings.target_machine_id != tx.borrow().target_machine_id || next.organization_id!=launch.organization_id {
-                            eprintln!("daemon-reload-refused reason=the central link target changed");
+                            status_line!("daemon-reload-refused reason=the central link target changed");
                             continue;
                         }
                         let sessions = match workspaces.reload(next_workspaces) {
                             Ok(replaced) => replaced,
                             Err(reason) => {
-                                eprintln!("daemon-reload-refused reason={reason}");
+                                status_line!("daemon-reload-refused reason={reason}");
                                 continue;
                             }
                         };
@@ -341,37 +343,37 @@ async fn serve_daemon() -> Result<(), Box<dyn std::error::Error>> {
                             (true, false) => "central-link",
                             (false, false) => "unchanged",
                         };
-                        eprintln!("daemon-reloaded {changed}");
+                        status_line!("daemon-reloaded {changed}");
                     }
                     #[cfg(feature="staged-authority")]
                     (ActiveFeed::Static, DaemonAuthoritySource::ConfigFile { fence: next_fence, .. }) => {
                         if next.machine_id!=launch.machine_id || next.organization_id!=launch.organization_id {
-                            eprintln!("daemon-reload-refused reason=the central link target changed");
+                            status_line!("daemon-reload-refused reason=the central link target changed");
                             continue;
                         }
                         let changed = match workspaces.reload(next_workspaces) {
                             Ok(true) => "fences-and-sessions",
                             Ok(false) => "fences",
                             Err(reason) => {
-                                eprintln!("daemon-reload-refused reason={reason}");
+                                status_line!("daemon-reload-refused reason={reason}");
                                 continue;
                             }
                         };
                         // Wakes every connection, so a read the new fences cut releases
                         // nothing more.
                         authority.update_fence(|fence| *fence = next_fence);
-                        eprintln!("daemon-reloaded {changed}");
+                        status_line!("daemon-reloaded {changed}");
                     }
-                    _ => eprintln!("daemon-reload-refused reason=the authority source changed"),
+                    _ => status_line!("daemon-reload-refused reason=the authority source changed"),
                 }},
-                Err(error) => eprintln!("daemon-reload-refused reason={error}"),
+                Err(error) => status_line!("daemon-reload-refused reason={error}"),
             },
             _ = terminate.recv() => break,
             _ = interrupt.recv() => break,
-            Some(()) = stats_dump.recv() => daemon.emit_stats(),
+            Some(()) = stats_dump.recv() => status_line!("{}", daemon.stats_line()),
         }
     }
-    daemon.emit_stats();
+    status_line!("{}", daemon.stats_line());
     daemon.shutdown().await;
     Ok(())
 }

@@ -1,4 +1,4 @@
-use crate::{SearchJump, SwitchboardTransport};
+use crate::{SearchJump, SwitchboardTransport, UNREPORTED_FOLDER};
 use adapter_api::{
     client::Client,
     generated::{SessionGetInput, SessionID},
@@ -37,7 +37,7 @@ impl ProjectionStoreBridge {
         let data = Data::local(
             client,
             Options {
-                directory: "/".into(),
+                directory: UNREPORTED_FOLDER.into(),
                 initial_message_limit: Some(i64::from(transport.limits.page_message_limit())),
                 ..Default::default()
             },
@@ -88,15 +88,13 @@ impl ProjectionStoreBridge {
     }
     pub async fn jump(&mut self, jump: SearchJump) -> Result<(), BridgeError> {
         let id = self.session.as_ref().ok_or(BridgeError::Detached)?;
-        {
-            let mut state = self.transport.lock();
-            let a = state
-                .attachment
-                .as_mut()
-                .filter(|a| a.target.session_id == id.as_str())
-                .ok_or(BridgeError::Detached)?;
-            a.jump = Some(jump);
-        }
+        let target = self.transport.lock().focused.clone();
+        let target = target
+            .filter(|target| target.session_id == id.as_str())
+            .ok_or(BridgeError::Detached)?;
+        jump.open(&self.transport, &target)
+            .await
+            .map_err(|refusal| BridgeError::Store(refusal.to_string()))?;
         self.data.evict_session(id);
         self.data
             .message_sync(id)

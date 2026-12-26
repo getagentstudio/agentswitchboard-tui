@@ -83,7 +83,8 @@ impl DecodedItem {
                 ItemBody::Assistant { group, .. } => Some(group.id.as_str().to_owned()),
                 _ => None,
             };
-            let item = project_body(id.into(), body);
+            let item = project_body(id.into(), body, raw.as_str())
+                .map_err(|_| PublishError::InvalidPage("unreadable tool input"))?;
             return Ok(Self {
                 place,
                 group,
@@ -133,8 +134,8 @@ impl DecodedItem {
     }
 }
 
-fn project_body(item_id: String, body: ItemBody) -> ProjectedItem {
-    match body {
+fn project_body(item_id: String, body: ItemBody, item: &str) -> serde_json::Result<ProjectedItem> {
+    Ok(match body {
         ItemBody::User {
             body:
                 UserBody::Message {
@@ -168,7 +169,7 @@ fn project_body(item_id: String, body: ItemBody) -> ProjectedItem {
                 text: text.into(),
             },
             AssistantBody::ToolCall { call } => {
-                ProjectedItem::ToolCall(Box::new(ProjectedToolCall::project(item_id, *call)))
+                ProjectedItem::ToolCall(Box::new(ProjectedToolCall::project(item_id, *call, item)?))
             }
             AssistantBody::Plan { entries } => ProjectedItem::Plan {
                 item_id,
@@ -212,7 +213,7 @@ fn project_body(item_id: String, body: ItemBody) -> ProjectedItem {
                 unsupported(item_id, UnsupportedRole::Session, &source_kind, text)
             }
         },
-    }
+    })
 }
 
 fn unsupported(

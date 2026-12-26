@@ -15,8 +15,10 @@ fn search_rejects_late_results_and_jumps_to_the_selected_match() {
     for query in ["earlier", "word"] {
         fixture.event(NAME, json!({"type":"change","node":"query","text":query}));
         fixture.key(NAME, "enter");
+        // Typing over a search on its way cancels it first.
+        let sent = std::iter::from_fn(|| fixture.actions.try_recv().ok()).last();
         assert!(
-            matches!(fixture.actions.try_recv(),Ok(PluginAction::Search{arguments,..}) if arguments.words.as_str()==query)
+            matches!(sent, Some(PluginAction::Search { arguments, .. }) if arguments.words.as_str() == query)
         );
     }
     let state = fixture.handle.state();
@@ -53,6 +55,123 @@ fn search_rejects_late_results_and_jumps_to_the_selected_match() {
     assert!(
         matches!(fixture.actions.try_recv(),Ok(PluginAction::NewestThroughHit{hit,..}) if hit.item_id=="two")
     );
+}
+
+fn found(depths: &[Option<u32>]) -> Fixture {
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(active()),
+        ..Default::default()
+    });
+    fixture.event(NAME, json!({"type":"submit","node":"query","text":"word"}));
+    fixture.actions.try_recv().unwrap();
+    let hits: Vec<_> = depths
+        .iter()
+        .enumerate()
+        .map(|(index, depth)| {
+            let mut hit = json!({
+                "target":active().target, "matchedField":"userMessage",
+                "snippet":format!("match {index}"),
+                "hit":{"historyId":"h","itemId":format!("m{index}"),"place":"3","revision":"4"}
+            });
+            if let Some(depth) = depth {
+                hit["depthAtCut"] = json!(depth);
+            }
+            hit
+        })
+        .collect();
+    let reply = json!({"kind":"ok","hits":hits,"truncated":false});
+    fixture
+        .handle
+        .state()
+        .finish_search(1, Ok(serde_json::from_value(reply).unwrap()));
+    fixture
+}
+
+/// Catches a hit past the limit sent to the gateway, one within it refused, and a refusal
+/// without a reason. Every grid shows the reason whole.
+#[test]
+fn a_hit_past_the_limit_is_not_opened_and_the_dialog_says_why() {
+    for grid in crate::fixture::GRIDS {
+        for (depth, openable) in [
+            (Some(1), true),
+            (Some(600), true),
+            (Some(601), false),
+            (Some(u32::MAX), false),
+            // The Router's own hits carry no depth: the gateway decides.
+            (None, true),
+        ] {
+            let fixture = found(&[Some(1), depth]);
+            fixture.view(NAME, grid);
+            fixture.key(NAME, "down");
+            let shown = text(&fixture.view(NAME, grid));
+            assert_eq!(
+                shown.contains("Too deep for the live transcript"),
+                !openable,
+                "{shown}"
+            );
+            assert_eq!(shown.contains("over 600"), !openable, "{shown}");
+            fixture.key(NAME, "ctrl+o");
+            let sent = fixture.actions.try_recv();
+            if openable {
+                assert!(
+                    matches!(sent, Ok(PluginAction::NewestThroughHit { hit, .. }) if hit.item_id == "m1")
+                );
+            } else {
+                assert!(sent.is_err(), "a hit too deep was asked for");
+                fixture.key(NAME, "enter");
+                assert!(
+                    matches!(fixture.actions.try_recv(), Ok(PluginAction::Around { .. })),
+                    "its surroundings still open"
+                );
+            }
+        }
+    }
+}
+
+/// Catches a search left running after the words it was for changed.
+#[test]
+fn typing_more_cancels_the_search_on_its_way() {
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(active()),
+        ..Default::default()
+    });
+    let words = |text: &str| json!({"type":"change","node":"query","text":text});
+    fixture.event(NAME, words("build"));
+    assert!(fixture.actions.try_recv().is_err(), "nothing to cancel");
+    fixture.key(NAME, "enter");
+    assert!(matches!(
+        fixture.actions.try_recv(),
+        Ok(PluginAction::Search { .. })
+    ));
+    fixture.event(NAME, words("builds"));
+    assert!(matches!(
+        fixture.actions.try_recv(),
+        Ok(PluginAction::CancelSearch)
+    ));
+    fixture.event(NAME, words("builds"));
+    assert!(fixture.actions.try_recv().is_err(), "cancelled once");
+}
+
+/// Catches a search left running, or still shown as running, after its dialog closed.
+#[test]
+fn closing_the_dialog_cancels_the_search_on_its_way() {
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(active()),
+        ..Default::default()
+    });
+    let closed = || fixture.event(NAME, json!({"type":"closed","surface":NAME}));
+    closed();
+    assert!(fixture.actions.try_recv().is_err(), "nothing to cancel");
+    fixture.event(NAME, json!({"type":"submit","node":"query","text":"build"}));
+    fixture.actions.try_recv().unwrap();
+    closed();
+    assert!(matches!(
+        fixture.actions.try_recv(),
+        Ok(PluginAction::CancelSearch)
+    ));
+    assert!(text(&fixture.view(NAME, (48, 12))).contains("Enter to search"));
+    closed();
+    assert!(fixture.actions.try_recv().is_err(), "cancelled once");
 }
 
 #[test]

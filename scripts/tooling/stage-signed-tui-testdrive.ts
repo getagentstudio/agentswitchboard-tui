@@ -19,7 +19,7 @@ import {
   command,
   rootTarget,
 } from "../verification/tui/launcher-artifacts.ts";
-import { verifyDigest } from "../verification/tui/fixture-terminal.ts";
+import { verifyDigest, type Executable } from "../verification/tui/fixture-terminal.ts";
 import {
   assertFixtureModeRefused,
   probeFixtureModeRefused,
@@ -55,9 +55,8 @@ type BinaryName = (typeof names)[number];
 const launcherLimit = 1_572_864;
 type TestdriveArgs = { readonly kind: "help" } | { readonly kind: "build" | "verify"; readonly out: string };
 
-export interface BinaryEvidence {
-  readonly path: string;
-  readonly sha256: string;
+/** A pinned binary, as `verifyDigest` checks it, with how it was signed. */
+export interface BinaryEvidence extends Executable {
   readonly cdhash: string;
   readonly bytes: number;
   readonly identifier: string;
@@ -107,7 +106,7 @@ export function assertValidTestdriveReceipt(value: unknown): asserts value is Te
     const name = basename(entry.path);
     assert(remaining.delete(name), `unexpected or repeated binary ${name}`);
     assert.equal(entry.identifier, `dev.shravansunder.${name}`);
-    assert(typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256), "invalid SHA-256");
+    assert(typeof entry.sha512 === "string" && /^[a-f0-9]{128}$/.test(entry.sha512), "invalid SHA-512");
     assert(typeof entry.cdhash === "string" && /^[a-f0-9]{40}$/.test(entry.cdhash), "invalid CDHash");
     assert(typeof entry.bytes === "number" && Number.isSafeInteger(entry.bytes) && entry.bytes > 0);
     if (name === "agstui") assert(entry.bytes <= launcherLimit, "launcher exceeds 1.5 MiB");
@@ -134,7 +133,7 @@ function inspectBinary(directory: string, name: BinaryName): BinaryEvidence {
     checkBinaryNoVideoSymbols(command("nm", [path], { maxBuffer: 64 * 1024 * 1024 }).stdout);
   }
   if (name === "agstui") assert(stat.size <= launcherLimit, "launcher exceeds 1.5 MiB");
-  return { path, identifier, cdhash, bytes: stat.size, sha256: digest(path, "sha256"), entitlements: [] };
+  return { path, identifier, cdhash, bytes: stat.size, sha512: digest(path), entitlements: [] };
 }
 
 export function validateOpenTuiDir(

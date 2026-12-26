@@ -8,12 +8,13 @@ mod projection_limits;
 mod retained_window;
 mod sanitized_text;
 mod session_projection;
+mod tool_input;
 mod tool_projection;
 
 pub use projected_item::{
-    HistoryScope, MessageIdentity, ProjectedBoundedText, ProjectedFileLocation, ProjectedItem,
-    ProjectedMessage, ProjectedPlanEntry, ProjectedToolAction, ProjectedToolCall,
-    ProjectedToolState, SeenSpan, UnsupportedRole,
+    HistoryScope, MessageIdentity, ProjectedBoundedText, ProjectedChangeKind, ProjectedFileChange,
+    ProjectedFileDiff, ProjectedFileLocation, ProjectedItem, ProjectedMessage, ProjectedPlanEntry,
+    ProjectedToolAction, ProjectedToolCall, ProjectedToolState, SeenSpan, UnsupportedRole,
 };
 pub use projection_events::{
     EphemeralLivePart, ObservationDelta, OlderEdge, PageSelectorKind, PageTicket, ProjectionNotice,
@@ -26,6 +27,9 @@ pub use projection_limits::{
 };
 pub use sanitized_text::SanitizedText;
 pub use session_projection::SessionProjection;
+/// Named by the projected items above.
+pub use switchboard_session_payloads::{PlanEntryState, SearchOver};
+pub use tool_input::{ProjectedInputValue, ProjectedToolInput};
 
 #[cfg(test)]
 #[path = "projection_fixtures_test.rs"]
