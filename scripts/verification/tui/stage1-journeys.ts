@@ -1,6 +1,7 @@
 // Stage 1 on the signed native UI: recorded turns (V1, V3), whole items and refusals (V4),
 // live text racing pages (V10, V12), and what a person sees when history or the gateway goes
 // away (V10, V11). Outcomes are the design rows' own, narrowed by Lead rulings L4 and L5.
+import { addPage } from "./approval-dialog-rows.ts";
 import {
   assistantItem,
   fixtureOf,
@@ -17,6 +18,7 @@ import {
   type Scenario,
 } from "./journey-case-recorder.ts";
 import { pickerTitle, type JourneyRig, type NativeScreen } from "./native-journey-rig.ts";
+import { flatten } from "./slice3-command-driver.ts";
 import { gridLines, snapshotGrid } from "./wterm-terminal-core.ts";
 
 export const primaryTitle = "Daily fixture";
@@ -55,6 +57,32 @@ function planEntryLooks(screen: NativeScreen, entries: readonly string[]): reado
   });
 }
 
+/** The transcript's rows in one frame: below the tabs and above the prompt and its jump line. */
+function transcriptRows(frame: string): readonly string[] {
+  const rows = frame.split("\n").map((row) => row.trimEnd());
+  const promptEnd = rows.findIndex((row) => row.startsWith("  ╹▀"));
+  adopted(promptEnd > 6, "no prompt under the transcript");
+  return rows.slice(1, promptEnd - 5);
+}
+
+/** Every row from the first turn to the last, and each frame on the way. */
+async function readWholeTranscript(
+  screen: NativeScreen,
+  last: string,
+  onFrame: (page: number) => Promise<void>,
+): Promise<string> {
+  screen.send("Home");
+  let rows: readonly string[] = [];
+  for (let page = 0; page < 12; page++) {
+    const frame = await screen.settle(`transcript-${page}`);
+    rows = addPage(rows, transcriptRows(frame));
+    await onFrame(page);
+    if (page > 0 && frame.includes(last)) return flatten(rows.join("\n"));
+    screen.send("PageDown");
+  }
+  throw new Error("the last turn was not reached");
+}
+
 export const recordedTurns: Scenario = {
   name: "recorded-turns",
   outcomes: {
@@ -72,8 +100,13 @@ export const recordedTurns: Scenario = {
     await screen.pickSession(primaryTitle);
     const last = "Antigravity verified subagent and raw numeric payloads.";
     await screen.visible("recorded", last);
-    await rig.capture(screen, "recorded-turns");
-    const flat = screen.flat();
+    const plan = ["Verify patch diff rendering", "Confirm publication gate", "Run compiled PTY proof"];
+    let planLooks: readonly string[] = [];
+    const flat = await readWholeTranscript(screen, last, async (page) => {
+      await rig.capture(screen, `recorded-turns-${page + 1}`);
+      const frame = screen.flat();
+      if (plan.every((entry) => frame.includes(entry))) planLooks = planEntryLooks(screen, plan);
+    });
     const shows = (...texts: string[]): void => {
       const missing = texts.filter((text) => !flat.includes(text));
       adopted(!missing.length, `not on screen: ${missing.join(" | ")}`);
@@ -103,9 +136,9 @@ export const recordedTurns: Scenario = {
       adopted(row > flat.indexOf("custom_probe") && row < flat.indexOf(last), "no row at its place");
     });
     await cases.check("V3.plan-progress", () => {
-      const entries = ["Verify patch diff rendering", "Confirm publication gate", "Run compiled PTY proof"];
-      shows(...entries);
-      const [completed, inProgress, pending] = planEntryLooks(screen, entries);
+      shows(...plan);
+      adopted(planLooks.length === plan.length, "no frame shows the whole plan");
+      const [completed, inProgress, pending] = planLooks;
       adopted(
         inProgress !== completed && inProgress !== pending,
         "completed, in-progress and pending entries are drawn alike",

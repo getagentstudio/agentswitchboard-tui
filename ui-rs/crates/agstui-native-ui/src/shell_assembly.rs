@@ -4,10 +4,10 @@ use crate::{
 use adapter_api::client::Client;
 use agentstudio_link_core::LinkClock;
 use agstui_opencode_transport::{
-    RefusingClientMcpConnector, RefusingPtyConnector, SwitchboardTransport,
+    RefusingClientMcpConnector, RefusingPtyConnector, SwitchboardTransport, UNREPORTED_FOLDER,
 };
 use agstui_switchboard_plugin::{PLUGIN_ID, plugin, with_bound_state};
-use opencode_local::cli_config::{Info, Resolved};
+use opencode_local::cli_config::{Info, Resolved, Session, Verbosity, Visibility};
 use opencode_tui::{Args, Deps, Route, Tui, routes::session::form::FORM_MODE};
 use opentui::{
     app::App,
@@ -37,6 +37,13 @@ fn mount_with_transport(
         plugins: Some(vec![opencode_local::cli_config::Plugin::Name(
             "-opencode.btw".to_owned(),
         )]),
+        // OpenCode's own default folds commands, diffs and plans into a count of tools.
+        session: Some(Session {
+            verbosity: Some(Verbosity::Medium),
+            // A thought keeps its text on screen, as every other part does.
+            thinking: Some(Visibility::Show),
+            ..Default::default()
+        }),
         experimental: Some([(TERMINAL_RESULTS.to_owned(), true)].into_iter().collect()),
         ..Default::default()
     };
@@ -49,7 +56,7 @@ fn mount_with_transport(
     }
     let deps = Deps {
         client,
-        directory: "/".into(),
+        directory: UNREPORTED_FOLDER.into(),
         config,
         roots: None,
         route,

@@ -231,7 +231,10 @@ fn structural_and_ordering_errors_are_atomic() {
 
 #[test]
 fn every_tool_action_and_state_sanitizes_display_fields_and_preserves_metadata() {
-    use crate::{ProjectedBoundedText, SanitizedText};
+    use crate::{
+        ProjectedBoundedText, ProjectedChangeKind, ProjectedFileChange, ProjectedFileDiff,
+        ProjectedInputValue, ProjectedToolInput, SanitizedText,
+    };
     use switchboard_session_payloads::SearchOver;
     let dirty = |label: &str| {
         format!("\x1b[31m\x1b]8;;https://example.invalid\x07{label}\u{202e}\x1b]8;;\x1b\\\x1b[0m")
@@ -243,9 +246,11 @@ fn every_tool_action_and_state_sanitizes_display_fields_and_preserves_metadata()
         cut: true,
         full_bytes: Some(1000),
     };
-    // JSON escapes C0 bytes before display. Bidi text remains literal until sanitized.
-    let value = json!({"field":dirty("value")});
-    let escaped = json!({"field":dirty("value").replace('\u{202e}',"")}).to_string();
+    let change = |path: &str, kind, diff| ProjectedFileChange {
+        path: kept(path),
+        kind,
+        diff,
+    };
     let actions = [
         (
             json!({"kind":"notReported"}),
@@ -260,10 +265,49 @@ fn every_tool_action_and_state_sanitizes_display_fields_and_preserves_metadata()
         ),
         (
             json!({"kind":"fileChange","changes":[
-            {"path":cut("a"),"change":{"kind":"added"}},
-            {"path":cut("b"),"change":{"kind":"changed"}}],"omittedChanges":"19"}),
+            {"path":cut("a"),"change":{"kind":"added"},"diff":{"kind":"texts","new":dirty("new")}},
+            {"path":cut("b"),"change":{"kind":"changed"},"diff":{"kind":"texts","old":dirty("old"),"new":dirty("new")}},
+            {"path":cut("c"),"change":{"kind":"removed"},"diff":{"kind":"cut","bytes":"9007199254740993"}},
+            {"path":cut("d"),"change":{"kind":"moved","from":dirty("e")},"diff":{"kind":"unifiedPatch","patch":dirty("patch")}},
+            {"path":cut("f"),"change":{"kind":"changed"}}],"omittedChanges":"19"}),
             ProjectedToolAction::FileChange {
-                changed_paths: vec![kept("a"), kept("b")],
+                changes: vec![
+                    change(
+                        "a",
+                        ProjectedChangeKind::Added,
+                        ProjectedFileDiff::Texts {
+                            old: None,
+                            new: plain("new"),
+                        },
+                    ),
+                    change(
+                        "b",
+                        ProjectedChangeKind::Changed,
+                        ProjectedFileDiff::Texts {
+                            old: Some(plain("old")),
+                            new: plain("new"),
+                        },
+                    ),
+                    change(
+                        "c",
+                        ProjectedChangeKind::Removed,
+                        ProjectedFileDiff::Cut {
+                            bytes: 9007199254740993,
+                        },
+                    ),
+                    change(
+                        "d",
+                        ProjectedChangeKind::Moved { from: plain("e") },
+                        ProjectedFileDiff::UnifiedPatch {
+                            patch: plain("patch"),
+                        },
+                    ),
+                    change(
+                        "f",
+                        ProjectedChangeKind::Changed,
+                        ProjectedFileDiff::NotReported,
+                    ),
+                ],
                 omitted_changes: Some(19),
             },
         ),
@@ -298,22 +342,24 @@ fn every_tool_action_and_state_sanitizes_display_fields_and_preserves_metadata()
         (
             json!({"kind":"other","input":{"kind":"notReported"}}),
             ProjectedToolAction::Other {
-                summary: plain("Input not reported"),
-                truncated_bytes: None,
+                input: ProjectedToolInput::NotReported,
             },
         ),
         (
             json!({"kind":"other","input":{"kind":"tooLarge","bytes":"9007199254740993"}}),
             ProjectedToolAction::Other {
-                summary: plain("Input too large"),
-                truncated_bytes: Some(9007199254740993),
+                input: ProjectedToolInput::TooLarge {
+                    bytes: 9007199254740993,
+                },
             },
         ),
         (
-            json!({"kind":"other","input":{"kind":"value","value":value}}),
+            json!({"kind":"other","input":{"kind":"value","value":{"field":dirty("value")}}}),
             ProjectedToolAction::Other {
-                summary: plain(&escaped),
-                truncated_bytes: None,
+                input: ProjectedToolInput::Value(ProjectedInputValue::Fields(vec![(
+                    plain("field"),
+                    ProjectedInputValue::Text(plain("value")),
+                )])),
             },
         ),
     ];

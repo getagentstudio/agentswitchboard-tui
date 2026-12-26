@@ -1,5 +1,5 @@
 use crate::{
-    SwitchboardTransport,
+    SwitchboardTransport, UNREPORTED_FOLDER,
     approval_forms::{form_answer, question_form},
     command_routes::PendingEffect,
     opencode_route_table::{json_response, refusal},
@@ -192,7 +192,7 @@ impl SwitchboardTransport {
         }
         Ok(json_response(
             200,
-            json!({"location":{"directory":"/"},"data":data}),
+            json!({"location":{"directory":UNREPORTED_FOLDER},"data":data}),
         ))
     }
 

@@ -157,7 +157,7 @@ export const groupedPages: Scenario = {
     await screen.visible("newest", `Message #${count} `, `check-second-${count}`);
     await cases.check("V7.grouped-whole", async () => {
       const seen = new Map<number, number>();
-      for (let page = 0; page < 40 && !seen.has(1); page++) {
+      for (let page = 0; page < 90 && !seen.has(1); page++) {
         const raw = await screen.settle(`grouped-${page}`, 120);
         const numbers = messageNumbers(raw);
         assertUnbroken(numbers, `page up ${page}`);

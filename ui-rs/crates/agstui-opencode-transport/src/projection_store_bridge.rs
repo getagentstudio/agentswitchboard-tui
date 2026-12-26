@@ -1,4 +1,4 @@
-use crate::{SearchJump, SwitchboardTransport};
+use crate::{SearchJump, SwitchboardTransport, UNREPORTED_FOLDER};
 use adapter_api::{
     client::Client,
     generated::{SessionGetInput, SessionID},
@@ -37,7 +37,7 @@ impl ProjectionStoreBridge {
         let data = Data::local(
             client,
             Options {
-                directory: "/".into(),
+                directory: UNREPORTED_FOLDER.into(),
                 initial_message_limit: Some(i64::from(transport.limits.page_message_limit())),
                 ..Default::default()
             },

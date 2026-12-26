@@ -2,6 +2,7 @@ use crate::execution_record::{ReplayedEnd, SessionExecution};
 use crate::opencode_route_table::{
     MessageRoute, Route, json_response, refusal, route, switch_agent, switch_model,
 };
+use crate::session_folder::UNREPORTED_FOLDER;
 use adapter_api::{
     client::Auth,
     transport::{BoxFuture, Request, Response, Transport},
@@ -120,7 +121,7 @@ pub(crate) fn session_info(session: &ListedSession, execution: Option<&SessionEx
     };
     let mut info = json!({
         "id":session.session_id, "title":title,
-        "projectID":"switchboard", "location":{"directory":"/"},
+        "projectID":"switchboard", "location":{"directory":UNREPORTED_FOLDER},
         "cost":0, "time":{"created":0,"updated":0},
         "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
     });
@@ -277,7 +278,7 @@ impl SwitchboardTransport {
         let sequence = self.serial.fetch_add(1, Ordering::Relaxed);
         let mut value = json!({
             "id":format!("evt_{sequence}"), "type":kind,
-            "created":self.clock.now_unix_ms(), "location":{"directory":"/"}, "data":data
+            "created":self.clock.now_unix_ms(), "location":{"directory":UNREPORTED_FOLDER}, "data":data
         });
         if matches!(
             kind,
@@ -377,7 +378,7 @@ impl SwitchboardTransport {
                     "session.created",
                     json!({
                         "sessionID":row.get("id"), "projectID":"switchboard",
-                        "location":{"directory":"/"}, "slug":row.get("id"),
+                        "location":{"directory":UNREPORTED_FOLDER}, "slug":row.get("id"),
                         "title":row.get("title"), "version":"1"
                     }),
                 );

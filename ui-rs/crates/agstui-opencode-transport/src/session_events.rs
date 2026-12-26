@@ -1,5 +1,8 @@
 use crate::{
-    SwitchboardTransport, execution_record::ExecutionSignal, transcript_rows::message_row,
+    SwitchboardTransport,
+    assistant_content::{LivePart, live_part},
+    execution_record::ExecutionSignal,
+    transcript_rows::message_row,
 };
 use adapter_api::{
     generated::{
@@ -311,24 +314,42 @@ impl SwitchboardTransport {
                         .messages()
                         .iter()
                         .find(|m| m.items.iter().any(|p| p.item_id() == item_id));
-                    // A raw item has no known assistant group yet. Starting it would
-                    // leave an orphan row when the saved group arrives.
-                    let message = if let Some(row) = projected {
-                        if matches!(row.identity, MessageIdentity::AssistantGroup { .. })
-                            && a.started_live_messages.insert(row.stable_id.clone())
-                        {
-                            self.start_assistant_text(id, &row.stable_id, true);
+                    if let Some(row) = projected {
+                        let message = &row.stable_id;
+                        if let Some(place) = live_part(&row.items, &item_id) {
+                            if matches!(row.identity, MessageIdentity::AssistantGroup { .. })
+                                && a.started_live_messages.insert(message.clone())
+                            {
+                                self.start_step(id, message);
+                                if let LivePart::Text { ordinal } = place {
+                                    self.start_text(id, message, ordinal);
+                                }
+                            }
+                            let (kind, ordinal) = match place {
+                                LivePart::Text { ordinal } => ("session.text.delta", ordinal),
+                                LivePart::Reasoning { ordinal } => {
+                                    ("session.reasoning.delta", ordinal)
+                                }
+                            };
+                            self.emit(
+                                kind,
+                                json!({
+                                    "sessionID":id,"assistantMessageID":message,
+                                    "ordinal":ordinal,"delta":delta
+                                }),
+                            );
                         }
-                        &row.stable_id
                     } else {
-                        &item_id
-                    };
-                    self.emit(
-                        "session.text.delta",
-                        json!({
-                            "sessionID":id,"assistantMessageID":message,"ordinal":0,"delta":delta
-                        }),
-                    );
+                        // A raw item has no known assistant group yet. Starting it would
+                        // leave an orphan row when the saved group arrives.
+                        self.emit(
+                            "session.text.delta",
+                            json!({
+                                "sessionID":id,"assistantMessageID":item_id,
+                                "ordinal":0,"delta":delta
+                            }),
+                        );
+                    }
                 }
             }
             ObservationDelta::RunningTurnChanged {
@@ -354,43 +375,53 @@ impl SwitchboardTransport {
         Ok(())
     }
 
-    fn start_assistant_text(&self, session: &str, id: &str, start_step: bool) {
-        if start_step {
-            self.emit(
-                "session.step.started",
-                json!({
-                    "sessionID":session, "assistantMessageID":id,
-                    "agent":"switchboard","model":{"id":"gateway","providerID":"switchboard"},
-                    "started":self.clock.now_unix_ms()
-                }),
-            );
-        }
+    fn start_step(&self, session: &str, id: &str) {
+        self.emit(
+            "session.step.started",
+            json!({
+                "sessionID":session, "assistantMessageID":id,
+                "agent":"switchboard","model":{"id":"gateway","providerID":"switchboard"},
+                "started":self.clock.now_unix_ms()
+            }),
+        );
+    }
+
+    fn start_text(&self, session: &str, id: &str, ordinal: i64) {
         self.emit(
             "session.text.started",
             json!(SessionTextStartedData {
                 session_id: session.into(),
                 assistant_message_id: id.into(),
-                ordinal: 0,
+                ordinal,
             }),
         );
     }
 
-    fn finish_assistant_text(&self, session: &str, id: &str, content: &[Value]) {
-        let text = content
+    /// OpenCode writes a finished text to the answer's last text part.
+    fn finish_last_text(&self, session: &str, id: &str, content: &[Value], started: bool) {
+        let texts = content
             .iter()
-            .filter_map(|part| part.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n");
+            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|part| part.get("text").and_then(Value::as_str));
+        let Some((ordinal, text)) = (0..).zip(texts).last() else {
+            return;
+        };
+        if !started {
+            self.start_text(session, id, ordinal);
+        }
         self.emit(
             "session.text.ended",
             json!(SessionTextEndedData {
                 session_id: session.into(),
                 assistant_message_id: id.into(),
-                ordinal: 0,
-                text,
+                ordinal,
+                text: text.to_owned(),
                 native: None,
             }),
         );
+    }
+
+    fn finish_step(&self, session: &str, id: &str) {
         self.emit(
             "session.step.ended",
             json!(SessionStepEndedData {
@@ -423,10 +454,11 @@ impl SwitchboardTransport {
         }
         let id = &message.stable_id;
         if let Some(content) = row.get("content").and_then(Value::as_array) {
-            if !streaming {
-                self.start_assistant_text(session, id, previous.is_none());
+            if !streaming && previous.is_none() {
+                self.start_step(session, id);
             }
-            self.finish_assistant_text(session, id, content);
+            self.finish_last_text(session, id, content, streaming);
+            self.finish_step(session, id);
             self.emit(
                 "session.message.content.updated",
                 json!({
