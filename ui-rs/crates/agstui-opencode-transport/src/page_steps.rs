@@ -250,6 +250,7 @@ impl Attachment {
             WindowDelta::Notice(notice) => {
                 if matches!(notice, ProjectionNotice::StartAgain { .. }) {
                     self.cursors.clear();
+                    self.forget_first_page();
                 }
                 Err(PageRefusal::Notice(notice))
             }

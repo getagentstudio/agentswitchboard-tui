@@ -24,7 +24,8 @@ fn too_deep(hit: &SearchHit) -> Option<String> {
         .filter(|depth| *depth > SEARCH_OPEN_MESSAGE_LIMIT)
         .map(|_| {
             format!(
-                "Too deep to open in the transcript: over {SEARCH_OPEN_MESSAGE_LIMIT} messages back"
+                "Too deep for the live transcript: over {SEARCH_OPEN_MESSAGE_LIMIT} messages back. \
+                 Enter opens the part around it"
             )
         })
 }
@@ -169,6 +170,15 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 }
             }
             let key = match event {
+                Event::Closed { .. } => {
+                    let mut ui = state.interaction();
+                    if matches!(ui.search, SearchState::Loading { .. }) {
+                        ui.search = SearchState::Idle;
+                        drop(ui);
+                        state.send(PluginAction::CancelSearch);
+                    }
+                    return Handled::Pass;
+                }
                 Event::Mount { mounted: true, .. } => {
                     host.focus("query");
                     return Handled::Pass;

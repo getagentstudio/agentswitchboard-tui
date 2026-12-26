@@ -409,7 +409,9 @@ async fn registered_daemon_lifetime() -> Result<std::net::SocketAddr, Box<dyn st
             let _ = stop_rx.await;
         },
         stats_dump,
-        |line| report.send(line.to_string()).unwrap(),
+        |line| {
+            let _ = report.send(line.to_string());
+        },
         |address| {
             let _ = ready_tx.send(address);
         },

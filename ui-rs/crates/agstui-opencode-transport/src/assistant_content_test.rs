@@ -557,6 +557,16 @@ fn shortened_and_omitted_parts_say_so() {
         panic!("wrong parts: {content:?}")
     };
     assert_eq!(text.text, "words\n\n[text cut; 9000 bytes in full]");
+    let mut named = other("probe", ProjectedToolInput::NotReported);
+    (named.source_name, named.title) = (Some(cut("probe")), Some(cut("Look around")));
+    let content = parts(vec![ProjectedItem::ToolCall(Box::new(named))]);
+    let [Part::Text(_), Part::Tool(_), Part::Text(notes)] = content.as_slice() else {
+        panic!("wrong parts: {content:?}")
+    };
+    for what in ["The tool's name", "The title"] {
+        let note = format!("{what} was cut (9000 bytes in full)");
+        assert!(notes.text.contains(&note), "{}", notes.text);
+    }
 }
 
 /// Catches a title lost, or repeated beside a part that already shows it.

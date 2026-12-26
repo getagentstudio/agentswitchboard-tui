@@ -45,6 +45,11 @@ pub(crate) fn unified_diff(old: &str, new: &str) -> Option<String> {
     Some(patch)
 }
 
+/// Whether a patch has anything to draw.
+pub(crate) fn has_hunk(patch: &str) -> bool {
+    patch.lines().any(|line| line.starts_with("@@"))
+}
+
 /// Lines a patch adds and removes, counted inside its hunks only.
 pub(crate) fn changed_lines(patch: &str) -> (usize, usize) {
     patch

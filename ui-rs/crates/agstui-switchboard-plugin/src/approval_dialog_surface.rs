@@ -24,11 +24,22 @@ fn waits_for_the_end(key: &str) -> bool {
     matches!(key, "a" | "w")
 }
 
-fn choice_row(grid: Grid<'_>, key: &str, label: &str, read_to_end: bool) -> Node {
-    let id = format!("choice-{key}");
-    let choice = format!("[{key}] {label}");
-    if read_to_end || !waits_for_the_end(key) {
-        return grid.row(id, &choice, true);
+/// Sending an earlier Allow again allows the request as it stands now, so it waits like Allow does.
+fn retry_waits_for_the_end(offer: &Offer, answer: &GatewayApprovalAnswer) -> bool {
+    match (offer, answer) {
+        (
+            Offer::ProviderApproval { options, .. },
+            GatewayApprovalAnswer::Approval { option_id },
+        ) => options
+            .iter()
+            .any(|option| option.id == *option_id && option.effect == Effect::Allow),
+        _ => false,
+    }
+}
+
+fn choice_row(grid: Grid<'_>, id: String, choice: &str, enabled: bool) -> Node {
+    if enabled {
+        return grid.row(id, choice, true);
     }
     let full = format!("{choice} · read to the end first");
     let text = if full.chars().count() <= grid.width {
@@ -81,6 +92,13 @@ fn retry_offered(offer: &Offer, pending: &PendingDecision) -> bool {
         (Offer::ProviderQuestion { .. }, GatewayApprovalAnswer::Question { .. }) => true,
         _ => false,
     }
+}
+
+struct Choice {
+    id: String,
+    label: String,
+    /// It works only once the whole request has been on the screen.
+    waits: bool,
 }
 
 #[derive(Default)]
@@ -192,7 +210,12 @@ impl ApprovalDialog {
                                 choices.extend(
                                     CHOICES
                                         .into_iter()
-                                        .filter(|(key, _)| option_id(options, key).is_some()),
+                                        .filter(|(key, _)| option_id(options, key).is_some())
+                                        .map(|(key, label)| Choice {
+                                            id: format!("choice-{key}"),
+                                            label: format!("[{key}] {label}"),
+                                            waits: waits_for_the_end(key),
+                                        }),
                                 );
                                 if choices.is_empty() {
                                     footer.push(grid.row(
@@ -218,14 +241,17 @@ impl ApprovalDialog {
                         }
                     };
                     if let Some(pending) = pending {
-                        let label = if pending.in_flight {
-                            "Decision pending..."
+                        if pending.in_flight {
+                            footer.push(grid.row("pending", "Decision pending...", true));
                         } else if retry_offered(item, pending) {
-                            "[r] Retry decision"
+                            choices.push(Choice {
+                                id: "pending".into(),
+                                label: "[r] Retry decision".into(),
+                                waits: retry_waits_for_the_end(item, &pending.answer),
+                            });
                         } else {
-                            "Offer changed · refresh"
-                        };
-                        footer.push(grid.row("pending", label, true));
+                            footer.push(grid.row("pending", "Offer changed · refresh", true));
+                        }
                         if let Some(cause) = &pending.last_error {
                             lines.extend(grid.wrap_literal(cause));
                         }
@@ -274,11 +300,9 @@ impl ApprovalDialog {
             let below = lines.len().saturating_sub(offset + page);
             rows.push(grid.row("divider", &grid.divider(below), false));
         }
-        rows.extend(
-            choices
-                .into_iter()
-                .map(|(key, label)| choice_row(grid, key, label, self.read_to_end)),
-        );
+        rows.extend(choices.into_iter().map(|Choice { id, label, waits }| {
+            choice_row(grid, id, &label, self.read_to_end || !waits)
+        }));
         rows.extend(footer);
         Node::column(rows).with_id(NAME)
     }
@@ -304,7 +328,8 @@ impl ApprovalDialog {
             return None;
         }
         if let Some(pending) = pending_for(session, seen) {
-            return (key == "r" && retry_offered(offer, pending))
+            let read = self.read_to_end || !retry_waits_for_the_end(offer, &pending.answer);
+            return (key == "r" && read && retry_offered(offer, pending))
                 .then(|| PluginAction::RetryPendingDecision(pending.clone()));
         }
         let answer = match offer {

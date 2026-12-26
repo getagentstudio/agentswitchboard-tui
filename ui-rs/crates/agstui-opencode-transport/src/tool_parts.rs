@@ -79,6 +79,13 @@ pub(crate) fn tool_parts(call: &ProjectedToolCall, time: CallTime) -> Vec<Part> 
         drawn.notes.push(format!("Sub-agent output:\n{output}"));
     }
     let title = title_line(call, &drawn.shown);
+    if title.is_some() {
+        drawn.notes.extend(
+            call.title
+                .as_ref()
+                .and_then(|title| cut_note("The title", title)),
+        );
+    }
     let state = part_state(&call.state, drawn.input, drawn.metadata);
     let part = tool_part(&call.item_id, drawn.name, state, time);
     title
@@ -165,6 +172,13 @@ fn drawn_call(call: &ProjectedToolCall) -> Call {
                 );
             }
             let mut drawn = Call::new(name, input);
+            if *over == SearchOver::FileContents {
+                drawn.notes.extend(
+                    call.locations
+                        .first()
+                        .and_then(|place| cut_note("The path", &place.path)),
+                );
+            }
             drawn.shown.push(query.as_str().to_owned());
             drawn
         }
@@ -225,6 +239,11 @@ fn named_call(call: &ProjectedToolCall, mut input: Fields) -> Call {
         Call::new(UNNAMED_TOOL, input)
     };
     drawn.shown.push(name);
+    drawn.notes.extend(
+        call.source_name
+            .as_ref()
+            .and_then(|name| cut_note("The tool's name", name)),
+    );
     drawn
 }
 

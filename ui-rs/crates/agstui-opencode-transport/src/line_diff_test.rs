@@ -51,6 +51,11 @@ fn apply(old: &str, patch: &str) -> String {
     }
     assert_eq!((kept.len(), added.len()), (old_count, new_count));
     assert_eq!(kept, old[before..before + old_count]);
+    let context = body.lines().filter(|line| line.starts_with(' ')).count();
+    assert_eq!(
+        changed_lines(patch),
+        (new_count - context, old_count - context)
+    );
     let mut new = old[..before].concat();
     new.push_str(&added.concat());
     new.push_str(&old[before + old_count..].concat());
@@ -66,12 +71,14 @@ fn a_hunk_applied_to_the_old_text_gives_the_new_text() {
         "to empty",
         "no final newline",
         "context cut",
+        "single line",
     ]);
     hegel::Hegel::new(|tc: TestCase| {
-        let lines = || gs::vecs(gs::sampled_from(vec!["a", "b", "-", "+c", ""])).max_size(12);
-        let shared = tc.draw(lines()).join("\n");
+        let most = tc.draw(gs::sampled_from(vec![1, 12]));
+        let lines = || gs::vecs(gs::sampled_from(vec!["a", "b", "-", "+c", ""])).max_size(most);
+        let (before, after) = (tc.draw(lines()), tc.draw(lines()));
         let side = |changed: Vec<&str>, end: bool| {
-            let mut text = format!("{shared}\n{}\n{shared}", changed.join("\n"));
+            let mut text = [before.clone(), changed, after.clone()].concat().join("\n");
             if end {
                 text.push('\n');
             }
@@ -98,6 +105,9 @@ fn a_hunk_applied_to_the_old_text_gives_the_new_text() {
         }
         if new.is_empty() {
             reach.mark("to empty");
+        }
+        if !old.contains('\n') && !new.contains('\n') {
+            reach.mark("single line");
         }
         if patch.contains("\n\\ No newline") {
             reach.mark("no final newline");

@@ -104,7 +104,11 @@ fn a_hit_past_the_limit_is_not_opened_and_the_dialog_says_why() {
             fixture.view(NAME, grid);
             fixture.key(NAME, "down");
             let shown = text(&fixture.view(NAME, grid));
-            assert_eq!(shown.contains("Too deep to open"), !openable, "{shown}");
+            assert_eq!(
+                shown.contains("Too deep for the live transcript"),
+                !openable,
+                "{shown}"
+            );
             assert_eq!(shown.contains("over 600"), !openable, "{shown}");
             fixture.key(NAME, "ctrl+o");
             let sent = fixture.actions.try_recv();
@@ -145,6 +149,28 @@ fn typing_more_cancels_the_search_on_its_way() {
         Ok(PluginAction::CancelSearch)
     ));
     fixture.event(NAME, words("builds"));
+    assert!(fixture.actions.try_recv().is_err(), "cancelled once");
+}
+
+/// Catches a search left running, or still shown as running, after its dialog closed.
+#[test]
+fn closing_the_dialog_cancels_the_search_on_its_way() {
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(active()),
+        ..Default::default()
+    });
+    let closed = || fixture.event(NAME, json!({"type":"closed","surface":NAME}));
+    closed();
+    assert!(fixture.actions.try_recv().is_err(), "nothing to cancel");
+    fixture.event(NAME, json!({"type":"submit","node":"query","text":"build"}));
+    fixture.actions.try_recv().unwrap();
+    closed();
+    assert!(matches!(
+        fixture.actions.try_recv(),
+        Ok(PluginAction::CancelSearch)
+    ));
+    assert!(text(&fixture.view(NAME, (48, 12))).contains("Enter to search"));
+    closed();
     assert!(fixture.actions.try_recv().is_err(), "cancelled once");
 }
 

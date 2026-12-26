@@ -1,5 +1,5 @@
 //! A file change as the file list OpenCode's patch view draws, and the lines for what it can't.
-use crate::line_diff::{changed_lines, unified_diff};
+use crate::line_diff::{changed_lines, has_hunk, unified_diff};
 use agstui_projection::{ProjectedChangeKind, ProjectedFileChange, ProjectedFileDiff};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -58,7 +58,11 @@ pub(crate) fn patch_change(
             say(format!("the path was cut ({bytes} bytes in full)"));
         }
         if let Some(source) = source {
-            say(format!("moved from {}", code_span(source)));
+            say(if source.is_empty() {
+                "moved, from where was not reported".to_owned()
+            } else {
+                format!("moved from {}", code_span(source))
+            });
         }
         if !finished {
             continue;
@@ -121,7 +125,7 @@ fn drawn_diff(change: &ProjectedFileChange) -> (String, Option<String>) {
                 None => missing("the reported texts are equal"),
             }
         }
-        ProjectedFileDiff::UnifiedPatch { patch } if patch.as_str().contains("@@") => {
+        ProjectedFileDiff::UnifiedPatch { patch } if has_hunk(patch.as_str()) => {
             (patch.as_str().to_owned(), None)
         }
         ProjectedFileDiff::UnifiedPatch { .. } => missing("the reported diff has no lines to draw"),
@@ -140,9 +144,15 @@ fn code_span(text: &str) -> String {
         .map(str::len)
         .max()
         .unwrap_or_default();
-    if longest == 0 {
+    // Markdown takes one space off both ends when there is one at each.
+    let padded = text.starts_with(' ') && text.ends_with(' ');
+    if longest == 0 && !padded {
         return format!("`{text}`");
     }
     let fence = "`".repeat(longest + 1);
     format!("{fence} {text} {fence}")
 }
+
+#[cfg(test)]
+#[path = "patch_files_test.rs"]
+mod tests;
