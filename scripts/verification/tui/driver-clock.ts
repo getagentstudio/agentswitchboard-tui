@@ -2,7 +2,7 @@
 // times to the system clock when it starts. The driver's origin is fixed when the driver starts,
 // minutes earlier, and the system clock may be adjusted in between.
 
-/** Steady, with its origin fixed at process start. `ManagedPty` stamps chunks the same way. */
+/** Steady, with its origin fixed at process start. Keys and `ManagedPty`'s chunks are both timed by it. */
 export const driverNow = (): number => performance.timeOrigin + performance.now();
 
 export interface ClockReadings {

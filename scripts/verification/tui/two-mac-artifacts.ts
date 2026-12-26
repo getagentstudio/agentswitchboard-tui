@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { chmodSync, copyFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { digest } from "../../tooling/build-opentui-novideo.ts";
 import { jsonObject } from "./gateway-tool-client.ts";
 import {
   assertEmptyEntitlements,
@@ -17,17 +16,12 @@ import {
 } from "./launcher-artifacts.ts";
 import { pinArtifact, type SignedArtifact } from "./native-tui-harness.ts";
 
-/** A binary that is copied to the far Mac, with the SHA-512 it must still have there. */
-export interface TransferredArtifact extends SignedArtifact {
-  readonly sha512: string;
-}
-
 export interface TwoMacArtifacts {
   readonly ui: SignedArtifact;
   readonly relay: SignedArtifact;
   readonly gateway: SignedArtifact;
-  readonly daemon: TransferredArtifact;
-  readonly farRunner: TransferredArtifact;
+  readonly daemon: SignedArtifact;
+  readonly farRunner: SignedArtifact;
 }
 
 /** Cargo names the test binary only in its JSON messages, with a hash in the file name. */
@@ -87,15 +81,13 @@ export function buildTwoMacArtifacts(dir: string, identity: string): TwoMacArtif
   ]);
   const built = (name: string): SignedArtifact =>
     signedCopy(join(rootTarget, "debug", name), name, `dev.shravansunder.${name}.debug`);
-  const transferred = (artifact: SignedArtifact): TransferredArtifact => ({
-    ...artifact,
-    sha512: digest(artifact.path, "sha512"),
-  });
   return {
     gateway: built("agentstudio-gateway"),
-    daemon: transferred(built("agentstudio-daemon")),
-    farRunner: transferred(
-      signedCopy(buildFarRunner(), "far-runner", "dev.shravansunder.test.two-mac-far-runner"),
+    daemon: built("agentstudio-daemon"),
+    farRunner: signedCopy(
+      buildFarRunner(),
+      "far-runner",
+      "dev.shravansunder.test.two-mac-far-runner",
     ),
     relay: pinArtifact(buildSignedRelay(dir, identity)),
     ui: pinArtifact(buildSignedUi(dir, identity)),

@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
 import { digest } from "../../tooling/build-opentui-novideo.ts";
+import { launchedProcess } from "./far-runner-process.ts";
 import { command } from "./launcher-artifacts.ts";
 import {
   assertArrivedIntact,
@@ -22,7 +25,7 @@ import {
   type BlockResult,
   type PathSamples,
 } from "./two-mac-switch-timing.ts";
-import { parseTwoMacArgs, unmeasured } from "./verify-two-mac-screen-switching.ts";
+import { measurementProblems, parseTwoMacArgs, unmeasured } from "./verify-two-mac-screen-switching.ts";
 
 const secret = "v1.workspace-ticket-text-that-must-never-be-printed";
 const readyLine = {
@@ -65,11 +68,11 @@ test("a copied binary must have its own SHA-512 on the far Mac", (): void => {
   if (!first || !second) throw new Error("two files expected");
   const sums = command("/bin/sh", ["-c", `cd "$1" && ${sha512Command(files)}`, "sh", import.meta.dir]).stdout;
   expect(() => assertArrivedIntact(sums.trim(), files)).not.toThrow();
-  // Another file's digest, a missing line and a SHA-256 are each refused.
+  // Another file's digest, a missing line and a shorter digest are each refused.
   const swapped = { path: first.path, sha512: second.sha512 };
   expect(() => assertArrivedIntact(sums, [swapped, second])).toThrow("two-mac-artifacts.ts changed");
   expect(() => assertArrivedIntact(sums.split("\n")[0] ?? "", files)).toThrow("two-mac-far-side.ts changed");
-  const weak = digest(first.path, "sha256");
+  const weak = first.sha512.slice(0, 64);
   expect(() =>
     assertArrivedIntact(`${weak}  two-mac-artifacts.ts`, [{ path: first.path, sha512: weak }]),
   ).toThrow("no SHA-512");
@@ -119,6 +122,20 @@ test("the runner script accepts only a plain directory and an IPv4 address", ():
     expect(() => runnerScript("/tmp/a", address)).toThrow("bind address");
 });
 
+test("the runner reports its own pid and start time before it becomes the far runner", (): void => {
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "far-runner-"));
+  try {
+    writeFileSync(join(directory, "far-runner"), "#!/bin/sh\nprintf '{\"pid\":%s}\\n' \"$$\"\n", { mode: 0o700 });
+    const { stdout } = command("/bin/sh", ["-c", runnerScript(directory, "127.0.0.1:0")]);
+    const [reported, itself] = takeControlLines(stdout).lines;
+    expect(reported?.event).toBe("runner");
+    expect(reported?.pid).toBe(itself?.pid);
+    expect(launchedProcess(reported?.pid, reported?.started_at, "./far-runner").pid).toBe(Number(itself?.pid));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("a page move counts only when the whole frame moved the right way", (): void => {
   const before = drawnNumbers("┃  message 614\n┃  message 615\n┃  message 616");
   expect(before).toEqual([614, 615, 616]);
@@ -150,6 +167,7 @@ test("pushed text arrives with the first large enough chunk of the UI's observat
       line(2, "resp_chunk", 11, { bytes: 900 }) +
       line(1, "resp_chunk", 12, { bytes: 40 }) +
       line(1, "resp_chunk", 14, { bytes: 700 }),
+    0,
   );
   expect(observedArrival(events, 10, Infinity, 600)).toBe(14);
   // The chunk belongs to the next push, so this one never arrived.
@@ -190,6 +208,13 @@ test("a measurement in which no pair completed fails the run", (): void => {
   expect(unmeasured([block])).toEqual([
     "olderPages: no pair completed on both paths",
     "savedText: no pair completed on both paths",
+  ]);
+  // Those two, two paths without a breakdown, and one block that never finished.
+  expect(measurementProblems([block], 2)).toEqual([
+    "1 of 2 blocks finished",
+    ...unmeasured([block]),
+    "local switches: 0 of 0 have no FD 3 breakdown",
+    "remote switches: 0 of 0 have no FD 3 breakdown",
   ]);
 });
 

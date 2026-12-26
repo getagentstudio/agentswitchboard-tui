@@ -4,11 +4,19 @@
 import assert from "node:assert/strict";
 import { basename } from "node:path";
 import { driverNow } from "./driver-clock.ts";
-import { until } from "./fixture-terminal.ts";
+import {
+  launchedProcess,
+  lookCommand,
+  stopLaunched,
+  terminateCommand,
+  type FarProcesses,
+  type LaunchedProcess,
+} from "./far-runner-process.ts";
+import { until, type Executable } from "./fixture-terminal.ts";
 import { jsonObject, type JsonObject } from "./gateway-tool-client.ts";
 import { command } from "./launcher-artifacts.ts";
 import { compareClocks, type ClockComparison } from "./paired-sample-stats.ts";
-import type { TransferredArtifact, TwoMacArtifacts } from "./two-mac-artifacts.ts";
+import type { TwoMacArtifacts } from "./two-mac-artifacts.ts";
 
 const ticketLifeMs = 300_000;
 const redacted = "[ticket]";
@@ -118,13 +126,13 @@ interface FarLaunch {
   readonly argv: readonly string[];
   readonly env: Record<string, string>;
   /** Removes what this run put on the host, once the runner is gone. */
-  readonly cleanUp: (runnerPid: number) => Promise<void>;
+  readonly cleanUp: (runner?: LaunchedProcess) => Promise<void>;
 }
 
 export class FarSide {
   readonly label: FarLaunch["label"];
   ready?: FarReady;
-  private runnerPid = 0;
+  private runner?: LaunchedProcess;
   private buffered = "";
   private stderr = "";
   private failure?: Error;
@@ -182,8 +190,7 @@ export class FarSide {
 
   async start(): Promise<FarReady> {
     const started = await this.next("runner", 30_000);
-    assert(typeof started.pid === "number" && started.pid > 1, "no runner pid");
-    this.runnerPid = started.pid;
+    this.runner = launchedProcess(started.pid, started.started_at, runnerProgram);
     this.ready = parseReady(await this.next("ready", 60_000));
     return this.ready;
   }
@@ -241,7 +248,7 @@ export class FarSide {
       } catch {
         this.child.kill("SIGTERM");
       }
-      await this.cleanUp(this.runnerPid);
+      await this.cleanUp(this.runner);
     }
   }
 }
@@ -253,17 +260,19 @@ const runnerArguments = [
   "--nocapture",
   "--test-threads=1",
 ];
+const runnerProgram = ["./far-runner", ...runnerArguments].join(" ");
 
-/** `exec` keeps the shell's pid, so the pid printed is the runner's own. */
+/** `exec` keeps the shell's pid and start time, so those printed are the runner's own. */
 export function runnerScript(directory: string, bindAddress: string): string {
   assert(/^\/[\w./+-]+$/.test(directory), "unsafe directory");
   assert(/^(\d{1,3}\.){3}\d{1,3}:0$/.test(bindAddress), "bind address must be <IPv4>:0");
   return [
     "umask 077",
     `cd ${directory}`,
-    `printf '{"event":"runner","pid":%s}\\n' "$$"`,
+    `printf '{"event":"runner","pid":%s,"started_at":"%s"}\\n' "$$" ` +
+      `"$(LC_ALL=C TZ=UTC0 ps -p $$ -o lstart=)"`,
     `exec env TMPDIR=${directory} TWO_MAC_DAEMON_BIN=${directory}/agentstudio-daemon ` +
-      `TWO_MAC_BIND_ADDR=${bindAddress} ./far-runner ${runnerArguments.join(" ")}`,
+      `TWO_MAC_BIND_ADDR=${bindAddress} ${runnerProgram}`,
   ].join(" && ");
 }
 
@@ -275,8 +284,8 @@ export function startHere(directory: string): FarSide {
     argv: ["/bin/sh", "-c", runnerScript(directory, "127.0.0.1:0")],
     env: minimalEnv,
     // The binaries live in the run's own directory, which keeps them as evidence.
-    cleanUp: async (runnerPid) => {
-      if (runnerPid) await until("local runner gone", () => (alive(runnerPid) ? undefined : true));
+    cleanUp: async (runner) => {
+      if (runner) await until("local runner gone", () => (alive(runner.pid) ? undefined : true));
     },
   });
 }
@@ -297,7 +306,7 @@ export interface FarHost {
   readonly address: string;
 }
 
-type SentFile = Pick<TransferredArtifact, "path" | "sha512">;
+type SentFile = Pick<Executable, "path" | "sha512">;
 
 /** Prints the SHA-512 of each file, by its name in the current directory. */
 export function sha512Command(files: readonly SentFile[]): string {
@@ -324,16 +333,17 @@ export async function startOver(
   const remote = (script: string): string => command("ssh", [...options, ssh, script]).stdout.trim();
   const directory = remote("umask 077; d=$(mktemp -d /private/tmp/two-mac-far.XXXXXXXX) && echo $d");
   assert(remoteDirectory.test(directory), "unexpected far directory");
-  const cleanUp = async (runnerPid: number): Promise<void> => {
-    if (runnerPid > 1) {
-      // Only this run's own runner, and only while it still is that program.
-      const check = `ps -p ${runnerPid} -o command= | grep -F "./far-runner" || true`;
-      if (remote(check)) remote(`kill -TERM ${runnerPid}; sleep 2`);
-      assert.equal(remote(check), "", "the far runner is still alive");
-    }
+  const cleanUp = async (runner?: LaunchedProcess): Promise<void> => {
+    const processes: FarProcesses = {
+      look: (pid) => remote(lookCommand(pid)),
+      terminate: (pid, expected) => void remote(terminateCommand(pid, expected)),
+      waitForExit: () => Bun.sleep(2_000),
+    };
+    const problem = runner && (await stopLaunched(runner, processes));
     const left = remote(`lsof -t +D ${directory} 2>/dev/null || true`);
     assert.equal(left, "", "a process still uses the far directory");
     remote(`rm -R -- ${directory}`);
+    assert(!problem, problem);
   };
   try {
     const files = [daemon, farRunner];
@@ -346,7 +356,7 @@ export async function startOver(
       cleanUp,
     });
   } catch (error) {
-    await cleanUp(0);
+    await cleanUp();
     throw error;
   }
 }

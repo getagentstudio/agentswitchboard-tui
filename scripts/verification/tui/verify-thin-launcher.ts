@@ -76,13 +76,13 @@ async function checkBinary(file: string): Promise<void> {
   }
   const bytes = statSync(file).size;
   assert(bytes <= 1572864, "launcher exceeds 1.5 MiB");
-  const sha256 = new Bun.CryptoHasher("sha256")
+  const sha512 = new Bun.CryptoHasher("sha512")
     .update(await Bun.file(file).arrayBuffer())
     .digest("hex");
   Object.assign(evidence, {
     bytes,
     libraries,
-    sha256,
+    sha512,
     identifier: launcherId,
     entitlements: [],
     runtime: true,
@@ -274,7 +274,7 @@ async function run(output: string): Promise<void> {
     uiHash: releaseUi.hash,
     launcherHash,
     relayHash: relay.hash,
-    sha256: evidence.sha256,
+    sha512: evidence.sha512,
   };
   observed.push("release LauncherOnly accepts signed agstui and rejects test relay and UI");
 

@@ -69,7 +69,7 @@ export async function renderPending(
   for (const { checkpoint, bytes, grid } of pending) {
     const { columns, rows } = grid;
     const cell = `${sourceHead.slice(0, 12)}-${checkpoint}-${columns}x${rows}`;
-    const shared = { chrome, output, checkpoint: cell, sourceHead, binarySha256: ui.sha256 };
+    const shared = { chrome, output, checkpoint: cell, sourceHead, binarySha512: ui.sha512 };
     await renderOriginal({ ...shared, columns, rows, bytes, grid });
     names.push(cell + ".png");
   }

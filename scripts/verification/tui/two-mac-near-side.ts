@@ -2,15 +2,7 @@
 // signed staged gateway dialling one far side over the link, and the untouched signed UI behind
 // the FD 3 relay with its timing log on.
 import assert from "node:assert/strict";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmdirSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { readSystemToDriverMs } from "./driver-clock.ts";
 import { startProcess, until, verifySocket } from "./fixture-terminal.ts";
@@ -20,6 +12,7 @@ import { lastLineStarting } from "./link-telemetry-lines.ts";
 import { launchNativeScreen, type NativeScreen } from "./native-journey-rig.ts";
 import { ManagedProcessGroup } from "./native-tui-harness.ts";
 import { parseRelayTimingLog, type RelayEvent } from "./relay-timing-log.ts";
+import { TicketFile } from "./ticket-file.ts";
 import type { TwoMacArtifacts } from "./two-mac-artifacts.ts";
 import type { FarReady, FarSession, WorkspaceTicket } from "./two-mac-far-side.ts";
 
@@ -68,6 +61,7 @@ export class NearSide {
   private gateway?: Bun.Subprocess;
   private opened?: NativeScreen;
   private systemToDriverMs?: number;
+  private ticketFile?: TicketFile;
 
   constructor(
     private readonly artifacts: TwoMacArtifacts,
@@ -114,7 +108,7 @@ export class NearSide {
       relayHash: relay.hash,
       sessionList: `127.0.0.1:${this.list.port}`,
     };
-    writeFileSync(this.configuration, JSON.stringify(gatewayConfiguration(plan)), { mode: 0o600 });
+    this.ticketFile = new TicketFile(this.configuration, JSON.stringify(gatewayConfiguration(plan)));
     this.gateway = this.group.track(
       startProcess(gateway, ["--remote-link", this.configuration], this.log),
     );
@@ -122,6 +116,8 @@ export class NearSide {
       this.gatewayRunning();
       return this.readLog().includes("gateway-ready socket=") ? true : undefined;
     });
+    // A ready gateway has read its configuration, and only a SIGHUP would make it read it again.
+    this.ticketFile.remove();
     verifySocket(this.socket);
     // Read right beside the relay's own anchor, so no clock adjustment falls between the two.
     this.systemToDriverMs = readSystemToDriverMs();
@@ -170,13 +166,12 @@ export class NearSide {
         errors.push(String(error).slice(0, 500));
       }
     };
+    // First, so nothing that fails below can leave the ticket behind.
+    await attempt(() => this.ticketFile?.remove());
     await attempt(() => this.opened?.stop());
     await attempt(() => this.group.teardownAll());
     await attempt(async () => this.list?.stop(true));
-    await attempt(() => {
-      if (existsSync(this.configuration)) unlinkSync(this.configuration);
-      rmdirSync(this.directory);
-    });
+    await attempt(() => rmdirSync(this.directory));
     const alive = [...this.group.survivingPids(), ...(this.opened?.survivors() ?? [])];
     if (alive.length) errors.push(`${alive.length} processes survived`);
     return errors;

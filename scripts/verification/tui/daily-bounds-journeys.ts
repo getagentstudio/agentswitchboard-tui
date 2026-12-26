@@ -16,8 +16,16 @@ import {
 } from "./gateway-tool-client.ts";
 import { adopted, assertUnbroken, messageNumbers, type Scenario } from "./journey-case-recorder.ts";
 import type { JourneyRig, NativeScreen } from "./native-journey-rig.ts";
+import { decidedWith } from "./received-option.ts";
 import { openFixture, primaryTitle, secondTitle, twoSessions } from "./stage1-journeys.ts";
 import type { AdoptedTuiGrid } from "./wterm-terminal-core.ts";
+
+/** The options of the fixture's provider approvals: allow once, always allow, reject. */
+const offered = [1, 2, 3] as const;
+const allowOnce = 1;
+const reject = 3;
+const firstRequest = "01938a3e-7c2d-7a11-8b22-3344556678a1";
+const settingsRequest = "01938a3e-7c2d-7a11-8b22-3344556678a2";
 
 export const spoofGrids = ["120x36", "76x30", "48x24"] as const satisfies readonly AdoptedTuiGrid[];
 
@@ -41,7 +49,7 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
         "The approval is only in the dialog, and Allow does nothing until its last row was shown",
       [`DEL-11.terminal-${grid}`]:
         "No control sequence, bidi override or zero-width character from the agent reaches the terminal",
-      [`DEL-11.decided-${grid}`]: "Allow once decides exactly the request on screen",
+      [`DEL-11.decided-${grid}`]: "Allow once decides exactly the request on screen, with exactly that option",
     },
     async run(rig, cases) {
       await rig.startGateway([...twoSessions, "--approvals-fixture", "--daily-use-spoof-approval"]);
@@ -100,11 +108,12 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
       await cases.check(`DEL-11.decided-${grid}`, async () => {
         const offset = rig.gatewayLog().length;
         screen.send("-l", "a");
-        await rig.logged(
-          "decision",
-          offset,
-          /approval_decide .*approval=01938a3e-7c2d-7a11-8b22-3344556678a1 /,
-        );
+        await decidedWith(rig, offset, {
+          target: primarySession,
+          requestId: firstRequest,
+          offered,
+          optionId: allowOnce,
+        });
         await screen.visible("decided", "No waiting requests");
       });
       screen.send("Escape");
@@ -252,7 +261,8 @@ async function waitingRequests(rig: JourneyRig, target: SessionTarget): Promise<
 export const separateApprovals: Scenario = {
   name: "separate-approvals",
   outcomes: {
-    "J5.decision-stays": "Deciding in one session leaves the other session's request waiting",
+    "J5.decision-stays": "Allow once in one session sends that option and leaves the other session's request waiting",
+    "J5.declined": "Decline sends the reject option, for the request on screen only",
     "J5.cross-session-refused": "A decision naming the other session's request changes neither session",
   },
   async run(rig, cases) {
@@ -268,7 +278,12 @@ export const separateApprovals: Scenario = {
       const dialog = await screen.visible("primary-dialog", "Approval 1/3", "Run the test suite");
       adopted(!dialog.includes("secondary session"), "the other session's request is in this dialog");
       screen.send("-l", "a");
-      await rig.logged("decided", offset, /gateway-approval-decided .*outcome=savedDecision/);
+      await decidedWith(rig, offset, {
+        target: primarySession,
+        requestId: firstRequest,
+        offered,
+        optionId: allowOnce,
+      });
       await screen.visible("two-left", "Approval 1/2");
       const after = await waitingRequests(rig, primarySession);
       adopted(after.length === before.length - 1, `${after.length} requests left`);
@@ -282,6 +297,28 @@ export const separateApprovals: Scenario = {
       await rig.capture(screen, "separate-approvals");
       screen.send("Escape");
       await screen.gone("second-closed", "Approval 1/1");
+    });
+    await cases.check("J5.declined", async () => {
+      await screen.pickSession(primaryTitle);
+      const before = await waitingRequests(rig, primarySession);
+      const offset = rig.gatewayLog().length;
+      screen.send("F7");
+      await screen.visible("decline-dialog", "Approval 1/2", "Edit the agent settings", "[d] Decline");
+      screen.send("-l", "d");
+      await decidedWith(rig, offset, {
+        target: primarySession,
+        requestId: settingsRequest,
+        offered,
+        optionId: reject,
+      });
+      await screen.visible("one-left", "Question 1/1");
+      const after = await waitingRequests(rig, primarySession);
+      adopted(
+        after.join() === before.filter((id) => id !== settingsRequest).join(),
+        `left waiting: [${after.join(", ")}]`,
+      );
+      screen.send("Escape");
+      await screen.gone("declined-closed", "Question 1/1");
     });
     await cases.check("J5.cross-session-refused", async () => {
       const before = await waitingRequests(rig, primarySession);

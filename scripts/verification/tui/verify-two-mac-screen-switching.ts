@@ -152,6 +152,12 @@ export function missingBreakdowns(blocks: readonly BlockResult[]): readonly stri
   });
 }
 
+/** Everything that keeps the finished blocks from being a complete measurement. */
+export function measurementProblems(blocks: readonly BlockResult[], planned: number): readonly string[] {
+  const unfinished = blocks.length === planned ? [] : [`${blocks.length} of ${planned} blocks finished`];
+  return [...unfinished, ...unmeasured(blocks), ...missingBreakdowns(blocks)];
+}
+
 function summarize(blocks: readonly BlockResult[]) {
   const summaries = Object.entries(measurements).flatMap(([name, read]) => {
     const pairs = blocks.flatMap(read);
@@ -251,9 +257,8 @@ async function measure(options: TwoMacOptions, root: string): Promise<"MEASURED"
   } catch (error) {
     errors.push(String(error).slice(0, 500));
   }
-  if (results.length) errors.push(...unmeasured(results), ...missingBreakdowns(results));
-  const complete = results.length === blocks && errors.length === 0;
-  const verdict = complete ? "MEASURED" : "FAIL";
+  errors.push(...measurementProblems(results, blocks));
+  const verdict = errors.length ? "FAIL" : "MEASURED";
   saveJson(join(root, "samples.json"), results.map(({ captures: _captures, ...samples }) => samples));
   saveJson(join(root, "receipt.json"), {
     verdict,

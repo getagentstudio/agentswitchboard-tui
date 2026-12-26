@@ -22,7 +22,7 @@ test("pinned Ghostty engine answers theme queries, switches screens and reflows"
     "@wterm/dom": "0.6.1",
     "@wterm/ghostty": "0.6.1",
   });
-  expect(result.wasmSha256).toMatch(/^[a-f0-9]{64}$/);
+  expect(result.wasmSha512).toMatch(/^[a-f0-9]{128}$/);
   expect(result.darkResponse).toBe("\x1b[?997;1n");
   expect(result.lightResponse).toBe("\x1b[?997;2n");
   expect(result.reflow).toEqual(["1234567890ab", "cdefghij    "]);
@@ -123,7 +123,7 @@ test("original capture requires the actual origin before starting a server or br
       bytes: new Uint8Array(),
       checkpoint: "probe",
       sourceHead: "",
-      binarySha256: "",
+      binarySha512: "",
     }),
   ).rejects.toThrow(
     "renderOriginal requires explicit initialColumns and initialRows when resizes is non-empty",
@@ -131,7 +131,7 @@ test("original capture requires the actual origin before starting a server or br
 });
 
 function openHarness(directory: string): TerminalHarness {
-  return new TerminalHarness({ path: "/bin/sh", sha256: "0".repeat(64) }, directory, directory, {
+  return new TerminalHarness({ path: "/bin/sh", sha512: "0".repeat(128) }, directory, directory, {
     columns: 76,
     rows: 30,
   });
@@ -140,7 +140,7 @@ function openHarness(directory: string): TerminalHarness {
 test("only process image verification requires lsof", () => {
   const directory = mkdtempSync(join(tmpdir(), "no-lsof-"));
   const originalPath = process.env.PATH;
-  const app = { path: "/bin/sh", sha256: "0".repeat(64) };
+  const app = { path: "/bin/sh", sha512: "0".repeat(128) };
   try {
     process.env.PATH = "";
     const harness = new TerminalHarness(app, directory, directory);
@@ -154,7 +154,7 @@ test("only process image verification requires lsof", () => {
 
 test("direct launches keep the default viewport and pass fixture and relay arguments literally", async () => {
   const directory = mkdtempSync(join(tmpdir(), "launch-"));
-  const app = { path: "/bin/echo", sha256: "0".repeat(64) };
+  const app = { path: "/bin/echo", sha512: "0".repeat(128) };
   const harness = new TerminalHarness(app, directory, join(directory, "terminal"));
   try {
     const socket = join(directory, "gateway's socket");

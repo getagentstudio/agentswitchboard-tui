@@ -232,10 +232,10 @@ function run(output: string): void {
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /agstui-ui: invalid argument \(session requires UUIDv4 or UUIDv7, machine and workspace require UUIDv7\)/);
   const digest = (path: string): string =>
-    new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex");
+    new Bun.CryptoHasher("sha512").update(readFileSync(path)).digest("hex");
   const artifacts = [gateway, staged, relay.path, wrong, ui.path].map((path) => ({
     path,
-    sha256: digest(path),
+    sha512: digest(path),
   }));
   const env = {
     ...process.env,
@@ -269,7 +269,7 @@ function run(output: string): void {
     { env },
   );
   for (const artifact of artifacts)
-    assert.equal(digest(artifact.path), artifact.sha256, artifact.path);
+    assert.equal(digest(artifact.path), artifact.sha512, artifact.path);
   writeFileSync(join(root, "chain.log"), result.stdout + result.stderr);
   assert(existsSync(join(root, "launcher-only.json")) && existsSync(join(root, "panes.json")));
   writeFileSync(
