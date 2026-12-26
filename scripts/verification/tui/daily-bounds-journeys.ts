@@ -26,8 +26,8 @@ const escaped = {
   subject: "src/main.rs\\u{202e}\\u{200b}",
   windowTitle: "\\x1b]0;spoof\\x07Review ► and ▶",
   fakeFingerprint: "▸ Fingerprint: [sha256:000000000000]",
-  firstStep: "daily check step 1",
-  lastStep: "daily check step 40",
+  firstStep: "step 1",
+  lastStep: "step 40",
 };
 const approvalHeading = "Approval 1/1";
 

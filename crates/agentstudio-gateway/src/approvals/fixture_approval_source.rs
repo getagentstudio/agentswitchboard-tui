@@ -124,7 +124,7 @@ impl FixtureApprovalSource {
             );
             // More rows than the largest adopted grid shows at once.
             let steps = (1..=40)
-                .map(|step| format!("\ndaily check step {step}"))
+                .map(|step| format!("\nstep {step}"))
                 .collect::<String>();
             offer.insert(
                 "subject".into(),

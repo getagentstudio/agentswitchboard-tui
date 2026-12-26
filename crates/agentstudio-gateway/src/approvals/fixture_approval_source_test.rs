@@ -174,7 +174,7 @@ async fn daily_spoof_offer_reaches_the_screen_with_the_untrusted_markers_intact(
     );
     let mut subject = subject.lines();
     assert_eq!(subject.next(), Some("src/main.rs\u{202E}\u{200B}"));
-    assert_eq!(subject.next_back(), Some("daily check step 40"));
+    assert_eq!(subject.next_back(), Some("step 40"));
     assert_eq!(
         text,
         &format!(

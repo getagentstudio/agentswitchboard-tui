@@ -36,7 +36,7 @@ Send a `FINDING` to the Implementer or the Lead with its evidence. Never edit th
 | `refused-actions`, `live-races-pages` | `/fork`, `/rewind` and an archived `/btw` refused in words. Live text that races a page drawn once, in order |
 | `newest-page`, `oldest-jump`, `unloaded-changes`, `grouped-short-pages`, `abandoned-page` | Page, source-read and copy counters from `gateway_stats`, compared with the message numbers on screen |
 | `edited-search`, `hit-in-context`, `depth-600`, `depth-601` | The newer search wins and the older one is cancelled. A hit opens in context. The depth limit holds, with a reason and a transcript still on screen |
-| `approval-spoof-<grid>` at `120x36`, `76x30`, `48x24` | Hostile text drawn whole as visible escapes, and no control, bidi or zero-width character in the terminal's bytes |
+| `approval-spoof-<grid>` at `120x36`, `76x30`, `48x24` | The request is shown and answered only in the F7 dialog. The driver pages to its end: Allow does nothing before that, every row is drawn whole behind the agent's bar or is one of the dialog's own labels, and the exact option is decided. No control, bidi or zero-width character in the terminal's bytes |
 | `prompt-bounds` | An image prompt refused before the gateway. The 4 MiB + 64 KiB command cap and the 256 KiB cap on other requests, each at the limit and one byte over |
 | `queued-prompts`, `separate-approvals`, `repeated-attaches` | Queue order and pause. A decision that changes only its own session. Eleven attaches that leave no process, socket, observation or growing copy |
 
