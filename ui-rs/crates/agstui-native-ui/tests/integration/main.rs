@@ -98,7 +98,7 @@ mod native_shell {
                             // A second pending prompt is also absent from the next authoritative list.
                             let question: V2Event = serde_json::from_value(serde_json::json!({
                                 "id":"evt_question","created":1,"type":"form.created",
-                                "location":{"directory":"/"},
+                                "location":{"directory":agstui_opencode_transport::UNREPORTED_FOLDER},
                                 "data":{"form":{"id":"q","sessionID":SESSION,
                                 "title":"Which notebook?","fields":[{"key":"name","type":"string","title":"Name"}]}}
                             })).unwrap();
@@ -152,7 +152,7 @@ mod native_shell {
                 // Hold the question-first ordering until F7 has been routed.
                 let question: V2Event = serde_json::from_value(serde_json::json!({
                     "id":"evt_question", "created":1, "type":"form.created",
-                    "location":{"directory":"/"},
+                    "location":{"directory":agstui_opencode_transport::UNREPORTED_FOLDER},
                     "data":{"form":{"id":"frm_question","sessionID":SESSION,
                         "title":"Which notebook?","fields":[{"key":"name","type":"string","title":"Name"}]}}
                 })).unwrap();

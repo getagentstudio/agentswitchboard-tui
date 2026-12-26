@@ -1,4 +1,7 @@
 //! The plain line for an item that OpenCode has no part for, and the startup noise left out.
+use adapter_api::generated::{
+    SessionMessageAssistantContentItem as Part, SessionMessageAssistantText,
+};
 use agstui_projection::{ProjectedBoundedText, ProjectedItem, UnsupportedRole};
 
 fn startup_notice(text: &str) -> bool {
@@ -25,6 +28,13 @@ fn session_metadata(role: &UnsupportedRole, source_kind: &str) -> bool {
             UnsupportedRole::Unknown(kind) => kind.as_str() == "session",
             UnsupportedRole::Assistant => false,
         }
+}
+
+pub(crate) fn text_part(text: String) -> Part {
+    Part::Text(SessionMessageAssistantText {
+        text,
+        ..Default::default()
+    })
 }
 
 /// A message's words, saying so when they were cut.

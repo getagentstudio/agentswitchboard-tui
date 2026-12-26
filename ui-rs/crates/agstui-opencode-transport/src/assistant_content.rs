@@ -1,20 +1,12 @@
 //! An answer's items as OpenCode's own message parts, in place order.
 use crate::{
-    plain_rows::{message_words, plain_line},
+    plain_rows::{message_words, plain_line, text_part},
     tool_parts::{CallTime, plan_part, tool_parts},
 };
 use adapter_api::generated::{
     SessionMessageAssistantContentItem as Part, SessionMessageAssistantReasoning,
-    SessionMessageAssistantText,
 };
 use agstui_projection::ProjectedItem;
-
-pub(crate) fn text_part(text: String) -> Part {
-    Part::Text(SessionMessageAssistantText {
-        text,
-        ..Default::default()
-    })
-}
 
 fn item_parts(item: &ProjectedItem, time: CallTime) -> Vec<Part> {
     match item {

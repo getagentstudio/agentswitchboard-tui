@@ -1,8 +1,8 @@
 //! A tool call as the OpenCode tool part its action stands for. The action picks the tool, never
 //! the agent's own name for it. What OpenCode's view of that tool can't draw is a line beside it.
 use crate::{
-    assistant_content::text_part,
     patch_files::{PatchChange, patch_change},
+    plain_rows::text_part,
 };
 use adapter_api::{
     generated::{
