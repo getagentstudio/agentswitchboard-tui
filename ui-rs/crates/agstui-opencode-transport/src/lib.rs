@@ -28,6 +28,7 @@ mod session_actions;
 mod session_catalog;
 mod session_events;
 mod session_execution;
+mod session_folder;
 mod tool_parts;
 mod transcript_rows;
 
@@ -45,3 +46,4 @@ pub use opencode_transport::SearchJump;
 pub use opencode_transport::SwitchboardTransport;
 pub use projection_store_bridge::{BridgeError, ProjectionStoreBridge};
 pub use refusing_connectors::{RefusingClientMcpConnector, RefusingPtyConnector};
+pub use session_folder::UNREPORTED_FOLDER;

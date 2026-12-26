@@ -32,7 +32,10 @@ async fn fenced_and_revoked_reads_do_not_list_or_publish_offers() {
             if status == 403 {
                 assert_eq!(body, json!({"error":"revoked"}));
             } else {
-                assert_eq!(body, json!({"location":{"directory":"/"},"data":[]}));
+                assert_eq!(
+                    body,
+                    json!({"location":{"directory":crate::UNREPORTED_FOLDER},"data":[]})
+                );
             }
         }
         assert_eq!(backend.approval_calls.load(Ordering::SeqCst), 0);
