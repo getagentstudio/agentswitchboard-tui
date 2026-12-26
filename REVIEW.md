@@ -33,13 +33,13 @@ a diff. The commissioned procedure (`practices-review`) resolves the commit,
 called `<merge-base>` here. Use `git show <merge-base>:<path>`, never candidate
 worktree links.
 
-- `AGENTS.md`, `REVIEW.md`, `.agents/skills/review-agentswitchboard-tui/SKILL.md`
+- `AGENTS.md`, `REVIEW.md`, `VERIFICATION.md`, `.agents/skills/review-agentswitchboard-tui/SKILL.md`
   and `.agents/skills/review-agentswitchboard-tui/references/*.md`
 - `.agents/skills/sunstack-review-checks/**`, `review/sunstack.lint.json` and
   `review/rules/review.rules.json`
 
 - **Proposed policy:** when `<target>` edits `AGENTS.md`, `REVIEW.md`,
-  `review/**`, `.agents/skills/**`, or
+  `VERIFICATION.md`, `review/**`, `.agents/skills/**`, or
   `crates/workspace-architecture-check/**`, review those edits separately as
   proposed policy against the trusted base rubric and the governing spec or
   commission.
@@ -103,7 +103,7 @@ Every TypeScript change also requires `bun test`.
 | `crates/workspace-architecture-check/**`, `architecture/**` | Proposed policy; ratchet may only shrink; layer table complete; source-file thresholds and entry-point list unchanged without owner decision | `cargo gc nextest run -p workspace-architecture-check` plus `--run-ignored only` and the planted-cycle negative control |
 | `ui-rs/**` | Public OpenCode interfaces, `unsafe_code = "forbid"`, no direct `ring`, no `ts` or `script` features on `opencode-tui` or `opencode-plugin`. Check FD 3, projection, paging and visual interaction. | With OpenTUI staged, run `cargo fmt --manifest-path ui-rs/Cargo.toml --all -- --check`, `cargo check --manifest-path ui-rs/Cargo.toml -p agstui-switchboard-plugin --locked`, `cargo clippy --manifest-path ui-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings`, `cargo nextest run --manifest-path ui-rs/Cargo.toml --workspace --locked`, `cargo deny --manifest-path ui-rs/Cargo.toml check`, `bun run scripts/tooling/verify-release-licenses.ts --mode ci` and affected native journeys. |
 | `scripts/verification/tui/**` | Verifier-owned apparatus: drivers observe, never fix product; signed binaries; declared targets | `bun test` (apparatus tests); apparatus checks are not product proof |
-| `review/**`, `REVIEW.md`, `.agents/skills/**`, `.claude/skills/**`, `AGENTS.md`, `AUTOMATIONS.md` | Proposed policy (see top); marker and rulebook integrity; symlinks relative and in-repo | `pnpm --dir review run check`, `lint`, `format:check`, `test` |
+| `review/**`, `REVIEW.md`, `VERIFICATION.md`, `.agents/skills/**`, `.claude/skills/**`, `AGENTS.md`, `AUTOMATIONS.md` | Proposed policy (see top); marker and rulebook integrity; symlinks relative and in-repo | `pnpm --dir review run check`, `lint`, `format:check`, `test` |
 | `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, `deny.toml`, `.cargo/**`, `bunfig.toml`, `package.json` | Workspace lints (34 denied + `unsafe_code = "forbid"`); pins (`hegeltest =0.54.3`, `turmoil =0.7.2`); no unapproved forks; test-support dev-only | `cargo deny check`; affected build/test gates |
 | `scripts/tooling/**` | Signing runner fails closed; identifiers stable | Manual review; a signed `cargo gc nextest run` |
 | `.gitmodules`, `vendors/opencode` | Pin bumps only, as their own reviewed change; never a patch | Full `ui-rs` gates and signed picker chain on the new pin |
