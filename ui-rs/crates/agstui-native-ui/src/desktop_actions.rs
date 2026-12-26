@@ -226,7 +226,7 @@ fn submit_decision(
                     && let Some(tui) = weak.upgrade()
                 {
                     // The winner's answer is unknown. Invalidate the cached lists and
-                    // let OpenCode reconcile both prompt kinds from the gateway.
+                    // read what still waits, for the approval dialog and for OpenCode's forms.
                     tui.data.set_online(false);
                     tui.data.set_online(true);
                     let location = tui.data.read(|state| state.default_location().clone());

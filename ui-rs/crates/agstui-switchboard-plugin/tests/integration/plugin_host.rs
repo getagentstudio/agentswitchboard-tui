@@ -17,6 +17,7 @@ pub struct Desktop {
     pub dispatched: RefCell<Vec<String>>,
     pub opened: RefCell<Option<String>>,
     pub composer: RefCell<Option<String>>,
+    pub notices: RefCell<Vec<String>>,
     pub fetches: RefCell<Option<Vec<Fetch>>>,
     pub edits: RefCell<Vec<String>>,
     pub toasts: RefCell<Option<Vec<Toast>>>,
@@ -54,8 +55,8 @@ impl Host for Desktop {
             .expect("unexpected toast")
             .push(toast);
     }
-    fn attention(&self, _: Attention) {
-        panic!("attention")
+    fn attention(&self, attention: Attention) {
+        self.notices.borrow_mut().push(attention.message);
     }
     fn open_route(&self, _: &str) {
         panic!("open route")

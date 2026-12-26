@@ -49,14 +49,8 @@ pub(crate) enum Route<'a> {
     Prompt(&'a str),
     Inbox(&'a str),
     Action(&'a str, ActionRoute<'a>),
-    Approvals {
-        form: bool,
-    },
-    Decision {
-        session: &'a str,
-        request: &'a str,
-        form: bool,
-    },
+    Approvals { form: bool },
+    FormAnswer { session: &'a str, request: &'a str },
     Events,
     Static(Response),
 }
@@ -163,22 +157,13 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
             409,
             json!({"_tag":"NamedTurnRequired","message":"Use Switchboard interrupt to stop a named turn","error":"Use Switchboard interrupt to stop a named turn"}),
         )),
-        (
-            "POST",
-            [
-                "",
-                "api",
-                "session",
-                session,
-                kind @ ("permission" | "form"),
-                request,
-                "reply",
-            ],
-        ) => Route::Decision {
-            session,
-            request,
-            form: *kind == "form",
-        },
+        ("POST", ["", "api", "session", session, "form", request, "reply"]) => {
+            Route::FormAnswer { session, request }
+        }
+        ("POST", ["", "api", "session", _, "permission", _, "reply"]) => Route::Static(refusal(
+            409,
+            "decide this request in the approval dialog (F7)",
+        )),
         ("GET", ["", "api", "event"]) => Route::Events,
         ("GET", ["", "api", "form"]) => Route::Approvals { form: true },
         ("GET", ["", "api", "permission", "request"]) => Route::Approvals { form: false },

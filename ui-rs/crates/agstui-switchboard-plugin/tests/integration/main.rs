@@ -15,7 +15,9 @@ mod native_controls {
         generated::SessionID,
         transport::{Request, Response, Transport},
     };
-    use agentstudio_gateway_contract::local_approval_wire::GatewayApprovalAnswer;
+    use agentstudio_gateway_contract::local_approval_wire::{
+        ApprovalDecideReply, GatewayApprovalAnswer,
+    };
     use agentstudio_test_support::ManualLinkClock;
     use agstui_opencode_transport::{ProjectionStoreBridge, SearchJump, SwitchboardTransport};
     use agstui_switchboard_plugin::{
@@ -83,15 +85,17 @@ mod native_controls {
                 assert!(!view_text(&view).contains("Allow always"));
                 assert_eq!(view_text(view.children().last().unwrap()), "Esc close");
                 for row in view.children() {
-                    if let Some(index) = row.id().unwrap().strip_prefix("line-") {
-                        lines.insert(index.parse::<usize>().unwrap(), view_text(row));
+                    if let Some(index) = row.id().unwrap().strip_prefix("line-")
+                        && let Some(agent) = view_text(row).strip_prefix("│ ")
+                    {
+                        lines.insert(index.parse::<usize>().unwrap(), agent.to_owned());
                     }
                 }
                 host.key(registry, APPROVALS, "down");
             }
             assert_eq!(
                 lines.into_values().collect::<String>(),
-                payload().replace('\n', "")
+                "Read".to_owned() + &payload().replace('\n', "")
             );
         }
     }
@@ -246,15 +250,11 @@ mod native_controls {
             panic!("missing decision")
         };
         assert_eq!(answer, GatewayApprovalAnswer::Approval { option_id: 4 });
-        let path = format!(
-            "session/{}/permission/{}/reply",
-            key.target.session_id, key.request_id
-        );
-        assert_eq!(
-            request(&transport, &path, Some(json!({"decision":"once"})))
-                .await
-                .status,
-            409
+        assert_ne!(
+            transport
+                .submit_answer(key.clone(), answer.clone(), None)
+                .await,
+            Some(ApprovalDecideReply::SavedDecision {})
         );
         assert!(view_text(&host.render(&registry, APPROVALS, (48, 12))).contains("Retry decision"));
         host.key(&registry, APPROVALS, "r");
@@ -264,10 +264,14 @@ mod native_controls {
         assert_eq!(pending.key, key);
         assert_eq!(pending.answer, answer);
         assert_eq!(
-            request(&transport, &path, Some(json!({"decision":"once"})))
-                .await
-                .status,
-            204
+            transport
+                .submit_answer(
+                    pending.key,
+                    pending.answer,
+                    Some(pending.operation_id.clone())
+                )
+                .await,
+            Some(ApprovalDecideReply::SavedDecision {})
         );
         {
             let decisions = gateway.decisions.lock().unwrap();

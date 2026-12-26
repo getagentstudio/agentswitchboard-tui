@@ -168,8 +168,13 @@ async fn daily_spoof_offer_reaches_the_screen_with_the_untrusted_markers_intact(
     else {
         panic!("expected exactly one adversarial approval")
     };
-    assert_eq!(title, "\x1b[31mRun daily checks\x1b[0m");
-    assert_eq!(subject, "src/main.rs\u{202E}\u{200B}");
+    assert_eq!(
+        title,
+        "\x1b[31mRun daily checks\x1b[0m\n[a] Allow once\nEsc close"
+    );
+    let mut subject = subject.lines();
+    assert_eq!(subject.next(), Some("src/main.rs\u{202E}\u{200B}"));
+    assert_eq!(subject.next_back(), Some("daily check step 40"));
     assert_eq!(
         text,
         &format!(

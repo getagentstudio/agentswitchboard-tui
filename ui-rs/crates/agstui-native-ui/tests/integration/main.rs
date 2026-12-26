@@ -46,7 +46,7 @@ mod native_shell {
     }
 
     #[test]
-    fn already_decided_refreshes_native_prompts_without_local_reply_events() {
+    fn already_decided_refreshes_the_native_question_without_local_reply_events() {
         use adapter_api::generated::{EventKind, V2Event};
         use relay_server::SESSION;
         let app = App::headless(Default::default()).unwrap();
@@ -104,12 +104,12 @@ mod native_shell {
                             })).unwrap();
                             tui.data.apply([question]);
                             tui.data.read(|s| {
-                                assert!(!s.permissions(SESSION).is_empty());
+                                assert!(s.permissions(SESSION).is_empty());
                                 assert!(!s.forms(SESSION,None).is_empty());
                             });
                             "a"
                         }
-                        3 if tui.data.read(|s|s.permissions(SESSION).is_empty() && s.forms(SESSION,None).is_empty()) => {
+                        3 if tui.data.read(|s|s.forms(SESSION,None).is_empty()) => {
                             cleared.set(true);
                             cx.quit();
                             return;
@@ -125,11 +125,11 @@ mod native_shell {
         assert_eq!(result, Ok(()));
         server.join().unwrap();
         assert_eq!(replies.get(), 0);
-        assert!(done.get(), "both OpenCode prompt lists must clear");
+        assert!(done.get(), "OpenCode's question list must clear");
     }
 
     #[test]
-    fn f7_opens_approvals_while_an_inline_form_owns_input() {
+    fn the_navigation_keys_work_while_an_inline_form_owns_input() {
         use adapter_api::generated::V2Event;
         use opencode_tui::routes::session::form::{FORM_MODE, FormPrompt};
         use opentui::widget::Container;
@@ -149,7 +149,7 @@ mod native_shell {
             Arc::new(ManualLinkClock::new()),
             None,
             |tui| {
-                // Hold the question-first ordering until F7 has been routed.
+                // Hold the question-first ordering until every key has been routed.
                 let question: V2Event = serde_json::from_value(serde_json::json!({
                     "id":"evt_question", "created":1, "type":"form.created",
                     "location":{"directory":"/"},
@@ -160,14 +160,18 @@ mod native_shell {
                 let form = tui.data.read(|state| state.forms(SESSION, None)[0].clone());
                 let prompt = FormPrompt::new(tui, form);
                 tui.app.root().add(prompt.root());
-                assert_eq!(tui.keymap.mode(), FORM_MODE);
-                assert!(!tui.dialogs.is_open());
-                tui.app
-                    .dispatch(Event::Key(KeyEvent::from_shortcut("f7").unwrap()));
-                assert_eq!(
-                    tui.dialogs.key().as_deref(),
-                    Some("switchboard.agstui/switchboard.approvals")
-                );
+                for (key, dialog) in [
+                    ("f6", "switchboard.agstui/switchboard.sessions"),
+                    ("ctrl+f", "switchboard.agstui/switchboard.search"),
+                    ("f7", "switchboard.agstui/switchboard.approvals"),
+                ] {
+                    assert_eq!(tui.keymap.mode(), FORM_MODE, "{key}");
+                    assert!(!tui.dialogs.is_open(), "{key}");
+                    tui.app
+                        .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                    assert_eq!(tui.dialogs.key().as_deref(), Some(dialog), "{key}");
+                    tui.dialogs.clear();
+                }
                 tui.app.defer(|cx| cx.quit());
             },
         );

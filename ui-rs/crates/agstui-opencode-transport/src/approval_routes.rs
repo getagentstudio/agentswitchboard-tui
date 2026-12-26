@@ -1,16 +1,13 @@
 use crate::{
     SwitchboardTransport,
-    approval_forms::{answer, describe},
+    approval_forms::{form_answer, question_form},
     command_routes::PendingEffect,
     opencode_route_table::{json_response, refusal},
     opencode_transport::{Reply, Screen},
 };
-use adapter_api::generated::{
-    FormCancelledData, FormRepliedData, PermissionRepliedData, PermissionReply,
-};
+use adapter_api::generated::{FormCancelledData, FormRepliedData};
 use agentstudio_gateway_contract::local_approval_wire::{
-    ApprovalDecideReply, GatewayApprovalAnswer, GatewayOptionEffect, GatewayQuestionAnswer,
-    GatewayWaitingApproval,
+    ApprovalDecideReply, GatewayApprovalAnswer, GatewayQuestionAnswer, GatewayWaitingApproval,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agstui_driving_core::{
@@ -51,62 +48,59 @@ fn fresh_approval_items<'a>(
         .ok_or_else(|| refusal(409, "refresh approvals"))
 }
 
-fn plugin_decision_event(
-    session: &str,
-    offer: &GatewayWaitingApproval,
-    answer: &GatewayApprovalAnswer,
-) -> Option<(&'static str, Value)> {
+/// Whether the request still offers what the answer picks.
+fn answer_offered(offer: &GatewayWaitingApproval, answer: &GatewayApprovalAnswer) -> bool {
     match (offer, answer) {
         (
             GatewayWaitingApproval::ProviderApproval { options, .. },
             GatewayApprovalAnswer::Approval { option_id },
-        ) if (1..=16).contains(option_id) => {
-            let mut matching = options.iter().filter(|option| option.id == *option_id);
-            let option = matching.next()?;
-            if matching.next().is_some() {
-                return None;
-            }
-            let reply = match option.effect {
-                GatewayOptionEffect::Allow if option.allow_always => PermissionReply::Always,
-                GatewayOptionEffect::Allow => PermissionReply::Once,
-                GatewayOptionEffect::Decline | GatewayOptionEffect::Abort => {
-                    PermissionReply::Reject
-                }
-            };
-            Some((
-                "permission.replied",
-                json!(PermissionRepliedData {
-                    session_id: session.into(),
-                    request_id: offer.request_id().into(),
-                    reply,
-                }),
-            ))
+        ) => {
+            (1..=16).contains(option_id)
+                && options
+                    .iter()
+                    .filter(|option| option.id == *option_id)
+                    .count()
+                    == 1
         }
         (
             GatewayWaitingApproval::ProviderQuestion { .. },
-            GatewayApprovalAnswer::Question { answer },
-        ) => Some(match answer {
-            GatewayQuestionAnswer::Answered { .. } => (
-                "form.replied",
-                json!(FormRepliedData {
-                    id: offer.request_id().into(),
-                    session_id: session.to_owned(),
-                    answer: Default::default(),
-                }),
-            ),
-            GatewayQuestionAnswer::Declined {} => (
-                "form.cancelled",
-                json!(FormCancelledData {
-                    id: offer.request_id().into(),
-                    session_id: session.to_owned(),
-                }),
-            ),
-        }),
-        _ => None,
+            GatewayApprovalAnswer::Question { .. },
+        ) => true,
+        _ => false,
     }
 }
 
+/// What tells OpenCode that a question it shows as a form was settled in the approval dialog.
+fn settled_form_event(
+    session: &str,
+    request: &str,
+    answer: &GatewayApprovalAnswer,
+) -> Option<(&'static str, Value)> {
+    let GatewayApprovalAnswer::Question { answer } = answer else {
+        return None;
+    };
+    Some(match answer {
+        GatewayQuestionAnswer::Answered { .. } => (
+            "form.replied",
+            json!(FormRepliedData {
+                id: request.into(),
+                session_id: session.to_owned(),
+                answer: Default::default(),
+            }),
+        ),
+        GatewayQuestionAnswer::Declined {} => (
+            "form.cancelled",
+            json!(FormCancelledData {
+                id: request.into(),
+                session_id: session.to_owned(),
+            }),
+        ),
+    })
+}
+
 impl SwitchboardTransport {
+    /// Reads the waiting requests again for the approval dialog, and with `form` also gives OpenCode the
+    /// questions to show as forms. Approvals are only for the dialog, so without `form` the rows are empty.
     pub(crate) async fn approvals(&self, form: bool) -> Reply {
         // A queued read belongs to the original focus, even across a detach and reopen.
         let revision = self.lock().focus_revision.clone();
@@ -184,14 +178,12 @@ impl SwitchboardTransport {
                 if *current != generation {
                     return Err(refusal(409, "superseded refresh"));
                 }
-                for item in items {
-                    let (is_form, row) = describe(&target.session_id, item);
-                    if is_form == form {
-                        if form {
-                            self.emit("form.created", json!({"form":row}))
-                        } else {
-                            self.emit("permission.asked", row.clone())
-                        }
+                if form {
+                    for row in items
+                        .iter()
+                        .filter_map(|item| question_form(&target.session_id, item))
+                    {
+                        self.emit("form.created", json!({"form":row}));
                         data.push(row);
                     }
                 }
@@ -204,13 +196,7 @@ impl SwitchboardTransport {
         ))
     }
 
-    pub(crate) async fn decide(
-        &self,
-        session: &str,
-        request: &str,
-        form: bool,
-        body: &[u8],
-    ) -> Reply {
+    pub(crate) async fn answer_form(&self, session: &str, request: &str, body: &[u8]) -> Reply {
         let input: Value =
             serde_json::from_slice(body).map_err(|_| refusal(400, "invalid answer"))?;
         let effect = {
@@ -229,7 +215,7 @@ impl SwitchboardTransport {
                 return Err(refusal(409, "ambiguous approval request"));
             }
             let answer =
-                answer(item, form, &input).ok_or_else(|| refusal(400, "answer not offered"))?;
+                form_answer(item, &input).ok_or_else(|| refusal(400, "answer not offered"))?;
             let key = DecisionKey {
                 target: target.clone(),
                 request_id: request.into(),
@@ -250,17 +236,10 @@ impl SwitchboardTransport {
         if !matches!(reply, ApprovalDecideReply::SavedDecision {}) {
             return Err(refusal(409, "decision not saved"));
         }
-        if form {
-            self.emit(
-                "form.replied",
-                json!({"id":request,"sessionID":session,"answer":input.get("answer")}),
-            );
-        } else {
-            self.emit(
-                "permission.replied",
-                json!({"requestID":request,"sessionID":session,"reply":input.get("decision")}),
-            );
-        }
+        self.emit(
+            "form.replied",
+            json!({"id":request,"sessionID":session,"answer":input.get("answer")}),
+        );
         Ok(json_response(204, Value::Null))
     }
 
@@ -270,7 +249,7 @@ impl SwitchboardTransport {
         answer: GatewayApprovalAnswer,
         retry: Option<String>,
     ) -> Option<ApprovalDecideReply> {
-        let (effect, (kind, data)) = {
+        let (effect, settled_form) = {
             let mut state = self.lock();
             if state.focused.as_ref() != Some(&key.target) {
                 return None;
@@ -283,7 +262,10 @@ impl SwitchboardTransport {
             if matching.next().is_some() {
                 return None;
             }
-            let event = plugin_decision_event(&key.target.session_id, offer, &answer)?;
+            if !answer_offered(offer, &answer) {
+                return None;
+            }
+            let settled_form = settled_form_event(&key.target.session_id, &key.request_id, &answer);
             let operation_id = match (state.core.pending_decisions().get(&key), retry) {
                 (Some(p), Some(id)) if p.operation_id == id && p.answer == answer => id,
                 (None, None) => self.fresh_id().ok()?,
@@ -298,10 +280,12 @@ impl SwitchboardTransport {
                     answer,
                 })
                 .pop();
-            (effect, event)
+            (effect, settled_form)
         };
         let reply = self.finish_decision(effect).await.ok()?;
-        if matches!(reply, ApprovalDecideReply::SavedDecision {}) {
+        if matches!(reply, ApprovalDecideReply::SavedDecision {})
+            && let Some((kind, data)) = settled_form
+        {
             self.emit(kind, data);
         }
         Some(reply)

@@ -37,3 +37,4 @@ pub mod router_sse_events;
 pub mod router_workspace_binding;
 pub mod session_log_workspace_directory;
 pub mod session_workspace_directory;
+pub mod status_output;

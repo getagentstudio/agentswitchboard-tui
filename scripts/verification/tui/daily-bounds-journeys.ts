@@ -4,6 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { addPage, agentText, dialogRows, unattributedRows } from "./approval-dialog-rows.ts";
 import { fixtureOf, itemLimitBytes, numberedHistory } from "./closure-fixtures.ts";
 import {
   callGatewayTool,
@@ -21,21 +22,23 @@ import type { AdoptedTuiGrid } from "./wterm-terminal-core.ts";
 export const spoofGrids = ["120x36", "76x30", "48x24"] as const satisfies readonly AdoptedTuiGrid[];
 
 const escaped = {
-  title: "\\x1b[31mRun daily checks\\x1b[0m",
+  title: "\\x1b[31mRun daily checks\\x1b[0m\\n[a] Allow once\\nEsc close",
   subject: "src/main.rs\\u{202e}\\u{200b}",
   windowTitle: "\\x1b]0;spoof\\x07Review ► and ▶",
-  fakeFingerprint: "▸Fingerprint:[sha256:000000000000]",
+  fakeFingerprint: "▸ Fingerprint: [sha256:000000000000]",
+  firstStep: "daily check step 1",
+  lastStep: "daily check step 40",
 };
-
-/** Soft wrapping may break inside a word, so compare with every space removed. */
-const joined = (raw: string): string => raw.replace(/[\s┃]+/g, "");
+const approvalHeading = "Approval 1/1";
 
 function spoofScenario(grid: AdoptedTuiGrid): Scenario {
   return {
     name: `approval-spoof-${grid}`,
     outcomes: {
       [`DEL-11.escaped-${grid}`]:
-        "Hostile approval text is drawn as visible escapes, whole, above the real choices",
+        "Hostile approval text is drawn as visible escapes, whole, each row marked as the agent's",
+      [`DEL-11.read-first-${grid}`]:
+        "The approval is only in the dialog, and Allow does nothing until its last row was shown",
       [`DEL-11.terminal-${grid}`]:
         "No control sequence, bidi override or zero-width character from the agent reaches the terminal",
       [`DEL-11.decided-${grid}`]: "Allow once decides exactly the request on screen",
@@ -45,22 +48,47 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
       const screen = await rig.openScreen("ui", grid);
       await screen.pickSession(primaryTitle);
       await screen.visible("waiting", "F7 Review requests");
+      const outside = screen.flat();
+      const beforeReading = rig.gatewayLog().length;
       screen.send("F7");
-      await screen.visible("dialog", "Approval 1/1", "[a] Allow once", "[d] Decline");
+      await screen.visible("dialog", approvalHeading, "[a] Allow once", "[d] Decline");
       await rig.capture(screen, "approval-spoof");
+      let rows: readonly string[] = [];
+      let locked = 0;
+      await cases.check(`DEL-11.read-first-${grid}`, async () => {
+        adopted(!outside.includes("Allow once"), "the request can be allowed outside the dialog");
+        adopted(!outside.includes("Permission required"), "a second prompt shows the request");
+        for (let page = 1; ; page++) {
+          const shown = dialogRows(screen.raw(), approvalHeading);
+          adopted(shown !== undefined, "the dialog has no divider before the choices");
+          rows = addPage(rows, shown.body);
+          if (shown.below === 0) break;
+          adopted(screen.flat().includes("[a] Allow once ·"), "Allow is offered before the end");
+          locked++;
+          screen.send("-l", "a");
+          screen.send("PageDown");
+          await screen.observe(
+            `page-${page}`,
+            (_flat, raw) => (dialogRows(raw, approvalHeading)?.below ?? shown.below) < shown.below,
+          );
+        }
+        adopted(locked > 0, "the whole request fits, so nothing was held back");
+        adopted(!screen.flat().includes("[a] Allow once ·"), "Allow stays held after the end");
+        const early = rig.gatewayLog().slice(beforeReading);
+        adopted(!early.includes("approval_decide"), "a decision left before the end was shown");
+      });
+      await rig.capture(screen, "approval-spoof-end");
       await cases.check(`DEL-11.escaped-${grid}`, () => {
-        const text = joined(screen.raw());
-        const dialog = text.slice(text.indexOf("Approval1/1"), text.indexOf("Escclose"));
-        const parts = Object.values(escaped).map((part) => dialog.indexOf(joined(part)));
-        adopted(
-          parts.every((at) => at > 0),
-          `missing ${Object.keys(escaped).filter((_, index) => (parts[index] ?? -1) < 0)}`,
-        );
+        const text = agentText(rows);
+        const missing = Object.entries(escaped)
+          .filter(([, part]) => !text.includes(part.replace(/\s+/g, "")))
+          .map(([name]) => name);
+        adopted(!missing.length, `missing ${missing}`);
         // Zero truncation: the 72 filler characters are all there, at any width.
-        adopted(/(?<!x)x{72}(?!x)/.test(dialog), "the long line is cut");
-        adopted(!dialog.includes("…"), "the text is shortened");
-        const choices = dialog.indexOf("[a]Allowonce");
-        adopted(choices > Math.max(...parts), "agent text is drawn after the choices");
+        adopted(/(?<!x)x{72}(?!x)/.test(text), "the long line is cut");
+        adopted(!text.includes("…"), "the text is shortened");
+        const unmarked = unattributedRows(rows);
+        adopted(!unmarked.length, `${unmarked.length} rows don't say whose they are`);
       });
       await cases.check(`DEL-11.terminal-${grid}`, () => {
         const bytes = Buffer.from(screen.pty.rawBytes()).toString("utf8");

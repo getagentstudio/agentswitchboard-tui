@@ -523,11 +523,9 @@ impl SwitchboardTransport {
             Route::Inbox(id) => self.inbox(id),
             Route::Action(id, action) => self.session_action(id, action, body).await,
             Route::Approvals { form } => self.approvals(form).await,
-            Route::Decision {
-                session,
-                request,
-                form,
-            } => self.decide(session, request, form, body).await,
+            Route::FormAnswer { session, request } => {
+                self.answer_form(session, request, body).await
+            }
         }
     }
 }

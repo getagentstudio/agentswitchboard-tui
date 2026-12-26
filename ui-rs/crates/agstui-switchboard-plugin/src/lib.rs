@@ -2,6 +2,7 @@
 //! Bind the handle while the host sets up its builtins. Registered callbacks
 //! retain their own handle after that scope ends.
 mod approval_dialog_surface;
+mod approval_notices;
 mod dialog_layout;
 mod driving_status_surface;
 #[cfg(test)]
@@ -35,6 +36,7 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
     handle.state().interaction().waker = setup.waker();
     session_picker_surface::register(setup, handle.clone());
     approval_dialog_surface::register(setup, handle.clone());
+    approval_notices::register(setup, handle.clone());
     search_dialog_surface::register(setup, handle.clone());
     driving_status_surface::register(setup, handle.clone());
     setup.layer(

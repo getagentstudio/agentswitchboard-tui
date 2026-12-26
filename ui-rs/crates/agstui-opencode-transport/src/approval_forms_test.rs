@@ -1,44 +1,35 @@
-use super::{Answer, answer};
+use super::{form_answer, question_form};
 use serde_json::json;
 
 #[test]
-fn reject_prefers_short_decline_then_short_abort() {
-    for (lasts, fallback, expected) in [
-        ("keptUntilChanged", false, None),
-        ("notVerified", false, None),
-        ("thisSession", true, Some(1)),
-        ("notVerified", true, Some(2)),
-        ("absent", true, Some(2)),
+fn a_question_form_shows_every_agent_text_whole_on_one_line() {
+    let raw = "# \x1b]foo\nrm -rf ~\n# \x07ok";
+    let shown = r"# \x1b]foo\nrm -rf ~\n# \x07ok";
+    let item = serde_json::from_value(json!({
+        "kind":"providerQuestion","requestId":"q","prompt":raw,
+        "fields":[{"kind":"singleChoice","fieldId":1,"label":raw,"required":true,
+            "options":[{"optionId":1,"label":raw}]}]
+    }))
+    .unwrap();
+    let form = question_form("session", &item).unwrap();
+    for value in [
+        &form["title"],
+        &form["fields"][0]["title"],
+        &form["fields"][0]["options"][0]["label"],
     ] {
-        let mut options =
-            vec![json!({"id":1,"effect":"decline","label":"No","lasts":lasts,"allowAlways":false})];
-        if lasts == "absent" {
-            options.clear();
-        }
-        if fallback {
-            options.push(json!({"id":2,"effect":"abort","label":"Stop","lasts":"thisTurn","allowAlways":false}));
-        }
-        let item = serde_json::from_value(
-            json!({"kind":"providerApproval","requestId":"r","title":"Read","options":options}),
-        )
-        .unwrap();
-        assert_eq!(
-            answer(&item, false, &json!({"decision":"reject"})),
-            expected.map(|option_id| Answer::Approval { option_id })
-        );
+        assert_eq!(value, shown);
     }
 }
 
 #[test]
-fn bridge_fields_show_the_entire_command_on_one_line() {
-    let raw = "# \x1b]foo\nrm -rf ~\n# \x07ok";
-    let item = serde_json::from_value(
-        json!({"kind":"providerApproval","requestId":"r","title":raw,"subject":raw,"options":[]}),
-    )
+fn an_approval_has_no_form_and_takes_no_form_answer() {
+    let item = serde_json::from_value(json!({
+        "kind":"providerApproval","requestId":"r","title":"bash","subject":"make deploy",
+        "options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]
+    }))
     .unwrap();
-    let (_, row) = super::describe("session", &item);
-    for value in [&row["action"], &row["resources"][0]] {
-        assert_eq!(value, r"# \x1b]foo\nrm -rf ~\n# \x07ok");
-        assert!(!value.as_str().unwrap().contains(['\n', '\x1b']));
+    assert_eq!(question_form("session", &item), None);
+    for input in [json!({"answer":{}}), json!({"decision":"once"})] {
+        assert_eq!(form_answer(&item, &input), None);
     }
 }

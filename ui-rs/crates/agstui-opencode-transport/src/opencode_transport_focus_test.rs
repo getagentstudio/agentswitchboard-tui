@@ -1,5 +1,5 @@
 use super::{Arc, Backend, Ordering, event, get, open, send, setup, setup_with_backend};
-use adapter_api::generated::{PermissionReply, V2Event};
+use adapter_api::generated::V2Event;
 use agentstudio_gateway_contract::local_approval_wire::{
     ApprovalDecideReply, GatewayApprovalAnswer, GatewayFieldAnswer, GatewayFieldValue,
     GatewayQuestionAnswer,
@@ -361,15 +361,11 @@ async fn lagged_listener_keeps_the_same_gateway_observation() {
     assert_eq!(list["data"].as_array().unwrap().len(), 70);
     get(&transport, "permission/request").await;
     let lag = event(&mut events, "switchboard.events.lagged").await;
-    assert_eq!(lag["data"]["skipped"], 7);
-    for index in 7..70 {
+    assert_eq!(lag["data"]["skipped"], 6);
+    for index in 6..70 {
         let created = event(&mut events, "session.created").await;
         assert_eq!(created["data"]["sessionID"], format!("ses_{index}"));
     }
-    assert_eq!(
-        event(&mut events, "permission.asked").await["data"]["id"],
-        "per_demo"
-    );
 
     // Only the original observation owns this receiver. A reconnect cannot pass.
     updates.try_send(turn(2)).unwrap();
@@ -524,19 +520,12 @@ fn release_name_answer() -> GatewayQuestionAnswer {
 }
 
 #[tokio::test]
-async fn plugin_decisions_clear_the_matching_opencode_permission_and_form() {
+async fn plugin_decisions_clear_only_the_matching_opencode_form() {
     let events =
         plugin_decision_events(ApprovalDecideReply::SavedDecision {}, release_name_answer()).await;
-    let [
-        V2Event::PermissionReplied(permission),
-        V2Event::FormReplied(form),
-    ] = events.as_slice()
-    else {
-        panic!("expected permission and form replies, got {events:?}");
+    let [V2Event::FormReplied(form)] = events.as_slice() else {
+        panic!("expected one form reply, got {events:?}");
     };
-    assert_eq!(permission.data.session_id.as_str(), "ses_demo");
-    assert_eq!(permission.data.request_id.as_str(), "per_demo");
-    assert_eq!(permission.data.reply, PermissionReply::Once);
     assert_eq!(form.data.session_id, "ses_demo");
     assert_eq!(form.data.id.as_str(), "frm_demo");
     assert!(form.data.answer.is_empty());
@@ -560,7 +549,7 @@ async fn declining_a_question_cancels_the_matching_opencode_form() {
         GatewayQuestionAnswer::Declined {},
     )
     .await;
-    let [V2Event::PermissionReplied(_), V2Event::FormCancelled(form)] = events.as_slice() else {
+    let [V2Event::FormCancelled(form)] = events.as_slice() else {
         panic!("expected form cancellation, got {events:?}");
     };
     assert_eq!(form.data.session_id, "ses_demo");

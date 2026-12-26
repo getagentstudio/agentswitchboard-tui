@@ -90,8 +90,8 @@ fn mount_with_transport(
 }
 
 // A plugin's global key layer is limited to base mode. The inline question
-// can own input before a permission arrives, or for the whole request.
-fn bind_form_approvals(tui: &Tui) -> Disposer {
+// can own input for as long as it waits, so the keys that leave it are bound there too.
+fn bind_form_navigation(tui: &Tui) -> Disposer {
     let weak = tui.weak();
     tui.keymap.keymap().register_layer(
         Layer::new()
@@ -99,7 +99,9 @@ fn bind_form_approvals(tui: &Tui) -> Disposer {
                 weak.upgrade()
                     .is_some_and(|tui| !tui.dialogs.is_open() && tui.keymap.mode() == FORM_MODE)
             }))
-            .binding(Binding::new("f7").cmd("switchboard.approvals")),
+            .binding(Binding::new("f6").cmd("switchboard.sessions"))
+            .binding(Binding::new("f7").cmd("switchboard.approvals"))
+            .binding(Binding::new("ctrl+f").cmd("switchboard.search")),
     )
 }
 
@@ -147,7 +149,7 @@ pub(crate) fn run_shell(
         let tui = mount_switchboard_shell(app, transport.clone(), route)?;
         // Before the terminal starts: OpenTUI sends the kept report once it has the terminal.
         resume.sync(app, &tui.route());
-        let _form_approvals = bind_form_approvals(&tui);
+        let _form_navigation = bind_form_navigation(&tui);
         let _bare_side_chat = bind_bare_side_chat(&tui);
         let _route = desktop_actions::watch_session_route(
             &tui,

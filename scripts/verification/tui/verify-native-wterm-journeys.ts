@@ -270,7 +270,8 @@ class NativeJourney {
   }
 
   async approvals(): Promise<void> {
-    await this.visible("requests", "F7 Review requests", "Permission required");
+    const waiting = await this.visible("requests", "F7 Review requests");
+    assert(!waiting.includes("Permission required"), "a second prompt shows the approval");
     this.send("F7");
     const first = await this.visible(
       "first",

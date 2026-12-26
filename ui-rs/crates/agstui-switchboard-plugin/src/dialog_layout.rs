@@ -8,6 +8,8 @@ use opencode_plugin_abi::{
 // OpenCode owns Escape for Place::Dialog and delivers Event::Closed.
 pub const NAVIGATION: &[&str] = &["up", "down", "j", "k", "pageup", "pagedown", "home", "end"];
 
+const AGENT_BAR: &str = "│ ";
+
 pub fn layer(scope: LayerScope, keys: &[&str]) -> Layer {
     let mut layer = Layer::default();
     layer.scope = scope;
@@ -73,6 +75,28 @@ impl<'a> Grid<'a> {
 
     pub fn wrap_literal(self, text: &str) -> Vec<String> {
         self.wrap_sanitized(SanitizedText::escape_controls(text))
+    }
+
+    /// Text an agent wrote, whole, each row behind a bar. Rows without the bar are Switchboard's own.
+    pub fn agent_text(self, text: &str) -> Vec<String> {
+        let width = self.width.saturating_sub(AGENT_BAR.chars().count());
+        let mut rows = Self { width, ..self }.wrap_literal(text);
+        for row in &mut rows {
+            row.insert_str(0, AGENT_BAR);
+        }
+        rows
+    }
+
+    /// The line between what an agent wrote and Switchboard's controls. It says how much is still below.
+    pub fn divider(self, rows_below: usize) -> String {
+        let mut line = if rows_below == 0 {
+            String::new()
+        } else {
+            format!("── ↓ {rows_below} more below ")
+        };
+        let drawn = line.chars().count();
+        line.extend(std::iter::repeat_n('─', self.width.saturating_sub(drawn)));
+        line
     }
 
     fn wrap_sanitized(self, safe: SanitizedText) -> Vec<String> {

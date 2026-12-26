@@ -1,8 +1,6 @@
 use agentstudio_gateway_contract::local_approval_wire::{
-    GatewayApprovalAnswer as Answer, GatewayApprovalOption, GatewayChoiceOption,
-    GatewayFieldAnswer, GatewayFieldValue, GatewayOptionEffect as Effect,
-    GatewayOptionLifetime as Lifetime, GatewayQuestionAnswer, GatewayQuestionField as Field,
-    GatewayWaitingApproval as Offer,
+    GatewayApprovalAnswer as Answer, GatewayChoiceOption, GatewayFieldAnswer, GatewayFieldValue,
+    GatewayQuestionAnswer, GatewayQuestionField as Field, GatewayWaitingApproval as Offer,
 };
 use agstui_projection::SanitizedText;
 use serde_json::{Value, json};
@@ -75,34 +73,20 @@ fn form_field(field: &Field) -> Value {
     }
     value
 }
-pub(crate) fn describe(session: &str, item: &Offer) -> (bool, Value) {
-    match item {
-        Offer::ProviderApproval {
-            request_id,
-            title,
-            subject,
-            options,
-            ..
-        } => {
-            let resources = subject.iter().map(|s| safe(s)).collect::<Vec<_>>();
-            let mut row = json!({"id":request_id,"sessionID":session,"action":safe(title),"resources":resources});
-            if options.iter().any(|o| {
-                o.effect == Effect::Allow && o.allow_always && o.lasts == Lifetime::KeptUntilChanged
-            }) && let Some(obj) = row.as_object_mut()
-            {
-                obj.insert("save".into(), json!(resources));
-            }
-            (false, row)
-        }
-        Offer::ProviderQuestion {
-            request_id,
-            prompt,
-            fields,
-        } => (
-            true,
-            json!({"id":request_id,"sessionID":session,"title":safe(prompt),"fields":fields.iter().map(form_field).collect::<Vec<_>>()}),
-        ),
-    }
+/// The OpenCode form for a question. An approval has none: OpenCode's prompt words a request by its
+/// action name, so only the approval dialog can show the whole request before a choice.
+pub(crate) fn question_form(session: &str, item: &Offer) -> Option<Value> {
+    let Offer::ProviderQuestion {
+        request_id,
+        prompt,
+        fields,
+    } = item
+    else {
+        return None;
+    };
+    Some(
+        json!({"id":request_id,"sessionID":session,"title":safe(prompt),"fields":fields.iter().map(form_field).collect::<Vec<_>>()}),
+    )
 }
 
 fn choice(value: &Value, options: &[GatewayChoiceOption]) -> Option<u8> {
@@ -142,65 +126,26 @@ fn field_value(field: &Field, value: &Value) -> Option<GatewayFieldValue> {
         }
     })
 }
-pub(crate) fn answer(item: &Offer, form: bool, input: &Value) -> Option<Answer> {
-    match (item, form) {
-        (Offer::ProviderApproval { options, .. }, false) => {
-            let decision = input.get("decision")?.as_str()?;
-            let short = |o: &GatewayApprovalOption| {
-                matches!(
-                    o.lasts,
-                    Lifetime::ThisRequest | Lifetime::ThisTurn | Lifetime::ThisSession
-                )
-            };
-            let refusal = if options
-                .iter()
-                .any(|o| o.effect == Effect::Decline && short(o))
-            {
-                Effect::Decline
-            } else {
-                Effect::Abort
-            };
-            let mut matches = options.iter().filter(|o| match decision {
-                "once" => {
-                    o.effect == Effect::Allow && o.lasts == Lifetime::ThisRequest && !o.allow_always
-                }
-                "always" => {
-                    o.effect == Effect::Allow
-                        && o.allow_always
-                        && o.lasts == Lifetime::KeptUntilChanged
-                }
-                "reject" => o.effect == refusal && short(o),
-                _ => false,
+pub(crate) fn form_answer(item: &Offer, input: &Value) -> Option<Answer> {
+    let Offer::ProviderQuestion { fields, .. } = item else {
+        return None;
+    };
+    let values = input.get("answer")?.as_object()?;
+    let mut answers = Vec::new();
+    for field in fields {
+        let (field_id, _, required) = field_info(field);
+        if let Some(v) = values.get(&field_id.to_string()) {
+            answers.push(GatewayFieldAnswer {
+                field_id,
+                value: field_value(field, v)?,
             });
-            let option_id = matches.next()?.id;
-            ((1..=16).contains(&option_id)
-                && options.iter().filter(|o| o.id == option_id).count() == 1
-                && matches.next().is_none())
-            .then_some(Answer::Approval { option_id })
+        } else if required {
+            return None;
         }
-        (Offer::ProviderQuestion { fields, .. }, true) => {
-            let values = input.get("answer")?.as_object()?;
-            let mut answers = Vec::new();
-            for field in fields {
-                let (field_id, _, required) = field_info(field);
-                if let Some(v) = values.get(&field_id.to_string()) {
-                    answers.push(GatewayFieldAnswer {
-                        field_id,
-                        value: field_value(field, v)?,
-                    });
-                } else if required {
-                    return None;
-                }
-            }
-            if answers.len() != values.len() {
-                return None;
-            }
-            Some(Answer::Question {
-                answer: GatewayQuestionAnswer::Answered { fields: answers },
-            })
-        }
-        _ => None,
     }
+    (answers.len() == values.len()).then_some(Answer::Question {
+        answer: GatewayQuestionAnswer::Answered { fields: answers },
+    })
 }
 
 #[cfg(test)]

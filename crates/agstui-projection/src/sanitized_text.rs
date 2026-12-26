@@ -48,8 +48,8 @@ impl SanitizedText {
         Self::escape_with(raw, true)
     }
 
-    /// For single-line bridge fields (`approval_forms.rs`), also escapes `\n` and `\t`
-    /// so single-line truncation in OpenCode's native prompt cannot hide later lines.
+    /// For text shown on one line, such as a title or a form field: also escapes `\n` and `\t`, so that
+    /// everything in it stays visible.
     pub fn escape_controls_single_line(raw: &str) -> Self {
         Self::escape_with(raw, false)
     }

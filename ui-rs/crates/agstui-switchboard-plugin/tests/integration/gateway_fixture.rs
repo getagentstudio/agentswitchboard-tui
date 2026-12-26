@@ -133,7 +133,7 @@ impl GatewayBackendPort for Gateway {
     ) -> BoxFuture<'_, Result<SessionApprovalsReply, BackendError>> {
         Box::pin(async move {
             assert_eq!(args.target, target());
-            let items = json!([{"kind":"providerApproval","title":payload(),"requestId":"per_demo","options":[{"id":4,"label":"Once","effect":"allow","lasts":"thisRequest","allowAlways":false}]}]);
+            let items = json!([{"kind":"providerApproval","title":"Read","subject":payload(),"requestId":"per_demo","options":[{"id":4,"label":"Once","effect":"allow","lasts":"thisRequest","allowAlways":false}]}]);
             Ok(SessionApprovalsReply::Ready {
                 items: serde_json::from_value(items).unwrap(),
             })

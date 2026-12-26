@@ -114,11 +114,11 @@ fn log_refusal(event: Event) {
         Event::UpgradeRefused429 { .. } => 429,
         Event::UpgradeRefusedOther { status } => status,
         _ => {
-            eprintln!("daemon-central-authority-lost reason=transport-or-timeout");
+            crate::status_line!("daemon-central-authority-lost reason=transport-or-timeout");
             return;
         }
     };
-    eprintln!("daemon-central-authority-lost reason=upgrade-refused-{status}");
+    crate::status_line!("daemon-central-authority-lost reason=upgrade-refused-{status}");
 }
 
 struct PersonAuthorityDialer<P> {
@@ -143,7 +143,7 @@ async fn wait_backoff(
             update = updates.changed() => match update {
                 Err(_) => return Event::ProviderClosed,
                 Ok(()) if !server_cooldown => return Event::ProviderUpdated,
-                Ok(()) => eprintln!("daemon-reload-skipped reason=person-authority-cooldown"),
+                Ok(()) => crate::status_line!("daemon-reload-skipped reason=person-authority-cooldown"),
             }
         }
     }
@@ -155,7 +155,7 @@ impl<P: PersonUpgradeCredentialProvider> PersonAuthorityDialer<P> {
         outcome: crate::person_authority_settings::UpgradeAttemptOutcome,
     ) -> Event {
         #[cfg(feature = "staged-bearer-file")]
-        eprintln!("daemon-central-acquire previous={outcome:?}");
+        crate::status_line!("daemon-central-acquire previous={outcome:?}");
         let reserved = self
             .provider
             .acquire(&self.settings, outcome)
@@ -169,7 +169,7 @@ impl<P: PersonUpgradeCredentialProvider> PersonAuthorityDialer<P> {
         let credential = match reserved {
             Ok(c) => c,
             Err(error) => {
-                eprintln!("daemon-central-credential reason={error}");
+                crate::status_line!("daemon-central-credential reason={error}");
                 return credential_event(error);
             }
         };
@@ -203,7 +203,7 @@ impl<P: PersonUpgradeCredentialProvider> PersonAuthorityDialer<P> {
                         let actions = self.plan.step(Event::ReadyReached {
                             now_ms: clock.now().as_millis(),
                         });
-                        eprintln!("daemon-central-authority-ready sync={sync}");
+                        crate::status_line!("daemon-central-authority-ready sync={sync}");
                         if let [Action::ScheduleStabilityTimer { epoch, delay_ms }] =
                             actions.as_slice()
                         {
@@ -222,12 +222,12 @@ impl<P: PersonUpgradeCredentialProvider> PersonAuthorityDialer<P> {
         let event = session_event(&loss);
         match loss {
             LinkLoss::Violation(FeedViolation::Refused(reason)) => {
-                eprintln!("daemon-central-authority-lost reason={reason}")
+                crate::status_line!("daemon-central-authority-lost reason={reason}")
             }
             LinkLoss::Violation(_) => {
-                eprintln!("daemon-central-authority-lost reason=feed-violation")
+                crate::status_line!("daemon-central-authority-lost reason=feed-violation")
             }
-            _ => eprintln!("daemon-central-authority-lost reason={loss}"),
+            _ => crate::status_line!("daemon-central-authority-lost reason={loss}"),
         }
         event
     }
@@ -289,7 +289,7 @@ pub async fn run_person_authority_link(
 ) {
     let Some(seed) = random_seed() else {
         fail_closed(&authority);
-        eprintln!("daemon-central-authority-lost reason=entropy-unavailable");
+        crate::status_line!("daemon-central-authority-lost reason=entropy-unavailable");
         return;
     };
     PersonAuthorityDialer {
