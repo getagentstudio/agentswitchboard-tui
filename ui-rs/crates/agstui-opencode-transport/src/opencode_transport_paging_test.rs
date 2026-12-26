@@ -121,7 +121,7 @@ async fn attachment_changes_and_search_retire_both_directions() {
                     SearchJump::NewestThroughHit(hit)
                 };
                 let target = t.listed("ses_demo").unwrap().0;
-                t.open_hit(&target, jump).await.unwrap();
+                jump.open(&t, &target).await.unwrap();
                 get(&t, PAGE).await;
             }
         }

@@ -181,7 +181,7 @@ async fn home_shows_the_first_page_oldest_first_and_pages_down_to_the_tail() {
         let mut reader = Reader::opened(200, 64, 60).await;
         assert_eq!(reader.first().await, Ok(true));
         assert_eq!(reader.shown(), (1..=60).collect::<Vec<_>>());
-        assert_eq!(reader.counts().answered, 4);
+        assert_eq!(reader.counts().answered, 5);
         for last in [120, 180, 200] {
             let read = reader
                 .data()
@@ -193,6 +193,50 @@ async fn home_shows_the_first_page_oldest_first_and_pages_down_to_the_tail() {
         assert!(!reader.data().state().has_newer_messages(&reader.id));
         reader.save(201);
         assert_eq!(reader.shown().last(), Some(&201));
+    })
+    .await;
+}
+
+/// Catches a walk to the first page that takes the live tail off the screen of a reader who
+/// moved on without a request, as `End` and scrolling do.
+#[tokio::test]
+async fn a_first_page_nobody_waits_for_leaves_the_live_tail_as_it_was() {
+    local(async {
+        let mut reader = Reader::opened(1000, 64, 60).await;
+        reader.pages().hold();
+        let mut read = reader
+            .data()
+            .message_window(&reader.id, Window::First, None);
+        reader.started_reads(&mut read, 2).await;
+        reader.data().message_window_cancel(&reader.id);
+        reader.pages().release();
+        assert!(!read.await.unwrap());
+        reader.save(970);
+        reader.save(1001);
+        assert_eq!(reader.shown(), (941..=1001).collect::<Vec<_>>());
+        assert_eq!(
+            reader.transport.with_projection(|p| p.newer_trimmed()),
+            Some(false)
+        );
+        reader.older().await.unwrap();
+        assert_eq!(reader.shown(), (882..=1001).collect::<Vec<_>>());
+    })
+    .await;
+}
+
+/// Catches a change to a message on the first page that never reaches the screen.
+#[tokio::test]
+async fn the_first_page_shows_changes_to_its_messages() {
+    local(async {
+        let mut reader = Reader::opened(1000, 64, 60).await;
+        assert_eq!(reader.first().await, Ok(true));
+        for number in [1, 60, 500, 990, 1001] {
+            reader.save(number);
+        }
+        assert_eq!(reader.shown(), (1..=60).collect::<Vec<_>>());
+        let read = reader.data().message_latest(&reader.id);
+        read.await.unwrap();
+        assert_eq!(reader.shown(), (942..=1001).collect::<Vec<_>>());
     })
     .await;
 }

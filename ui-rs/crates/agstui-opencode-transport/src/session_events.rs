@@ -49,7 +49,7 @@ struct BodyKind {
     kind: String,
 }
 
-fn prior_message_row(
+pub(crate) fn prior_message_row(
     messages: &[ProjectedMessage],
     observation: &Event,
     fallback_ms: u64,
@@ -209,6 +209,8 @@ impl SwitchboardTransport {
         let Some(a) = state.attachment.as_mut() else {
             return Ok(());
         };
+        let first_page_change = a.change_first_page(&observation);
+        let was_stale = a.projection.needs_fresh_cut();
         let projection = &mut a.projection;
         let fallback_ms = a.opened_at_ms;
         let live = matches!(observation, Event::Live { .. });
@@ -230,6 +232,9 @@ impl SwitchboardTransport {
         let delta = projection
             .apply_observation(generation, observation)
             .map_err(|e| e.to_string())?;
+        if a.projection.revoked() || (!was_stale && a.projection.needs_fresh_cut()) {
+            a.forget_first_page();
+        }
         a.release_settled_page();
         let projection = &a.projection;
         let signal = ExecutionSignal::of(&delta, live, projection.running_turn_id().is_some());
@@ -264,6 +269,18 @@ impl SwitchboardTransport {
                     | ObservationDelta::QueueChanged
                     | ObservationDelta::NeedsFreshCut { .. }
             );
+        // The live window already tells the store about the messages it holds.
+        if let Some(change) = first_page_change
+            && !matches!(delta, ObservationDelta::ItemApplied { .. })
+        {
+            self.emit_message_change(
+                id,
+                &change.message,
+                Some(&change.previous),
+                false,
+                fallback_ms,
+            );
+        }
         match delta {
             ObservationDelta::QueueChanged => {}
             ObservationDelta::TitleChanged => {

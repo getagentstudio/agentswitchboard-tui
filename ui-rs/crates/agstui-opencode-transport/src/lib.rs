@@ -7,18 +7,22 @@
 
 mod approval_forms;
 mod approval_routes;
+mod attached_session;
 mod command_routes;
 mod execution_record;
 mod fd3_gateway_backend;
 mod fd3_http_client;
 mod fd3_mux_client;
 mod fd3_mux_protocol;
+mod first_page;
+mod first_window;
 mod gateway_envelope;
 mod gateway_events;
 mod missed_messages;
 mod opencode_route_table;
 mod opencode_transport;
 mod page_cursors;
+mod page_exchange;
 mod page_in_flight;
 mod page_steps;
 mod projection_pages;

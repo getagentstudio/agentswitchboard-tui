@@ -10,6 +10,7 @@ use opencode_store::Window;
 const REACH: &[&str] = &[
     "older page",
     "first page",
+    "newer page",
     "newest page again",
     "hit opened",
     "changed while loaded",
@@ -22,6 +23,7 @@ const REACH: &[&str] = &[
     "left during a read",
     "dropped during a read",
     "moved on during a read",
+    "moved on without a word",
     "returned",
     "first message reached by paging",
 ];
@@ -50,6 +52,19 @@ impl Reader {
             }
         }
         panic!("paging up never got past {oldest:?}");
+    }
+
+    /// OpenCode can read the tail again on its own after a move. Once nothing holds reads up,
+    /// each one ends.
+    async fn reads_end(&mut self) {
+        for _ in 0..1000 {
+            let counts = self.counts();
+            if counts.started == counts.answered + counts.cancelled {
+                return self.apply_events();
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("a read is still running: {:?}", self.counts());
     }
 
     async fn come_back(&mut self) {
@@ -110,10 +125,8 @@ impl Reader {
             2 => {
                 let hit = self.pages().hit(self.pages().newest());
                 let target = self.transport.listed("ses_demo").unwrap().0;
-                let mut opened = Box::pin(
-                    self.transport
-                        .open_hit(&target, SearchJump::NewestThroughHit(hit)),
-                );
+                let mut opened =
+                    Box::pin(SearchJump::NewestThroughHit(hit).open(&self.transport, &target));
                 assert!(poll!(&mut opened).is_pending());
                 assert!(!settled(&mut read).await);
                 assert_eq!(self.counts().cancelled, before.cancelled + 1);
@@ -147,13 +160,13 @@ impl Reader {
 }
 
 async fn history(case: TestCase, reach: &mut ReachTracker) {
-    let newest = number(&case, 300);
+    let newest = number(&case, 500);
     let bound = case.draw(gen_case::integers::<usize>().max_value(4));
     let page = u32::try_from(number(&case, 100)).unwrap();
     let mut reader = Reader::opened(newest, bound, page).await;
     for _ in 0..number(&case, 24) {
         let newest = reader.pages().newest();
-        match case.draw(gen_case::integers::<u8>().max_value(9)) {
+        match case.draw(gen_case::integers::<u8>().max_value(10)) {
             0 | 1 if reader.has_older() => reader.page_up(reach).await,
             0..=2 => {
                 let changed = number(&case, newest);
@@ -178,11 +191,47 @@ async fn history(case: TestCase, reach: &mut ReachTracker) {
                 assert_eq!(reader.shown().first(), Some(&1));
                 reach.mark("first page");
             }
+            10 if reader.data().state().has_newer_messages(&reader.id) => {
+                let last = reader.shown().last().copied();
+                let read = reader
+                    .data()
+                    .message_window(&reader.id, Window::Newer, None);
+                assert!(read.await.unwrap());
+                reader.reads_end().await;
+                reader.data().message_sync(&reader.id).await.unwrap();
+                reader.apply_events();
+                assert!(reader.shown().last().copied() >= last);
+                reach.mark("newer page");
+            }
+            6 if case.draw(gen_case::booleans()) => {
+                // `End` before the first page came: the store stays at the tail, or goes
+                // back to it, and tells nobody.
+                reader.pages().hold();
+                let mut read = reader
+                    .data()
+                    .message_window(&reader.id, Window::First, None);
+                let mut waiting = true;
+                for _ in 0..100 {
+                    waiting = waiting && poll!(&mut read).is_pending();
+                    tokio::task::yield_now().await;
+                }
+                if waiting {
+                    reader.data().message_window_cancel(&reader.id);
+                    reader.pages().release();
+                    assert!(!settled(&mut read).await.unwrap());
+                    reach.mark("moved on without a word");
+                }
+                reader.pages().release();
+            }
             6 => {
                 reader.data().message_latest(&reader.id).await.unwrap();
                 reader.apply_events();
-                assert_eq!(reader.shown().last(), Some(&newest));
-                reach.mark("newest page again");
+                // A window a deep hit cut short of the tail offers the way back instead.
+                let trimmed = reader.transport.with_projection(|p| p.newer_trimmed());
+                if trimmed == Some(false) {
+                    assert_eq!(reader.shown().last(), Some(&newest));
+                    reach.mark("newest page again");
+                }
             }
             7 => {
                 let target = number(&case, newest);
@@ -191,7 +240,7 @@ async fn history(case: TestCase, reach: &mut ReachTracker) {
                 reader.apply_events();
                 assert_eq!(
                     reader.shown(),
-                    (target.max(newest.saturating_sub(399))..=newest).collect::<Vec<_>>()
+                    (target..=newest.min(target + 399)).collect::<Vec<_>>()
                 );
                 reach.mark("hit opened");
             }
@@ -204,13 +253,8 @@ async fn history(case: TestCase, reach: &mut ReachTracker) {
             }
             _ => reader.interrupt_a_read(&case, reach).await,
         }
+        reader.reads_end().await;
         reader.shown();
-        let counts = reader.counts();
-        assert_eq!(
-            counts.started,
-            counts.answered + counts.cancelled,
-            "a read is still running"
-        );
     }
     let paged = reader.has_older();
     while reader.has_older() {
@@ -232,7 +276,7 @@ async fn refused_hit(case: TestCase, reach: &mut ReachTracker) {
     let hit = reader.pages().hit(newest + 1 - depth);
     reader.pages().hold();
     let transport = reader.transport.clone();
-    let mut opened = Box::pin(transport.open_hit(&target, SearchJump::NewestThroughHit(hit)));
+    let mut opened = Box::pin(SearchJump::NewestThroughHit(hit).open(&transport, &target));
     assert!(poll!(&mut opened).is_pending());
     let arrived = number(&case, 4) - 1;
     for _ in 0..arrived {

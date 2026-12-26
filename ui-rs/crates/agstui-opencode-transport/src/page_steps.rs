@@ -1,9 +1,8 @@
 //! What a page request works toward, and the next step that brings it there: an answer
 //! from the messages loaded, or one more read.
 use crate::{
-    JumpRefusal,
+    attached_session::{Attachment, window_rows},
     opencode_route_table::{json_response, refusal},
-    opencode_transport::Attachment,
     page_cursors::PageEdge,
     page_in_flight::{PagePurpose, PageRequest},
 };
@@ -26,8 +25,6 @@ pub(crate) enum PageGoal {
         token: String,
         before: DecimalPosition,
     },
-    /// The first page of the session, oldest first.
-    Oldest { limit: usize },
     /// Saved messages that a refused jump kept from the live screen.
     MissedMessages,
 }
@@ -50,13 +47,101 @@ impl PageJob {
     pub(crate) fn missed_messages() -> Self {
         Self::new(PageGoal::MissedMessages)
     }
-    fn purpose(&self) -> PagePurpose {
-        match self.goal {
-            PageGoal::Oldest { .. } => PagePurpose::Jump,
-            PageGoal::Newest | PageGoal::Before { .. } | PageGoal::MissedMessages => {
-                PagePurpose::Transcript
+
+    pub(crate) fn answer_edge(
+        &mut self,
+        a: &mut Attachment,
+        token: &str,
+        limit: usize,
+    ) -> Result<PageStep, Response> {
+        let stale = || refusal(409, "stale cursor");
+        let edge = a.cursors.edge(token).ok_or_else(stale)?;
+        let window = a
+            .first_window
+            .as_ref()
+            .map_or(&a.projection, |first| &first.messages);
+        let messages = window.messages();
+        Ok(PageStep::Ready(match edge {
+            PageEdge::LiveTail => a.live_tail_page(),
+            // OpenCode can keep a prefix across a head refresh. Only the
+            // boundary survives. Every read must use the gateway's current pin.
+            PageEdge::OlderThan(before) => {
+                a.abandon_jump();
+                self.goal = PageGoal::Before {
+                    token: token.to_owned(),
+                    before,
+                };
+                return self.next_step(a);
+            }
+            PageEdge::OlderThanAscending(before) => {
+                let end = messages.partition_point(|message| message.position < before);
+                if end == 0 {
+                    return Err(stale());
+                }
+                a.ascending_page(end.saturating_sub(limit), limit.min(end))
+            }
+            PageEdge::NewerThanAscending(after) => {
+                let start = messages.partition_point(|message| message.position <= after);
+                // The window moved past this edge, so what follows it is not known here.
+                if start == 0 {
+                    a.live_tail_page()
+                } else {
+                    a.ascending_page(start, limit)
+                }
+            }
+        }))
+    }
+
+    pub(crate) fn fresh_cut(
+        &mut self,
+        a: &mut Attachment,
+        reason: &str,
+    ) -> Result<PageStep, Response> {
+        if std::mem::replace(&mut self.fresh_cut_taken, true) {
+            return Err(refusal(409, reason));
+        }
+        let request = a.projection.refresh_newest();
+        Ok(PageStep::Read(
+            a.send_page(request, PagePurpose::Transcript),
+        ))
+    }
+
+    /// Answers from the messages loaded, or names the read that brings it closer.
+    pub(crate) fn next_step(&mut self, a: &mut Attachment) -> Result<PageStep, Response> {
+        let unpinned = "no older pin";
+        if a.projection.needs_fresh_cut() && !matches!(self.goal, PageGoal::Newest) {
+            return self.fresh_cut(a, unpinned);
+        }
+        let whole = matches!(a.projection.older(), OlderEdge::Exhausted);
+        match &self.goal {
+            PageGoal::Newest => {
+                let rows = a.rows(|_, _| true);
+                return Ok(PageStep::Ready(a.page_response(rows, None)));
+            }
+            PageGoal::MissedMessages => return Ok(PageStep::Ready(a.live_tail_page())),
+            PageGoal::Before { token, before } => {
+                let rows = a.rows(|_, message| message.position < *before);
+                if !rows.is_empty() || whole {
+                    let token = token.clone();
+                    return Ok(PageStep::Ready(a.page_response(rows, Some(&token))));
+                }
+                if self.older_reads == MAX_RESYNC_STEPS {
+                    return Err(refusal(409, "stale cursor"));
+                }
             }
         }
+        self.older_reads += 1;
+        if let Some(request) = a.projection.request_older() {
+            return Ok(PageStep::Read(
+                a.send_page(request, PagePurpose::Transcript),
+            ));
+        }
+        if a.projection.in_flight().is_some()
+            || matches!(a.projection.older(), OlderEdge::BlockedTooLarge { .. })
+        {
+            return Err(refusal(409, unpinned));
+        }
+        self.fresh_cut(a, unpinned)
     }
 }
 
@@ -81,10 +166,11 @@ impl Attachment {
             self.cursors
                 .issue(format!("latest-{value}"), PageEdge::LiveTail)
         });
+        let next = self.cursors.issue_next();
         json_response(
             200,
             json!({
-                "data":rows, "cursor":{"next":self.cursors.next(),"previous":previous},
+                "data":rows, "cursor":{"next":next,"previous":previous},
                 "newerTrimmed":self.projection.newer_trimmed()
             }),
         )
@@ -92,19 +178,27 @@ impl Attachment {
 
     /// A page that lists oldest first: `limit` rows or more from message `start` on, or
     /// every row that is left. OpenCode takes a shorter page for the end of the session.
-    fn ascending_page(&mut self, start: usize, limit: usize) -> Response {
-        let messages = self.projection.messages();
+    pub(crate) fn ascending_page(&mut self, start: usize, limit: usize) -> Response {
+        let window = self
+            .first_window
+            .as_ref()
+            .map_or(&self.projection, |first| &first.messages);
+        let rows_of = |range: std::ops::Range<usize>| {
+            window_rows(window, self.opened_at_ms, |index, _| range.contains(&index))
+        };
+        let messages = window.messages();
         let count = messages.len();
         let mut end = count.min(start.saturating_add(limit));
-        let mut rows = self.rows(|index, _| (start..end).contains(&index));
+        let mut rows = rows_of(start..end);
         while rows.len() < limit && end < count {
             end = count.min(end + limit - rows.len());
-            rows = self.rows(|index, _| (start..end).contains(&index));
+            rows = rows_of(start..end);
         }
         rows.reverse();
         let place = |index: usize| messages.get(index).map(|message| message.position);
         let older = place(start).filter(|_| start > 0);
         let newer = end.checked_sub(1).and_then(place).filter(|_| end < count);
+        let newer_trimmed = window.newer_trimmed();
         let previous = older.map(|before| {
             self.cursors.issue(
                 format!("before-{}", before.0),
@@ -121,7 +215,7 @@ impl Attachment {
             200,
             json!({
                 "data":rows, "cursor":{"next":next,"previous":previous},
-                "newerTrimmed":self.projection.newer_trimmed()
+                "newerTrimmed":newer_trimmed
             }),
         )
     }
@@ -135,118 +229,6 @@ impl Attachment {
                 "newerTrimmed": self.projection.newer_trimmed()
             }),
         )
-    }
-
-    pub(crate) fn page_from_edge(
-        &mut self,
-        token: &str,
-        limit: usize,
-        job: &mut PageJob,
-    ) -> Result<PageStep, Response> {
-        let stale = || refusal(409, "stale cursor");
-        let edge = self.cursors.edge(token).ok_or_else(stale)?;
-        let messages = self.projection.messages();
-        Ok(PageStep::Ready(match edge {
-            PageEdge::LiveTail => self.live_tail_page(),
-            // OpenCode can keep a prefix across a head refresh. Only the
-            // boundary survives. Every read must use the gateway's current pin.
-            PageEdge::OlderThan(before) => {
-                self.abandon_jump();
-                job.goal = PageGoal::Before {
-                    token: token.to_owned(),
-                    before,
-                };
-                return self.next_step(job);
-            }
-            PageEdge::OlderThanAscending(before) => {
-                let end = messages.partition_point(|message| message.position < before);
-                if end == 0 {
-                    return Err(stale());
-                }
-                self.ascending_page(end.saturating_sub(limit), limit.min(end))
-            }
-            PageEdge::NewerThanAscending(after) => {
-                let start = messages.partition_point(|message| message.position <= after);
-                // The window moved past this edge, so what follows it is not known here.
-                if start == 0 {
-                    self.live_tail_page()
-                } else {
-                    self.ascending_page(start, limit)
-                }
-            }
-        }))
-    }
-
-    /// Takes the page of a search hit, for the store's next request to carry.
-    pub(crate) fn publish_jump(
-        &mut self,
-        ticket: &PageTicket,
-        reply: ReadPageReply,
-    ) -> Result<(), JumpRefusal> {
-        self.publish_page(ticket, reply)?;
-        // Edges of the replaced window lead nowhere in this one.
-        self.cursors.clear();
-        self.record_older_edge(ticket);
-        self.started_live_messages.clear();
-        self.jump_published = true;
-        Ok(())
-    }
-
-    pub(crate) fn fresh_cut(
-        &mut self,
-        job: &mut PageJob,
-        reason: &str,
-    ) -> Result<PageStep, Response> {
-        if std::mem::replace(&mut job.fresh_cut_taken, true) {
-            return Err(refusal(409, reason));
-        }
-        let request = self.projection.refresh_newest();
-        Ok(PageStep::Read(self.send_page(request, job.purpose())))
-    }
-
-    /// Answers `job` from the messages loaded, or names the read that brings it closer.
-    pub(crate) fn next_step(&mut self, job: &mut PageJob) -> Result<PageStep, Response> {
-        let unpinned = "no older pin";
-        if self.projection.needs_fresh_cut() && !matches!(job.goal, PageGoal::Newest) {
-            return self.fresh_cut(job, unpinned);
-        }
-        let whole = matches!(self.projection.older(), OlderEdge::Exhausted);
-        match &job.goal {
-            PageGoal::Newest => {
-                let rows = self.rows(|_, _| true);
-                return Ok(PageStep::Ready(self.page_response(rows, None)));
-            }
-            PageGoal::MissedMessages => return Ok(PageStep::Ready(self.live_tail_page())),
-            PageGoal::Before { token, before } => {
-                let rows = self.rows(|_, message| message.position < *before);
-                if !rows.is_empty() || whole {
-                    let token = token.clone();
-                    return Ok(PageStep::Ready(self.page_response(rows, Some(&token))));
-                }
-                if job.older_reads == MAX_RESYNC_STEPS {
-                    return Err(refusal(409, "stale cursor"));
-                }
-            }
-            PageGoal::Oldest { limit } if whole => {
-                // A page short of the limit reads as the whole session. Never pass a window
-                // cut for its size off as one.
-                if self.projection.newer_trimmed() && self.rows(|_, _| true).len() < *limit {
-                    return Err(refusal(409, "the first page does not fit"));
-                }
-                return Ok(PageStep::Ready(self.ascending_page(0, *limit)));
-            }
-            PageGoal::Oldest { .. } => {}
-        }
-        job.older_reads += 1;
-        if let Some(request) = self.projection.request_older() {
-            return Ok(PageStep::Read(self.send_page(request, job.purpose())));
-        }
-        if self.projection.in_flight().is_some()
-            || matches!(self.projection.older(), OlderEdge::BlockedTooLarge { .. })
-        {
-            return Err(refusal(409, unpinned));
-        }
-        self.fresh_cut(job, unpinned)
     }
 
     /// Takes a page the gateway answered into the window, or says why there is none.
