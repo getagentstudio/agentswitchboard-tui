@@ -36,18 +36,13 @@ impl WaitingNotices {
         self.announced.retain(|key| key.target != session.target);
         self.announced.extend(waiting);
         if new {
-            host.attention(Attention {
-                title: host
-                    .session(&session.target.session_id)
-                    .and_then(|session| session.info.title),
-                message: "Permission needs input".into(),
-                notify: Some(When::Blurred),
-                sound: Some(Sound {
-                    name: SoundName::Permission,
-                    when: When::Always,
-                    volume: None,
-                }),
-            });
+            let mut notice = Attention::new("Permission needs input")
+                .notify(When::Blurred)
+                .sound(Sound::new(SoundName::Permission, When::Always));
+            notice.title = host
+                .session(&session.target.session_id)
+                .and_then(|session| session.info.title);
+            host.attention(notice);
         }
     }
 }
