@@ -2,8 +2,9 @@
 
 The native Rust AgentSwitchboard TUI in `ui-rs/` uses the public interfaces
 of the vendored OpenCode `cli-rs`. The root Rust workspace under `crates/`
-owns the gateway, launcher, daemon, projection and driving core. Review criteria are in [REVIEW.md](REVIEW.md); every automated
-command is indexed in [AUTOMATIONS.md](AUTOMATIONS.md).
+owns the gateway, launcher, daemon, projection and driving core. Review criteria are in [REVIEW.md](REVIEW.md); verification routes are in
+[VERIFICATION.md](VERIFICATION.md); every automated command is indexed in
+[AUTOMATIONS.md](AUTOMATIONS.md).
 
 ## Standards
 
