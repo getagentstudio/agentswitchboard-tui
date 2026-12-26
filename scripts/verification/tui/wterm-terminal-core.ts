@@ -141,7 +141,7 @@ export function replayTerminal(
 interface EngineQualification {
   readonly versions: Readonly<Record<string, string>>;
   readonly wtermRelease: string;
-  readonly wasmSha256: string;
+  readonly wasmSha512: string;
   readonly darkResponse: string;
   readonly lightResponse: string;
   readonly reflow: readonly string[];
@@ -204,7 +204,7 @@ export async function qualifyWtermEngine(): Promise<EngineQualification> {
       lightResponse,
       reflow,
       altScreen,
-      wasmSha256: createHash("sha256").update(ghosttyWasmBytes()).digest("hex"),
+      wasmSha512: createHash("sha512").update(ghosttyWasmBytes()).digest("hex"),
     };
   } finally {
     core.dispose();

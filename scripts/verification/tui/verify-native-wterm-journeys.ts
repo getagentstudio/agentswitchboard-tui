@@ -159,7 +159,7 @@ class NativeJourney {
       output: join(root, "captures"),
       checkpoint,
       sourceHead,
-      binarySha256: ui.sha256,
+      binarySha512: ui.sha512,
       bytes: this.pty.rawBytes(),
       resizes: [...resizes],
       grid: snapshotGrid(core),

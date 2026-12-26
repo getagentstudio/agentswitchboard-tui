@@ -26,7 +26,7 @@ export interface OriginalCapture extends GridDimensions {
   readonly initialRows?: number;
   readonly checkpoint: string;
   readonly sourceHead: string;
-  readonly binarySha256: string;
+  readonly binarySha512: string;
   readonly grid?: TerminalGrid;
   readonly resizes?: readonly TerminalResize[];
 }
@@ -127,8 +127,8 @@ function renderScript(options: OriginalCapture, initial: GridDimensions): string
   })()`;
 }
 
-function sha256(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
+function sha512(bytes: Uint8Array): string {
+  return createHash("sha512").update(bytes).digest("hex");
 }
 
 export async function renderOriginal(options: OriginalCapture): Promise<unknown> {
@@ -192,7 +192,7 @@ export async function renderOriginal(options: OriginalCapture): Promise<unknown>
     const receipt = {
       kind: "original-wterm-dom-png",
       sourceHead: options.sourceHead,
-      binarySha256: options.binarySha256,
+      binarySha512: options.binarySha512,
       checkpoint,
       initialViewport,
       viewport,
@@ -203,10 +203,10 @@ export async function renderOriginal(options: OriginalCapture): Promise<unknown>
       renderer:
         "@wterm/dom" + WTERM_EXPECTED_VERSION + " + @wterm/ghostty" + WTERM_EXPECTED_VERSION,
       physicalTerminal: false,
-      wasmSha256: sha256(ghosttyWasmBytes()),
-      pngSha256: sha256(png),
-      ptySha256: sha256(options.bytes),
-      chromeBinarySha256: sha256(readFileSync(options.chrome)),
+      wasmSha512: sha512(ghosttyWasmBytes()),
+      pngSha512: sha512(png),
+      ptySha512: sha512(options.bytes),
+      chromeBinarySha512: sha512(readFileSync(options.chrome)),
     };
     const prefix = join(output, checkpoint);
     writeFileSync(prefix + ".png", png, { mode: 0o600 });

@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import type { GhosttyCore } from "@wterm/ghostty";
+import { driverNow } from "./driver-clock.ts";
 import {
   createTerminalCore,
   replayTerminal,
@@ -12,6 +13,8 @@ interface PtyLaunch {
   readonly env: Record<string, string>;
   readonly initial: GridDimensions;
   readonly exitFile: string;
+  /** The clock that stamps arriving chunks. */
+  readonly now?: () => number;
 }
 
 export class ManagedPty {
@@ -29,7 +32,7 @@ export class ManagedPty {
   private totalBytes = 0;
   private stopped = false;
 
-  constructor({ argv, env, initial, exitFile }: PtyLaunch) {
+  constructor({ argv, env, initial, exitFile, now = driverNow }: PtyLaunch) {
     this.current = this.initial = initial;
     this.proc = Bun.spawn([...argv], {
       env,
@@ -38,7 +41,7 @@ export class ManagedPty {
         rows: initial.rows,
         data: (_term, chunk): void => {
           if (this.stopped) return;
-          const arrivedMs = performance.timeOrigin + performance.now();
+          const arrivedMs = now();
           const copy = Uint8Array.from(chunk);
           this.rawChunks.push(copy);
           this.totalBytes += copy.byteLength;

@@ -30,7 +30,7 @@ test("gateway feature tree needs actual gateway evidence and no fixture or stage
 
 test("the active probe rejects an unrelated nonzero exit even with a clean tree and correct digest", async () => {
   const path = "/usr/bin/false";
-  const sha256 = new Bun.CryptoHasher("sha256")
+  const sha512 = new Bun.CryptoHasher("sha512")
     .update(await Bun.file(path).arrayBuffer())
     .digest("hex");
   const options = {
@@ -38,11 +38,11 @@ test("the active probe rejects an unrelated nonzero exit even with a clean tree 
     cargoTreeOutput: "agentstudio-gateway v0.1.0",
     noSign: true,
   };
-  await expect(verifyReleaseGatewayProvenance({ path, sha256 }, options)).rejects.toThrow(
+  await expect(verifyReleaseGatewayProvenance({ path, sha512 }, options)).rejects.toThrow(
     "Missing fixture refusal reason",
   );
   await expect(
-    verifyReleaseGatewayProvenance({ path, sha256: "0".repeat(64) }, options),
+    verifyReleaseGatewayProvenance({ path, sha512: "0".repeat(128) }, options),
   ).rejects.toThrow("Executable digest changed");
 });
 
@@ -69,12 +69,12 @@ test("fixture refusal requires the release diagnostic, normal nonzero exit and n
 
 test("fixture builds cannot become release evidence even with a matching binary digest", async () => {
   const path = "/bin/sh";
-  const sha256 = new Bun.CryptoHasher("sha256")
+  const sha512 = new Bun.CryptoHasher("sha512")
     .update(await Bun.file(path).arrayBuffer())
     .digest("hex");
   await expect(
     verifyReleaseGatewayProvenance(
-      { path, sha256 },
+      { path, sha512 },
       {
         workDir: tmpdir(),
         cargoTreeOutput: 'agentstudio-gateway v0.1.0\n└── gateway feature "fixture-gateway"',

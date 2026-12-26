@@ -119,7 +119,7 @@ export async function verifyReleaseGatewayProvenance(
   binary: Executable,
   options: ReleaseGatewayProvenanceOptions,
 ): Promise<ReleaseGatewayEvidence> {
-  const gateway = executable(binary.path, binary.sha256);
+  const gateway = executable(binary.path, binary.sha512);
   await verifyDigest(gateway);
   const signature = options.noSign === true ? "UNQUALIFIED RUN" : releaseSignature(gateway.path);
   assertReleaseFeatureTreeClean(options.cargoTreeOutput);

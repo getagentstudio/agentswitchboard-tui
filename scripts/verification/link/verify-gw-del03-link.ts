@@ -32,7 +32,7 @@ const usage = [
   "through the workspace signing runner and writes <output>/receipt.json.",
   "Every expected executable (each listed test binary, link-daemon-peer, link-gateway-peer) must exist",
   "at the run's start and end and be signed by Developer ID 974QD84WVC. The target is fenced: tracked",
-  "changes at either end, a HEAD that moves, a test binary whose SHA-256 changes, or a peer program",
+  "changes at either end, a HEAD that moves, a test binary whose SHA-512 changes, or a peer program",
   "whose code-directory hash changes (the runner re-signs the peers at each launch) fails the run.",
   "There is no unsigned mode: --no-sign is refused, because an unsigned run is not product proof.",
 ].join("\n");
@@ -56,8 +56,8 @@ function targetState(): TargetState {
   };
 }
 
-async function sha256File(path: string): Promise<string> {
-  const hash = new Bun.CryptoHasher("sha256");
+async function sha512File(path: string): Promise<string> {
+  const hash = new Bun.CryptoHasher("sha512");
   for await (const chunk of Bun.file(path).stream()) hash.update(chunk);
   return hash.digest("hex");
 }
@@ -69,7 +69,7 @@ function cdhash(path: string): string {
 }
 
 /**
- * The identity each executable is fenced by: its SHA-256, except the peer
+ * The identity each executable is fenced by: its SHA-512, except the peer
  * programs, which cargo copies up again and the signing runner re-signs at
  * every launch (a new signing time, so new bytes, from the same code): those
  * are fenced by their code-directory hash. A missing executable has no entry,
@@ -78,7 +78,7 @@ function cdhash(path: string): string {
 async function fencedIdentities(paths: readonly string[], peers: ReadonlySet<string>): Promise<Map<string, string>> {
   const present = paths.filter((path) => existsSync(path));
   const identity = async (path: string): Promise<string> =>
-    peers.has(path) ? `cdhash:${cdhash(path)}` : `sha256:${await sha256File(path)}`;
+    peers.has(path) ? `cdhash:${cdhash(path)}` : `sha512:${await sha512File(path)}`;
   return new Map(await Promise.all(present.map(async (path) => [path, await identity(path)] as const)));
 }
 
@@ -89,17 +89,17 @@ function parseListing(stdout: string): unknown {
 
 interface BinaryRecord {
   readonly path: string;
-  readonly sha256: string;
+  readonly sha512: string;
   readonly codesignDetails: string;
   readonly problem?: string;
 }
 
-function inspectSignature(path: string, sha256: string): BinaryRecord {
+function inspectSignature(path: string, sha512: string): BinaryRecord {
   const verify = spawnSync("codesign", ["--verify", "--strict", path], { encoding: "utf8" });
   const shown = spawnSync("codesign", ["-dv", path], { encoding: "utf8" });
   const codesignDetails = `${shown.stdout}${shown.stderr}`.trim();
   const problem = signatureProblem(path, codesignDetails, verify.status);
-  return { path, sha256, codesignDetails, ...(problem ? { problem } : {}) };
+  return { path, sha512, codesignDetails, ...(problem ? { problem } : {}) };
 }
 
 function writeReceipt(output: string, receipt: Record<string, unknown>): void {
@@ -194,7 +194,7 @@ async function main(): Promise<number> {
     const binaries = await Promise.all(
       launched
         .filter((path) => existsSync(path))
-        .map(async (path) => ({ ...inspectSignature(path, await sha256File(path)), fencedBy: after.get(path) })),
+        .map(async (path) => ({ ...inspectSignature(path, await sha512File(path)), fencedBy: after.get(path) })),
     );
     const decision = qualifyRun({
       listing,
@@ -231,7 +231,7 @@ async function main(): Promise<number> {
       binaries,
     });
     console.log(`SEEDS hegel=${decision.hegelSeed ?? "?"} turmoil=${decision.turmoilSeed ?? "?"}`);
-    for (const binary of binaries) console.log(`BINARY ${binary.path} sha256=${binary.sha256} ${binary.problem ?? "signed 974QD84WVC"}`);
+    for (const binary of binaries) console.log(`BINARY ${binary.path} sha512=${binary.sha512} ${binary.problem ?? "signed 974QD84WVC"}`);
     for (const problem of decision.problems) console.log(`FAIL ${problem}`);
     if (verdict.printPass) {
       for (const outcome of [...decision.outcomes, ...decision.cases, decision.supporting]) {

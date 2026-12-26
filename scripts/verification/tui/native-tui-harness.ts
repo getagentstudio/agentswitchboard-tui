@@ -139,7 +139,7 @@ export interface SignedArtifact extends Executable {
 }
 
 export function pinArtifact(binary: { readonly path: string; readonly hash: string }): SignedArtifact {
-  return { ...binary, sha256: digest(binary.path, "sha256") };
+  return { ...binary, sha512: digest(binary.path, "sha512") };
 }
 
 export function buildFixtureGateway(dir: string, identity: string): SignedArtifact {

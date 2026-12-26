@@ -168,7 +168,7 @@ async function driveGrid(context: RunContext, grid: CommandGrid): Promise<Driven
       captures: join(root, "captures"),
       chrome,
       sourceHead,
-      binarySha256: ui.sha256,
+      binarySha512: ui.sha512,
     });
     await driveCommandJourneys(driver);
     await exitCleanly(driver, flags);

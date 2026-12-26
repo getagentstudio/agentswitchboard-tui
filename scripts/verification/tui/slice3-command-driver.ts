@@ -96,7 +96,7 @@ interface DriverContext {
   readonly captures: string;
   readonly chrome: string;
   readonly sourceHead: string;
-  readonly binarySha256: string;
+  readonly binarySha512: string;
 }
 
 interface PendingCapture {
@@ -244,9 +244,9 @@ export class CommandDriver {
 
   /** Chrome takes seconds per cell, so it runs after the last action. */
   async renderCaptures(): Promise<void> {
-    const { chrome, sourceHead, binarySha256, grid } = this.context;
+    const { chrome, sourceHead, binarySha512, grid } = this.context;
     for (const cell of this.pending.splice(0)) {
-      await renderOriginal({ ...cell, ...grid, chrome, sourceHead, binarySha256, grid: cell.grid });
+      await renderOriginal({ ...cell, ...grid, chrome, sourceHead, binarySha512, grid: cell.grid });
       if (cell.output === this.context.captures) this.captured.push(cell.checkpoint + ".png");
     }
   }

@@ -213,7 +213,7 @@ test("a dirty tree, a moved HEAD or drifted digests fail the run closed even whe
   expect(runVerdict({ ...none, target: dirty })).toEqual({ exit: 1, qualifiedSigned: false, printPass: false });
   const moved = targetProblems({ head: "aaa", trackedClean: true }, { head: "bbb", trackedClean: true });
   expect(runVerdict({ ...none, target: moved })).toEqual({ exit: 1, qualifiedSigned: false, printPass: false });
-  expect(runVerdict({ ...none, digests: ["/t/a: SHA-256 changed"] }).qualifiedSigned).toBe(false);
+  expect(runVerdict({ ...none, digests: ["/t/a: SHA-512 changed"] }).qualifiedSigned).toBe(false);
   expect(runVerdict({ ...none, signatures: ["/t/a: ad-hoc signature"] }).exit).toBe(1);
   expect(runVerdict({ ...none, journeys: ["V8 ran no test"] })).toEqual({
     exit: 1,
@@ -223,7 +223,7 @@ test("a dirty tree, a moved HEAD or drifted digests fail the run closed even whe
 });
 
 test("the census fails for no expected executable, one missing at either end, or one not inspected", (): void => {
-  const both = new Map([["/t/a", "sha256:11"]]);
+  const both = new Map([["/t/a", "sha512:11"]]);
   expect(censusProblems(["/t/a"], both, both, 1)).toEqual([]);
   expect(censusProblems([], new Map(), new Map(), 0)).toEqual([
     "the listing named no executable to inspect",
@@ -256,7 +256,7 @@ test("the driver's decision fails closed when every expected executable is absen
     requestedSeeds: {},
     requiredCases: [v15Case],
   };
-  const present = new Map(expected.map((path) => [path, `sha256:${path}`]));
+  const present = new Map(expected.map((path) => [path, `sha512:${path}`]));
   const positive = qualifyRun({ ...evidence, before: present, after: present, inspected: expected.length });
   expect(positive.verdict).toEqual({ exit: 0, qualifiedSigned: true, printPass: true });
   expect(positive.outcomes).toHaveLength(7);

@@ -32,7 +32,7 @@ function wholeNumber(value: unknown, label: string): number {
  * Complete lines only: the relay may be writing its last one. The relay's anchor is a system time,
  * and `systemToReaderMs` moves it onto the clock the reader timed its own actions with.
  */
-export function parseRelayTimingLog(text: string, systemToReaderMs: number = 0): readonly RelayEvent[] {
+export function parseRelayTimingLog(text: string, systemToReaderMs: number): readonly RelayEvent[] {
   const lines = text.split("\n").slice(0, -1);
   if (!lines.length) return [];
   const [start, ...rest] = lines.map((line) => jsonObject(JSON.parse(line), "timing line"));
