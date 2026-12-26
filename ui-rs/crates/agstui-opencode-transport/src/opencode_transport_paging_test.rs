@@ -97,8 +97,8 @@ async fn retained_boundary_excludes_overlap_and_reuses_rows_already_loaded() {
 }
 
 #[tokio::test]
-async fn attachment_changes_search_and_expired_pins_retire_both_directions() {
-    for reset in ["reopen", "around", "through", "expired"] {
+async fn attachment_changes_and_search_retire_both_directions() {
+    for reset in ["reopen", "around", "through"] {
         let (t, backend, next, previous) = first_older_page().await;
         match reset {
             "reopen" => {
@@ -107,16 +107,6 @@ async fn attachment_changes_search_and_expired_pins_retire_both_directions() {
                 assert_stale(&t, &next).await;
                 assert_stale(&t, &previous).await;
                 get(&t, PAGE).await;
-            }
-            "expired" => {
-                get(&t, PAGE).await;
-                backend.expire_pin.store(true, Ordering::SeqCst);
-                let response = send(&t, &format!("{PAGE}?cursor={next}"), None).await;
-                assert_eq!(response.status, 409);
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
-                    json!({"error":"StartAgain { reason: PinExpired }"})
-                );
             }
             _ => {
                 let hit = SearchHitRef {
@@ -130,7 +120,8 @@ async fn attachment_changes_search_and_expired_pins_retire_both_directions() {
                 } else {
                     SearchJump::NewestThroughHit(hit)
                 };
-                assert!(t.set_jump(&t.listed("ses_demo").unwrap().0, Some(jump)));
+                let target = t.listed("ses_demo").unwrap().0;
+                t.open_hit(&target, jump).await.unwrap();
                 get(&t, PAGE).await;
             }
         }

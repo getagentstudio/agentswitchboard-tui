@@ -32,6 +32,8 @@ use std::sync::{
 
 #[derive(Default)]
 pub struct Backend {
+    /// Answers page reads for `ses_demo` from one numbered history.
+    pub scripted_pages: Option<crate::scripted_pages::ScriptedPages>,
     pub newest_order: AtomicUsize,
     pub expire_pin: AtomicBool,
     pub page_unavailable: AtomicBool,
@@ -138,6 +140,11 @@ impl GatewayBackendPort for Backend {
     ) -> BoxFuture<'_, Result<ReadPageReply, BackendError>> {
         Box::pin(async move {
             self.page_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(pages) = &self.scripted_pages
+                && args.target.session_id == "ses_demo"
+            {
+                return Ok(pages.read(args).await);
+            }
             if self.page_unavailable.load(Ordering::SeqCst) {
                 return Err(BackendError::Transport {
                     message: "notFound".into(),

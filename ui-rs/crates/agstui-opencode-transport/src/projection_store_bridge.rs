@@ -88,15 +88,14 @@ impl ProjectionStoreBridge {
     }
     pub async fn jump(&mut self, jump: SearchJump) -> Result<(), BridgeError> {
         let id = self.session.as_ref().ok_or(BridgeError::Detached)?;
-        {
-            let mut state = self.transport.lock();
-            let a = state
-                .attachment
-                .as_mut()
-                .filter(|a| a.target.session_id == id.as_str())
-                .ok_or(BridgeError::Detached)?;
-            a.jump = Some(jump);
-        }
+        let target = self.transport.lock().focused.clone();
+        let target = target
+            .filter(|target| target.session_id == id.as_str())
+            .ok_or(BridgeError::Detached)?;
+        self.transport
+            .open_hit(&target, jump)
+            .await
+            .map_err(|refusal| BridgeError::Store(refusal.to_string()))?;
         self.data.evict_session(id);
         self.data
             .message_sync(id)

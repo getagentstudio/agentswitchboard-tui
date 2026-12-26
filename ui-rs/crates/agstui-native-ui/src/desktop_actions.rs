@@ -6,7 +6,7 @@ use agentstudio_gateway_contract::{
 };
 use agentstudio_link_core::LinkClock;
 use agstui_driving_core::{DecisionKey, METADATA_CALL_BUDGET, run_with_budget};
-use agstui_opencode_transport::{SearchJump, SwitchboardTransport};
+use agstui_opencode_transport::{JumpRefusal, SearchJump, SwitchboardTransport};
 use agstui_switchboard_plugin::{
     PluginAction, PluginHandle, ScreenSnapshot, SwitchboardPluginState,
 };
@@ -14,13 +14,26 @@ use opencode_tui::{
     Route, Tui,
     routes::session::messages::list::{Part, RowKey, ScrollAnchor},
 };
-use opentui::app::App;
+use opentui::app::{App, TaskHandle};
 use opentui::keymap::Disposer;
 use opentui::widget::Widget;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 struct Dispatch(RefCell<Option<PluginAction>>);
 struct Refresh;
+
+/// The one search on its way to the gateway. A newer one takes its place.
+#[derive(Default)]
+struct SearchOnItsWay(RefCell<Option<TaskHandle>>);
+
+impl SearchOnItsWay {
+    fn replace(&self, search: Option<TaskHandle>) {
+        // Aborting drops the request, which resets its stream to the gateway.
+        if let Some(older) = self.0.replace(search) {
+            older.abort();
+        }
+    }
+}
 
 pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
     // Keep the plugin handle on the UI thread. Its snapshot owns the transport.
@@ -112,6 +125,7 @@ pub(crate) fn install(
         }
     });
     let weak = tui.weak();
+    let search = SearchOnItsWay::default();
     tui.app.on_message(move |_, message: &Dispatch| {
         let Some(tui) = weak.upgrade() else {
             return;
@@ -158,7 +172,7 @@ pub(crate) fn install(
                 generation,
                 arguments,
             } => {
-                tui.app.spawn(
+                let newer = tui.app.spawn(
                     async move {
                         run_with_budget(
                             clock.as_ref(),
@@ -174,7 +188,9 @@ pub(crate) fn install(
                         )
                     },
                 );
+                search.replace(Some(newer));
             }
+            PluginAction::CancelSearch => search.replace(None),
             PluginAction::Interrupt { target, turn_id } => {
                 tui.app.spawn(
                     async move {
@@ -327,16 +343,46 @@ fn reload(
     hit: Option<SearchJump>,
     handle: PluginHandle,
 ) {
-    let item_id = hit.as_ref().map(|jump| match jump {
-        SearchJump::Around(hit) | SearchJump::NewestThroughHit(hit) => hit.item_id.clone(),
-    });
-    if !transport.set_jump(target, hit) {
+    let Some(hit) = hit else {
+        if transport.with_projection(|p| !p.revoked()) == Some(true) {
+            show_loaded(tui, transport.clone(), target.clone(), None, handle);
+        }
         return;
-    }
+    };
+    let item_id = match &hit {
+        SearchJump::Around(hit) | SearchJump::NewestThroughHit(hit) => hit.item_id.clone(),
+    };
     let weak = tui.weak();
-    let route = tui.route();
     let transport = Arc::clone(transport);
     let target = target.clone();
+    tui.app.spawn(
+        async move {
+            let opened = transport.open_hit(&target, hit).await;
+            (transport, target, opened)
+        },
+        move |_, (transport, target, opened)| {
+            handle.state().refresh();
+            let Some(tui) = weak.upgrade() else { return };
+            match opened {
+                // The messages on screen make way only now that the hit's page is here.
+                Ok(()) => show_loaded(&tui, transport, target, Some(item_id), handle),
+                Err(JumpRefusal::MovedOn) => {}
+                Err(refusal) => tui.toasts.error(refusal.to_string()),
+            }
+        },
+    );
+}
+
+/// Reads the transcript again from the transport, and scrolls to `item_id` when given.
+fn show_loaded(
+    tui: &Tui,
+    transport: Arc<SwitchboardTransport>,
+    target: SessionRef,
+    item_id: Option<String>,
+    handle: PluginHandle,
+) {
+    let weak = tui.weak();
+    let route = tui.route();
     let id = target.session_id.clone().into();
     tui.data.evict_session(&id);
     tui.app.spawn(tui.data.message_sync(&id), move |_, result| {
@@ -375,3 +421,7 @@ fn reload(
         tui.tabs.set_scroll_anchor(&tui, id.as_str(), anchor);
     });
 }
+
+#[cfg(test)]
+#[path = "desktop_actions_test.rs"]
+mod tests;

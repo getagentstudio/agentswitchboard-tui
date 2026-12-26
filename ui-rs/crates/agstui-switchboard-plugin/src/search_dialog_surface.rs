@@ -5,7 +5,8 @@ use crate::{
     plugin_state::SearchState,
 };
 use agentstudio_gateway_contract::session_read_wire::{
-    SEARCH_HIT_LIMIT, SearchArguments, SearchReply, SearchScope, SearchWords,
+    SEARCH_HIT_LIMIT, SEARCH_OPEN_MESSAGE_LIMIT, SearchArguments, SearchHit, SearchReply,
+    SearchScope, SearchWords,
 };
 use opencode_plugin_abi::{
     Action, Click, Setup,
@@ -15,6 +16,18 @@ use opencode_plugin_abi::{
 use std::{cell::RefCell, rc::Rc};
 
 pub const NAME: &str = "switchboard.search";
+
+/// Why this hit cannot open in the transcript, which loads from the newest message down to
+/// it. A hit whose depth the search did not say is left to the gateway.
+fn too_deep(hit: &SearchHit) -> Option<String> {
+    hit.depth_at_cut
+        .filter(|depth| *depth > SEARCH_OPEN_MESSAGE_LIMIT)
+        .map(|_| {
+            format!(
+                "Too deep to open in the transcript: over {SEARCH_OPEN_MESSAGE_LIMIT} messages back"
+            )
+        })
+}
 
 fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -> Node {
     let latest = state.snapshot().active.is_some_and(|a| a.newer_trimmed);
@@ -36,9 +49,12 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
             if *truncated {
                 rows.push(grid.row("limited", "More matches exist", true));
             }
+            let selected = cursor.position.min(hits.len().saturating_sub(1));
+            let refusal = hits.get(selected).and_then(too_deep);
+            let refusal = refusal.map_or_else(Vec::new, |reason| grid.wrap(&reason));
             let room = grid
                 .rows
-                .saturating_sub(rows.len() + 1 + usize::from(latest));
+                .saturating_sub(rows.len() + 1 + usize::from(latest) + refusal.len());
             for index in cursor.window(room, hits.len()) {
                 if let Some(hit) = hits.get(index) {
                     let selected = cursor.position == index;
@@ -50,6 +66,9 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
                         selected,
                     ));
                 }
+            }
+            for (index, line) in refusal.iter().enumerate() {
+                rows.push(grid.row(format!("too-deep-{index}"), line, true));
             }
         }
     }
@@ -69,6 +88,9 @@ fn submit(state: &SwitchboardPluginState, index: usize, through: bool) -> bool {
     if let SearchState::Ready(SearchReply::Ok { hits, .. }) = &ui.search
         && let Some(hit) = hits.get(index)
     {
+        if through && too_deep(hit).is_some() {
+            return false;
+        }
         let target = hit.target.clone();
         let hit = hit.hit.clone();
         drop(ui);
@@ -137,8 +159,13 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     .replace(['\n', '\t'], " ");
                 if ui.query != query {
                     ui.query = query;
+                    let searching = matches!(ui.search, SearchState::Loading { .. });
                     ui.search = SearchState::Idle;
                     cursor.borrow_mut().position = 0;
+                    drop(ui);
+                    if searching {
+                        state.send(PluginAction::CancelSearch);
+                    }
                 }
             }
             let key = match event {

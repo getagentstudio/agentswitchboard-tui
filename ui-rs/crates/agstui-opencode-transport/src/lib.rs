@@ -17,13 +17,18 @@ mod fd3_mux_protocol;
 mod gateway_envelope;
 mod gateway_events;
 mod line_diff;
+mod missed_messages;
 mod opencode_route_table;
 mod opencode_transport;
+mod page_cursors;
+mod page_in_flight;
+mod page_steps;
 mod patch_files;
 mod plain_rows;
 mod projection_pages;
 mod projection_store_bridge;
 mod refusing_connectors;
+mod search_jump;
 mod session_actions;
 mod session_catalog;
 mod session_events;
@@ -36,14 +41,18 @@ mod transcript_rows;
 #[path = "route_backend_test.rs"]
 mod route_backend;
 
+#[cfg(test)]
+#[path = "scripted_pages_test.rs"]
+mod scripted_pages;
+
 pub use fd3_gateway_backend::Fd3GatewayBackend;
 pub use fd3_http_client::{Fd3HttpClient, HttpResponse, MAX_HEADER_BYTES, Method};
 pub use fd3_mux_client::{Fd3MuxClient, RelayStream};
 pub use fd3_mux_protocol::{
     MAX_CHUNK_BYTES, MAX_CONCURRENT_STREAMS, MAX_STREAM_BUFFER_BYTES, RelayError,
 };
-pub use opencode_transport::SearchJump;
 pub use opencode_transport::SwitchboardTransport;
 pub use projection_store_bridge::{BridgeError, ProjectionStoreBridge};
 pub use refusing_connectors::{RefusingClientMcpConnector, RefusingPtyConnector};
+pub use search_jump::{JumpRefusal, SearchJump};
 pub use session_folder::UNREPORTED_FOLDER;
