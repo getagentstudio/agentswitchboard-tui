@@ -384,6 +384,11 @@ export const beyondBound: Scenario = {
       );
     });
     await cases.check("V14.after-refusal", async () => {
+      // The dialog keeps its hit and the reason until the reader closes it.
+      if (screen.raw().includes(search)) {
+        screen.send("Escape");
+        await screen.gone("refusal-closed", search);
+      }
       if (messageNumbers(screen.raw()).at(-1) === 620) return;
       screen.send("C-f");
       await screen.visible("search-again", search);
