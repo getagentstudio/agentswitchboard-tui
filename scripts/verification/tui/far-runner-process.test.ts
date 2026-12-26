@@ -12,8 +12,9 @@ const program = "./far-runner scene::far_side --exact --test-threads=1";
 const launchedAt = "Sat Dec 26 09:07:22 2026";
 const launched = launchedProcess(4242, launchedAt, program);
 
-/** A process list. `terminated` holds the ids that were really stopped. */
+/** A process list. `asked` holds every id a stop was asked for, `terminated` those really stopped. */
 class FakeProcesses implements FarProcesses {
+  readonly asked: number[] = [];
   readonly terminated: number[] = [];
   constructor(
     readonly running: Map<number, string>,
@@ -24,6 +25,7 @@ class FakeProcesses implements FarProcesses {
     return this.running.get(pid) ?? "";
   }
   terminate(pid: number, expected: string): void {
+    this.asked.push(pid);
     this.beforeTerminate();
     if (this.look(pid) !== expected) return;
     this.terminated.push(pid);
@@ -41,7 +43,7 @@ test("only the process launched by this run is stopped", async (): Promise<void>
 
   const gone = new FakeProcesses(new Map());
   expect(await stopLaunched(launched, gone)).toBeUndefined();
-  expect(gone.terminated).toEqual([]);
+  expect(gone.asked).toEqual([]);
 });
 
 test("another start time or another program under the same id is reported and left alone", async (): Promise<void> => {
@@ -53,7 +55,7 @@ test("another start time or another program under the same id is reported and le
   ]) {
     const processes = new FakeProcesses(new Map([[4242, other]]));
     expect(await stopLaunched(launched, processes)).toContain("was not stopped");
-    expect(processes.terminated).toEqual([]);
+    expect(processes.asked).toEqual([]);
   }
 });
 

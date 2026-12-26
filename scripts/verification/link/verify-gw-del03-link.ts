@@ -12,7 +12,6 @@ import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { cargoArgs, cargoCommand } from "../cargo-command.ts";
 import { introductionRequiredCases } from "./introduction-required-cases.ts";
 import {
   developerIdTeam,
@@ -23,6 +22,7 @@ import {
   targetProblems,
   type TargetState,
 } from "./link-journey-results.ts";
+import { linkSuiteCommands } from "./link-suite-commands.ts";
 
 const usage = [
   "Usage: bun scripts/verification/link/verify-gw-del03-link.ts --output <evidence dir>",
@@ -38,8 +38,6 @@ const usage = [
 ].join("\n");
 
 const repoRoot = join(import.meta.dirname, "../../..");
-const linkPackages = ["-p", "agentstudio-link-wire", "-p", "agentstudio-link-core", "-p", "agentstudio-link-quiche"];
-const suiteArguments = [...linkPackages, "--features", "test-support"];
 /** The V8 peer processes `v8_signed_peers` launches directly from the profile directory. */
 const peerBinaries = ["link-daemon-peer", "link-gateway-peer"];
 
@@ -82,7 +80,7 @@ async function fencedIdentities(paths: readonly string[], peers: ReadonlySet<str
   return new Map(await Promise.all(present.map(async (path) => [path, await identity(path)] as const)));
 }
 
-/** The listing's JSON object; `cargo gc` may add a line of its own around it. */
+/** The JSON object a Cargo command printed; `cargo gc` may add a line of its own around it. */
 function parseListing(stdout: string): unknown {
   return JSON.parse(stdout.slice(stdout.indexOf("{"), stdout.lastIndexOf("}") + 1));
 }
@@ -150,9 +148,9 @@ async function main(): Promise<number> {
   if (seeds.hegel) env.HEGEL_SEED = seeds.hegel;
   if (seeds.turmoil) env.LINK_TURMOIL_SEED = seeds.turmoil;
   const logs = { list: join(output, "nextest-list.json"), run: join(output, "nextest-run.log") };
-  const runCommand = cargoCommand(["nextest", "run", ...suiteArguments, "--no-fail-fast", "--no-tests", "fail"]);
+  const commands = linkSuiteCommands(output);
   const start = targetState();
-  const base = { teamIdentifier: developerIdTeam, start, command: runCommand.join(" "), logs };
+  const base = { teamIdentifier: developerIdTeam, start, commands: [commands.build, commands.list, commands.run].map((words) => words.join(" ")), logs };
   let nextestExit: number | null = null;
   const fail = (problems: readonly string[], end?: TargetState): number => {
     writeReceipt(output, { qualifiedSigned: false, ...base, head: start.head, end, exit: 1, nextestExit, passed: 0, problems });
@@ -164,25 +162,26 @@ async function main(): Promise<number> {
   if (!start.trackedClean) return fail(targetProblems(start, { ...start, trackedClean: true }));
 
   try {
-    const listing = parseListing(
-      run("cargo", cargoArgs(["nextest", "list", ...suiteArguments, "--message-format", "json"]), env),
-    );
+    const answer = ([program = "cargo", ...args]: readonly string[]): unknown =>
+      parseListing(run(program, args, env));
+    const save = (path: string, value: unknown): void =>
+      writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
+    save(commands.cargoMetadata, answer(commands.metadata));
+    save(commands.binaries, answer(commands.build));
+    const listing = answer(commands.list);
     writeFileSync(logs.list, `${JSON.stringify(listing, null, 2)}\n`, { mode: 0o600 });
     const targetDirectory = (listing as { "rust-build-meta": { "target-directory": string } })[
       "rust-build-meta"
     ]["target-directory"];
     const peers = new Set(peerBinaries.map((name) => join(targetDirectory, "debug", name)));
     const launched = [...suiteBinaries(listing), ...peers];
-    // Listing ran every test binary through the signing runner: these are the builds the run launches.
+    // Listing ran every test binary through the signing runner, and the run can't compile: it launches these builds.
     const before = await fencedIdentities(launched, peers);
 
     const runLog = openSync(logs.run, "w", 0o600);
     try {
-      const ran = spawnSync(
-        runCommand[0] ?? "cargo",
-        [...runCommand.slice(1), "--color", "never", "--success-output", "final"],
-        { cwd: repoRoot, env, stdio: ["ignore", runLog, runLog] },
-      );
+      const [program = "cargo", ...args] = commands.run;
+      const ran = spawnSync(program, args, { cwd: repoRoot, env, stdio: ["ignore", runLog, runLog] });
       nextestExit = ran.status;
     } finally {
       closeSync(runLog);
