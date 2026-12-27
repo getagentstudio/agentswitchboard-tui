@@ -80,7 +80,6 @@ export async function renderPending(
 /** One relay and its UI child on one PTY. */
 export class NativeScreen {
   uiPid = 0;
-  private readonly flags: readonly number[];
   private readonly group: ManagedProcessGroup;
   private frames = 0;
 
@@ -92,7 +91,6 @@ export class NativeScreen {
     // The gateway owns the socket. This group only ends the relay and its UI.
     this.group = new ManagedProcessGroup(join(evidence, "no-socket"));
     this.group.track(pty.proc);
-    this.flags = terminalFlags(pty.pty);
   }
 
   async started(): Promise<void> {
@@ -213,7 +211,7 @@ export class NativeScreen {
     this.send("C-c");
     const start = performance.now();
     let repeated = false;
-    const { proc, pty } = this.pty;
+    const { proc } = this.pty;
     await until("Ctrl+C exit", (): true | undefined => {
       if (proc.exitCode !== null || proc.signalCode !== null) return true;
       if (!repeated && performance.now() - start > 500) {
@@ -224,7 +222,7 @@ export class NativeScreen {
     });
     assert.equal(await this.pty.exitReceipt, 0, "native UI exit");
     assert.equal(this.pty.core?.usingAltScreen(), false, "alternate screen not restored");
-    assert.deepEqual(terminalFlags(pty), this.flags, "terminal flags changed");
+    assert.deepEqual(this.pty.terminalFlags(), this.pty.initialFlags, "terminal flags changed");
   }
 
   survivors(): readonly number[] {
@@ -273,10 +271,6 @@ export async function launchNativeScreen(launch: ScreenLaunch): Promise<NativeSc
     throw error;
   }
   return screen;
-}
-
-function terminalFlags(terminal: Bun.Terminal): readonly number[] {
-  return [terminal.inputFlags, terminal.outputFlags, terminal.localFlags, terminal.controlFlags];
 }
 
 export class JourneyRig {

@@ -96,7 +96,7 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
         if (failure !== undefined) {
           await screen.visible("refusal","Not sent",failure,"describe",...chips);
           if (home) {
-            await screen.visible("home-draft","Claude · Auto","on another Mac","describe",...chips);
+            await screen.visible("home-draft",title,"on another Mac","describe",...chips);
             const retry = rig.gatewayLog().length;
             screen.send("Enter");
             await rig.logged("retry in the same session",retry,/tool=session_capabilities/);

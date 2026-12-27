@@ -56,10 +56,6 @@ function saveJson(path: string, data: unknown): void {
   writeFileSync(path, JSON.stringify(data, null, 2) + "\n", { mode: 0o600, flag: "wx" });
 }
 
-function terminalFlags(terminal: Bun.Terminal): readonly number[] {
-  return [terminal.inputFlags, terminal.outputFlags, terminal.localFlags, terminal.controlFlags];
-}
-
 interface RunContext {
   readonly root: string;
   readonly sourceHead: string;
@@ -75,7 +71,6 @@ class NativeJourney {
   readonly completed: string[] = [];
   readonly captures: string[] = [];
   readonly childPid: number;
-  readonly initialFlags: readonly number[];
   readonly evidence: Record<string, unknown> = {};
 
   constructor(
@@ -83,7 +78,6 @@ class NativeJourney {
     readonly context: RunContext,
   ) {
     this.childPid = pty.proc.pid;
-    this.initialFlags = terminalFlags(pty.pty);
   }
 
   private send(...keys: string[]): void {
@@ -422,11 +416,11 @@ class NativeJourney {
       return undefined;
     });
     const exitCode = await pty.exitReceipt;
-    const finalFlags = terminalFlags(pty.pty);
+    const finalFlags = pty.terminalFlags();
     this.evidence.exit = {
       exitCode,
       signal: pty.proc.signalCode,
-      initialFlags: this.initialFlags,
+      initialFlags: pty.initialFlags,
       finalFlags,
       alternateScreen: pty.core?.usingAltScreen(),
       terminalClosed: pty.pty.closed,
@@ -435,7 +429,7 @@ class NativeJourney {
     assert.equal(pty.proc.signalCode, null);
     assert.equal(pty.core?.usingAltScreen(), false, "alternate screen not restored");
     assert(!pty.pty.closed, "termios unavailable after PTY closure");
-    assert.deepEqual(finalFlags, this.initialFlags, "terminal flags changed");
+    assert.deepEqual(finalFlags, pty.initialFlags, "terminal flags changed");
     assert(!existsSync(join(context.home, ".cache/agentswitchboard-tui")), "profile created");
   }
 }

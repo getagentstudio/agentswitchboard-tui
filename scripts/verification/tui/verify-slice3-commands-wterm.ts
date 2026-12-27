@@ -76,10 +76,6 @@ function saveJson(path: string, data: unknown): void {
   writeFileSync(path, JSON.stringify(data, null, 2) + "\n", { mode: 0o600, flag: "wx" });
 }
 
-function terminalFlags({ inputFlags, outputFlags, localFlags, controlFlags }: Bun.Terminal) {
-  return [inputFlags, outputFlags, localFlags, controlFlags];
-}
-
 /** Product files must match HEAD, or the SHA in every file name is false. */
 function assertProductClean(): void {
   const changed = command("git", [
@@ -95,7 +91,7 @@ function assertProductClean(): void {
   assert.equal(changed, "", "product files differ from HEAD");
 }
 
-async function exitCleanly(driver: CommandDriver, flags: readonly number[]): Promise<void> {
+async function exitCleanly(driver: CommandDriver): Promise<void> {
   const { pty } = driver.context;
   driver.send("C-c");
   const started = performance.now();
@@ -110,7 +106,7 @@ async function exitCleanly(driver: CommandDriver, flags: readonly number[]): Pro
   });
   assert.equal(await pty.exitReceipt, 0, "native UI exit");
   assert.equal(pty.core?.usingAltScreen(), false, "alternate screen not restored");
-  assert.deepEqual(terminalFlags(pty.pty), flags, "terminal flags changed");
+  assert.deepEqual(pty.terminalFlags(), pty.initialFlags, "terminal flags changed");
 }
 
 async function driveGrid(context: RunContext, grid: CommandGrid): Promise<DrivenGrid> {
@@ -155,7 +151,6 @@ async function driveGrid(context: RunContext, grid: CommandGrid): Promise<Driven
       initial: parseGridDimensions(grid),
       exitFile: join(evidence, "relay.exit"),
     });
-    const flags = terminalFlags(pty.pty);
     const proc = group.track(pty.proc);
     await until("native UI process", () => group.trackUi(proc));
     await pty.corePromise;
@@ -171,7 +166,7 @@ async function driveGrid(context: RunContext, grid: CommandGrid): Promise<Driven
       binarySha512: ui.sha512,
     });
     await driveCommandJourneys(driver);
-    await exitCleanly(driver, flags);
+    await exitCleanly(driver);
   } catch (error) {
     errors.push(String(error));
   }

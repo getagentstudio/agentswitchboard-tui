@@ -468,22 +468,32 @@ async fn a_missing_directory_never_proves_locality() {
 
 #[tokio::test]
 async fn home_lists_only_the_selected_machines_workspaces() {
+    const LOCAL: &str = "01938a3e-7c2d-7a11-8b22-334455667751";
+    const REMOTE: &str = "01938a3e-7c2d-7a11-8b22-334455667752";
+    const MISSING_SESSION: &str = "01938a3e-7c2d-7a11-8b22-334455667753";
     let mut backend = empty_mac(true, true);
     let mut wire = serde_json::to_value(backend.directory.take().unwrap()).unwrap();
+    wire["machines"][0]["machineId"] = json!(LOCAL);
     let mut other = wire["machines"][0].clone();
-    other["machineId"] = json!("far");
+    other["machineId"] = json!(REMOTE);
     other["thisMac"] = json!(false);
     other["endpoints"][0]["endpointId"] = json!("remote");
     wire["machines"].as_array_mut().unwrap().push(other);
-    wire["workspaces"][0]["machineId"] = json!("m");
-    wire["workspaces"][1]["machineId"] = json!("far");
-    for (machine, index) in [("m", 0), ("far", 1)] {
+    wire["workspaces"][0]["machineId"] = json!(LOCAL);
+    wire["workspaces"][1]["machineId"] = json!(REMOTE);
+    for (machine, index) in [(LOCAL, 0), (REMOTE, 1)] {
         let (t, _) = setup_with_backend(Backend {
             directory: Some(serde_json::from_value(wire.clone()).unwrap()),
             ..driver()
         });
-        let t = t.with_launch_machine(None, Some(machine.into()));
-        send(&t, "session", None).await;
+        // A window resuming a session that disappeared falls back to Home on its Mac.
+        let t = t.with_launch_machine(Some(MISSING_SESSION.into()), Some(machine.into()));
+        assert!(t.refresh_sessions().await);
+        let navigation = t.begin_focus_navigation(MISSING_SESSION);
+        assert!(
+            !t.open_session_with_navigation(MISSING_SESSION, navigation)
+                .await
+        );
         let home = t.home_context().unwrap();
         assert_eq!(home.machine, machine);
         assert_eq!(

@@ -20,6 +20,7 @@ interface PtyLaunch {
 export class ManagedPty {
   readonly proc: Bun.Subprocess;
   readonly pty: Bun.Terminal;
+  readonly initialFlags: readonly number[];
   readonly initial: GridDimensions;
   current: GridDimensions;
   readonly resizes: TerminalResize[] = [];
@@ -34,30 +35,34 @@ export class ManagedPty {
 
   constructor({ argv, env, initial, exitFile, now = driverNow }: PtyLaunch) {
     this.current = this.initial = initial;
-    this.proc = Bun.spawn([...argv], {
-      env,
-      terminal: {
-        cols: initial.columns,
-        rows: initial.rows,
-        data: (_term, chunk): void => {
-          if (this.stopped) return;
-          const arrivedMs = now();
-          const copy = Uint8Array.from(chunk);
-          this.rawChunks.push(copy);
-          this.totalBytes += copy.byteLength;
-          if (this.core) {
-            this.core.writeRaw(copy);
-            this.drainReplies(this.core);
-            this.onOutput?.(arrivedMs);
-          }
-        },
+    this.pty = new Bun.Terminal({
+      cols: initial.columns,
+      rows: initial.rows,
+      data: (_term, chunk): void => {
+        if (this.stopped) return;
+        const arrivedMs = now();
+        const copy = Uint8Array.from(chunk);
+        this.rawChunks.push(copy);
+        this.totalBytes += copy.byteLength;
+        if (this.core) {
+          this.core.writeRaw(copy);
+          this.drainReplies(this.core);
+          this.onOutput?.(arrivedMs);
+        }
       },
     });
-    if (!this.proc.terminal) {
-      this.proc.kill("SIGKILL");
-      throw new Error("Child has no PTY");
+    try {
+      // The child can enter raw mode before spawn returns.
+      this.initialFlags = this.terminalFlags();
+      this.proc = Bun.spawn([...argv], { env, terminal: this.pty });
+      if (this.proc.terminal !== this.pty) {
+        this.proc.kill("SIGKILL");
+        throw new Error("Child did not attach to the measured PTY");
+      }
+    } catch (error) {
+      this.pty.close();
+      throw error;
     }
-    this.pty = this.proc.terminal;
     this.exitReceipt = this.proc.exited.then((code) => {
       writeFileSync(exitFile, String(code) + "\n", { mode: 0o600 });
       return code;
@@ -67,6 +72,11 @@ export class ManagedPty {
     // Keep their original rejections for those callers.
     void this.corePromise.catch(() => {});
     void this.exitReceipt.catch(() => {});
+  }
+
+  terminalFlags(): readonly number[] {
+    const { inputFlags, outputFlags, localFlags, controlFlags } = this.pty;
+    return [inputFlags, outputFlags, localFlags, controlFlags];
   }
 
   private async initializeCore(): Promise<void> {
