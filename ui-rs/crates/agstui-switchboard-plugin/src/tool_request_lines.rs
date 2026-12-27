@@ -25,6 +25,11 @@ struct Document<'a> {
     lines: Vec<String>,
 }
 
+fn is_blank_text(text: &str) -> bool {
+    text.chars()
+        .all(|ch| ch.is_whitespace() && !ch.is_control() && !matches!(ch, '\u{2028}' | '\u{2029}'))
+}
+
 impl Document<'_> {
     fn label(&mut self, text: &str) {
         self.lines.extend(self.grid.wrap(text));
@@ -35,7 +40,7 @@ impl Document<'_> {
     }
 
     fn marked(&mut self, prefix: &str, text: &str) {
-        if text.trim().is_empty() {
+        if is_blank_text(text) {
             let empty = if text.is_empty() {
                 "(empty)"
             } else {
@@ -64,7 +69,7 @@ impl Document<'_> {
     fn member_name(&mut self, name: &str) {
         if name.is_empty() {
             self.label("Field: (empty name)");
-        } else if name.trim().is_empty() {
+        } else if is_blank_text(name) {
             self.label("Field: (only spaces)");
         } else {
             self.named("Field:", name);
@@ -72,7 +77,7 @@ impl Document<'_> {
     }
 
     fn named(&mut self, label: &str, text: &str) {
-        if text.trim().is_empty() {
+        if is_blank_text(text) {
             if !label.is_empty() {
                 self.label(label);
             }

@@ -20,14 +20,14 @@ fn escaped(text: &str) -> String {
         .collect()
 }
 
-// Unicode White_Space, including the controls that are escaped in nonblank text.
-const WHITE_SPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
-    \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
+// The 17 Unicode space separators, listed independently of the renderer.
+const SPACE_SEPARATORS: &str = " \u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
+    \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{202f}\u{205f}\u{3000}";
 
 fn blank(text: &str) -> Option<&'static str> {
     if text.is_empty() {
         Some("(empty)")
-    } else if text.chars().all(|ch| WHITE_SPACE.contains(ch)) {
+    } else if text.chars().all(|ch| SPACE_SEPARATORS.contains(ch)) {
         Some("(only spaces)")
     } else {
         None
@@ -249,13 +249,13 @@ fn every_tool_kind_preserves_the_document_across_pages() {
 }
 
 #[test]
-fn unicode_whitespace_is_named_in_every_tool_field() {
+fn unicode_space_separators_are_named_in_every_tool_field() {
     use serde_json::json;
 
-    for spaces in WHITE_SPACE
+    for spaces in SPACE_SEPARATORS
         .chars()
         .map(|ch| ch.to_string())
-        .chain([WHITE_SPACE.to_owned()])
+        .chain([SPACE_SEPARATORS.to_owned()])
     {
         let input = json!({(spaces.clone()): spaces}).to_string();
         let offer = serde_json::from_value(json!({
@@ -302,4 +302,60 @@ fn unicode_whitespace_is_named_in_every_tool_field() {
             "{spaces:?}"
         );
     }
+}
+
+#[test]
+fn control_and_line_separators_remain_visible_even_surrounded_by_spaces() {
+    use serde_json::json;
+
+    for (raw, single, multiline) in [
+        ("\t", r"\t", r"\t"),
+        ("\n", r"\n", "\n"),
+        ("\u{b}", r"\x0b", r"\x0b"),
+        ("\u{c}", r"\x0c", r"\x0c"),
+        ("\r", r"\x0d", r"\x0d"),
+        ("\r\n", r"\x0d\n", "\\x0d\n"),
+        ("\u{85}", r"\x85", r"\x85"),
+        ("\u{2028}", r"\u{2028}", r"\u{2028}"),
+        ("\u{2029}", r"\u{2029}", r"\u{2029}"),
+    ] {
+        for padding in ["", " \u{a0}\u{3000}"] {
+            let text = format!("{padding}{raw}{padding}");
+            let input = json!({(text.clone()): text}).to_string();
+            let mut item = super::from_wire("other", &input, "extra");
+            if let Offer::ProviderToolRequest { tool, .. } = &mut item {
+                *tool = Some(text);
+            }
+            let rows = read_rows(&fixture_for(item), (48, 24), "Approval 1/1");
+            let mut expected = vec![
+                format!("Tool: │ {padding}{single}{padding}"),
+                "Input:".into(),
+                format!("Field: │ {padding}{single}{padding}"),
+            ];
+            expected.extend(
+                format!("{padding}{multiline}{padding}")
+                    .split('\n')
+                    .map(|line| format!("│   {line}")),
+            );
+            let end = rows
+                .iter()
+                .position(|row| row.starts_with("Change "))
+                .unwrap();
+            assert_eq!(rows[2..end], expected, "{raw:?} with {padding:?}");
+        }
+    }
+}
+
+#[test]
+fn a_change_from_lf_to_crlf_shows_the_added_carriage_return() {
+    let mut item = super::from_wire("edit", "{}", "extra");
+    if let Offer::ProviderToolRequest { changes, .. } = &mut item {
+        changes[0].old_text = Some("\n".into());
+        changes[0].new_text = "\r\n".into();
+    }
+    let rows = read_rows(&fixture_for(item), (48, 24), "Approval 1/1 · edit");
+    assert_eq!(
+        &rows[3..8],
+        ["Change 1 of 2 · │ a", "│ - ", "│ - ", r"│ + \x0d", "│ + "]
+    );
 }
