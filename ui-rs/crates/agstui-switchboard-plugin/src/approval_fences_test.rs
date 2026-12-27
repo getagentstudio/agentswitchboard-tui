@@ -98,7 +98,7 @@ fn an_earlier_allow_is_sent_again_only_for_a_request_read_to_its_end() {
             let session = screen.active.as_mut().unwrap();
             session.approvals.as_mut().unwrap().state = ApprovalListState::Ready {
                 generation: 1,
-                items: vec![offer("second")],
+                items: vec![offer("second")].into(),
             };
         }
         let frame = text(&fixture.view(NAME, (48, 24)));

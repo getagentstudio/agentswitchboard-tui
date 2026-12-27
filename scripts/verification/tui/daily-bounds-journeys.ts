@@ -16,6 +16,7 @@ import {
 } from "./gateway-tool-client.ts";
 import { adopted, assertUnbroken, messageNumbers, type Scenario } from "./journey-case-recorder.ts";
 import type { JourneyRig, NativeScreen } from "./native-journey-rig.ts";
+import { toolRequestJourneys } from "./tool-request-journeys.ts";
 import { decidedWith } from "./received-option.ts";
 import { openFixture, primaryTitle, secondTitle, twoSessions } from "./stage1-journeys.ts";
 import type { AdoptedTuiGrid } from "./wterm-terminal-core.ts";
@@ -395,6 +396,7 @@ export const repeatedAttaches: Scenario = {
 
 export const dailyBoundsScenarios: readonly Scenario[] = [
   ...spoofGrids.map(spoofScenario),
+  ...toolRequestJourneys,
   promptBounds,
   queuedPrompts,
   separateApprovals,

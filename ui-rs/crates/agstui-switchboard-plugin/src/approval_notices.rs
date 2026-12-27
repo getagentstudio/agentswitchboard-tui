@@ -26,7 +26,14 @@ impl WaitingNotices {
         };
         let waiting = items
             .iter()
-            .filter(|item| matches!(item, Offer::ProviderApproval { .. }))
+            .filter(|item| {
+                matches!(
+                    item,
+                    Offer::ProviderApproval { .. }
+                        | Offer::ProviderToolRequest { .. }
+                        | Offer::NotShown { .. }
+                )
+            })
             .map(|item| DecisionKey {
                 target: session.target.clone(),
                 request_id: item.request_id().into(),

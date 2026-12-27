@@ -19,8 +19,8 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent-automation"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "chrono",
  "croner",
@@ -234,6 +234,7 @@ version = "0.1.0"
 dependencies = [
  "agentstudio-link-core",
  "hegeltest",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -323,8 +324,8 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "approval-request-protocol"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -599,8 +600,8 @@ dependencies = [
 
 [[package]]
 name = "central-link-protocol"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "approval-request-protocol",
  "fleet-identity-protocol",
@@ -616,8 +617,8 @@ dependencies = [
 
 [[package]]
 name = "central-tool-port"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "central-link-protocol",
  "schemars 1.2.3",
@@ -723,8 +724,8 @@ dependencies = [
 
 [[package]]
 name = "collaboration-mail-protocol"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -733,8 +734,8 @@ dependencies = [
 
 [[package]]
 name = "collaboration-protocol"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "agent-automation",
  "chrono",
@@ -1245,8 +1246,8 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "fleet-identity-protocol"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1263,8 +1264,8 @@ dependencies = [
 
 [[package]]
 name = "fleet-rpc"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -2393,8 +2394,8 @@ dependencies = [
 
 [[package]]
 name = "message-board"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "chrono",
  "petgraph",
@@ -3606,8 +3607,8 @@ dependencies = [
 
 [[package]]
 name = "session-event-model"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "message-board",
  "schemars 1.2.3",
@@ -3803,8 +3804,8 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "state-machine-core"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -3872,8 +3873,8 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "switchboard-coordination-ports"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "approval-request-protocol",
  "base64 0.22.1",
@@ -3888,8 +3889,8 @@ dependencies = [
 
 [[package]]
 name = "switchboard-harness-contracts"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "base64 0.22.1",
  "schemars 1.2.3",
@@ -3899,8 +3900,8 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-calls"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -3911,8 +3912,8 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-payloads"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -3922,8 +3923,8 @@ dependencies = [
 
 [[package]]
 name = "switchboard-workspace-ports"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "central-tool-port",
  "schemars 1.2.3",
@@ -4865,8 +4866,8 @@ dependencies = [
 
 [[package]]
 name = "workspace-capability-ticket"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "base64 0.22.1",
  "thiserror 2.0.21",
@@ -4875,8 +4876,8 @@ dependencies = [
 
 [[package]]
 name = "workspace-ids"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -4886,8 +4887,8 @@ dependencies = [
 
 [[package]]
 name = "workspace-model"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.259"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=f59a02fa5031b4be0bef975d0bd3228349b31886#f59a02fa5031b4be0bef975d0bd3228349b31886"
 dependencies = [
  "agent-automation",
  "chrono",

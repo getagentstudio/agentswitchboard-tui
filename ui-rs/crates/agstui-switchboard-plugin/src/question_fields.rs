@@ -11,6 +11,7 @@ pub struct QuestionForm {
     index: usize,
     draft: String,
     invalid: bool,
+    too_long: bool,
 }
 
 fn details(field: &Field) -> (u8, &str, Option<&str>, bool) {
@@ -121,6 +122,15 @@ impl QuestionForm {
                 Field::SingleChoice { .. } => "choice ID",
                 Field::MultiChoice { .. } => "IDs 1,2",
             };
+            if self.too_long {
+                for (index, row) in grid
+                    .wrap(agentstudio_gateway_contract::local_approval_wire::ANSWER_TOO_LONG)
+                    .iter()
+                    .enumerate()
+                {
+                    footer.push(grid.row(format!("length-{index}"), row, true));
+                }
+            }
             let label = if self.invalid {
                 format!("Invalid #{id}: {hint}")
             } else {
@@ -147,6 +157,7 @@ impl QuestionForm {
             .as_str()
             .replace(['\n', '\t'], " ");
         self.invalid = false;
+        self.too_long = false;
         true
     }
     pub fn answer(&mut self, fields: &[Field]) -> Option<GatewayApprovalAnswer> {
@@ -160,6 +171,17 @@ impl QuestionForm {
                 let value = parse(field, &self.draft)?;
                 self.invalid = false;
                 self.answered.push(GatewayFieldAnswer { field_id, value });
+                let candidate = GatewayQuestionAnswer::Answered {
+                    fields: std::mem::take(&mut self.answered),
+                };
+                self.too_long = !candidate.fits_limit();
+                if let GatewayQuestionAnswer::Answered { fields } = candidate {
+                    self.answered = fields;
+                }
+                if self.too_long {
+                    self.answered.pop();
+                    return None;
+                }
             }
             self.draft.clear();
             self.index += 1;

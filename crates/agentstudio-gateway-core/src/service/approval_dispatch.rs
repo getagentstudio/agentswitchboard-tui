@@ -51,7 +51,7 @@ pub(super) async fn answer_approval_tool(
                 },
             },
         };
-        return encode_tool_response(id, reply, false);
+        return encode_waiting_list(id, reply);
     }
     let Ok(arguments) = serde_json::from_str::<ApprovalDecideArguments>(arguments) else {
         return refusal(EnvelopeCode::InvalidFrame);
@@ -100,6 +100,24 @@ pub(super) async fn answer_approval_tool(
     encode_tool_response(id, reply, false)
 }
 
+fn encode_waiting_list(
+    id: agentstudio_gateway_contract::local_gateway_wire::RequestId,
+    reply: SessionApprovalsReply,
+) -> GatewayCallOutcome {
+    // Measure the actual envelope, including the second, escaped copy of the list.
+    match encode_tool_response(id.clone(), reply, false) {
+        GatewayCallOutcome::Refusal(EnvelopeCode::FrameTooLarge) => encode_tool_response(
+            id,
+            SessionApprovalsReply::Unavailable {
+                reason: agentstudio_gateway_contract::local_approval_wire::TOO_MANY_REQUESTS
+                    .to_owned(),
+            },
+            false,
+        ),
+        outcome => outcome,
+    }
+}
+
 const fn decide_outcome(reply: &ApprovalDecideReply) -> &'static str {
     match reply {
         ApprovalDecideReply::SavedDecision {} => "savedDecision",
@@ -111,3 +129,6 @@ const fn decide_outcome(reply: &ApprovalDecideReply) -> &'static str {
         ApprovalDecideReply::Unavailable { .. } => "unavailable",
     }
 }
+#[cfg(test)]
+#[path = "approval_dispatch_test.rs"]
+mod tests;

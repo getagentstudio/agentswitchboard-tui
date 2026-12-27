@@ -47,12 +47,16 @@ enum Operation {
     Partial,
 }
 
+#[path = "approval_frames_test.rs"]
+mod approval_frames;
+
 struct Script {
     operation: Operation,
     token: u64,
     acquisitions: Vec<UpgradeAttemptOutcome>,
     connects: usize,
     calls: usize,
+    approvals: approval_frames::Pages,
     generation: usize,
     latency: Duration,
 }
@@ -155,6 +159,13 @@ impl CentralTextSocket for Socket {
             else {
                 panic!("expected Central call")
             };
+            if let CentralCall::ListPersonApprovals(list) = *request {
+                let mut script = self.peer.script.lock().unwrap();
+                script
+                    .approvals
+                    .queue(correlation_id, list.target, list.body.cursor);
+                return Ok(());
+            }
             let CentralCall::ListPersonSessions(request) = *request else {
                 panic!("expected list")
             };
@@ -191,7 +202,15 @@ impl CentralTextSocket for Socket {
     }
 
     fn recv_text(&mut self) -> BoxFuture<'_, Result<String, CentralSocketError>> {
-        match self.reply.take() {
+        match self.reply.take().or_else(|| {
+            self.peer
+                .script
+                .lock()
+                .unwrap()
+                .approvals
+                .frames
+                .pop_front()
+        }) {
             Some(reply) => Box::pin(async move { Ok(reply) }),
             None => Box::pin(std::future::pending()),
         }
@@ -254,6 +273,7 @@ impl History {
                 acquisitions: vec![],
                 connects: 0,
                 calls: 0,
+                approvals: Default::default(),
                 generation: 1,
                 latency: Duration::ZERO,
             })),

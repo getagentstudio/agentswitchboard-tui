@@ -72,7 +72,7 @@ fn session(id: &str, waiting: &[&str]) -> ActiveSession {
         latest_generation: 1,
         state: ApprovalListState::Ready {
             generation: 1,
-            items,
+            items: items.into(),
         },
         terminally_decided: Default::default(),
     });
@@ -110,5 +110,24 @@ fn each_approval_is_announced_once_and_a_question_is_left_to_opencode() {
         assert_eq!(notice.title, None);
         assert_eq!(notice.notify, Some(When::Blurred));
         assert_eq!(notice.sound.as_ref().unwrap().name, SoundName::Permission);
+    }
+}
+
+#[test]
+fn new_and_unshown_requests_each_notify_once_without_content() {
+    let host = Notified::default();
+    let mut notices = WaitingNotices::default();
+    let mut screen = session("one", &[]);
+    for (index,item) in [
+        json!({"kind":"providerToolRequest","requestId":"new","title":"private","toolKind":"other",
+            "input":{"kind":"notReported"},"changes":[],"texts":[],"locations":[],"attachments":[],"options":[]}),
+        json!({"kind":"notShown","requestId":"unknown"})
+    ].into_iter().enumerate() {
+        let ApprovalListState::Ready {items,..} = &mut screen.approvals.as_mut().unwrap().state else {panic!("no list")};
+        std::sync::Arc::make_mut(items).push(serde_json::from_value(item).unwrap());
+        notices.announce(&host,Some(&screen));
+        notices.announce(&host,Some(&screen));
+        assert_eq!(host.0.borrow().len(),index+1);
+        assert_eq!(host.0.borrow()[index].message,"Permission needs input");
     }
 }

@@ -189,7 +189,7 @@ fn settled_requests_stay_hidden_and_reject_resubmission() {
                 slot.state,
                 List::Ready {
                     generation,
-                    items: vec![waiting("s")]
+                    items: vec![waiting("s")].into()
                 }
             );
         }
@@ -251,7 +251,7 @@ fn failed_operations_leave_questions_visible_for_a_fresh_answer() {
                 slot.state,
                 List::Ready {
                     generation,
-                    items: items.clone()
+                    items: items.clone().into()
                 }
             );
         }

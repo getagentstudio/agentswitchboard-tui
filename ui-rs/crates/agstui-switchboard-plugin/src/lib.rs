@@ -16,6 +16,7 @@ mod search_dialog_surface;
 mod session_controls;
 mod session_picker_surface;
 mod side_chat_panel_surface;
+mod tool_request_lines;
 
 use opencode_plugin_abi::{Plugin, Setup};
 pub use plugin_binding::{PluginHandle, with_bound_state};

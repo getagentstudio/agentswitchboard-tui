@@ -174,6 +174,16 @@ async fn open_socket<T: CentralEndpointTarget>(
     }
     Ok(response.socket)
 }
+// Ignore the undecodable payload, but only attribute a complete JSON frame to this call.
+fn answers_call(text: &str, expected: &CorrelationId) -> bool {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ReplyId {
+        correlation_id: CorrelationId,
+    }
+    serde_json::from_str::<ReplyId>(text).is_ok_and(|reply| &reply.correlation_id == expected)
+}
+
 async fn exchange(
     socket: &mut PersonSocket,
     call: String,
@@ -182,16 +192,16 @@ async fn exchange(
     socket.send_text(call).await?;
     loop {
         let text = socket.recv_text().await?;
-        let Ok(LinkFrame::Data(DataFrame::CentralCallReply {
-            correlation_id: answered,
-            result,
-        })) = decode_text(text.as_str(), FrameDirection::ToRouter)
-        else {
-            continue;
+        let result = match decode_text(&text, FrameDirection::ToRouter) {
+            Ok(LinkFrame::Data(DataFrame::CentralCallReply {
+                correlation_id: answered,
+                result,
+            })) if &answered == correlation_id => result,
+            Err(_) if answers_call(&text, correlation_id) => {
+                return Err(PersonLinkError::MalformedReply);
+            }
+            _ => continue,
         };
-        if &answered != correlation_id {
-            continue;
-        }
         return match *result {
             TypedCallResult::Answered { reply } => Ok(reply),
             TypedCallResult::Refused { reason } => {
@@ -372,6 +382,7 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             )
             .await
         {
+            Err(PersonLinkError::MalformedReply) => Err(PersonLinkError::MalformedReply),
             Err(error) if reused && error.ends_socket() => {
                 self.call_on(&mut dial, None, request, &mut SendPhase::BeforeSend)
                     .await

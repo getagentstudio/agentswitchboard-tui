@@ -52,10 +52,11 @@ fn fresh_approval_items<'a>(
 fn answer_offered(offer: &GatewayWaitingApproval, answer: &GatewayApprovalAnswer) -> bool {
     match (offer, answer) {
         (
-            GatewayWaitingApproval::ProviderApproval { options, .. },
+            GatewayWaitingApproval::ProviderApproval { options, .. }
+            | GatewayWaitingApproval::ProviderToolRequest { options, .. },
             GatewayApprovalAnswer::Approval { option_id },
         ) => {
-            (1..=16).contains(option_id)
+            *option_id != 0
                 && options
                     .iter()
                     .filter(|option| option.id == *option_id)
@@ -216,6 +217,14 @@ impl SwitchboardTransport {
             }
             let answer =
                 form_answer(item, &input).ok_or_else(|| refusal(400, "answer not offered"))?;
+            if let GatewayApprovalAnswer::Question { answer } = &answer
+                && !answer.fits_limit()
+            {
+                return Err(json_response(
+                    400,
+                    json!({"message": agentstudio_gateway_contract::local_approval_wire::ANSWER_TOO_LONG}),
+                ));
+            }
             let key = DecisionKey {
                 target: target.clone(),
                 request_id: request.into(),

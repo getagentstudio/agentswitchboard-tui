@@ -113,16 +113,16 @@ test("both workspaces match their independent direct and resolved allowlists", (
 
 test("a target-specific build dependency is identified by its package, ignoring comments and aliases", () => {
   const manifest = `
-# decoy = { git = "https://github.com/agent-collaboration/agent-collaboration" }
+# decoy = { git = "https://github.com/agentswitchboard/agent-collaboration" }
 [target.'cfg(unix)'.build-dependencies.alias]
-git = "https://github.com/agent-collaboration/agent-collaboration"
+git = "https://github.com/agentswitchboard/agent-collaboration"
 package = "fleet-signin"
 `;
   expect(directCollaborationCrates(manifest)).toEqual(["fleet-signin"]);
 });
 
-const pinnedRevision = "9f6111c1c085bd87b8afd4535fe37011008f3d9c";
-const gitSource = "git+https://github.com/agent-collaboration/agent-collaboration";
+const pinnedRevision = "f59a02fa5031b4be0bef975d0bd3228349b31886";
+const gitSource = "git+https://github.com/agentswitchboard/agent-collaboration";
 const pinnedSource = `${gitSource}?rev=${pinnedRevision}#${pinnedRevision}`;
 const otherRevision = "0".repeat(40);
 
@@ -140,7 +140,7 @@ for (const [source, reason] of [
   [`${gitSource}#abc`, "malformed revision"],
   [`${gitSource}?rev=${pinnedRevision}`, "malformed revision"],
   [`${gitSource}#${pinnedRevision.toUpperCase()}`, "malformed revision"],
-  [pinnedSource.replace("/agent-collaboration/", "/evil/"), "unexpected source URL"],
+  [pinnedSource.replace("/agentswitchboard/", "/evil/"), "unexpected source URL"],
   [`${gitSource}#${pinnedRevision}`, "missing rev query"],
   [`${gitSource}?rev=${otherRevision}#${pinnedRevision}`, "mismatched revision"],
 ] as const) {

@@ -30,7 +30,7 @@ use super::session_approval_source::{
 use crate::remote::central_person_link::{CentralPersonLinkClient, PersonLinkError};
 
 /// The most pages of one session's waiting list read for one screen read.
-const MAX_WAITING_PAGES: usize = 8;
+const MAX_WAITING_PAGES: usize = 32;
 /// The most pages of Central's session list read to find one session (100 sessions a page).
 pub(crate) const MAX_SESSION_PAGES: usize = 50;
 
@@ -140,10 +140,12 @@ impl<T: CentralEndpointTarget> CentralPersonLinkApprovalSource<T> {
             );
             cursor = next;
             if cursor.is_none() {
-                break;
+                return Ok(waiting);
             }
         }
-        Ok(waiting)
+        Err(ApprovalSourceError::Unavailable {
+            reason: agentstudio_gateway_contract::local_approval_wire::TOO_MANY_REQUESTS.to_owned(),
+        })
     }
 
     /// Sends one decision, only for a request the named session raised: Central's decide call

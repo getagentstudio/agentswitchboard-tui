@@ -15,7 +15,7 @@ import {
   gridText,
   parseGridDimensions,
   snapshotGrid,
-  type AdoptedTuiGrid,
+  type JourneyGrid,
   type TerminalGrid,
 } from "./wterm-terminal-core.ts";
 
@@ -237,7 +237,7 @@ export interface ScreenLaunch {
   readonly artifacts: Pick<RigArtifacts, "ui" | "relay">;
   readonly socket: string;
   readonly evidence: string;
-  readonly grid: AdoptedTuiGrid;
+  readonly grid: JourneyGrid;
   /** Throws when the gateway behind the screen is gone. */
   readonly alive: () => void;
   /** The relay writes its FD 3 timing log here. The path must be unused. */
@@ -315,7 +315,7 @@ export class JourneyRig {
     verifySocket(this.socket);
   }
 
-  async openScreen(name: string = "ui", grid: AdoptedTuiGrid = "120x36"): Promise<NativeScreen> {
+  async openScreen(name: string = "ui", grid: JourneyGrid = "120x36"): Promise<NativeScreen> {
     const screen = await launchNativeScreen({
       artifacts: this.context.artifacts,
       socket: this.socket,
