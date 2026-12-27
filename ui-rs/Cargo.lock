@@ -130,7 +130,6 @@ dependencies = [
  "hegeltest",
  "opencode-api",
  "opencode-plugin-abi",
- "serde",
  "serde_json",
  "tokio",
  "url",

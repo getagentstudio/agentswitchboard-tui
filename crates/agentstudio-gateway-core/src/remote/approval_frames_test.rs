@@ -1,13 +1,16 @@
+use super::budget_tests::{History, MACHINE, target};
 use super::*;
 use crate::approvals::{
     central_approval_source::CentralPersonLinkApprovalSource,
     session_approval_source::{ApprovalSourceError, SessionApprovalSource},
 };
+use crate::remote::person_link_session_list::tests::summary;
 use agentstudio_gateway_contract::local_approval_wire::{
     GatewayWaitingApproval, TOO_MANY_REQUESTS,
 };
 use approval_request_protocol::{APPROVAL_OFFER_MAX_BYTES, ApprovalListReply, ApprovalRequestId};
 use central_link_protocol::person_link_rpc::ListPersonApprovalsRpc;
+use futures_util::FutureExt;
 use serde_json::json;
 use std::collections::VecDeque;
 
@@ -15,7 +18,7 @@ use std::collections::VecDeque;
 pub(super) struct Pages {
     pub(super) frames: VecDeque<String>,
     total: usize,
-    sent: usize,
+    pub(super) sent: usize,
     malformed: bool,
     largest: bool,
 }
@@ -83,16 +86,15 @@ fn list(
     History,
     Result<Vec<GatewayWaitingApproval>, ApprovalSourceError>,
 ) {
-    let history = History::new(1);
-    history.peer.script.lock().unwrap().approvals = pages;
+    let history = History::with_approval_pages(pages);
     let source =
         CentralPersonLinkApprovalSource::new(history.client.clone(), MACHINE.parse().unwrap());
-    let start = history.peer.clock.now();
+    let start = history.now();
     let result = source
         .list_waiting_approvals(&target("seen"))
         .now_or_never()
         .expect("an available reply needs no clock advance");
-    assert_eq!(history.peer.clock.now(), start);
+    assert_eq!(history.now(), start);
     (history, result)
 }
 
@@ -106,9 +108,7 @@ async fn unknown_kind_on_the_reused_socket_fails_without_a_timeout_or_redial() {
         panic!("missing failure")
     };
     assert_eq!(reason, "Central's reply could not be read");
-    let script = history.peer.script.lock().unwrap();
-    assert_eq!(script.connects, 1);
-    assert_eq!(script.acquisitions.len(), 1);
+    history.assert_single_dial();
 }
 
 #[tokio::test]
@@ -118,10 +118,7 @@ async fn waiting_pages_are_complete_or_explicitly_unavailable() {
             total,
             ..Default::default()
         });
-        assert_eq!(
-            history.peer.script.lock().unwrap().approvals.sent,
-            total.min(32)
-        );
+        assert_eq!(history.approval_pages_sent(), total.min(32));
         if total > 32 {
             let Err(ApprovalSourceError::Unavailable { reason }) = result else {
                 panic!("partial list")

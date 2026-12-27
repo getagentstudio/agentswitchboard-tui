@@ -472,5 +472,8 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
 }
 
 #[cfg(test)]
+#[path = "approval_frames_test.rs"]
+mod approval_frames;
+#[cfg(test)]
 #[path = "dial_budget_test.rs"]
 mod budget_tests;

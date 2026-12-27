@@ -14,8 +14,6 @@ agstui-driving-core.workspace = true
 agstui-projection.workspace = true
 agentstudio-gateway-contract.workspace = true
 opencode-plugin-abi.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
 agstui-opencode-transport = { path = "../agstui-opencode-transport" }
@@ -23,6 +21,7 @@ adapter-api.workspace = true
 agentstudio-test-support.workspace = true
 futures-util.workspace = true
 hegel.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 url.workspace = true
 

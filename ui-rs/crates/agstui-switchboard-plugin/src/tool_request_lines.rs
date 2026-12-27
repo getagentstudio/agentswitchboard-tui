@@ -3,12 +3,7 @@ use crate::dialog_layout::Grid;
 use agentstudio_gateway_contract::local_approval_wire::{
     GatewayAttachmentKind, GatewayToolInput, GatewayToolKind, GatewayWaitingApproval as Offer,
 };
-use agstui_projection::SanitizedText;
-use serde::{
-    Deserialize, Deserializer,
-    de::{MapAccess, Visitor},
-};
-use serde_json::value::RawValue;
+use agstui_projection::{SanitizedText, approval_input_members};
 
 pub(super) fn category(kind: GatewayToolKind) -> &'static str {
     match kind {
@@ -22,29 +17,6 @@ pub(super) fn category(kind: GatewayToolKind) -> &'static str {
         GatewayToolKind::Fetch => " · fetch",
         GatewayToolKind::SwitchMode => " · change mode",
         GatewayToolKind::Other => "",
-    }
-}
-
-// Neither a map nor a JSON number can preserve everything a person has to see.
-struct Members<'a>(Vec<(String, &'a RawValue)>);
-
-impl<'de> Deserialize<'de> for Members<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Ordered;
-        impl<'de> Visitor<'de> for Ordered {
-            type Value = Members<'de>;
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("an input object")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut members = Vec::new();
-                while let Some(member) = map.next_entry()? {
-                    members.push(member);
-                }
-                Ok(Members(members))
-            }
-        }
-        deserializer.deserialize_map(Ordered)
     }
 }
 
@@ -112,7 +84,7 @@ impl Document<'_> {
             self.label("The agent didn't say what the input is.");
             return;
         };
-        let Ok(Members(members)) = serde_json::from_str(json) else {
+        let Some(members) = approval_input_members(json) else {
             self.label("Input, as sent:");
             self.agent(json);
             return;
@@ -122,13 +94,12 @@ impl Document<'_> {
         }
         self.label("Input:");
         for first in [true, false] {
-            for (name, raw) in &members {
+            for (name, value) in &members {
                 if matches!(name.as_str(), "command" | "CommandLine") != first {
                     continue;
                 }
                 self.agent(name);
-                let decoded = serde_json::from_str::<String>(raw.get()).ok();
-                self.agent(decoded.as_deref().unwrap_or_else(|| raw.get()));
+                self.agent(value);
             }
         }
     }
