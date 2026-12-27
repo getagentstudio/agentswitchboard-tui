@@ -82,7 +82,8 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
           );
         }
         adopted(locked > 0, "the whole request fits, so nothing was held back");
-        adopted(!screen.flat().includes("[a] Allow once ·"), "Allow stays held after the end");
+        // The divider and the choices can arrive in two chunks. Fails if Allow stays held.
+        await screen.gone("allow-open", "[a] Allow once ·");
         const early = rig.gatewayLog().slice(beforeReading);
         adopted(!early.includes("approval_decide"), "a decision left before the end was shown");
       });
