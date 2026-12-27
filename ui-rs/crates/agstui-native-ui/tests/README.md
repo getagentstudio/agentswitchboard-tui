@@ -1,3 +1,5 @@
 The integration suite runs the native shell on a headless OpenTUI host with a real Unix socket pair. Two tests instead mount the shell over an in-process scripted gateway (`scripted_gateway.rs`) with a stepped clock: one reads OpenCode's own turn footer for a live answer to a saved prompt (`turn_footer.rs`), the other checks a delivered prompt stays visible while its turn runs (`live_prompt.rs`). The release-only decoder check requires the pinned video-disabled archive. Signed terminal and live staging evidence are separate gates.
 
 The prompt catalog cases drive keys through the native composer and check requests at the relay. They cover missing or late choices, a folder distinct from Home, Codex, older Routers, picker refresh counts, queueing, commands and skills. The Home cases check first-prompt navigation and draft recovery with another tab open.
+
+The attachment cases use in-memory OpenCode drafts and the FD 3 relay. They check the basename and encoded digest, submission order, replay after a lost finalize reply, file limits, refusals, Escape and Ctrl+C, and a pulled-back file across ten minutes on the injected clock. They do not read the host clipboard.

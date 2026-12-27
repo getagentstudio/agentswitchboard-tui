@@ -97,7 +97,7 @@ fn reason(entry: &WaitingPromptSummary, paused: Option<QueuePauseReason>) -> Opt
             None => None,
         })
 }
-fn bar(active: &ActiveSession) -> Render {
+fn bar(active: &ActiveSession, width: u16) -> Render {
     let count = active.waiting_prompts.len();
     if count == 0 && active.unreadable_waiting.is_none() {
         return Render::Hide;
@@ -158,13 +158,17 @@ fn bar(active: &ActiveSession) -> Render {
     ]
     .into_iter()
     .filter(|(name, _)| enabled(active, name))
-    .map(|(name, label)| {
-        Node::text([Span::new(label).underline(), Span::new("  ")])
-            .on_click(Click::new(Action::command(name)))
-    })
+    .map(|(name, label)| (label.len() + 2, name, label))
     .collect::<Vec<_>>();
-    let mut actions = actions;
-    if actions.len() > 3 {
+    let needed = actions.iter().map(|(len, _, _)| len).sum::<usize>();
+    let mut actions = actions
+        .into_iter()
+        .map(|(_, name, label)| {
+            Node::text([Span::new(label).underline(), Span::new("  ")])
+                .on_click(Click::new(Action::command(name)))
+        })
+        .collect::<Vec<_>>();
+    if needed > usize::from(width) && actions.len() > 2 {
         let more = actions.split_off(2);
         rows.push(Node::row(actions));
         rows.push(Node::row(more));
@@ -331,7 +335,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let source = handle.clone();
     setup.slot(
         Placement::append("session.composer.top"),
-        move |_, input, _| {
+        move |read, input, _| {
             let Some(active) = source.state().snapshot().active.filter(|a| {
                 input
                     .session_id
@@ -340,9 +344,17 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             }) else {
                 return Render::Hide;
             };
-            bar(&active)
+            bar(
+                &active,
+                if input.width == 0 {
+                    read.info().size.0.saturating_sub(4)
+                } else {
+                    input.width
+                },
+            )
         },
     );
+    setup.sized(Placement::append("session.composer.top"));
     let keys = handle.clone();
     setup.layer(
         crate::dialog_layout::layer(opencode_plugin_abi::interact::LayerScope::Global, &["f9"]),

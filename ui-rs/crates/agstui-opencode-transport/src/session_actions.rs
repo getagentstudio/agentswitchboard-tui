@@ -566,6 +566,12 @@ fn queue_reply(expected: Expected, command_id: &str, ending: &Value) -> Reply {
                 .ok_or_else(unconfirmed)?;
             let mut text = String::new();
             for part in parts {
+                if part.get("kind").and_then(Value::as_str) == Some("attachment")
+                    && serde_json::from_value::<crate::prompt_files::ReturnedFile>(part.clone())
+                        .is_ok()
+                {
+                    continue;
+                }
                 if part.get("kind").and_then(Value::as_str) != Some("text") {
                     return Err(conflict("Full prompt body required"));
                 }

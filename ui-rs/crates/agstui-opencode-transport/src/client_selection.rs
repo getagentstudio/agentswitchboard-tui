@@ -17,6 +17,7 @@ pub(crate) enum CatalogNotice {
 
 #[derive(Default)]
 pub(crate) struct ClientSelection {
+    pub files: crate::prompt_files::FileState,
     pub machines: Option<Vec<ListedMachine>>,
     pub workspaces: Option<Vec<ListedWorkspace>>,
     pub last: Option<ListedSession>,

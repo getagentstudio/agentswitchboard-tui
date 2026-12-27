@@ -75,6 +75,11 @@ impl SwitchboardTransport {
             self.backend.command_status(args),
         )
         .await;
+        if let Ok(reply) = &result
+            && reply.command_id == command_id
+        {
+            self.remember_files(&target, reply);
+        }
         self.lock().core.apply(match result {
             Ok(result) if result.command_id == command_id => DriveEvent::CommandAnswered {
                 target,
@@ -103,6 +108,16 @@ impl SwitchboardTransport {
         )>,
     ) -> Reply {
         let command_id = self.fresh_id()?;
+        let input = body
+            .map(serde_json::from_slice::<Prompt>)
+            .transpose()
+            .map_err(|_| refusal(400, "invalid prompt"))?;
+        let mut batch = if let Some(prompt) = &input {
+            self.prepare_files(id, &command_id, &prompt.text, &prompt.files)
+                .await?
+        } else {
+            None
+        };
         let now = self.clock.now_unix_ms();
         let expires = now.saturating_add(60_000);
         let mut client_prompt = None;
@@ -134,19 +149,9 @@ impl SwitchboardTransport {
             {
                 return Err(refusal(403, "attachment revoked"));
             }
-            let (event, success) = if let Some(wire) = body {
-                let mut prompt: Prompt =
-                    serde_json::from_slice(wire).map_err(|_| refusal(400, "invalid prompt"))?;
-                if let Some(file) = prompt
-                    .files
-                    .iter()
-                    .find(|file| !crate::file_mentions::text_reference(file, &prompt.text))
-                {
-                    let reason = file
-                        .name
-                        .as_deref()
-                        .map_or_else(|| words::FILE_TYPE.to_owned(), words::refused_file);
-                    return Err(json_response(400, json!({"error":reason,"message":reason})));
+            let (event, success) = if let Some(mut prompt) = input {
+                if let Some(batch) = &batch {
+                    batch.commit(&mut state)?;
                 }
                 prompt.text = crate::skill_prompt::prompt_text(
                     prompt.text,
@@ -174,9 +179,18 @@ impl SwitchboardTransport {
                     .clone()
                     .map(|inbox_id| (inbox_id, delivery.to_owned(), prompt.text.clone()));
                 let alias = prompt.id.unwrap_or_else(|| format!("msg_{command_id}"));
+                let mut parts = vec![json!({"kind":"text","text":prompt.text})];
+                if let Some(batch) = &batch {
+                    parts.extend(
+                        batch
+                            .ids
+                            .iter()
+                            .map(|id| json!({"kind":"attachment","attachmentId":id})),
+                    );
+                }
                 let request = json!({
                     "requestId":command_id,"displayAlias":alias,"expiresAtMs":expires,
-                    "action":{"kind":kind,"parts":[{"kind":"text","text":prompt.text}],"settings":{}}
+                    "action":{"kind":kind,"parts":parts,"settings":{}}
                 });
                 let request = ValidatedCommandRequest::parse(
                     serde_json::from_value(request).map_err(|_| refusal(400, "invalid command"))?,
@@ -250,6 +264,9 @@ impl SwitchboardTransport {
             };
             return Err(json_response(409, json!({"error":reason,"message":reason})));
         }
+        if let Some(batch) = &mut batch {
+            batch.accepted();
+        }
         if let Some((inbox_id, delivery, text)) = client_prompt {
             // Only the observed Router item belongs in transcript history.
             self.emit(
@@ -303,6 +320,7 @@ impl SwitchboardTransport {
         if result.command_id != command_id {
             return Err(refusal(502, "mismatched command id"));
         }
+        self.remember_files(&target, &result);
         pending.finish(DriveEvent::CommandAnswered {
             target,
             origin,

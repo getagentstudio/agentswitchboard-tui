@@ -142,7 +142,7 @@ function submitArguments(textBytes: number): JsonObject {
   };
 }
 
-const onePixelPng =
+export const onePixelPng =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 export const promptBounds: Scenario = {
@@ -154,7 +154,7 @@ export const promptBounds: Scenario = {
     "DEL-05.text-only": "A prompt with an image is refused before the gateway, and the draft stays",
   },
   async run(rig, cases) {
-    const screen = await openFixture(rig, fixtureOf(numberedHistory(20)));
+    const screen = await openFixture(rig, { ...fixtureOf(numberedHistory(20)), clientScenario: "attachmentRefused" });
     await screen.visible("newest", "Message #20 ");
     await cases.check("DEL-05.text-only", async () => {
       const image = join(rig.evidence, "one-pixel.png");

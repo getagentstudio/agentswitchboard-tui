@@ -59,4 +59,11 @@ pub enum ClientScenario {
     Legacy,
     Codex,
     SettingRefused,
+    AttachmentRefused,
+    UploadPaused,
+    UploadCutOff,
+    UploadNotLoaded,
+    UploadLimit,
+    UploadType,
+    LostFinalize,
 }

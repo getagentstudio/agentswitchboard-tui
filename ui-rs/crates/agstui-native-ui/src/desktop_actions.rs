@@ -20,7 +20,7 @@ use opentui::widget::Widget;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 struct Dispatch(RefCell<Option<PluginAction>>);
-struct Refresh;
+pub(super) struct Refresh;
 struct DismissNotice;
 
 /// The one search on its way to the gateway. A newer one takes its place.
@@ -64,6 +64,7 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                 if transport.relay_is_closed() {
                     screen.closed_relay_at_ms = lost_at_ms;
                 }
+                screen.file_line = transport.file_line();
                 screen.workspace_name = screen
                     .filters
                     .workspace_id
@@ -173,15 +174,19 @@ pub(crate) fn watch_session_route(
         if *previous.borrow() == route {
             return;
         }
+        if matches!(&**previous.borrow(), Route::Session { .. }) {
+            transport.cancel_upload();
+        }
         previous.replace(route.clone());
         resume.sync(&tui.app, &route);
         let Route::Session { id } = &*route else {
             if matches!(&*route, Route::Home) {
                 transport.show_home();
+                let home = transport.clone();
                 let window = tui.weak();
                 tui.app.defer(move |_| {
                     if let Some(ui) = window.upgrade() {
-                        crate::shell_assembly::home_location(&ui);
+                        crate::shell_assembly::home_location(&ui, &home);
                     }
                 });
             }
@@ -220,12 +225,16 @@ pub(crate) fn install(
     handle: PluginHandle,
     resume: Rc<ResumeReport>,
 ) {
+    let home = transport.clone();
     let listener = handle.clone();
     let weak = tui.weak();
     tui.app.on_message(move |_, _: &Refresh| {
         listener.state().refresh();
         // A settled focus can name the Mac the session lives on.
         if let Some(tui) = weak.upgrade() {
+            if !tui.dialogs.is_open() && home.start_folder().is_some() {
+                crate::shell_assembly::home_location(&tui, &home);
+            }
             resume.sync(&tui.app, &tui.route());
         }
     });

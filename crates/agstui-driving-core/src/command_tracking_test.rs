@@ -530,6 +530,10 @@ fn confirmed_pull_back_retains_only_complete_text_on_submit_or_status_check() {
             ),
             (json!([{"kind":"text","text":42}]), None),
             (
+                json!([{"kind":"text","text":"draft"},{"kind":"attachment","attachmentId":id,"mediaType":"image/png","name":"photo.png","bytes":18}]),
+                Some("draft"),
+            ),
+            (
                 json!([{"kind":"text","text":"first "},{"kind":"text","text":"second\n"}]),
                 Some("first second\n"),
             ),

@@ -38,7 +38,7 @@ pub(super) struct FixtureCommands(Mutex<BTreeMap<Uuid, (u64, SessionCommandResul
 struct QueuedPrompt {
     version: u32,
     display: String,
-    composer: String,
+    parts: Vec<Value>,
 }
 
 /// Waiting prompts and the child sessions this fixture serves.
@@ -51,6 +51,7 @@ pub(super) struct FixtureDrivingState {
     #[cfg(any(test, feature = "fixture-gateway"))]
     side_chat: Mutex<Option<FixtureSideChat>>,
     daily: Mutex<Option<DailySession>>,
+    attachments: Mutex<BTreeMap<String, Value>>,
     waiting: Mutex<BTreeMap<String, QueuedPrompt>>,
     children: Mutex<BTreeMap<String, Arc<FixtureSessionSource>>>,
 }
@@ -356,8 +357,8 @@ impl FixtureSessionSource {
                     &id,
                     QueuedPrompt {
                         version: 1,
-                        display: display_text(prompt, action),
-                        composer: prompt.text.clone().unwrap_or_default(),
+                        display: self.display_prompt(prompt, action)?,
+                        parts: self.prompt_parts(prompt)?,
                     },
                 )?;
                 let cursor = self.publish_queue()?;
@@ -367,7 +368,7 @@ impl FixtureSessionSource {
                 (cursor, ending)
             }
             (DrivingKind::Prompt(prompt), _) => {
-                let text = display_text(prompt, action);
+                let text = self.display_prompt(prompt, action)?;
                 let cursor = self.append_message(TranscriptItemKind::UserMessage, &text)?;
                 self.start_daily_turn(&id)?;
                 (cursor, received(cursor))
@@ -522,7 +523,7 @@ impl FixtureSessionSource {
             ),
             QueueChange::PullBack => (
                 self.append_message(TranscriptItemKind::Notice, "fixture pullBackQueued")?,
-                json!({ "kind": "pulledBack", "parts": [{ "kind": "text", "text": prompt.composer }] }),
+                json!({ "kind": "pulledBack", "parts": prompt.parts }),
             ),
         };
         self.publish_queue()?;
@@ -558,30 +559,8 @@ impl FixtureSessionSource {
     }
 }
 
-/// R53. Append labels in part order. Neither inline bytes nor viewer source metadata are displayed.
-fn display_text(
-    prompt: &crate::session::command_requests::PromptRequest,
-    action: Option<&Value>,
-) -> String {
-    let mut text = prompt.text.clone().unwrap_or_default();
-    let parts = action
-        .and_then(|a| a.get("parts"))
-        .and_then(Value::as_array);
-    for part in parts.into_iter().flatten() {
-        let (label, field) = match part.get("kind").and_then(Value::as_str) {
-            Some("skill") => ("skill", "name"),
-            Some("fileRef") => ("file", "path"),
-            Some("inlineAttachment") => ("attachment", "name"),
-            _ => continue,
-        };
-        let value = part.get(field).and_then(Value::as_str).unwrap_or("unnamed");
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&format!("[{label}:{value}]"));
-    }
-    text
-}
+#[path = "fixture_attachments.rs"]
+mod fixture_attachments;
 
 /// The Router's ending for a command it saved as received.
 fn received(cursor: Cursor) -> Value {

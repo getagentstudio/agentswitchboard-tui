@@ -66,6 +66,7 @@ pub struct ActiveSession {
 
 #[derive(Clone)]
 pub struct ScreenSnapshot {
+    pub file_line: Option<String>,
     pub start_location: Option<String>,
     pub workspace_name: Option<String>,
     pub home_notice: Option<String>,
@@ -79,6 +80,7 @@ pub struct ScreenSnapshot {
 impl Default for ScreenSnapshot {
     fn default() -> Self {
         Self {
+            file_line: None,
             start_location: None,
             workspace_name: None,
             home_notice: None,
@@ -129,6 +131,7 @@ impl ScreenSnapshot {
                 newer_trimmed: false,
             });
         Self {
+            file_line: None,
             start_location: None,
             workspace_name: None,
             home_notice: None,

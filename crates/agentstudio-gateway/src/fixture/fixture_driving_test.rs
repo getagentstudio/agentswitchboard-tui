@@ -427,3 +427,66 @@ async fn live_submitted_user_item_matches_its_saved_page_before_the_running_sign
     }
     assert_eq!(notices, [json!("Session compacted")]);
 }
+
+#[tokio::test]
+async fn lost_file_finalize_can_be_recovered_and_taken_back_without_the_body() {
+    use crate::fixture::{
+        fixture_script::ClientScenario, fixture_workspace_ext::FixtureWorkspaceExt,
+    };
+    use crate::session::session_workspace_ext::SessionWorkspaceExtSource;
+    use agentstudio_gateway_contract::session_commands_ext_wire::ClientTool;
+    let source = FixtureSessionSource {
+        client_scenario: ClientScenario::LostFinalize,
+        ..Default::default()
+    };
+    let source = Arc::new(source);
+    let workspace = FixtureWorkspaceExt::new(
+        source.clone(),
+        Arc::new(crate::clock_tracker::TrackedClock::default()),
+    )
+    .unwrap();
+    let target = fixture_target();
+    let id = "01900000-0000-7000-8000-000000000099";
+    let begin = ClientTool::SessionAttachmentBegin {
+        target: target.clone(),
+        request_id: id.into(),
+        expires_at_ms: u64::MAX - 1,
+        encoded_len: 4,
+        sha256_hex: crate::session::command_requests::sha256_hex(b"YWJj"),
+        name: "a.pdf".into(),
+        media_type: "application/pdf".into(),
+    };
+    let call = |tool| workspace.client_tool(tool, CancellationToken::new());
+    let opened = call(begin.clone()).await.unwrap();
+    assert_eq!(opened["stageId"], id);
+    let appended = call(ClientTool::SessionAttachmentAppend {
+        target: target.clone(),
+        stage_id: id.into(),
+        offset: 0,
+        piece: "YWJj".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(appended["receivedBytes"], 4);
+    assert!(
+        call(ClientTool::SessionAttachmentFinalize {
+            target,
+            stage_id: id.into()
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(call(begin).await.unwrap()["attachmentId"], id);
+    let queued=submit(&source,1,json!({"kind":"queuePrompt","parts":[{"kind":"text","text":"review"},{"kind":"attachment","attachmentId":id}],"settings":{}})).await;
+    assert_eq!(queued["kind"], "queued");
+    let pulled = submit(
+        &source,
+        2,
+        queue_change("pullBackQueued", "01900000-0000-7000-8000-000000000001", 1),
+    )
+    .await;
+    assert_eq!(
+        pulled["change"]["parts"],
+        json!([{"kind":"text","text":"review"},{"kind":"attachment","attachmentId":id,"name":"a.pdf","mediaType":"application/pdf","bytes":3}])
+    );
+}

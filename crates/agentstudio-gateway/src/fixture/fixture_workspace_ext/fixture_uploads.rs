@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 pub(super) struct Uploads(BTreeMap<String, Stage>);
 struct Stage {
     target: SessionRef,
+    name: String,
+    media_type: String,
     encoded: u64,
     digest: String,
     body: String,
@@ -18,6 +20,14 @@ impl Stage {
     }
 }
 impl Uploads {
+    pub(super) fn metadata(&self, id: &str) -> Option<(&SessionRef, Value)> {
+        let stage = self.0.get(id)?;
+        let bytes = stage.stored.as_ref()?.get("bytes")?.as_u64()?;
+        Some((
+            &stage.target,
+            json!({"kind":"attachment","attachmentId":id,"name":stage.name,"mediaType":stage.media_type,"bytes":bytes}),
+        ))
+    }
     pub(super) fn answer(&mut self, tool: Tool, now: u64) -> Result<Value, SessionSourceError> {
         use SessionSourceError::Denied;
         self.0.retain(|_, s| s.expires > now);
@@ -28,7 +38,8 @@ impl Uploads {
                 encoded_len,
                 sha256_hex,
                 expires_at_ms,
-                ..
+                name,
+                media_type,
             } => {
                 if let Some(old) = self.0.get(&request_id) {
                     if old.target != target
@@ -47,6 +58,8 @@ impl Uploads {
                 }
                 let stage = Stage {
                     target,
+                    name,
+                    media_type,
                     encoded: encoded_len,
                     digest: sha256_hex,
                     body: String::new(),

@@ -40,6 +40,9 @@ pub fn run_with_stream(
             Default::default(),
         )
         .map_err(|_| StartupError::Shell)?
+        // The Router's existing R60 stage manifest requires the SHA-256 of
+        // the encoded text, just as it does for a staged text prompt.
+        .with_attachment_digest(opencode_util::hash::sha256_hex)
         .with_launch_directory(launch_cwd.clone())
         .with_workspace_filter(options.workspace.map(|id| id.to_string()))
         .with_launch_machine(

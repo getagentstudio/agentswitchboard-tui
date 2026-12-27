@@ -180,16 +180,44 @@ fn install_form_exit(app: &App) -> Rc<std::cell::OnceCell<std::rc::Weak<Tui>>> {
     owner
 }
 
-/// The start folder belongs to the remote Mac. Keep Home's local
-/// location empty and show the actual destination in the footer slot.
-pub(super) fn home_location(tui: &Tui) {
-    if !matches!(&*tui.route(), Route::Home) {
+/// Replacing the location slot would also remove the session interrupt hint.
+pub(super) fn home_location(tui: &Tui, transport: &SwitchboardTransport) {
+    if !matches!(&*tui.route(), Route::Home) || !transport.home_is_current() {
         return;
     }
     let mut location = opencode_tui::features::location::active(tui);
-    if !location.directory.is_empty() {
-        location.directory.clear();
-        opencode_tui::features::location::navigate_home(tui, Some(location));
+    let directory = transport.start_folder().unwrap_or_default();
+    if directory.is_empty() {
+        if !location.directory.is_empty() {
+            location.directory.clear();
+            opencode_tui::features::location::navigate_home(tui, Some(location));
+        }
+        return;
+    }
+    if location.directory != directory {
+        location.directory = directory;
+        // Preserve the active Home catalog while loading a different folder.
+        // An immediate Enter retry must still use the same operation.
+        let reads = opencode_tui::prompt::metadata::sync(&tui.data, &location);
+        let owner = tui.weak();
+        let route = tui.route();
+        let next = transport.clone();
+        tui.app.spawn(
+            async move {
+                for read in reads {
+                    let _ = read.await;
+                }
+            },
+            move |_, ()| {
+                if let Some(tui) = owner.upgrade()
+                    && Rc::ptr_eq(&route, &tui.route())
+                    && next.home_is_current()
+                    && next.start_folder().as_ref() == Some(&location.directory)
+                {
+                    opencode_tui::features::location::navigate_home(&tui, Some(location));
+                }
+            },
+        );
     }
 }
 
@@ -202,15 +230,20 @@ pub(crate) fn run_shell(
     _guard: &ShutdownGuard,
     mounted: impl FnOnce(&Rc<Tui>),
 ) -> Result<(), StartupError> {
+    transport.set_columns(app.size().0);
+    let resized = transport.clone();
+    app.on_resize(move |_, width, _| resized.set_columns(width));
     let handle = desktop_actions::bind(app, transport.clone());
     let resume = Rc::new(resume);
     with_bound_state(handle.clone(), || {
         let home = route == Route::Home;
+        let upload_editor = crate::attachment_editor::install(app, transport.clone());
         let form_exit = install_form_exit(app);
         let tui = mount_switchboard_shell(app, transport.clone(), route)?;
+        let _ = upload_editor.set(tui.weak());
         let _ = form_exit.set(tui.weak());
         if home {
-            home_location(&tui);
+            home_location(&tui, &transport);
         }
         // Before the terminal starts: OpenTUI sends the kept report once it has the terminal.
         resume.sync(app, &tui.route());

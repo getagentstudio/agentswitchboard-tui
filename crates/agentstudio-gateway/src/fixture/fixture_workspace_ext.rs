@@ -244,6 +244,22 @@ impl FixtureWorkspaceExt {
         let reply = match tool {
             T::SessionCapabilities { target } => {
                 let mut caps = self.catalog(&target)?;
+                match self.source.client_scenario {
+                    ClientScenario::UploadNotLoaded => {
+                        caps.state = client::AgentLoadState::NotLoaded;
+                        caps.can.attach =
+                            client::ActionAvailability::No(client::ActionReason::NotLoaded);
+                    }
+                    ClientScenario::AttachmentRefused => {
+                        caps.can.attach =
+                            client::ActionAvailability::No(client::ActionReason::AgentCannot)
+                    }
+                    ClientScenario::UploadLimit => caps.attachments.max_bytes = 5_000_000,
+                    ClientScenario::UploadType => {
+                        caps.attachments.media_types = vec!["application/pdf".into()]
+                    }
+                    _ => {}
+                }
                 if self.source.client_scenario == ClientScenario::Codex {
                     caps.agent_program = client::AgentProgram::Codex;
                     caps.models.clear();
@@ -369,11 +385,33 @@ impl FixtureWorkspaceExt {
                     .collect::<Vec<_>>();
                 json!({"entries":entries,"truncated":results.next().is_some()})
             }
-            upload => self
-                .uploads
-                .lock()
-                .map_err(|_| SessionSourceError::Unavailable)?
-                .answer(upload, self.clock.now_unix_ms())?,
+            upload => {
+                let mut stages = self
+                    .uploads
+                    .lock()
+                    .map_err(|_| SessionSourceError::Unavailable)?;
+                if matches!(&upload, T::SessionAttachmentAppend { .. })
+                    && self.source.client_scenario == ClientScenario::UploadCutOff
+                {
+                    return Err(SessionSourceError::Unavailable);
+                }
+                let finalizing = matches!(&upload, T::SessionAttachmentFinalize { .. });
+                let reply = stages.answer(upload, self.clock.now_unix_ms())?;
+                if finalizing
+                    && let Some(id) = reply
+                        .get("attachmentId")
+                        .and_then(serde_json::Value::as_str)
+                    && let Some((target, metadata)) = stages.metadata(id)
+                {
+                    self.source
+                        .session_named(target)?
+                        .remember_attachment(id, metadata)?;
+                    if self.source.client_scenario == ClientScenario::LostFinalize {
+                        return Err(SessionSourceError::Unavailable);
+                    }
+                }
+                reply
+            }
         };
         Ok(reply)
     }
@@ -407,6 +445,12 @@ impl SessionWorkspaceExtSource for FixtureWorkspaceExt {
     ) -> BoxFuture<'_, Result<serde_json::Value, SessionSourceError>> {
         Box::pin(async move {
             if cancel.is_cancelled() {
+                return Err(SessionSourceError::Unavailable);
+            }
+            if self.source.client_scenario == ClientScenario::UploadPaused
+                && matches!(&tool, ClientTool::SessionAttachmentAppend { .. })
+            {
+                cancel.cancelled().await;
                 return Err(SessionSourceError::Unavailable);
             }
             self.answer_client(tool)

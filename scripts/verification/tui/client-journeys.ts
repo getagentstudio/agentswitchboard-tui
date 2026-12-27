@@ -1,5 +1,6 @@
 // Each state starts a fresh gateway. The retry fixture loses the first
 // acknowledgement and refuses a changed operation id.
+import { attachmentCaptions, attachmentJourneys } from "./attachment-journeys.ts";
 import { fixtureOf, numberedHistory } from "./closure-fixtures.ts";
 import { adopted, type Scenario } from "./journey-case-recorder.ts";
 import { primaryTitle, twoSessions } from "./stage1-journeys.ts";
@@ -29,7 +30,8 @@ const actions = {
   "older-router": "Try compact on a version-one Router. The notice calls for an update.",
   "codex-catalog": "Open models with Codex attached. The notice explains the missing catalog.",
 };
-export const clientCaptions = Object.entries(actions);
+const baseCaptions = Object.entries(actions);
+export const clientCaptions = [...baseCaptions, ...attachmentCaptions];
 function scenario(state: string, outcome: string, grid: typeof grids[number]): Scenario {
   const id = `${state.startsWith("mention-") ? "C3" : "C2"}.${state}.${grid}`;
   const clientScenario = new Map([
@@ -186,6 +188,6 @@ function scenario(state: string, outcome: string, grid: typeof grids[number]): S
     },
   };
 }
-export const clientJourneys = clientCaptions.flatMap(([state,outcome]) =>
+export const clientJourneys = baseCaptions.flatMap(([state,outcome]) =>
   grids.map((grid) => scenario(state,outcome,grid)),
-);
+).concat(attachmentJourneys);

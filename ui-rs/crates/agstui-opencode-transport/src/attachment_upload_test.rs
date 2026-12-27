@@ -1,0 +1,173 @@
+use super::*;
+use crate::{
+    opencode_transport::tests::{open, send, setup_with_backend},
+    route_backend::Backend,
+};
+use agentstudio_test_support::ManualLinkClock;
+use serde_json::json;
+use std::sync::{Arc, atomic::Ordering};
+use std::time::Duration;
+const ID: &str = "01938a3e-7c2d-7a11-8b22-334455667741";
+const PATH: &str = "session/ses_demo/prompt";
+fn backend() -> Backend {
+    Backend{
+        catalog:Some(serde_json::from_value(json!({
+            "agentProgram":"claude","state":"notLoaded","workingDirectory":"/demo","current":{},
+            "models":[],"modes":[],"skills":[],"commands":[],
+            "attachments":{"mediaTypes":["image/png","application/pdf"],"maxBytes":5000000,"maxCount":32,"measured":true},
+            "can":{"changeSettings":{"yes":true},"attach":{"no":"notLoaded"},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}
+        })).unwrap()),..Default::default()
+    }
+}
+async fn setup() -> (SwitchboardTransport, Arc<Backend>) {
+    let (t, b) = setup_with_backend(backend());
+    let t = t.with_attachment_digest(|_| "a".repeat(64));
+    open(&t).await;
+    (t, b)
+}
+fn file(name: &str, media: &str, size: usize) -> Value {
+    json!({"name":name,"uri":format!("data:{media};base64,{}","A".repeat(size))})
+}
+fn stage(received: usize) -> Value {
+    json!({"kind":"staging","address":{"machineId":ID,"sessionId":"ses_demo","attachmentGeneration":1},"stageId":ID,"receivedBytes":received,"expiresAtMs":600000})
+}
+fn stored(size: usize) -> Value {
+    json!({"kind":"attachmentStored","attachmentId":ID,"bytes":size,"expiresAtMs":600000})
+}
+#[tokio::test]
+async fn lost_finalize_rebegins_with_the_same_identity_without_reappending_or_reprompting() {
+    let (t, b) = setup().await;
+    let n = ATTACHMENT_PIECE_BYTES;
+    b.upload_replies.lock().unwrap().extend([
+        Some(stage(0)),
+        Some(stage(n)),
+        Some(stage(n + 4)),
+        None,
+        Some(stored((n + 4) * 3 / 4)),
+    ]);
+    let result = send(
+        &t,
+        PATH,
+        Some(json!({"text":"check","files":[file("/private/test/one.png","image/png",n+4)]})),
+    )
+    .await;
+    assert_eq!(result.status, 200);
+    let tools = b.tools.lock().unwrap();
+    assert!(matches!(tools.as_slice(),[
+        ClientTool::SessionAttachmentBegin{request_id:first,name,..},
+        ClientTool::SessionAttachmentAppend{offset:0,piece,..},
+        ClientTool::SessionAttachmentAppend{offset,..},
+        ClientTool::SessionAttachmentFinalize{..},
+        ClientTool::SessionAttachmentBegin{request_id:second,..}
+    ] if first==second && name=="one.png" && piece.len()==n && *offset==n as u64));
+    let commands = b.commands.lock().unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].request["action"]["parts"],
+        json!([{"kind":"text","text":"check"},{"kind":"attachment","attachmentId":ID}])
+    );
+}
+#[tokio::test]
+async fn bad_second_file_or_too_many_files_prevents_any_stage() {
+    let (t, b) = setup().await;
+    let good = file("one.png", "image/png", 4);
+    for (files, reason) in [
+        (
+            vec![good.clone(), file("text.txt", "text/plain", 4)],
+            words::FILE_TYPE,
+        ),
+        (
+            vec![good.clone(), file("big.png", "image/png", 12533336)],
+            "is 9.4 MB. Claude takes up to 5 MB.",
+        ),
+        (vec![good; 33], words::TOO_MANY_FILES),
+    ] {
+        let response = send(&t, PATH, Some(json!({"text":"check","files":files}))).await;
+        assert_eq!(response.status, 400);
+        let value: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert!(value["message"].as_str().unwrap().contains(reason));
+    }
+    assert!(b.tools.lock().unwrap().is_empty());
+    assert!(b.commands.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn cancelling_and_leaving_while_appending_retire_the_active_stage() {
+    for leave in [false, true] {
+        let (t, b) = setup().await;
+        b.stall.store(true, Ordering::SeqCst);
+        b.upload_replies.lock().unwrap().push_back(Some(stage(0)));
+        let mut request = std::pin::pin!(send(
+            &t,
+            PATH,
+            Some(json!({"text":"check","files":[file("one.png","image/png",4)]}))
+        ));
+        assert!(futures_util::poll!(&mut request).is_pending());
+        assert!(t.file_line().unwrap().contains("Uploading"));
+        if leave {
+            t.show_home();
+        } else {
+            assert!(t.cancel_upload());
+        }
+        assert_ne!(request.await.status, 200);
+        tokio::task::yield_now().await;
+        assert!(
+            matches!(b.tools.lock().unwrap().last(),Some(ClientTool::SessionAttachmentCancel{stage_id,..}) if stage_id==ID)
+        );
+        assert!(b.commands.lock().unwrap().is_empty());
+    }
+}
+#[tokio::test]
+async fn returned_files_are_session_scoped_expire_or_are_consumed_once() {
+    use agentstudio_gateway_contract::session_command_wire::{
+        SessionCommandOutcome, SessionCommandResult,
+    };
+    for expire in [false, true] {
+        let (mut t, b) = setup().await;
+        let clock = Arc::new(ManualLinkClock::new());
+        t.clock = clock.clone();
+        let target = t.lock().focused.clone().unwrap();
+        t.remember_files(&target,&SessionCommandResult{command_id:ID.into(),outcome:SessionCommandOutcome::OnRecord{receipt:1},returned_text:None,router_reply:Some(json!({"ending":{"kind":"queueChanged","change":{"kind":"pulledBack","parts":[{"kind":"attachment","attachmentId":ID,"name":"one.png","mediaType":"image/png","bytes":3}]}}}))});
+        assert!(t.file_line().unwrap().contains("one.png"));
+        clock.advance(Duration::from_millis(599999));
+        assert!(t.file_line().unwrap().contains("one.png"));
+        if expire {
+            clock.advance(Duration::from_millis(1));
+            assert!(t.file_line().unwrap().contains("expired"));
+            assert_ne!(
+                send(&t, PATH, Some(json!({"text":"draft"}))).await.status,
+                200
+            );
+            t.clear_returned_files();
+        } else {
+            assert_eq!(
+                send(&t, PATH, Some(json!({"text":"draft"}))).await.status,
+                200
+            );
+            assert_eq!(
+                b.commands.lock().unwrap()[0].request["action"]["parts"][1]["attachmentId"],
+                ID
+            );
+        }
+        assert!(t.file_line().is_none());
+        assert!(b.tools.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_after_the_first_file_never_submits_a_partial_prompt() {
+    let (t, b) = setup().await;
+    let denied = json!({"kind":"refused"});
+    b.upload_replies.lock().unwrap().extend([
+        Some(stage(0)),
+        Some(stage(4)),
+        Some(stored(3)),
+        Some(stage(0)),
+        Some(stage(4)),
+        Some(denied),
+    ]);
+    let response=send(&t,PATH,Some(json!({"text":"two","files":[file("one.png","image/png",4),file("two.pdf","application/pdf",4)]}))).await;
+    assert_eq!(response.status, 400);
+    let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert!(body["message"].as_str().unwrap().contains("two.pdf"));
+    assert!(b.commands.lock().unwrap().is_empty());
+}

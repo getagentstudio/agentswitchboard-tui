@@ -42,6 +42,7 @@ pub struct Backend {
     pub approval_calls: AtomicUsize,
     pub catalog:
         Option<agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities>,
+    pub upload_replies: Mutex<std::collections::VecDeque<Option<serde_json::Value>>>,
     pub tools: Mutex<Vec<agentstudio_gateway_contract::session_commands_ext_wire::ClientTool>>,
     pub starts: Mutex<Vec<SessionCreateArguments>>,
     pub directory: Option<SessionListReply>,
@@ -358,6 +359,19 @@ impl GatewayBackendPort for Backend {
         }
         Box::pin(async move {
             match tool {
+                ClientTool::SessionAttachmentAppend { .. } if self.stall.load(Ordering::SeqCst) => {
+                    std::future::pending().await
+                }
+                ClientTool::SessionAttachmentBegin { .. }
+                | ClientTool::SessionAttachmentAppend { .. }
+                | ClientTool::SessionAttachmentFinalize { .. }
+                | ClientTool::SessionAttachmentCancel { .. } => self
+                    .upload_replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .flatten()
+                    .ok_or_else(offline),
                 ClientTool::SessionStartOptions { endpoint, .. } => Ok(
                     json!({"agents":[{"agentProgram":"claude","endpoint":endpoint,"modes":[{"id":"code","name":"code"},{"id":"plan","name":"plan"}],"models":[],"catalogue":"lastSeen"}],"folders":["/demo"],"foldersTruncated":false}),
                 ),

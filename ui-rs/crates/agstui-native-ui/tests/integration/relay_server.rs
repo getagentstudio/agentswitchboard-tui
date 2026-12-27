@@ -11,12 +11,20 @@ use std::{
 pub const WORKSPACE: &str = "00000000-0000-7000-8000-000000000123";
 pub const SESSION: &str = "00000000-0000-7000-8000-000000000222";
 
+pub trait Script {
+    fn reply(&mut self, name: &str, args: &Value) -> Option<Value>;
+    fn take_hold(&mut self) -> bool;
+    fn queued(&self) -> bool {
+        false
+    }
+}
+
 fn response(
     request: &[u8],
     error: bool,
     decided_elsewhere: &mut bool,
     starts: Option<&mut Vec<String>>,
-    catalog: Option<&mut super::prompt_catalog::Scenario>,
+    catalog: &mut Option<&mut dyn Script>,
 ) -> String {
     let wire = std::str::from_utf8(request).unwrap();
     assert!(wire.starts_with("POST /mcp HTTP/1.1"));
@@ -25,7 +33,9 @@ fn response(
     let name = rpc["params"]["name"].as_str().unwrap();
     let endpoint =
         json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"});
-    let scripted = catalog.and_then(|case| case.reply(name, args));
+    let scripted = catalog
+        .as_deref_mut()
+        .and_then(|case| case.reply(name, args));
     let result = if let Some(value) = scripted {
         value
     } else {
@@ -108,7 +118,14 @@ fn response(
                 "messages":messages,"older":{"kind":"exhausted"},"newer":newer}})
             }
             "events_observe" => {
-                let event = "event: snapshotEnd\ndata: {\"cursor\":{\"epoch\":\"9\",\"sequence\":\"1\"}}\n\n";
+                let head = if catalog.as_deref().is_some_and(Script::queued) {
+                    let item = json!({"phase":"history","cursor":{"epoch":"9","sequence":"1"},"record":{"sequence":1,"event":{"kind":"queueSnapshot","paused":null,"entries":[{"entryId":WORKSPACE,"state":"queued","version":1,"order":1,"preview":"attachment prompt"}]}}});
+                    format!("event: item\ndata: {item}\n\n")
+                } else {
+                    String::new()
+                };
+                let snapshot = "event: snapshotEnd\ndata: {\"cursor\":{\"epoch\":\"9\",\"sequence\":\"1\"}}\n\n";
+                let event = format!("{head}{snapshot}");
                 return format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{event}\r\n",
                     event.len()
@@ -139,7 +156,7 @@ pub fn serve_requests(
     ready: Arc<AtomicBool>,
     error: bool,
     mut starts: Option<&mut Vec<String>>,
-    mut catalog: Option<&mut super::prompt_catalog::Scenario>,
+    mut catalog: Option<&mut dyn Script>,
 ) {
     let mut decided_elsewhere = false;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -193,12 +210,9 @@ pub fn serve_requests(
             error,
             &mut decided_elsewhere,
             starts.as_deref_mut(),
-            catalog.as_deref_mut(),
+            &mut catalog,
         );
-        if catalog
-            .as_deref_mut()
-            .is_some_and(super::prompt_catalog::Scenario::take_hold)
-        {
+        if catalog.as_deref_mut().is_some_and(|s| s.take_hold()) {
             continue;
         }
         if !ready.load(Ordering::SeqCst) {

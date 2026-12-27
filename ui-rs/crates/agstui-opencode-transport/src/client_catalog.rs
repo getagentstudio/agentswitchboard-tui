@@ -42,11 +42,28 @@ impl SwitchboardTransport {
             .name
             .clone()
     }
-    pub fn start_location(&self) -> String {
-        let Some(home) = self.home_context() else {
-            return "Choose a folder (F5)".into();
-        };
-        let folder = home.folder.or_else(|| {
+    fn wide(&self) -> bool {
+        self.wide_footer.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn set_columns(&self, columns: u16) {
+        let wide = columns >= 80;
+        if self
+            .wide_footer
+            .swap(wide, std::sync::atomic::Ordering::Relaxed)
+            != wide
+        {
+            self.invalidate_lists();
+        }
+    }
+    pub fn home_is_current(&self) -> bool {
+        let screen = self.lock();
+        screen.focused.is_none()
+            && screen.pending_focus.is_none()
+            && screen.selection.pending.is_none()
+    }
+    pub fn start_folder(&self) -> Option<String> {
+        let home = self.home_context()?;
+        home.folder.or_else(|| {
             let screen = self.lock();
             let cache = screen.selection.home.as_ref()?;
             if home.workspace.as_ref() != Some(&cache.workspace) || home.endpoint != cache.endpoint
@@ -54,8 +71,13 @@ impl SwitchboardTransport {
                 return None;
             }
             cache.result.get()?.as_ref().ok()?.folders.first().cloned()
-        });
-        folder.map_or_else(
+        })
+    }
+    pub fn start_location(&self) -> String {
+        let Some(home) = self.home_context() else {
+            return "Choose a folder (F5)".into();
+        };
+        self.start_folder().map_or_else(
             || "Choose a folder (F5)".into(),
             |folder| {
                 let folder = agstui_projection::SanitizedText::sanitize(&folder);
@@ -92,13 +114,23 @@ impl SwitchboardTransport {
                 .or_else(|| chosen.endpoints.first())?;
             (
                 chosen.machine_id.clone(),
-                chosen.label.clone().unwrap_or_else(|| {
-                    if chosen.this_mac {
-                        "this Mac".into()
-                    } else {
-                        chosen.machine_id.clone()
-                    }
-                }),
+                chosen
+                    .label
+                    .as_ref()
+                    .or_else(|| last.and_then(|row| row.machine_label.as_ref()))
+                    .filter(|name| {
+                        !name.trim().is_empty()
+                            && *name != &chosen.machine_id
+                            && name.as_str() != "this-mac"
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        if chosen.this_mac {
+                            "this Mac".into()
+                        } else {
+                            "another Mac".into()
+                        }
+                    }),
                 endpoint.clone(),
                 chosen.this_mac,
             )
@@ -110,7 +142,13 @@ impl SwitchboardTransport {
             (
                 row.machine_id.clone(),
                 row.machine_label
-                    .clone()
+                    .as_ref()
+                    .filter(|label| {
+                        !label.trim().is_empty()
+                            && *label != &row.machine_id
+                            && label.as_str() != "this-mac"
+                    })
+                    .cloned()
                     .unwrap_or_else(|| "this Mac".into()),
                 row.endpoint.clone()?,
                 false,
@@ -201,6 +239,7 @@ impl SwitchboardTransport {
     }
     pub(crate) fn invalidate_lists(&self) {
         let screen = self.lock();
+        let home = screen.focused.is_none();
         let directory = screen
             .selection
             .current
@@ -210,14 +249,13 @@ impl SwitchboardTransport {
                     .clone()
                     .unwrap_or_else(|| "folder not known".into())
             })
-            .unwrap_or_else(|| {
-                if screen.focused.is_none() {
-                    String::new()
-                } else {
-                    UNREPORTED_FOLDER.into()
-                }
-            });
+            .unwrap_or_else(|| UNREPORTED_FOLDER.into());
         drop(screen);
+        let directory = if home {
+            self.start_folder().unwrap_or_default()
+        } else {
+            directory
+        };
         for name in [
             "agent.updated",
             "provider.updated",
@@ -360,7 +398,7 @@ impl SwitchboardTransport {
                     if let Some(provider) = lists.providers.first_mut() {
                         provider["name"] = "".into();
                     }
-                    return lists.response(path, directory);
+                    return lists.response(path, directory, self.wide());
                 };
                 lists.add(caps.agent_program, &caps.modes, &caps.models, &caps.current);
                 lists.skills=caps.skills.iter().map(|s|json!({"id":s.name,"name":s.name,"description":s.description,"path":format!("/{}",s.name),"content":""})).collect();
@@ -369,7 +407,7 @@ impl SwitchboardTransport {
                     .iter()
                     .map(|c| json!({"name":c.name,"description":c.description}))
                     .collect();
-                return lists.response(path, directory);
+                return lists.response(path, directory, self.wide());
             }
         }
         let Some(home) = self.home_context() else {
@@ -382,7 +420,7 @@ impl SwitchboardTransport {
             {
                 screen.selection.catalog_notice =
                     Some(CatalogNotice::ChoicesUnavailable(READ_FAILED.to_owned()));
-                return Lists::default().response(path, directory);
+                return Lists::default().response(path, directory, self.wide());
             }
             return None;
         };
@@ -391,7 +429,7 @@ impl SwitchboardTransport {
             use agentstudio_gateway_contract::session_commands_ext_wire::SessionCreateRefusalReason;
             let reason = words::start(SessionCreateRefusalReason::WorkspaceRequired, &home.label);
             self.lock().selection.catalog_notice = Some(CatalogNotice::ChoicesUnavailable(reason));
-            return Lists::default().response(path, directory);
+            return Lists::default().response(path, directory, self.wide());
         };
         let cache = {
             let mut state = self.lock();
@@ -436,7 +474,7 @@ impl SwitchboardTransport {
                 ));
                 drop(state);
                 self.notify_change();
-                return lists.response(path, directory);
+                return lists.response(path, directory, self.wide());
             }
         };
         state.selection.catalog_notice = None;
@@ -450,7 +488,7 @@ impl SwitchboardTransport {
                 &SessionChoices::default(),
             );
         }
-        lists.response(path, directory)
+        lists.response(path, directory, self.wide())
     }
 }
 
@@ -519,7 +557,7 @@ impl Lists {
             }));
         }
     }
-    fn response(self, path: &str, directory: &str) -> Option<Response> {
+    fn response(self, path: &str, directory: &str, wide: bool) -> Option<Response> {
         let data = match path {
             "agent" => json!(self.agents),
             "provider" => json!(self.providers),
@@ -532,7 +570,10 @@ impl Lists {
                     let fields = unknown.as_object_mut()?;
                     fields.insert("id".into(), "unreported".into());
                     fields.insert("modelID".into(), "unreported".into());
-                    fields.insert("name".into(), "".into());
+                    fields.insert(
+                        "name".into(),
+                        if wide { "model not known" } else { "" }.into(),
+                    );
                     fields.insert("status".into(), "deprecated".into());
                     fields.insert("enabled".into(), false.into());
                     models.push(unknown);

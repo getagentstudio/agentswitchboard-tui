@@ -63,6 +63,11 @@ fn pulled_back_text(router_reply: Option<&serde_json::Value>) -> Option<String> 
     }
     let mut text = String::new();
     for part in change.get("parts")?.as_array()? {
+        if part.get("kind")?.as_str()? == "attachment" {
+            part.get("attachmentId")?.as_str()?;
+            part.get("name")?.as_str()?;
+            continue;
+        }
         if part.get("kind")?.as_str()? != "text" {
             return None;
         }

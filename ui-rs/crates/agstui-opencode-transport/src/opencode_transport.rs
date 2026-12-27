@@ -40,7 +40,7 @@ pub(crate) struct Screen {
     pub manual_titles: HashMap<SessionRef, String>,
     pub archived: std::collections::HashSet<SessionRef>,
     focus_sequence: u64,
-    pending_focus: Option<(String, u64)>,
+    pub(crate) pending_focus: Option<(String, u64)>,
 }
 
 /// A foreground route owns this guard from its synchronous selection until
@@ -80,11 +80,12 @@ pub struct SwitchboardTransport {
     pub(crate) limits: ProjectionLimits,
     pub(crate) screen: Arc<Mutex<Screen>>,
     pub(crate) before_action: Arc<Mutex<Option<ChangeListener>>>,
-    on_change: Arc<Mutex<Option<ChangeListener>>>,
+    pub(crate) on_change: Arc<Mutex<Option<ChangeListener>>>,
     pub(crate) events: broadcast::Sender<Bytes>,
     pub(crate) attached: watch::Sender<Option<(u64, SessionRef)>>,
     pub(crate) follow: Arc<tokio::sync::Mutex<()>>,
     pub(crate) approval_refresh: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) wide_footer: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) start_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) session_navigation: Arc<tokio::sync::Mutex<()>>,
     focus_changed: Arc<Notify>,
@@ -136,6 +137,7 @@ impl SwitchboardTransport {
             attached: watch::channel(None).0,
             follow: Arc::default(),
             approval_refresh: Arc::default(),
+            wide_footer: Default::default(),
             start_lock: Arc::default(),
             session_navigation: Arc::default(),
             focus_changed: Arc::default(),

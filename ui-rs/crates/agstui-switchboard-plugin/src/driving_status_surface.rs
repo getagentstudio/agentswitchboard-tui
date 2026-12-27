@@ -458,6 +458,27 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         }
         Controls::read(&active, source.state()).actions()
     });
+    let files = handle.clone();
+    setup.slot(
+        Placement::append("session.composer.top"),
+        move |_, input, _| {
+            let screen = files.state().snapshot();
+            if let Some(line) = screen.file_line
+                && screen.active.is_some_and(|a| {
+                    input
+                        .session_id
+                        .as_ref()
+                        .is_none_or(|id| *id == a.target.session_id)
+                })
+            {
+                return Render::Show(Node::text([Span::new(
+                    SanitizedText::sanitize(&line).as_str(),
+                )
+                .bold()]));
+            }
+            Render::Hide
+        },
+    );
     let home = handle.clone();
     setup.slot(Placement::append("home.footer"), move |_, _, _| {
         let screen = home.state().snapshot();

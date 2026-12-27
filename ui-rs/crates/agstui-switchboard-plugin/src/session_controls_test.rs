@@ -30,7 +30,7 @@ fn check_actions(node: &Node) -> usize {
 fn mixed_reasons_belong_to_their_own_rows_and_action_padding_is_plain() {
     let mut active = crate::fixture::active();
     active.waiting_prompts = vec![waiting_entry(1, "restarted"), waiting_entry(2, "stopped")];
-    let Render::Show(node) = bar(&active) else {
+    let Render::Show(node) = bar(&active, 48) else {
         panic!("missing waiting bar")
     };
     assert!(check_actions(&node) >= 2);
@@ -54,4 +54,23 @@ fn mixed_reasons_belong_to_their_own_rows_and_action_padding_is_plain() {
             "2. draft · held: you stopped the turn"
         ]
     );
+}
+
+#[test]
+fn all_actions_share_a_row_when_they_fit() {
+    let mut active = crate::fixture::active();
+    active.queue_paused = Some(QueuePauseReason::Restart);
+    active.waiting_prompts = vec![waiting_entry(1, "restarted")];
+    for (width, expected) in [(120, 1), (24, 2)] {
+        let Render::Show(Node::Box { children, .. }) = bar(&active, width) else {
+            panic!("missing queue")
+        };
+        assert_eq!(
+            children
+                .iter()
+                .filter(|node| check_actions(node) > 0)
+                .count(),
+            expected
+        );
+    }
 }

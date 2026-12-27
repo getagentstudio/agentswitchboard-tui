@@ -43,11 +43,11 @@ fn endpoint() -> Value {
     json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"})
 }
 struct Submitted;
-impl Scenario {
-    pub fn take_hold(&mut self) -> bool {
+impl relay_server::Script for Scenario {
+    fn take_hold(&mut self) -> bool {
         std::mem::take(&mut self.hold_reply)
     }
-    pub fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
+    fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
         match name {
             "session_list" if self.created => Some(
                 json!({"sessions":[{"sessionId":"ses_child","machineId":"desktop","title":"Created session","workspaceId":WORKSPACE,"endpoint":endpoint()}]}),
@@ -498,7 +498,7 @@ fn home_journey(catalog: Catalog) {
                         tui.toasts.dismiss();
                         &["c","h","e","c","k","enter"]
                     }
-                    2 if matches!(&*tui.route(),opencode_tui::Route::Home) && screen.contains("Claude · Auto") && !screen.contains("session folder not reported") && screen.contains("on this Mac")=> &["c","h","e","c","k","enter"],
+                    2 if matches!(&*tui.route(),opencode_tui::Route::Home) && screen.contains("Claude · Auto") && !screen.contains("~/.") && !screen.contains("session folder not reported") && screen.contains("on this Mac")=> &["c","h","e","c","k","enter"],
                     3 if no_choices && screen.contains(reason) && screen.contains("check")=> &[],
                     3 if matches!(catalog,Catalog::Decline) && screen.contains("Not started") && screen.contains("Only an owner") && screen.contains("check")=> {
                         assert!(!screen.contains("Session unavailable"));
