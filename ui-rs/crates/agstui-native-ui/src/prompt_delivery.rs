@@ -1,0 +1,87 @@
+//! All send layers use the host's command IDs, including the configured
+//! leader sequence and the command palette. False passes to the next layer.
+use agstui_opencode_transport::READ_FAILED;
+use opencode_tui::Tui;
+use opentui::{
+    input::KeyEvent,
+    keymap::{Binding, Command, Condition, Disposer, Layer, RunResult},
+};
+use std::rc::Rc;
+
+#[derive(Clone, Copy)]
+pub(super) enum Delivery {
+    Submit,
+    Queue,
+}
+
+impl Delivery {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Submit => "prompt.submit",
+            Self::Queue => "prompt.queue",
+        }
+    }
+    pub(super) fn replay(self, ui: &Tui) {
+        if ui.keymap.dispatch(self.name(), None) != RunResult::Ok {
+            ui.toasts.error(READ_FAILED);
+        } else if matches!(self, Self::Queue) && ui.keymap.mode() == "autocomplete" {
+            // OpenCode consumes Queue even when it cannot complete a server command.
+            ui.toasts.error("This prompt cannot be queued");
+        }
+    }
+}
+
+pub(super) fn commands<T>(
+    handler: impl Fn(Delivery, Option<&KeyEvent>) -> bool + 'static,
+) -> [Command<T>; 2] {
+    let run = Rc::new(handler);
+    [Delivery::Submit, Delivery::Queue].map(|delivery| {
+        let run = run.clone();
+        let command = Command::new(delivery.name(), move |ctx| {
+            run(delivery, ctx.event.as_ref())
+        });
+        match delivery {
+            Delivery::Submit => command,
+            Delivery::Queue => command
+                .title("Queue prompt")
+                .category("Prompt")
+                .namespace("palette"),
+        }
+    })
+}
+
+// Enter in autocomplete selects a row. The configured Queue binding is
+// still a send there, so intercept just its command in that mode.
+pub(super) fn bind(
+    ui: &Tui,
+    priority: i32,
+    active: impl Fn(&Tui) -> bool + 'static,
+    send: impl Fn(&Tui, Delivery) -> bool + 'static,
+) -> [Disposer; 2] {
+    let active = Rc::new(active);
+    let layer = |mode| {
+        let window = ui.weak();
+        let active = active.clone();
+        Layer::new()
+            .priority(priority)
+            .enabled(Condition::when(move || {
+                window.upgrade().is_some_and(|ui| {
+                    !ui.dialogs.is_open()
+                        && ui.keymap.mode() == mode
+                        && active(&ui)
+                        && ui.textarea.borrow().as_ref().is_some_and(|area| {
+                            ui.app.focused().is_some_and(|focus| focus.is(area))
+                                && !area.text().trim().is_empty()
+                        })
+                })
+            }))
+    };
+    let window = ui.weak();
+    let [submit, queue] =
+        commands(move |delivery, _| window.upgrade().is_some_and(|ui| send(&ui, delivery)));
+    let base = layer("base")
+        .binding(Binding::new("enter").cmd("prompt.submit"))
+        .commands([submit, queue.clone()]);
+    let popup = layer("autocomplete").command(queue);
+    [base, popup].map(|layer| ui.keymap.keymap().register_layer(layer))
+}

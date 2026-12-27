@@ -14,6 +14,7 @@ pub const SESSION: &str = "00000000-0000-7000-8000-000000000222";
 pub trait Script {
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value>;
     fn take_hold(&mut self) -> bool;
+    fn watch_opened(&mut self, _id: u32, _relay: &UnixStream) {}
     fn queued(&self) -> bool {
         false
     }
@@ -153,11 +154,21 @@ pub fn serve_empty(relay: UnixStream) -> Vec<String> {
 }
 
 pub fn serve_requests(
+    relay: UnixStream,
+    ready: Arc<AtomicBool>,
+    error: bool,
+    starts: Option<&mut Vec<String>>,
+    catalog: Option<&mut dyn Script>,
+) {
+    serve_ordered(relay, ready, error, starts, catalog, None);
+}
+pub fn serve_ordered(
     mut relay: UnixStream,
     ready: Arc<AtomicBool>,
     error: bool,
     mut starts: Option<&mut Vec<String>>,
     mut catalog: Option<&mut dyn Script>,
+    gate: Option<super::list_order::ListGate>,
 ) {
     let mut decided_elsewhere = false;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -213,7 +224,17 @@ pub fn serve_requests(
             starts.as_deref_mut(),
             &mut catalog,
         );
+        let request_name = std::str::from_utf8(&buf)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap()
+            .1;
+        let rpc: Value = serde_json::from_str(request_name).unwrap();
+        let name = rpc["params"]["name"].as_str().unwrap();
         if catalog.as_deref_mut().is_some_and(|s| s.take_hold()) {
+            if let Some(gate) = &gate {
+                gate.reply(&mut relay, name, None);
+            }
             continue;
         }
         if !ready.load(Ordering::SeqCst) {
@@ -235,8 +256,17 @@ pub fn serve_requests(
             frame.extend(id.to_le_bytes());
             frame.extend([3, 0, 0, 0, 0]);
         }
-        if relay.write_all(&frame).is_err() {
+        if let Some(gate) = &gate {
+            if !gate.reply(&mut relay, name, Some(frame)) {
+                break;
+            }
+        } else if relay.write_all(&frame).is_err() {
             break;
+        }
+        if name == "events_observe"
+            && let Some(peer) = catalog.as_deref_mut()
+        {
+            peer.watch_opened(id, &relay);
         }
     }
 }

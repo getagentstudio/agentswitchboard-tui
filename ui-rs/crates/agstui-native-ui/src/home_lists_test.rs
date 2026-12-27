@@ -26,6 +26,8 @@ enum Order {
     Agents,
     Models,
     Late,
+    Queue,
+    QueueCommand,
     Refused,
     Leave,
     Explicit,
@@ -113,6 +115,7 @@ impl StartPeer {
 
 struct Arrived(u8);
 struct DelayedLists {
+    home: bool,
     client: Arc<SwitchboardTransport>,
     released: watch::Receiver<u8>,
     proxy: AppProxy,
@@ -132,7 +135,7 @@ impl Transport for DelayedLists {
         };
         Box::pin(async move {
             let reply = self.client.send(request).await?;
-            if self.client.home_is_current() {
+            if self.client.home_is_current() == self.home {
                 let mut released = self.released.clone();
                 let _ = self.proxy.send(Arrived(part));
                 released
@@ -166,7 +169,7 @@ fn choose_model(ui: &opencode_tui::Tui, order: Order) {
     }
 }
 
-fn exercise(order: Order) {
+fn exercise(order: Order, early: bool) {
     let app = App::headless(Default::default()).unwrap();
     let runtime = app.runtime();
     let (stream, relay) = tokio::io::duplex(65536);
@@ -196,14 +199,19 @@ fn exercise(order: Order) {
     let guard = ShutdownGuard::monitor(&runtime, transport.clone(), driver);
     assert!(runtime.block_on(transport.refresh_sessions()));
     assert!(runtime.block_on(transport.open_session(FIRST)));
-    let initial = match order {
-        Order::Agents => AGENTS,
-        Order::Models => MODELS,
-        Order::Explicit | Order::Unchosen | Order::SameAgent | Order::Mismatch => BOTH,
-        _ => 0,
+    let initial = if !early {
+        BOTH
+    } else {
+        match order {
+            Order::Agents => AGENTS,
+            Order::Models => MODELS,
+            Order::Explicit | Order::Mismatch => BOTH,
+            _ => 0,
+        }
     };
     let (release, released) = watch::channel(initial);
     let adapter = Arc::new(DelayedLists {
+        home: true,
         client: transport.clone(),
         released,
         proxy: app.proxy(),
@@ -253,19 +261,33 @@ fn exercise(order: Order) {
                 1 if home
                     && arrived.get() == BOTH
                     && draft.as_ref().is_some_and(|(text, _)| text == TEXT)
-                    && (initial & AGENTS == 0 || claude)
-                    && (initial & MODELS == 0 || models) =>
+                    && (order == Order::Refused
+                        || ((initial & AGENTS == 0 || claude)
+                            && (initial & MODELS == 0 || models))) =>
                 {
                     let release = release.clone();
                     let calls = reported.clone();
                     let settled = leave_settled.clone();
                     cx.app().defer(move |cx| {
                         choose_model(&ui, order);
-                        let count = if initial == BOTH { 1 } else { 2 };
+                        if early {
+                            release.send_replace(0);
+                        }
+                        let count = if early { 2 } else { 1 };
                         for _ in 0..count {
-                            cx.app()
-                                .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
-                            if initial != BOTH {
+                            if order == Order::QueueCommand {
+                                ui.keymap.dispatch("prompt.queue", None);
+                            } else {
+                                if order == Order::Queue {
+                                    cx.app().dispatch(Event::Key(
+                                        KeyEvent::from_shortcut("ctrl+x").unwrap(),
+                                    ));
+                                }
+                                cx.app().dispatch(Event::Key(
+                                    KeyEvent::from_shortcut("enter").unwrap(),
+                                ));
+                            }
+                            if early {
                                 assert!(
                                     matches!(&*ui.route(), Route::Home),
                                     "submitted with a partial list: {order:?}"
@@ -371,6 +393,7 @@ fn exercise(order: Order) {
             }
         );
         assert_eq!(peer.prompts[0]["target"]["sessionId"], SECOND);
+        assert_eq!(peer.prompts[0]["request"]["action"]["kind"], "autoPrompt");
         assert!(
             peer.prompts[0]["request"]["action"]["parts"][0]["text"]
                 .as_str()
@@ -384,41 +407,42 @@ fn exercise(order: Order) {
     }
 }
 
-#[test]
-fn agents_first() {
-    exercise(Order::Agents);
+// Keep the original test paths for keys first. Exercise the same cases
+// again with the lists already available.
+macro_rules! cases {
+    ($($name:ident => $case:ident;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                exercise(Order::$case, true);
+            }
+        )*
+
+        mod lists_first {
+            use super::*;
+
+            $(
+                #[test]
+                fn $name() {
+                    exercise(Order::$case, false);
+                }
+            )*
+        }
+    };
 }
-#[test]
-fn models_first() {
-    exercise(Order::Models);
-}
-#[test]
-fn both_after_enter() {
-    exercise(Order::Late);
-}
-#[test]
-fn refused_lists_keep_the_draft() {
-    exercise(Order::Refused);
-}
-#[test]
-fn leaving_drops_the_held_enter() {
-    exercise(Order::Leave);
-}
-#[test]
-fn an_explicit_home_model_survives_refresh() {
-    exercise(Order::Explicit);
+cases! {
+    agents_first => Agents;
+    models_first => Models;
+    both_after_enter => Late;
+    refused_lists_keep_the_draft => Refused;
+    leaving_drops_the_held_enter => Leave;
+    an_explicit_home_model_survives_refresh => Explicit;
+    no_choice_omits_the_model => Unchosen;
+    previous_session_model_is_not_a_home_choice => SameAgent;
+    explicit_incompatible_choice_is_refused => Mismatch;
+    queue_shortcut_starts_a_normal_prompt => Queue;
+    queue_command_starts_a_normal_prompt => QueueCommand;
 }
 
-#[test]
-fn no_choice_omits_the_model() {
-    exercise(Order::Unchosen);
-}
-
-#[test]
-fn previous_session_model_is_not_a_home_choice() {
-    exercise(Order::SameAgent);
-}
-#[test]
-fn explicit_incompatible_choice_is_refused() {
-    exercise(Order::Mismatch);
-}
+#[path = "session_lists_test.rs"]
+mod session_lists;

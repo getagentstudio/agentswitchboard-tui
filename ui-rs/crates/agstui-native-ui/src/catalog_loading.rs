@@ -1,7 +1,7 @@
 //! Keep the transcript and editor usable while the focused session's catalog loads.
 use agstui_opencode_transport::{READ_FAILED, SwitchboardTransport};
 use opencode_tui::{Route, Tui};
-use opentui::keymap::{Binding, Command, Condition, Disposer, Layer};
+use opentui::keymap::{Command, Condition, Disposer, Layer};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 const PICKERS: [&str; 3] = ["agent.list", "model.list", "variant.list"];
@@ -57,7 +57,6 @@ pub(super) fn load(tui: &Tui, transport: Arc<SwitchboardTransport>) {
         return;
     };
     let session = id.clone();
-    let owner = tui.weak();
     let active = route.clone();
     let requested = Rc::new(std::cell::Cell::new(None));
     let window = tui.weak();
@@ -74,26 +73,18 @@ pub(super) fn load(tui: &Tui, transport: Arc<SwitchboardTransport>) {
     let pickers = tui.keymap.keymap().register_layer(layer);
     let draft = Rc::new(RefCell::new(None));
     let pending = draft.clone();
-    let editor = tui.weak();
-    let gate = tui.keymap.keymap().register_layer(
-        Layer::new()
-            .priority(5)
-            .enabled(Condition::when(move || {
-                owner.upgrade().is_some_and(|ui| {
-                    Rc::ptr_eq(&active, &ui.route())
-                        && !ui.dialogs.is_open()
-                        && ui.keymap.mode() == "base"
-                        && ui.textarea.borrow().as_ref().is_some_and(|area| {
-                            ui.app.focused().is_some_and(|focus| focus.is(area))
-                                && !area.text().trim().is_empty()
-                        })
-                })
-            }))
-            .binding(Binding::new("enter").run(move |_| {
-                *pending.borrow_mut() = editor
-                    .upgrade()
-                    .and_then(|ui| ui.textarea.borrow().as_ref().map(|area| area.text()));
-            })),
+    let picker = requested.clone();
+    let gate = crate::prompt_delivery::bind(
+        tui,
+        5,
+        move |ui| Rc::ptr_eq(&active, &ui.route()),
+        move |ui, delivery| {
+            if let Some(area) = ui.textarea.borrow().as_ref() {
+                picker.take();
+                pending.replace(Some((delivery, area.text())));
+            }
+            true
+        },
     );
     let window = tui.weak();
     tui.app.spawn(
@@ -134,7 +125,7 @@ pub(super) fn load(tui: &Tui, transport: Arc<SwitchboardTransport>) {
                         ui.keymap.dispatch(name, None);
                         return;
                     }
-                    let Some(text) = draft.take() else {
+                    let Some((delivery, text)) = draft.take() else {
                         return;
                     };
                     let Some(ui) = window
@@ -156,11 +147,7 @@ pub(super) fn load(tui: &Tui, transport: Arc<SwitchboardTransport>) {
                         && ui.local.agent().is_some()
                         && ui.local.selection().is_some()
                     {
-                        // Replay Enter through key capture so the upload keeps
-                        // its draft even when the catalog held the original key.
-                        if let Some(enter) = opentui::input::KeyEvent::from_shortcut("enter") {
-                            ui.app.dispatch(opentui::input::Event::Key(enter));
-                        }
+                        delivery.replay(&ui);
                     } else {
                         ui.toasts.error(READ_FAILED);
                     }

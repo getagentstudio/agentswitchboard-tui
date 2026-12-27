@@ -22,6 +22,7 @@ import {
   verdictOf,
   type ScenarioResult,
 } from "./journey-case-recorder.ts";
+import { linkBanner, verifyReconnectedHistory } from "./stage1-journeys.ts";
 import { selectScenarios } from "./verify-stage1-and-paging-wterm.ts";
 
 const scenario = (...cases: ScenarioResult["cases"]): ScenarioResult => ({
@@ -179,4 +180,20 @@ test("each client journey has all three required widths and distinct capture nam
     for (const grid of ["48x24", "80x30", "120x36"]) expect(names.has(`${name}-${grid}`)).toBe(true);
   }
   expect(names.size).toBe(selected.length);
+});
+
+test("reconnect checks the settled transcript and still rejects every stale result", async () => {
+  const replacement = "Fixture history from replacement snapshot";
+  const partial = [replacement, "Message #53", "Reconnect      esc", linkBanner].join("\n");
+  const check = (settled: string) => verifyReconnectedHistory({
+    async visible(_label, text) {
+      expect(text).toBe(replacement);
+      return partial;
+    },
+    async settle() { return settled; },
+  });
+  await check(replacement);
+  await expect(check(replacement + "\nMessage #53")).rejects.toThrow("old rows or banner remain");
+  await expect(check(replacement + "\n" + linkBanner)).rejects.toThrow("old rows or banner remain");
+  await expect(check("")).rejects.toThrow("replacement history disappeared");
 });

@@ -1,17 +1,26 @@
 //! Home owns a pending Enter only while this draft and destination stay current.
 use agstui_opencode_transport::{HomeTarget, READ_FAILED, SwitchboardTransport};
 use opencode_tui::{Route, Tui, features::location};
-use opentui::keymap::{Binding, Command, Condition, Disposer, Layer};
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use opentui::keymap::{Command, Disposer, Layer};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 struct Pending {
     text: String,
     target: Option<HomeTarget>,
 }
-type Hold = Rc<RefCell<Option<Rc<Pending>>>>;
+#[derive(Default)]
+struct HomeSend {
+    pending: RefCell<Option<Rc<Pending>>>,
+    replaying: Cell<bool>,
+}
+type Hold = Rc<HomeSend>;
 
 fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
-    if !matches!(&*ui.route(), Route::Home) || hold.borrow().is_some() {
+    if !matches!(&*ui.route(), Route::Home) || hold.pending.borrow().is_some() {
         return;
     }
     let Some(text) = ui.textarea.borrow().as_ref().map(|area| area.text()) else {
@@ -24,7 +33,7 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
         text,
         target: source.home_target(),
     });
-    hold.replace(Some(pending.clone()));
+    hold.pending.replace(Some(pending.clone()));
     let mut at = location::active(ui);
     if let Some(folder) = source.start_folder() {
         at.directory = folder;
@@ -35,13 +44,14 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
     let hold = hold.clone();
     ui.app.spawn(reads, move |_, complete| {
         if !hold
+            .pending
             .borrow()
             .as_ref()
             .is_some_and(|active| Rc::ptr_eq(active, &pending))
         {
             return;
         }
-        hold.take();
+        hold.pending.take();
         let Some(ui) = window.upgrade() else { return };
         if !matches!(&*ui.route(), Route::Home)
             || !source.home_is_current()
@@ -79,7 +89,9 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
         }
         if ui.local.catalog_ready() && ui.local.agent().is_some() && ui.local.selection().is_some()
         {
-            ui.keymap.dispatch("prompt.submit", None);
+            hold.replaying.set(true);
+            crate::prompt_delivery::Delivery::Submit.replay(&ui);
+            hold.replaying.set(false);
         } else {
             ui.toasts.error(READ_FAILED);
         }
@@ -89,7 +101,7 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
 pub(super) fn install(
     tui: &Tui,
     transport: Arc<SwitchboardTransport>,
-) -> (Disposer, Disposer, Disposer) {
+) -> (Disposer, [Disposer; 2], Disposer) {
     let hold = Hold::default();
     let window = tui.weak();
     let cancel = hold.clone();
@@ -98,27 +110,38 @@ pub(super) fn install(
             .upgrade()
             .is_none_or(|ui| !matches!(&*ui.route(), Route::Home))
         {
-            cancel.take();
+            cancel.pending.take();
         }
     });
-    let window = tui.weak();
+    // On Home there is no running turn. Queue does what Enter would do,
+    // including selection when a completion list owns Enter.
     let start = transport.clone();
-    let gate = Layer::new()
-        .priority(4)
-        .enabled(Condition::when(move || {
-            window.upgrade().is_some_and(|ui| {
-                matches!(&*ui.route(), Route::Home)
-                    && !ui.dialogs.is_open()
-                    && ui.keymap.mode() == "base"
-                    && !start.needs_workspace()
-                    && ui.textarea.borrow().as_ref().is_some_and(|area| {
-                        ui.app.focused().is_some_and(|widget| widget.is(area))
-                            && !area.text().trim().is_empty()
-                            && area.text() != "/folder"
-                    })
-            })
-        }))
-        .binding(Binding::new("enter").cmd("switchboard.start.submit"));
+    let pending = hold.clone();
+    let gate = crate::prompt_delivery::bind(
+        tui,
+        4,
+        |ui| {
+            matches!(&*ui.route(), Route::Home)
+                && ui
+                    .textarea
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|area| area.text() != "/folder")
+        },
+        move |ui, _| {
+            if pending.replaying.get() {
+                return false;
+            }
+            if ui.keymap.mode() == "autocomplete" {
+                ui.keymap.dispatch("prompt.autocomplete.select", None);
+            } else if start.needs_workspace() {
+                ui.keymap.dispatch("switchboard.start.choose", None);
+            } else {
+                enter(ui, &start, &pending);
+            }
+            true
+        },
+    );
     let window = tui.weak();
     let mut commands =
         Layer::new()
@@ -141,9 +164,5 @@ pub(super) fn install(
             ui.dialogs.clear();
         }));
     }
-    (
-        leave,
-        tui.keymap.keymap().register_layer(gate),
-        tui.keymap.keymap().register_layer(commands),
-    )
+    (leave, gate, tui.keymap.keymap().register_layer(commands))
 }

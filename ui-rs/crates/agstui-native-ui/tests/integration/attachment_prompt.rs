@@ -1,4 +1,5 @@
 //! Real composer through the inherited relay. The peer records counts and names only.
+use super::list_order::{ListGate, Order};
 use super::relay_server::{self, SESSION, WORKSPACE};
 use agentstudio_test_support::ManualLinkClock;
 use agstui_native_ui::{CliOptions, run_with_stream};
@@ -16,6 +17,7 @@ enum Case {
     HomeRetry,
     HomeClear,
     Send,
+    Queue,
     Two,
     Escape,
     CtrlC,
@@ -210,6 +212,14 @@ impl relay_server::Script for Peer {
                 self.submits += 1;
                 let request = &args["request"];
                 assert_eq!(args["target"]["sessionId"], session);
+                assert_eq!(
+                    request["action"]["kind"],
+                    if self.case == Case::Queue {
+                        "queuePrompt"
+                    } else {
+                        "autoPrompt"
+                    }
+                );
                 let parts = request["action"]["parts"].as_array()?;
                 assert_eq!(parts.len(), self.stored.len() + 1);
                 if self.case == Case::HomeClear {
@@ -231,7 +241,7 @@ impl relay_server::Script for Peer {
 }
 
 struct CancelSeen;
-fn run(case: Case) {
+fn run(case: Case, order: Order) {
     let app = App::headless(Default::default()).unwrap();
     // Register first so the cancel is queued before the editor's deferred restore.
     let armed = Rc::new(Cell::new(false));
@@ -250,6 +260,9 @@ fn run(case: Case) {
         }
     });
     let (ui, relay) = UnixStream::pair().unwrap();
+    let home = matches!(case, Case::Home | Case::HomeRetry | Case::HomeClear);
+    let gate = ListGate::new(&app, order, home, None);
+    let peer_gate = gate.clone();
     let cancel_proxy = app.proxy();
     let received = Rc::new(Cell::new(false));
     let witness = received.clone();
@@ -260,13 +273,19 @@ fn run(case: Case) {
     let server = std::thread::spawn(move || {
         let mut peer = Peer::new(case);
         peer.cancel_seen = Some(cancel_proxy);
-        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+        relay_server::serve_ordered(
+            relay,
+            Arc::default(),
+            false,
+            None,
+            Some(&mut peer),
+            Some(peer_gate),
+        );
         peer
     });
     let done = Rc::new(Cell::new(false));
     let seen = done.clone();
-    let home = matches!(case, Case::Home | Case::HomeRetry | Case::HomeClear);
-    let sending = home || matches!(case, Case::Send | Case::Two | Case::Lost);
+    let sending = home || matches!(case, Case::Send | Case::Two | Case::Lost | Case::Queue);
     let result = run_with_stream(
         app,
         ui,
@@ -302,6 +321,9 @@ fn run(case: Case) {
                 Case::HomeRetry | Case::HomeClear => Some(entry),
                 Case::Home => {
                     tui.prompt.drafts.save(None, entry);
+                    if order == Order::KeysFirst {
+                        tui.navigate(opencode_tui::Route::Home);
+                    }
                     None
                 }
                 _ => {
@@ -322,6 +344,18 @@ fn run(case: Case) {
                     .unwrap_or_default();
                 let cancelled = matches!(case, Case::Escape | Case::CtrlC | Case::ImmediateEscape | Case::ImmediateCtrlC);
                 let title = if cancelled { "Cancelled" } else { "Not sent" };
+                if phase == 1 && !home {
+                    let expected = if case == Case::Older {
+                        "Codex · The agent's own choice"
+                    } else {
+                        "Claude · Auto"
+                    };
+                    if !gate.ready(&tui)
+                        || (order == Order::ListsFirst && !screen.contains(expected))
+                    {
+                        return;
+                    }
+                }
                 let key = match phase {
                     0 if case == Case::Home && screen.contains("Native test") => {
                         assert!(screen.contains("another Mac"));
@@ -338,7 +372,9 @@ fn run(case: Case) {
                         return;
                     }
                     1 if home && matches!(&*tui.route(), opencode_tui::Route::Home)
-                        && screen.contains("Claude · Auto") && draft == text && !tui.dialogs.is_open() => "enter",
+                        && gate.arrived()
+                        && (order == Order::KeysFirst || screen.contains("Claude · Auto"))
+                        && draft == text && !tui.dialogs.is_open() => "enter",
                     2 if matches!(case, Case::HomeRetry | Case::HomeClear) && screen.contains("one.png")
                         && draft == text && screen.contains("Not sent") => {
                         let cursor = tui.textarea.borrow().as_ref().unwrap().cursor_offset();
@@ -414,10 +450,17 @@ fn run(case: Case) {
                     }
                     _ => return,
                 };
+                let first_send = phase == 1;
+                let release = gate.clone();
                 phase += 1;
                 cx.app().defer(move |cx| {
-                    cx.app()
-                        .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()))
+                    if first_send && case == Case::Queue {
+                        cx.app().dispatch(Event::Key(KeyEvent::from_shortcut("ctrl+x").unwrap()));
+                    }
+                    cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                    if first_send {
+                        release.release();
+                    }
                 });
             });
             let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| {
@@ -464,63 +507,47 @@ fn run(case: Case) {
         peer.appends
     );
 }
-#[test]
-fn home_creates_once_and_sends_a_picture_with_the_first_prompt() {
-    run(Case::Home);
-}
-#[test]
-fn home_keeps_a_refused_picture_and_retries_in_the_created_session() {
-    run(Case::HomeRetry);
-}
-#[test]
-fn clearing_refused_home_text_starts_a_second_session_for_the_next_prompt() {
-    run(Case::HomeClear);
-}
-#[test]
-fn not_loaded_upload() {
-    run(Case::Send);
-}
-#[test]
-fn png_pdf_and_text() {
-    run(Case::Two);
-}
-#[test]
-fn cancelling_in_the_submit_callback_keeps_the_picture_and_text() {
-    run(Case::ImmediateEscape);
-    run(Case::ImmediateCtrlC);
-}
-#[test]
-fn escape_keeps_the_draft() {
-    run(Case::Escape);
-}
-#[test]
-fn ctrl_c_keeps_the_draft() {
-    run(Case::CtrlC);
-}
-#[test]
-fn agent_refusal_keeps_the_draft() {
-    run(Case::Refuse);
-}
-#[test]
-fn legacy_keeps_the_draft() {
-    run(Case::Older);
-}
-#[test]
-fn lost_finalize_recovers() {
-    run(Case::Lost);
-}
-#[test]
-fn size_refusal_keeps_the_draft() {
-    run(Case::TooLarge);
-}
-#[test]
-fn type_refusal_keeps_the_draft() {
-    run(Case::WrongType);
-}
-#[test]
-fn interrupted_stage_keeps_the_draft() {
-    run(Case::CutOff);
-}
 
+// Keep the original test paths for keys first. Exercise the same cases
+// again with the lists already available.
+macro_rules! cases {
+    ($($name:ident => $case:ident;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                run(Case::$case, Order::KeysFirst);
+            }
+        )*
+
+        mod lists_first {
+            use super::*;
+
+            $(
+                #[test]
+                fn $name() {
+                    run(Case::$case, Order::ListsFirst);
+                }
+            )*
+        }
+    };
+}
+cases! {
+    home_creates_once_and_sends_a_picture_with_the_first_prompt => Home;
+    home_keeps_a_refused_picture_and_retries_in_the_created_session => HomeRetry;
+    clearing_refused_home_text_starts_a_second_session_for_the_next_prompt => HomeClear;
+    not_loaded_upload => Send;
+    png_pdf_and_text => Two;
+    cancelling_in_the_submit_callback_keeps_the_picture_and_text => ImmediateEscape;
+    escape_keeps_the_draft => Escape;
+    ctrl_c_keeps_the_draft => CtrlC;
+    agent_refusal_keeps_the_draft => Refuse;
+    legacy_keeps_the_draft => Older;
+    lost_finalize_recovers => Lost;
+    size_refusal_keeps_the_draft => TooLarge;
+    type_refusal_keeps_the_draft => WrongType;
+    interrupted_stage_keeps_the_draft => CutOff;
+    immediate_ctrl_c_keeps_the_picture_and_text => ImmediateCtrlC;
+    queue_picture => Queue;
+}
 #[path = "returned_attachments.rs"]
 mod returned_attachments;

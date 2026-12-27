@@ -220,6 +220,17 @@ export const closedMidRead: Scenario = {
   },
 };
 
+// A PTY chunk may end after drawing the first replacement row, before
+// clearing the palette and the old rows below it. Check the completed redraw.
+export async function verifyReconnectedHistory(
+  screen: Pick<NativeScreen, "visible" | "settle">,
+): Promise<void> {
+  await screen.visible("reconnected", replacement);
+  const raw = await screen.settle("reconnected-settled");
+  adopted(raw.includes(replacement), "replacement history disappeared");
+  adopted(!raw.includes("Message #") && !raw.includes(linkBanner), "old rows or banner remain");
+}
+
 export const resetHistory: Scenario = {
   name: "history-reset",
   outcomes: {
@@ -235,8 +246,7 @@ export const resetHistory: Scenario = {
     });
     await cases.check("V10.reconnect", async () => {
       await screen.command("Reconnect");
-      const raw = await screen.visible("reconnected", replacement);
-      adopted(!raw.includes("Message #") && !raw.includes(linkBanner), "old rows or banner remain");
+      await verifyReconnectedHistory(screen);
     });
     await screen.exitCleanly();
   },

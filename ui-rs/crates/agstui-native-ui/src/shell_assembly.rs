@@ -260,7 +260,7 @@ fn run_with_adapter(
         let upload_editor = crate::attachment_editor::install(app, transport.clone());
         let form_exit = install_form_exit(app);
         let tui = mount_with_transport(app, adapter, route)?;
-        let _ = upload_editor.set(tui.weak());
+        let _upload_commands = upload_editor.bind(&tui, transport.clone());
         let _ = form_exit.set(tui.weak());
         if home {
             home_location(&tui, &transport);
@@ -283,54 +283,28 @@ fn run_with_adapter(
                 .title("Copy session ID"),
             ),
         );
-        let window = tui.weak();
-        let start = transport.clone();
-        let _choose_before_submit = tui.keymap.keymap().register_layer(
-            Layer::new()
-                .priority(2)
-                .enabled(Condition::when(move || {
-                    window.upgrade().is_some_and(|ui| {
-                        matches!(&*ui.route(), Route::Home)
-                            && !ui.dialogs.is_open()
-                            && ui.keymap.mode() == "base"
-                            && ui.textarea.borrow().as_ref().is_some_and(|area| {
-                                ui.app.focused().is_some_and(|focus| focus.is(area))
-                                    && !area.text().trim().is_empty()
-                                    && area.text() != "/folder"
-                            })
-                            && start.needs_workspace()
-                    })
-                }))
-                .binding(Binding::new("enter").cmd("switchboard.start.choose")),
-        );
-        let window = tui.weak();
-        let retry = window.clone();
         let unavailable = transport.clone();
-        let _explain_missing_catalog = tui.keymap.keymap().register_layer(
-            Layer::new()
-                .priority(3)
-                .enabled(Condition::when(move || {
-                    window.upgrade().is_some_and(|ui| {
-                        !ui.dialogs.is_open()
-                            && ui.keymap.mode() == "base"
-                            && ui.textarea.borrow().as_ref().is_some_and(|area| {
-                                ui.app.focused().is_some_and(|focus| focus.is(area))
-                                    && !area.text().trim().is_empty()
-                                    && area.text() != "/folder"
-                            })
-                            && (!ui.local.catalog_ready() || ui.local.agent().is_none())
-                    })
-                }))
-                .binding(Binding::new("enter").run(move |_| {
-                    if let Some(tui) = retry.upgrade() {
-                        tui.toasts.error(
-                            unavailable
-                                .catalog_notice()
-                                .unwrap_or_else(|| agstui_opencode_transport::READ_FAILED.into()),
-                        );
-                        unavailable.retry_home_catalog();
-                    }
-                })),
+        let _explain_missing_catalog = crate::prompt_delivery::bind(
+            &tui,
+            3,
+            |ui| {
+                ui.textarea
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|area| area.text() != "/folder")
+                    && (!ui.local.catalog_ready()
+                        || ui.local.agent().is_none()
+                        || ui.local.selection().is_none())
+            },
+            move |ui, _| {
+                ui.toasts.error(
+                    unavailable
+                        .catalog_notice()
+                        .unwrap_or_else(|| agstui_opencode_transport::READ_FAILED.into()),
+                );
+                unavailable.retry_home_catalog();
+                true
+            },
         );
         let _form_navigation = bind_form_navigation(&tui);
         let _bare_side_chat = bind_bare_side_chat(&tui);

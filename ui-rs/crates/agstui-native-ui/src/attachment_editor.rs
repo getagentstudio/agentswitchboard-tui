@@ -26,7 +26,105 @@ pub(super) fn returning_draft(tui: &Tui) -> bool {
 fn draft(tui: &Tui) -> Option<String> {
     tui.textarea.borrow().as_ref().map(|field| field.text())
 }
-pub(super) fn install(app: &App, transport: Arc<SwitchboardTransport>) -> Rc<OnceCell<Weak<Tui>>> {
+type Saved = Rc<RefCell<Option<(String, String)>>>;
+pub(super) struct Editor {
+    owner: Rc<OnceCell<Weak<Tui>>>,
+    saved: Saved,
+}
+
+impl Editor {
+    // Replayed commands and palette selections have no Enter key event.
+    // Prepare their rich draft, then let the host command do the send.
+    pub(super) fn bind(
+        self,
+        ui: &Tui,
+        source: Arc<SwitchboardTransport>,
+    ) -> opentui::keymap::Disposer {
+        use opentui::keymap::{Condition, Layer};
+        let _ = self.owner.set(ui.weak());
+        let window = ui.weak();
+        let layer = Layer::new().priority(2).enabled(Condition::when(move || {
+            window.upgrade().is_some_and(|ui| {
+                matches!(&*ui.route(), Route::Session { .. })
+                    && !ui.dialogs.is_open()
+                    && ui.keymap.mode() == "base"
+            })
+        }));
+        let window = ui.weak();
+        let sends = crate::prompt_delivery::commands(move |_, key| {
+            if key.is_none()
+                && let Some(ui) = window.upgrade()
+            {
+                if source.uploading() {
+                    return true;
+                }
+                retain_upload(&ui, &source, &self.saved);
+            }
+            false
+        });
+        ui.keymap.keymap().register_layer(layer.commands(sends))
+    }
+}
+fn retain_upload(ui: &Tui, sender: &SwitchboardTransport, held: &Saved) {
+    let Some(text) = draft(ui) else {
+        return;
+    };
+    let returned = sender.file_line().is_some();
+    if !text.contains("[Image ") && !text.contains("[PDF ") && !returned {
+        return;
+    }
+    let Route::Session { id } = &*ui.route() else {
+        return;
+    };
+    let id = id.as_str().to_owned();
+    let restored = sender.hold_for_draft(id.clone());
+    let saved = held.clone();
+    let window = ui.weak();
+    ui.app.defer(move |_| {
+        let Some(ui) = window.upgrade() else { return };
+        if matches!(&*ui.route(),Route::Session{id:shown} if shown.as_str()==id)
+            && draft(&ui).is_some_and(|s| s.is_empty())
+        {
+            // Literal text resembling a chip is not itself an attachment.
+            let Some(entry) = ui
+                .prompt
+                .history
+                .step(&Default::default(), -1, "", Default::default)
+            else {
+                return;
+            };
+            if entry.get("text").and_then(|v| v.as_str()) != Some(text.as_str()) {
+                return;
+            }
+            if !returned
+                && !entry
+                    .get("files")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|files| {
+                        files.iter().any(|file| {
+                            file.get("uri")
+                                .and_then(|uri| uri.as_str())
+                                .is_some_and(|uri| uri.starts_with("data:"))
+                        })
+                    })
+            {
+                return;
+            }
+            ui.keymap.dispatch("prompt.history.previous", None);
+            if draft(&ui).as_ref() == Some(&text) {
+                // History navigation places the caret before the first chip.
+                if let Some(area) = ui.textarea.borrow().as_ref()
+                    && let Ok(end) = area.buffer().byte_index_to_cell_offset(text.len())
+                {
+                    area.set_cursor_offset(end);
+                }
+                saved.replace(Some((id, text)));
+                restored.send_replace(true);
+            }
+        }
+    });
+}
+pub(super) fn install(app: &App, transport: Arc<SwitchboardTransport>) -> Editor {
     let owner = Rc::new(OnceCell::<Weak<Tui>>::new());
     let window = owner.clone();
     let saved = Rc::new(RefCell::new(None::<(String, String)>));
@@ -90,65 +188,13 @@ pub(super) fn install(app: &App, transport: Arc<SwitchboardTransport>) -> Rc<Onc
             cx.stop_propagation();
             return;
         }
-        let Some(text) = draft(&ui) else {
-            return;
-        };
-        let returned = sender.file_line().is_some();
-        if !text.contains("[Image ") && !text.contains("[PDF ") && !returned {
-            return;
-        }
-        let Route::Session { id } = &*ui.route() else {
-            return;
-        };
-        let id = id.as_str().to_owned();
-        let restored = sender.hold_for_draft(id.clone());
-        let saved = held.clone();
-        let window = ui.weak();
-        cx.app().defer(move |_| {
-            let Some(ui) = window.upgrade() else { return };
-            if matches!(&*ui.route(),Route::Session{id:shown} if shown.as_str()==id)
-                && draft(&ui).is_some_and(|s| s.is_empty())
-            {
-                // Literal text resembling a chip is not itself an attachment.
-                let Some(entry) =
-                    ui.prompt
-                        .history
-                        .step(&Default::default(), -1, "", Default::default)
-                else {
-                    return;
-                };
-                if entry.get("text").and_then(|v| v.as_str()) != Some(text.as_str()) {
-                    return;
-                }
-                if !returned
-                    && !entry
-                        .get("files")
-                        .and_then(|v| v.as_array())
-                        .is_some_and(|files| {
-                            files.iter().any(|file| {
-                                file.get("uri")
-                                    .and_then(|uri| uri.as_str())
-                                    .is_some_and(|uri| uri.starts_with("data:"))
-                            })
-                        })
-                {
-                    return;
-                }
-                ui.keymap.dispatch("prompt.history.previous", None);
-                if draft(&ui).as_ref() == Some(&text) {
-                    // History navigation places the caret before the first chip.
-                    if let Some(area) = ui.textarea.borrow().as_ref()
-                        && let Ok(end) = area.buffer().byte_index_to_cell_offset(text.len())
-                    {
-                        area.set_cursor_offset(end);
-                    }
-                    saved.replace(Some((id, text)));
-                    restored.send_replace(true);
-                }
-            }
-        });
+        retain_upload(&ui, &sender, &held);
     });
-    let window = owner.clone();
+    let editor = Editor {
+        owner: owner.clone(),
+        saved: saved.clone(),
+    };
+    let window = owner;
     app.on_message(move |_, _: &Refresh| {
         let Some((session, accepted)) = transport.take_upload_result() else {
             return;
@@ -167,5 +213,5 @@ pub(super) fn install(app: &App, transport: Arc<SwitchboardTransport>) -> Rc<Onc
             ui.keymap.dispatch("prompt.clear", None);
         }
     });
-    owner
+    editor
 }

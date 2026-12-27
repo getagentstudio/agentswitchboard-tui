@@ -6,6 +6,7 @@ mod desktop_actions;
 mod fd3_runtime;
 mod home_submit;
 pub mod process_hardening;
+mod prompt_delivery;
 mod resume_report;
 mod selection_recovery;
 mod shell_assembly;

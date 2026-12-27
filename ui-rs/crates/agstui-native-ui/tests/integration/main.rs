@@ -14,8 +14,10 @@ fn decoder_reports_unavailable() {
 }
 
 mod attachment_prompt;
+mod list_order;
 mod live_prompt;
 mod prompt_catalog;
+mod reconnect_history;
 mod relay_server;
 mod scripted_gateway;
 mod selection_recovery;
@@ -194,6 +196,14 @@ mod native_shell {
 
     #[test]
     fn enter_on_an_empty_mac_asks_once_and_recovers_the_draft_after_an_unknown_start() {
+        choose_before_start(false);
+    }
+    #[test]
+    fn queue_on_an_empty_mac_uses_the_same_folder_question_and_retry() {
+        choose_before_start(true);
+    }
+
+    fn choose_before_start(queue: bool) {
         let app = App::headless(Default::default()).unwrap();
         let (ui, relay) = UnixStream::pair().unwrap();
         let server = std::thread::spawn(move || relay_server::serve_empty(relay));
@@ -216,6 +226,7 @@ mod native_shell {
                     let keys: &[&str] = match phase {
                         0 if screen.contains("No sessions") => &["escape"],
                         1 if !screen.contains("No sessions") => &["d", "r", "a", "f", "t"],
+                        2 if queue && screen.contains("draft") => &["ctrl+x", "enter"],
                         2 if screen.contains("draft") => &["enter"],
                         3 if screen.contains("Workspace 0123")
                             && screen.contains("Garden")
