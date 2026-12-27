@@ -62,6 +62,29 @@ impl SwitchboardTransport {
             .send_command(&target.session_id, None, Some((target, turn)))
             .await;
     }
+    // A delayed receipt and a direct send end the same Home retry.
+    // Other commands on the session do not consume its first prompt.
+    fn remember_result(
+        &self,
+        target: &agentstudio_gateway_contract::session_contract::SessionRef,
+        result: &SessionCommandResult,
+    ) {
+        self.remember_files(target, result);
+        if recorded(result) {
+            let mut state = self.lock();
+            if state
+                .core
+                .commands()
+                .get(&result.command_id)
+                .is_some_and(|command| {
+                    command.target == *target
+                        && command.kind == agstui_driving_core::CommandKind::Prompt
+                })
+            {
+                state.selection.finish_start_for(target);
+            }
+        }
+    }
     pub async fn check_status(
         &self,
         args: agentstudio_gateway_contract::session_command_wire::SessionCommandStatusArguments,
@@ -78,7 +101,7 @@ impl SwitchboardTransport {
         if let Ok(reply) = &result
             && reply.command_id == command_id
         {
-            self.remember_files(&target, reply);
+            self.remember_result(&target, reply);
         }
         self.lock().core.apply(match result {
             Ok(result) if result.command_id == command_id => DriveEvent::CommandAnswered {
@@ -323,7 +346,7 @@ impl SwitchboardTransport {
         if result.command_id != command_id {
             return Err(refusal(502, "mismatched command id"));
         }
-        self.remember_files(&target, &result);
+        self.remember_result(&target, &result);
         pending.finish(DriveEvent::CommandAnswered {
             target,
             origin,

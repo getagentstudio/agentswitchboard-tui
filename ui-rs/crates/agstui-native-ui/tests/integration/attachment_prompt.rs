@@ -14,6 +14,7 @@ use std::{cell::Cell, os::unix::net::UnixStream, rc::Rc, sync::Arc, time::Durati
 enum Case {
     Home,
     HomeRetry,
+    HomeClear,
     Send,
     Two,
     Escape,
@@ -54,7 +55,9 @@ impl relay_server::Script for Peer {
         std::mem::take(&mut self.hold)
     }
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
-        let session = if self.creates > 0 {
+        let session = if self.creates == 2 {
+            "ses_second"
+        } else if self.creates > 0 {
             "ses_child"
         } else {
             SESSION
@@ -63,20 +66,34 @@ impl relay_server::Script for Peer {
         let endpoint =
             json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"});
         match name {
+            "session_list" if self.case == Case::Home && self.creates == 0 => Some(
+                json!({"sessions":[{"sessionId":SESSION,"machineId":"desktop","title":"Native test","workspaceId":WORKSPACE,"endpoint":endpoint}],
+                "machines":[{"machineId":"desktop","thisMac":false,"reachable":true,"endpoints":[endpoint]}],
+                "workspaces":[{"workspaceId":WORKSPACE}]}),
+            ),
             "session_list" if self.creates > 0 => Some(
                 json!({"sessions":[{"sessionId":SESSION,"machineId":"desktop","title":"Native test","workspaceId":WORKSPACE,"endpoint":endpoint},{"sessionId":session,"machineId":"desktop","title":"Created session","workspaceId":WORKSPACE,"endpoint":endpoint}]}),
             ),
-            "session_start_options" if matches!(self.case, Case::Home | Case::HomeRetry) => Some(
-                json!({"agents":[{"agentProgram":"claude","endpoint":endpoint,"modes":[],"models":[],"catalogue":"none"}],"folders":["/demo"],"foldersTruncated":false}),
-            ),
+            "session_start_options"
+                if matches!(self.case, Case::Home | Case::HomeRetry | Case::HomeClear) =>
+            {
+                Some(
+                    json!({"agents":[{"agentProgram":"claude","endpoint":endpoint,"modes":[],"models":[],"catalogue":"none"}],"folders":["/demo"],"foldersTruncated":false}),
+                )
+            }
             "session_focus" if self.creates > 0 => {
                 self.returned_to_previous |= args["target"]["sessionId"] == SESSION;
                 None
             }
             "session_create" => {
                 self.creates += 1;
+                let created = if self.creates == 2 {
+                    "ses_second"
+                } else {
+                    "ses_child"
+                };
                 Some(
-                    json!({"status":"created","target":{"endpoint":endpoint,"sessionId":"ses_child"},"centralSessionId":args["operationId"],"providerEndpoint":endpoint}),
+                    json!({"status":"created","target":{"endpoint":endpoint,"sessionId":created},"centralSessionId":args["operationId"],"providerEndpoint":endpoint}),
                 )
             }
             "session_approvals_list" => Some(json!({"status":"ready","items":[]})),
@@ -134,7 +151,7 @@ impl relay_server::Script for Peer {
                 Some(stage(session, &args["stageId"], encoded.len()))
             }
             "session_attachment_finalize" => {
-                if self.case == Case::HomeRetry && self.appends == 1 {
+                if matches!(self.case, Case::HomeRetry | Case::HomeClear) && self.appends == 1 {
                     return Some(json!({"kind":"refused"}));
                 }
                 self.stored.push(args["stageId"].as_str()?.into());
@@ -173,7 +190,12 @@ impl relay_server::Script for Peer {
                 assert_eq!(args["target"]["sessionId"], session);
                 let parts = request["action"]["parts"].as_array()?;
                 assert_eq!(parts.len(), self.stored.len() + 1);
-                assert!(parts[0]["text"].as_str()?.contains("describe"));
+                if self.case == Case::HomeClear {
+                    assert_eq!(session, "ses_second");
+                    assert_eq!(parts[0]["text"], "fresh");
+                } else {
+                    assert!(parts[0]["text"].as_str()?.contains("describe"));
+                }
                 for (file, id) in parts.iter().skip(1).zip(&self.stored) {
                     assert_eq!(file, &json!({"kind":"attachment","attachmentId":id}));
                 }
@@ -206,7 +228,7 @@ fn run(case: Case) {
     });
     let done = Rc::new(Cell::new(false));
     let seen = done.clone();
-    let home = matches!(case, Case::Home | Case::HomeRetry);
+    let home = matches!(case, Case::Home | Case::HomeRetry | Case::HomeClear);
     let sending = home || matches!(case, Case::Send | Case::Two | Case::Lost);
     let result = run_with_stream(
         app,
@@ -240,7 +262,7 @@ fn run(case: Case) {
                 cursor: u32::MAX,
             };
             let mut retry_draft = match case {
-                Case::HomeRetry => Some(entry),
+                Case::HomeRetry | Case::HomeClear => Some(entry),
                 Case::Home => {
                     tui.prompt.drafts.save(None, entry);
                     None
@@ -264,7 +286,10 @@ fn run(case: Case) {
                 let cancelled = matches!(case, Case::Escape | Case::CtrlC);
                 let title = if cancelled { "Cancelled" } else { "Not sent" };
                 let key = match phase {
-                    0 if case == Case::Home && screen.contains("Native test") => "escape",
+                    0 if case == Case::Home && screen.contains("Native test") => {
+                        assert!(screen.contains("another Mac"));
+                        "escape"
+                    }
                     0 if screen.contains("Native test") => "enter",
                     1 if screen.contains("Native transcript") && retry_draft.is_some() => {
                         tui.prompt.drafts.save(None, retry_draft.take().unwrap());
@@ -277,12 +302,28 @@ fn run(case: Case) {
                     }
                     1 if home && matches!(&*tui.route(), opencode_tui::Route::Home)
                         && screen.contains("Claude · Auto") && draft == text && !tui.dialogs.is_open() => "enter",
-                    2 if case == Case::HomeRetry && screen.contains("one.png")
+                    2 if matches!(case, Case::HomeRetry | Case::HomeClear) && screen.contains("one.png")
                         && draft == text && screen.contains("Not sent") => {
                         let cursor = tui.textarea.borrow().as_ref().unwrap().cursor_offset();
                         assert_eq!(cursor as usize, text.len());
                         assert!(matches!(&*tui.route(), opencode_tui::Route::Home));
-                        "enter"
+                        if case == Case::HomeClear { "ctrl+c" } else { "enter" }
+                    }
+                    3 if case == Case::HomeClear && draft.is_empty()
+                        && matches!(&*tui.route(), opencode_tui::Route::Home) => {
+                        phase += 1;
+                        cx.app().defer(|cx| {
+                            for key in ["f", "r", "e", "s", "h", "enter"] {
+                                cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                            }
+                        });
+                        return;
+                    }
+                    4 if case == Case::HomeClear && draft.is_empty() && screen.contains("Native transcript")
+                        && matches!(&*tui.route(), opencode_tui::Route::Session { id } if id.as_str() == "ses_second") => {
+                        seen.set(true);
+                        cx.quit();
+                        return;
                     }
                     2 | 3 if home && draft.is_empty() && screen.contains("Native transcript")
                         && matches!(&*tui.route(), opencode_tui::Route::Session { id } if id.as_str() == "ses_child") => {
@@ -351,7 +392,11 @@ fn run(case: Case) {
         !peer.returned_to_previous,
         "Refusal focused the previous session"
     );
-    assert_eq!(peer.creates, usize::from(home), "{case:?}");
+    assert_eq!(
+        peer.creates,
+        usize::from(home) + usize::from(case == Case::HomeClear),
+        "{case:?}"
+    );
     assert_eq!(peer.submits, usize::from(sending), "{case:?}");
     if sending {
         assert_eq!(
@@ -380,6 +425,10 @@ fn home_creates_once_and_sends_a_picture_with_the_first_prompt() {
 #[test]
 fn home_keeps_a_refused_picture_and_retries_in_the_created_session() {
     run(Case::HomeRetry);
+}
+#[test]
+fn clearing_refused_home_text_starts_a_second_session_for_the_next_prompt() {
+    run(Case::HomeClear);
 }
 #[test]
 fn not_loaded_upload() {

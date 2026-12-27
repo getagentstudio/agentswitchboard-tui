@@ -4,7 +4,7 @@
 use crate::desktop_actions::Refresh;
 use agstui_opencode_transport::SwitchboardTransport;
 use opencode_tui::{Route, Tui};
-use opentui::{app::App, input::KeyEventKind};
+use opentui::{app::App, input::KeyEventKind, widget::Widget};
 use std::{
     cell::{OnceCell, RefCell},
     rc::{Rc, Weak},
@@ -39,6 +39,35 @@ pub(super) fn install(app: &App, transport: Arc<SwitchboardTransport>) -> Rc<Onc
             sender.clear_returned_files();
             cx.prevent_default();
             cx.stop_propagation();
+            return;
+        }
+        if matches!(&*ui.route(), Route::Home) {
+            // Clear resets the editor programmatically, without an on_change
+            // event. Check before input and after edits. Enter also empties
+            // the field, but its draft still belongs to the pending send.
+            if sender.has_home_retry()
+                && let Some(area) = ui.textarea.borrow().as_ref()
+            {
+                if area.text().is_empty() {
+                    sender.abandon_home_draft();
+                } else if !key.matches("enter") {
+                    let id = area.id();
+                    let window = ui.weak();
+                    let transport = sender.clone();
+                    cx.app().defer(move |_| {
+                        if let Some(ui) = window.upgrade()
+                            && matches!(&*ui.route(), Route::Home)
+                            && ui
+                                .textarea
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|a| a.id() == id && a.text().is_empty())
+                        {
+                            transport.abandon_home_draft();
+                        }
+                    });
+                }
+            }
             return;
         }
         if !key.matches("enter") {

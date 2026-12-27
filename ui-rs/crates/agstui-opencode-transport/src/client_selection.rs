@@ -5,10 +5,37 @@ use agentstudio_gateway_contract::{
         client::{AgentMode, AgentProgram, SessionCapabilities, StartOptions},
     },
     session_contract::{EndpointRef, SessionRef},
-    session_list_wire::{ListedMachine, ListedSession, ListedWorkspace},
+    session_list_wire::{ListedMachine, ListedSession, ListedWorkspace, SessionListReply},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+// Use locality only when the gateway supplied the machine directory.
+pub(crate) fn with_machine_labels(mut list: SessionListReply) -> SessionListReply {
+    if let Some(machines) = &list.machines {
+        for row in &mut list.sessions {
+            if row.machine_label.is_none()
+                && let Some(machine) = machines.iter().find(|m| m.machine_id == row.machine_id)
+            {
+                let label = machine
+                    .label
+                    .as_deref()
+                    .filter(|name| {
+                        !name.trim().is_empty()
+                            && *name != machine.machine_id
+                            && *name != "this-mac"
+                    })
+                    .unwrap_or(if machine.this_mac {
+                        "this Mac"
+                    } else {
+                        "another Mac"
+                    });
+                row.machine_label = Some(label.to_owned());
+            }
+        }
+    }
+    list
+}
 
 pub(crate) enum CatalogNotice {
     OlderRouter(String),
@@ -111,6 +138,17 @@ pub(crate) fn selection(caps: &SessionCapabilities) -> (String, Value) {
     )
 }
 impl ClientSelection {
+    pub fn finish_start_for(&mut self, target: &SessionRef) {
+        if self
+            .attempt
+            .as_ref()
+            .and_then(|start| start.created.as_ref())
+            == Some(target)
+        {
+            self.attempt = None;
+        }
+    }
+
     pub fn describe(&self, target: &SessionRef, info: &mut Value) {
         if let Some((_, caps)) = self
             .current

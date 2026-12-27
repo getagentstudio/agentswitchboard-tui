@@ -101,15 +101,16 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let catalog = handle.clone();
     setup.layer(guard, move |host, _| {
         let screen = catalog.state().snapshot();
-        let (target, notice) = match host.route() {
-            Route::Session { id } => {
-                let Some(active) = screen.active.filter(|s| s.target.session_id == id) else {
-                    return Handled::Pass;
-                };
-                (Some(active.target), active.catalog_notice)
-            }
-            Route::Home => (None, screen.home_notice),
-            Route::Plugin { .. } => return Handled::Pass,
+        let route = host.route();
+        let (target, notice) = if let Route::Session { id } = route {
+            let Some(active) = screen.active.filter(|s| s.target.session_id == id) else {
+                return Handled::Pass;
+            };
+            (Some(active.target), active.catalog_notice)
+        } else if matches!(route, Route::Home) {
+            (None, screen.home_notice)
+        } else {
+            return Handled::Pass;
         };
         catalog
             .state()

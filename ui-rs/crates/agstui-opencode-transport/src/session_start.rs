@@ -5,7 +5,7 @@ use crate::{
     client_catalog::denied,
     client_selection::{StartAttempt, StartInput, mode_id, program},
     opencode_route_table::json_response,
-    opencode_transport::Reply,
+    opencode_transport::{FocusNavigation, Reply},
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
     SessionAgentProgram, SessionCreateAccess, SessionCreateArguments, SessionCreateReply,
@@ -48,6 +48,41 @@ impl SwitchboardTransport {
         }
         Some(state.selection.resolve(id))
     }
+    // A person opening the real session ends the Home retry. The automatic
+    // focus needed to send the first prompt bypasses this step.
+    pub async fn open_session_with_navigation(
+        &self,
+        id: &str,
+        navigation: FocusNavigation,
+    ) -> bool {
+        if !self.focus_with_navigation(id, navigation).await {
+            return false;
+        }
+        self.complete_navigation(id);
+        true
+    }
+
+    pub fn has_home_retry(&self) -> bool {
+        self.lock().selection.attempt.is_some()
+    }
+
+    pub fn abandon_home_draft(&self) {
+        let mut state = self.lock();
+        if state.focused.is_some() || state.selection.pending.is_some() {
+            return;
+        }
+        if let Some(start) = state.selection.attempt.take()
+            && let Some(created) = start.created
+            && state
+                .selection
+                .alias
+                .as_ref()
+                .is_some_and(|(_, target)| target == &created)
+        {
+            state.selection.alias = None;
+        }
+    }
+
     pub fn complete_navigation(&self, id: &str) -> bool {
         let mut state = self.lock();
         if state
@@ -55,8 +90,9 @@ impl SwitchboardTransport {
             .alias
             .as_ref()
             .is_some_and(|(_, real)| real.session_id == id)
-            && let Some((alias, _)) = state.selection.alias.take()
+            && let Some((alias, target)) = state.selection.alias.take()
         {
+            state.selection.finish_start_for(&target);
             drop(state);
             self.emit("session.deleted", json!({"sessionID":alias}));
             return true;
@@ -177,10 +213,16 @@ impl SwitchboardTransport {
             target
         };
         self.lock().selection.alias = Some((input.id.clone(), target.clone()));
-        if !self.refresh_sessions().await || !self.open_session(&target.session_id).await {
+        let id = &target.session_id;
+        if !self.refresh_sessions().await
+            || !self
+                .focus_with_navigation(id, self.begin_focus_navigation(id))
+                .await
+        {
             return Err(denied(words::START_UNKNOWN));
         }
-        let (_, session) = self.listed(&target.session_id)?;
+        self.load_focused_choices(id).await;
+        let (_, session) = self.listed(id)?;
         let mut info = self.listed_info(&session);
         let fields = info
             .as_object_mut()
@@ -263,8 +305,12 @@ impl SwitchboardTransport {
         Ok(args)
     }
     pub(crate) fn announce_created(&self, alias: &str) {
+        // A prompt submitted by the real id has no provisional tab to navigate.
+        if self.complete_navigation(alias) {
+            return;
+        }
         let target = {
-            let mut state = self.lock();
+            let state = self.lock();
             let Some((_, target)) = state
                 .selection
                 .alias
@@ -273,9 +319,7 @@ impl SwitchboardTransport {
             else {
                 return;
             };
-            let target = target.clone();
-            state.selection.attempt = None;
-            target
+            target.clone()
         };
         let Ok((_, row)) = self.listed(&target.session_id) else {
             return;

@@ -295,3 +295,121 @@ async fn home_uses_the_label_or_locality_and_the_answer_note_follows_the_width()
         );
     }
 }
+
+#[tokio::test]
+async fn opening_or_prompting_the_created_session_ends_the_home_retry() {
+    for (open_session, send_prompt) in [(true, false), (false, true), (true, true), (false, false)]
+    {
+        let (t, backend) = setup_with_backend(Backend {
+            create_child: true,
+            ..driver()
+        });
+        open(&t).await;
+        t.show_home();
+        assert_eq!(send(&t, "session", Some(first_start())).await.status, 200);
+        let refused = json!({"text":"draft","files":[{"name":"sample.png","uri":"data:image/png;base64,YWJj"}]});
+        assert_eq!(
+            send(&t, "session/ses_local/prompt", Some(refused))
+                .await
+                .status,
+            400
+        );
+        assert!(backend.commands.lock().unwrap().is_empty());
+        if open_session {
+            t.show_home();
+            assert!(t.open_session("ses_1").await);
+        }
+        if send_prompt {
+            assert_eq!(
+                send(&t, "session/ses_1/prompt", Some(json!({"text":"in A"})))
+                    .await
+                    .status,
+                200
+            );
+            assert_eq!(
+                backend.commands.lock().unwrap()[0].target.session_id,
+                "ses_1"
+            );
+        }
+        t.show_home();
+        if !open_session && !send_prompt {
+            t.abandon_home_draft();
+        }
+        let mut next = first_start();
+        next["id"] = json!("ses_next");
+        assert_eq!(send(&t, "session", Some(next)).await.status, 200);
+        let starts = backend.starts.lock().unwrap();
+        assert_eq!(
+            starts.len(),
+            2,
+            "opened={open_session} prompted={send_prompt}"
+        );
+        assert_ne!(starts[0].operation_id, starts[1].operation_id);
+    }
+}
+
+#[tokio::test]
+async fn picker_gets_remote_locality_without_replacing_a_supplied_name() {
+    for (local, label, expected) in [
+        (false, None, "another Mac"),
+        (true, None, "this Mac"),
+        (false, Some("Studio"), "Studio"),
+    ] {
+        let mut backend = empty_mac(local, false);
+        let list = backend.directory.as_mut().unwrap();
+        let machine = &mut list.machines.as_mut().unwrap()[0];
+        machine.label = label.map(str::to_owned);
+        list.sessions.push(serde_json::from_value(json!({"sessionId":"ses_remote","machineId":"m","title":"Demo","endpoint":machine.endpoints[0]})).unwrap());
+        let (t, _) = setup_with_backend(backend);
+        assert!(t.refresh_sessions().await);
+        assert_eq!(
+            t.listed("ses_remote").unwrap().1.machine_label.as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn later_confirmation_of_an_uncertain_first_prompt_ends_the_retry() {
+    use agentstudio_gateway_contract::session_command_wire::{
+        SessionCommandOutcome, SessionCommandResult, SessionCommandStatusArguments,
+    };
+    let (t, backend) = setup_with_backend(Backend {
+        create_child: true,
+        command_reply: Some((SessionCommandOutcome::CannotTellYet, None)),
+        ..driver()
+    });
+    open(&t).await;
+    t.show_home();
+    assert_eq!(send(&t, "session", Some(first_start())).await.status, 200);
+    assert_eq!(
+        send(
+            &t,
+            "session/ses_local/prompt",
+            Some(json!({"text":"hello"}))
+        )
+        .await
+        .status,
+        409
+    );
+    let command = backend.commands.lock().unwrap()[0].clone();
+    let command_id = command.request["requestId"].as_str().unwrap().to_owned();
+    t.show_home();
+    assert!(t.lock().selection.attempt.is_some());
+    *backend.status_reply.lock().unwrap() = Some(SessionCommandResult {
+        command_id: command_id.clone(),
+        outcome: SessionCommandOutcome::OnRecord { receipt: 1 },
+        returned_text: None,
+        router_reply: None,
+    });
+    t.check_status(SessionCommandStatusArguments {
+        target: command.target,
+        command_id,
+    })
+    .await;
+    let mut next = first_start();
+    next["id"] = json!("ses_next");
+    assert_eq!(send(&t, "session", Some(next)).await.status, 200);
+    assert_eq!(backend.starts.lock().unwrap().len(), 2);
+    assert_eq!(backend.commands.lock().unwrap().len(), 1);
+}

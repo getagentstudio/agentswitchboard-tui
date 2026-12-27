@@ -63,6 +63,7 @@ pub struct Backend {
     pub expected_action: Option<&'static str>,
     /// Confirm each rename with the title it asked for.
     pub echo_rename: bool,
+    pub status_reply: Mutex<Option<SessionCommandResult>>,
     pub command_reply: Option<(SessionCommandOutcome, Option<serde_json::Value>)>,
     pub decision_reply: Option<ApprovalDecideReply>,
     pub answers: Mutex<Vec<ApprovalDecideArguments>>,
@@ -262,9 +263,18 @@ impl GatewayBackendPort for Backend {
     }
     fn command_status(
         &self,
-        _args: SessionCommandStatusArguments,
+        args: SessionCommandStatusArguments,
     ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
-        Box::pin(async move { Err(offline()) })
+        Box::pin(async move {
+            let reply = self
+                .status_reply
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(offline)?;
+            assert_eq!(reply.command_id, args.command_id);
+            Ok(reply)
+        })
     }
     fn read_body_range(
         &self,

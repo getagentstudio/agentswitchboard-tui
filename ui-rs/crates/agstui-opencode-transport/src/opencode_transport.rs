@@ -194,7 +194,7 @@ impl SwitchboardTransport {
         }
     }
 
-    pub async fn open_session_with_navigation(
+    pub(crate) async fn focus_with_navigation(
         &self,
         id: &str,
         navigation: FocusNavigation,
@@ -386,7 +386,8 @@ impl SwitchboardTransport {
             budget,
             self.backend.list_sessions(arguments),
         )
-        .await;
+        .await
+        .map(crate::client_selection::with_machine_labels);
         self.update_screen(|state| {
             let directory = reply
                 .as_ref()
