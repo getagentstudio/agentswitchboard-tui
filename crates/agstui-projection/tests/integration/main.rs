@@ -14,6 +14,26 @@ use agstui_projection::{
 };
 use serde_json::json;
 
+#[test]
+fn approval_members_keep_duplicate_names_and_nested_json_spelling() {
+    use agstui_projection::approval_input_members;
+
+    let raw = r#"{"z":"first\nline","z":1.00,"":{"n": 9007199254740993, "n":1E+2}}"#;
+    let members = approval_input_members(raw).unwrap();
+    assert_eq!(
+        members,
+        [
+            ("z".to_owned(), "first\nline".into()),
+            ("z".to_owned(), "1.00".into()),
+            ("".to_owned(), r#"{"n": 9007199254740993, "n":1E+2}"#.into()),
+        ]
+    );
+    assert_eq!(approval_input_members("{}"), Some(Vec::new()));
+    for non_object in ["[1.0]", r#"{"z":1}trailing"#, "null"] {
+        assert_eq!(approval_input_members(non_object), None);
+    }
+}
+
 fn target() -> SessionRef {
     SessionRef {
         endpoint: EndpointRef {

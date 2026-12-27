@@ -330,7 +330,7 @@ async fn list_read_and_decide_round_trip_as_central_frames() {
         panic!("not visible");
     };
     assert_eq!(
-        view.provider_approval_offer().unwrap().title.as_str(),
+        view.provider_approval_offer().unwrap().title().as_str(),
         "Run the tests"
     );
     assert!(matches!(decided, ApprovalDecideReply::SavedDecision { .. }));

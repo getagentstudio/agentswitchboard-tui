@@ -18,7 +18,7 @@ use hegel::generators as gs;
 use std::sync::Mutex as SyncMutex;
 use zeroize::Zeroizing;
 
-const MACHINE: &str = "01938a3e-7c2d-7a11-8b22-334455667741";
+pub(super) const MACHINE: &str = "01938a3e-7c2d-7a11-8b22-334455667741";
 const REQUIRED: [&str; 13] = [
     "timeout_acquire_credential",
     "timeout_dns_resolve",
@@ -53,6 +53,7 @@ struct Script {
     acquisitions: Vec<UpgradeAttemptOutcome>,
     connects: usize,
     calls: usize,
+    approvals: approval_frames::Pages,
     generation: usize,
     latency: Duration,
 }
@@ -155,6 +156,13 @@ impl CentralTextSocket for Socket {
             else {
                 panic!("expected Central call")
             };
+            if let CentralCall::ListPersonApprovals(list) = *request {
+                let mut script = self.peer.script.lock().unwrap();
+                script
+                    .approvals
+                    .queue(correlation_id, list.target, list.body.cursor);
+                return Ok(());
+            }
             let CentralCall::ListPersonSessions(request) = *request else {
                 panic!("expected list")
             };
@@ -191,14 +199,22 @@ impl CentralTextSocket for Socket {
     }
 
     fn recv_text(&mut self) -> BoxFuture<'_, Result<String, CentralSocketError>> {
-        match self.reply.take() {
+        match self.reply.take().or_else(|| {
+            self.peer
+                .script
+                .lock()
+                .unwrap()
+                .approvals
+                .frames
+                .pop_front()
+        }) {
             Some(reply) => Box::pin(async move { Ok(reply) }),
             None => Box::pin(std::future::pending()),
         }
     }
 }
 
-fn target(id: &str) -> SessionRef {
+pub(super) fn target(id: &str) -> SessionRef {
     SessionRef {
         endpoint: EndpointRef {
             service_id: "01900000-0000-7000-8000-000000000050".into(),
@@ -233,9 +249,9 @@ fn stage_expectation(stage: TransportDialStage) -> (DialStage, &'static str) {
     }
 }
 
-struct History {
+pub(super) struct History {
     peer: Peer,
-    client: Arc<CentralPersonLinkClient>,
+    pub(super) client: Arc<CentralPersonLinkClient>,
     list: PersonLinkSessionList,
     addresses: ReplaceableLinkSessions,
     previous: UpgradeAttemptOutcome,
@@ -245,6 +261,26 @@ struct History {
 }
 
 impl History {
+    pub(super) fn with_approval_pages(pages: approval_frames::Pages) -> Self {
+        let history = Self::new(1);
+        history.peer.script.lock().unwrap().approvals = pages;
+        history
+    }
+
+    pub(super) fn now(&self) -> LinkInstant {
+        self.peer.clock.now()
+    }
+
+    pub(super) fn approval_pages_sent(&self) -> usize {
+        self.peer.script.lock().unwrap().approvals.sent
+    }
+
+    pub(super) fn assert_dials(&self, expected: usize) {
+        let script = self.peer.script.lock().unwrap();
+        assert_eq!(script.connects, expected);
+        assert_eq!(script.acquisitions.len(), expected);
+    }
+
     fn new(token: u64) -> Self {
         let peer = Peer {
             clock: ManualLinkClock::at_unix_ms(1_796_691_000_000),
@@ -254,6 +290,7 @@ impl History {
                 acquisitions: vec![],
                 connects: 0,
                 calls: 0,
+                approvals: Default::default(),
                 generation: 1,
                 latency: Duration::ZERO,
             })),

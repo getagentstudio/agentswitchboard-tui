@@ -19,7 +19,7 @@ use agentstudio_gateway_contract::local_approval_wire::{
     ApprovalDecideReply, GatewayApprovalAnswer, GatewayWaitingApproval,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
-use approval_request_protocol::{OfferView, RequestView, check_answer};
+use approval_request_protocol::{RequestView, check_answer};
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
@@ -41,6 +41,7 @@ struct FixtureApprovals {
     waiting: Vec<RequestView>,
     /// Requests already answered.
     decided: Vec<String>,
+    unknown_request: Option<String>,
     operations: HashMap<String, SavedOperation>,
 }
 
@@ -145,6 +146,40 @@ impl FixtureApprovalSource {
         Ok(Self::with_requests(session, requests))
     }
 
+    /// Two independent decisions followed by a kind outside the pinned RequestView union.
+    pub fn tool_requests(session: SessionRef) -> Result<Self, serde_json::Error> {
+        let steps = (1..=50)
+            .map(|i| format!("old line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let waiting = ["01938a3e-7c2d-7a11-8b22-3344556678d1","01938a3e-7c2d-7a11-8b22-3344556678d2"]
+            .into_iter().map(|id| serde_json::from_value(json!({
+                "kind":"providerToolRequest", "requestId":id,
+                "sessionId":"01938a3e-7c2d-7a11-8b22-3344556677c1",
+                "state":{"kind":"waiting","status":"pending"},
+                "window":{"raisedAt":"2026-12-11T10:00:00Z","deadline":"2026-12-11T11:00:00Z"},
+                "offer":{
+                    "title":"Update the sample","tool":"run_command","kind":"execute",
+                    "input":{"kind":"reported","json":r#"{"args":["a b",true],"command":"check sample","count":9007199254740993}"#},
+                    "changes":[{"path":"sample.txt","oldText":steps,"newText":"last line"},
+                               {"path":"new.txt","oldText":null,"newText":"first line"}],
+                    "texts":["Review the sample",r#"{"raw":"extra"}"#],
+                    "locations":[{"path":"sample.txt","line":42},{"path":"new.txt","line":null}],
+                    "attachments":[{"kind":"image","name":"shot.png","size":1500000}],
+                    "options":[{"id":255,"label":"Allow once","effect":"allow","lasts":{"kind":"thisRequest"}},
+                               {"id":17,"label":"Reject","effect":"decline","lasts":{"kind":"thisRequest"}}]
+                }
+            }))).collect::<Result<Vec<_>,_>>()?;
+        let state = FixtureApprovals {
+            waiting,
+            unknown_request: Some("01938a3e-7c2d-7a11-8b22-3344556678d3".into()),
+            ..Default::default()
+        };
+        Ok(Self {
+            sessions: HashMap::from([(session, Mutex::new(state))]),
+        })
+    }
+
     fn decide_now(
         approvals: &Mutex<FixtureApprovals>,
         decision: ApprovalDecision,
@@ -204,7 +239,7 @@ impl FixtureApprovalSource {
                 };
             }
         };
-        let Some(offer) = state.waiting.get(position).and_then(offer_of) else {
+        let Some(offer) = state.waiting.get(position).map(RequestView::offer_view) else {
             return ApprovalDecideReply::NotVisible {
                 reason: "The request is not one you may see".to_owned(),
             };
@@ -220,20 +255,6 @@ impl FixtureApprovalSource {
     }
 }
 
-/// The offer a view carries; every view carries exactly one of the two kinds.
-fn offer_of(view: &RequestView) -> Option<OfferView> {
-    view.provider_approval_offer()
-        .map(|offer| OfferView::ProviderApproval {
-            offer: offer.clone(),
-        })
-        .or_else(|| {
-            view.provider_question_offer()
-                .map(|offer| OfferView::ProviderQuestion {
-                    offer: offer.clone(),
-                })
-        })
-}
-
 impl SessionApprovalSource for FixtureApprovalSource {
     fn list_waiting_approvals<'call>(
         &'call self,
@@ -242,7 +263,18 @@ impl SessionApprovalSource for FixtureApprovalSource {
         let listed = if let Some(approvals) = self.sessions.get(session) {
             approvals
                 .lock()
-                .map(|state| state.waiting.iter().filter_map(waiting_approval).collect())
+                .map(|state| {
+                    state
+                        .waiting
+                        .iter()
+                        .filter_map(waiting_approval)
+                        .chain(state.unknown_request.iter().map(|request_id| {
+                            GatewayWaitingApproval::NotShown {
+                                request_id: request_id.clone(),
+                            }
+                        }))
+                        .collect()
+                })
                 .map_err(|_| ApprovalSourceError::Unavailable {
                     reason: "the fixture's approvals are unusable".to_owned(),
                 })

@@ -705,7 +705,7 @@
           "$ref": "#/$defs/GatewayOptionEffect"
         },
         "id": {
-          "description": "Central's option number within its offer (1 to 16).",
+          "description": "Central's option number within its offer (1 to 255).",
           "type": "integer",
           "format": "uint8",
           "maximum": 255,
@@ -725,6 +725,41 @@
         "effect",
         "lasts",
         "allowAlways"
+      ]
+    },
+    "GatewayAttachment": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/GatewayAttachmentKind"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ]
+    },
+    "GatewayAttachmentKind": {
+      "type": "string",
+      "enum": [
+        "image",
+        "audio",
+        "resource",
+        "terminal"
       ]
     },
     "GatewayChoiceOption": {
@@ -915,6 +950,26 @@
         }
       ]
     },
+    "GatewayLocation": {
+      "type": "object",
+      "properties": {
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ]
+    },
     "GatewayOptionEffect": {
       "description": "What choosing an option does.",
       "type": "string",
@@ -941,6 +996,28 @@
           "type": "string",
           "const": "notVerified"
         }
+      ]
+    },
+    "GatewayProposedChange": {
+      "type": "object",
+      "properties": {
+        "newText": {
+          "type": "string"
+        },
+        "oldText": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "newText"
       ]
     },
     "GatewayQuestionAnswer": {
@@ -1191,6 +1268,55 @@
       "type": "object",
       "additionalProperties": false
     },
+    "GatewayToolInput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "json": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "reported"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "json"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notReported"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "GatewayToolKind": {
+      "type": "string",
+      "enum": [
+        "read",
+        "edit",
+        "delete",
+        "move",
+        "search",
+        "execute",
+        "think",
+        "fetch",
+        "switchMode",
+        "other"
+      ]
+    },
     "GatewayWaitingApproval": {
       "description": "One request waiting on the session, as the screen shows it.",
       "oneOf": [
@@ -1232,6 +1358,93 @@
             "requestId",
             "title",
             "options"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "attachments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayAttachment"
+              }
+            },
+            "changes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayProposedChange"
+              }
+            },
+            "input": {
+              "$ref": "#/$defs/GatewayToolInput"
+            },
+            "kind": {
+              "type": "string",
+              "const": "providerToolRequest"
+            },
+            "locations": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayLocation"
+              }
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GatewayApprovalOption"
+              }
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "texts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "title": {
+              "type": "string"
+            },
+            "tool": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "toolKind": {
+              "$ref": "#/$defs/GatewayToolKind"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "requestId",
+            "title",
+            "toolKind",
+            "input",
+            "changes",
+            "texts",
+            "locations",
+            "attachments",
+            "options"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notShown"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "requestId"
           ]
         },
         {

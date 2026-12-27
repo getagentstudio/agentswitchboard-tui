@@ -379,3 +379,81 @@ fn recorded_state_distinguishes_refusal_queue_running_and_only_counts_pending() 
         "Queued · 2 pending"
     );
 }
+
+#[test]
+fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
+    use agentstudio_gateway_contract::local_approval_wire::GatewayWaitingApproval;
+    use agstui_driving_core::{ApprovalListState, ApprovalSlot};
+    use opencode_plugin_abi::{Node, Render};
+
+    let mut session = active();
+    session.approvals = Some(ApprovalSlot {
+        latest_generation: 1,
+        state: ApprovalListState::Unknown,
+        terminally_decided: Default::default(),
+    });
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(session),
+        ..Default::default()
+    });
+    let (_, _, render) = fixture.registry.renders().next().unwrap();
+    let labels = || {
+        let mut host = Registered::new("host", None);
+        match render(
+            host.setup().host(),
+            &Default::default(),
+            &Default::default(),
+        ) {
+            Render::Hide => Vec::new(),
+            Render::Show(Node::Box { children, .. }) => children
+                .into_iter()
+                .filter_map(|row| match row {
+                    Node::Text { spans, .. } => Some(spans[0].text.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => panic!("unexpected slot"),
+        }
+    };
+    let update = |state, fenced| {
+        let mut screen = fixture.screen.lock().unwrap();
+        let session = screen.active.as_mut().unwrap();
+        session.approvals_fenced = fenced;
+        session.approvals.as_mut().unwrap().state = state;
+    };
+    let failed = |reason: &str| ApprovalListState::Unavailable {
+        generation: 1,
+        reason: reason.into(),
+    };
+    assert!(labels().is_empty());
+    update(failed("this gateway reads no approvals"), false);
+    assert!(labels().is_empty());
+    update(failed("Central's reply could not be read"), false);
+    assert_eq!(labels(), ["F7 Requests not readable"]);
+    update(failed("Too many requests"), true);
+    assert!(labels().is_empty());
+    update(failed("timeout"), false);
+    fixture.handle.state().interaction().reconnect = Some(active().target);
+    assert_eq!(labels(), ["Refresh · Reconnect"]);
+    fixture.handle.state().finish_reconnect(&active().target);
+    assert_eq!(labels(), ["F7 Requests not readable"]);
+    update(
+        ApprovalListState::Ready {
+            generation: 1,
+            items: vec![GatewayWaitingApproval::NotShown {
+                request_id: "x".into(),
+            }]
+            .into(),
+        },
+        false,
+    );
+    assert_eq!(labels(), ["F7 Review requests"]);
+    update(
+        ApprovalListState::Ready {
+            generation: 1,
+            items: Default::default(),
+        },
+        false,
+    );
+    assert!(labels().is_empty());
+}

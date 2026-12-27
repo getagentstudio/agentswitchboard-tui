@@ -145,7 +145,7 @@ pub fn approvals(
         if slot.latest_generation == generation {
             slot.state = ApprovalListState::Ready {
                 generation,
-                items: vec![waiting("r"), waiting("s"), question("q")],
+                items: vec![waiting("r"), waiting("s"), question("q")].into(),
             };
         }
         (ready(generation), None)
@@ -283,7 +283,7 @@ pub fn approvals(
         if slot.latest_generation == generation + 1 {
             slot.state = ApprovalListState::Ready {
                 generation,
-                items: vec![waiting("s"), question("q")],
+                items: vec![waiting("s"), question("q")].into(),
             };
         } else {
             assert_eq!(slot.state, ApprovalListState::Unknown);
@@ -340,7 +340,7 @@ pub fn approvals(
         if slot.latest_generation == generation {
             slot.state = ApprovalListState::Ready {
                 generation,
-                items: vec![waiting("s"), question("q")],
+                items: vec![waiting("s"), question("q")].into(),
             };
         } else {
             assert_eq!(slot.state, ApprovalListState::Unknown);

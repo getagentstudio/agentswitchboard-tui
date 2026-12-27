@@ -5,14 +5,16 @@
 
 use agentstudio_gateway_contract::local_approval_wire::{
     ApprovalDecideReply as WireDecideReply, GatewayApprovalAnswer, GatewayApprovalOption,
-    GatewayChoiceOption, GatewayFieldValue, GatewayOptionEffect, GatewayOptionLifetime,
-    GatewayQuestionAnswer, GatewayQuestionField, GatewayWaitingApproval,
+    GatewayAttachment, GatewayAttachmentKind, GatewayChoiceOption, GatewayFieldValue,
+    GatewayLocation, GatewayOptionEffect, GatewayOptionLifetime, GatewayProposedChange,
+    GatewayQuestionAnswer, GatewayQuestionField, GatewayToolInput, GatewayToolKind,
+    GatewayWaitingApproval,
 };
 use approval_request_protocol::{
-    Answer, ApprovalDecideReply, ApprovalOffer, ChoiceOption, DecidedBy, OfferedOption,
-    OfferedOptionId, OptionEffect, OptionLifetime, QuestionAnswer, QuestionAnswerValue,
-    QuestionField, QuestionFieldAnswer, QuestionFieldId, QuestionNumber, QuestionOffer,
-    RequestView,
+    Answer, ApprovalDecideReply, ApprovalOffer, AttachmentKind, ChoiceOption, DecidedBy,
+    OfferedOption, OfferedOptionId, OfferedOptions, OptionEffect, OptionLifetime, QuestionAnswer,
+    QuestionAnswerValue, QuestionField, QuestionFieldAnswer, QuestionFieldId, QuestionNumber,
+    QuestionOffer, RequestView, ToolInput, ToolKind, ToolRequestOffer,
 };
 
 /// Whether `option` may be offered as "Always": an allow kept until changed in a stated place.
@@ -31,54 +33,132 @@ pub fn waiting_approval(view: &RequestView) -> Option<GatewayWaitingApproval> {
         return None;
     }
     let request_id = view.request_id().to_string();
-    if let Some(offer) = view.provider_approval_offer() {
-        return Some(approval(request_id, offer));
+    Some(waiting_offer(
+        request_id,
+        view.provider_approval_offer(),
+        view.provider_question_offer(),
+        view.provider_tool_request_offer(),
+    ))
+}
+
+fn waiting_offer(
+    request_id: String,
+    old: Option<&ApprovalOffer>,
+    form: Option<&QuestionOffer>,
+    tool: Option<&ToolRequestOffer>,
+) -> GatewayWaitingApproval {
+    if let Some(offer) = tool {
+        tool_request(request_id, offer)
+    } else if let Some(offer) = old {
+        approval(request_id, offer)
+    } else if let Some(offer) = form {
+        question(request_id, offer)
+    } else {
+        GatewayWaitingApproval::NotShown { request_id }
     }
-    view.provider_question_offer()
-        .map(|offer| question(request_id, offer))
+}
+
+fn screen_options(options: &OfferedOptions) -> Vec<GatewayApprovalOption> {
+    options
+        .as_slice()
+        .iter()
+        .map(|option| GatewayApprovalOption {
+            id: option.id.get(),
+            label: option.label.as_str().to_owned(),
+            effect: match option.effect {
+                OptionEffect::Allow => GatewayOptionEffect::Allow,
+                OptionEffect::Decline => GatewayOptionEffect::Decline,
+                OptionEffect::Abort => GatewayOptionEffect::Abort,
+            },
+            lasts: match option.lasts {
+                OptionLifetime::ThisRequest {} => GatewayOptionLifetime::ThisRequest,
+                OptionLifetime::ThisTurn { .. } => GatewayOptionLifetime::ThisTurn,
+                OptionLifetime::ThisSession { .. } => GatewayOptionLifetime::ThisSession,
+                OptionLifetime::KeptUntilChanged { .. } => GatewayOptionLifetime::KeptUntilChanged,
+                OptionLifetime::NotVerified {} => GatewayOptionLifetime::NotVerified,
+            },
+            allow_always: allows_always(option),
+        })
+        .collect()
+}
+
+fn tool_request(request_id: String, offer: &ToolRequestOffer) -> GatewayWaitingApproval {
+    GatewayWaitingApproval::ProviderToolRequest {
+        request_id,
+        title: offer.title().to_owned(),
+        tool: offer.tool().map(str::to_owned),
+        tool_kind: match offer.kind() {
+            ToolKind::Read => GatewayToolKind::Read,
+            ToolKind::Edit => GatewayToolKind::Edit,
+            ToolKind::Delete => GatewayToolKind::Delete,
+            ToolKind::Move => GatewayToolKind::Move,
+            ToolKind::Search => GatewayToolKind::Search,
+            ToolKind::Execute => GatewayToolKind::Execute,
+            ToolKind::Think => GatewayToolKind::Think,
+            ToolKind::Fetch => GatewayToolKind::Fetch,
+            ToolKind::SwitchMode => GatewayToolKind::SwitchMode,
+            ToolKind::Other => GatewayToolKind::Other,
+        },
+        input: match offer.input() {
+            ToolInput::Reported { json } => GatewayToolInput::Reported { json: json.clone() },
+            ToolInput::NotReported {} => GatewayToolInput::NotReported {},
+        },
+        changes: offer
+            .changes()
+            .iter()
+            .map(|change| GatewayProposedChange {
+                path: change.path.clone(),
+                old_text: change.old_text.clone(),
+                new_text: change.new_text.clone(),
+            })
+            .collect(),
+        texts: offer.texts().to_vec(),
+        locations: offer
+            .locations()
+            .iter()
+            .map(|location| GatewayLocation {
+                path: location.path.clone(),
+                line: location.line,
+            })
+            .collect(),
+        attachments: offer
+            .attachments()
+            .iter()
+            .map(|attachment| GatewayAttachment {
+                kind: match attachment.kind {
+                    AttachmentKind::Image => GatewayAttachmentKind::Image,
+                    AttachmentKind::Audio => GatewayAttachmentKind::Audio,
+                    AttachmentKind::Resource => GatewayAttachmentKind::Resource,
+                    AttachmentKind::Terminal => GatewayAttachmentKind::Terminal,
+                },
+                name: attachment.name.clone(),
+                size: attachment.size,
+            })
+            .collect(),
+        options: screen_options(offer.options()),
+    }
 }
 
 fn approval(request_id: String, offer: &ApprovalOffer) -> GatewayWaitingApproval {
     GatewayWaitingApproval::ProviderApproval {
         request_id,
-        title: offer.title.as_str().to_owned(),
-        description: offer
-            .description
-            .as_ref()
-            .map(|text| text.as_str().to_owned()),
-        subject: offer.subject.as_ref().map(|text| text.as_str().to_owned()),
-        options: offer
-            .options
-            .as_slice()
-            .iter()
-            .map(|option| GatewayApprovalOption {
-                id: option.id.get(),
-                label: option.label.as_str().to_owned(),
-                effect: match option.effect {
-                    OptionEffect::Allow => GatewayOptionEffect::Allow,
-                    OptionEffect::Decline => GatewayOptionEffect::Decline,
-                    OptionEffect::Abort => GatewayOptionEffect::Abort,
-                },
-                lasts: match option.lasts {
-                    OptionLifetime::ThisRequest {} => GatewayOptionLifetime::ThisRequest,
-                    OptionLifetime::ThisTurn { .. } => GatewayOptionLifetime::ThisTurn,
-                    OptionLifetime::ThisSession { .. } => GatewayOptionLifetime::ThisSession,
-                    OptionLifetime::KeptUntilChanged { .. } => {
-                        GatewayOptionLifetime::KeptUntilChanged
-                    }
-                    OptionLifetime::NotVerified {} => GatewayOptionLifetime::NotVerified,
-                },
-                allow_always: allows_always(option),
-            })
-            .collect(),
+        title: offer.title().as_str().to_owned(),
+        description: offer.description().map(|text| text.as_str().to_owned()),
+        subject: offer.subject().map(|text| text.as_str().to_owned()),
+        options: screen_options(offer.options()),
     }
 }
 
 fn question(request_id: String, offer: &QuestionOffer) -> GatewayWaitingApproval {
     GatewayWaitingApproval::ProviderQuestion {
         request_id,
-        prompt: offer.prompt.as_str().to_owned(),
-        fields: offer.fields.as_slice().iter().map(question_field).collect(),
+        prompt: offer.prompt().as_str().to_owned(),
+        fields: offer
+            .fields()
+            .as_slice()
+            .iter()
+            .map(question_field)
+            .collect(),
     }
 }
 
@@ -157,7 +237,7 @@ fn question_field(field: &QuestionField) -> GatewayQuestionField {
                 description: about(description),
                 required: *required,
                 options: choices(selection.options()),
-                // Central bounds both by 16 options; a wider count cannot be stored.
+                // Central bounds both by 255 options; a wider count cannot be stored.
                 min: u8::try_from(*counts.start()).unwrap_or(u8::MAX),
                 max: u8::try_from(*counts.end()).unwrap_or(u8::MAX),
             }
@@ -214,7 +294,7 @@ pub fn central_answer(answer: GatewayApprovalAnswer) -> Result<Answer, Uncarriab
                 })
                 .collect::<Result<Vec<_>, UncarriableAnswer>>()?;
             Ok(Answer::Question {
-                answer: QuestionAnswer::Answered { fields },
+                answer: QuestionAnswer::answered(fields).map_err(|error| refused(&error))?,
             })
         }
     }

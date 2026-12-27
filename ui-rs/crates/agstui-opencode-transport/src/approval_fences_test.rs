@@ -246,3 +246,38 @@ async fn refocusing_does_not_resurrect_the_previous_attachments_offers() {
         Some(ApprovalDecideReply::SavedDecision {})
     );
 }
+
+#[tokio::test]
+async fn encoded_question_limit_is_checked_before_an_operation_is_started() {
+    let (transport, backend) = setup();
+    open(&transport).await;
+    get(&transport, "form").await;
+    let overhead =
+        json!({"kind":"answered","fields":[{"fieldId":2,"value":{"kind":"text","value":""}}]})
+            .to_string()
+            .len();
+    let capacity = 128 * 1024 - overhead;
+    let exact = format!("{}{}", "\"".repeat(capacity / 2), "a".repeat(capacity % 2));
+    let path = "session/ses_demo/form/frm_demo/reply";
+    let response = send(
+        &transport,
+        path,
+        Some(json!({"answer":{"2":format!("{exact}a")}})),
+    )
+    .await;
+    assert_eq!(response.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        body["message"],
+        "This answer is too long. It can hold up to 128 KB."
+    );
+    assert!(backend.answers.lock().unwrap().is_empty());
+    assert!(transport.with_driving_core(|core| core.pending_decisions().is_empty()));
+    assert_eq!(
+        send(&transport, path, Some(json!({"answer":{"2":exact}})))
+            .await
+            .status,
+        204
+    );
+    assert_eq!(backend.answers.lock().unwrap().len(), 1);
+}

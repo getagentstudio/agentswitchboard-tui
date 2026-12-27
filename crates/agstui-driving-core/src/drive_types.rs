@@ -86,7 +86,7 @@ pub enum ApprovalListState {
     Unknown,
     Ready {
         generation: u64,
-        items: Vec<GatewayWaitingApproval>,
+        items: std::sync::Arc<Vec<GatewayWaitingApproval>>,
     },
     /// `approvals/R15`: unreadable list is NEVER collapsed into an empty list!
     Unavailable {

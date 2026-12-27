@@ -1,9 +1,12 @@
 use crate::approval_dialog_surface;
 use crate::{ActiveSession, PluginAction, PluginHandle, SwitchboardPluginState};
+use agentstudio_gateway_contract::local_approval_wire::NO_APPROVAL_SOURCE;
 use agentstudio_gateway_contract::session_command_wire::{
     CommandRefusalCause, SessionCommandOutcome as Outcome, SessionCommandStatusArguments,
 };
-use agstui_driving_core::{CommandKind, CommandLifecycle as Life, TrackedCommand};
+use agstui_driving_core::{
+    ApprovalListState, CommandKind, CommandLifecycle as Life, TrackedCommand,
+};
 use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
     Action, Click, Command, ComposerEdit, Host, Node, Placement, Render, Setup, Span,
@@ -264,19 +267,31 @@ impl<'a> Controls<'a> {
         }
     }
 
+    fn approval_label(&self) -> Option<&'static str> {
+        if self.active.approvals_fenced || self.reconnect {
+            return None;
+        }
+        let slot = self.active.approvals.as_ref()?;
+        match &slot.state {
+            ApprovalListState::Unavailable { reason, .. } if reason != NO_APPROVAL_SOURCE => {
+                Some("F7 Requests not readable")
+            }
+            ApprovalListState::Ready { .. }
+                if slot.fresh_items().is_some_and(|items| !items.is_empty()) =>
+            {
+                Some("F7 Review requests")
+            }
+            ApprovalListState::Unknown
+            | ApprovalListState::Unavailable { .. }
+            | ApprovalListState::Ready { .. } => None,
+        }
+    }
+
     fn actions(&self) -> Render {
         let mut rows = Vec::new();
-        if !self.active.approvals_fenced
-            && !self.reconnect
-            && self
-                .active
-                .approvals
-                .as_ref()
-                .and_then(agstui_driving_core::ApprovalSlot::fresh_items)
-                .is_some_and(|items| !items.is_empty())
-        {
+        if let Some(label) = self.approval_label() {
             rows.push(
-                Node::text([Span::new("F7 Review requests").bold().underline()])
+                Node::text([Span::new(label).bold().underline()])
                     .on_click(Click::new(Action::command(approval_dialog_surface::NAME))),
             );
         }
