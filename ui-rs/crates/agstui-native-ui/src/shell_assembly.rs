@@ -230,6 +230,26 @@ pub(crate) fn run_shell(
     _guard: &ShutdownGuard,
     mounted: impl FnOnce(&Rc<Tui>),
 ) -> Result<(), StartupError> {
+    run_with_adapter(
+        app,
+        transport.clone(),
+        clock,
+        route,
+        resume,
+        transport,
+        mounted,
+    )
+}
+
+fn run_with_adapter(
+    app: &App,
+    transport: Arc<SwitchboardTransport>,
+    clock: Arc<dyn LinkClock>,
+    route: Route,
+    resume: ResumeReport,
+    adapter: Arc<dyn adapter_api::transport::Transport>,
+    mounted: impl FnOnce(&Rc<Tui>),
+) -> Result<(), StartupError> {
     transport.set_columns(app.size().0);
     let resized = transport.clone();
     app.on_resize(move |_, width, _| resized.set_columns(width));
@@ -239,7 +259,7 @@ pub(crate) fn run_shell(
         let home = route == Route::Home;
         let upload_editor = crate::attachment_editor::install(app, transport.clone());
         let form_exit = install_form_exit(app);
-        let tui = mount_switchboard_shell(app, transport.clone(), route)?;
+        let tui = mount_with_transport(app, adapter, route)?;
         let _ = upload_editor.set(tui.weak());
         let _ = form_exit.set(tui.weak());
         if home {
@@ -314,6 +334,7 @@ pub(crate) fn run_shell(
         );
         let _form_navigation = bind_form_navigation(&tui);
         let _bare_side_chat = bind_bare_side_chat(&tui);
+        let _home_submit = crate::home_submit::install(&tui, transport.clone());
         let _home_pickers = crate::catalog_loading::home_pickers(&tui, transport.clone());
         let _effort = crate::selection_recovery::keep_effort(&tui, transport.clone());
         let _route = desktop_actions::watch_session_route(

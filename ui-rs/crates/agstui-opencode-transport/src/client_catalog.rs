@@ -1,7 +1,7 @@
 //! Catalogs are scoped to the selected machine, workspace and active session.
 use crate::{
     SwitchboardTransport,
-    client_selection::{CatalogNotice, Home, HomeCatalog, agent_label, endpoint_program, program},
+    client_selection::{CatalogNotice, Home, HomeCatalog, endpoint_program, program},
     opencode_route_table::json_response,
     session_folder::UNREPORTED_FOLDER,
 };
@@ -9,16 +9,14 @@ use adapter_api::transport::Response;
 use agentstudio_gateway_contract::{
     session_commands_ext_wire::{
         ClientTool, Routed,
-        client::{
-            self, AgentMode, AgentModel, AgentProgram, ClientReply, SessionChoices, StartOptions,
-        },
+        client::{self, ClientReply, SessionChoices, StartOptions},
     },
     session_contract::SessionRef,
 };
 use agstui_driving_core::{METADATA_CALL_BUDGET, SessionListViewState, run_with_budget};
 use agstui_projection::router_reason_words as words;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::json;
 
 pub const READ_FAILED: &str = "The Mac didn't answer. Try again.";
 
@@ -485,116 +483,12 @@ impl SwitchboardTransport {
         drop(state);
         self.notify_change();
         for agent in &options.agents {
-            lists.add(
-                agent.agent_program,
-                &agent.modes,
-                &agent.models,
-                &SessionChoices::default(),
-            );
+            lists.add_home(agent.agent_program, &agent.modes, &agent.models);
         }
         lists.response(path, directory, self.wide())
     }
 }
 
-#[derive(Default)]
-struct Lists {
-    models: Vec<Value>,
-    providers: Vec<Value>,
-    agents: Vec<Value>,
-    skills: Vec<Value>,
-    commands: Vec<Value>,
-}
-impl Lists {
-    fn add(
-        &mut self,
-        agent: AgentProgram,
-        modes: &[AgentMode],
-        models: &[AgentModel],
-        current: &SessionChoices,
-    ) {
-        let (id, name) = program(agent);
-        self.providers.push(
-            json!({"id":id,"name":name,"activation":"auto","package":"agstui-opencode-transport"}),
-        );
-        let default = AgentModel {
-            id: "default".into(),
-            name: "The agent's own choice".into(),
-            efforts: vec![],
-        };
-        let models = if models.is_empty() {
-            std::slice::from_ref(&default)
-        } else {
-            models
-        };
-        for model in models {
-            let variants = models_variant(&model.efforts);
-            self.models.push(json!({"id":model.id,"modelID":model.id,"providerID":id,"name":model.name,"status":"active","enabled":true,"capabilities":{"tools":false,"input":["text"],"output":["text"]},"limit":{"context":0,"output":0},"variants":variants,"time":{"released":0},"cost":[]}));
-        }
-        let auto = AgentMode {
-            id: "auto".into(),
-            name: "Auto".into(),
-        };
-        let missing_auto = (!modes.iter().any(|m| m.id == "auto")).then_some(&auto);
-        let present = current
-            .mode
-            .as_ref()
-            .filter(|id| *id != "auto" && !modes.iter().any(|m| m.id == **id))
-            .map(|id| AgentMode {
-                id: id.clone(),
-                name: id.clone(),
-            });
-        for mode in missing_auto
-            .into_iter()
-            .chain(modes)
-            .chain(present.as_ref())
-        {
-            let model = current
-                .model
-                .as_ref()
-                .filter(|m| models.iter().any(|offered| offered.id == **m))
-                .or_else(|| models.first().map(|m| &m.id));
-            let label = agent_label(agent, modes, &mode.id);
-            self.agents.push(json!({
-                "id":label,"name":label,"mode":"primary","hidden":false,
-                "model":{"providerID":id,"id":model},
-                "request":{"settings":{},"headers":{},"body":{}},"permissions":[]
-            }));
-        }
-    }
-    fn response(self, path: &str, directory: &str, wide: bool) -> Option<Response> {
-        let data = match path {
-            "agent" => json!(self.agents),
-            "provider" => json!(self.providers),
-            "model" => {
-                let mut models = self.models;
-                // Deprecated rows are excluded from the model picker. Historical
-                // answers still need their unknown model to resolve without an ID.
-                if !models.is_empty() {
-                    let mut unknown = crate::opencode_route_table::gateway_model();
-                    let fields = unknown.as_object_mut()?;
-                    fields.insert("id".into(), "unreported".into());
-                    fields.insert("modelID".into(), "unreported".into());
-                    fields.insert(
-                        "name".into(),
-                        if wide { "model not known" } else { "" }.into(),
-                    );
-                    fields.insert("status".into(), "deprecated".into());
-                    fields.insert("enabled".into(), false.into());
-                    models.push(unknown);
-                }
-                json!(models)
-            }
-            "model/default" => self.models.first().cloned().unwrap_or(Value::Null),
-            "skill" => json!(self.skills),
-            "command" => json!(self.commands),
-            _ => return None,
-        };
-        Some(json_response(
-            200,
-            json!({"location":{"directory":directory},"data":data}),
-        ))
-    }
-}
-fn models_variant(efforts: &[String]) -> Vec<Value> {
-    efforts.iter().map(|id| json!({"id":id})).collect()
-}
+#[path = "catalog_rows.rs"]
+mod catalog_rows;
+use catalog_rows::Lists;

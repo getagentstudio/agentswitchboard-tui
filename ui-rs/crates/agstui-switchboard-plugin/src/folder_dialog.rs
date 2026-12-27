@@ -130,7 +130,7 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             match choose(&cx).await {
                 Ok(true) => cx.with(|host| {
                     if matches!(host.route(), Route::Home) {
-                        host.dispatch("prompt.submit", None);
+                        host.dispatch("switchboard.start.submit", None);
                     }
                 }),
                 Ok(false) => {}

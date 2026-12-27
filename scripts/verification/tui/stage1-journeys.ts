@@ -333,12 +333,12 @@ export const refusedActions: Scenario = {
       await screen.type(question);
       const asked = rig.gatewayLog().length;
       screen.send("Enter");
-      await screen.visible("read-only", "Error: Archived session is read-only", question);
+      await screen.visible("read-only", "Error: This session is archived.", question);
       const sent = rig.gatewayLog().slice(asked);
       adopted(!/tool=session_command|action=sideChat/.test(sent), "the question was sent");
       await rig.capture(screen, "archived-read-only");
       screen.send("Escape");
-      await screen.gone("side-chat-closed", "Archived session is read-only");
+      await screen.gone("side-chat-closed", "Error: This session is archived.");
     });
     await screen.exitCleanly();
   },

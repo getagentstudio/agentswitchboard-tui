@@ -416,3 +416,20 @@ async fn later_confirmation_of_an_uncertain_first_prompt_ends_the_retry() {
     assert_eq!(backend.starts.lock().unwrap().len(), 2);
     assert_eq!(backend.commands.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn mismatched_home_model_names_the_agent_even_outside_the_catalog() {
+    let (t, backend) = setup_with_backend(driver());
+    open(&t).await;
+    t.show_home();
+    let mut input = first_start();
+    input["model"] = json!({"providerID":"codex","id":"chosen"});
+    let response = send(&t, "session", Some(input)).await;
+    assert_eq!(response.status, 400);
+    let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        body["message"],
+        "This model is Codex's. Choose Codex first."
+    );
+    assert!(backend.starts.lock().unwrap().is_empty());
+}

@@ -74,6 +74,36 @@ impl SwitchboardTransport {
         }
     }
 
+    pub fn home_target(&self) -> Option<crate::HomeTarget> {
+        let home = self.home_context()?;
+        Some(crate::HomeTarget {
+            machine: home.machine,
+            endpoint: home.endpoint,
+            workspace: home.workspace,
+            folder: home.folder,
+        })
+    }
+
+    // An invalidated read still exposes its old rows. Join both new reads
+    // before the editor resolves a Home selection from them.
+    pub fn read_home_choices(
+        data: &opencode_store::Data,
+        location: &opencode_store::location::Location,
+    ) -> impl Future<Output = bool> + Send + use<> {
+        use opencode_store::location::Catalog;
+        let reads = [Catalog::Agent, Catalog::Model, Catalog::Provider].map(|part| {
+            data.catalog_invalidate(part, Some(location));
+            data.catalog_sync(part, Some(location))
+        });
+        async move {
+            let mut complete = true;
+            for read in reads {
+                complete &= read.await.is_ok();
+            }
+            complete
+        }
+    }
+
     /// Force one coherent set of local reads before switching from Home.
     /// The folder can be shared by several tabs with different agent choices.
     pub fn prepare_catalog(

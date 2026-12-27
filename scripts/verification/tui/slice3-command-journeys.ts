@@ -349,7 +349,7 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     await driver.type(archivedQuestion);
     driver.send("Enter");
     await driver.capture("04-btw-error", ({ panel }) => {
-      const failure = panel.indexOf("Error: Archived session is read-only");
+      const failure = panel.indexOf("Error: This session is archived.");
       return failure >= 0 && panel.indexOf(flatten(archivedQuestion), failure) > failure;
     });
     driver.send("Escape");

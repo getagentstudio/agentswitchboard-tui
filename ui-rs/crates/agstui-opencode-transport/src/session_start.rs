@@ -252,12 +252,17 @@ impl SwitchboardTransport {
             .ok_or_else(|| denied("Choose an agent."))?;
         let selected = program(agent.agent_program).0;
         if input.model.provider_id.as_str() != selected {
-            let name = options
-                .agents
-                .iter()
-                .map(|a| program(a.agent_program))
-                .find(|(id, _)| *id == input.model.provider_id.as_str())
-                .map_or(input.model.provider_id.as_str(), |(_, name)| name);
+            let name = [
+                AgentProgram::Claude,
+                AgentProgram::Codex,
+                AgentProgram::Cursor,
+                AgentProgram::Antigravity,
+            ]
+            .into_iter()
+            .map(program)
+            .find(|(id, _)| *id == input.model.provider_id.as_str())
+            .map(|(_, name)| name)
+            .ok_or_else(|| denied("Choose a model from this session's agent."))?;
             return Err(denied(&format!(
                 "This model is {name}'s. Choose {name} first."
             )));

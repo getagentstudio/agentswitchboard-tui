@@ -4,6 +4,7 @@ mod catalog_loading;
 pub mod cli_arguments;
 mod desktop_actions;
 mod fd3_runtime;
+mod home_submit;
 pub mod process_hardening;
 mod resume_report;
 mod selection_recovery;

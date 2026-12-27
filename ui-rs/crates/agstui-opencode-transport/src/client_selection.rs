@@ -181,6 +181,15 @@ pub(crate) struct HomeCatalog {
     pub result: std::sync::Arc<tokio::sync::OnceCell<Result<StartOptions, String>>>,
 }
 
+/// The destination of a Home submission, before a default folder is resolved.
+#[derive(PartialEq, Eq)]
+pub struct HomeTarget {
+    pub(crate) machine: String,
+    pub(crate) endpoint: EndpointRef,
+    pub(crate) workspace: Option<String>,
+    pub(crate) folder: Option<String>,
+}
+
 pub(crate) struct Home {
     pub machine: String,
     pub label: String,

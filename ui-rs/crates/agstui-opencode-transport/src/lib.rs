@@ -61,6 +61,7 @@ mod scripted_pages;
 
 pub use attachment_upload::UPLOAD_CANCELLED;
 pub use client_catalog::READ_FAILED;
+pub use client_selection::HomeTarget;
 pub use fd3_gateway_backend::Fd3GatewayBackend;
 pub use fd3_http_client::{Fd3HttpClient, HttpResponse, MAX_HEADER_BYTES, Method};
 pub use fd3_mux_client::{Fd3MuxClient, RelayStream};

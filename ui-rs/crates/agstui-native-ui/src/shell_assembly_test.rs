@@ -209,11 +209,15 @@ fn mounted_terminal_refuses_without_dialing() {
 const FIRST: &str = "ses_one";
 const SECOND: &str = "ses_two";
 
+#[path = "home_lists_test.rs"]
+mod home_lists;
+
 #[path = "side_chat_shell_test.rs"]
 mod side_chat_shell;
 
 #[derive(Default, Debug)]
 struct TabCalls {
+    home: Option<home_lists::StartPeer>,
     no_approvals: bool,
     actions: Vec<serde_json::Value>,
     focus: Vec<String>,
@@ -225,7 +229,11 @@ struct TabCalls {
 fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
     let args = &rpc["params"]["arguments"];
     let session = || args["target"]["sessionId"].as_str().unwrap();
-    let result = match rpc["params"]["name"].as_str().unwrap() {
+    let name = rpc["params"]["name"].as_str().unwrap();
+    if let Some(reply) = calls.home.as_mut().and_then(|peer| peer.reply(name, args)) {
+        return tab_json(rpc, reply);
+    }
+    let result = match name {
         "session_capabilities" => json!({"kind":"unavailable","reason":"storeUnavailable"}),
         "session_list" => {
             let sessions = [FIRST,SECOND].map(|id|json!({
@@ -283,6 +291,10 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
         }
         unexpected => panic!("unexpected tab RPC {unexpected}"),
     };
+    tab_json(rpc, result)
+}
+
+fn tab_json(rpc: &serde_json::Value, result: serde_json::Value) -> String {
     let body=json!({"jsonrpc":"2.0","id":rpc["id"],"result":{"content":[{"type":"text","text":result.to_string()}],"structuredContent":result,"isError":false}}).to_string();
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
