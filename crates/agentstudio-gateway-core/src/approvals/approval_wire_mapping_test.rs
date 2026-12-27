@@ -182,3 +182,45 @@ fn an_answer_central_cannot_carry_is_refused_where_it_enters() {
         ] } })
     );
 }
+#[test]
+fn waiting_kinds_never_disappear_from_a_mixed_list() {
+    let old = approval_with("allow", json!({"kind":"thisRequest"}));
+    let tool = view(
+        "providerToolRequest",
+        json!({
+            "kind":"other","title":"Inspect","tool":null,"input":{"kind":"notReported"},
+            "changes":[],"locations":[],"attachments":[],"texts":[],
+            "options":[{"id":255,"label":"Allow","effect":"allow","lasts":{"kind":"thisRequest"}}]
+        }),
+        waiting(),
+    );
+    // A fourth RequestView variant cannot be built at this pin.
+    let unknown = waiting_offer("unknown".into(), None, None, None);
+    let items = [
+        waiting_approval(&old).unwrap(),
+        waiting_approval(&tool).unwrap(),
+        unknown,
+    ];
+    let wire = serde_json::to_vec(&items).unwrap();
+    let decoded: Vec<GatewayWaitingApproval> = serde_json::from_slice(&wire).unwrap();
+    assert_eq!(items.as_slice(), decoded);
+    assert!(matches!(decoded.as_slice(),[
+        GatewayWaitingApproval::ProviderApproval {..},
+        GatewayWaitingApproval::ProviderToolRequest {input:GatewayToolInput::NotReported {},..},
+        GatewayWaitingApproval::NotShown {request_id}
+    ] if request_id=="unknown"));
+}
+
+#[test]
+fn every_tool_kind_reaches_the_dialog_wire_without_changes() {
+    use agentstudio_test_support::tool_request_cases::exercise_tool_requests;
+    exercise_tool_requests(|case| {
+        let request = view("providerToolRequest", case.central_offer, waiting());
+        let actual = waiting_approval(&request).unwrap();
+        let expected: GatewayWaitingApproval = serde_json::from_value(case.wire).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&actual).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+    });
+}

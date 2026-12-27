@@ -178,12 +178,10 @@ impl SwitchboardTransport {
         true
     }
 
-    pub fn begin_focus_navigation(&self, id: &str) -> FocusNavigation {
-        let mut state = self.lock();
+    pub(crate) fn reserve_focus(&self, state: &mut Screen, id: &str) -> FocusNavigation {
         state.focus_sequence = state.focus_sequence.wrapping_add(1);
         let sequence = state.focus_sequence;
         let previous = state.pending_focus.replace((id.to_owned(), sequence));
-        drop(state);
         if previous.is_some() {
             self.focus_changed.notify_waiters();
         }

@@ -74,6 +74,47 @@ impl SwitchboardTransport {
         }
     }
 
+    // Loading temporarily hides the rows. Only a settled list can tell us
+    // that the destination is gone. A closed relay is conclusive on its own.
+    pub fn prompt_loss_reason(&self, session: Option<&str>) -> Option<String> {
+        if self.relay_is_closed() || (session.is_some() && self.lost_at_ms().is_some()) {
+            return Some(crate::DISCONNECTED.into());
+        }
+        let missing = {
+            let state = self.lock();
+            match state.core.session_list() {
+                SessionListViewState::Loaded { sessions, .. } => match session {
+                    Some(id) => !sessions.iter().any(|row| {
+                        row.session_id == id
+                            && state.focused.as_ref().is_none_or(|target| {
+                                target.session_id == id
+                                    && row.endpoint.as_ref() == Some(&target.endpoint)
+                            })
+                    }),
+                    None => {
+                        let last = state.selection.last.as_ref();
+                        if let Some(machines) = &state.selection.machines {
+                            !machines.iter().any(|machine| {
+                                machine.reachable
+                                    && last.is_none_or(|row| row.machine_id == machine.machine_id)
+                            })
+                        } else {
+                            last.is_some_and(|last| {
+                                !sessions.iter().any(|row| row.machine_id == last.machine_id)
+                            })
+                        }
+                    }
+                },
+                SessionListViewState::Error { .. } => true,
+                _ => false,
+            }
+        };
+        missing.then(|| {
+            self.catalog_notice()
+                .unwrap_or_else(|| crate::DISCONNECTED.into())
+        })
+    }
+
     pub fn home_target(&self) -> Option<crate::HomeTarget> {
         let home = self.home_context()?;
         Some(crate::HomeTarget {

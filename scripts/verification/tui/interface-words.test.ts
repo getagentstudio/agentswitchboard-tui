@@ -40,3 +40,16 @@ test("scan titled bodies and continuations independently of the transcript benea
   }
   checkInterfaceWords([title, row(""), row("The agent refused the change."), row("It keeps Sonnet 4.")], "clean");
 });
+
+test("approval headings and notices are checked without treating tool input as UI", () => {
+  const dialog = (row: string) => ["  Approval 1/2 · run a command", "  The agent asks:", "  "+row, "  ──────────────────────────────────────", "  [d] Decline"];
+  for (const row of ["Field: │ toolCallId", "│ Error: UnexpectedStatus", "│ agentRefused", "│ 409", "Tool: │ readFile", "Line 404 · │ file", "image · 503 B · │ name"]) {
+    checkInterfaceWords(dialog(row), "tool");
+  }
+  for (const row of ["F7 Review requests","F7 Requests not readable","This Mac's Switchboard is too old to show this request.","Update it, or answer on the web."]) checkInterfaceWords([row],"clean");
+  for (const row of ["F7 ProviderToolRequest","F7 notShown","Approvals unavailable: UnexpectedStatus","Approval 1/2 · switchMode"]) {
+    expect(() => checkInterfaceWords([row],"approval")).toThrow("approval");
+  }
+  expect(() => checkInterfaceWords(dialog("Tool: ProviderToolRequest"),"label")).toThrow("label");
+  expect(() => checkInterfaceWords(dialog("│ data  ┃  Transport: notShown   x  ┃"), "overlap")).toThrow("overlap");
+});

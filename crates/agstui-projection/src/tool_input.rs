@@ -5,7 +5,7 @@ use serde::{
     de::{Error, MapAccess, Visitor},
 };
 use serde_json::value::RawValue;
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 /// The input an agent gave a tool that has no action of its own in the published shape.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -60,6 +60,30 @@ impl ProjectedInputValue {
 
 /// An object's fields in the order they were written.
 struct RawFields<'a>(Vec<(String, &'a RawValue)>);
+
+/// Approval input in source order, including repeated names. Strings are decoded,
+/// other values retain their JSON spelling. The screen must escape both columns.
+/// For non-objects or invalid input, show the original text instead.
+#[must_use]
+pub fn approval_input_members(json: &str) -> Option<Vec<(String, Cow<'_, str>)>> {
+    let RawFields(fields) = serde_json::from_str(json).ok()?;
+    Some(
+        fields
+            .into_iter()
+            .map(|(name, raw)| {
+                let text = raw.get();
+                let value = if text.starts_with('"') {
+                    serde_json::from_str::<String>(text)
+                        .map(Cow::Owned)
+                        .unwrap_or(Cow::Borrowed(text))
+                } else {
+                    Cow::Borrowed(text)
+                };
+                (name, value)
+            })
+            .collect(),
+    )
+}
 
 impl<'de> Deserialize<'de> for RawFields<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

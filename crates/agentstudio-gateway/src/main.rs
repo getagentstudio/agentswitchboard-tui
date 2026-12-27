@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 const USAGE: &str = "Usage: agentstudio-gateway --fixture-socket <absolute socket path> \
 [--recorded-turns | --oversized-fixture | --fixture-file <path>] \
 [--copy-session-bytes N] [--copy-global-bytes N] [--unloaded-changes N] [--unloaded-change-bytes N] \
-[--page-bytes N] [--endpoint-scope] [--approvals-fixture] [--daily-use-fixture] [--daily-use-spoof-approval]";
+[--page-bytes N] [--endpoint-scope] [--approvals-fixture] [--daily-use-fixture] [--daily-use-spoof-approval] [--tool-requests-fixture]";
 
 #[cfg(feature = "fixture-gateway")]
 enum FixtureMode {
@@ -48,6 +48,7 @@ struct LaunchOptions {
     approvals_fixture: bool,
     daily_use: bool,
     spoof_approval: bool,
+    tool_requests: bool,
 }
 
 #[cfg(feature = "fixture-gateway")]
@@ -60,6 +61,7 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
     let mut approvals_fixture = false;
     let mut daily_use = false;
     let mut spoof_approval = false;
+    let mut tool_requests = false;
     let number = |value: Option<OsString>| -> Result<u64, Box<dyn std::error::Error>> {
         Ok(value
             .and_then(|value| value.into_string().ok())
@@ -85,6 +87,7 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
             "--endpoint-scope" => endpoint_scope = true,
             "--daily-use-fixture" => daily_use = true,
             "--daily-use-spoof-approval" => spoof_approval = true,
+            "--tool-requests-fixture" => tool_requests = true,
             "--approvals-fixture" => approvals_fixture = true,
             _ => return Err(USAGE.into()),
         }
@@ -97,6 +100,7 @@ fn parse_launch(args: Vec<OsString>) -> Result<LaunchOptions, Box<dyn std::error
         approvals_fixture,
         daily_use,
         spoof_approval,
+        tool_requests,
     })
 }
 
@@ -250,7 +254,9 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
         .await?
     };
     // Central's approvals are stood in for by the fixture's own (R51).
-    let approvals = if launch.spoof_approval {
+    let approvals = if launch.tool_requests {
+        FixtureApprovalSource::tool_requests(fixture_target())?
+    } else if launch.spoof_approval {
         FixtureApprovalSource::daily_spoof(fixture_target())?
     } else if launch.approvals_fixture {
         let primary = FixtureApprovalSource::seeded(fixture_target())?;

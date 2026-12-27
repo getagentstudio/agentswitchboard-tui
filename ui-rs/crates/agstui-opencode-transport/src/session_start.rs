@@ -61,6 +61,9 @@ impl SwitchboardTransport {
         }
         Some(state.selection.resolve(id))
     }
+    pub fn begin_focus_navigation(&self, id: &str) -> FocusNavigation {
+        self.reserve_focus(&mut self.lock(), id)
+    }
     // A person opening the real session ends the Home retry. The automatic
     // focus needed to send the first prompt bypasses this step.
     pub async fn open_session_with_navigation(
@@ -176,15 +179,30 @@ impl SwitchboardTransport {
         }
         let _guard = self.start_lock.lock().await;
         self.lock().selection.provisional = Some(ProvisionalTab::Starting(input.id.clone()));
-        let result = self.begin_start(&input).await;
-        {
+        let mut result = self.begin_start(&input).await;
+        let returned = {
             let mut state = self.lock();
-            let still_open = matches!(
-                state.selection.provisional,
-                Some(ProvisionalTab::Starting(_))
-            );
-            state.selection.provisional =
-                (still_open && result.is_err()).then_some(ProvisionalTab::Failed(input.id));
+            let selection = &mut state.selection;
+            match selection.provisional.take() {
+                Some(ProvisionalTab::Returning(_)) => selection
+                    .alias
+                    .take_if(|(alias, _)| alias == &input.id)
+                    .map(|(_, target)| {
+                        selection.finish_start_for(&target);
+                        target
+                    }),
+                Some(ProvisionalTab::Starting(id)) if result.is_err() => {
+                    selection.provisional = Some(ProvisionalTab::Failed(id));
+                    None
+                }
+                _ => None,
+            }
+        };
+        // Creation succeeded, but its first prompt requires foreground focus.
+        // Publish the real row without start.ready. The host restores the draft.
+        if let Some(target) = returned {
+            self.publish_created(&target);
+            result = Err(denied(&Self::returned_start_notice()));
         }
         self.focus_changed.notify_waiters();
         self.notify_change();
@@ -240,11 +258,22 @@ impl SwitchboardTransport {
         };
         self.lock().selection.alias = Some((input.id.clone(), target.clone()));
         let id = &target.session_id;
-        if !self.refresh_sessions().await
-            || !self
-                .focus_with_navigation(id, self.begin_focus_navigation(id))
-                .await
-        {
+        if !self.refresh_sessions().await {
+            return Err(denied(words::START_UNKNOWN));
+        }
+        // Reserve under the same lock as show_home. A later return to Home
+        // invalidates this reservation even if the focus RPC is outstanding.
+        let navigation = {
+            let mut state = self.lock();
+            if !matches!(
+                state.selection.provisional,
+                Some(ProvisionalTab::Starting(_))
+            ) {
+                return Err(denied(&Self::returned_start_notice()));
+            }
+            self.reserve_focus(&mut state, id)
+        };
+        if !self.focus_with_navigation(id, navigation).await {
             return Err(denied(words::START_UNKNOWN));
         }
         self.load_focused_choices(id).await;
@@ -335,6 +364,21 @@ impl SwitchboardTransport {
         });
         Ok(args)
     }
+    pub fn returned_start_notice() -> String {
+        words::refusal("sessionStateChanged")
+    }
+
+    fn publish_created(
+        &self,
+        target: &agentstudio_gateway_contract::session_contract::SessionRef,
+    ) -> bool {
+        let Ok((_, row)) = self.listed(&target.session_id) else {
+            return false;
+        };
+        let info = self.listed_info(&row);
+        self.emit("session.created",json!({"sessionID":target.session_id,"projectID":"switchboard","location":info.get("location"),"slug":target.session_id,"title":row.title,"agent":info.get("agent"),"model":info.get("model"),"version":"1"}));
+        true
+    }
     pub(crate) fn announce_created(&self, alias: &str) {
         // A prompt submitted by the real id has no provisional tab to navigate.
         if self.complete_navigation(alias) {
@@ -352,11 +396,9 @@ impl SwitchboardTransport {
             };
             target.clone()
         };
-        let Ok((_, row)) = self.listed(&target.session_id) else {
+        if !self.publish_created(&target) {
             return;
-        };
-        let info = self.listed_info(&row);
-        self.emit("session.created",json!({"sessionID":target.session_id,"projectID":"switchboard","location":info.get("location"),"slug":target.session_id,"title":row.title,"agent":info.get("agent"),"model":info.get("model"),"version":"1"}));
+        }
         self.emit(
             "switchboard.start.ready",
             json!({"alias":alias,"sessionID":target.session_id}),

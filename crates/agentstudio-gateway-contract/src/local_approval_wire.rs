@@ -11,6 +11,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::session_contract::SessionRef;
 
+/// Existing unavailable reason for gateways without an approval source.
+pub const NO_APPROVAL_SOURCE: &str = "this gateway reads no approvals";
+pub const TOO_MANY_REQUESTS: &str =
+    "Too many requests are waiting to list them here. Open Switchboard on the web.";
+pub const ANSWER_TOO_LONG: &str = "This answer is too long. It can hold up to 128 KB.";
+
+impl GatewayQuestionAnswer {
+    /// Central counts the encoded question answer, including its tag and fields array.
+    #[must_use]
+    pub fn fits_limit(&self) -> bool {
+        serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= 128 * 1024)
+    }
+}
+
 /// The arguments of the `session_approvals_list` tool.
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -49,6 +63,21 @@ pub enum GatewayWaitingApproval {
         subject: Option<String>,
         options: Vec<GatewayApprovalOption>,
     },
+    ProviderToolRequest {
+        request_id: String,
+        title: String,
+        tool: Option<String>,
+        tool_kind: GatewayToolKind,
+        input: GatewayToolInput,
+        changes: Vec<GatewayProposedChange>,
+        texts: Vec<String>,
+        locations: Vec<GatewayLocation>,
+        attachments: Vec<GatewayAttachment>,
+        options: Vec<GatewayApprovalOption>,
+    },
+    NotShown {
+        request_id: String,
+    },
     ProviderQuestion {
         request_id: String,
         prompt: String,
@@ -62,9 +91,65 @@ impl GatewayWaitingApproval {
     pub fn request_id(&self) -> &str {
         match self {
             Self::ProviderApproval { request_id, .. }
+            | Self::NotShown { request_id }
+            | Self::ProviderToolRequest { request_id, .. }
             | Self::ProviderQuestion { request_id, .. } => request_id,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GatewayToolKind {
+    Read,
+    Edit,
+    Delete,
+    Move,
+    Search,
+    Execute,
+    Think,
+    Fetch,
+    SwitchMode,
+    Other,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum GatewayToolInput {
+    Reported { json: String },
+    NotReported {},
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GatewayProposedChange {
+    pub path: String,
+    pub old_text: Option<String>,
+    pub new_text: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GatewayLocation {
+    pub path: String,
+    pub line: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GatewayAttachmentKind {
+    Image,
+    Audio,
+    Resource,
+    Terminal,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GatewayAttachment {
+    pub kind: GatewayAttachmentKind,
+    pub name: Option<String>,
+    pub size: Option<u64>,
 }
 
 /// What choosing an option does.
@@ -92,7 +177,7 @@ pub enum GatewayOptionLifetime {
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GatewayApprovalOption {
-    /// Central's option number within its offer (1 to 16).
+    /// Central's option number within its offer (1 to 255).
     pub id: u8,
     pub label: String,
     pub effect: GatewayOptionEffect,

@@ -416,7 +416,12 @@ fn run(case: Case) {
                 }
             });
         });
-        tui.app.set_timeout(super::super::WATCHDOG, |cx| cx.quit());
+        tui.app.set_timeout(super::super::WATCHDOG, move |cx| {
+            if let Ok(frame) = cx.app().capture() {
+                eprintln!("{case:?}: {}", frame.text());
+            }
+            cx.quit();
+        });
     };
     run_with_adapter(
         &app,

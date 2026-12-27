@@ -3,8 +3,8 @@
 //! `issueMachineCapabilityTicket` (`sessions/DEL-23`), each a `CallCentral` frame answered by
 //! the `CentralCallReply` with its correlation id.
 //!
-//! One socket, opened on the first call and opened again after any failure; one call on it
-//! at a time. The upgrade carries the bearer only inside `Sec-WebSocket-Protocol`
+//! One socket serves one call at a time. A complete but unreadable reply fails only
+//! its call. The upgrade carries the bearer only inside `Sec-WebSocket-Protocol`
 //! (`switchboard.v1, bearer.<jwt>`) and Central's 101 must name `switchboard.v1` back. Every
 //! wait is on the gateway's one injected clock. Nothing here prints or carries the bearer or
 //! a ticket's bytes.
@@ -97,11 +97,7 @@ impl PersonLinkError {
     fn ends_socket(&self) -> bool {
         matches!(
             self,
-            Self::TimedOut
-                | Self::DialTimedOut { .. }
-                | Self::Closed
-                | Self::Transport
-                | Self::MalformedReply
+            Self::TimedOut | Self::DialTimedOut { .. } | Self::Closed | Self::Transport
         )
     }
 }
@@ -174,6 +170,18 @@ async fn open_socket<T: CentralEndpointTarget>(
     }
     Ok(response.socket)
 }
+// Ignore the undecodable payload, but only attribute a complete JSON frame to this call.
+fn answers_call(text: &str, expected: &CorrelationId) -> bool {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ReplyId {
+        kind: String,
+        correlation_id: CorrelationId,
+    }
+    serde_json::from_str::<ReplyId>(text)
+        .is_ok_and(|reply| reply.kind == "centralCallReply" && &reply.correlation_id == expected)
+}
+
 async fn exchange(
     socket: &mut PersonSocket,
     call: String,
@@ -182,16 +190,16 @@ async fn exchange(
     socket.send_text(call).await?;
     loop {
         let text = socket.recv_text().await?;
-        let Ok(LinkFrame::Data(DataFrame::CentralCallReply {
-            correlation_id: answered,
-            result,
-        })) = decode_text(text.as_str(), FrameDirection::ToRouter)
-        else {
-            continue;
+        let result = match decode_text(&text, FrameDirection::ToRouter) {
+            Ok(LinkFrame::Data(DataFrame::CentralCallReply {
+                correlation_id: answered,
+                result,
+            })) if &answered == correlation_id => result,
+            Err(_) if answers_call(&text, correlation_id) => {
+                return Err(PersonLinkError::MalformedReply);
+            }
+            _ => continue,
         };
-        if &answered != correlation_id {
-            continue;
-        }
         return match *result {
             TypedCallResult::Answered { reply } => Ok(reply),
             TypedCallResult::Refused { reason } => {
@@ -495,6 +503,9 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
     }
 }
 
+#[cfg(test)]
+#[path = "approval_frames_test.rs"]
+mod approval_frames;
 #[cfg(test)]
 #[path = "dial_budget_test.rs"]
 mod budget_tests;

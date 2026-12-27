@@ -224,6 +224,7 @@ type ReplyGate = (
 struct TabCalls {
     home: Option<home_lists::StartPeer>,
     hold_create: Option<ReplyGate>,
+    hold_options: Option<ReplyGate>,
     hold_focus: Option<ReplyGate>,
     no_approvals: bool,
     actions: Vec<serde_json::Value>,
@@ -333,6 +334,7 @@ async fn serve_tabs(mut relay: tokio::io::DuplexStream, calls: Arc<std::sync::Mu
             let reply = tab_response(&rpc, &mut calls);
             let paused = match rpc["params"]["name"].as_str() {
                 Some("session_create") => calls.hold_create.take(),
+                Some("session_start_options") => calls.hold_options.take(),
                 Some("session_focus") => calls.hold_focus.take(),
                 _ => None,
             };

@@ -178,13 +178,14 @@ export async function startCaptureChrome<T extends Pick<ChromeDevtools, "loadPag
       throw error;
     }
   };
-  try {
-    return await start();
-  } catch (error) {
-    if (!(error instanceof Error) ||
-        !/^Chrome exited SIGABRT dyld\[\d+\]: Library not loaded: [^\n]*Google Chrome Framework/.test(error.message) ||
-        !error.message.includes("com.google.Chrome.code_sign_clone/")) throw error;
-    console.warn("Chrome startup failed (dyld missing Chrome Framework in code_sign_clone). Retrying once.");
-    return start();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await start();
+    } catch (error) {
+      if (attempt >= 3 || !(error instanceof Error) ||
+          !/^Chrome exited SIGABRT dyld\[\d+\]: Library not loaded: [^\n]*Google Chrome Framework/.test(error.message) ||
+          !error.message.includes("com.google.Chrome.code_sign_clone/")) throw error;
+      console.warn(`Chrome startup failed (dyld missing Chrome Framework in code_sign_clone). Trying launch ${attempt + 1} of 3.`);
+    }
   }
 }

@@ -215,6 +215,12 @@ async fn the_waiting_list_is_centrals_for_this_session_with_always_only_where_ke
                 options.iter().map(|option| option.allow_always).collect(),
             ),
             GatewayWaitingApproval::ProviderQuestion { .. } => panic!("no question was raised"),
+            GatewayWaitingApproval::ProviderToolRequest { .. } => {
+                panic!("no tool request was raised")
+            }
+            GatewayWaitingApproval::NotShown { .. } => {
+                panic!("both legacy approvals must be shown")
+            }
         })
         .collect();
     assert_eq!(

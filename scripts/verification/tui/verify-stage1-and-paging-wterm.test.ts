@@ -196,6 +196,7 @@ test("reconnect checks the settled transcript and still rejects every stale resu
   await check(replacement);
   await expect(check(replacement + "\nMessage #53")).rejects.toThrow("old rows or banner remain");
   await expect(check(replacement + "\n" + linkBanner)).rejects.toThrow("old rows or banner remain");
+  await expect(check(replacement + "\nConnection lost at 14:32.")).rejects.toThrow("old rows or banner remain");
   await expect(check("")).rejects.toThrow("replacement history disappeared");
 });
 
@@ -221,4 +222,12 @@ test("/new catches even a transient notice and restores the output listener", as
   await check("New session");
   await expect(check("┃  Agent not found: Claude · Code  x  ┃")).rejects.toThrow("notice");
   expect(pty.onOutput).toBe(prior);
+});
+
+test("daily includes whole tool requests and the existing queue and approval scenarios", () => {
+  const names = selectScenarios(["daily"]).map((scenario) => scenario.name);
+  for (const grid of ["48x24", "80x30", "120x36"]) expect(names).toContain("whole-request-" + grid);
+  expect(names).toContain("approval-spoof-48x24");
+  expect(names).toContain("queued-prompts");
+  expect(new Set(names).size).toBe(names.length);
 });

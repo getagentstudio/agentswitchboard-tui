@@ -59,7 +59,10 @@ impl Approvals {
             }
             SessionApprovalsReply::Ready { mut items } => {
                 items.retain(|item| !slot.terminally_decided.contains(item.request_id()));
-                ApprovalListState::Ready { generation, items }
+                ApprovalListState::Ready {
+                    generation,
+                    items: items.into(),
+                }
             }
         };
     }
@@ -155,7 +158,8 @@ impl Approvals {
                 self.pending.remove(&key);
                 let slot = self.slot(key.target);
                 if let ApprovalListState::Ready { items, .. } = &mut slot.state {
-                    items.retain(|item| item.request_id() != key.request_id);
+                    std::sync::Arc::make_mut(items)
+                        .retain(|item| item.request_id() != key.request_id);
                 }
                 slot.terminally_decided.insert(key.request_id);
             }

@@ -14,7 +14,7 @@ pub(super) struct PromptWait {
     ticket: Arc<()>,
     handle: PluginHandle,
     window: Weak<Tui>,
-    handlers: [HandlerId; 2],
+    handlers: Vec<HandlerId>,
     _route: Disposer,
 }
 
@@ -30,11 +30,11 @@ impl PromptWait {
             _ => None,
         };
         let mac = source.prompt_machine(session.as_deref());
-        let ticket = handle.state().show_prompt_wait(session, mac);
+        let ticket = handle.state().show_prompt_wait(session.clone(), mac);
         Rc::new_cyclic(|weak: &Weak<Self>| {
             let key = weak.clone();
             let paste = weak.clone();
-            let handlers = [
+            let mut handlers = vec![
                 ui.app.on_key_capture(move |cx, _| {
                     let current = key.clone();
                     cx.app().defer(move |_| Self::check(&current));
@@ -44,6 +44,29 @@ impl PromptWait {
                     cx.app().defer(move |_| Self::check(&current));
                 }),
             ];
+            if let Some(id) = session {
+                let client = source.clone();
+                let current = weak.clone();
+                handlers.push(
+                    ui.app
+                        .on_message(move |_, _: &crate::desktop_actions::Refresh| {
+                            if let Some(hold) = current.upgrade()
+                                && hold.active()
+                                && let Some(reason) = client.prompt_loss_reason(Some(&id))
+                                && let Some(ui) = hold.window.upgrade()
+                                && hold.finish()
+                                && !ui.dialogs.is_open()
+                                && ui
+                                    .textarea
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|area| area.text() == hold.text)
+                            {
+                                ui.toasts.error(reason);
+                            }
+                        }),
+                );
+            }
             let route = ui.route();
             let window = ui.weak();
             let pending = weak.clone();
@@ -92,7 +115,7 @@ impl Drop for PromptWait {
     fn drop(&mut self) {
         self.finish();
         if let Some(ui) = self.window.upgrade() {
-            for handler in self.handlers {
+            for handler in self.handlers.drain(..) {
                 ui.app.remove_handler(handler);
             }
         }

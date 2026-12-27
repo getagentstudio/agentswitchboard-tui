@@ -31,11 +31,25 @@ test("a missing framework in the macOS Chrome clone closes before one fresh laun
   await chrome.close();
 });
 
-test("a second clone failure remains a capture failure", async () => {
-  const second = missingFramework.replace("8206", "9290");
-  const { launch, events } = startup(missingFramework, second);
-  await expect(startCaptureChrome(launch, "capture")).rejects.toThrow(second);
-  expect(events).toEqual(["launch", "capture", "close", "launch", "capture", "close"]);
+test("two missing frameworks allow a third launch after cleanup", async () => {
+  const { launch, events } = startup(missingFramework, missingFramework);
+  const { chrome, session } = await startCaptureChrome(launch, "capture");
+  expect(session).toBe("page");
+  expect(events).toEqual(["launch","capture","close","launch","capture","close","launch","capture"]);
+  await chrome.close();
+});
+
+test("a third clone failure propagates with no fourth launch", async () => {
+  const last = missingFramework.replace("8206", "9290");
+  const { launch, events } = startup(missingFramework, missingFramework, last);
+  await expect(startCaptureChrome(launch, "capture")).rejects.toThrow(last);
+  expect(events).toEqual(Array(3).fill(["launch", "capture", "close"]).flat());
+});
+
+test("an unrelated second error ends retry immediately", async () => {
+  const { launch, events } = startup(missingFramework, "DevTools deadline");
+  await expect(startCaptureChrome(launch, "capture")).rejects.toThrow("DevTools deadline");
+  expect(events).toEqual(["launch","capture","close","launch","capture","close"]);
 });
 
 test("other startup failures are never retried", async () => {

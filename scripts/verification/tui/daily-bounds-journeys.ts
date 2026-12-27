@@ -16,6 +16,7 @@ import {
 } from "./gateway-tool-client.ts";
 import { adopted, assertUnbroken, messageNumbers, type Scenario } from "./journey-case-recorder.ts";
 import type { JourneyRig, NativeScreen } from "./native-journey-rig.ts";
+import { toolRequestJourneys } from "./tool-request-journeys.ts";
 import { decidedWith } from "./received-option.ts";
 import { openFixture, primaryTitle, secondTitle, twoSessions } from "./stage1-journeys.ts";
 import type { AdoptedTuiGrid } from "./wterm-terminal-core.ts";
@@ -81,7 +82,8 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
           );
         }
         adopted(locked > 0, "the whole request fits, so nothing was held back");
-        adopted(!screen.flat().includes("[a] Allow once ·"), "Allow stays held after the end");
+        // The divider and the choices can arrive in two chunks. Fails if Allow stays held.
+        await screen.gone("allow-open", "[a] Allow once ·");
         const early = rig.gatewayLog().slice(beforeReading);
         adopted(!early.includes("approval_decide"), "a decision left before the end was shown");
       });
@@ -395,6 +397,7 @@ export const repeatedAttaches: Scenario = {
 
 export const dailyBoundsScenarios: readonly Scenario[] = [
   ...spoofGrids.map(spoofScenario),
+  ...toolRequestJourneys,
   promptBounds,
   queuedPrompts,
   separateApprovals,

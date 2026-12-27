@@ -25,6 +25,10 @@ const BOTH: u8 = AGENTS | MODELS;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Order {
     CarryAgent,
+    CycleAgent,
+    Gone,
+    LateSuccess,
+    RefuseCatalog,
     MissingAgent,
     OtherMac,
     OtherWorkspace,
@@ -55,6 +59,12 @@ impl StartPeer {
             json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"});
         let address = json!({"machineId":WORKSPACE,"sessionId":SECOND,"attachmentGeneration":1});
         Some(match name {
+            "session_list" if self.order == Order::Gone => {
+                json!({"sessions":[],"machines":[],"workspaces":[]})
+            }
+            "session_capabilities" if self.order == Order::RefuseCatalog => {
+                json!({"kind":"refused"})
+            }
             "session_list" => {
                 let mut sessions=[FIRST,SECOND].map(|id|json!({"sessionId":id,"machineId":WORKSPACE,"workspaceId":WORKSPACE,"title":id,"endpoint":endpoint}));
                 if self.order == Order::OtherMac {
@@ -64,7 +74,11 @@ impl StartPeer {
                 if self.order == Order::OtherWorkspace {
                     sessions[1]["workspaceId"] = OTHER.into();
                 }
-                json!({"sessions":sessions})
+                if self.order == Order::LateSuccess && self.creates.is_empty() {
+                    json!({"sessions":[sessions[0]]})
+                } else {
+                    json!({"sessions":sessions})
+                }
             }
             "session_capabilities" => {
                 let first = args["target"]["sessionId"] == FIRST;
@@ -93,6 +107,10 @@ impl StartPeer {
                     current["mode"] = "plan".into();
                     modes = json!([{"id":"plan","name":"Plan"}]);
                 }
+                if self.order == Order::CycleAgent {
+                    current["mode"] = "plan".into();
+                    modes = json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"},{"id":"ask","name":"Ask"}]);
+                }
                 json!({"agentProgram":agent,"state":"loaded","workingDirectory":"/demo","current":current,
                     "models":[{"id":model,"name":model,"efforts":[]}],"modes":modes,"skills":[],"commands":[],
                     "attachments":{"mediaTypes":["image/png"],"maxBytes":100,"maxCount":5,"measured":true},
@@ -107,6 +125,9 @@ impl StartPeer {
                 if self.order == Order::CarryAgent {
                     agents[0]["modes"] =
                         json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"}]);
+                }
+                if self.order == Order::CycleAgent {
+                    agents[0]["modes"] = json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"},{"id":"ask","name":"Ask"}]);
                 }
                 if self.order == Order::Mismatch {
                     agents.push(json!({"agentProgram":"cursor","endpoint":endpoint,"modes":[],"models":[{"id":"cursor-pick","name":"Cursor pick","efforts":[]}],"catalogue":"lastSeen"}));
@@ -499,6 +520,9 @@ mod session_lists;
 
 #[path = "start_retry_test.rs"]
 mod start_retry;
+
+#[path = "home_navigation_test.rs"]
+mod home_navigation;
 
 #[path = "held_prompt_test.rs"]
 mod held_prompt;

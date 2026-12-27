@@ -5,6 +5,7 @@
 mod campaign_seed;
 mod manual_link_clock;
 mod reach_tracker;
+pub mod tool_request_cases;
 
 pub use campaign_seed::{DEFAULT_CAMPAIGN_SEED, MalformedSeed, campaign_settings, seed_from};
 pub use manual_link_clock::ManualLinkClock;

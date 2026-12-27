@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { approvalLabel, dialogRows } from "./approval-dialog-rows.ts";
 
 // A transcript may legitimately contain protocol documentation and status codes.
 // Only inspect text belonging to controls, the queue and framed error notices.
 const codes = [
+  "providerToolRequest", "notShown", "providerApproval", "providerQuestion",
   "requestIdConflict",
   "requestRetired",
   "requestExpired",
@@ -116,8 +118,26 @@ const internal = /\b(?:Transport:|Failed to\b|this-mac\b|ses_[\w-]+|_tag\b)|\b[A
 const identifier = /[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i;
 
 export function checkInterfaceWords(lines: readonly string[], checkpoint: string): void {
+  const title = lines.findIndex((row) => /\bApproval \d+\/\d+/.test(row));
+  const heading = lines[title]?.match(/\bApproval \d+\/\d+/)?.[0];
+  const body = heading ? dialogRows(lines.join("\n"), heading)?.body : undefined;
+  // A toast can cover part of the dialog. Read it before hiding agent rows.
   const controls = noticeText(lines);
-  for (const line of lines) {
+  const own = lines.map((line, index) => {
+    const row = body?.[index - title - 1];
+    if (row !== undefined) {
+      const label = approvalLabel(row);
+      // A line number and a byte count are data, even when they look like HTTP statuses.
+      if (!/^(?:Line \d+ ·|Change \d+ of \d+ ·|(?:image|audio|terminal|resource) · \d+(?:\.\d+)? (?:B|KB|MB)(?: ·)?)$/.test(label)) {
+        controls.push(label);
+      }
+      return "";
+    }
+    const approval = /(?:^|\s)(F7 |Approvals unavailable:|Approval \d+\/\d+)(.*)/.exec(line);
+    if (approval) controls.push(approval[2] ?? "");
+    return line;
+  });
+  for (const line of own) {
     const notice = /(?:[✗×x!]\s*┃|┃\s*[✗×x!]\s+|\b(?:Refused|Error|Failed to send prompt|Not sent|Cancelled)\s*[:·])\s*(.*)/.exec(line);
     if (notice) controls.push(notice[1] ?? "");
     const queue = /(?:\d+ waiting|^\s*\d+\. .*)\s*·\s*(.*)/.exec(line);

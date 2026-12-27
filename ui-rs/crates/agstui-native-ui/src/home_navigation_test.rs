@@ -1,0 +1,298 @@
+//! Queue real Home and session actions while the peer holds a specific reply.
+use super::*;
+use opencode_tui::Tui;
+use tokio::sync::oneshot;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Case {
+    LateSuccess,
+    Carry,
+    Cycle,
+    Reverse,
+    LostRelay,
+    MissingMac,
+    MissingSession,
+    Refused,
+}
+fn exercise_navigation(case: Case) {
+    let app = App::headless(Default::default()).unwrap();
+    let runtime = app.runtime();
+    let (stream, relay) = tokio::io::duplex(65536);
+    let (started, seen) = oneshot::channel();
+    let (resume, wait) = oneshot::channel();
+    let cycle = matches!(case, Case::Carry | Case::Cycle | Case::Reverse);
+    let session = matches!(case, Case::LostRelay | Case::MissingSession | Case::Refused);
+    let mut script = TabCalls {
+        no_approvals: true,
+        home: Some(StartPeer {
+            order: if cycle {
+                Order::CycleAgent
+            } else {
+                Order::LateSuccess
+            },
+            creates: vec![],
+            prompts: vec![],
+            uploads: 0,
+        }),
+        ..Default::default()
+    };
+    if cycle {
+        script.hold_options = Some((started, wait));
+    } else if case == Case::LateSuccess {
+        script.hold_create = Some((started, wait));
+    }
+    let calls = Arc::new(Mutex::new(script));
+    let server = runtime.spawn(serve_tabs(relay, calls.clone()));
+    let (mux, driver) = Fd3MuxClient::new(stream);
+    let clock = Arc::new(ManualLinkClock::new());
+    let transport = Arc::new(
+        SwitchboardTransport::new(
+            Arc::new(Fd3GatewayBackend::new(Arc::new(Fd3HttpClient::new(mux)))),
+            clock.clone(),
+            Arc::new(|| uuid::Uuid::now_v7().to_string()),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let guard = ShutdownGuard::monitor(&runtime, transport.clone(), driver);
+    let first = if cycle { SECOND } else { FIRST };
+    assert!(runtime.block_on(transport.refresh_sessions()));
+    assert!(runtime.block_on(transport.open_session(first)));
+    let (release, released) = watch::channel(if cycle || case == Case::LateSuccess {
+        BOTH
+    } else {
+        0
+    });
+    let adapter = Arc::new(DelayedLists {
+        home: !session,
+        client: transport.clone(),
+        released,
+        proxy: app.proxy(),
+    });
+    let arrived = Rc::new(Cell::new(0));
+    let reads = arrived.clone();
+    app.on_message(move |cx, msg: &Arrived| {
+        reads.set(reads.get() | msg.0);
+        cx.app().request_redraw();
+    });
+    let report = crate::resume_report::ResumeReport::new(transport.clone(), None, None);
+    let done = Rc::new(Cell::new(false));
+    let complete = done.clone();
+    let source = transport.clone();
+    let recorded = calls.clone();
+    let mounted = move |tui: &Rc<Tui>| {
+        let blocked = Rc::new(Cell::new(false));
+        let ready = blocked.clone();
+        if cycle || case == Case::LateSuccess {
+            tui.app.spawn(seen, move |cx, result| {
+                result.unwrap();
+                ready.set(true);
+                cx.app().request_redraw();
+            });
+        }
+        let weak = tui.weak();
+        let mut phase = 0;
+        let mut answer = Some(resume);
+        let mut picked = None;
+        let settled = Rc::new(Cell::new(false));
+        tui.app.on_headless_frame(move |cx, frame| {
+            let ui = weak.upgrade().unwrap();
+            let screen = frame.text();
+            let home = matches!(&*ui.route(), Route::Home);
+            let keys: &[&str] = match phase {
+                0 if cycle
+                    && screen.contains("Transcript ses_two")
+                    && screen.contains("Claude · Plan") =>
+                {
+                    &["ctrl+x", "n"]
+                }
+                0 if !cycle && !session && screen.contains("Transcript ses_one") => {
+                    &["ctrl+x", "n"]
+                }
+                1 if cycle && home && blocked.get() => {
+                    assert!(ui.local.agents().len() >= 3);
+                    assert_eq!(source.home_offers_agent("Claude · Plan"), None);
+                    let resume = answer.take().unwrap();
+                    if case == Case::Carry {
+                        resume.send(()).unwrap();
+                        phase += 1;
+                        return;
+                    }
+                    let before = ui.local.agent().unwrap().id;
+                    if case == Case::Cycle {
+                        cx.app()
+                            .dispatch(Event::Key(KeyEvent::from_shortcut("shift+tab").unwrap()));
+                    } else {
+                        ui.keymap.dispatch("agent.cycle.reverse", None);
+                    }
+                    let chosen = ui.local.agent().unwrap().id;
+                    assert_ne!(chosen, before);
+                    assert_ne!(chosen.as_str(), "Claude · Plan");
+                    picked = Some(chosen);
+                    resume.send(()).unwrap();
+                    phase += 1;
+                    return;
+                }
+                2 if cycle
+                    && ui
+                        .local
+                        .models(|rows| rows.iter().any(|m| m.id == "default"))
+                    && source.home_offers_agent("Claude · Plan") == Some(true) =>
+                {
+                    if case == Case::Carry {
+                        assert_eq!(ui.local.agent().unwrap().id.as_str(), "Claude · Plan");
+                    } else {
+                        assert_eq!(ui.local.agent().unwrap().id, *picked.as_ref().unwrap());
+                    }
+                    &[]
+                }
+                1 if case == Case::LateSuccess && home && screen.contains("Claude · Auto") => {
+                    &["g", "o", "enter"]
+                }
+                2 if case == Case::LateSuccess && blocked.get() && !home => {
+                    let answer = answer.take().unwrap();
+                    let client = source.clone();
+                    let finished = settled.clone();
+                    cx.app().defer(move |_| {
+                        ui.navigate(Route::Home);
+                        assert!(client.session_machine(SECOND).is_none());
+                        ui.app.spawn(
+                            async move {
+                                answer.send(()).unwrap();
+                                client.wait_for_home().await
+                            },
+                            move |cx, current| {
+                                assert!(current, "late success focused a background session");
+                                finished.set(true);
+                                cx.app().request_redraw();
+                            },
+                        );
+                    });
+                    phase += 1;
+                    return;
+                }
+                3 if case == Case::LateSuccess && settled.get() => {
+                    assert!(home);
+                    assert!(source.home_is_current());
+                    assert_eq!(source.session_machine(SECOND).as_deref(), Some(WORKSPACE));
+                    assert_eq!(recorded.lock().unwrap().focus, [FIRST]);
+                    if !ui.data.read(|state| state.session(SECOND).is_some())
+                        || !screen.contains("Not sent")
+                        || !editor_state(&ui).is_some_and(|(text, _)| text == "go")
+                    {
+                        return;
+                    }
+                    assert!(!source.has_home_retry());
+                    &[]
+                }
+                0 if session && screen.contains("Transcript ses_one") && arrived.get() == BOTH => {
+                    phase = 1;
+                    &["g", "o", "enter"]
+                }
+                1 if case == Case::MissingMac && home && arrived.get() == BOTH => {
+                    &["g", "o", "enter"]
+                }
+                2 if screen.contains("Waiting for ") => {
+                    let client = source.clone();
+                    let peer = recorded.clone();
+                    ui.app.spawn(
+                        async move {
+                            if case == Case::LostRelay {
+                                client.relay_closed();
+                                return;
+                            }
+                            if case == Case::Refused {
+                                peer.lock().unwrap().home.as_mut().unwrap().order =
+                                    Order::RefuseCatalog;
+                                client.load_focused_choices(FIRST).await;
+                            }
+                            peer.lock().unwrap().home.as_mut().unwrap().order = Order::Gone;
+                            assert!(client.refresh_sessions().await);
+                        },
+                        move |cx, ()| cx.app().request_redraw(),
+                    );
+                    phase += 1;
+                    return;
+                }
+                3 if case != Case::LateSuccess && !screen.contains("Waiting for ") => {
+                    assert_eq!(editor_state(&ui).unwrap().0, "go");
+                    let reason = ui
+                        .toasts
+                        .current()
+                        .expect("the failed hold needs a reason")
+                        .message;
+                    if case == Case::Refused {
+                        assert!(reason.contains("Only the owner"), "{reason}");
+                    } else {
+                        assert_eq!(reason, "Not connected. Your text is still here.");
+                    }
+                    &[]
+                }
+                _ => return,
+            };
+            if keys.is_empty() {
+                complete.set(true);
+                cx.quit();
+                return;
+            }
+            phase += 1;
+            cx.app().defer(move |cx| {
+                for key in keys {
+                    cx.app()
+                        .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                }
+            });
+        });
+        tui.app.set_timeout(super::super::WATCHDOG, |cx| cx.quit());
+    };
+    run_with_adapter(
+        &app,
+        transport,
+        clock,
+        Route::Session { id: first.into() },
+        report,
+        adapter,
+        mounted,
+    )
+    .unwrap();
+    drop(release);
+    guard.stop(&runtime).unwrap();
+    server.abort();
+    let observed = calls.lock().unwrap();
+    assert!(done.get(), "{case:?}, focus {:?}", observed.focus);
+    assert!(observed.home.as_ref().unwrap().prompts.is_empty());
+}
+
+#[test]
+fn returning_before_success_keeps_home_in_front() {
+    exercise_navigation(Case::LateSuccess);
+}
+#[test]
+fn forward_cycle_during_home_load_wins() {
+    exercise_navigation(Case::Cycle);
+}
+#[test]
+fn reverse_cycle_during_home_load_wins() {
+    exercise_navigation(Case::Reverse);
+}
+#[test]
+fn relay_loss_during_session_hold() {
+    exercise_navigation(Case::LostRelay);
+}
+#[test]
+fn mac_disappears_during_home_hold() {
+    exercise_navigation(Case::MissingMac);
+}
+#[test]
+fn session_disappears_during_hold() {
+    exercise_navigation(Case::MissingSession);
+}
+#[test]
+fn lost_session_uses_the_list_reason() {
+    exercise_navigation(Case::Refused);
+}
+
+#[test]
+fn no_cycle_keeps_the_carried_agent_when_options_arrive() {
+    exercise_navigation(Case::Carry);
+}

@@ -68,6 +68,8 @@ pub(super) fn load(
         return;
     };
     let session = id.clone();
+    let target = id.to_string();
+    let notices = transport.clone();
     let active = route.clone();
     let requested = Rc::new(std::cell::Cell::new(None));
     let window = tui.weak();
@@ -96,7 +98,11 @@ pub(super) fn load(
         5,
         move |ui| Rc::ptr_eq(&active, &ui.route()),
         move |ui, delivery| {
-            if let Some(area) = ui.textarea.borrow().as_ref() {
+            if let Route::Session { id } = &*ui.route()
+                && let Some(reason) = source.prompt_loss_reason(Some(id.as_str()))
+            {
+                ui.toasts.error(reason);
+            } else if let Some(area) = ui.textarea.borrow().as_ref() {
                 picker.take();
                 pending.replace(Some((
                     delivery,
@@ -120,7 +126,15 @@ pub(super) fn load(
                 return;
             };
             let Some(info) = info else {
-                tui.toasts.error(READ_FAILED);
+                if draft.take().is_some_and(|(_, wait)| wait.finish()) || requested.take().is_some()
+                {
+                    tui.toasts.error(
+                        notices
+                            .prompt_loss_reason(Some(&target))
+                            .or_else(|| notices.catalog_notice())
+                            .unwrap_or_else(|| READ_FAILED.into()),
+                    );
+                }
                 return;
             };
             let directory = (&info.location).into();
@@ -164,13 +178,19 @@ pub(super) fn load(
                     {
                         return;
                     }
-                    if ui.local.catalog_ready()
+                    if let Some(reason) = notices.prompt_loss_reason(Some(&target)) {
+                        ui.toasts.error(reason);
+                    } else if ui.local.catalog_ready()
                         && ui.local.agent().is_some()
                         && ui.local.selection().is_some()
                     {
                         delivery.replay(&ui);
                     } else {
-                        ui.toasts.error(READ_FAILED);
+                        ui.toasts.error(
+                            notices
+                                .catalog_notice()
+                                .unwrap_or_else(|| READ_FAILED.into()),
+                        );
                     }
                 },
             );

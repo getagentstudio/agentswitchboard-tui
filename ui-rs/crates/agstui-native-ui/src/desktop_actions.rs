@@ -131,7 +131,9 @@ pub(crate) fn watch_session_route(
             } else if notice.message == agstui_opencode_transport::UPLOAD_CANCELLED {
                 notice.variant = Default::default();
                 notice.title = Some("Cancelled".into());
-            } else if file_refused {
+            } else if file_refused
+                || (failed_start && notice.message == SwitchboardTransport::returned_start_notice())
+            {
                 notice.title = Some("Not sent".into());
             } else if creation_failed {
                 let title = if notice.message.contains("The session may have been started") {

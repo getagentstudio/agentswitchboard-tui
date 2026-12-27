@@ -20,7 +20,7 @@ pub(super) fn fixture_for(item: Offer) -> Fixture {
         latest_generation: 1,
         state: ApprovalListState::Ready {
             generation: 1,
-            items: vec![item],
+            items: vec![item].into(),
         },
         terminally_decided: Default::default(),
     });
@@ -520,7 +520,7 @@ fn a_changed_request_has_to_be_read_again() {
         .unwrap()
         .state = ApprovalListState::Ready {
         generation: 1,
-        items: vec![long("second")],
+        items: vec![long("second")].into(),
     };
     fixture.view(NAME, (48, 24));
     fixture.key(NAME, "a");
@@ -576,3 +576,6 @@ fn agent_text_never_stands_where_switchboard_writes() {
 
 #[path = "approval_fences_test.rs"]
 mod fences;
+
+#[path = "approval_speed_test.rs"]
+mod speed;

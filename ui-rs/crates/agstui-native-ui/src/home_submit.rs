@@ -1,5 +1,5 @@
 //! Home owns a pending Enter only while this draft and destination stay current.
-use agstui_opencode_transport::{DISCONNECTED, HomeTarget, READ_FAILED, SwitchboardTransport};
+use agstui_opencode_transport::{HomeTarget, READ_FAILED, SwitchboardTransport};
 use opencode_tui::{Route, Tui, features::location};
 use opentui::keymap::{Command, Disposer, Layer};
 use std::{
@@ -33,7 +33,14 @@ fn apply_home_agent(ui: &Tui, source: &SwitchboardTransport, hold: &HomeSend) {
     let Some(agent) = hold.agent.take() else {
         return;
     };
-    if agent.target != source.home_target() {
+    // A list refresh temporarily hides the destination. Wait for its
+    // answer rather than treating a missing snapshot as a user choice.
+    let target = source.home_target();
+    if target.is_none() && source.prompt_loss_reason(None).is_none() {
+        hold.agent.replace(Some(agent));
+        return;
+    }
+    if agent.target.is_some() && agent.target != target {
         return;
     }
     match source.home_offers_agent(&agent.id) {
@@ -64,8 +71,8 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
     if text.trim().is_empty() {
         return;
     }
-    if source.relay_is_closed() {
-        ui.toasts.error(DISCONNECTED);
+    if let Some(reason) = source.prompt_loss_reason(None) {
+        ui.toasts.error(reason);
         return;
     }
     let target = source.home_target();
@@ -124,15 +131,20 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
         if text != pending.wait.text {
             return;
         }
-        if pending
-            .target
-            .as_ref()
-            .is_some_and(|target| Some(target) != source.home_target().as_ref())
-        {
+        if let Some(reason) = source.prompt_loss_reason(None) {
+            ui.toasts.error(reason);
             return;
         }
-        if source.relay_is_closed() {
-            ui.toasts.error(DISCONNECTED);
+        if let Some(target) = &pending.target
+            && source.home_target().as_ref() != Some(target)
+        {
+            if source.home_target().is_none() {
+                ui.toasts.error(
+                    source
+                        .catalog_notice()
+                        .unwrap_or_else(|| READ_FAILED.into()),
+                );
+            }
             return;
         }
         if !complete || source.catalog_notice().is_some() {
@@ -211,20 +223,27 @@ pub(super) fn install(
     tui.app
         .on_message(move |_, _: &crate::desktop_actions::Refresh| {
             let Some(ui) = window.upgrade() else { return };
-            let lost = source.relay_is_closed();
+            apply_home_agent(&ui, &source, &pending);
+            if pending.pending.borrow().is_none() {
+                return;
+            }
+            let reason = source.prompt_loss_reason(None);
+            let current = source.home_target();
             let cancelled = pending.pending.borrow_mut().take_if(|send| {
-                lost || send
-                    .target
-                    .as_ref()
-                    .is_some_and(|target| Some(target) != source.home_target().as_ref())
+                reason.is_some()
+                    || send
+                        .target
+                        .as_ref()
+                        .zip(current.as_ref())
+                        .is_some_and(|(before, now)| before != now)
             });
             if let Some(send) = cancelled
                 && send.wait.finish()
-                && lost
+                && let Some(reason) = reason
                 && matches!(&*ui.route(), Route::Home)
                 && !ui.dialogs.is_open()
             {
-                ui.toasts.error(DISCONNECTED);
+                ui.toasts.error(reason);
             }
         });
     // On Home there is no running turn. Queue does what Enter would do,
@@ -267,6 +286,16 @@ pub(super) fn install(
                     enter(&ui, &transport, &hold);
                 }
             }));
+    // Preserve the host's bindings and metadata. A keyboard or named cycle
+    // is an explicit choice even when it doesn't open a dialog.
+    for name in ["agent.cycle", "agent.cycle.reverse"] {
+        let preference = choice.clone();
+        let action = Command::new(name, move |_| {
+            preference.agent.take();
+            false
+        });
+        commands = commands.command(crate::host_commands::replace(tui, action));
+    }
     // The host's clear command copies the previous session model into
     // Home. Keep its navigation and tab policy without copying that choice.
     for (command, close) in [("session.new", false), ("session.clear", true)] {

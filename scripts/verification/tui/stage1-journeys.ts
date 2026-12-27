@@ -228,7 +228,10 @@ export async function verifyReconnectedHistory(
   await screen.visible("reconnected", replacement);
   const raw = await screen.settle("reconnected-settled");
   adopted(raw.includes(replacement), "replacement history disappeared");
-  adopted(!raw.includes("Message #") && !raw.includes(linkBanner), "old rows or banner remain");
+  adopted(
+    !raw.includes("Message #") && !raw.includes(linkBanner) && !raw.includes("Connection lost at "),
+    "old rows or banner remain",
+  );
 }
 
 export const resetHistory: Scenario = {
