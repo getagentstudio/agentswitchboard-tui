@@ -137,3 +137,35 @@ fn auto_is_a_valid_change_even_when_the_catalog_only_names_explicit_modes() {
     assert_eq!(reply["current"]["mode"], "auto");
     assert_eq!(reply["applied"]["mode"], "auto");
 }
+
+#[test]
+fn file_completion_at_the_root_lists_only_immediate_files_and_folders() {
+    let ext = FixtureWorkspaceExt::new(
+        Arc::new(FixtureSessionSource::default()),
+        Arc::new(TrackedClock::default()),
+    )
+    .unwrap();
+    let find = |kind, query: &str| {
+        ext.answer_client(ClientTool::SessionFilesFind {
+            target: fixture_target(),
+            query: query.into(),
+            kind,
+            limit: 20,
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        find(client::FileFilter::Any, "")["entries"],
+        serde_json::json!([
+           {"path":"src","kind":"directory"},{"path":"docs","kind":"directory"},{"path":"README.md","kind":"file"}
+        ])
+    );
+    assert_eq!(
+        find(client::FileFilter::Directory, "src")["entries"],
+        serde_json::json!([{"path":"src","kind":"directory"}])
+    );
+    assert_eq!(
+        find(client::FileFilter::Any, "nothing-matches")["entries"],
+        serde_json::json!([])
+    );
+}

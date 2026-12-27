@@ -2,7 +2,7 @@
 use agentstudio_gateway_contract::{
     session_commands_ext_wire::{
         SessionCreateArguments,
-        client::{AgentProgram, SessionCapabilities, StartOptions},
+        client::{AgentMode, AgentProgram, SessionCapabilities, StartOptions},
     },
     session_contract::{EndpointRef, SessionRef},
     session_list_wire::{ListedMachine, ListedSession, ListedWorkspace},
@@ -38,6 +38,55 @@ pub(crate) fn program(agent: AgentProgram) -> (&'static str, &'static str) {
         AgentProgram::Codex => ("codex", "Codex"),
     }
 }
+pub(crate) fn endpoint_program(endpoint: &EndpointRef) -> Option<AgentProgram> {
+    match endpoint.endpoint_id.as_str() {
+        "claude-local" => Some(AgentProgram::Claude),
+        "cursor-local" => Some(AgentProgram::Cursor),
+        "codex-local" => Some(AgentProgram::Codex),
+        "antigravity-local" => Some(AgentProgram::Antigravity),
+        _ => None,
+    }
+}
+
+pub(crate) fn agent_label(agent: AgentProgram, modes: &[AgentMode], mode: &str) -> String {
+    let name = program(agent).1;
+    let label = if mode == "auto" {
+        "Auto"
+    } else {
+        modes
+            .iter()
+            .find(|m| m.id == mode)
+            .map_or(mode, |m| m.name.as_str())
+    };
+    let mut chars = label.chars();
+    let first = chars
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default();
+    format!("{name} · {first}{}", chars.as_str())
+}
+
+/// Match a displayed choice against its source. Never parse the displayed words as a mode.
+pub(crate) fn mode_id<'a>(
+    label: &str,
+    agent: AgentProgram,
+    modes: &'a [AgentMode],
+    current: Option<&'a str>,
+) -> Option<&'a str> {
+    let mut matches = modes
+        .iter()
+        .map(|m| m.id.as_str())
+        .chain(
+            ["auto"]
+                .into_iter()
+                .filter(|_| !modes.iter().any(|m| m.id == "auto")),
+        )
+        .chain(current.filter(|id| *id != "auto" && !modes.iter().any(|m| m.id == *id)))
+        .filter(|id| agent_label(agent, modes, id) == label);
+    let id = matches.next()?;
+    matches.next().is_none().then_some(id)
+}
+
 pub(crate) fn selection(caps: &SessionCapabilities) -> (String, Value) {
     let (id, _) = program(caps.agent_program);
     let current = &caps.current;
@@ -47,7 +96,11 @@ pub(crate) fn selection(caps: &SessionCapabilities) -> (String, Value) {
         current.model.as_deref().unwrap_or("default")
     };
     (
-        format!("{id}/{}", current.mode.as_deref().unwrap_or("auto")),
+        agent_label(
+            caps.agent_program,
+            &caps.modes,
+            current.mode.as_deref().unwrap_or("auto"),
+        ),
         json!({"providerID":id,"id":model,"variant":current.effort}),
     )
 }

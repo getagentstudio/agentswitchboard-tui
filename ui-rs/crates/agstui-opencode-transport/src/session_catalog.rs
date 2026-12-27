@@ -65,6 +65,15 @@ impl SwitchboardTransport {
         Ok((target, session.clone()))
     }
 
+    /// Native navigation mounts the transcript before waiting for this independent read.
+    pub async fn load_focused_choices(&self, id: &str) {
+        let target = self.lock().focused.clone().filter(|t| t.session_id == id);
+        if let Some(target) = target {
+            self.refresh_choices(target, true).await;
+            self.notify_change();
+        }
+    }
+
     /// Force one coherent set of local reads before switching from Home.
     /// The folder can be shared by several tabs with different agent choices.
     pub fn prepare_catalog(

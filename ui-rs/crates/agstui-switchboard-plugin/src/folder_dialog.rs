@@ -178,6 +178,18 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             }
         },
     );
+    setup.on_event(&["switchboard.files.refused"], |host, event| {
+        if let V2Event::Unknown(data) = event
+            && let Some(session) = data.pointer("/data/sessionID").and_then(|id| id.as_str())
+            && matches!(host.route(),Route::Session{id} if id==session)
+            && let Some(message) = data.pointer("/data/message").and_then(|m| m.as_str())
+        {
+            host.toast(Toast::new(
+                Variant::Info,
+                SanitizedText::sanitize(message).as_str(),
+            ));
+        }
+    });
     setup.on_event(&["switchboard.start.ready"], |host, event| {
         if let V2Event::Unknown(data) = event
             && let Some(alias) = data.pointer("/data/alias").and_then(|v| v.as_str())

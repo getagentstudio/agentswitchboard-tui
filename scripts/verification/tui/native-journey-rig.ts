@@ -45,8 +45,8 @@ export interface PendingCapture {
 }
 
 /** Keeps the bytes and cells now, so Chrome can render them after the last action. */
-export async function takeCapture(screen: NativeScreen, checkpoint: string): Promise<PendingCapture> {
-  await screen.settle(checkpoint);
+export async function takeCapture(screen: NativeScreen, checkpoint: string, live = false): Promise<PendingCapture> {
+  if (!live) await screen.settle(checkpoint);
   const { core } = screen.pty;
   assert(core, "no terminal core");
   return { checkpoint, bytes: screen.pty.rawBytes(), grid: snapshotGrid(core) };
@@ -375,8 +375,8 @@ export class JourneyRig {
     await this.gateway?.exited;
   }
 
-  async capture(screen: NativeScreen, checkpoint: string): Promise<void> {
-    this.pending.push(await takeCapture(screen, checkpoint));
+  async capture(screen: NativeScreen, checkpoint: string, live = false): Promise<void> {
+    this.pending.push(await takeCapture(screen, checkpoint, live));
   }
 
   async renderCaptures(): Promise<readonly string[]> {

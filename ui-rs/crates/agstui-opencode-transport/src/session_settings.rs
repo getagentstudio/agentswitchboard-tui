@@ -3,7 +3,7 @@
 use crate::{
     SwitchboardTransport,
     client_catalog::denied,
-    client_selection::{program, selection},
+    client_selection::{endpoint_program, mode_id, program, selection},
     opencode_route_table::{json_response, switch_agent, switch_model},
     opencode_transport::Reply,
 };
@@ -36,6 +36,26 @@ impl SwitchboardTransport {
                 .clone()
                 .filter(|(t, _)| t.session_id == real && screen.focused.as_ref() == Some(t))
             else {
+                if let Some(program_id) = screen
+                    .focused
+                    .as_ref()
+                    .filter(|t| t.session_id == real)
+                    .and_then(|t| endpoint_program(&t.endpoint))
+                {
+                    let unchanged_choice = if agent {
+                        serde_json::from_slice::<Mode>(body)
+                            .is_ok_and(|m| m.agent == program(program_id).1)
+                    } else {
+                        serde_json::from_slice::<Selection>(body).is_ok_and(|s| {
+                            s.model.provider_id.as_str() == program(program_id).0
+                                && s.model.id == "default"
+                                && s.model.variant.is_none()
+                        })
+                    };
+                    if unchanged_choice {
+                        return Ok(unchanged());
+                    }
+                }
                 return Ok(if agent {
                     switch_agent(body)
                 } else {
@@ -45,13 +65,13 @@ impl SwitchboardTransport {
             if agent {
                 let requested =
                     serde_json::from_slice::<Mode>(body).map_err(|_| denied("Choose an agent."))?;
-                let (id, mode) = requested
-                    .agent
-                    .split_once('/')
-                    .ok_or_else(|| denied("Choose an agent."))?;
-                if id != program(caps.agent_program).0 {
-                    return Err(denied("Choose this session's agent."));
-                }
+                let mode = mode_id(
+                    &requested.agent,
+                    caps.agent_program,
+                    &caps.modes,
+                    caps.current.mode.as_deref(),
+                )
+                .ok_or_else(|| denied("Choose this session's agent."))?;
                 screen.selection.mode = Some((target, mode.to_owned()));
                 return Ok(unchanged());
             }

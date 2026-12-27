@@ -22,7 +22,7 @@ struct Prompt {
     id: Option<String>,
     delivery: Option<String>,
     #[serde(default)]
-    files: Vec<Value>,
+    files: Vec<adapter_api::generated::PromptInputFileAttachment>,
     #[serde(default)]
     agents: Vec<Value>,
     #[serde(default)]
@@ -137,10 +137,14 @@ impl SwitchboardTransport {
             let (event, success) = if let Some(wire) = body {
                 let mut prompt: Prompt =
                     serde_json::from_slice(wire).map_err(|_| refusal(400, "invalid prompt"))?;
-                if let Some(file) = prompt.files.first() {
+                if let Some(file) = prompt
+                    .files
+                    .iter()
+                    .find(|file| !crate::file_mentions::text_reference(file, &prompt.text))
+                {
                     let reason = file
-                        .get("name")
-                        .and_then(Value::as_str)
+                        .name
+                        .as_deref()
                         .map_or_else(|| words::FILE_TYPE.to_owned(), words::refused_file);
                     return Err(json_response(400, json!({"error":reason,"message":reason})));
                 }

@@ -51,10 +51,19 @@ fn a_live_answer_is_timed_from_its_saved_prompt() {
             stepped.advance(Duration::from_secs(7));
             release.notify_one();
         }
-        text.contains("new answer") && text.contains("Gateway · ")
+        text.contains("new answer") && text.contains("Claude · ") && text.contains("7.0s")
     });
     // The unreported prompt time shows when the attachment opened, so the answer took 7s.
-    assert!(screen.contains("Gateway · 7.0s"), "{screen}");
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("Claude ·") && line.contains("7.0s")),
+        "{screen}"
+    );
+    assert!(
+        !screen.contains("switchboard/") && !screen.contains("Gateway"),
+        "{screen}"
+    );
     let days = screen.as_bytes().windows(3);
     let mut days = days.filter(|w| w[0].is_ascii_digit() && w[1] == b'd' && w[2] == b' ');
     assert!(days.next().is_none(), "multi-day duration: {screen}");

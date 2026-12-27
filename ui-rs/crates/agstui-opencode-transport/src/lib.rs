@@ -18,6 +18,7 @@ mod fd3_gateway_backend;
 mod fd3_http_client;
 mod fd3_mux_client;
 mod fd3_mux_protocol;
+mod file_mentions;
 mod first_page;
 mod first_window;
 mod gateway_envelope;

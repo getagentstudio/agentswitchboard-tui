@@ -166,8 +166,14 @@ impl SwitchboardTransport {
         self.sessions().await.is_ok()
     }
     pub async fn open_session(&self, id: &str) -> bool {
-        self.open_session_with_navigation(id, self.begin_focus_navigation(id))
+        if !self
+            .open_session_with_navigation(id, self.begin_focus_navigation(id))
             .await
+        {
+            return false;
+        }
+        self.load_focused_choices(id).await;
+        true
     }
 
     pub fn begin_focus_navigation(&self, id: &str) -> FocusNavigation {
@@ -558,7 +564,6 @@ impl SwitchboardTransport {
                 }
             };
             if accepted {
-                self.refresh_choices(target.clone(), true).await;
                 self.notify_change();
                 return Ok(json_response(
                     200,

@@ -15,17 +15,17 @@ fn driver() -> Backend {
 async fn repeated_choices_cost_no_call_and_a_mode_and_effort_change_cost_one() {
     let (t, backend) = setup_with_backend(driver());
     open(&t).await;
-    let select = |mode: &str| json!({"agent":format!("claude/{mode}")});
+    let select = |mode: &str| json!({"agent":format!("Claude · {mode}")});
     let model = json!({"model":{"providerID":"claude","id":"a"}});
     for (path, input) in [
-        ("session/ses_demo/agent", select("code")),
+        ("session/ses_demo/agent", select("Code")),
         ("session/ses_demo/model", model),
     ] {
         assert_eq!(send(&t, path, Some(input)).await.status, 204);
     }
     assert!(backend.tools.lock().unwrap().is_empty());
     assert_eq!(
-        send(&t, "session/ses_demo/agent", Some(select("plan")))
+        send(&t, "session/ses_demo/agent", Some(select("Plan")))
             .await
             .status,
         204
@@ -47,11 +47,11 @@ async fn creation_reuses_only_the_same_unsettled_operation() {
     open(&t).await;
     t.show_home();
     for (alias, mode) in [
-        ("alias-one", "code"),
-        ("alias-two", "code"),
-        ("alias-three", "plan"),
+        ("alias-one", "Code"),
+        ("alias-two", "Code"),
+        ("alias-three", "Plan"),
     ] {
-        let body = json!({"id":alias,"agent":format!("claude/{mode}"),"model":{"providerID":"claude","id":"a"}});
+        let body = json!({"id":alias,"agent":format!("Claude · {mode}"),"model":{"providerID":"claude","id":"a"}});
         let response = send(&t, "session", Some(body)).await;
         assert_eq!(response.status, 400);
         let message: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
@@ -79,7 +79,7 @@ async fn accepting_the_first_prompt_announces_the_real_session_before_deleting_t
     let start = send(
         &t,
         "session",
-        Some(json!({"id":alias,"agent":"claude/code","model":{"providerID":"claude","id":"a"}})),
+        Some(json!({"id":alias,"agent":"Claude · Code","model":{"providerID":"claude","id":"a"}})),
     )
     .await;
     assert_eq!(start.status, 200);
@@ -133,7 +133,7 @@ fn empty_mac(local: bool, multiple: bool) -> Backend {
     }
 }
 fn first_start() -> Value {
-    json!({"id":"ses_local","agent":"claude/code","model":{"providerID":"claude","id":"a"}})
+    json!({"id":"ses_local","agent":"Claude · Code","model":{"providerID":"claude","id":"a"}})
 }
 #[tokio::test]
 async fn empty_machine_uses_launch_directory_only_on_this_mac() {
@@ -220,13 +220,16 @@ async fn auto_is_offered_once_without_displacing_the_current_mode() {
         let agents = get(&t, "agent?location%5Bdirectory%5D=%2Fdemo").await;
         assert_eq!(agents["location"]["directory"], "/demo");
         let rows = agents["data"].as_array().unwrap();
-        assert_eq!(rows.iter().filter(|a| a["id"] == "claude/auto").count(), 1);
+        assert_eq!(
+            rows.iter().filter(|a| a["id"] == "Claude · Auto").count(),
+            1
+        );
         if !named {
             assert_eq!(rows[0]["name"], "Claude · Auto");
         }
         assert_eq!(
             get(&t, "session/ses_demo").await["data"]["agent"],
-            "claude/code"
+            "Claude · Code"
         );
     }
 }
@@ -268,7 +271,7 @@ async fn home_catalog_waits_for_a_list_refresh_without_returning_a_placeholder()
     assert!(futures_util::poll!(&mut models).is_pending());
     drop(navigation);
     let (agents, models) = tokio::join!(agents, models);
-    assert_eq!(agents["data"][0]["id"], "claude/auto");
+    assert_eq!(agents["data"][0]["id"], "Claude · Auto");
     assert_eq!(models["data"][0]["providerID"], "claude");
     assert_eq!(backend.tools.lock().unwrap().len(), 1);
 }

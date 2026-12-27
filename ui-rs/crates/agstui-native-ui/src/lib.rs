@@ -1,4 +1,5 @@
 //! Native Switchboard desktop composition over the inherited launcher socket.
+mod catalog_loading;
 pub mod cli_arguments;
 mod desktop_actions;
 mod fd3_runtime;

@@ -6,6 +6,10 @@ import { primaryTitle, twoSessions } from "./stage1-journeys.ts";
 
 const grids = ["48x24", "80x30", "120x36"] as const;
 const actions = {
+  "mention-file": "Choose a session file. The prompt carries its path.",
+  "mention-folder": "Complete a folder with Tab and choose a file inside it.",
+  "mention-missing": "A file query without a match shows the empty list.",
+  "mention-older": "The older Router explains why file search is unavailable.",
   "empty-machine": "Start the first session on a Mac that has no sessions.",
   "choose-on-enter": "Type a prompt at home. Enter asks for the workspace and folder, then sends once.",
   "start-first": "Start a session and send its first prompt. The new session shows the prompt.",
@@ -27,9 +31,9 @@ const actions = {
 };
 export const clientCaptions = Object.entries(actions);
 function scenario(state: string, outcome: string, grid: typeof grids[number]): Scenario {
-  const id = `C2.${state}.${grid}`;
+  const id = `${state.startsWith("mention-") ? "C3" : "C2"}.${state}.${grid}`;
   const clientScenario = new Map([
-    ["empty-machine", "emptyMachine"], ["one-workspace", "oneWorkspace"], ["start-refused","startRefused"],
+    ["mention-older", "legacy"], ["empty-machine", "emptyMachine"], ["one-workspace", "oneWorkspace"], ["start-refused","startRefused"],
     ["start-retry","answerLost"], ["older-router","legacy"], ["codex-catalog","codex"],
     ["setting-refused","settingRefused"],
   ]).get(state) ?? "standard";
@@ -87,6 +91,31 @@ function scenario(state: string, outcome: string, grid: typeof grids[number]): S
           await screen.gone("home","Message #20");
         }
         const offset = rig.gatewayLog().length;
+        if (state.startsWith("mention-")) {
+          if (state === "mention-older" || state === "mention-missing") {
+            await screen.type("@zzzz");
+            await screen.visible("file-result",state === "mention-older" ? "is older" : "No matching files");
+            await rig.capture(screen,state);
+            screen.send("Escape");
+            await screen.gone("completion-closed","No matching files");
+            screen.send("C-c");
+            return;
+          }
+          if (state === "mention-folder") {
+            await screen.type("@sr");
+            await screen.visible("folder-hit","src");
+            screen.send("Tab");
+          } else await screen.type("@main");
+          await screen.visible("file-hit","src/main.rs");
+          await rig.capture(screen,state);
+          screen.send("Enter");
+          await screen.visible("file-in-draft","@src/main.rs");
+          await submit("check");
+          await rig.logged("path sent",offset,/action=autoPrompt/);
+          await screen.visible("path-only","@src/main.rs check");
+          adopted(!rig.gatewayLog().slice(offset).includes("session_attachment_"),"a remote path was uploaded");
+          return;
+        }
         if (state.startsWith("start-")) {
           const text = "first client prompt";
           await submit(text);
@@ -115,16 +144,33 @@ function scenario(state: string, outcome: string, grid: typeof grids[number]): S
           } else await submit("/review-diff review this");
           await rig.logged("slash prompt",offset,/action=autoPrompt/);
           await screen.visible("slash",state === "agent-skill"?"/code-review review this":"/review-diff review this");
+          // The running spinner never settles. Capture the asserted live frame.
+          await rig.capture(screen,state,true);
+          return;
         } else {
           const mode = state.endsWith("agents") || state === "setting-refused";
           const effort = state.endsWith("effort");
           await screen.command(mode?"Switch agent":effort?"Switch model variant":"Switch model");
-          const choice = mode?"plan":effort?"high":"GPT 5";
+          const choice = mode?"Plan":effort?"high":"GPT 5";
           await screen.visible("choices",choice);
           if (state !== "setting-refused") await rig.capture(screen,state);
           if (state.startsWith("home-")) return;
-          await screen.type(choice);
-          screen.send("Enter");
+          if (mode) {
+            await screen.type(choice);
+            screen.send("Enter");
+          } else if (effort) {
+            // The variant dialog has no text filter.
+            screen.send("Down","Down","Down","Enter");
+            await screen.gone("variant-chosen","Select variant");
+            await screen.visible("effort-ready","high");
+          } else {
+            await screen.type(choice);
+            screen.send("Enter");
+            await screen.visible("variant","Select variant","high");
+            screen.send("Enter");
+            await screen.gone("model-chosen","Select variant");
+            await screen.visible("model-ready","GPT 5");
+          }
           await submit("client choice");
           if (state !== "setting-refused") {
             await rig.logged("changed setting",offset,/session_settings_change/);

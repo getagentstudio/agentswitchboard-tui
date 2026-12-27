@@ -71,7 +71,9 @@ pub fn run_with_stream(
 async fn initial_route(transport: &SwitchboardTransport, options: CliOptions) -> Route {
     if transport.refresh_sessions().await
         && let Some(id) = options.session.map(|id| id.to_string())
-        && transport.open_session(&id).await
+        && transport
+            .open_session_with_navigation(&id, transport.begin_focus_navigation(&id))
+            .await
     {
         return Route::Session { id: id.into() };
     }

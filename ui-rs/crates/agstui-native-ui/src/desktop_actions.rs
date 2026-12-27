@@ -71,6 +71,7 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                     .and_then(|id| transport.workspace_name(id));
                 if screen.active.is_none() {
                     screen.home_notice = transport.catalog_notice();
+                    screen.start_location = Some(transport.start_location());
                 }
                 if let Some(active) = screen.active.as_mut() {
                     active.relay_closed = screen.closed_relay_at_ms.is_some();
@@ -109,14 +110,24 @@ pub(crate) fn watch_session_route(
     let home = tui.weak();
     tui.app.on_layout_changed(move |cx, _, _| {
         let Some(tui) = home.upgrade() else { return };
-        if tui.toasts.current().is_none() {
+        let Some(mut notice) = tui.toasts.current() else {
             return;
+        };
+        let creation_failed = notice.title.as_deref() == Some("Creating a session failed");
+        let lifetime = std::time::Duration::from_secs(12);
+        if creation_failed || notice.duration != Some(lifetime) {
+            if creation_failed {
+                let title = if notice.message.contains("The session may have been started") {
+                    "Not known yet"
+                } else {
+                    "Not started"
+                };
+                notice.title = Some(title.into());
+            }
+            // Replace the host default once. Pausing queues all subsequent
+            // notices behind this one, including replacement-turn warnings.
+            tui.toasts.show(notice.duration(lifetime));
         }
-        tui.toasts.pause();
-        let creation_failed = tui
-            .toasts
-            .current()
-            .is_some_and(|notice| notice.title.as_deref() == Some("Creating a session failed"));
         if !matches!(&*tui.route(), Route::Home) && !creation_failed {
             return;
         }
@@ -167,6 +178,12 @@ pub(crate) fn watch_session_route(
         let Route::Session { id } = &*route else {
             if matches!(&*route, Route::Home) {
                 transport.show_home();
+                let window = tui.weak();
+                tui.app.defer(move |_| {
+                    if let Some(ui) = window.upgrade() {
+                        crate::shell_assembly::home_location(&ui);
+                    }
+                });
             }
             return;
         };
@@ -176,7 +193,9 @@ pub(crate) fn watch_session_route(
             tui.data.message_invalidate(id);
             drop(tui.data.message_sync(id));
         }
-        if transport.is_starting(id.as_str()) {
+        // The store installs its provisional tab before the transport can
+        // see the POST. Never focus that local alias on the gateway.
+        if tui.data.read(|state| state.is_creating(id)) || transport.is_starting(id.as_str()) {
             return;
         }
         if !transport.with_driving_core(|core| {
@@ -393,48 +412,30 @@ fn focus(
                 tui.toasts.error("Session unavailable");
                 return;
             };
-            let directory = (&info.location).into();
             tui.data.remember(info);
-            SwitchboardTransport::prepare_catalog(&tui.data, &directory);
-            let reads = opencode_tui::prompt::metadata::sync(&tui.data, &directory);
             let session = id.into();
-            let active = tui.weak();
+            if !already_mounted || !tui.data.read(|s| s.messages_loading(&session)) {
+                tui.data.evict_session(&session);
+            }
+            if !already_mounted {
+                tui.show_session(session.clone());
+            }
+            let read = tui.data.message_sync(&session);
+            crate::catalog_loading::load(&tui, next.clone());
+            let weak = tui.weak();
             tui.app.spawn(
                 async move {
-                    for read in reads {
-                        let _ = read.await;
-                    }
+                    let _ = read.await;
+                    next.refresh_approvals().await;
+                    (next, handle)
                 },
-                move |_, ()| {
-                    let Some(tui) = active.upgrade() else {
-                        return;
-                    };
-                    if !Rc::ptr_eq(&route, &tui.route()) {
-                        return;
+                move |_, (next, handle)| {
+                    handle.state().refresh();
+                    if let Some((target, hit)) = jump
+                        && let Some(tui) = weak.upgrade()
+                    {
+                        reload(&tui, &next, &target, Some(hit), handle);
                     }
-                    let weak = tui.weak();
-                    if !already_mounted || !tui.data.read(|s| s.messages_loading(&session)) {
-                        tui.data.evict_session(&session);
-                    }
-                    if !already_mounted {
-                        tui.show_session(session.clone());
-                    }
-                    let read = tui.data.message_sync(&session);
-                    tui.app.spawn(
-                        async move {
-                            let _ = read.await;
-                            next.refresh_approvals().await;
-                            (next, handle)
-                        },
-                        move |_, (next, handle)| {
-                            handle.state().refresh();
-                            if let Some((target, hit)) = jump
-                                && let Some(tui) = weak.upgrade()
-                            {
-                                reload(&tui, &next, &target, Some(hit), handle);
-                            }
-                        },
-                    );
                 },
             );
         },

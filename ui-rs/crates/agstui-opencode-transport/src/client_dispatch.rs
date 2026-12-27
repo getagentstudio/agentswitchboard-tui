@@ -8,6 +8,9 @@ use adapter_api::transport::Request;
 use serde_json::{Value, json};
 impl SwitchboardTransport {
     pub(crate) async fn dispatch(&self, request: Request) -> Reply {
+        if request.method == "GET" && request.url.path() == "/api/fs/find" {
+            return self.find_mentions(&request.url).await;
+        }
         if request.method == "GET"
             && let Some(path) = request.url.path().strip_prefix("/api/")
             && matches!(

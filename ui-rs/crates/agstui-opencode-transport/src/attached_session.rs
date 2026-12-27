@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 pub(crate) struct Attachment {
     pub target: SessionRef,
+    pub agent_name: &'static str,
     pub projection: SessionProjection,
     pub cursors: PageCursors,
     pub page_on_its_way: Option<PageOnItsWay>,
@@ -41,6 +42,8 @@ impl Attachment {
         opened_at_ms: u64,
     ) -> Self {
         Self {
+            agent_name: crate::client_selection::endpoint_program(&target.endpoint)
+                .map_or("Agent", |agent| crate::client_selection::program(agent).1),
             target,
             projection,
             cursors: PageCursors::default(),
@@ -60,11 +63,16 @@ impl Attachment {
 /// Rows newest first, with the turn markers OpenCode needs between kept turns.
 pub(crate) fn window_rows(
     window: &SessionProjection,
+    agent: &str,
     opened_at_ms: u64,
     keep: impl Fn(usize, &ProjectedMessage) -> bool,
 ) -> Vec<Value> {
     let settled = !window.newer_trimmed() && window.running_turn_id().is_none();
-    transcript_rows(window.messages(), opened_at_ms, settled, keep)
+    let mut rows = transcript_rows(window.messages(), opened_at_ms, settled, keep);
+    for row in &mut rows {
+        crate::transcript_rows::label_answer(row, agent);
+    }
+    rows
 }
 
 impl Attachment {
@@ -92,7 +100,7 @@ impl Attachment {
     }
 
     pub(crate) fn rows(&self, keep: impl Fn(usize, &ProjectedMessage) -> bool) -> Vec<Value> {
-        window_rows(&self.projection, self.opened_at_ms, keep)
+        window_rows(&self.projection, self.agent_name, self.opened_at_ms, keep)
     }
 
     pub(crate) fn unavailable_page(&self, reason: &str) -> Response {

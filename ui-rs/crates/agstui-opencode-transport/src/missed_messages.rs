@@ -53,7 +53,14 @@ impl ShownMessages {
             }
             let streaming = attachment.started_live_messages.remove(&message.stable_id);
             let opened_at_ms = attachment.opened_at_ms;
-            transport.emit_message_change(session, message, previous, streaming, opened_at_ms);
+            transport.emit_message_change(
+                session,
+                attachment.agent_name,
+                message,
+                previous,
+                streaming,
+                opened_at_ms,
+            );
         }
     }
 }

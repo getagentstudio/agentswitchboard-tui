@@ -222,10 +222,16 @@ mod native_shell {
                             &["enter"]
                         }
                         4 if screen.contains("Folder") && screen.contains("/demo") => &["enter"],
-                        5 if screen.contains("Press Enter") && screen.contains("draft") => {
+                        5 if screen.contains("Not known yet")
+                            && screen.contains("Press Enter")
+                            && screen.contains("draft") =>
+                        {
                             &["enter"]
                         }
-                        6 if screen.contains("Only an owner") && screen.contains("draft") => {
+                        6 if screen.contains("Not started")
+                            && screen.contains("Only an owner")
+                            && screen.contains("draft") =>
+                        {
                             seen.set(true);
                             cx.quit();
                             return;

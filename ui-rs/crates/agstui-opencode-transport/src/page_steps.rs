@@ -184,7 +184,9 @@ impl Attachment {
             .as_ref()
             .map_or(&self.projection, |first| &first.messages);
         let rows_of = |range: std::ops::Range<usize>| {
-            window_rows(window, self.opened_at_ms, |index, _| range.contains(&index))
+            window_rows(window, self.agent_name, self.opened_at_ms, |index, _| {
+                range.contains(&index)
+            })
         };
         let messages = window.messages();
         let count = messages.len();

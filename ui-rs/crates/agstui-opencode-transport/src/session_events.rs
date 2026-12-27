@@ -307,6 +307,7 @@ impl SwitchboardTransport {
         {
             self.emit_message_change(
                 id,
+                a.agent_name,
                 &change.message,
                 Some(&change.previous),
                 false,
@@ -344,7 +345,14 @@ impl SwitchboardTransport {
                         .filter(|(stable_id, _)| stable_id == &message_stable_id)
                         .map(|(_, row)| row);
                     let streaming = a.started_live_messages.remove(&message_stable_id);
-                    self.emit_message_change(id, message, previous, streaming, fallback_ms);
+                    self.emit_message_change(
+                        id,
+                        a.agent_name,
+                        message,
+                        previous,
+                        streaming,
+                        fallback_ms,
+                    );
                 }
             }
             ObservationDelta::LivePieceUpdated { item_id, part_id } => {
@@ -368,7 +376,7 @@ impl SwitchboardTransport {
                             if matches!(row.identity, MessageIdentity::AssistantGroup { .. })
                                 && a.started_live_messages.insert(message.clone())
                             {
-                                self.start_step(id, message);
+                                self.start_step(id, message, a.agent_name);
                                 if let LivePart::Text { ordinal } = place {
                                     self.start_text(id, message, ordinal);
                                 }
@@ -423,12 +431,12 @@ impl SwitchboardTransport {
         Ok(())
     }
 
-    fn start_step(&self, session: &str, id: &str) {
+    fn start_step(&self, session: &str, id: &str, agent: &str) {
         self.emit(
             "session.step.started",
             json!({
                 "sessionID":session, "assistantMessageID":id,
-                "agent":"switchboard","model":{"id":"gateway","providerID":"switchboard"},
+                "agent":agent,"model":crate::transcript_rows::unreported_model(),
                 "started":self.clock.now_unix_ms()
             }),
         );
@@ -489,6 +497,7 @@ impl SwitchboardTransport {
     pub(crate) fn emit_message_change(
         &self,
         session: &str,
+        agent: &str,
         message: &ProjectedMessage,
         previous: Option<&Value>,
         streaming: bool,
@@ -503,7 +512,7 @@ impl SwitchboardTransport {
         let id = &message.stable_id;
         if let Some(content) = row.get("content").and_then(Value::as_array) {
             if !streaming && previous.is_none() {
-                self.start_step(session, id);
+                self.start_step(session, id, agent);
             }
             self.finish_last_text(session, id, content, streaming);
             self.finish_step(session, id);

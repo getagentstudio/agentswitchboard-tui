@@ -14,6 +14,12 @@ use std::{os::unix::net::UnixStream, sync::Arc, time::Duration};
 enum Catalog {
     Loaded,
     Picker,
+    FileHit,
+    FolderHit,
+    MissingFile,
+    LegacyFiles,
+    Model,
+    Effort,
     Queued,
     Create,
     Decline,
@@ -27,16 +33,20 @@ enum Catalog {
 pub struct Scenario {
     catalog: Catalog,
     reads: usize,
+    changed: bool,
     created: bool,
     sent: Vec<String>,
     proxy: AppProxy,
-    clock: Arc<ManualLinkClock>,
+    hold_reply: bool,
 }
 fn endpoint() -> Value {
     json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"})
 }
 struct Submitted;
 impl Scenario {
+    pub fn take_hold(&mut self) -> bool {
+        std::mem::take(&mut self.hold_reply)
+    }
     pub fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
         match name {
             "session_list" if self.created => Some(
@@ -68,19 +78,63 @@ impl Scenario {
                 Some(json!({"kind":"refused"}))
             }
             "session_approvals_list" => Some(json!({"status":"ready","items":[]})),
+            "session_settings_change" => {
+                assert!(self.sent.is_empty() && !self.changed);
+                match self.catalog {
+                    Catalog::Model => assert_eq!(args["model"], "opus"),
+                    Catalog::Effort => assert_eq!(args["effort"], "high"),
+                    _ => panic!("unexpected settings change"),
+                }
+                self.changed = true;
+                let current = if matches!(self.catalog, Catalog::Model) {
+                    json!({"model":"opus","mode":"code"})
+                } else {
+                    json!({"model":"sonnet","mode":"code","effort":"high"})
+                };
+                Some(json!({"current":current,"applied":current}))
+            }
+            "session_files_find" => {
+                assert_eq!(args["target"]["sessionId"], relay_server::SESSION);
+                assert_eq!(args["kind"], "any");
+                assert_eq!(args["limit"], 20);
+                if matches!(self.catalog, Catalog::LegacyFiles) {
+                    return Some(json!({"kind":"olderRouter"}));
+                }
+                let entries = match args["query"].as_str()? {
+                    "main" | "src/" => json!([{"path":"src/main.rs","kind":"file"}]),
+                    "sr" => json!([{"path":"src","kind":"directory"}]),
+                    _ => json!([]),
+                };
+                Some(json!({"entries":entries,"truncated":false}))
+            }
             "session_capabilities" => {
                 self.reads += 1;
                 let mut caps = json!({"agentProgram":"claude","state":"loaded","workingDirectory":"/workspace/demo","current":{"model":"sonnet","mode":"code"},"models":[{"id":"sonnet","name":"Sonnet","efforts":["high"]}],"modes":[{"id":"code","name":"code"},{"id":"plan","name":"plan"}],"skills":[{"name":"audit","description":"Audit code"}],"commands":[{"name":"review","description":"Review code"}],"attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},"can":{"changeSettings":{"yes":true},"attach":{"no":"agentCannot"},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}});
                 match self.catalog {
+                    Catalog::Model | Catalog::Effort => {
+                        caps["models"] = json!([{"id":"sonnet","name":"Sonnet","efforts":["low","medium","high"]},{"id":"opus","name":"Opus","efforts":["medium","high"]}]);
+                        if self.changed {
+                            if matches!(self.catalog, Catalog::Effort) {
+                                caps["current"]["effort"] = "high".into();
+                            } else {
+                                caps["current"]["model"] = "opus".into();
+                            }
+                        }
+                    }
                     Catalog::Loaded
                     | Catalog::Picker
+                    | Catalog::FileHit
+                    | Catalog::FolderHit
+                    | Catalog::MissingFile
                     | Catalog::Create
                     | Catalog::Decline
                     | Catalog::Queued => {}
-                    Catalog::Late => self.clock.advance(Duration::from_secs(90)),
+                    Catalog::Late => self.hold_reply = true,
                     Catalog::Malformed => return Some(json!({"bad":true})),
                     Catalog::Refused => return Some(json!({"kind":"refused"})),
-                    Catalog::Older => return Some(json!({"kind":"olderRouter"})),
+                    Catalog::LegacyFiles | Catalog::Older => {
+                        return Some(json!({"kind":"olderRouter"}));
+                    }
                     Catalog::Codex | Catalog::Empty => {
                         for k in ["modes", "models", "skills", "commands"] {
                             caps[k] = json!([]);
@@ -98,6 +152,9 @@ impl Scenario {
                 Some(caps)
             }
             "session_command_submit" => {
+                if matches!(self.catalog, Catalog::Model | Catalog::Effort) {
+                    assert!(self.changed, "prompt before choice");
+                }
                 let request = &args["request"];
                 assert_eq!(
                     request["action"]["kind"],
@@ -107,6 +164,12 @@ impl Scenario {
                         "autoPrompt"
                     }
                 );
+                if matches!(self.catalog, Catalog::FileHit | Catalog::FolderHit) {
+                    assert_eq!(
+                        request["action"]["parts"],
+                        json!([{"kind":"text","text":"@src/main.rs check"}])
+                    );
+                }
                 self.sent
                     .push(request["action"]["parts"][0]["text"].as_str()?.into());
                 if self.created {
@@ -129,16 +192,38 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str) {
     let mut scene = Scenario {
         catalog,
         reads: 0,
+        changed: false,
         created: false,
         sent: Vec::new(),
         proxy: app.proxy(),
-        clock: clock.clone(),
+        hold_reply: false,
     };
     let server = std::thread::spawn(move || {
         relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut scene));
         (scene.sent, scene.reads)
     });
-    app.on_message(|cx, _: &Submitted| cx.quit());
+    let mut first = true;
+    app.on_message(move |cx, _: &Submitted| {
+        if first && matches!(catalog, Catalog::Model | Catalog::Effort) {
+            first = false;
+            cx.app().defer(|cx| {
+                for key in ["n", "e", "x", "t", "enter"] {
+                    cx.app()
+                        .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                }
+            });
+        } else {
+            cx.quit();
+        }
+    });
+    let no_send = match catalog {
+        Catalog::MissingFile => Some("No matching files"),
+        Catalog::LegacyFiles => Some("is older"),
+        _ => None,
+    };
+    let seen = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = seen.clone();
+    let deadline = clock.clone();
     let result = run_with_stream(
         app,
         ui,
@@ -154,8 +239,62 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str) {
             let window = tui.weak();
             tui.app.on_headless_frame(move |cx, frame| {
                 let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
+                if phase == 2
+                    && no_send.is_some_and(|reason| screen.contains(reason))
+                    && screen.contains("@zzzz")
+                {
+                    seen.set(true);
+                    cx.quit();
+                    return;
+                }
                 let keys = match phase {
                     0 if screen.contains("Native test") => "\n",
+                    1 if matches!(catalog, Catalog::Model | Catalog::Effort)
+                        && screen.contains("Native transcript")
+                        && screen.contains("Claude · Code") =>
+                    {
+                        phase += 1;
+                        let tui = window.upgrade().unwrap();
+                        cx.app().defer(move |_| {
+                            tui.keymap.dispatch(
+                                if matches!(catalog, Catalog::Model) {
+                                    "model.list"
+                                } else {
+                                    "variant.list"
+                                },
+                                None,
+                            );
+                        });
+                        return;
+                    }
+                    1 if matches!(catalog, Catalog::Model | Catalog::Effort) => return,
+                    2 if matches!(catalog, Catalog::Model)
+                        && screen.contains("Search models")
+                        && screen.contains("Opus") =>
+                    {
+                        assert!(!screen.contains("connect integration"));
+                        "opus\n"
+                    }
+                    3 if matches!(catalog, Catalog::Model) && screen.contains("Select variant") => {
+                        "\n"
+                    }
+                    4 if matches!(catalog, Catalog::Model)
+                        && !screen.contains("Select variant")
+                        && screen.contains("Opus") =>
+                    {
+                        input
+                    }
+                    2 if matches!(catalog, Catalog::Effort)
+                        && screen.contains("Select variant") =>
+                    {
+                        "\x01\x01\x01\n"
+                    }
+                    3 if matches!(catalog, Catalog::Effort)
+                        && !screen.contains("Select variant")
+                        && screen.contains("high") =>
+                    {
+                        input
+                    }
                     1 if matches!(catalog, Catalog::Picker)
                         && screen.contains("Native transcript") =>
                     {
@@ -166,8 +305,29 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str) {
                         });
                         return;
                     }
+                    1 if matches!(catalog, Catalog::Older)
+                        && screen.contains("Native transcript") =>
+                    {
+                        if !screen.contains("Codex · The agent's own choice") {
+                            return;
+                        }
+                        assert!(!screen.contains("Gateway Switchboard"));
+                        input
+                    }
+                    1 if matches!(catalog, Catalog::FileHit | Catalog::FolderHit)
+                        && !screen.contains("Claude · Code") =>
+                    {
+                        return;
+                    }
                     1 if screen.contains("Native transcript") => input,
-                    2 if matches!(catalog, Catalog::Picker) && screen.contains("claude/plan") => {
+                    2 if matches!(catalog, Catalog::FolderHit) && screen.contains("src") => "\t",
+                    2 | 3
+                        if matches!(catalog, Catalog::FileHit | Catalog::FolderHit)
+                            && screen.contains("src/main.rs") =>
+                    {
+                        "\ncheck\n"
+                    }
+                    2 if matches!(catalog, Catalog::Picker) && screen.contains("Claude · Plan") => {
                         phase += 1;
                         cx.app().defer(|cx| {
                             cx.app()
@@ -184,16 +344,25 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str) {
                     _ => return,
                 };
                 phase += 1;
+                let expire = matches!(catalog, Catalog::Late) && phase == 2;
+                let deadline = deadline.clone();
                 cx.app().defer(move |cx| {
                     for c in keys.chars() {
                         let key = match c {
                             '\n' => "enter".to_owned(),
+                            '\t' => "tab".to_owned(),
+                            '\x01' => "down".to_owned(),
                             '\x18' => "ctrl+x".to_owned(),
                             ' ' => "space".to_owned(),
                             ch => ch.to_string(),
                         };
                         cx.app()
                             .dispatch(Event::Key(KeyEvent::from_shortcut(&key).unwrap()));
+                    }
+                    // No capability reply is sent. The page and keystrokes
+                    // must have arrived before the injected deadline expires.
+                    if expire {
+                        deadline.advance(agstui_driving_core::METADATA_CALL_BUDGET);
                     }
                 });
             });
@@ -208,10 +377,21 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str) {
     );
     assert_eq!(result, Ok(()));
     let (sent, reads) = server.join().unwrap();
-    assert_eq!(sent, [expected], "{catalog:?}, {reads} reads");
+    if no_send.is_some() {
+        assert!(sent.is_empty());
+        assert!(observed.get());
+        return;
+    }
+    if matches!(catalog, Catalog::Model | Catalog::Effort) {
+        assert_eq!(sent, [expected, "next"]);
+    } else {
+        assert_eq!(sent, [expected], "{catalog:?}, {reads} reads");
+    }
     assert_eq!(
         reads,
-        if matches!(catalog, Catalog::Picker) {
+        if matches!(catalog, Catalog::Model | Catalog::Effort) {
+            3
+        } else if matches!(catalog, Catalog::Picker) {
             2
         } else {
             1
@@ -272,10 +452,11 @@ fn home_journey(catalog: Catalog) {
     let mut scene = Scenario {
         catalog,
         reads: 0,
+        changed: false,
         created: false,
         sent: Vec::new(),
         proxy: app.proxy(),
-        clock: clock.clone(),
+        hold_reply: false,
     };
     let server = std::thread::spawn(move || {
         relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut scene));
@@ -317,9 +498,12 @@ fn home_journey(catalog: Catalog) {
                         tui.toasts.dismiss();
                         &["c","h","e","c","k","enter"]
                     }
-                    2 if matches!(&*tui.route(),opencode_tui::Route::Home) && screen.contains("Auto")=> &["c","h","e","c","k","enter"],
+                    2 if matches!(&*tui.route(),opencode_tui::Route::Home) && screen.contains("Claude · Auto") && !screen.contains("session folder not reported") && screen.contains("on this Mac")=> &["c","h","e","c","k","enter"],
                     3 if no_choices && screen.contains(reason) && screen.contains("check")=> &[],
-                    3 if matches!(catalog,Catalog::Decline) && screen.contains("Only an owner") && screen.contains("check")=> &[],
+                    3 if matches!(catalog,Catalog::Decline) && screen.contains("Not started") && screen.contains("Only an owner") && screen.contains("check")=> {
+                        assert!(!screen.contains("Session unavailable"));
+                        &[]
+                    },
                     3 if matches!(catalog,Catalog::Create)
                         && matches!(&*tui.route(),opencode_tui::Route::Session{id} if id.as_str()=="ses_child")
                         && screen.contains("Native transcript")=> &[],
@@ -376,4 +560,31 @@ fn old_router_at_home() {
 #[test]
 fn refused_at_home() {
     home_journey(Catalog::Refused);
+}
+
+#[test]
+fn model_choice_precedes_the_prompt() {
+    submit(Catalog::Model, "check\n", "check");
+}
+#[test]
+fn effort_choice_precedes_the_prompt() {
+    submit(Catalog::Effort, "check\n", "check");
+}
+
+#[test]
+fn a_file_mention_sends_only_the_path_in_text() {
+    submit(Catalog::FileHit, "@main", "@src/main.rs check");
+}
+#[test]
+fn tab_descends_into_a_remote_folder() {
+    submit(Catalog::FolderHit, "@sr", "@src/main.rs check");
+}
+
+#[test]
+fn a_miss_shows_the_empty_result() {
+    submit(Catalog::MissingFile, "@zzzz", "");
+}
+#[test]
+fn a_legacy_file_search_explains_the_missing_tool() {
+    submit(Catalog::LegacyFiles, "@zzzz", "");
 }

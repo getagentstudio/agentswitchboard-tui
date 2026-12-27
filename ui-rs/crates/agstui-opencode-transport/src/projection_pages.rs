@@ -130,7 +130,7 @@ impl SwitchboardTransport {
             .ok_or_else(|| refusal(403, "attachment unavailable"))?;
         let message_id =
             decode_path_segment(message_id).ok_or_else(|| refusal(400, "invalid message ID"))?;
-        let Some(row) = attachment
+        let Some(mut row) = attachment
             .projection
             .messages()
             .iter()
@@ -153,6 +153,7 @@ impl SwitchboardTransport {
                 }),
             ));
         };
+        crate::transcript_rows::label_answer(&mut row, attachment.agent_name);
         Ok(json_response(200, json!({"data":row})))
     }
 

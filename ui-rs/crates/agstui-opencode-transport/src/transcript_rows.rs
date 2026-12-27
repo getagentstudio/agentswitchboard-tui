@@ -27,6 +27,19 @@ fn shown_time(reported: Option<u64>, fallback_ms: u64) -> u64 {
     }
 }
 
+// ProjectedMessage has no per-turn model. OpenCode requires a reference,
+// so resolve this one to an empty label, never to today's model.
+pub(crate) fn unreported_model() -> Value {
+    json!({"id":"unreported","providerID":"switchboard"})
+}
+pub(crate) fn label_answer(row: &mut Value, agent: &str) {
+    if row.get("type").and_then(Value::as_str) == Some("assistant")
+        && let Some(fields) = row.as_object_mut()
+    {
+        fields.insert("agent".into(), agent.into());
+    }
+}
+
 pub(crate) fn message_row(message: &ProjectedMessage, fallback_ms: u64) -> Option<Value> {
     let span = message.seen_at_ms;
     let created = shown_time(span.map(|s| s.earliest), fallback_ms);
@@ -47,8 +60,8 @@ pub(crate) fn message_row(message: &ProjectedMessage, fallback_ms: u64) -> Optio
             completed: epoch_ms(completed),
         };
         return Some(json!({
-            "id":message.stable_id, "type":"assistant", "agent":"switchboard",
-            "model":{"id":"gateway","providerID":"switchboard"},
+            "id":message.stable_id, "type":"assistant", "agent":"Agent",
+            "model":unreported_model(),
             "time":{"created":created,"completed":completed},
             "content":assistant_content(&message.items, time)
         }));

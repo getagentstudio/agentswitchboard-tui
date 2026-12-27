@@ -66,6 +66,7 @@ pub struct ActiveSession {
 
 #[derive(Clone)]
 pub struct ScreenSnapshot {
+    pub start_location: Option<String>,
     pub workspace_name: Option<String>,
     pub home_notice: Option<String>,
     pub closed_relay_at_ms: Option<u64>,
@@ -78,6 +79,7 @@ pub struct ScreenSnapshot {
 impl Default for ScreenSnapshot {
     fn default() -> Self {
         Self {
+            start_location: None,
             workspace_name: None,
             home_notice: None,
             closed_relay_at_ms: None,
@@ -127,6 +129,7 @@ impl ScreenSnapshot {
                 newer_trimmed: false,
             });
         Self {
+            start_location: None,
             workspace_name: None,
             home_notice: None,
             closed_relay_at_ms: None,

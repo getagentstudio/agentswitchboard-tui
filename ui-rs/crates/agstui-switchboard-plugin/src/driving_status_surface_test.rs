@@ -387,3 +387,20 @@ fn an_ended_observation_cannot_offer_to_reconnect_a_dead_relay() {
     assert_eq!(fixture.command(RECONNECT), Handled::Pass);
     assert!(fixture.actions.try_recv().is_err());
 }
+
+#[test]
+fn waiting_bar_owns_the_queued_label() {
+    let mut session = active();
+    session.unreadable_waiting = std::num::NonZeroU32::new(1);
+    let mut last = command(Life::Wire(Outcome::OnRecord { receipt: 1 }));
+    last.router_reply = Some(json!({"ending":{"kind":"queued"}}));
+    session.commands.push(last);
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(session),
+        ..Default::default()
+    });
+    assert_eq!(
+        crate::fixture::text(&fixture.view("switchboard.status", (48, 24))),
+        ""
+    );
+}

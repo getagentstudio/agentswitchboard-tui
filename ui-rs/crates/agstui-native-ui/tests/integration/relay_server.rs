@@ -195,6 +195,12 @@ pub fn serve_requests(
             starts.as_deref_mut(),
             catalog.as_deref_mut(),
         );
+        if catalog
+            .as_deref_mut()
+            .is_some_and(super::prompt_catalog::Scenario::take_hold)
+        {
+            continue;
+        }
         if !ready.load(Ordering::SeqCst) {
             assert_eq!(id, 1);
             assert!(String::from_utf8_lossy(&buf).contains("session_list"));

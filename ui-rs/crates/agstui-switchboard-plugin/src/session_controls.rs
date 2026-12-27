@@ -102,14 +102,20 @@ fn bar(active: &ActiveSession) -> Render {
     if count == 0 && active.unreadable_waiting.is_none() {
         return Render::Hide;
     }
-    let title = active
+    let common = active
         .waiting_prompts
         .first()
-        .and_then(|e| reason(e, active.queue_paused))
-        .map_or_else(
-            || format!("{count} waiting"),
-            |line| format!("{count} waiting · {line}"),
-        );
+        .and_then(|entry| reason(entry, active.queue_paused))
+        .filter(|why| {
+            active
+                .waiting_prompts
+                .iter()
+                .all(|entry| reason(entry, active.queue_paused).as_ref() == Some(why))
+        });
+    let title = common.as_ref().map_or_else(
+        || format!("{count} waiting"),
+        |why| format!("{count} waiting · {why}"),
+    );
     let title = if count == 0 {
         match active.unreadable_waiting.map(std::num::NonZeroU32::get) {
             Some(1) => "1 waiting prompt can't be read".into(),
@@ -128,7 +134,9 @@ fn bar(active: &ActiveSession) -> Render {
     }
     for entry in active.waiting_prompts.iter().take(2) {
         let mut line = preview(entry);
-        if let Some(why) = reason(entry, active.queue_paused) {
+        if common.is_none()
+            && let Some(why) = reason(entry, active.queue_paused)
+        {
             line.push_str(" · ");
             line.push_str(&why);
         }
@@ -151,7 +159,7 @@ fn bar(active: &ActiveSession) -> Render {
     .into_iter()
     .filter(|(name, _)| enabled(active, name))
     .map(|(name, label)| {
-        Node::text([Span::new(format!("{label}  ")).underline()])
+        Node::text([Span::new(label).underline(), Span::new("  ")])
             .on_click(Click::new(Action::command(name)))
     })
     .collect::<Vec<_>>();
@@ -477,3 +485,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         restore_pending_pull_backs(host, &handle);
     });
 }
+
+#[cfg(test)]
+#[path = "session_controls_test.rs"]
+mod tests;

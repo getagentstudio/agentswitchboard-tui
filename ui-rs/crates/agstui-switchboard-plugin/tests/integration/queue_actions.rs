@@ -144,7 +144,8 @@ fn restart_bar_and_pull_back_wait_for_confirmation_and_restore_only_once() {
         })
         .unwrap();
     assert!(
-        bar.contains("1 waiting · held: the Router was restarted")
+        bar.matches("held: the Router was restarted").count() == 1
+            && bar.contains("1 waiting · held: the Router was restarted")
             && bar.contains("draft")
             && !bar.contains("hidden"),
         "{bar}"

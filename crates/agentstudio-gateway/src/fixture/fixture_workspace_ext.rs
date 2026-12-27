@@ -347,16 +347,25 @@ impl FixtureWorkspaceExt {
                 limit,
             } => {
                 self.source.session_named(&target)?;
-                let mut results = FILES.into_iter().filter(|path| {
-                    kind != client::FileFilter::Directory
-                        && path
-                            .to_ascii_lowercase()
-                            .contains(&query.to_ascii_lowercase())
+                let query = query.to_ascii_lowercase();
+                let files = FILES
+                    .into_iter()
+                    .map(|path| (path, client::FileFilter::File));
+                let folders = ["src", "docs"]
+                    .into_iter()
+                    .map(|path| (path, client::FileFilter::Directory));
+                let mut results = folders.chain(files).filter(|(path, entry_kind)| {
+                    (kind == client::FileFilter::Any || kind == *entry_kind)
+                        && if query.is_empty() {
+                            !path.contains('/')
+                        } else {
+                            path.to_ascii_lowercase().contains(&query)
+                        }
                 });
                 let entries = results
                     .by_ref()
                     .take(usize::from(limit))
-                    .map(|path| json!({"path":path,"kind":"file"}))
+                    .map(|(path, entry_kind)| json!({"path":path,"kind":entry_kind}))
                     .collect::<Vec<_>>();
                 json!({"entries":entries,"truncated":results.next().is_some()})
             }

@@ -227,10 +227,10 @@ export class CommandDriver {
     }
   }
 
-  /** A notice lasts five seconds. An earlier one would cover the next state's picture. */
+  /** A notice lasts twelve seconds. An earlier one would cover the next state's picture. */
   private async noticesGone(): Promise<void> {
     const notice = /\u2503 .* x +\u2503/;
-    await until("notices to clear", () => (notice.test(this.screen().raw) ? undefined : true));
+    await until("notices to clear", () => (notice.test(this.screen().raw) ? undefined : true), 15_000);
   }
 
   /** Escape on a bare transcript arms the interrupt, so only a visible overlay gets one. */

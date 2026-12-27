@@ -10,7 +10,7 @@ const GATEWAY_MODEL_ID: &str = "gateway";
 
 // The composer needs the same model identity as projected assistant messages.
 // The gateway does not report upstream token limits or prices.
-fn gateway_model() -> Value {
+pub(crate) fn gateway_model() -> Value {
     json!({
         "id": GATEWAY_MODEL_ID, "modelID": GATEWAY_MODEL_ID, "providerID": SWITCHBOARD_ID,
         "name": "Gateway", "status": "active", "enabled": true,

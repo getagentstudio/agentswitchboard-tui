@@ -3,7 +3,7 @@
 use crate::{
     SwitchboardTransport,
     client_catalog::denied,
-    client_selection::{StartInput, program},
+    client_selection::{StartInput, mode_id, program},
     opencode_route_table::json_response,
     opencode_transport::Reply,
 };
@@ -180,18 +180,14 @@ impl SwitchboardTransport {
         folder: Option<String>,
         options: &StartOptions,
     ) -> Result<SessionCreateArguments, adapter_api::transport::Response> {
-        let (selected, mode) = input
-            .agent
-            .split_once('/')
-            .ok_or_else(|| denied("Choose an agent."))?;
-        if selected == "codex" {
-            return Err(denied(words::CODEX_START));
-        }
-        let agent = options
+        let (agent, mode) = options
             .agents
             .iter()
-            .find(|a| program(a.agent_program).0 == selected)
+            .find_map(|agent| {
+                mode_id(&input.agent, agent.agent_program, &agent.modes, None).map(|id| (agent, id))
+            })
             .ok_or_else(|| denied("Choose an agent."))?;
+        let selected = program(agent.agent_program).0;
         if input.model.provider_id.as_str() != selected {
             let name = options
                 .agents

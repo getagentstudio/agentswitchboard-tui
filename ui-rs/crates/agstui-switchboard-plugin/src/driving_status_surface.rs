@@ -384,7 +384,9 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 .active
                 .filter(|a| id.is_none_or(|id| *id == a.target.session_id));
             let Some(mut active) = active else {
-                return v2::Node::column(vec![]).visible(false);
+                return v2::Node::column(vec![])
+                    .with_id("switchboard.status")
+                    .visible(false);
             };
             // Only the panel presents side-chat progress. Keep the command book intact.
             active
@@ -394,7 +396,9 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 if active.running_turn_id.is_some() {
                     return status_line("Running".into());
                 }
-                return v2::Node::column(vec![]).visible(false);
+                return v2::Node::column(vec![])
+                    .with_id("switchboard.status")
+                    .visible(false);
             };
             let cols = if view.input.width > 0 {
                 view.input.width
@@ -420,6 +424,13 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                         }
                     },
                 );
+            if lifecycle == "Queued"
+                && (!active.waiting_prompts.is_empty() || active.unreadable_waiting.is_some())
+            {
+                return v2::Node::column(vec![])
+                    .with_id("switchboard.status")
+                    .visible(false);
+            }
             let count = active
                 .commands
                 .iter()
@@ -448,13 +459,15 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         Controls::read(&active, source.state()).actions()
     });
     let home = handle.clone();
-    setup.slot(Placement::append("home.footer"), move |_, _, _| match home
-        .state()
-        .snapshot()
-        .closed_relay_at_ms
-    {
-        Some(at) => Render::Show(Node::column(loss_rows(at, true))),
-        None => Render::Hide,
+    setup.slot(Placement::append("home.footer"), move |_, _, _| {
+        let screen = home.state().snapshot();
+        if let Some(at) = screen.closed_relay_at_ms {
+            Render::Show(Node::column(loss_rows(at, true)))
+        } else if let Some(label) = screen.start_location {
+            Render::Show(Node::text([Span::new(label)]))
+        } else {
+            Render::Hide
+        }
     });
     for (name, title) in COMMANDS {
         let handler = handle.clone();

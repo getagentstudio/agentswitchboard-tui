@@ -1,7 +1,7 @@
 //! Catalogs are scoped to the selected machine, workspace and active session.
 use crate::{
     SwitchboardTransport,
-    client_selection::{CatalogNotice, Home, HomeCatalog, program},
+    client_selection::{CatalogNotice, Home, HomeCatalog, agent_label, endpoint_program, program},
     opencode_route_table::json_response,
     session_folder::UNREPORTED_FOLDER,
 };
@@ -42,6 +42,29 @@ impl SwitchboardTransport {
             .name
             .clone()
     }
+    pub fn start_location(&self) -> String {
+        let Some(home) = self.home_context() else {
+            return "Choose a folder (F5)".into();
+        };
+        let folder = home.folder.or_else(|| {
+            let screen = self.lock();
+            let cache = screen.selection.home.as_ref()?;
+            if home.workspace.as_ref() != Some(&cache.workspace) || home.endpoint != cache.endpoint
+            {
+                return None;
+            }
+            cache.result.get()?.as_ref().ok()?.folders.first().cloned()
+        });
+        folder.map_or_else(
+            || "Choose a folder (F5)".into(),
+            |folder| {
+                let folder = agstui_projection::SanitizedText::sanitize(&folder);
+                let mac = agstui_projection::SanitizedText::sanitize(&home.label);
+                format!("{} on {}", folder.as_str(), mac.as_str())
+            },
+        )
+    }
+
     pub fn needs_workspace(&self) -> bool {
         self.home_context()
             .is_some_and(|home| home.workspace.is_none() && home.workspaces.len() > 1)
@@ -177,8 +200,8 @@ impl SwitchboardTransport {
         .await
     }
     pub(crate) fn invalidate_lists(&self) {
-        let directory = self
-            .lock()
+        let screen = self.lock();
+        let directory = screen
             .selection
             .current
             .as_ref()
@@ -187,7 +210,14 @@ impl SwitchboardTransport {
                     .clone()
                     .unwrap_or_else(|| "folder not known".into())
             })
-            .unwrap_or_else(|| UNREPORTED_FOLDER.into());
+            .unwrap_or_else(|| {
+                if screen.focused.is_none() {
+                    String::new()
+                } else {
+                    UNREPORTED_FOLDER.into()
+                }
+            });
+        drop(screen);
         for name in [
             "agent.updated",
             "provider.updated",
@@ -291,6 +321,9 @@ impl SwitchboardTransport {
                 None
             };
         screen.selection.folder = capabilities.working_directory.clone();
+        if let Some(attachment) = screen.attachment.as_mut().filter(|a| a.target == target) {
+            attachment.agent_name = program(capabilities.agent_program).1;
+        }
         screen.selection.current = Some((target, *capabilities));
         drop(screen);
         if notify {
@@ -310,12 +343,25 @@ impl SwitchboardTransport {
         {
             let screen = self.lock();
             if let Some(target) = &screen.focused {
-                let (_, caps) = screen
+                let mut lists = Lists::default();
+                let Some((_, caps)) = screen
                     .selection
                     .current
                     .as_ref()
-                    .filter(|(t, _)| t == target)?;
-                let mut lists = Lists::default();
+                    .filter(|(t, _)| t == target)
+                else {
+                    let agent = endpoint_program(&target.endpoint)?;
+                    lists.add(agent, &[], &[], &SessionChoices::default());
+                    let name = program(agent).1;
+                    if let Some(row) = lists.agents.first_mut() {
+                        row["id"] = name.into();
+                        row["name"] = name.into();
+                    }
+                    if let Some(provider) = lists.providers.first_mut() {
+                        provider["name"] = "".into();
+                    }
+                    return lists.response(path, directory);
+                };
                 lists.add(caps.agent_program, &caps.modes, &caps.models, &caps.current);
                 lists.skills=caps.skills.iter().map(|s|json!({"id":s.name,"name":s.name,"description":s.description,"path":format!("/{}",s.name),"content":""})).collect();
                 lists.commands = caps
@@ -395,6 +441,7 @@ impl SwitchboardTransport {
         };
         state.selection.catalog_notice = None;
         drop(state);
+        self.notify_change();
         for agent in &options.agents {
             lists.add(
                 agent.agent_program,
@@ -464,14 +511,34 @@ impl Lists {
                 .as_ref()
                 .filter(|m| models.iter().any(|offered| offered.id == **m))
                 .or_else(|| models.first().map(|m| &m.id));
-            self.agents.push(json!({"id":format!("{id}/{}",mode.id),"name":format!("{name} · {}",mode.name),"description":format!("{name} · {}",mode.name),"mode":"primary","hidden":false,"model":{"providerID":id,"id":model},"request":{"settings":{},"headers":{},"body":{}},"permissions":[]}));
+            let label = agent_label(agent, modes, &mode.id);
+            self.agents.push(json!({
+                "id":label,"name":label,"mode":"primary","hidden":false,
+                "model":{"providerID":id,"id":model},
+                "request":{"settings":{},"headers":{},"body":{}},"permissions":[]
+            }));
         }
     }
     fn response(self, path: &str, directory: &str) -> Option<Response> {
         let data = match path {
             "agent" => json!(self.agents),
             "provider" => json!(self.providers),
-            "model" => json!(self.models),
+            "model" => {
+                let mut models = self.models;
+                // Deprecated rows are excluded from the model picker. Historical
+                // answers still need their unknown model to resolve without an ID.
+                if !models.is_empty() {
+                    let mut unknown = crate::opencode_route_table::gateway_model();
+                    let fields = unknown.as_object_mut()?;
+                    fields.insert("id".into(), "unreported".into());
+                    fields.insert("modelID".into(), "unreported".into());
+                    fields.insert("name".into(), "".into());
+                    fields.insert("status".into(), "deprecated".into());
+                    fields.insert("enabled".into(), false.into());
+                    models.push(unknown);
+                }
+                json!(models)
+            }
             "model/default" => self.models.first().cloned().unwrap_or(Value::Null),
             "skill" => json!(self.skills),
             "command" => json!(self.commands),

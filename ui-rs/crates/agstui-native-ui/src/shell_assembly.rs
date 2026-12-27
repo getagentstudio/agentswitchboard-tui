@@ -34,9 +34,15 @@ fn mount_with_transport(
         .map_err(|_| StartupError::Shell)?;
     // OSC 7501 reports an unread result as `done` or `error` only under this experiment.
     let info = Info {
-        plugins: Some(vec![opencode_local::cli_config::Plugin::Name(
-            "-opencode.btw".to_owned(),
-        )]),
+        keybinds: Some(opencode_local::cli_config::Keybinds(
+            [("model.dialog.provider".to_owned(), false.into())]
+                .into_iter()
+                .collect(),
+        )),
+        plugins: Some(vec![
+            opencode_local::cli_config::Plugin::Name("-opencode.home.footer".to_owned()),
+            opencode_local::cli_config::Plugin::Name("-opencode.btw".to_owned()),
+        ]),
         // OpenCode's own default folds commands, diffs and plans into a count of tools.
         session: Some(Session {
             verbosity: Some(Verbosity::Medium),
@@ -174,6 +180,19 @@ fn install_form_exit(app: &App) -> Rc<std::cell::OnceCell<std::rc::Weak<Tui>>> {
     owner
 }
 
+/// The start folder belongs to the remote Mac. Keep Home's local
+/// location empty and show the actual destination in the footer slot.
+pub(super) fn home_location(tui: &Tui) {
+    if !matches!(&*tui.route(), Route::Home) {
+        return;
+    }
+    let mut location = opencode_tui::features::location::active(tui);
+    if !location.directory.is_empty() {
+        location.directory.clear();
+        opencode_tui::features::location::navigate_home(tui, Some(location));
+    }
+}
+
 pub(crate) fn run_shell(
     app: &App,
     transport: Arc<SwitchboardTransport>,
@@ -190,6 +209,9 @@ pub(crate) fn run_shell(
         let form_exit = install_form_exit(app);
         let tui = mount_switchboard_shell(app, transport.clone(), route)?;
         let _ = form_exit.set(tui.weak());
+        if home {
+            home_location(&tui);
+        }
         // Before the terminal starts: OpenTUI sends the kept report once it has the terminal.
         resume.sync(app, &tui.route());
         let owner = tui.weak();
@@ -265,6 +287,9 @@ pub(crate) fn run_shell(
             handle.clone(),
             resume.clone(),
         );
+        if !home {
+            crate::catalog_loading::load(&tui, transport.clone());
+        }
         desktop_actions::install(&tui, transport, clock, handle, resume);
         if home {
             let weak = tui.weak();
