@@ -217,9 +217,11 @@ pub(crate) fn watch_session_route(
         }
         // Closing a failed provisional tab briefly selects its neighbour.
         // Focusing it would replace Home's agent choices during an immediate retry.
-        if matches!(&*prior, Route::Session { id } if transport.is_starting(id.as_str()))
-            && transport.has_home_retry()
-            && crate::attachment_editor::returning_draft(&tui)
+        if let Route::Session { id } = &*prior
+            && ((transport.is_starting(id.as_str())
+                && transport.has_home_retry()
+                && crate::attachment_editor::returning_draft(&tui))
+                || transport.failed_start(id.as_str()))
         {
             let weak = tui.weak();
             tui.app.defer(move |_| {
@@ -233,7 +235,10 @@ pub(crate) fn watch_session_route(
         }
         // The store installs its provisional tab before the transport can
         // see the POST. Never focus that local alias on the gateway.
-        if tui.data.read(|state| state.is_creating(id)) || transport.is_starting(id.as_str()) {
+        if tui.data.read(|state| state.is_creating(id))
+            || transport.is_starting(id.as_str())
+            || transport.failed_start(id.as_str())
+        {
             return;
         }
         if !transport.with_driving_core(|core| {

@@ -52,6 +52,13 @@ pub(crate) struct StartAttempt {
     pub created: Option<SessionRef>,
 }
 
+// The tab can outlive the POST. A failed tab must still return Home,
+// but must no longer block a retry.
+pub(crate) enum ProvisionalTab {
+    Starting(String),
+    Failed(String),
+}
+
 #[derive(Default)]
 pub(crate) struct ClientSelection {
     pub files: crate::prompt_files::FileState,
@@ -64,7 +71,7 @@ pub(crate) struct ClientSelection {
     pub mode: Option<(SessionRef, String)>,
     pub attempt: Option<StartAttempt>,
     pub alias: Option<(String, SessionRef)>,
-    pub pending: Option<String>,
+    pub provisional: Option<ProvisionalTab>,
     pub home: Option<HomeCatalog>,
     pub catalog_notice: Option<CatalogNotice>,
 }
@@ -143,6 +150,12 @@ pub(crate) fn selection(caps: &SessionCapabilities) -> (String, Value) {
     )
 }
 impl ClientSelection {
+    pub fn pending_start(&self) -> Option<&str> {
+        match &self.provisional {
+            Some(ProvisionalTab::Starting(id)) => Some(id),
+            Some(ProvisionalTab::Failed(_)) | None => None,
+        }
+    }
     pub fn finish_start_for(&mut self, target: &SessionRef) {
         if self
             .attempt

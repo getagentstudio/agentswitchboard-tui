@@ -28,6 +28,8 @@ enum Order {
     Late,
     Queue,
     QueueCommand,
+    Retry,
+    Decline,
     Refused,
     Leave,
     Explicit,
@@ -90,6 +92,17 @@ impl StartPeer {
             }
             "session_create" => {
                 self.creates.push(args.clone());
+                if self.creates.len() == 1 {
+                    match self.order {
+                        Order::Retry => return Some(json!({"status":"notKnown"})),
+                        Order::Decline => {
+                            return Some(
+                                json!({"status":"refused","reason":"creatorNotAllowed","detail":"Refused"}),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
                 json!({"status":"created","target":{"endpoint":endpoint,"sessionId":SECOND},"centralSessionId":args["operationId"],"providerEndpoint":endpoint})
             }
             "session_attachment_begin" => {
@@ -446,3 +459,6 @@ cases! {
 
 #[path = "session_lists_test.rs"]
 mod session_lists;
+
+#[path = "start_retry_test.rs"]
+mod start_retry;

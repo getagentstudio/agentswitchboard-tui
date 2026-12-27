@@ -24,6 +24,7 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
         return;
     }
     let Some(text) = ui.textarea.borrow().as_ref().map(|area| area.text()) else {
+        ui.toasts.error(READ_FAILED);
         return;
     };
     if text.trim().is_empty() {
@@ -38,11 +39,21 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
     if let Some(folder) = source.start_folder() {
         at.directory = folder;
     }
-    let reads = SwitchboardTransport::read_home_choices(&ui.data, &at);
+    let reads = source
+        .home_is_current()
+        .then(|| SwitchboardTransport::read_home_choices(&ui.data, &at));
+    let waiting = reads.is_none();
+    let owner = source.clone();
+    let ready = async move {
+        match reads {
+            Some(reads) => reads.await,
+            None => owner.wait_for_home().await,
+        }
+    };
     let window = ui.weak();
     let source = source.clone();
     let hold = hold.clone();
-    ui.app.spawn(reads, move |_, complete| {
+    ui.app.spawn(ready, move |_, complete| {
         if !hold
             .pending
             .borrow()
@@ -53,19 +64,22 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
         }
         hold.pending.take();
         let Some(ui) = window.upgrade() else { return };
-        if !matches!(&*ui.route(), Route::Home)
-            || !source.home_is_current()
-            || ui.dialogs.is_open()
-            || !ui
-                .textarea
-                .borrow()
-                .as_ref()
-                .is_some_and(|area| area.text() == pending.text)
-            || pending
-                .target
-                .as_ref()
-                .is_some_and(|target| Some(target) != source.home_target().as_ref())
+        if !matches!(&*ui.route(), Route::Home) || ui.dialogs.is_open() {
+            return;
+        }
+        let Some(text) = ui.textarea.borrow().as_ref().map(|area| area.text()) else {
+            ui.toasts.error(READ_FAILED);
+            return;
+        };
+        if text != pending.text {
+            return;
+        }
+        if pending
+            .target
+            .as_ref()
+            .is_some_and(|target| Some(target) != source.home_target().as_ref())
         {
+            ui.toasts.error(READ_FAILED);
             return;
         }
         if !complete || source.catalog_notice().is_some() {
@@ -75,6 +89,11 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
                     .unwrap_or_else(|| READ_FAILED.into()),
             );
             source.retry_home_catalog();
+            return;
+        }
+        if waiting || !source.home_is_current() {
+            // Re-read Home's choices only after the old focus has released them.
+            enter(&ui, &source, &hold);
             return;
         }
         if let Some(folder) = source.start_folder()

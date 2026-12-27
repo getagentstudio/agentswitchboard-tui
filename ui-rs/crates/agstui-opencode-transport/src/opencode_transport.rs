@@ -39,7 +39,7 @@ pub(crate) struct Screen {
     /// Titles the user set here. A provider replaying its own title cannot replace them.
     pub manual_titles: HashMap<SessionRef, String>,
     pub archived: std::collections::HashSet<SessionRef>,
-    focus_sequence: u64,
+    pub(crate) focus_sequence: u64,
     pub(crate) pending_focus: Option<(String, u64)>,
 }
 
@@ -88,7 +88,7 @@ pub struct SwitchboardTransport {
     pub(crate) wide_footer: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) start_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) session_navigation: Arc<tokio::sync::Mutex<()>>,
-    focus_changed: Arc<Notify>,
+    pub(crate) focus_changed: Arc<Notify>,
     initial_workspace_filter: Option<String>,
     /// `--machine` with `--session`: the Mac that holds that one session ID.
     pub(crate) launch_directory: Option<String>,
@@ -202,16 +202,7 @@ impl SwitchboardTransport {
         // A tab mount can refresh the list while requesting focus. Resolve
         // the target only after the refresh has settled, never from stale data.
         let _request = self.session_navigation.lock().await;
-        if !Arc::ptr_eq(&self.screen, &navigation.screen)
-            || !self
-                .lock()
-                .pending_focus
-                .as_ref()
-                .is_some_and(|(target, seq)| target == id && *seq == navigation.sequence)
-        {
-            return false;
-        }
-        self.focus(id).await.is_ok()
+        self.focus(id, &navigation).await.is_ok()
     }
 
     pub(crate) async fn wait_for_focus(&self, id: &str) {
@@ -488,11 +479,21 @@ impl SwitchboardTransport {
         self.lock().listed_info(session)
     }
 
-    async fn focus(&self, id: &str) -> Reply {
+    async fn focus(&self, id: &str, navigation: &FocusNavigation) -> Reply {
         let (target, session) = self.listed(id)?;
         const MAX_FOCUS_CATCHUP: usize = 3;
         let mut effect = {
             let mut state = self.lock();
+            // Home can take over while this request waits for the navigation lock.
+            if !Arc::ptr_eq(&self.screen, &navigation.screen)
+                || state.focus_sequence != navigation.sequence
+                || !state
+                    .pending_focus
+                    .as_ref()
+                    .is_some_and(|(target, seq)| target == id && *seq == navigation.sequence)
+            {
+                return Err(refusal(409, "focus unavailable"));
+            }
             // Reopening an accepted session must not hide its approvals.
             if state.focused.as_ref() == Some(&target)
                 && state.core.active_focus() == Some(&target)

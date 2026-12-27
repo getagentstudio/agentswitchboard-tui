@@ -3,7 +3,7 @@
 use crate::{
     SwitchboardTransport,
     client_catalog::denied,
-    client_selection::{StartAttempt, StartInput, mode_id, program},
+    client_selection::{ProvisionalTab, StartAttempt, StartInput, mode_id, program},
     opencode_route_table::json_response,
     opencode_transport::{FocusNavigation, Reply},
 };
@@ -23,9 +23,14 @@ struct FolderChoice {
     folder: Option<String>,
 }
 impl SwitchboardTransport {
+    // A refused start has no retry operation, but its provisional tab
+    // can still close after the POST returned.
+    pub fn failed_start(&self, id: &str) -> bool {
+        matches!(&self.lock().selection.provisional, Some(ProvisionalTab::Failed(alias)) if alias == id)
+    }
     pub fn is_starting(&self, id: &str) -> bool {
         let screen = self.lock();
-        screen.selection.pending.as_deref() == Some(id)
+        screen.selection.pending_start() == Some(id)
             || screen
                 .selection
                 .alias
@@ -34,7 +39,7 @@ impl SwitchboardTransport {
     }
     pub fn real_id(&self, id: &str) -> Option<String> {
         let state = self.lock();
-        if state.selection.pending.as_deref() == Some(id)
+        if state.selection.pending_start() == Some(id)
             || (id.starts_with("ses_")
                 && id.len() == 30
                 && state
@@ -68,7 +73,7 @@ impl SwitchboardTransport {
 
     pub fn abandon_home_draft(&self) {
         let mut state = self.lock();
-        if state.focused.is_some() || state.selection.pending.is_some() {
+        if state.focused.is_some() || state.selection.pending_start().is_some() {
             return;
         }
         if let Some(start) = state
@@ -161,9 +166,11 @@ impl SwitchboardTransport {
             return Err(denied("Invalid session ID."));
         }
         let _guard = self.start_lock.lock().await;
-        self.lock().selection.pending = Some(input.id.clone());
+        self.lock().selection.provisional = Some(ProvisionalTab::Starting(input.id.clone()));
         let result = self.begin_start(&input).await;
-        self.lock().selection.pending = None;
+        self.lock().selection.provisional =
+            result.is_err().then_some(ProvisionalTab::Failed(input.id));
+        self.focus_changed.notify_waiters();
         self.notify_change();
         result
     }

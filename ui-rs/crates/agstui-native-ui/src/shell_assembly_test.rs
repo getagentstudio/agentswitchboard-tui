@@ -215,9 +215,16 @@ mod home_lists;
 #[path = "side_chat_shell_test.rs"]
 mod side_chat_shell;
 
+type ReplyGate = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 #[derive(Default, Debug)]
 struct TabCalls {
     home: Option<home_lists::StartPeer>,
+    hold_create: Option<ReplyGate>,
+    hold_focus: Option<ReplyGate>,
     no_approvals: bool,
     actions: Vec<serde_json::Value>,
     focus: Vec<String>,
@@ -321,7 +328,20 @@ async fn serve_tabs(mut relay: tokio::io::DuplexStream, calls: Arc<std::sync::Mu
             continue;
         };
         requests.remove(&id);
-        let reply = tab_response(&rpc, &mut calls.lock().unwrap());
+        let (reply, paused) = {
+            let mut calls = calls.lock().unwrap();
+            let reply = tab_response(&rpc, &mut calls);
+            let paused = match rpc["params"]["name"].as_str() {
+                Some("session_create") => calls.hold_create.take(),
+                Some("session_focus") => calls.hold_focus.take(),
+                _ => None,
+            };
+            (reply, paused)
+        };
+        if let Some((started, resume)) = paused {
+            let _ = started.send(());
+            let _ = resume.await;
+        }
         let mut frame = id.to_le_bytes().to_vec();
         frame.push(2);
         frame.extend(u32::try_from(reply.len()).unwrap().to_le_bytes());

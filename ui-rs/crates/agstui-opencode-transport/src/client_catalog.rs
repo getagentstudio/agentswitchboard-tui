@@ -53,11 +53,25 @@ impl SwitchboardTransport {
             self.invalidate_lists();
         }
     }
+    // Keep the focus guard alive until its owner finishes. Subscribe before
+    // checking so completion between the check and await cannot be lost.
+    pub async fn wait_for_home(&self) -> bool {
+        loop {
+            let changed = self.focus_changed.notified();
+            {
+                let screen = self.lock();
+                if screen.pending_focus.is_none() && screen.selection.pending_start().is_none() {
+                    return screen.focused.is_none();
+                }
+            }
+            changed.await;
+        }
+    }
     pub fn home_is_current(&self) -> bool {
         let screen = self.lock();
         screen.focused.is_none()
             && screen.pending_focus.is_none()
-            && screen.selection.pending.is_none()
+            && screen.selection.pending_start().is_none()
     }
     pub fn start_folder(&self) -> Option<String> {
         let home = self.home_context()?;
@@ -293,7 +307,15 @@ impl SwitchboardTransport {
     }
     pub fn show_home(&self) {
         let mut state = self.lock();
+        state.focus_sequence = state.focus_sequence.wrapping_add(1);
         self.detach_locked(&mut state);
+        // A focus RPC has a core target before it has an attached session.
+        // Retire it too, so its reply cannot overwrite Home's destination.
+        if let Some(target) = state.core.active_focus().cloned() {
+            state
+                .core
+                .apply(agstui_driving_core::DriveEvent::SessionDetached { target });
+        }
         state.selection.home = None;
         state.selection.current = None;
         state.selection.catalog_notice = None;
