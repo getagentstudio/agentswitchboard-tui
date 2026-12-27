@@ -56,6 +56,8 @@ pub(crate) struct StartAttempt {
 // but must no longer block a retry.
 pub(crate) enum ProvisionalTab {
     Starting(String),
+    // Home returned while the POST was still in flight.
+    Returning(String),
     Failed(String),
 }
 
@@ -150,9 +152,17 @@ pub(crate) fn selection(caps: &SessionCapabilities) -> (String, Value) {
     )
 }
 impl ClientSelection {
+    pub fn leave_provisional_tab(&mut self) {
+        self.provisional = match self.provisional.take() {
+            Some(ProvisionalTab::Starting(id) | ProvisionalTab::Returning(id)) => {
+                Some(ProvisionalTab::Returning(id))
+            }
+            Some(ProvisionalTab::Failed(_)) | None => None,
+        };
+    }
     pub fn pending_start(&self) -> Option<&str> {
         match &self.provisional {
-            Some(ProvisionalTab::Starting(id)) => Some(id),
+            Some(ProvisionalTab::Starting(id) | ProvisionalTab::Returning(id)) => Some(id),
             Some(ProvisionalTab::Failed(_)) | None => None,
         }
     }

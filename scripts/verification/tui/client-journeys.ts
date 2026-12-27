@@ -3,6 +3,8 @@
 import { attachmentCaptions, attachmentJourneys } from "./attachment-journeys.ts";
 import { fixtureOf, numberedHistory } from "./closure-fixtures.ts";
 import { adopted, type Scenario } from "./journey-case-recorder.ts";
+import { noticeText } from "./interface-words.ts";
+import type { JourneyRig, NativeScreen } from "./native-journey-rig.ts";
 import { primaryTitle, twoSessions } from "./stage1-journeys.ts";
 
 const grids = ["48x24", "80x30", "120x36"] as const;
@@ -32,6 +34,60 @@ const actions = {
 };
 const baseCaptions = Object.entries(actions);
 export const clientCaptions = [...baseCaptions, ...attachmentCaptions];
+// Observe every PTY update so that a warning cleared on the next redraw
+// fails the journey just like one still present when Home settles.
+export async function openHomeWithoutNotice(
+  screen: Pick<NativeScreen, "raw" | "type" | "send" | "gone" | "visible" | "settle"> & {
+    pty: Pick<NativeScreen["pty"], "onOutput">;
+  },
+): Promise<void> {
+  const prior = screen.pty.onOutput;
+  let notice: string | undefined;
+  const inspect = (raw: string) => {
+    notice ??= noticeText(raw.split("\n"))[0];
+  };
+  screen.pty.onOutput = (at) => {
+    prior?.(at);
+    inspect(screen.raw());
+  };
+  try {
+    await screen.type("/new");
+    screen.send("Enter");
+    await screen.gone("home", "Message #20");
+    inspect(await screen.visible("home-agent", "on another Mac", "Claude · Code"));
+    inspect(await screen.settle("new-session"));
+    adopted(notice === undefined, `/new showed a notice: ${notice}`);
+  } finally {
+    screen.pty.onOutput = prior;
+  }
+}
+
+// Suspend only this scenario's fixture gateway. Home cannot finish its
+// fresh list reads until the wait line and the retained draft are captured.
+async function captureWaiting(
+  rig: JourneyRig,
+  screen: NativeScreen,
+  grid: typeof grids[number],
+  text: string,
+): Promise<void> {
+  const gateway = rig.gateway;
+  if (!gateway) throw new Error("Missing fixture gateway");
+  gateway.kill("SIGSTOP");
+  try {
+    screen.send("C-x", "n");
+    await screen.gone("home", "Message #20");
+    await screen.type(text);
+    screen.send("Enter");
+    const line = grid === "48x24" ? "Waiting for another Mac …" : "Waiting for another Mac. Your prompt goes out then.";
+    await screen.visible("waiting", line, text);
+    const raw = await screen.settle("start-waiting");
+    adopted(raw.includes(line) && raw.includes(text), "held prompt or waiting line disappeared");
+    await rig.capture(screen, "start-waiting", true);
+  } finally {
+    gateway.kill("SIGCONT");
+  }
+}
+
 function scenario(state: string, outcome: string, grid: typeof grids[number]): Scenario {
   const id = `${state.startsWith("mention-") ? "C3" : "C2"}.${state}.${grid}`;
   const clientScenario = new Map([
@@ -88,7 +144,10 @@ function scenario(state: string, outcome: string, grid: typeof grids[number]): S
         }
         await screen.pickSession(primaryTitle);
         await screen.visible("loaded","Message #20");
-        if (state.startsWith("home-") || state.startsWith("start-")) {
+        if (state === "home-agents") {
+          await screen.visible("session-agent", "Claude · Code");
+          await openHomeWithoutNotice(screen);
+        } else if (state !== "start-retry" && (state.startsWith("home-") || state.startsWith("start-"))) {
           screen.send("C-x","n");
           await screen.gone("home","Message #20");
         }
@@ -120,7 +179,8 @@ function scenario(state: string, outcome: string, grid: typeof grids[number]): S
         }
         if (state.startsWith("start-")) {
           const text = "first client prompt";
-          await submit(text);
+          if (state === "start-retry") await captureWaiting(rig, screen, grid, text);
+          else await submit(text);
           if (state === "start-refused") {
             await screen.visible("refused","Only an owner",text);
             adopted(!rig.gatewayLog().slice(offset).includes("action=autoPrompt"),"a refused start sent a prompt");

@@ -220,7 +220,7 @@ pub(crate) fn watch_session_route(
             && ((transport.is_starting(id.as_str())
                 && transport.has_home_retry()
                 && crate::attachment_editor::returning_draft(&tui))
-                || transport.failed_start(id.as_str()))
+                || transport.take_failed_start(id.as_str()))
         {
             let weak = tui.weak();
             tui.app.defer(move |_| {

@@ -1,5 +1,9 @@
 use super::*;
 pub(super) fn home_journey(catalog: Catalog, order: Order) {
+    exercise(catalog, order, None)
+}
+
+fn exercise(catalog: Catalog, order: Order, opening: Option<&'static [&'static str]>) {
     let reason = match catalog {
         Catalog::Refused => "Only the owner",
         Catalog::Older => "is older",
@@ -54,6 +58,13 @@ pub(super) fn home_journey(catalog: Catalog, order: Order) {
                 let tui = window.upgrade().unwrap();
                 let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
                 let home = matches!(&*tui.route(), opencode_tui::Route::Home);
+                if opening.is_some() && phase == 2 && home {
+                    assert!(
+                        tui.toasts.current().is_none(),
+                        "opening Home displayed {:?}",
+                        tui.toasts.current().map(|toast| toast.message)
+                    );
+                }
                 let send = &["c", "h", "e", "c", "k", "enter"];
                 let keys: &[&str] = match phase {
                     0 if screen.contains("Native test") && no_choices => &["escape"],
@@ -77,7 +88,11 @@ pub(super) fn home_journey(catalog: Catalog, order: Order) {
                         });
                         return;
                     }
-                    1 if screen.contains("Native transcript") => &["ctrl+x", "n"],
+                    1 if screen.contains("Native transcript")
+                        && (opening.is_none() || screen.contains("Claude · Code")) =>
+                    {
+                        opening.unwrap_or(&["ctrl+x", "n"])
+                    }
                     2 if no_choices && screen.contains(reason) => {
                         tui.toasts.dismiss();
                         send
@@ -145,4 +160,25 @@ pub(super) fn home_journey(catalog: Catalog, order: Order) {
     } else {
         assert!(sent.is_empty());
     }
+}
+
+#[test]
+fn slash_new_has_no_agent_notice() {
+    exercise(
+        Catalog::Create,
+        Order::KeysFirst,
+        Some(&["/", "n", "e", "w", "enter"]),
+    );
+}
+#[test]
+fn slash_clear_has_no_agent_notice() {
+    exercise(
+        Catalog::Create,
+        Order::KeysFirst,
+        Some(&["/", "c", "l", "e", "a", "r", "enter"]),
+    );
+}
+#[test]
+fn shortcut_has_no_agent_notice() {
+    exercise(Catalog::Create, Order::KeysFirst, Some(&["ctrl+x", "n"]));
 }

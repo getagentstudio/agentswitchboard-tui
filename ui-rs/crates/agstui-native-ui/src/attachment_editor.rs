@@ -141,6 +141,9 @@ pub(super) fn install(
         let Some(ui) = window.get().and_then(Weak::upgrade) else {
             return;
         };
+        if ui.dialogs.is_open() {
+            return;
+        }
         if key.matches("escape") && handle.state().end_prompt_wait(None) {
             if draft(&ui).is_some_and(|text| text.contains("[Image ") || text.contains("[PDF "))
                 || sender.file_line().is_some()
@@ -156,7 +159,7 @@ pub(super) fn install(
             cx.stop_propagation();
             return;
         }
-        if ui.dialogs.is_open() || ui.keymap.mode() != "base" {
+        if ui.keymap.mode() != "base" {
             return;
         }
         if key.matches("f4") && sender.file_line().is_some() && !sender.uploading() {

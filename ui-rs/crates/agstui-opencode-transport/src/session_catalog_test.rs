@@ -65,3 +65,14 @@ async fn the_focused_listing_names_the_mac_of_a_duplicated_id() {
     assert_eq!(t.session_machine("ses_demo").as_deref(), Some(HOME_MAC));
     assert_eq!(t.session_machine("ses_unknown"), None);
 }
+
+#[tokio::test]
+async fn composer_waits_for_a_listing_in_progress() {
+    let (transport, _) = setup_with_backend(Backend::default());
+    crate::opencode_transport::tests::open(&transport).await;
+    let navigation = transport.session_navigation.lock().await;
+    let mut info = std::pin::pin!(transport.settled_focused_info("ses_demo"));
+    assert!(futures_util::poll!(&mut info).is_pending());
+    drop(navigation);
+    assert_eq!(info.await.unwrap().id.as_str(), "ses_demo");
+}

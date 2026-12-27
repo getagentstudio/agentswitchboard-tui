@@ -26,6 +26,7 @@ const expected = new Map<string, string>([
 ]);
 for (const [key,caption] of clientCaptions) expected.set(key,caption);
 expected.set("workspace-choice","Open F5. The list lets you select the workspace.");
+expected.set("start-waiting","Enter holds the first prompt while the Mac answers. Escape keeps the draft.");
 expected.set("start-unknown","Lose the first reply. Enter asks again with the same operation.");
 const captions = [
   "Open side chat. The question field is empty.", "Ask a question. The answer is pending.",

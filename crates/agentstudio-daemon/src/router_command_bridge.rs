@@ -396,6 +396,12 @@ impl RouterReadBridge {
                     biased;
                     _ = stop.changed() => {
                         progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending.remove(&command);
+                        // The append may already be stored. End the call before
+                        // releasing the repeated begin, without claiming refusal.
+                        answers(DaemonCommand::AnswerCommand {
+                            command,
+                            outcome: CommandWireOutcome::Unavailable,
+                        });
                         return;
                     }
                     result = request => result,

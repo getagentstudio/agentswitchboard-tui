@@ -42,6 +42,24 @@ async fn repeated_choices_cost_no_call_and_a_mode_and_effort_change_cost_one() {
     assert!(backend.commands.lock().unwrap().is_empty());
 }
 #[tokio::test]
+async fn home_forgets_a_failed_tab_without_abandoning_the_operation() {
+    let (t, backend) = setup_with_backend(driver());
+    open(&t).await;
+    t.show_home();
+    for alias in ["first-alias", "second-alias"] {
+        let body =
+            json!({"id":alias,"agent":"Claude · Code","model":{"providerID":"claude","id":"a"}});
+        assert_eq!(send(&t, "session", Some(body)).await.status, 400);
+        assert!(t.failed_start(alias));
+        t.show_home();
+        assert!(!t.failed_start(alias));
+        assert!(t.has_home_retry());
+    }
+    let starts = backend.starts.lock().unwrap();
+    assert_eq!(starts[0].operation_id, starts[1].operation_id);
+}
+
+#[tokio::test]
 async fn creation_reuses_only_the_same_unsettled_operation() {
     let (t, backend) = setup_with_backend(driver());
     open(&t).await;

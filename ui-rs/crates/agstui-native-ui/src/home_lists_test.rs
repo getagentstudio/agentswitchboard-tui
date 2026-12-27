@@ -24,6 +24,8 @@ const MODELS: u8 = 2;
 const BOTH: u8 = AGENTS | MODELS;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Order {
+    CarryAgent,
+    MissingAgent,
     OtherMac,
     OtherWorkspace,
     Agents,
@@ -85,8 +87,14 @@ impl StartPeer {
                         },
                     )
                 };
-                json!({"agentProgram":agent,"state":"loaded","workingDirectory":"/demo","current":{"model":model},
-                    "models":[{"id":model,"name":model,"efforts":[]}],"modes":[],"skills":[],"commands":[],
+                let mut current = json!({"model":model});
+                let mut modes = json!([]);
+                if !first && matches!(self.order, Order::CarryAgent | Order::MissingAgent) {
+                    current["mode"] = "plan".into();
+                    modes = json!([{"id":"plan","name":"Plan"}]);
+                }
+                json!({"agentProgram":agent,"state":"loaded","workingDirectory":"/demo","current":current,
+                    "models":[{"id":model,"name":model,"efforts":[]}],"modes":modes,"skills":[],"commands":[],
                     "attachments":{"mediaTypes":["image/png"],"maxBytes":100,"maxCount":5,"measured":true},
                     "can":{"changeSettings":{"yes":true},"attach":{"yes":true},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}})
             }
@@ -96,6 +104,10 @@ impl StartPeer {
                     json!({"agentProgram":"claude","endpoint":endpoint,"modes":[],
                     "models":[{"id":"sonnet","name":"Sonnet","efforts":[]},{"id":"opus","name":"Opus","efforts":[]},{"id":"previous","name":"Previous","efforts":[]}],"catalogue":"lastSeen"}),
                 ];
+                if self.order == Order::CarryAgent {
+                    agents[0]["modes"] =
+                        json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"}]);
+                }
                 if self.order == Order::Mismatch {
                     agents.push(json!({"agentProgram":"cursor","endpoint":endpoint,"modes":[],"models":[{"id":"cursor-pick","name":"Cursor pick","efforts":[]}],"catalogue":"lastSeen"}));
                 }
@@ -262,6 +274,20 @@ fn exercise(order: Order, early: bool) {
                 .agent()
                 .is_some_and(|a| a.id.as_str() == "Claude · Auto");
             let models = ui.local.models(|ms| ms.iter().any(|m| m.id == "opus"));
+            if phase == 1
+                && home
+                && arrived.get() == BOTH
+                && early
+                && matches!(order, Order::Agents | Order::Models)
+            {
+                // The first usable answer must belong to the folder on screen,
+                // even while the peer is holding the other list.
+                assert_eq!(
+                    opencode_tui::features::location::active(&ui).directory,
+                    "/demo",
+                    "{order:?}: wrong Home folder during partial load"
+                );
+            }
             match phase {
                 0 if screen.contains("Transcript ses_one")
                     && ui.local.current().is_some_and(|m| m.model_id == "previous") =>

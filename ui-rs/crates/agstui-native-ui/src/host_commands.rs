@@ -22,7 +22,7 @@ pub(super) fn replace(ui: &Tui, action: Command<u32>) -> Command<u32> {
 
 // OpenCode's clear::new_location is private. Resolve its location before
 // closing the tab, then restore the agent without copying the old model.
-pub(super) fn new_session(ui: &Tui, close: bool) {
+pub(super) fn new_session(ui: &Tui, close: bool, folder: Option<String>) -> Option<String> {
     let agent = ui.local.agent();
     let mut launch = ui.data.read(|state| state.default_location().clone());
     launch.workspace_id = None;
@@ -33,20 +33,26 @@ pub(super) fn new_session(ui: &Tui, close: bool) {
             .or_else(|| location::current(ui)),
         _ => None,
     };
-    let at = current
+    let mut at = current
         .filter(|here| {
             ui.config().new_location == opencode_local::cli_config::NewLocation::Inherit
                 && Some(here) != location::error(ui).as_ref()
         })
         .unwrap_or(launch);
+    // Use the already resolved Home directory before the first catalog
+    // request. Otherwise the two lists can arrive under a different key
+    // while the composer is still mounted at the launch placeholder.
+    if at.directory == agstui_opencode_transport::UNREPORTED_FOLDER
+        && let Some(folder) = folder
+    {
+        at.directory = folder;
+    }
     if close {
         opencode_tui::tabs::close(ui, None);
     }
     location::navigate_home(ui, Some(at));
-    if let Some(agent) = agent {
-        ui.local.set_agent(agent.id.as_str());
-    }
     ui.dialogs.clear();
+    agent.map(|agent| agent.id.0)
 }
 
 // A plugin command binding adds an untitled command of the same name.

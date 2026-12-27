@@ -326,7 +326,8 @@ fn run_with_adapter(
         let _form_navigation = bind_form_navigation(&tui);
         let _bare_side_chat = bind_bare_side_chat(&tui);
         let _home_submit = crate::home_submit::install(&tui, transport.clone(), handle.clone());
-        let _home_pickers = crate::catalog_loading::home_pickers(&tui, transport.clone());
+        let _home_pickers =
+            crate::catalog_loading::home_pickers(&tui, transport.clone(), handle.clone());
         let _effort = crate::selection_recovery::keep_effort(&tui, transport.clone());
         let _route = desktop_actions::watch_session_route(
             &tui,

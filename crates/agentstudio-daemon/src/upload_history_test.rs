@@ -152,7 +152,14 @@ impl Upload {
                 if action == 6 {
                     self.stored += 1;
                 }
-                self.resume().await;
+                let (begin, answer) = self.begin().await;
+                let staging = self.staging();
+                answer.send(StubAnswer::Content(staging.clone())).unwrap();
+                assert_eq!(
+                    self.host.next_answer().await,
+                    (id, CommandWireOutcome::Unavailable)
+                );
+                assert_eq!(self.host.next_answer().await, (begin, answered(&staging)));
                 assert!(
                     task.is_finished(),
                     "the slow append still owns its HTTP connection"
@@ -185,6 +192,40 @@ async fn repeated_begin_ends_slow_http_append() {
     let mut upload = Upload::open().await;
     upload.resume().await;
     upload.step(5).await;
+}
+
+#[tokio::test]
+async fn closing_a_stage_answers_the_displaced_append_too() {
+    for kind in [CommandCallKind::StageCancel, CommandCallKind::StageFinalize] {
+        let mut upload = Upload::open().await;
+        upload.resume().await;
+        let (old, reply) = upload.append().await;
+        reply.send(StubAnswer::Hold).unwrap();
+        let close = upload.command();
+        let request = call(kind, r#"{"stageId":"stage-1"}"#);
+        assert_eq!(
+            upload
+                .host
+                .bridge
+                .call_command_on(close, &request, Some(&ticket())),
+            CommandAnswer::Later
+        );
+        let _ = upload.router.seen.recv().await.unwrap();
+        let answer = upload.replies.recv().await.unwrap();
+        answer.send(StubAnswer::Content("{}".into())).unwrap();
+        let mut pair = [
+            upload.host.next_answer().await,
+            upload.host.next_answer().await,
+        ];
+        pair.sort_by_key(|(id, _)| id.request.0);
+        assert_eq!(
+            pair,
+            [
+                (old, CommandWireOutcome::Unavailable),
+                (close, answered("{}"))
+            ]
+        );
+    }
 }
 
 #[test]

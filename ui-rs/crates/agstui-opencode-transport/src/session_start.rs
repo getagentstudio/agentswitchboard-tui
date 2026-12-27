@@ -28,6 +28,14 @@ impl SwitchboardTransport {
     pub fn failed_start(&self, id: &str) -> bool {
         matches!(&self.lock().selection.provisional, Some(ProvisionalTab::Failed(alias)) if alias == id)
     }
+    pub fn take_failed_start(&self, id: &str) -> bool {
+        self.lock()
+            .selection
+            .provisional
+            .take_if(|tab| matches!(tab, ProvisionalTab::Failed(alias) if alias==id))
+            .is_some()
+    }
+
     pub fn is_starting(&self, id: &str) -> bool {
         let screen = self.lock();
         screen.selection.pending_start() == Some(id)
@@ -133,6 +141,7 @@ impl SwitchboardTransport {
                 state.selection.catalog_notice = None;
                 drop(state);
                 self.invalidate_lists();
+                self.notify_change();
                 return Ok(json_response(200, json!({"saved":true})));
             }
             Some(input.workspace)
@@ -168,8 +177,15 @@ impl SwitchboardTransport {
         let _guard = self.start_lock.lock().await;
         self.lock().selection.provisional = Some(ProvisionalTab::Starting(input.id.clone()));
         let result = self.begin_start(&input).await;
-        self.lock().selection.provisional =
-            result.is_err().then_some(ProvisionalTab::Failed(input.id));
+        {
+            let mut state = self.lock();
+            let still_open = matches!(
+                state.selection.provisional,
+                Some(ProvisionalTab::Starting(_))
+            );
+            state.selection.provisional =
+                (still_open && result.is_err()).then_some(ProvisionalTab::Failed(input.id));
+        }
         self.focus_changed.notify_waiters();
         self.notify_change();
         result

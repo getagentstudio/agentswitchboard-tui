@@ -73,6 +73,15 @@ impl SwitchboardTransport {
             && screen.pending_focus.is_none()
             && screen.selection.pending_start().is_none()
     }
+    pub fn home_offers_agent(&self, label: &str) -> Option<bool> {
+        let state = self.lock();
+        let home = state.selection.home.as_ref()?;
+        let options = home.result.get()?.as_ref().ok()?;
+        Some(options.agents.iter().any(|agent| {
+            crate::client_selection::mode_id(label, agent.agent_program, &agent.modes, None)
+                .is_some()
+        }))
+    }
     pub fn start_folder(&self) -> Option<String> {
         let home = self.home_context()?;
         home.folder.or_else(|| {
@@ -336,6 +345,7 @@ impl SwitchboardTransport {
     }
     pub fn show_home(&self) {
         let mut state = self.lock();
+        state.selection.leave_provisional_tab();
         state.focus_sequence = state.focus_sequence.wrapping_add(1);
         self.detach_locked(&mut state);
         // A focus RPC has a core target before it has an attached session.

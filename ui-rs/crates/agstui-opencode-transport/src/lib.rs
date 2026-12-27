@@ -59,6 +59,7 @@ mod route_backend;
 #[path = "scripted_pages_test.rs"]
 mod scripted_pages;
 
+pub use agstui_projection::router_reason_words::DISCONNECTED;
 pub use attachment_upload::UPLOAD_CANCELLED;
 pub use client_catalog::READ_FAILED;
 pub use client_selection::HomeTarget;

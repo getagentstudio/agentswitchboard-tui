@@ -23,6 +23,7 @@ import {
   type ScenarioResult,
 } from "./journey-case-recorder.ts";
 import { linkBanner, verifyReconnectedHistory } from "./stage1-journeys.ts";
+import { openHomeWithoutNotice } from "./client-journeys.ts";
 import { selectScenarios } from "./verify-stage1-and-paging-wterm.ts";
 
 const scenario = (...cases: ScenarioResult["cases"]): ScenarioResult => ({
@@ -196,4 +197,28 @@ test("reconnect checks the settled transcript and still rejects every stale resu
   await expect(check(replacement + "\nMessage #53")).rejects.toThrow("old rows or banner remain");
   await expect(check(replacement + "\n" + linkBanner)).rejects.toThrow("old rows or banner remain");
   await expect(check("")).rejects.toThrow("replacement history disappeared");
+});
+
+test("/new catches even a transient notice and restores the output listener", async () => {
+  const prior = () => {};
+  const pty: { onOutput?: (at: number) => void } = { onOutput: prior };
+  let frame = "";
+  const check = (during: string) => openHomeWithoutNotice({
+    pty,
+    raw: () => frame,
+    async type(text) { expect(text).toBe("/new"); },
+    send(...keys) {
+      expect(keys).toEqual(["Enter"]);
+      frame = during;
+      pty.onOutput?.(1);
+      frame = "New session";
+      pty.onOutput?.(2);
+    },
+    async gone() { return frame; },
+    async visible() { return "on another Mac · Claude · Code"; },
+    async settle() { return frame; },
+  });
+  await check("New session");
+  await expect(check("┃  Agent not found: Claude · Code  x  ┃")).rejects.toThrow("notice");
+  expect(pty.onOutput).toBe(prior);
 });

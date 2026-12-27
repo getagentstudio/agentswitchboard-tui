@@ -1,7 +1,9 @@
 //! Real command lists, holds and replay against the delayed adapter.
 use super::*;
 use opencode_tui::Tui;
-use opentui::keymap::{CommandQuery, Visibility};
+#[path = "host_commands_test.rs"]
+mod host_commands;
+use host_commands::check_commands;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Case {
@@ -14,83 +16,39 @@ enum Case {
     Edit,
     Escape,
     SessionEscape,
+    Escape48,
+    Escape80,
+    HomeDialog,
+    SessionDialog,
+    Picker,
+    LostRelay,
+    ChangeOnly,
+    MacOnly,
+    WorkspaceOnly,
+    LateAgent,
+    MissingAgent,
     Folder,
     Workspace,
     Mac,
 }
 
-// Active contains the host declarations even when a desktop layer hides them.
-// Registered plugin-only additions need no exception. The shell intentionally
-// disables built-in /btw (Switchboard supplies it) and the stock Home footer
-// before mount. No mounted host command may disappear.
-fn check_commands(ui: &Tui) {
-    let engine = ui.keymap.keymap();
-    let active = engine.commands(&CommandQuery::visibility(Visibility::Active));
-    let visible = engine.commands(&CommandQuery::default());
-    let views = ui.keymap.commands();
-    let mut missing = Vec::new();
-    let overrides = [
-        "model.list",
-        "agent.list",
-        "variant.list",
-        "session.new",
-        "session.clear",
-        "session.copy.id",
-        "prompt.submit",
-        "prompt.queue",
-        "prompt.skills",
-        "variant.cycle",
-        "session.undo",
-    ];
-    for host in active.iter().filter(|cmd| cmd.data.is_some()) {
-        let Some(current) = visible.iter().find(|cmd| cmd.name == host.name) else {
-            panic!("missing {}", host.name)
-        };
-        if current.data.is_none()
-            // Plugin Bind::command adds a second, untitled dispatch hook.
-            // Compare the titled host declaration, including its slash data.
-            || (host.title.is_some() && overrides.contains(&host.name.as_str())
-                && !Rc::ptr_eq(host.data.as_ref().unwrap(), current.data.as_ref().unwrap()))
-        {
-            missing.push(host.name.clone());
-        }
-    }
-    assert!(
-        missing.is_empty(),
-        "lost host declarations (including palette/slash): {missing:?}"
-    );
-    for (id, title, slash) in [
-        ("session.new", "New session", Some("new")),
-        ("session.clear", "Clear session", Some("clear")),
-        ("session.copy.id", "Copy session ID", None),
-        ("session.undo", "Undo previous message", Some("undo")),
-    ] {
-        let entry = views.iter().find(|entry| entry.id == id).unwrap();
-        assert!(entry.palette, "{id}");
-        assert_eq!(entry.title.as_deref(), Some(title));
-        assert_eq!(entry.group.as_deref(), Some("Session"));
-        assert_eq!(entry.slash.as_ref().map(|s| s.name.as_str()), slash);
-    }
-    for (id, slash) in [
-        ("model.list", "models"),
-        ("agent.list", "agents"),
-        ("variant.list", "variants"),
-        ("prompt.skills", "skills"),
-    ] {
-        let entry = views.iter().find(|view| view.id == id).unwrap();
-        assert_eq!(entry.slash.as_ref().unwrap().name, slash);
-        if id != "variant.list" {
-            assert!(entry.palette);
-        }
-    }
-    assert!(ui.keymap.shortcut("session.new").is_some());
-}
-
 fn run(case: Case) {
-    let narrow = case == Case::SessionEscape;
+    let narrow = matches!(case, Case::Escape48 | Case::SessionEscape);
     let app = App::headless(opentui::app::HeadlessOptions {
-        width: if narrow { 48 } else { 120 },
-        height: 36,
+        width: if narrow {
+            48
+        } else if case == Case::Escape80 {
+            80
+        } else {
+            120
+        },
+        height: if narrow {
+            24
+        } else if case == Case::Escape80 {
+            30
+        } else {
+            36
+        },
         ..Default::default()
     })
     .unwrap();
@@ -100,8 +58,14 @@ fn run(case: Case) {
         no_approvals: true,
         home: Some(StartPeer {
             order: match case {
-                Case::Mac => Order::OtherMac,
-                Case::Workspace => Order::OtherWorkspace,
+                Case::LateAgent => Order::CarryAgent,
+                Case::MissingAgent
+                | Case::New
+                | Case::Clear
+                | Case::PaletteNew
+                | Case::PaletteClear => Order::MissingAgent,
+                Case::Mac | Case::MacOnly => Order::OtherMac,
+                Case::Workspace | Case::WorkspaceOnly => Order::OtherWorkspace,
                 _ => Order::Late,
             },
             creates: vec![],
@@ -127,10 +91,16 @@ fn run(case: Case) {
     assert!(runtime.block_on(transport.open_session(FIRST)));
     let commands = matches!(
         case,
-        Case::New | Case::Clear | Case::PaletteNew | Case::PaletteClear
+        Case::New
+            | Case::Clear
+            | Case::PaletteNew
+            | Case::PaletteClear
+            | Case::LateAgent
+            | Case::MissingAgent
     );
-    let session = narrow || case == Case::Inventory;
-    let (release, released) = watch::channel(if commands { BOTH } else { 0 });
+    let session = case == Case::SessionEscape
+        || matches!(case, Case::Inventory | Case::SessionDialog | Case::Picker);
+    let (release, released) = watch::channel(0);
     let adapter = Arc::new(DelayedLists {
         home: !session,
         client: transport.clone(),
@@ -161,6 +131,13 @@ fn run(case: Case) {
             let ui = window.upgrade().unwrap();
             let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
             let home = matches!(&*ui.route(), Route::Home);
+            if commands && phase >= 4 {
+                assert!(
+                    ui.toasts.current().is_none(),
+                    "{case:?} showed {:?}",
+                    ui.toasts.current().map(|n| n.message)
+                );
+            }
             let keys: &[&str] = match phase {
                 0 if screen.contains("Transcript ses_one") && commands => {
                     phase = 1;
@@ -169,11 +146,13 @@ fn run(case: Case) {
                 }
                 1 if commands
                     && screen.contains("Transcript ses_two")
-                    && ui.local.catalog_ready() =>
+                    && ui.local.catalog_ready()
+                    && screen.contains("Claude · Plan") =>
                 {
                     assert!(ui.tabs.tabs(&ui).iter().any(|tab| tab.session_id == FIRST));
                     phase = 3;
                     match case {
+                        Case::LateAgent | Case::MissingAgent => &["ctrl+x", "n"],
                         Case::New => &["/", "n", "e", "w", "enter"],
                         Case::Clear => &["/", "c", "l", "e", "a", "r", "enter"],
                         Case::PaletteNew => &[
@@ -186,12 +165,30 @@ fn run(case: Case) {
                         ],
                     }
                 }
-                4 if commands && home => {
+                4 if commands && home && arrived.get() == BOTH => {
+                    phase = 5;
+                    release.send_replace(BOTH);
+                    return;
+                }
+                5 if commands
+                    && home
+                    && ui
+                        .local
+                        .models(|ms| ms.iter().any(|model| model.id == "default"))
+                    && screen.contains(if case == Case::LateAgent {
+                        "Claude · Plan"
+                    } else {
+                        "Claude · Auto"
+                    }) =>
+                {
                     let tabs = ui.tabs.tabs(&ui);
                     assert!(tabs.iter().any(|tab| tab.session_id == FIRST));
                     assert_eq!(
                         tabs.iter().any(|tab| tab.session_id == SECOND),
-                        matches!(case, Case::New | Case::PaletteNew)
+                        matches!(
+                            case,
+                            Case::New | Case::PaletteNew | Case::LateAgent | Case::MissingAgent
+                        )
                     );
                     &[]
                 }
@@ -211,30 +208,74 @@ fn run(case: Case) {
                 ) || screen.contains(waiting) =>
                 {
                     assert_eq!(editor_state(&ui).unwrap().0, "go");
+                    if matches!(case, Case::Escape | Case::Escape48 | Case::Escape80) {
+                        // Retain the actual colored cells for local headless proof.
+                        let cells = frame
+                            .cells
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, cell)| {
+                                !cell.symbol.trim().is_empty() || cell.bg != frame.cells[0].bg
+                            })
+                            .map(|(i, cell)| {
+                                json!([
+                                    i,
+                                    cell.symbol,
+                                    cell.fg.r,
+                                    cell.fg.g,
+                                    cell.fg.b,
+                                    cell.bg.r,
+                                    cell.bg.g,
+                                    cell.bg.b
+                                ])
+                            })
+                            .collect::<Vec<_>>();
+                        println!("wait-frame {}", json!([frame.width, frame.height, cells]));
+                    }
                     match case {
+                        Case::HomeDialog | Case::SessionDialog => &["ctrl+p"],
+                        Case::Picker => {
+                            phase = 3;
+                            cx.app().defer(move |_| {
+                                ui.keymap.dispatch("model.list", None);
+                            });
+                            return;
+                        }
+                        Case::LostRelay => {
+                            phase = 3;
+                            folder_client.relay_closed();
+                            return;
+                        }
                         Case::Replace => &["x", "enter"],
                         Case::Edit => &["x"],
-                        Case::Folder | Case::Mac | Case::Workspace => {
+                        Case::ChangeOnly
+                        | Case::MacOnly
+                        | Case::WorkspaceOnly
+                        | Case::Folder
+                        | Case::Mac
+                        | Case::Workspace => {
                             let switched = changed.clone();
                             phase = 3;
                             let source = folder_client.clone();
                             ui.app.spawn(
                                 async move {
-                                    if case == Case::Mac {
+                                    if matches!(case, Case::Mac | Case::MacOnly) {
                                         assert!(source.open_session(SECOND).await);
                                         source.show_home();
                                         return;
                                     }
-                                    let workspace = if case == Case::Workspace {
-                                        OTHER
-                                    } else {
-                                        WORKSPACE
-                                    };
-                                    let folder = if case == Case::Workspace {
-                                        "/demo"
-                                    } else {
-                                        "/other"
-                                    };
+                                    let workspace =
+                                        if matches!(case, Case::Workspace | Case::WorkspaceOnly) {
+                                            OTHER
+                                        } else {
+                                            WORKSPACE
+                                        };
+                                    let folder =
+                                        if matches!(case, Case::Workspace | Case::WorkspaceOnly) {
+                                            "/demo"
+                                        } else {
+                                            "/other"
+                                        };
                                     let request = Request {
                                         method: "POST",
                                         url: Url::parse(
@@ -254,6 +295,13 @@ fn run(case: Case) {
                                 },
                                 move |cx, ()| {
                                     switched.set(true);
+                                    if matches!(
+                                        case,
+                                        Case::ChangeOnly | Case::WorkspaceOnly | Case::MacOnly
+                                    ) {
+                                        cx.app().request_redraw();
+                                        return;
+                                    }
                                     cx.app().dispatch(Event::Key(
                                         KeyEvent::from_shortcut("enter").unwrap(),
                                     ))
@@ -263,6 +311,36 @@ fn run(case: Case) {
                         }
                         _ => &["escape"],
                     }
+                }
+                3 if case == Case::LostRelay
+                    && screen.contains("Not connected. Your text is still here.") =>
+                {
+                    assert!(!screen.contains("Waiting for "));
+                    assert_eq!(editor_state(&ui).unwrap().0, "go");
+                    &[]
+                }
+                3 if case == Case::LostRelay => return,
+                3 if matches!(case, Case::HomeDialog | Case::SessionDialog)
+                    && ui.dialogs.is_open() =>
+                {
+                    assert!(
+                        !screen.contains("Waiting for "),
+                        "dialog still has a hold behind it"
+                    );
+                    phase = 5;
+                    &["escape"]
+                }
+                6 if matches!(case, Case::HomeDialog | Case::SessionDialog) => {
+                    assert!(!ui.dialogs.is_open(), "one Escape must close the dialog");
+                    assert!(ui.toasts.current().is_none());
+                    phase = 3;
+                    cx.app().request_redraw();
+                    return;
+                }
+                3 if matches!(case, Case::ChangeOnly | Case::MacOnly | Case::WorkspaceOnly)
+                    && !changed.get() =>
+                {
+                    return;
                 }
                 3 if matches!(case, Case::Mac | Case::Workspace | Case::Folder)
                     && !changed.get() =>
@@ -307,6 +385,11 @@ fn run(case: Case) {
                     return;
                 }
                 4 if settled.get() => {
+                    assert!(
+                        ui.toasts.current().is_none(),
+                        "{case:?} unexpected notice {:?}",
+                        ui.toasts.current().map(|n| n.message)
+                    );
                     assert_eq!(
                         editor_state(&ui).unwrap().0,
                         if case == Case::Edit { "gox" } else { "go" }
@@ -436,4 +519,51 @@ fn changed_mac_replaces_the_first_destination() {
 #[test]
 fn changed_workspace_replaces_the_first_destination() {
     run(Case::Workspace);
+}
+
+#[test]
+fn dialog_cancels_home_hold() {
+    run(Case::HomeDialog);
+}
+#[test]
+fn dialog_cancels_session_hold() {
+    run(Case::SessionDialog);
+}
+#[test]
+fn queued_picker_ends_the_hold() {
+    run(Case::Picker);
+}
+#[test]
+fn relay_loss_explains_the_held_enter_before_any_list_reply() {
+    run(Case::LostRelay);
+}
+#[test]
+fn changed_folder_without_enter_ends_silently() {
+    run(Case::ChangeOnly);
+}
+#[test]
+fn late_agent_is_carried_when_listed() {
+    run(Case::LateAgent);
+}
+#[test]
+fn absent_agent_uses_home_default() {
+    run(Case::MissingAgent);
+}
+
+#[test]
+fn escape_at_48_columns() {
+    run(Case::Escape48);
+}
+#[test]
+fn escape_at_80_columns() {
+    run(Case::Escape80);
+}
+
+#[test]
+fn changed_mac_without_enter_ends_silently() {
+    run(Case::MacOnly);
+}
+#[test]
+fn changed_workspace_without_enter_ends_silently() {
+    run(Case::WorkspaceOnly);
 }

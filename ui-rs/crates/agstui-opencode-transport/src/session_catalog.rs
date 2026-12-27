@@ -122,6 +122,16 @@ impl SwitchboardTransport {
         }
     }
 
+    // A list refresh hides all rows while Loading. Resolve the focused
+    // session after that refresh, just as a foreground metadata read does.
+    pub async fn settled_focused_info(
+        &self,
+        id: &str,
+    ) -> Option<adapter_api::generated::SessionInfo> {
+        let _navigation = self.session_navigation.lock().await;
+        self.focused_info(id)
+    }
+
     /// The authoritative selection and location before the session composer mounts.
     pub fn focused_info(&self, id: &str) -> Option<adapter_api::generated::SessionInfo> {
         let (target, session) = self.listed(id).ok()?;

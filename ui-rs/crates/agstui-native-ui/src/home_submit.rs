@@ -1,5 +1,5 @@
 //! Home owns a pending Enter only while this draft and destination stay current.
-use agstui_opencode_transport::{HomeTarget, READ_FAILED, SwitchboardTransport};
+use agstui_opencode_transport::{DISCONNECTED, HomeTarget, READ_FAILED, SwitchboardTransport};
 use opencode_tui::{Route, Tui, features::location};
 use opentui::keymap::{Command, Disposer, Layer};
 use std::{
@@ -12,12 +12,46 @@ struct Pending {
     wait: Rc<crate::prompt_wait::PromptWait>,
     target: Option<HomeTarget>,
 }
+struct CarriedAgent {
+    id: String,
+    target: Option<HomeTarget>,
+}
 struct HomeSend {
+    agent: RefCell<Option<CarriedAgent>>,
     handle: agstui_switchboard_plugin::PluginHandle,
     pending: RefCell<Option<Rc<Pending>>>,
     replaying: Cell<bool>,
 }
 type Hold = Rc<HomeSend>;
+
+// A refresh can still expose the previous session's rows. Wait for
+// Home's own list and require the host to have published the same agent.
+fn apply_home_agent(ui: &Tui, source: &SwitchboardTransport, hold: &HomeSend) {
+    if !matches!(&*ui.route(), Route::Home) || !source.home_is_current() {
+        return;
+    }
+    let Some(agent) = hold.agent.take() else {
+        return;
+    };
+    if agent.target != source.home_target() {
+        return;
+    }
+    match source.home_offers_agent(&agent.id) {
+        Some(false) => {}
+        Some(true)
+            if ui
+                .local
+                .agents()
+                .iter()
+                .any(|row| row.id.as_str() == agent.id) =>
+        {
+            ui.local.set_agent(&agent.id);
+        }
+        _ => {
+            hold.agent.replace(Some(agent));
+        }
+    }
+}
 
 fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
     if !matches!(&*ui.route(), Route::Home) {
@@ -28,6 +62,10 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
         return;
     };
     if text.trim().is_empty() {
+        return;
+    }
+    if source.relay_is_closed() {
+        ui.toasts.error(DISCONNECTED);
         return;
     }
     let target = source.home_target();
@@ -91,7 +129,10 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
             .as_ref()
             .is_some_and(|target| Some(target) != source.home_target().as_ref())
         {
-            ui.toasts.error(READ_FAILED);
+            return;
+        }
+        if source.relay_is_closed() {
+            ui.toasts.error(DISCONNECTED);
             return;
         }
         if !complete || source.catalog_notice().is_some() {
@@ -118,6 +159,7 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
         if at != location::active(&ui) {
             location::navigate_home(&ui, Some(at));
         }
+        apply_home_agent(&ui, &source, &hold);
         if ui.local.catalog_ready() && ui.local.agent().is_some() && ui.local.selection().is_some()
         {
             hold.replaying.set(true);
@@ -133,9 +175,10 @@ pub(super) fn install(
     tui: &Tui,
     transport: Arc<SwitchboardTransport>,
     handle: agstui_switchboard_plugin::PluginHandle,
-) -> (Disposer, [Disposer; 2], Disposer) {
+) -> (Disposer, Disposer, [Disposer; 2], Disposer) {
     let hold = Rc::new(HomeSend {
         handle,
+        agent: Default::default(),
         pending: Default::default(),
         replaying: Default::default(),
     });
@@ -147,8 +190,43 @@ pub(super) fn install(
             .is_none_or(|ui| !matches!(&*ui.route(), Route::Home))
         {
             cancel.pending.take();
+            cancel.agent.take();
+        } else if window.upgrade().is_some_and(|ui| ui.dialogs.is_open()) {
+            cancel.agent.take();
         }
     });
+    let window = tui.weak();
+    let source = transport.clone();
+    let carry = hold.clone();
+    let catalog = tui.local.subscribe(move || {
+        if let Some(ui) = window.upgrade() {
+            apply_home_agent(&ui, &source, &carry);
+        }
+    });
+    // A lost relay cannot finish the list reads. A changed destination no
+    // longer owns the send. Neither depends on the metadata deadline.
+    let window = tui.weak();
+    let pending = hold.clone();
+    let source = transport.clone();
+    tui.app
+        .on_message(move |_, _: &crate::desktop_actions::Refresh| {
+            let Some(ui) = window.upgrade() else { return };
+            let lost = source.relay_is_closed();
+            let cancelled = pending.pending.borrow_mut().take_if(|send| {
+                lost || send
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| Some(target) != source.home_target().as_ref())
+            });
+            if let Some(send) = cancelled
+                && send.wait.finish()
+                && lost
+                && matches!(&*ui.route(), Route::Home)
+                && !ui.dialogs.is_open()
+            {
+                ui.toasts.error(DISCONNECTED);
+            }
+        });
     // On Home there is no running turn. Queue does what Enter would do,
     // including selection when a completion list owns Enter.
     let start = transport.clone();
@@ -179,6 +257,8 @@ pub(super) fn install(
         },
     );
     let window = tui.weak();
+    let choice = hold.clone();
+    let destination = transport.clone();
     let mut commands =
         Layer::new()
             .priority(4)
@@ -191,12 +271,27 @@ pub(super) fn install(
     // Home. Keep its navigation and tab policy without copying that choice.
     for (command, close) in [("session.new", false), ("session.clear", true)] {
         let window = tui.weak();
+        let carry = choice.clone();
+        let home = destination.clone();
         let action = Command::new(command, move |_| {
             if let Some(ui) = window.upgrade() {
-                crate::host_commands::new_session(&ui, close);
+                carry.agent.take();
+                if let Some(id) = crate::host_commands::new_session(&ui, close, home.start_folder())
+                {
+                    carry.agent.replace(Some(CarriedAgent {
+                        id,
+                        target: home.home_target(),
+                    }));
+                    apply_home_agent(&ui, &home, &carry);
+                }
             }
         });
         commands = commands.command(crate::host_commands::replace(tui, action));
     }
-    (leave, gate, tui.keymap.keymap().register_layer(commands))
+    (
+        leave,
+        catalog,
+        gate,
+        tui.keymap.keymap().register_layer(commands),
+    )
 }

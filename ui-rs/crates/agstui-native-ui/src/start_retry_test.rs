@@ -60,6 +60,7 @@ fn exercise_retry(case: Scenario) {
             ready.set(true);
             cx.app().request_redraw();
         });
+        let mut provisional = None;
         let mut release = Some(answer);
         let mut phase = 0;
         tui.app.on_headless_frame(move |cx, frame| {
@@ -77,6 +78,9 @@ fn exercise_retry(case: Scenario) {
                 2 if started.get()
                     && matches!(&*tui.route(), Route::Session { id } if id.as_str() != FIRST) =>
                 {
+                    if let Route::Session { id } = &*tui.route() {
+                        provisional = Some(id.clone());
+                    }
                     let answer = release.take().unwrap();
                     phase += 1;
                     cx.app().defer(move |_| {
@@ -99,6 +103,7 @@ fn exercise_retry(case: Scenario) {
                     && screen.contains(reason)
                     && editor_state(&tui).is_some_and(|(text, _)| text == "go") =>
                 {
+                    assert!(!client.failed_start(provisional.as_ref().unwrap().as_str()));
                     assert_eq!(observed.lock().unwrap().focus, [FIRST]);
                     assert!(
                         client.home_is_current(),

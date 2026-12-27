@@ -51,8 +51,9 @@ impl PromptWait {
                 if window.upgrade().is_none_or(|ui| {
                     // Resolving Home's first folder remounts the same draft.
                     let current = ui.route();
-                    !Rc::ptr_eq(&route, &current)
-                        && !matches!((&*route, &*current), (Route::Home, Route::Home))
+                    ui.dialogs.is_open()
+                        || (!Rc::ptr_eq(&route, &current)
+                            && !matches!((&*route, &*current), (Route::Home, Route::Home)))
                 }) && let Some(hold) = pending.upgrade()
                 {
                     hold.finish();

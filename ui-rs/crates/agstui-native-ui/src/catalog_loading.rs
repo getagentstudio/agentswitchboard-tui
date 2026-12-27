@@ -8,7 +8,11 @@ const PICKERS: [&str; 3] = ["agent.list", "model.list", "variant.list"];
 
 // An empty Home catalog would open the host's provider setup dialog.
 // Resolve the outstanding location reads before deciding what to show.
-pub(super) fn home_pickers(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Disposer {
+pub(super) fn home_pickers(
+    tui: &Tui,
+    transport: Arc<SwitchboardTransport>,
+    handle: agstui_switchboard_plugin::PluginHandle,
+) -> Disposer {
     let owner = tui.weak();
     let mut layer = Layer::new().priority(6).enabled(Condition::when(move || {
         owner
@@ -18,7 +22,9 @@ pub(super) fn home_pickers(tui: &Tui, transport: Arc<SwitchboardTransport>) -> D
     for name in PICKERS {
         let window = tui.weak();
         let source = transport.clone();
+        let waiting = handle.clone();
         let action = Command::new(name, move |_| {
+            waiting.state().end_prompt_wait(None);
             let Some(ui) = window.upgrade() else { return };
             let location = opencode_tui::features::location::active(&ui);
             let reads = opencode_tui::prompt::metadata::sync(&ui.data, &location);
@@ -73,7 +79,11 @@ pub(super) fn load(
     }));
     for name in PICKERS {
         let pending = requested.clone();
-        let action = Command::new(name, move |_| pending.set(Some(name)));
+        let waiting = handle.clone();
+        let action = Command::new(name, move |_| {
+            waiting.state().end_prompt_wait(None);
+            pending.set(Some(name));
+        });
         layer = layer.command(crate::host_commands::replace(tui, action));
     }
     let pickers = tui.keymap.keymap().register_layer(layer);
@@ -100,7 +110,7 @@ pub(super) fn load(
     tui.app.spawn(
         async move {
             transport.load_focused_choices(session.as_str()).await;
-            transport.focused_info(session.as_str())
+            transport.settled_focused_info(session.as_str()).await
         },
         move |_, info| {
             let Some(tui) = window
