@@ -40,8 +40,13 @@ pub struct Backend {
     pub page_calls: AtomicUsize,
     pub first_approval_release: Option<tokio::sync::Notify>,
     pub approval_calls: AtomicUsize,
+    pub catalog_reads: AtomicUsize,
+    pub catalog_override:
+        Mutex<Option<agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities>>,
     pub catalog:
         Option<agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities>,
+    #[cfg(unix)]
+    pub upload_socket: Mutex<Option<std::os::unix::net::UnixStream>>,
     pub upload_replies: Mutex<std::collections::VecDeque<Option<serde_json::Value>>>,
     pub tools: Mutex<Vec<agentstudio_gateway_contract::session_commands_ext_wire::ClientTool>>,
     pub starts: Mutex<Vec<SessionCreateArguments>>,
@@ -350,8 +355,12 @@ impl GatewayBackendPort for Backend {
         _: SessionCapabilitiesArguments,
     ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
         Box::pin(async move {
-            self.catalog
+            self.catalog_reads.fetch_add(1, Ordering::SeqCst);
+            self.catalog_override
+                .lock()
+                .unwrap()
                 .clone()
+                .or_else(|| self.catalog.clone())
                 .map(|c| SessionCapabilitiesReply::Ready {
                     capabilities: Box::new(c),
                 })
@@ -364,6 +373,16 @@ impl GatewayBackendPort for Backend {
     ) -> BoxFuture<'_, Result<serde_json::Value, BackendError>> {
         use agentstudio_gateway_contract::session_commands_ext_wire::ClientTool;
         self.tools.lock().unwrap().push(tool.clone());
+        #[cfg(unix)]
+        if let Some(socket) = self.upload_socket.lock().unwrap().as_mut() {
+            use std::io::{BufRead, BufReader, Write};
+            serde_json::to_writer(&mut *socket, &tool).unwrap();
+            socket.write_all(b"\n").unwrap();
+            let mut line = String::new();
+            BufReader::new(socket).read_line(&mut line).unwrap();
+            let answer: Option<serde_json::Value> = serde_json::from_str(&line).unwrap();
+            return Box::pin(async move { answer.ok_or_else(offline) });
+        }
         if self.fail.load(Ordering::SeqCst) {
             return Box::pin(async { Err(offline()) });
         }

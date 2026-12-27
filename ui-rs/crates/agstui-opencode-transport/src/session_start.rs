@@ -71,7 +71,10 @@ impl SwitchboardTransport {
         if state.focused.is_some() || state.selection.pending.is_some() {
             return;
         }
-        if let Some(start) = state.selection.attempt.take()
+        if let Some(start) = state
+            .selection
+            .attempt
+            .take_if(|start| start.created.is_some())
             && let Some(created) = start.created
             && state
                 .selection

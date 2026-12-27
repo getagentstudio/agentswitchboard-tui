@@ -12,6 +12,11 @@ use serde_json::{Value, json};
 
 // Use locality only when the gateway supplied the machine directory.
 pub(crate) fn with_machine_labels(mut list: SessionListReply) -> SessionListReply {
+    for row in &mut list.sessions {
+        if row.machine_label.as_deref() == Some("this-mac") {
+            row.machine_label = Some("this Mac".into());
+        }
+    }
     if let Some(machines) = &list.machines {
         for row in &mut list.sessions {
             if row.machine_label.is_none()

@@ -6,6 +6,7 @@ mod desktop_actions;
 mod fd3_runtime;
 pub mod process_hardening;
 mod resume_report;
+mod selection_recovery;
 mod shell_assembly;
 mod shutdown_guard;
 pub use cli_arguments::CliOptions;

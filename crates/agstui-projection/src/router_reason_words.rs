@@ -9,6 +9,8 @@ use switchboard_session_payloads::{
 
 pub const UNKNOWN_OUTCOME: &str =
     "It may have been sent. Look at the session before you send it again.";
+pub const RESTART_GATEWAY: &str = "Restart Switchboard on this Mac to use this.";
+pub const ARCHIVED: &str = "This session is archived. You can read it or copy it.";
 pub const DISCONNECTED: &str = "Not connected. Your text is still here.";
 pub const FILE_TYPE: &str = "Only images and PDF can be sent. Mention a text file with @.";
 pub const TOO_MANY_FILES: &str = "A prompt takes up to 32 files.";
@@ -56,9 +58,7 @@ pub fn command(reason: CommandRefusalCode) -> &'static str {
         CommandRefusalCode::ForkRefused => "The copy was refused. Nothing was made.",
         CommandRefusalCode::CompactUnsupported => "This agent can't compact.",
         CommandRefusalCode::SessionClosed => "This session is closed. Reopen it to go on.",
-        CommandRefusalCode::SessionArchived => {
-            "This session is archived. You can read it or copy it."
-        }
+        CommandRefusalCode::SessionArchived => ARCHIVED,
         CommandRefusalCode::SessionEnded => "This session has ended. You can still read it.",
         CommandRefusalCode::RewindUnsupported => "Undo isn't available for this agent yet.",
         CommandRefusalCode::EmptyTitle => "A title can't be empty.",
@@ -159,6 +159,10 @@ pub fn refused_file(name: &str) -> String {
     )
 }
 pub fn older(mac: &str) -> String {
+    if mac == "another Mac" || mac.trim().is_empty() {
+        return "The Router there is older. Update it to use this.".into();
+    }
+    let mac = if mac == "this-mac" { "this Mac" } else { mac };
     format!(
         "The Router on {} is older. Update it to use this.",
         bounded(mac, 42)
@@ -170,6 +174,9 @@ pub fn setting(reason: SettingReason, value: &str) -> String {
         SettingReason::NeedsApproval => "Full access needs an approval in Switchboard.".into(),
         SettingReason::NotOffered => {
             "This agent no longer offers that. The list is up to date now.".into()
+        }
+        SettingReason::AgentRefused if value.trim().is_empty() => {
+            "The agent refused the change.".into()
         }
         SettingReason::AgentRefused => format!(
             "The agent refused the change. It keeps \"{}\".",

@@ -70,6 +70,11 @@ fn kind(value: &Value) -> Option<&str> {
 }
 
 fn answer_of(step: &CallStep, reply: &Value, now_unix_ms: u64) -> CallAnswer {
+    // Preserve the raw version ending for drive_on_link. It is final even
+    // during staging, so a status answer must never replace it.
+    if kind(reply) == Some("olderRouter") {
+        return CallAnswer::OlderRouter;
+    }
     match step {
         CallStep::Submit | CallStep::Interrupt | CallStep::StageFinalize { .. } => {
             command_answer(reply)

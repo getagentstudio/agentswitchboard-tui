@@ -314,6 +314,8 @@ pub(crate) fn run_shell(
         );
         let _form_navigation = bind_form_navigation(&tui);
         let _bare_side_chat = bind_bare_side_chat(&tui);
+        let _home_pickers = crate::catalog_loading::home_pickers(&tui, transport.clone());
+        let _effort = crate::selection_recovery::keep_effort(&tui, transport.clone());
         let _route = desktop_actions::watch_session_route(
             &tui,
             transport.clone(),

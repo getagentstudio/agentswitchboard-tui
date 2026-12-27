@@ -51,6 +51,9 @@ async fn creation_reuses_only_the_same_unsettled_operation() {
         ("alias-two", "Code"),
         ("alias-three", "Plan"),
     ] {
+        if alias == "alias-two" {
+            t.abandon_home_draft();
+        }
         let body = json!({"id":alias,"agent":format!("Claude · {mode}"),"model":{"providerID":"claude","id":"a"}});
         let response = send(&t, "session", Some(body)).await;
         assert_eq!(response.status, 400);

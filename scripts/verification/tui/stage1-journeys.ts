@@ -190,7 +190,8 @@ export const refusedItem: Scenario = {
     await screen.pickSession(primaryTitle);
     await cases.check("V4.item-over-limit", async () => {
       await rig.logged("source refusal", 0, /fixture-read-page .*ended=ItemTooLarge/);
-      await screen.visible("refusal", linkBanner);
+      await screen.visible("refusal", "This message is too large to show here.");
+      adopted(!/Connection lost|Trying again/.test(screen.flat()), "oversize triggered a reconnect");
       await rig.capture(screen, "item-over-limit");
       adopted(!/x{20}/.test(screen.raw()), "part of the refused item is on screen");
       const { copyBytesCurrent } = await rig.counters();

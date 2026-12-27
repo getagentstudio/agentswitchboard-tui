@@ -66,7 +66,8 @@ async fn person_link_preserves_the_created_endpoint() {
         AfterReply::KeepOpen,
     )
     .await;
-    let source = LinkWorkspaceExtSource(Arc::new(person_client(&central)));
+    let source =
+        LinkWorkspaceExtSource(Arc::new(person_client(&central)), MACHINE.parse().unwrap());
     let result = bounded(
         "create",
         source.create_session(arguments(), CancellationToken::new()),
@@ -100,7 +101,8 @@ async fn create_never_replays_a_lost_reply_on_a_reused_socket() {
         AfterReply::DropCreateReply,
     )
     .await;
-    let source = LinkWorkspaceExtSource(Arc::new(person_client(&central)));
+    let source =
+        LinkWorkspaceExtSource(Arc::new(person_client(&central)), MACHINE.parse().unwrap());
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     let before = source.create_session(arguments(), cancelled).await;

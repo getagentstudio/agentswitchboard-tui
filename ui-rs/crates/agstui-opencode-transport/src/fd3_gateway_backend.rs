@@ -76,6 +76,12 @@ impl Fd3GatewayBackend {
             ("content-type", "application/json"),
             ("accept", accept),
         ];
+        if name == "events_observe" {
+            headers.push((
+                agentstudio_gateway_contract::observation_records::WAITING_HEADER,
+                "1",
+            ));
+        }
         if name == "session_list" {
             headers.push((
                 agentstudio_gateway_contract::session_list_wire::DIRECTORY_HEADER,
@@ -269,8 +275,23 @@ impl GatewayBackendPort for Fd3GatewayBackend {
     ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
         Box::pin(async move {
             use agentstudio_gateway_contract::session_commands_ext_wire::{Routed, client};
+            let value: Value = self.call("session_capabilities", args).await?;
+            // The prior gateway wraps capabilities in a status envelope.
+            // A 403 by itself cannot distinguish age from a scope refusal.
+            if value.get("status").and_then(Value::as_str) == Some("ready")
+                && value
+                    .pointer("/capabilities/supportsStructuredStaging")
+                    .is_some_and(Value::is_boolean)
+                && value
+                    .pointer("/capabilities/remoteWorkingDirectory")
+                    .is_some_and(Value::is_string)
+            {
+                return Ok(SessionCapabilitiesReply::Unavailable {
+                    reason: "olderGateway".into(),
+                });
+            }
             let reply: Routed<client::CapabilitiesResponse> =
-                self.call("session_capabilities", args).await?;
+                serde_json::from_value(value).map_err(transport)?;
             Ok(match reply {
                 Routed::Reply(client::ClientReply::Answer(caps)) => {
                     SessionCapabilitiesReply::Ready {

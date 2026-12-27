@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { startProcess, until, verifySocket } from "./fixture-terminal.ts";
 import { gatewayCounters, type GatewayCounters } from "./gateway-tool-client.ts";
 import { ManagedProcessGroup, type SignedArtifact } from "./native-tui-harness.ts";
+import { noticeText } from "./interface-words.ts";
 import { flatten } from "./slice3-command-driver.ts";
 import { encodeBracketedPaste, encodeTerminalKeys } from "./wterm-key-encoder.ts";
 import { renderOriginal } from "./wterm-original-capture.ts";
@@ -151,11 +152,17 @@ export class NativeScreen {
   }
 
   visible(label: string, ...texts: string[]): Promise<string> {
-    return this.observe(label, (flat) => texts.every((text) => flat.includes(text)));
+    return this.observe(label, (flat, raw) => {
+      const notices = noticeText(raw.split("\n"));
+      return texts.every((text) => flat.includes(text) || notices.some((notice) => notice.includes(text)));
+    });
   }
 
   gone(label: string, ...texts: string[]): Promise<string> {
-    return this.observe(label, (flat) => texts.every((text) => !flat.includes(text)));
+    return this.observe(label, (flat, raw) => {
+      const notices = noticeText(raw.split("\n"));
+      return texts.every((text) => !flat.includes(text) && notices.every((notice) => !notice.includes(text)));
+    });
   }
 
   /** The frame once no output has arrived for `quietMs`. */

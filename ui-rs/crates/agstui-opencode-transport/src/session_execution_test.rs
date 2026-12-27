@@ -289,3 +289,34 @@ async fn viewing_acknowledges_only_the_reported_result() {
     assert!(next["time"]["idle"].as_u64().unwrap() > idle);
     assert_eq!(next["time"]["viewed"], idle);
 }
+
+#[tokio::test]
+async fn a_turn_started_elsewhere_refreshes_the_composer_once() {
+    use std::sync::atomic::Ordering;
+    let (t, backend, feed, mut events) = attached().await;
+    let first = backend.catalog_reads.load(Ordering::SeqCst);
+    *backend.catalog_override.lock().unwrap()=Some(serde_json::from_value(json!({
+        "agentProgram":"claude","state":"loaded","workingDirectory":"/demo",
+        "current":{"mode":"plan","model":"sonnet","effort":"high"},
+        "models":[{"id":"sonnet","name":"Sonnet 4","efforts":["high"]}],
+        "modes":[{"id":"plan","name":"Plan"}],"skills":[],"commands":[],
+        "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
+        "can":{"changeSettings":{"yes":true},"attach":{"yes":true},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}
+    })).unwrap());
+    feed.send(live(1, started("remote"))).unwrap();
+    feed.send(live(2, TranscriptEvent::ReceiptStep)).unwrap();
+    let _ = ready_kinds(&mut events);
+    tokio::task::yield_now().await;
+    assert_eq!(backend.catalog_reads.load(Ordering::SeqCst), first + 1);
+    let frames = ready_kinds(&mut events);
+    assert!(
+        frames
+            .iter()
+            .any(|(kind, row)| kind == "session.agent.selected"
+                && row["data"]["agent"] == "Claude · Plan")
+    );
+    let current = info(&t).await;
+    assert_eq!(current["model"]["id"], "sonnet");
+    assert_eq!(current["model"]["variant"], "high");
+    assert!(backend.commands.lock().unwrap().is_empty());
+}

@@ -46,6 +46,13 @@ fn session_row(session: &agentstudio_gateway_contract::session_list_wire::Listed
         .machine_label
         .as_deref()
         .map(display_text)
+        .map(|label| {
+            if label == "this-mac" {
+                "this Mac".into()
+            } else {
+                label
+            }
+        })
         .filter(|label| !label.is_empty())
         .unwrap_or_else(|| short_id(&session.machine_id));
     let state = match session.session_state.as_deref() {

@@ -165,6 +165,7 @@ fn valid_create_arguments() -> Value {
         "operationId": "01938a3e-7c2d-7a11-8b22-334455667742",
         "targetMachineId": "01938a3e-7c2d-7a11-8b22-334455667741",
         "endpoint": fixture_target().endpoint,
+        "workspaceId":"01938a3e-7c2d-7a11-8b22-334455667755",
         "agentProgram": "claude",
         "workingDirectory": "/workspace/demo",
         "access": "writeRestricted",
@@ -241,6 +242,15 @@ enum InvalidReply {
 }
 
 impl SessionWorkspaceExtSource for InvalidReply {
+    fn start_machine(&self) -> Option<workspace_ids::MachineId> {
+        valid_create_arguments()["targetMachineId"]
+            .as_str()?
+            .parse()
+            .ok()
+    }
+    fn admits_workspace(&self, _: &workspace_ids::MachineId, workspace: &str) -> bool {
+        workspace == "01938a3e-7c2d-7a11-8b22-334455667755"
+    }
     fn create_session(
         &self,
         args: SessionCreateArguments,
@@ -416,4 +426,134 @@ async fn creating_from_the_second_catalog_registers_a_searchable_session() {
         answer,
         json!({"entries":[{"path":"src/main.rs","kind":"file"}],"truncated":false})
     );
+}
+
+#[cfg(feature = "staged-authority")]
+#[tokio::test]
+async fn start_scope_is_checked_before_the_central_call() {
+    use crate::remote::{
+        central_person_link::{
+            LINK_SUBPROTOCOL,
+            tests::{AfterReply, FakePersonCentral, MACHINE, answers, bounded},
+        },
+        person_link_session_create::LinkWorkspaceExtSource,
+    };
+    use crate::session::gateway_scope::MachineScope;
+    use agentstudio_link_quiche::ManualLinkClock;
+    use central_link_protocol::CentralCall;
+    let central = FakePersonCentral::start(
+        answers(10000, None),
+        Some(LINK_SUBPROTOCOL),
+        AfterReply::KeepOpen,
+    )
+    .await;
+    let clock = Arc::new(ManualLinkClock::at_unix_ms(1));
+    let client = Arc::new(crate::desktop_central_transport::desktop_client(
+        central.settings(),
+        clock.clone(),
+    ));
+    let machine: workspace_ids::MachineId = MACHINE.parse().unwrap();
+    bounded(
+        "issue ticket",
+        client.issue_machine_capability_ticket(machine.clone(), None),
+    )
+    .await
+    .unwrap();
+    let other = "01938a3e-7c2d-7a11-8b22-334455667742";
+    let endpoint = fixture_target().endpoint;
+    let service = endpoint.service_id.clone();
+    let endpoints = std::collections::BTreeSet::from([endpoint.endpoint_id.clone()]);
+    let multi = GatewayScope::multi_machine(std::collections::BTreeMap::from([
+        (
+            machine.clone(),
+            MachineScope {
+                service_id: service.clone(),
+                endpoints: endpoints.clone(),
+            },
+        ),
+        (
+            other.parse().unwrap(),
+            MachineScope {
+                service_id: other.into(),
+                endpoints: endpoints.clone(),
+            },
+        ),
+    ]))
+    .unwrap();
+    let single = GatewayScope::Single(fixture_target());
+    let scopes = [
+        single.clone(),
+        GatewayScope::Endpoint(endpoint),
+        GatewayScope::machine(service, endpoints).unwrap(),
+        multi,
+    ];
+    let dispatch = |scope, args: Value| {
+        let service = GatewayService::new(
+            CapabilitySource { structured: true },
+            scope,
+            ReadLimits::CANDIDATE,
+            clock.clone(),
+        )
+        .with_workspace_ext_source(LinkWorkspaceExtSource(client.clone(), machine.clone()));
+        async move {
+            let raw = args.to_string();
+            let request = GatewayToolCall {
+                id: RequestId::Integer(1),
+                tool_name: "session_create".into(),
+                raw_request_bytes: raw.len(),
+                raw_arguments: serde_json::value::RawValue::from_string(raw).unwrap(),
+                accepts_event_stream: false,
+            };
+            into_http(
+                service
+                    .dispatch_tool_call(request, CancellationToken::new())
+                    .await,
+            )
+        }
+    };
+    let creates = || {
+        central
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, CentralCall::CreateSession(_)))
+            .count()
+    };
+    for scope in &scopes {
+        for (field, value) in [
+            ("targetMachineId", json!(other)),
+            ("workspaceId", json!(other)),
+            ("workspaceId", Value::Null),
+        ] {
+            let mut args = valid_create_arguments();
+            args[field] = value;
+            assert_envelope(
+                dispatch(scope.clone(), args).await,
+                403,
+                EnvelopeCode::ScopeDenied,
+            )
+            .await;
+        }
+    }
+    assert_envelope(
+        dispatch(single, valid_create_arguments()).await,
+        403,
+        EnvelopeCode::ScopeDenied,
+    )
+    .await;
+    assert_eq!(creates(), 0);
+    for scope in scopes.iter().skip(1) {
+        let response = bounded("start", dispatch(scope.clone(), valid_create_arguments())).await;
+        assert_eq!(response.status(), 200);
+    }
+    assert_eq!(creates(), 3);
+    clock.advance(std::time::Duration::from_secs(10));
+    for scope in scopes {
+        assert_envelope(
+            dispatch(scope, valid_create_arguments()).await,
+            403,
+            EnvelopeCode::ScopeDenied,
+        )
+        .await;
+    }
+    assert_eq!(creates(), 3);
 }

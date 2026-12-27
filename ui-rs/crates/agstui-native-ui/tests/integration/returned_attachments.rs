@@ -1,0 +1,97 @@
+//! Return and remove queued files in the native composer.
+use super::*;
+
+#[test]
+fn take_back_shows_files_until_the_deadline_and_f4_keeps_the_text() {
+    take_back(Case::TakeBack, Default::default());
+}
+
+#[test]
+fn expired_file_shows_the_removal_key_at_48_columns_without_advancing_time() {
+    take_back(
+        Case::ExpiredReturn,
+        opentui::app::HeadlessOptions {
+            width: 48,
+            height: 24,
+            ..Default::default()
+        },
+    );
+}
+
+fn take_back(case: Case, options: opentui::app::HeadlessOptions) {
+    let app = App::headless(options).unwrap();
+    let (ui, relay) = UnixStream::pair().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut peer = Peer::new(case);
+        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+        peer
+    });
+    let clock = Arc::new(ManualLinkClock::new());
+    let done = Rc::new(Cell::new(false));
+    let seen = done.clone();
+    let result = run_with_stream(
+        app,
+        ui,
+        CliOptions {
+            machine: None,
+            session: None,
+            workspace: Some(WORKSPACE.parse().unwrap()),
+        },
+        clock.clone(),
+        None,
+        |tui| {
+            let weak = tui.weak();
+            let mut phase = 0;
+            tui.app.on_headless_frame(move |cx, frame| {
+                let tui = weak.upgrade().unwrap();
+                let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
+                let draft = tui
+                    .textarea
+                    .borrow()
+                    .as_ref()
+                    .map(|a| a.text())
+                    .unwrap_or_default();
+                match phase {
+                    0 if screen.contains("Native test") => cx.app().defer(|cx| {
+                        cx.app()
+                            .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()))
+                    }),
+                    1 if screen.contains("1 waiting") => cx.app().defer(move |_| {
+                        tui.keymap.dispatch("switchboard.queue_pull_back", None);
+                    }),
+                    2 if case == Case::TakeBack
+                        && screen.contains("1 file: one.png")
+                        && draft == "recovered text" =>
+                    {
+                        clock.advance(Duration::from_secs(600));
+                    }
+                    2 | 3 if screen.contains("expired") && draft == "recovered text" => {
+                        assert_eq!(phase, if case == Case::ExpiredReturn { 2 } else { 3 });
+                        assert!(screen.contains("F4"));
+                        phase = 3;
+                        cx.app().defer(|cx| {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("f4").unwrap()))
+                        })
+                    }
+                    4 if !screen.contains("expired")
+                        && !screen.contains("one.png")
+                        && draft == "recovered text" =>
+                    {
+                        seen.set(true);
+                        cx.quit();
+                    }
+                    _ => return,
+                }
+                phase += 1;
+                eprintln!("completed file return phase {phase}");
+            });
+            let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| cx.quit());
+        },
+    );
+    assert_eq!(result, Ok(()));
+    let peer = server.join().unwrap();
+    assert_eq!(peer.submits, 1);
+    assert!(peer.begins.is_empty());
+    assert!(done.get());
+}

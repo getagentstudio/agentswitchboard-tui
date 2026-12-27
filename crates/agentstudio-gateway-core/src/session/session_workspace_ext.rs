@@ -6,6 +6,8 @@ use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
 pub trait SessionWorkspaceExtSource: Send + Sync {
+    fn start_machine(&self) -> Option<workspace_ids::MachineId>;
+    fn admits_workspace(&self, machine: &workspace_ids::MachineId, workspace: &str) -> bool;
     fn create_session(
         &self,
         args: SessionCreateArguments,

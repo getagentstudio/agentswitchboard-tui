@@ -31,6 +31,7 @@ fn oversized_full_result_falls_back_only_when_its_items_were_emitted() {
     };
     assert!(encode_frame("item", &item).is_some());
     let emitted = EmittedRecords {
+        waiting_details: true,
         items: vec![emitted_record.clone()],
         size: 300_000,
         position: Some(cursor),
@@ -107,6 +108,7 @@ async fn a_live_piece_and_an_honest_ending_reach_the_screen_as_their_own_frames(
         RequestId::Text("observe".into()),
         fixture_target(),
         ObservationLimits {
+            waiting_details: true,
             max_events: 10,
             max_bytes: 1024 * 1024,
         },
@@ -164,6 +166,7 @@ async fn skipped_ticks_keep_the_original_phase_and_sample_injected_utc() {
         RequestId::Integer(1),
         fixture_target(),
         ObservationLimits {
+            waiting_details: true,
             max_events: 1,
             max_bytes: 100,
         },
@@ -217,6 +220,7 @@ async fn live_piece_budget_includes_every_sse_framing_byte() {
             RequestId::Integer(1),
             fixture_target(),
             ObservationLimits {
+                waiting_details: true,
                 max_events: 1,
                 max_bytes,
             },

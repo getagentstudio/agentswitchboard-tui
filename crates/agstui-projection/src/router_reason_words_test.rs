@@ -151,3 +151,27 @@ fn reasons_use_the_approved_sentence_at_the_wire_boundary() {
     );
     assert!(refusal(&"x".repeat(128)).chars().count() <= 90);
 }
+
+#[test]
+fn notices_use_locality_and_omit_absent_kept_values() {
+    assert_eq!(
+        older("another Mac"),
+        "The Router there is older. Update it to use this."
+    );
+    assert_eq!(
+        older("this-mac"),
+        "The Router on this Mac is older. Update it to use this."
+    );
+    assert_eq!(
+        setting(SettingReason::AgentRefused, ""),
+        "The agent refused the change."
+    );
+    assert_eq!(
+        setting(SettingReason::NotOpen, ""),
+        "This session is closed. Reopen it to go on."
+    );
+    assert_eq!(
+        action(ActionReason::NotOpen, ""),
+        "This session is closed. Reopen it to go on."
+    );
+}

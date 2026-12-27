@@ -19,6 +19,8 @@ enum Case {
     Two,
     Escape,
     CtrlC,
+    ImmediateEscape,
+    ImmediateCtrlC,
     Refuse,
     Older,
     Lost,
@@ -40,6 +42,23 @@ struct Peer {
     submits: usize,
     cancels: usize,
     hold: bool,
+    cancel_seen: Option<opentui::app::AppProxy>,
+}
+impl Peer {
+    fn new(case: Case) -> Self {
+        Self {
+            case,
+            creates: 0,
+            returned_to_previous: false,
+            begins: vec![],
+            stored: vec![],
+            appends: 0,
+            submits: 0,
+            cancels: 0,
+            hold: false,
+            cancel_seen: None,
+        }
+    }
 }
 fn stage(session: &str, id: &Value, received: usize) -> Value {
     json!({"kind":"staging","stageId":id,"address":{"machineId":WORKSPACE,"sessionId":session,"attachmentGeneration":1},"receivedBytes":received,"expiresAtMs":600000})
@@ -165,6 +184,9 @@ impl relay_server::Script for Peer {
             }
             "session_attachment_cancel" => {
                 self.cancels += 1;
+                if let Some(proxy) = &self.cancel_seen {
+                    let _ = proxy.send(CancelSeen);
+                }
                 Some(
                     json!({"kind":"cancelled","address":{"machineId":WORKSPACE,"sessionId":SESSION,"attachmentGeneration":1},"stageId":args["stageId"]}),
                 )
@@ -208,21 +230,36 @@ impl relay_server::Script for Peer {
     }
 }
 
+struct CancelSeen;
 fn run(case: Case) {
     let app = App::headless(Default::default()).unwrap();
+    // Register first so the cancel is queued before the editor's deferred restore.
+    let armed = Rc::new(Cell::new(false));
+    let cancel = armed.clone();
+    app.on_key_capture(move |cx, key| {
+        if key.matches("enter") && cancel.replace(false) {
+            let key = if case == Case::ImmediateEscape {
+                "escape"
+            } else {
+                "ctrl+c"
+            };
+            cx.app().defer(move |cx| {
+                cx.app()
+                    .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()))
+            });
+        }
+    });
     let (ui, relay) = UnixStream::pair().unwrap();
+    let cancel_proxy = app.proxy();
+    let received = Rc::new(Cell::new(false));
+    let witness = received.clone();
+    app.on_message(move |cx, _: &CancelSeen| {
+        witness.set(true);
+        cx.app().request_redraw();
+    });
     let server = std::thread::spawn(move || {
-        let mut peer = Peer {
-            case,
-            creates: 0,
-            returned_to_previous: false,
-            begins: vec![],
-            stored: vec![],
-            appends: 0,
-            submits: 0,
-            cancels: 0,
-            hold: false,
-        };
+        let mut peer = Peer::new(case);
+        peer.cancel_seen = Some(cancel_proxy);
         relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
         peer
     });
@@ -283,7 +320,7 @@ fn run(case: Case) {
                     .as_ref()
                     .map(|a| a.text())
                     .unwrap_or_default();
-                let cancelled = matches!(case, Case::Escape | Case::CtrlC);
+                let cancelled = matches!(case, Case::Escape | Case::CtrlC | Case::ImmediateEscape | Case::ImmediateCtrlC);
                 let title = if cancelled { "Cancelled" } else { "Not sent" };
                 let key = match phase {
                     0 if case == Case::Home && screen.contains("Native test") => {
@@ -331,6 +368,11 @@ fn run(case: Case) {
                         cx.quit();
                         return;
                     }
+                    1 if matches!(case, Case::ImmediateEscape | Case::ImmediateCtrlC)
+                        && screen.contains("Native transcript") && draft == text => {
+                        armed.set(true);
+                        "enter"
+                    }
                     1 if !home && screen.contains("Native transcript") && draft == text => "enter",
                     2 if matches!(case, Case::Escape | Case::CtrlC)
                         && screen.contains("Uploading") =>
@@ -362,6 +404,7 @@ fn run(case: Case) {
                     {
                         let cursor = tui.textarea.borrow().as_ref().unwrap().cursor_offset();
                         assert_eq!(cursor as usize, text.len());
+                        if matches!(case, Case::Escape | Case::CtrlC) && !received.get(){return;}
                         if cancelled {
                             assert_eq!(tui.toasts.current().unwrap().variant, Default::default());
                         }
@@ -398,6 +441,9 @@ fn run(case: Case) {
         "{case:?}"
     );
     assert_eq!(peer.submits, usize::from(sending), "{case:?}");
+    if matches!(case, Case::ImmediateEscape | Case::ImmediateCtrlC) {
+        assert!(peer.begins.is_empty());
+    }
     if sending {
         assert_eq!(
             peer.appends,
@@ -439,6 +485,11 @@ fn png_pdf_and_text() {
     run(Case::Two);
 }
 #[test]
+fn cancelling_in_the_submit_callback_keeps_the_picture_and_text() {
+    run(Case::ImmediateEscape);
+    run(Case::ImmediateCtrlC);
+}
+#[test]
 fn escape_keeps_the_draft() {
     run(Case::Escape);
 }
@@ -471,107 +522,5 @@ fn interrupted_stage_keeps_the_draft() {
     run(Case::CutOff);
 }
 
-#[test]
-fn take_back_shows_files_until_the_deadline_and_f4_keeps_the_text() {
-    take_back(Case::TakeBack, Default::default());
-}
-
-#[test]
-fn expired_file_shows_the_removal_key_at_48_columns_without_advancing_time() {
-    take_back(
-        Case::ExpiredReturn,
-        opentui::app::HeadlessOptions {
-            width: 48,
-            height: 24,
-            ..Default::default()
-        },
-    );
-}
-
-fn take_back(case: Case, options: opentui::app::HeadlessOptions) {
-    let app = App::headless(options).unwrap();
-    let (ui, relay) = UnixStream::pair().unwrap();
-    let server = std::thread::spawn(move || {
-        let mut peer = Peer {
-            case,
-            creates: 0,
-            returned_to_previous: false,
-            begins: vec![],
-            stored: vec![],
-            appends: 0,
-            submits: 0,
-            cancels: 0,
-            hold: false,
-        };
-        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
-        peer
-    });
-    let clock = Arc::new(ManualLinkClock::new());
-    let done = Rc::new(Cell::new(false));
-    let seen = done.clone();
-    let result = run_with_stream(
-        app,
-        ui,
-        CliOptions {
-            machine: None,
-            session: None,
-            workspace: Some(WORKSPACE.parse().unwrap()),
-        },
-        clock.clone(),
-        None,
-        |tui| {
-            let weak = tui.weak();
-            let mut phase = 0;
-            tui.app.on_headless_frame(move |cx, frame| {
-                let tui = weak.upgrade().unwrap();
-                let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
-                let draft = tui
-                    .textarea
-                    .borrow()
-                    .as_ref()
-                    .map(|a| a.text())
-                    .unwrap_or_default();
-                match phase {
-                    0 if screen.contains("Native test") => cx.app().defer(|cx| {
-                        cx.app()
-                            .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()))
-                    }),
-                    1 if screen.contains("1 waiting") => cx.app().defer(move |_| {
-                        tui.keymap.dispatch("switchboard.queue_pull_back", None);
-                    }),
-                    2 if case == Case::TakeBack
-                        && screen.contains("1 file: one.png")
-                        && draft == "recovered text" =>
-                    {
-                        clock.advance(Duration::from_secs(600));
-                    }
-                    2 | 3 if screen.contains("expired") && draft == "recovered text" => {
-                        assert_eq!(phase, if case == Case::ExpiredReturn { 2 } else { 3 });
-                        assert!(screen.contains("F4"));
-                        phase = 3;
-                        cx.app().defer(|cx| {
-                            cx.app()
-                                .dispatch(Event::Key(KeyEvent::from_shortcut("f4").unwrap()))
-                        })
-                    }
-                    4 if !screen.contains("expired")
-                        && !screen.contains("one.png")
-                        && draft == "recovered text" =>
-                    {
-                        seen.set(true);
-                        cx.quit();
-                    }
-                    _ => return,
-                }
-                phase += 1;
-                eprintln!("completed file return phase {phase}");
-            });
-            let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| cx.quit());
-        },
-    );
-    assert_eq!(result, Ok(()));
-    let peer = server.join().unwrap();
-    assert_eq!(peer.submits, 1);
-    assert!(peer.begins.is_empty());
-    assert!(done.get());
-}
+#[path = "returned_attachments.rs"]
+mod returned_attachments;

@@ -7,6 +7,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
 #[tokio::test]
 async fn protocol_error_preserves_the_gateway_message() {
+    protocol_error("invalidFrame").await;
+}
+#[tokio::test]
+async fn oversized_message_ends_the_stream_without_transport_loss() {
+    protocol_error("frameTooLarge").await;
+}
+async fn protocol_error(code: &str) {
     let (io, mut peer) = duplex(4096);
     let (mux, driver) = Fd3MuxClient::new(io);
     let job = tokio::spawn(driver);
@@ -30,6 +37,7 @@ async fn protocol_error_preserves_the_gateway_message() {
             "event: protocolError\n",
             "data: {\"code\":\"frameTooLarge\",\"message\":\"Item frame exceeds the 512 KiB protocol limit\"}\n\n"
         );
+        let event = event.replace("frameTooLarge", code);
         let reply = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{event}",
             event.len()
@@ -43,12 +51,21 @@ async fn protocol_error_preserves_the_gateway_message() {
     };
     let (stream, ()) = tokio::join!(backend.observe(target), gateway);
     let mut stream = stream.unwrap();
-    assert_eq!(
-        stream.next().await.unwrap().unwrap_err(),
-        BackendError::Transport {
-            message: "gateway protocol error: Item frame exceeds the 512 KiB protocol limit".into(),
-        }
-    );
+    if code == "frameTooLarge" {
+        use agentstudio_gateway_contract::observation_records::{EndReason, SessionObservation};
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap(),
+            SessionObservation::Ended(EndReason::StartAgain)
+        ));
+    } else {
+        assert_eq!(
+            stream.next().await.unwrap().unwrap_err(),
+            BackendError::Transport {
+                message: "gateway protocol error: Item frame exceeds the 512 KiB protocol limit"
+                    .into(),
+            }
+        );
+    }
     assert!(stream.next().await.is_none());
     drop(stream);
     drop(backend);

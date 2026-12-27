@@ -4,6 +4,9 @@ use serde_json::value::RawValue;
 
 use crate::closed_kind::deserialize_closed_kind;
 
+/// Opts an observation stream into extended waiting states and reasons.
+pub const WAITING_HEADER: &str = "agentstudio-waiting-details";
+
 #[derive(Debug)]
 pub struct RawRouterItem(Box<RawValue>);
 

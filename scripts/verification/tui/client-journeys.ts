@@ -179,7 +179,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number]): S
             await rig.logged("sent",offset,/action=autoPrompt/);
             return;
           }
-          await screen.visible("declined","no longer offers","client choice");
+          await screen.visible("declined","Not changed","no longer offers","client choice","Claude · Code");
           adopted(!rig.gatewayLog().slice(offset).includes("action=autoPrompt"),"prompt sent after refusal");
         }
         await rig.capture(screen,state);

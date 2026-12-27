@@ -86,20 +86,47 @@ const leaked = new RegExp(
   String.raw`\b(?:${names.join("|")}|SessionCommandRefused|NamedTurnRequired|declared\s+error|UnexpectedStatus)\b|(?<![#\d])\b[45]\d\d\b`, "i",
 );
 
+// A right-aligned notice can cover a transcript line mid-word. Read
+// only the last pair of borders, starting at the row with the close key.
+export function noticeText(lines: readonly string[]): string[] {
+  const notices: string[] = [];
+  let rows: string[] | undefined;
+  let left = 0;
+  for (const line of lines) {
+    const box = /┃([^┃]*)┃\s*$/.exec(line);
+    const body = box?.[1] ?? "";
+    const title = /^(.*?)\s+x\s*$/.exec(body);
+    if (box && title) {
+      left = box.index;
+      rows = [(title[1] ?? "").trim()];
+      notices.push(rows[0] ?? "");
+    } else if (box && rows && Math.abs(left - box.index) <= 2) {
+      if (body.trim()) {
+        rows.push(body.trim());
+        notices[notices.length - 1] = rows.join(" ");
+      }
+    } else {
+      rows = undefined;
+    }
+  }
+  return notices;
+}
+
+const internal = /\b(?:Transport:|Failed to\b|this-mac\b|ses_[\w-]+|_tag\b)|\b[A-Za-z]*[a-z][A-Z][A-Za-z0-9]*\b/;
+const identifier = /[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i;
+
 export function checkInterfaceWords(lines: readonly string[], checkpoint: string): void {
-  const controls: string[] = [];
+  const controls = noticeText(lines);
   for (const line of lines) {
     const notice = /(?:[✗×x!]\s*┃|┃\s*[✗×x!]\s+|\b(?:Refused|Error|Failed to send prompt|Not sent|Cancelled)\s*[:·])\s*(.*)/.exec(line);
     if (notice) controls.push(notice[1] ?? "");
-    const toast = /┃\s*(.*?)\s+x\s+┃/.exec(line);
-    if (toast) controls.push(toast[1] ?? "");
     const queue = /(?:\d+ waiting|^\s*\d+\. .*)\s*·\s*(.*)/.exec(line);
     if (queue) controls.push(queue[1] ?? "");
     const text = line.replace(/^[\s│┃]+|[\s│┃]+$/g, "");
     if (/^(?:[A-Za-z]+|declared error.*|UnexpectedStatus.*|[45]\d\d)$/.test(text) && /^[\s]*[│┃]/.test(line)) controls.push(text);
   }
   for (const control of controls) {
-    const match = leaked.exec(control);
+    const match = leaked.exec(control) ?? internal.exec(control) ?? identifier.exec(control.replaceAll(/\s/g, ""));
     assert(!wholeCodes.has(control.trim().toLowerCase()) && !match, `${checkpoint} shows a code in a control (${match?.[0]})`);
   }
 }

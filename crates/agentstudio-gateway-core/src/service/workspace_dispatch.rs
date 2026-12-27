@@ -83,6 +83,24 @@ pub(super) async fn answer_workspace_tool(
                     detail: "Invalid remote session settings".into(),
                 }
             } else if let Some(source) = source {
+                let machine = match scope {
+                    GatewayScope::Single(_) => None,
+                    GatewayScope::Endpoint(_) | GatewayScope::Machine { .. } => {
+                        source.start_machine()
+                    }
+                    GatewayScope::MultiMachine { .. } => scope.machine_for_endpoint(&args.endpoint),
+                };
+                let Some(machine) = machine else {
+                    return refusal(EnvelopeCode::ScopeDenied);
+                };
+                if machine.to_string() != args.target_machine_id
+                    || !args
+                        .workspace_id
+                        .as_deref()
+                        .is_some_and(|workspace| source.admits_workspace(&machine, workspace))
+                {
+                    return refusal(EnvelopeCode::ScopeDenied);
+                }
                 let endpoint = args.endpoint.clone();
                 context.record(
                     "session_create",

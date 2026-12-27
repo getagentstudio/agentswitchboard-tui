@@ -332,7 +332,10 @@ impl SwitchboardTransport {
             }
             let target = a.target.clone();
             if state.archived.contains(&target) && !matches!(route, ActionRoute::CloseSideChat(_)) {
-                return Err(action_refusal(route, "Archived session is read-only"));
+                return Err(action_refusal(
+                    route,
+                    agstui_projection::router_reason_words::ARCHIVED,
+                ));
             }
             if matches!(route, ActionRoute::Compact)
                 && let Some(crate::client_selection::CatalogNotice::OlderRouter(message)) =

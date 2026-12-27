@@ -11,6 +11,18 @@ use std::{
     sync::Arc,
 };
 
+pub(super) fn returning_draft(tui: &Tui) -> bool {
+    if let Some(draft) = tui.prompt.drafts.take(None) {
+        tui.prompt.drafts.save(None, draft);
+        return true;
+    }
+    tui.toasts.current().is_some_and(|notice| {
+        matches!(
+            notice.title.as_deref(),
+            Some("Failed to set up session" | "Creating a session failed" | "Not sent")
+        )
+    })
+}
 fn draft(tui: &Tui) -> Option<String> {
     tui.textarea.borrow().as_ref().map(|field| field.text())
 }
@@ -89,6 +101,7 @@ pub(super) fn install(app: &App, transport: Arc<SwitchboardTransport>) -> Rc<Onc
             return;
         };
         let id = id.as_str().to_owned();
+        let restored = sender.hold_for_draft(id.clone());
         let saved = held.clone();
         let window = ui.weak();
         cx.app().defer(move |_| {
@@ -130,6 +143,7 @@ pub(super) fn install(app: &App, transport: Arc<SwitchboardTransport>) -> Rc<Onc
                         area.set_cursor_offset(end);
                     }
                     saved.replace(Some((id, text)));
+                    restored.send_replace(true);
                 }
             }
         });

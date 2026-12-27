@@ -237,7 +237,7 @@ pub(crate) async fn serve_remote_link(
                 reader.client.clone(),
                 addresses,
                 routes.clone(),
-                central_machine_id,
+                central_machine_id.clone(),
                 clock.clone(),
             );
             let list = match &live_peer {
@@ -257,6 +257,7 @@ pub(crate) async fn serve_remote_link(
                 .with_workspace_ext_source(
                     crate::remote::person_link_session_create::LinkWorkspaceExtSource(
                         reader.client.clone(),
+                        central_machine_id,
                     ),
                 );
             let (refresh_now, refresh_rings) = mpsc::channel(1);

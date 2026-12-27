@@ -8,10 +8,16 @@ use tokio::sync::watch;
 #[derive(Default)]
 pub(crate) struct FileState {
     pub digest: Option<fn(&[u8]) -> String>,
+    pub draft: Option<PendingDraft>,
     pub active: Option<ActiveUpload>,
     pub returned: HashMap<SessionRef, ReturnedFiles>,
     pub refused: bool,
     pub finished: Option<(SessionRef, bool)>,
+}
+pub(crate) struct PendingDraft {
+    pub session: String,
+    pub restored: watch::Receiver<bool>,
+    pub cancelled: bool,
 }
 pub(crate) struct ActiveUpload {
     pub target: SessionRef,
@@ -26,6 +32,11 @@ impl FileState {
             && !active.committing
         {
             active.cancel.send_replace(true);
+            true
+        } else if let Some(draft) = &mut self.draft
+            && (*draft.restored.borrow() || draft.restored.has_changed().is_ok())
+        {
+            draft.cancelled = true;
             true
         } else {
             false

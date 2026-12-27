@@ -123,7 +123,13 @@ pub(crate) fn watch_session_route(
         let file_refused = failed_prompt && files.take_file_refusal();
         let lifetime = std::time::Duration::from_secs(12);
         if creation_failed || file_refused || notice.duration != Some(lifetime) {
-            if failed_prompt && notice.message == agstui_opencode_transport::UPLOAD_CANCELLED {
+            if let Some(reason) =
+                crate::selection_recovery::restore_refused(&tui, &files, &notice.message)
+            {
+                notice.title = Some("Not changed".into());
+                notice.message = reason;
+            } else if failed_prompt && notice.message == agstui_opencode_transport::UPLOAD_CANCELLED
+            {
                 notice.variant = Default::default();
                 notice.title = Some("Cancelled".into());
             } else if file_refused {
@@ -212,9 +218,9 @@ pub(crate) fn watch_session_route(
         // Closing a failed provisional tab briefly selects its neighbour.
         // Focusing it would replace Home's agent choices during an immediate retry.
         if matches!(&*prior, Route::Session { id } if transport.is_starting(id.as_str()))
-            && let Some(draft) = tui.prompt.drafts.take(None)
+            && transport.has_home_retry()
+            && crate::attachment_editor::returning_draft(&tui)
         {
-            tui.prompt.drafts.save(None, draft);
             let weak = tui.weak();
             tui.app.defer(move |_| {
                 if let Some(tui) = weak.upgrade()

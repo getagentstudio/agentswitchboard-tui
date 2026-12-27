@@ -303,7 +303,7 @@ fn picker_uses_short_fallbacks_and_harness_badges_on_every_grid() {
             assert!(view.contains(&format!("> 456789ab  [{badge}]")), "{view}");
             assert!(!view.contains(&session.machine_id) && !view.contains(&session.session_id));
             if grid.0 >= 48 {
-                assert!(view.contains("this-mac · active"), "{view}");
+                assert!(view.contains("this Mac · active"), "{view}");
             }
             if grid.0 == 32 {
                 assert!(view.contains('…'), "{view}");

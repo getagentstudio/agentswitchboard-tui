@@ -66,6 +66,16 @@ impl FixtureWorkspaceExt {
         })
     }
 
+    fn start_workspaces(&self) -> Vec<&'static str> {
+        if matches!(
+            self.source.client_scenario,
+            ClientScenario::OneWorkspace | ClientScenario::EmptyMachine
+        ) {
+            vec![WORKSPACE]
+        } else {
+            vec![WORKSPACE, SECOND_WORKSPACE]
+        }
+    }
     fn create(&self, args: SessionCreateArguments) -> SessionCreateReply {
         let refuse = |reason, detail: &str| SessionCreateReply::Refused {
             reason,
@@ -422,6 +432,12 @@ fn strings<const N: usize>(values: [&str; N]) -> Vec<String> {
 }
 
 impl SessionWorkspaceExtSource for FixtureWorkspaceExt {
+    fn start_machine(&self) -> Option<workspace_ids::MachineId> {
+        MACHINE.parse().ok()
+    }
+    fn admits_workspace(&self, machine: &workspace_ids::MachineId, workspace: &str) -> bool {
+        machine.to_string() == MACHINE && self.start_workspaces().contains(&workspace)
+    }
     fn create_session(
         &self,
         args: SessionCreateArguments,
@@ -526,14 +542,7 @@ impl FixtureWorkspaceExt {
             sessions.retain(|entry| entry.title.contains(filter.as_str()));
         }
         use agentstudio_gateway_contract::session_list_wire::{ListedMachine, ListedWorkspace};
-        let workspaces = if matches!(
-            self.source.client_scenario,
-            ClientScenario::OneWorkspace | ClientScenario::EmptyMachine
-        ) {
-            vec![WORKSPACE]
-        } else {
-            vec![WORKSPACE, SECOND_WORKSPACE]
-        };
+        let workspaces = self.start_workspaces();
         SessionListReply {
             machines: Some(vec![ListedMachine {
                 machine_id: MACHINE.into(),

@@ -116,6 +116,21 @@ impl SwitchboardTransport {
         self.lock().selection.files.digest = Some(digest);
         self
     }
+    // Installed by key capture before OpenCode clears its composer.
+    pub fn hold_for_draft(&self, session: String) -> watch::Sender<bool> {
+        let (ready, restored) = watch::channel(false);
+        let mut screen = self.lock();
+        let draft = &mut screen.selection.files.draft;
+        let cancelled = draft
+            .as_ref()
+            .is_some_and(|old| old.session == session && old.cancelled);
+        *draft = Some(crate::prompt_files::PendingDraft {
+            session,
+            restored,
+            cancelled,
+        });
+        ready
+    }
     pub fn cancel_upload(&self) -> bool {
         self.lock().selection.files.cancel()
     }
@@ -180,8 +195,45 @@ impl SwitchboardTransport {
                 encoded,
             });
         }
+        let mut handoff = {
+            let screen = self.lock();
+            let state = &screen.selection.files;
+            state
+                .draft
+                .as_ref()
+                .filter(|d| {
+                    d.session == id
+                        && (!files.is_empty()
+                            || screen
+                                .focused
+                                .as_ref()
+                                .is_some_and(|target| state.returned.contains_key(target)))
+                })
+                .map(|d| d.restored.clone())
+        };
+
+        if let Some(ready) = &mut handoff
+            && ready.wait_for(|done| *done).await.is_err()
+        {
+            return Err(denied(UPLOAD_CANCELLED));
+        }
         let (mut batch, digest) = {
             let mut screen = self.lock();
+            // Keep cancellation available through the handoff. The same lock
+            // protects removing the draft and installing the active upload.
+            if let Some(ready) = handoff {
+                let Some(draft) = screen
+                    .selection
+                    .files
+                    .draft
+                    .take_if(|d| d.restored.same_channel(&ready))
+                else {
+                    return Err(denied(UPLOAD_CANCELLED));
+                };
+                if draft.cancelled {
+                    return Err(denied(UPLOAD_CANCELLED));
+                }
+            }
             if pending.is_empty()
                 && screen.selection.files.returned.is_empty()
                 && screen.selection.files.active.is_none()
@@ -193,8 +245,10 @@ impl SwitchboardTransport {
                 .clone()
                 .filter(|t| t.session_id == id)
                 .ok_or_else(|| denied(words::DISCONNECTED))?;
-            if screen.archived.contains(&target)
-                || screen.relay_lost.is_some()
+            if screen.archived.contains(&target) {
+                return Err(denied(words::ARCHIVED));
+            }
+            if screen.relay_lost.is_some()
                 || screen.attachment.as_ref().is_some_and(|a| {
                     a.target == target && (a.lost_at_ms.is_some() || a.projection.revoked())
                 })
@@ -322,7 +376,9 @@ impl Batch<'_> {
             answer = read => answer,
         }.map_err(|_| Failure::Unknown)?;
         match serde_json::from_value::<Routed<T>>(result).map_err(|_| Failure::Unknown)? {
-            Routed::Older(_) => Err(Failure::Stopped(words::older("this Mac"))),
+            Routed::Older(_) => Err(Failure::Stopped(words::older(
+                &self.transport.session_mac(&self.target),
+            ))),
             Routed::Reply(reply) => Ok(reply),
         }
     }

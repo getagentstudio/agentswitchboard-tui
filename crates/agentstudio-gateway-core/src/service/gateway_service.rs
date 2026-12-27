@@ -117,13 +117,15 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
         call: GatewayToolCall,
         cancellation: CancellationToken,
     ) -> GatewayCallOutcome {
-        self.dispatch_with_directory(call, cancellation, true).await
+        self.dispatch_with_extensions(call, cancellation, true, false)
+            .await
     }
-    pub async fn dispatch_with_directory(
+    pub async fn dispatch_with_extensions(
         &self,
         call: GatewayToolCall,
         cancellation: CancellationToken,
         directory: bool,
+        waiting_details: bool,
     ) -> GatewayCallOutcome {
         let cancel_on_drop = cancellation.clone().drop_guard();
         let GatewayToolCall {
@@ -176,6 +178,7 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
                     return encode_source_error(id, SessionSourceError::Unavailable);
                 };
                 let limits = ObservationLimits {
+                    waiting_details,
                     max_events: arguments.max_events,
                     max_bytes: arguments.max_bytes,
                 };

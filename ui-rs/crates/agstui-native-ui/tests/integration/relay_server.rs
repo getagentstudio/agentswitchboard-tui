@@ -118,6 +118,7 @@ fn response(
                 "messages":messages,"older":{"kind":"exhausted"},"newer":newer}})
             }
             "events_observe" => {
+                assert!(wire.contains("agentstudio-waiting-details: 1\r\n"));
                 let head = if catalog.as_deref().is_some_and(Script::queued) {
                     let item = json!({"phase":"history","cursor":{"epoch":"9","sequence":"1"},"record":{"sequence":1,"event":{"kind":"queueSnapshot","paused":null,"entries":[{"entryId":WORKSPACE,"state":"queued","version":1,"order":1,"preview":"attachment prompt"}]}}});
                     format!("event: item\ndata: {item}\n\n")

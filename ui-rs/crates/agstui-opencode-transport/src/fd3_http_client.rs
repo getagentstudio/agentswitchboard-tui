@@ -64,6 +64,7 @@ fn request_bytes(
             "accept"
                 | "agentstudio-wire-version"
                 | "content-type"
+                | agentstudio_gateway_contract::observation_records::WAITING_HEADER
                 | agentstudio_gateway_contract::session_list_wire::DIRECTORY_HEADER
         ) {
             head.push_str(&format!("{name}: {value}\r\n"));

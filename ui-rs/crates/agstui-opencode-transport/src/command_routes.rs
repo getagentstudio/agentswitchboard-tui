@@ -119,7 +119,15 @@ impl SwitchboardTransport {
         self.notify_change();
     }
     pub(crate) async fn command(&self, id: &str, body: Option<&[u8]>) -> Reply {
-        self.send_command(id, body, None).await
+        let reply = self.send_command(id, body, None).await;
+        if reply.is_err() {
+            self.lock()
+                .selection
+                .files
+                .draft
+                .take_if(|draft| draft.session == id);
+        }
+        reply
     }
     async fn send_command(
         &self,
@@ -131,10 +139,40 @@ impl SwitchboardTransport {
         )>,
     ) -> Reply {
         let command_id = self.fresh_id()?;
-        let input = body
+        let mut input = body
             .map(serde_json::from_slice::<Prompt>)
             .transpose()
             .map_err(|_| refusal(400, "invalid prompt"))?;
+        if let Some(prompt) = &mut input {
+            let state = self.lock();
+            let target = state
+                .focused
+                .as_ref()
+                .filter(|t| t.session_id == id)
+                .ok_or_else(|| refusal(409, "session is not focused"))?;
+            if state.archived.contains(target) {
+                return Err(refusal(409, words::ARCHIVED));
+            }
+            prompt.text = crate::skill_prompt::prompt_text(
+                std::mem::take(&mut prompt.text),
+                prompt.name.as_deref(),
+                &prompt.skills,
+                state
+                    .selection
+                    .current
+                    .as_ref()
+                    .filter(|(session, _)| session == target)
+                    .map(|(_, caps)| caps),
+            )
+            .map_err(crate::client_catalog::denied)?;
+            if prompt.text.trim().is_empty() || !prompt.agents.is_empty() {
+                return Err(refusal(400, "expected text prompt"));
+            }
+
+            if !matches!(prompt.delivery.as_deref(), None | Some("queue" | "steer")) {
+                return Err(refusal(400, "unknown delivery"));
+            }
+        }
         let mut batch = if let Some(prompt) = &input {
             let prepared = self
                 .prepare_files(id, &command_id, &prompt.text, &prompt.files)
@@ -166,7 +204,7 @@ impl SwitchboardTransport {
                 ));
             }
             if state.archived.contains(&target) {
-                return Err(refusal(409, "Archived session is read-only"));
+                return Err(refusal(409, words::ARCHIVED));
             }
             if state
                 .attachment
@@ -175,24 +213,9 @@ impl SwitchboardTransport {
             {
                 return Err(refusal(403, "attachment revoked"));
             }
-            let (event, success) = if let Some(mut prompt) = input {
+            let (event, success) = if let Some(prompt) = input {
                 if let Some(batch) = &batch {
                     batch.commit(&mut state)?;
-                }
-                prompt.text = crate::skill_prompt::prompt_text(
-                    prompt.text,
-                    prompt.name.as_deref(),
-                    &prompt.skills,
-                    state
-                        .selection
-                        .current
-                        .as_ref()
-                        .filter(|(session, _)| session == &target)
-                        .map(|(_, caps)| caps),
-                )
-                .map_err(crate::client_catalog::denied)?;
-                if prompt.text.trim().is_empty() || !prompt.agents.is_empty() {
-                    return Err(refusal(400, "expected text prompt"));
                 }
                 let delivery = prompt.delivery.as_deref().unwrap_or("steer");
                 let kind = match delivery {

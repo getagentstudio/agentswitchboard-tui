@@ -52,7 +52,12 @@ async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
                     .0,
                 409
             );
-            assert_eq!(action(&t, "POST", "/compact", json!({})).await.0, 409);
+            let (status, body) = action(&t, "POST", "/compact", json!({})).await;
+            assert_eq!(status, 409);
+            assert_eq!(
+                body["message"],
+                "This session is archived. You can read it or copy it."
+            );
             assert_eq!(b.commands.lock().unwrap().len(), 1);
             assert!(get(&t, "session/ses_demo/message").await["data"].is_array());
         }

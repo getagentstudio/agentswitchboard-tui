@@ -189,3 +189,104 @@ async fn already_expired_grant_never_becomes_sendable() {
     t.clear_returned_files();
     assert!(t.file_line().is_none());
 }
+
+#[tokio::test]
+async fn upload_waits_for_the_composer_even_when_the_request_arrives_first() {
+    for cancel in [true, false] {
+        let (t, b) = setup().await;
+        let ready = t.hold_for_draft("ses_demo".into());
+        b.upload_replies.lock().unwrap().push_back(Some(
+            json!({"kind":"command","response":{"kind":"refused"}}),
+        ));
+        let mut request = std::pin::pin!(send(
+            &t,
+            PATH,
+            Some(json!({"text":"draft","files":[file("one.png","image/png",4)]}))
+        ));
+        assert!(futures_util::poll!(&mut request).is_pending());
+        assert!(b.tools.lock().unwrap().is_empty());
+        if cancel {
+            assert!(t.cancel_upload());
+        }
+        ready.send_replace(true);
+        let reply = request.await;
+        assert_eq!(reply.status, 400);
+        let value: serde_json::Value =
+            serde_json::from_slice(&reply.bytes().await.unwrap()).unwrap();
+        assert_eq!(value["message"] == UPLOAD_CANCELLED, cancel);
+        assert_eq!(b.tools.lock().unwrap().len(), usize::from(!cancel));
+        assert!(b.commands.lock().unwrap().is_empty());
+    }
+}
+
+// Driven by the daemon e2e in the root workspace. Only the ClientTool
+// boundary crosses the socket. The upload, retry and prompt are the client's.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires the daemon upload_resume e2e peer"]
+async fn upload_over_link() {
+    let socket =
+        std::os::unix::net::UnixStream::connect(std::env::var_os("AGSTUI_UPLOAD_SOCKET").unwrap())
+            .unwrap();
+    let target: serde_json::Value =
+        serde_json::from_str(&std::env::var("AGSTUI_UPLOAD_TARGET").unwrap()).unwrap();
+    let id = target["sessionId"].as_str().unwrap();
+    let mut gateway = backend();
+    gateway.directory=Some(serde_json::from_value(json!({"sessions":[{"machineId":"m","title":"upload","sessionId":id,"endpoint":target["endpoint"]}]})).unwrap());
+    *gateway.upload_socket.lock().unwrap() = Some(socket);
+    let (t, b) = setup_with_backend(gateway);
+    let t = t.with_attachment_digest(|_| "a".repeat(64));
+    assert!(t.refresh_sessions().await && t.open_session(id).await);
+    let response = send(
+        &t,
+        &format!("session/{id}/prompt"),
+        Some(json!({"text":"check","files":[file("sample.png","image/png",49156)]})),
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    let sent = b.commands.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].request["action"]["parts"],
+        json!([{"kind":"text","text":"check"},{"kind":"attachment","attachmentId":ID}])
+    );
+}
+
+#[tokio::test]
+async fn invalid_prompt_never_stages_a_file() {
+    let (t, b) = setup().await;
+    for mut input in [
+        json!({"text":"  "}),
+        json!({"text":"go","skills":[{"id":"a"},{"id":"b"}]}),
+        json!({"text":"go","name":"missing"}),
+        json!({"text":"go","name":"review","skills":[{"id":"a"}]}),
+    ] {
+        input["files"] = json!([file("sample.png", "image/png", 4)]);
+        assert_eq!(send(&t, PATH, Some(input)).await.status, 400);
+    }
+    assert!(b.tools.lock().unwrap().is_empty());
+    assert!(b.commands.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn attachment_refusal_names_the_session_mac() {
+    let mut gateway = backend();
+    gateway.directory=Some(serde_json::from_value(json!({"partial":true,"sessions":[{"sessionId":"ses_demo","machineId":"m","machineLabel":"Garden","title":"Demo","endpoint":{"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"}}]})).unwrap());
+    let (t, b) = setup_with_backend(gateway);
+    let t = t.with_attachment_digest(|_| "a".repeat(64));
+    open(&t).await;
+    b.upload_replies
+        .lock()
+        .unwrap()
+        .push_back(Some(json!({"kind":"olderRouter"})));
+    let reply = send(
+        &t,
+        PATH,
+        Some(json!({"text":"go","files":[file("sample.png","image/png",4)]})),
+    )
+    .await;
+    let body: serde_json::Value = serde_json::from_slice(&reply.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        body["message"],
+        "The Router on Garden is older. Update it to use this."
+    );
+}

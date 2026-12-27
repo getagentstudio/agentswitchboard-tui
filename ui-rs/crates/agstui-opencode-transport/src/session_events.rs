@@ -259,6 +259,7 @@ impl SwitchboardTransport {
         } else {
             std::collections::HashMap::new()
         };
+        let previous_turn = projection.running_turn_id().map(str::to_owned);
         let was_trimmed = projection.newer_trimmed();
         let delta = projection
             .apply_observation(generation, observation)
@@ -291,6 +292,14 @@ impl SwitchboardTransport {
         }
         // Stream termination can clear the running turn or revoke the session.
         // Text deltas alone do not change the plugin's controls.
+        let refresh = if live
+            && projection.running_turn_id().is_some()
+            && previous_turn.as_deref() != projection.running_turn_id()
+        {
+            Some(a.target.clone())
+        } else {
+            None
+        };
         let controls_changed = matches!(delta, ObservationDelta::SnapshotEnded { .. })
             || was_trimmed != projection.newer_trimmed()
             || matches!(
@@ -425,6 +434,14 @@ impl SwitchboardTransport {
         }
         self.track_execution(&mut state, &session_id, signal);
         drop(state);
+        if let Some(target) = refresh
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let owner = self.clone();
+            runtime.spawn(async move {
+                owner.refresh_turn_choices(target).await;
+            });
+        }
         if controls_changed {
             self.notify_change();
         }

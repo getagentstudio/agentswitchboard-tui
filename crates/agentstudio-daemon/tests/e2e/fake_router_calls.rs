@@ -130,6 +130,13 @@ pub async fn answer(shared: Arc<Shared>, request: Request<Incoming>) -> Response
     // close while the answer is held.
     let body = request.into_body().collect().await.unwrap().to_bytes();
     if serde_json::from_slice::<serde_json::Value>(&body).unwrap()["method"] == "tools/list" {
+        let first = shared.with(|state| {
+            state.seen.catalog_requests += 1;
+            state.faults.first_catalog
+        });
+        if first {
+            return Response::new(Full::new(Bytes::from_static(br#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"session_command_submit"}]}}"#)).boxed());
+        }
         return Response::new(
             Full::new(Bytes::from_static(
                 br#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"session_capabilities"}]}}"#,
@@ -157,6 +164,30 @@ pub async fn answer(shared: Arc<Shared>, request: Request<Incoming>) -> Response
         }
         "session_read_inspect" => {
             unary(&shared.with(|state| state.inspect(&reader, ticket.as_ref(), arguments)))
+        }
+        name @ ("session_command_stage_begin"
+        | "session_command_stage_append"
+        | "session_command_stage_finalize") => {
+            let args: serde_json::Value = serde_json::from_str(arguments).unwrap();
+            let address = serde_json::from_value(args["address"].clone()).unwrap();
+            let reply = shared.with(|state| {
+                assert!(state.admitted(&address, ticket.as_ref()));
+                state
+                    .seen
+                    .upload
+                    .answer(name, &args, state.faults.append_loss)
+            });
+            if let Some(value) = reply {
+                unary(&value.to_string())
+            } else {
+                let mut response = unary("{}");
+                *response.status_mut() = hyper::StatusCode::SERVICE_UNAVAILABLE;
+                response
+            }
+        }
+        "session_command_status" => {
+            shared.with(|state| state.seen.status_requests += 1);
+            unary(&refused_reply())
         }
         "session_command_submit" => {
             unary(&shared.with(|state| state.submit(&reader, ticket.as_ref(), arguments)))

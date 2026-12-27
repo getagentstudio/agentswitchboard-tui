@@ -33,11 +33,42 @@ use agentstudio_gateway_contract::{
 };
 
 pub(crate) struct ObservationLimits {
+    pub(crate) waiting_details: bool,
     pub(crate) max_events: usize,
     pub(crate) max_bytes: usize,
 }
 
+// Keep original records for replay validation and accounting. Downgrade
+// only the copy sent to clients with the original closed queue schema.
+fn is_queue(record: &OrderedRecord) -> bool {
+    matches!(
+        record.event,
+        agentstudio_gateway_contract::observation_records::TranscriptEvent::QueueSnapshot { .. }
+    )
+}
+
+fn original_queue(record: &mut OrderedRecord) {
+    use agentstudio_gateway_contract::observation_records::{TranscriptEvent, WaitingPromptState};
+    if let TranscriptEvent::QueueSnapshot {
+        entries,
+        unreadable_waiting,
+        ..
+    } = &mut record.event
+    {
+        *unreadable_waiting = None;
+        entries.retain_mut(|entry| {
+            entry.reason = None;
+            match entry.state {
+                WaitingPromptState::MayHaveBeenSent => return false,
+                WaitingPromptState::CannotBeSent => entry.state = WaitingPromptState::Paused,
+                WaitingPromptState::Queued | WaitingPromptState::Paused => {}
+            }
+            true
+        });
+    }
+}
 struct EmittedRecords {
+    waiting_details: bool,
     items: Vec<OrderedRecord>,
     size: usize,
     position: Option<Cursor>,
@@ -95,6 +126,13 @@ impl EmittedRecords {
         if records.is_empty() {
             records.clone_from(&self.items);
         }
+        let visible = if self.waiting_details || !records.iter().any(is_queue) {
+            None
+        } else {
+            let mut legacy = records.clone();
+            legacy.iter_mut().for_each(original_queue);
+            Some(legacy)
+        };
         let result = BoundedResult {
             target,
             generation: Generation {
@@ -102,7 +140,7 @@ impl EmittedRecords {
                 generation: 1,
             },
             attached: true,
-            events: &records,
+            events: visible.as_deref().unwrap_or(&records),
             end_reason: reason,
             continuation_gap: true,
             epoch: source_epoch,
@@ -156,6 +194,7 @@ pub(crate) fn encode_observation(
         diagnostics,
     };
     let emitted = EmittedRecords {
+        waiting_details: limits.waiting_details,
         items: Vec::new(),
         size: 0,
         position: None,
@@ -225,13 +264,22 @@ pub(crate) fn encode_observation(
                         }
                         _ => return None,
                     };
-                    let frame = ItemFrame {
+                    let mut frame = ItemFrame {
                         phase,
                         cursor: cursor.into(),
                         record,
                     };
+                    let original = if !limits.waiting_details && is_queue(&frame.record) {
+                        let original = frame.record.clone();
+                        original_queue(&mut frame.record);
+                        Some(original)
+                    } else {
+                        None
+                    };
                     match encode_frame("item", &frame) {
-                        Some(bytes) if emitted.append(cursor, frame.record, limits) => {
+                        Some(bytes)
+                            if emitted.append(cursor, original.unwrap_or(frame.record), limits) =>
+                        {
                             (bytes, false)
                         }
                         Some(_) => (

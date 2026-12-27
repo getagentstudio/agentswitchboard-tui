@@ -331,6 +331,11 @@ impl SwitchboardTransport {
                     .unwrap_or("this Mac");
                 let message = match other {
                     Ok(SessionCapabilitiesReply::Unavailable { reason })
+                        if reason == "olderGateway" =>
+                    {
+                        CatalogNotice::OlderRouter(words::RESTART_GATEWAY.into())
+                    }
+                    Ok(SessionCapabilitiesReply::Unavailable { reason })
                         if reason == "olderRouter" =>
                     {
                         CatalogNotice::OlderRouter(words::older(label))

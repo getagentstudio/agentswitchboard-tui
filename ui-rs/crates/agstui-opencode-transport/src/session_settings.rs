@@ -25,7 +25,29 @@ struct Selection {
     model: adapter_api::generated::ModelRef,
 }
 impl SwitchboardTransport {
+    pub(crate) fn session_mac(
+        &self,
+        target: &agentstudio_gateway_contract::session_contract::SessionRef,
+    ) -> String {
+        self.listed(&target.session_id)
+            .ok()
+            .filter(|(id, _)| id == target)
+            .and_then(|(_, row)| row.machine_label)
+            .unwrap_or_else(|| "this Mac".into())
+    }
+
     pub(crate) async fn set_selection(&self, id: &str, body: &[u8], agent: bool) -> Reply {
+        let result = self.apply_selection(id, body, agent).await;
+        if result.is_err() {
+            self.lock()
+                .selection
+                .files
+                .draft
+                .take_if(|draft| draft.session == id);
+        }
+        result
+    }
+    async fn apply_selection(&self, id: &str, body: &[u8], agent: bool) -> Reply {
         let unchanged = || json_response(204, Value::Null);
         let (target, caps, requested_mode) = {
             let mut screen = self.lock();
@@ -99,6 +121,10 @@ impl SwitchboardTransport {
         if model.is_none() && mode.is_none() && effort.is_none() {
             return Ok(unchanged());
         }
+        if self.lock().archived.contains(&target) {
+            self.publish_selection(id, &caps);
+            return Err(denied(words::ARCHIVED));
+        }
         if let ActionAvailability::No(reason) = caps.can.change_settings
             && reason != ActionReason::NotLoaded
         {
@@ -111,7 +137,7 @@ impl SwitchboardTransport {
             effort,
             mode,
         };
-        let reply: SettingsChange = match self.router_tool(call, "this Mac").await {
+        let reply: SettingsChange = match self.router_tool(call, &self.session_mac(&target)).await {
             Ok(reply) => reply,
             Err(reason) => {
                 self.publish_selection(id, &caps);
@@ -132,8 +158,16 @@ impl SwitchboardTransport {
         self.publish_selection(id, &updated);
         if let Some(refusal) = reply.refused {
             let old = match refusal.setting {
-                ClientSetting::Model => updated.current.model,
-                ClientSetting::Mode => updated.current.mode,
+                ClientSetting::Model => updated
+                    .models
+                    .iter()
+                    .find(|m| Some(&m.id) == updated.current.model.as_ref())
+                    .map(|m| m.name.clone()),
+                ClientSetting::Mode => updated
+                    .modes
+                    .iter()
+                    .find(|m| Some(&m.id) == updated.current.mode.as_ref())
+                    .map(|m| m.name.clone()),
                 ClientSetting::Effort => updated.current.effort,
             };
             if refusal.reason == SettingReason::NotOffered {
@@ -147,7 +181,24 @@ impl SwitchboardTransport {
         self.refresh_choices(target, true).await;
         Ok(unchanged())
     }
-    fn publish_selection(
+    pub(crate) async fn refresh_turn_choices(
+        &self,
+        target: agentstudio_gateway_contract::session_contract::SessionRef,
+    ) {
+        let before = self.lock().selection.current.clone();
+        self.refresh_choices(target.clone(), false).await;
+        let after = self.lock().selection.current.clone();
+        if before != after
+            && let Some((session, caps)) = after
+            && session == target
+        {
+            self.publish_selection(&target.session_id, &caps);
+            self.invalidate_lists();
+            self.notify_change();
+        }
+    }
+
+    pub(crate) fn publish_selection(
         &self,
         id: &str,
         caps: &agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities,

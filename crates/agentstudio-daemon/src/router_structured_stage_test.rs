@@ -31,7 +31,7 @@ async fn structured_parts_arrive_as_utf8_appends_at_exact_byte_offsets() {
     let expected = "x".repeat(16384) + &"界".repeat(140_000);
     let staged = prompt.text.as_deref().unwrap();
     let plan = StagePiecePlan::for_text(staged);
-    let staging = r#"{"kind":"staging","stageId":"stage-1"}"#;
+    let staging = r#"{"kind":"pieceTaken"}"#;
     let mut router = stub_router(StubAnswer::Content(staging.into())).await;
     let mut harness = harness(router.address);
     let begin = call(CommandCallKind::StageBegin, &manifest);
@@ -94,5 +94,14 @@ async fn structured_parts_arrive_as_utf8_appends_at_exact_byte_offsets() {
         "session_command_stage_finalize"
     );
     assert_eq!(seen.body["params"]["arguments"]["stageId"], "stage-1");
-    assert!(harness.bridge.commands.cursors.is_empty());
+    assert!(
+        harness
+            .bridge
+            .commands
+            .progress
+            .lock()
+            .unwrap()
+            .cursors
+            .is_empty()
+    );
 }

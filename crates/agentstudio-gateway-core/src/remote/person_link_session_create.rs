@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 pub struct LinkWorkspaceExtSource<T: CentralEndpointTarget = PersonLinkUrl>(
     pub Arc<CentralPersonLinkClient<T>>,
+    pub workspace_ids::MachineId,
 );
 
 fn valid_path(path: &str) -> bool {
@@ -144,6 +145,15 @@ fn unavailable(phase: SendPhase) -> Reply {
 }
 
 impl<T: CentralEndpointTarget> SessionWorkspaceExtSource for LinkWorkspaceExtSource<T> {
+    fn start_machine(&self) -> Option<workspace_ids::MachineId> {
+        Some(self.1.clone())
+    }
+    fn admits_workspace(&self, machine: &workspace_ids::MachineId, workspace: &str) -> bool {
+        self.0
+            .active_workspaces(machine)
+            .iter()
+            .any(|id| id == workspace)
+    }
     fn create_session(
         &self,
         args: SessionCreateArguments,

@@ -18,6 +18,7 @@ mod live_prompt;
 mod prompt_catalog;
 mod relay_server;
 mod scripted_gateway;
+mod selection_recovery;
 mod turn_footer;
 mod native_shell {
     use super::relay_server;
