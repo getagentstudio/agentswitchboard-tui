@@ -63,13 +63,17 @@ impl ReturnedFiles {
         if now >= self.until {
             return "The files have expired. Attach them again. F4 removes them.".into();
         }
-        let names = self
+        let mut names = self
             .files
             .iter()
-            .map(|f| f.name.as_str())
+            .take(2)
+            .map(|f| agstui_projection::router_reason_words::file_name(&f.name))
             .collect::<Vec<_>>()
             .join(", ");
         let count = self.files.len();
+        if count > 2 {
+            names.push_str(&format!(" and {} more", count - 2));
+        }
         let noun = if count == 1 { "file" } else { "files" };
         format!("{count} {noun}: {names} · F4 Remove files")
     }

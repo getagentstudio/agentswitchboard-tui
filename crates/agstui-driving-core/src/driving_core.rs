@@ -12,7 +12,7 @@ use crate::{
 };
 use agentstudio_gateway_contract::{
     local_approval_wire::{ApprovalDecideReply, SessionApprovalsReply},
-    session_commands_ext_wire::{SessionCapabilitiesReply, SessionCreateReply},
+    session_commands_ext_wire::SessionCreateReply,
     session_contract::SessionRef,
     session_focus_wire::SessionFocusResult,
 };
@@ -247,11 +247,9 @@ impl DrivingCore {
                 target,
                 generation,
                 cause,
-            } => self.sessions.capabilities_answered(
-                target,
-                generation,
-                SessionCapabilitiesReply::Unavailable { reason: cause },
-            ),
+            } => self
+                .sessions
+                .capabilities_answered(target, generation, Err(cause)),
             DriveEvent::SessionDetached { target } => {
                 self.approvals.detach(&target);
                 self.sessions.detach(&target);

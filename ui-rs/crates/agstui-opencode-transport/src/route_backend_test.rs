@@ -6,8 +6,7 @@ use agentstudio_gateway_contract::session_command_wire::{
     SessionCommandResult, SessionCommandStatusArguments,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
-    SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-    SessionCreateReply,
+    SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
@@ -60,6 +59,7 @@ pub struct Backend {
     pub gateway_switch: std::sync::atomic::AtomicU64,
     pub reject_focus: AtomicBool,
     pub fail_focus: AtomicBool,
+    pub release_command: Option<tokio::sync::Notify>,
     pub release_focus: Option<tokio::sync::Notify>,
     pub stall_focus: AtomicBool,
     pub observation: Mutex<Option<ObservationStream>>,
@@ -253,9 +253,13 @@ impl GatewayBackendPort for Backend {
         &self,
         args: SessionCommandArguments,
     ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
-        Box::pin(
-            async move { self.record_command(args, self.expected_action.unwrap_or("autoPrompt")) },
-        )
+        Box::pin(async move {
+            let reply = self.record_command(args, self.expected_action.unwrap_or("autoPrompt"));
+            if let Some(gate) = &self.release_command {
+                gate.notified().await;
+            }
+            reply
+        })
     }
     fn interrupt_command(
         &self,
@@ -353,7 +357,7 @@ impl GatewayBackendPort for Backend {
     fn session_capabilities(
         &self,
         _: SessionCapabilitiesArguments,
-    ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
+    ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
         Box::pin(async move {
             self.catalog_reads.fetch_add(1, Ordering::SeqCst);
             self.catalog_override
@@ -361,9 +365,7 @@ impl GatewayBackendPort for Backend {
                 .unwrap()
                 .clone()
                 .or_else(|| self.catalog.clone())
-                .map(|c| SessionCapabilitiesReply::Ready {
-                    capabilities: Box::new(c),
-                })
+                .map(|c| Ok(Box::new(c)))
                 .ok_or_else(offline)
         })
     }

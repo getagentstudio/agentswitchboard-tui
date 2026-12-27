@@ -7,8 +7,7 @@ use agentstudio_gateway_contract::session_command_wire::{
     SessionCommandStatusArguments,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
-    SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-    SessionCreateReply,
+    SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
@@ -41,6 +40,13 @@ pub enum BackendError {
     #[error("backend transport error: {message}")]
     Transport { message: String },
 }
+
+/// An answered capabilities read may carry a refusal. Transport failures
+/// remain separate in the backend call's outer result.
+pub type CapabilitiesResult = Result<
+    Box<agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities>,
+    String,
+>;
 
 pub type ObservationStream = BoxStream<'static, Result<SessionObservation, BackendError>>;
 
@@ -103,7 +109,7 @@ pub trait GatewayBackendPort: Send + Sync {
     fn session_capabilities(
         &self,
         args: SessionCapabilitiesArguments,
-    ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>>;
+    ) -> BoxFuture<'_, Result<crate::CapabilitiesResult, BackendError>>;
 }
 
 /// Drop the losing future. A timeout cannot establish whether the backend acted.

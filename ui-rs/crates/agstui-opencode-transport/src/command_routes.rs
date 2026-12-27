@@ -1,6 +1,5 @@
 use crate::{
     SwitchboardTransport,
-    fd3_gateway_backend::valid_uuid,
     opencode_route_table::{json_response, refusal},
     opencode_transport::Reply,
 };
@@ -44,10 +43,7 @@ fn recorded(result: &SessionCommandResult) -> bool {
 impl SwitchboardTransport {
     pub(crate) fn fresh_id(&self) -> Result<String, Response> {
         let id = (self.next_id)();
-        if valid_uuid(&id)
-            && id.as_bytes().get(14) == Some(&b'7')
-            && matches!(id.as_bytes().get(19), Some(b'8' | b'9' | b'a' | b'b'))
-        {
+        if agentstudio_link_core::request_ids::uuid_v7(&id) {
             Ok(id)
         } else {
             Err(refusal(500, "invalid UUIDv7 source"))
@@ -289,18 +285,12 @@ impl SwitchboardTransport {
             };
             (target, state.core.apply(event).pop(), success)
         };
+        let mac = self.session_mac(&target);
         let result = self.submit_effect(target, command_id, effect).await?;
         let accepted = recorded(&result);
         if !accepted {
             let reason = match result.outcome {
-                SessionCommandOutcome::NotTaken { reason } => words::not_taken(
-                    reason,
-                    self.listed(id)
-                        .ok()
-                        .and_then(|(_, s)| s.machine_label)
-                        .as_deref()
-                        .unwrap_or("this Mac"),
-                ),
+                SessionCommandOutcome::NotTaken { reason } => words::not_taken(reason, &mac),
                 SessionCommandOutcome::Unknown { .. }
                 | SessionCommandOutcome::CannotTellYet
                 | SessionCommandOutcome::Unreachable => words::UNKNOWN_OUTCOME.into(),

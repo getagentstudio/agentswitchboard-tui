@@ -9,8 +9,9 @@ mod session_key;
 mod session_state;
 
 pub use backend_port::{
-    APPROVAL_CALL_BUDGET, BackendError, COMMAND_CALL_BUDGET, GatewayBackendPort,
-    METADATA_CALL_BUDGET, ObservationStream, SESSION_LIST_CALL_BUDGET, run_with_budget,
+    APPROVAL_CALL_BUDGET, BackendError, COMMAND_CALL_BUDGET, CapabilitiesResult,
+    GatewayBackendPort, METADATA_CALL_BUDGET, ObservationStream, SESSION_LIST_CALL_BUDGET,
+    run_with_budget,
 };
 pub use command_request::{
     CommandValidationError, ValidatedCommandRequest, ValidatedInterruptRequest,

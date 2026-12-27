@@ -290,3 +290,52 @@ async fn attachment_refusal_names_the_session_mac() {
         "The Router on Garden is older. Update it to use this."
     );
 }
+
+#[test]
+fn attachment_notices_clean_and_bound_all_names() {
+    let name = format!("bad\u{202e}\u{2066}{}.png", "a".repeat(180));
+    let caps = backend().catalog.unwrap();
+    for (media, bytes) in [
+        ("image/foo", 1),
+        ("image/png", u64::MAX),
+        ("image/webp", 12),
+    ] {
+        let line = validate(&name, media, bytes, &caps).unwrap_err();
+        assert!(
+            line.contains("bad")
+                && !line.contains(['\u{202e}', '\u{2066}'])
+                && line.chars().count() <= 90,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn returned_file_line_preserves_the_count_and_the_remove_hint() {
+    use crate::prompt_files::ReturnedFile;
+    let line = |names: Vec<&str>| {
+        ReturnedFiles {
+            command: ID.into(),
+            until: 1,
+            files: names
+                .iter()
+                .map(|name| ReturnedFile {
+                    attachment_id: ID.into(),
+                    name: name.to_string(),
+                    media_type: "image/png".into(),
+                    bytes: 1,
+                    expires_at_ms: None,
+                })
+                .collect(),
+        }
+        .line(0)
+    };
+    assert_eq!(
+        line(vec!["a.png", "b.png", "c.png"]),
+        "3 files: a.png, b.png and 1 more · F4 Remove files"
+    );
+    let name = format!("a\u{202e}\u{e0001}{}", "a".repeat(185));
+    let all = line(vec![&name; 32]);
+    assert!(all.starts_with("32 files: ") && all.ends_with(" and 30 more · F4 Remove files"));
+    assert!(!all.contains(['\u{202e}', '\u{e0001}']) && all.chars().count() <= 90);
+}

@@ -175,3 +175,28 @@ fn notices_use_locality_and_omit_absent_kept_values() {
         "This session is closed. Reopen it to go on."
     );
 }
+
+#[test]
+fn start_sentences_normalize_generic_mac_names() {
+    use SessionCreateRefusalReason::{CapabilityUnavailable, MachineOffline, UnsupportedProgram};
+    for (name, start_name) in [
+        ("this Mac", "This Mac"),
+        ("this-mac", "This Mac"),
+        ("another Mac", "Another Mac"),
+        ("  ", "Another Mac"),
+        ("eMac", "eMac"),
+    ] {
+        assert_eq!(
+            start(MachineOffline, name),
+            format!("{start_name} is offline. Your text is still here.")
+        );
+        assert_eq!(
+            start(UnsupportedProgram, name),
+            format!("{start_name} can't start this agent.")
+        );
+        assert_eq!(
+            start(CapabilityUnavailable, name),
+            format!("{start_name} can't start sessions right now.")
+        );
+    }
+}

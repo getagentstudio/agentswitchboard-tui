@@ -175,6 +175,35 @@ async fn compact_on_a_legacy_mac_explains_the_required_update() {
     assert_eq!(status, 409);
     assert_eq!(
         body["message"],
-        "The Router on this Mac is older. Update it to use this."
+        "The Router there is older. Update it to use this."
+    );
+}
+
+#[tokio::test]
+async fn late_compact_refusal_stays_with_the_original_mac() {
+    use agentstudio_gateway_contract::session_command_wire::CommandNotTakenReason;
+    let (t,b) = setup_with_backend(Backend {
+        directory:Some(serde_json::from_value(json!({"partial":true,"sessions":[
+            {"sessionId":"ses_demo","machineId":"m","title":"Demo","endpoint":{"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"}},
+            {"sessionId":"ses_far","machineId":"far","machineLabel":"Garden","title":"Far","endpoint":{"serviceId":"00000000-0000-0000-0000-000000000002","endpointId":"claude-local"}}
+        ]})).unwrap()),
+        expected_action: Some("compactSession"),
+        command_reply: Some((SessionCommandOutcome::NotTaken { reason: CommandNotTakenReason::OlderRouter }, None)),
+        release_command:Some(tokio::sync::Notify::new()),
+        ..Default::default()
+    });
+    open(&t).await;
+    let pending = action(&t, "POST", "/compact", json!({}));
+    tokio::pin!(pending);
+    tokio::select! {biased; _=&mut pending=>panic!("reply was not held"), ()=std::future::ready(())=>{}}
+    assert_eq!(b.commands.lock().unwrap().len(), 1);
+    assert!(t.open_session("ses_far").await);
+    assert_eq!(t.prompt_machine(Some("ses_far")), "Garden");
+    b.release_command.as_ref().unwrap().notify_one();
+    let (status, body) = pending.await;
+    assert_eq!(status, 409);
+    assert_eq!(
+        body["message"],
+        "The Router there is older. Update it to use this."
     );
 }

@@ -31,12 +31,15 @@ impl SwitchboardTransport {
         self
     }
     pub fn workspace_name(&self, id: &str) -> Option<String> {
+        let machine = self.home_context()?.machine;
         self.lock()
             .selection
             .workspaces
             .as_ref()?
             .iter()
-            .find(|w| w.workspace_id == id)?
+            .find(|w| {
+                w.workspace_id == id && w.machine_id.as_ref().is_none_or(|owner| owner == &machine)
+            })?
             .name
             .clone()
     }
@@ -94,34 +97,30 @@ impl SwitchboardTransport {
             cache.result.get()?.as_ref().ok()?.folders.first().cloned()
         })
     }
+    pub(crate) fn session_mac(&self, target: &SessionRef) -> String {
+        self.lock().target_mac(target)
+    }
+
     pub fn prompt_machine(&self, session: Option<&str>) -> String {
-        let home = self.home_context();
-        let row = session
-            .and_then(|id| self.listed(id).ok())
-            .map(|(_, row)| row);
-        let machine = row
-            .as_ref()
-            .map(|row| &row.machine_id)
-            .or_else(|| home.as_ref().map(|home| &home.machine));
-        if self
-            .lock()
-            .selection
-            .machines
-            .as_ref()
-            .is_some_and(|machines| {
-                machines
-                    .iter()
-                    .any(|m| m.this_mac && Some(&m.machine_id) == machine)
-            })
-        {
-            return "this Mac".into();
+        match session {
+            Some(id) => {
+                let state = self.lock();
+                let target = state
+                    .focused
+                    .as_ref()
+                    .filter(|t| t.session_id == id)
+                    .cloned()
+                    .or_else(|| self.listed_on(&state, id).ok().map(|(target, _)| target));
+                target.as_ref().map_or_else(
+                    || crate::client_selection::machine_name(None, None),
+                    |target| state.target_mac(target),
+                )
+            }
+            None => self.home_context().map_or_else(
+                || crate::client_selection::machine_name(None, None),
+                |home| home.label,
+            ),
         }
-        row.and_then(|row| {
-            row.machine_label
-                .filter(|s| !s.trim().is_empty() && s != &row.machine_id)
-        })
-        .or_else(|| home.map(|home| home.label))
-        .unwrap_or_else(|| "this Mac".into())
     }
     pub fn start_location(&self) -> String {
         let Some(home) = self.home_context() else {
@@ -163,23 +162,7 @@ impl SwitchboardTransport {
                 .or_else(|| chosen.endpoints.first())?;
             (
                 chosen.machine_id.clone(),
-                chosen
-                    .label
-                    .as_ref()
-                    .or_else(|| last.and_then(|row| row.machine_label.as_ref()))
-                    .filter(|name| {
-                        !name.trim().is_empty()
-                            && *name != &chosen.machine_id
-                            && name.as_str() != "this-mac"
-                    })
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        if chosen.this_mac {
-                            "this Mac".into()
-                        } else {
-                            "another Mac".into()
-                        }
-                    }),
+                crate::client_selection::machine_name(Some(chosen), last),
                 endpoint.clone(),
                 chosen.this_mac,
             )
@@ -190,15 +173,7 @@ impl SwitchboardTransport {
             }
             (
                 row.machine_id.clone(),
-                row.machine_label
-                    .as_ref()
-                    .filter(|label| {
-                        !label.trim().is_empty()
-                            && *label != &row.machine_id
-                            && label.as_str() != "this-mac"
-                    })
-                    .cloned()
-                    .unwrap_or_else(|| "this Mac".into()),
+                crate::client_selection::machine_name(None, Some(row)),
                 row.endpoint.clone()?,
                 false,
             )
@@ -206,6 +181,17 @@ impl SwitchboardTransport {
         let mut workspaces = match &selection.workspaces {
             Some(entries) => entries
                 .iter()
+                .filter(|w| match &w.machine_id {
+                    Some(owner) => owner == &machine,
+                    // A legacy flat directory cannot assign a grant across Macs.
+                    None if selection.machines.as_ref().is_some_and(|all| all.len() > 1) => {
+                        sessions.iter().any(|row| {
+                            row.machine_id == machine
+                                && row.workspace_id.as_ref() == Some(&w.workspace_id)
+                        })
+                    }
+                    None => true,
+                })
                 .map(|w| w.workspace_id.clone())
                 .collect::<Vec<_>>(),
             None => sessions
@@ -365,6 +351,7 @@ impl SwitchboardTransport {
     }
     pub(crate) async fn refresh_choices(&self, target: SessionRef, notify: bool) {
         use agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilitiesArguments;
+        let label = self.session_mac(&target);
         let arguments = SessionCapabilitiesArguments {
             target: target.clone(),
         };
@@ -374,37 +361,24 @@ impl SwitchboardTransport {
             self.backend.session_capabilities(arguments),
         )
         .await;
-        use agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilitiesReply;
+
         let mut screen = self.lock();
         if screen.focused.as_ref() != Some(&target) {
             return;
         }
         let capabilities = match reply {
-            Ok(SessionCapabilitiesReply::Ready { capabilities }) => capabilities,
+            Ok(Ok(capabilities)) => capabilities,
             other => {
-                let label = screen
-                    .selection
-                    .last
-                    .as_ref()
-                    .and_then(|s| s.machine_label.as_deref())
-                    .unwrap_or("this Mac");
                 let message = match other {
-                    Ok(SessionCapabilitiesReply::Unavailable { reason })
-                        if reason == "olderGateway" =>
-                    {
+                    Ok(Err(reason)) if reason == "olderGateway" => {
                         CatalogNotice::OlderRouter(words::RESTART_GATEWAY.into())
                     }
-                    Ok(SessionCapabilitiesReply::Unavailable { reason })
-                        if reason == "olderRouter" =>
-                    {
-                        CatalogNotice::OlderRouter(words::older(label))
+                    Ok(Err(reason)) if reason == "olderRouter" => {
+                        CatalogNotice::OlderRouter(words::older(&label))
                     }
-                    Ok(SessionCapabilitiesReply::Unavailable { reason }) if reason == "refused" => {
-                        CatalogNotice::ChoicesUnavailable(words::action(
-                            client::ActionReason::NotOwner,
-                            "",
-                        ))
-                    }
+                    Ok(Err(reason)) if reason == "refused" => CatalogNotice::ChoicesUnavailable(
+                        words::action(client::ActionReason::NotOwner, ""),
+                    ),
                     _ => CatalogNotice::ChoicesUnavailable(READ_FAILED.to_owned()),
                 };
                 screen.selection.catalog_notice = Some(message);
@@ -553,3 +527,23 @@ impl SwitchboardTransport {
 #[path = "catalog_rows.rs"]
 mod catalog_rows;
 use catalog_rows::Lists;
+
+impl crate::opencode_transport::Screen {
+    pub(crate) fn target_mac(&self, target: &SessionRef) -> String {
+        let row = match self.core.session_list() {
+            SessionListViewState::Loaded { sessions, .. } => sessions.iter().find(|row| {
+                row.session_id == target.session_id
+                    && row.endpoint.as_ref() == Some(&target.endpoint)
+            }),
+            _ => None,
+        };
+        let machine = row.and_then(|row| {
+            self.selection
+                .machines
+                .as_ref()?
+                .iter()
+                .find(|m| m.machine_id == row.machine_id)
+        });
+        crate::client_selection::machine_name(machine, row)
+    }
+}

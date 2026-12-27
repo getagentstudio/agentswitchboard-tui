@@ -15,7 +15,6 @@ use central_link_protocol::{
     session_create_rpc::{
         CreateRemoteSessionRefusal as Refusal, CreateRemoteSessionReply as RemoteReply,
         CreateRemoteSessionRequest as Request, CreateSessionRpc, RemoteSessionAccess,
-        is_forbidden_remote_mode,
     },
 };
 use fleet_identity_protocol::HarnessKind;
@@ -29,33 +28,8 @@ pub struct LinkWorkspaceExtSource<T: CentralEndpointTarget = PersonLinkUrl>(
     pub workspace_ids::MachineId,
 );
 
-fn valid_path(path: &str) -> bool {
-    path.starts_with('/')
-        && path.len() <= 4096
-        && !path.contains('\0')
-        && !path.split('/').any(|part| part == "..")
-}
-
 fn request_for(args: SessionCreateArguments) -> Option<Request> {
-    let id = uuid::Uuid::parse_str(&args.operation_id).ok()?;
-    if args.delegate
-        || id.get_version_num() != 7
-        || id.get_variant() != uuid::Variant::RFC4122
-        || id.to_string() != args.operation_id
-        || !valid_path(&args.working_directory)
-        || args.work_roots.len() > 64
-        || !args.work_roots.iter().all(|path| valid_path(path))
-        || is_forbidden_remote_mode(&args.mode)
-        || [
-            Some(&args.mode),
-            args.model.as_ref(),
-            args.effort.as_ref(),
-            args.fast.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|s| s.trim().is_empty() || s.len() > 128 || s.contains('\0'))
-    {
+    if !crate::session::session_workspace_ext::valid_create(&args) {
         return None;
     }
     Some(Request {

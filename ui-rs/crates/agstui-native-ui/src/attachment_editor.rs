@@ -19,7 +19,13 @@ pub(super) fn returning_draft(tui: &Tui) -> bool {
     tui.toasts.current().is_some_and(|notice| {
         matches!(
             notice.title.as_deref(),
-            Some("Failed to set up session" | "Creating a session failed" | "Not sent")
+            Some(
+                "Failed to set up session"
+                    | "Creating a session failed"
+                    | "Not started"
+                    | "Not known yet"
+                    | "Not sent"
+            )
         )
     })
 }

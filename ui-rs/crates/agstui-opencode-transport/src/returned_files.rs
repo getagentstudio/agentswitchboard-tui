@@ -36,7 +36,7 @@ impl SwitchboardTransport {
                     let Some(name) = basename(&file.name) else {
                         return;
                     };
-                    if !crate::fd3_gateway_backend::valid_uuid(&file.attachment_id)
+                    if !agentstudio_link_core::request_ids::uuid_v7(&file.attachment_id)
                         || files.len() >= 32
                     {
                         return;

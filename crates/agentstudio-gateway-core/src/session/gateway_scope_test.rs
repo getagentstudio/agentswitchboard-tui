@@ -350,8 +350,9 @@ fn directory_respects_window_endpoints_and_workspace_even_without_sessions() {
             make_machine("B", vec![endpoint("three")]),
         ]),
         workspaces: Some(
-            ["allowed", "outside"]
-                .map(|id| ListedWorkspace {
+            [("A", "allowed"), ("B", "allowed"), ("A", "outside")]
+                .map(|(machine, id)| ListedWorkspace {
+                    machine_id: Some(machine.into()),
                     workspace_id: id.into(),
                     name: None,
                 })
@@ -375,6 +376,7 @@ fn directory_respects_window_endpoints_and_workspace_even_without_sessions() {
     assert_eq!(
         listed.workspaces.unwrap(),
         vec![ListedWorkspace {
+            machine_id: Some("A".into()),
             workspace_id: "allowed".into(),
             name: None
         }]

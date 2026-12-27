@@ -50,13 +50,17 @@ function escapeHtml(text: string): string {
 }
 
 const comparisons = new Set(["07-compact-busy","09-fork-refusal","11-archive-dialog","item-over-limit","refused-actions","fork-refused","lost-gateway","queue-paused","text-only-refusal"]);
-export function contactSheet(folder: string, inputs: readonly string[]): string {
+export function contactSheet(
+  folder: string,
+  inputs: readonly string[],
+  listFiles: (input: string) => string[] = readdirSync,
+): string {
   const before = new Map<string,Map<string,string>>();
   const rows = new Map<string, Map<string, string>>();
   for (const key of expected.keys()) rows.set(key, new Map());
   const grids = new Set(["48x24", "80x30", "120x36"]);
   for (const input of inputs) {
-    for (const file of readdirSync(input).sort()) {
+    for (const file of listFiles(input).sort()) {
       const match = /^(?:[0-9a-f]{12}-(.+)-(\d+x\d+)|(\d+x\d+)-(.+))\.png$/.exec(file);
       const state = match?.[1] ?? match?.[4] ?? (file === "primary-transcript.png" ? "transcript" : undefined);
       const grid = match?.[2] ?? match?.[3] ?? (file === "primary-transcript.png" ? "120x36" : undefined);

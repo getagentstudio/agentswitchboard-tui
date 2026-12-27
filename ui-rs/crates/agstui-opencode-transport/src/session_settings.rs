@@ -25,17 +25,6 @@ struct Selection {
     model: adapter_api::generated::ModelRef,
 }
 impl SwitchboardTransport {
-    pub(crate) fn session_mac(
-        &self,
-        target: &agentstudio_gateway_contract::session_contract::SessionRef,
-    ) -> String {
-        self.listed(&target.session_id)
-            .ok()
-            .filter(|(id, _)| id == target)
-            .and_then(|(_, row)| row.machine_label)
-            .unwrap_or_else(|| "this Mac".into())
-    }
-
     pub(crate) async fn set_selection(&self, id: &str, body: &[u8], agent: bool) -> Reply {
         let result = self.apply_selection(id, body, agent).await;
         if result.is_err() {

@@ -32,3 +32,41 @@ fn unknown_request_fields_and_mixed_outcomes_are_rejected() {
     let refusal = json!({"status":"refused","reason":"operationConflict","detail":"conflict","target":target});
     assert!(serde_json::from_value::<SessionCreateReply>(refusal).is_err());
 }
+
+#[test]
+fn every_client_tool_exports_its_request_and_routed_reply() {
+    let frames: serde_json::Value =
+        serde_json::from_str(include_str!("../contract/local-frames.json")).unwrap();
+    let resolve = |node: &serde_json::Value| {
+        let path = node["$ref"].as_str().unwrap().strip_prefix('#').unwrap();
+        frames.pointer(path).unwrap()
+    };
+    let tools = resolve(&frames["properties"]["client_tool"]);
+    let live = json!(schemars::schema_for!(ClientTool));
+    assert_eq!(tools["oneOf"], live["oneOf"]);
+    for request in live["oneOf"].as_array().unwrap() {
+        let tool = request["properties"]["tool"]["const"].as_str().unwrap();
+        let (key, payload) = match tool {
+            "session_capabilities" => ("session_capabilities_reply", "SessionCapabilities"),
+            "session_start_options" => (tool, "StartOptions"),
+            "session_files_find" => (tool, "FileResults"),
+            "session_settings_change" => (tool, "SettingsChange"),
+            "session_attachment_begin"
+            | "session_attachment_append"
+            | "session_attachment_cancel" => ("session_attachment_stage", "StageResponse"),
+            "session_attachment_finalize" => (tool, "CommandResponse"),
+            _ => panic!("no reply contract for {tool}"),
+        };
+        let reply = &frames["properties"][key];
+        assert!(reply.is_object(), "missing {key} for {tool}");
+        let routes = &resolve(reply)["anyOf"];
+        assert_eq!(routes[0]["$ref"], "#/$defs/Compatibility");
+        let body = &routes[1];
+        let expected = format!("#/$defs/{payload}");
+        assert!(
+            body["$ref"] == expected || resolve(body)["anyOf"][0]["$ref"] == expected,
+            "{tool}"
+        );
+        assert!(frames["$defs"][payload].is_object(), "{tool}");
+    }
+}

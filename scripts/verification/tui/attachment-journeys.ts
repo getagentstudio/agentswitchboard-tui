@@ -57,7 +57,7 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
       if (home) {
         screen.send("C-x","n");
         await screen.gone("home","Message #20");
-        await screen.visible("start-ready","Claude · Auto","on another Mac");
+        await screen.visible("start-ready",title,"on another Mac");
         adopted(!screen.flat().includes("/workspace/demo on another Mac"),"Home repeats the folder");
       }
       await cases.check(id, async (): Promise<void> => {

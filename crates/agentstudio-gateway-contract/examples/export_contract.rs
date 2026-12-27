@@ -22,8 +22,8 @@ use agentstudio_gateway_contract::{
         SessionCommandStatusArguments,
     },
     session_commands_ext_wire::{
-        ClientTool, Routed, SessionCapabilitiesArguments, SessionCreateArguments,
-        SessionCreateReply, client,
+        ClientTool, CommandResponse, Routed, SessionCapabilitiesArguments, SessionCreateArguments,
+        SessionCreateReply, StageResponse, client,
     },
     session_contract::InspectResult,
     session_focus_wire::{
@@ -60,6 +60,8 @@ struct LocalFrameSchemas {
     session_start_options: Routed<client::StartOptionsResponse>,
     session_files_find: Routed<client::FilesFindResponse>,
     session_settings_change: Routed<client::SettingsChangeResponse>,
+    session_attachment_stage: Routed<StageResponse>,
+    session_attachment_finalize: Routed<CommandResponse>,
     session_list_arguments: SessionListArguments,
     session_list_reply: SessionListReply,
     read_page_arguments: ReadPageArguments,

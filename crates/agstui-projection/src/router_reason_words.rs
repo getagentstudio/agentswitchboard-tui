@@ -151,12 +151,30 @@ pub fn lost(ms: u64) -> String {
         ms / 60000 % 60
     )
 }
+pub fn file_name(name: &str) -> String {
+    bounded(name, 24)
+}
+
+pub fn file_size_notice(name: &str, size: &str, agent: &str, maximum: &str) -> String {
+    let detail = format!(" is {size}. {agent} takes up to {maximum}.");
+    let room = 88_usize.saturating_sub(detail.chars().count());
+    if room < 2 {
+        return bounded(&detail, 90);
+    }
+    format!(r#""{}"{detail}"#, bounded(name, room.min(24)))
+}
+
+pub fn file_notice(name: &str, message: &str) -> String {
+    // Keep the reason intact. A long reason can use the line on its own.
+    let room = 90_usize.saturating_sub(message.chars().count() + 3);
+    if room < 2 {
+        return bounded(message, 90);
+    }
+    format!("{} · {message}", bounded(name, room.min(24)))
+}
+
 pub fn refused_file(name: &str) -> String {
-    format!(
-        "{} · {}",
-        bounded(name, 24),
-        command(CommandRefusalCode::ContentUnsupported)
-    )
+    file_notice(name, command(CommandRefusalCode::ContentUnsupported))
 }
 pub fn older(mac: &str) -> String {
     if mac == "another Mac" || mac.trim().is_empty() {
@@ -200,9 +218,22 @@ pub fn action(reason: ActionReason, agent: &str) -> String {
 }
 pub fn start(reason: SessionCreateRefusalReason, mac: &str) -> String {
     use SessionCreateRefusalReason as R;
+    let mac = match mac.trim() {
+        "this-mac" => "this Mac",
+        "" => "another Mac",
+        other => other,
+    };
+    let subject = match mac {
+        "this Mac" => "This Mac",
+        "another Mac" => "Another Mac",
+        other => other,
+    };
     match reason {
         R::CreatorNotAllowed => "Only an owner of the organization can start sessions.".into(),
-        R::MachineOffline => format!("{} is offline. Your text is still here.", bounded(mac, 50)),
+        R::MachineOffline => format!(
+            "{} is offline. Your text is still here.",
+            bounded(subject, 50)
+        ),
         R::FullAccessForbidden => setting(SettingReason::NeedsApproval, ""),
         R::AuthenticationRequired => "Sign in to Switchboard again to start a session.".into(),
         R::WorkspaceRequired
@@ -213,9 +244,11 @@ pub fn start(reason: SessionCreateRefusalReason, mac: &str) -> String {
             format!("The owner of {} isn't in this workspace.", bounded(mac, 48))
         }
         R::MachineDoesNotHandleCreate => older(mac),
-        R::UnsupportedProgram => format!("{} can't start this agent.", bounded(mac, 58)),
+        R::UnsupportedProgram => format!("{} can't start this agent.", bounded(subject, 58)),
         R::ExecutionFailed => "The agent didn't start. Your text is still here.".into(),
-        R::CapabilityUnavailable => format!("{} can't start sessions right now.", bounded(mac, 53)),
+        R::CapabilityUnavailable => {
+            format!("{} can't start sessions right now.", bounded(subject, 53))
+        }
         R::OperationConflict => {
             "This start was already used. Press Enter to start a new one.".into()
         }

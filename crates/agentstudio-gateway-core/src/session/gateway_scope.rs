@@ -145,7 +145,15 @@ impl GatewayScope {
             }
         }
         if let Some(workspaces) = &mut reply.workspaces {
-            workspaces.retain(|w| workspace.is_none_or(|id| w.workspace_id == id));
+            workspaces.retain(|w| {
+                workspace.is_none_or(|id| w.workspace_id == id)
+                    && w.machine_id.as_ref().is_none_or(|id| {
+                        reply
+                            .machines
+                            .as_ref()
+                            .is_some_and(|machines| machines.iter().any(|m| m.machine_id == *id))
+                    })
+            });
         }
         let source_empty = reply.sessions.is_empty();
         let source_has_workspace_ids = reply.sessions.iter().any(|row| row.workspace_id.is_some());

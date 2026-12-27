@@ -555,6 +555,7 @@ impl FixtureWorkspaceExt {
                 workspaces
                     .into_iter()
                     .map(|id| ListedWorkspace {
+                        machine_id: Some(MACHINE.into()),
                         workspace_id: id.into(),
                         name: None,
                     })

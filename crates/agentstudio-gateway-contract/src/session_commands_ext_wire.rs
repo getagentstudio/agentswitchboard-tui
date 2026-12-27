@@ -92,22 +92,6 @@ pub struct SessionCapabilitiesArguments {
     pub target: SessionRef,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(
-    tag = "status",
-    rename_all_fields = "camelCase",
-    rename_all = "camelCase",
-    deny_unknown_fields
-)]
-pub enum SessionCapabilitiesReply {
-    Ready {
-        capabilities: Box<SessionCapabilities>,
-    },
-    Unavailable {
-        reason: String,
-    },
-}
-
 pub use switchboard_session_calls::session_client::{
     self as client, FileFilter, SessionCapabilities,
 };

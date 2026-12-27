@@ -451,3 +451,44 @@ async fn mismatched_home_model_names_the_agent_even_outside_the_catalog() {
     );
     assert!(backend.starts.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_missing_directory_never_proves_locality() {
+    for label in [None, Some("this-mac"), Some("this Mac"), Some("  ")] {
+        let (t,_) = setup_with_backend(Backend{directory:Some(serde_json::from_value(json!({"sessions":[{"sessionId":"ses_demo","machineId":"m","machineLabel":label,"title":"Demo","endpoint":{"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"}}]})).unwrap()),..driver()});
+        send(&t, "session", None).await;
+        assert_eq!(t.prompt_machine(None), "another Mac");
+        assert_eq!(t.prompt_machine(Some("ses_demo")), "another Mac");
+        assert_eq!(
+            t.session_mac(&t.listed("ses_demo").unwrap().0),
+            "another Mac"
+        );
+    }
+}
+
+#[tokio::test]
+async fn home_lists_only_the_selected_machines_workspaces() {
+    let mut backend = empty_mac(true, true);
+    let mut wire = serde_json::to_value(backend.directory.take().unwrap()).unwrap();
+    let mut other = wire["machines"][0].clone();
+    other["machineId"] = json!("far");
+    other["thisMac"] = json!(false);
+    other["endpoints"][0]["endpointId"] = json!("remote");
+    wire["machines"].as_array_mut().unwrap().push(other);
+    wire["workspaces"][0]["machineId"] = json!("m");
+    wire["workspaces"][1]["machineId"] = json!("far");
+    for (machine, index) in [("m", 0), ("far", 1)] {
+        let (t, _) = setup_with_backend(Backend {
+            directory: Some(serde_json::from_value(wire.clone()).unwrap()),
+            ..driver()
+        });
+        let t = t.with_launch_machine(None, Some(machine.into()));
+        send(&t, "session", None).await;
+        let home = t.home_context().unwrap();
+        assert_eq!(home.machine, machine);
+        assert_eq!(
+            json!(home.workspaces),
+            json!([wire["workspaces"][index]["workspaceId"]])
+        );
+    }
+}

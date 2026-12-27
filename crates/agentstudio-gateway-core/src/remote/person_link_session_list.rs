@@ -218,7 +218,12 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             .into_iter()
             .filter(|(id, _)| self.keeps_machine(id))
             .map(|(id, endpoints)| {
-                ids.extend(self.client.active_workspaces(&id));
+                ids.extend(
+                    self.client
+                        .active_workspaces(&id)
+                        .into_iter()
+                        .map(|workspace| (id.to_string(), workspace)),
+                );
                 ListedMachine {
                     machine_id: id.to_string(),
                     this_mac: self.local && id == self.machine_id,
@@ -230,7 +235,8 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
             .collect::<Vec<_>>();
         let workspaces = ids
             .into_iter()
-            .map(|workspace_id| ListedWorkspace {
+            .map(|(machine_id, workspace_id)| ListedWorkspace {
+                machine_id: Some(machine_id),
                 workspace_id,
                 name: None,
             })

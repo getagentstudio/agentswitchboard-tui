@@ -12,8 +12,7 @@ use agentstudio_gateway_contract::session_command_wire::{
     SessionCommandResult, SessionCommandStatusArguments,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
-    SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-    SessionCreateReply,
+    SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
@@ -395,7 +394,7 @@ pub enum DriveEvent {
     CapabilitiesAnswered {
         target: SessionRef,
         generation: u64,
-        reply: SessionCapabilitiesReply,
+        reply: crate::CapabilitiesResult,
     },
     CapabilitiesCallFailed {
         target: SessionRef,

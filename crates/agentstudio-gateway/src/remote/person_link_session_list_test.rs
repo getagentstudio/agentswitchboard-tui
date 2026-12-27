@@ -115,6 +115,7 @@ mod staged {
         assert_eq!(machines[0].endpoints.len(), 2);
         let workspaces = reply.workspaces.unwrap();
         assert_eq!(workspaces.len(), 1);
+        assert_eq!(workspaces[0].machine_id.as_deref(), Some(MACHINE));
         assert_eq!(
             workspaces[0].workspace_id,
             "01938a3e-7c2d-7a11-8b22-334455667755"

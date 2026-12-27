@@ -10,34 +10,35 @@ use agentstudio_gateway_contract::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-// Use locality only when the gateway supplied the machine directory.
+// A legacy row's "this-mac" sentinel is not proof of locality.
+pub(crate) fn machine_name(machine: Option<&ListedMachine>, row: Option<&ListedSession>) -> String {
+    if machine.is_some_and(|entry| entry.this_mac) {
+        return "this Mac".into();
+    }
+    let id = machine
+        .map(|m| m.machine_id.as_str())
+        .or_else(|| row.map(|r| r.machine_id.as_str()));
+    [
+        row.and_then(|r| r.machine_label.as_deref()),
+        machine.and_then(|m| m.label.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|name| {
+        !matches!(*name, "" | "this Mac" | "this-mac" | "another Mac") && Some(*name) != id
+    })
+    .unwrap_or("another Mac")
+    .to_owned()
+}
+
 pub(crate) fn with_machine_labels(mut list: SessionListReply) -> SessionListReply {
     for row in &mut list.sessions {
-        if row.machine_label.as_deref() == Some("this-mac") {
-            row.machine_label = Some("this Mac".into());
-        }
-    }
-    if let Some(machines) = &list.machines {
-        for row in &mut list.sessions {
-            if row.machine_label.is_none()
-                && let Some(machine) = machines.iter().find(|m| m.machine_id == row.machine_id)
-            {
-                let label = machine
-                    .label
-                    .as_deref()
-                    .filter(|name| {
-                        !name.trim().is_empty()
-                            && *name != machine.machine_id
-                            && *name != "this-mac"
-                    })
-                    .unwrap_or(if machine.this_mac {
-                        "this Mac"
-                    } else {
-                        "another Mac"
-                    });
-                row.machine_label = Some(label.to_owned());
-            }
-        }
+        let machine = list
+            .machines
+            .as_ref()
+            .and_then(|all| all.iter().find(|m| m.machine_id == row.machine_id));
+        row.machine_label = Some(machine_name(machine, Some(row)));
     }
     list
 }

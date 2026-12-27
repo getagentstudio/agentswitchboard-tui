@@ -6,9 +6,7 @@ use crate::{
 };
 use agentstudio_gateway_contract::{
     session_command_wire::{SessionBodyRangeArguments, SessionCommandOutcome as Outcome},
-    session_commands_ext_wire::{
-        SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateReply,
-    },
+    session_commands_ext_wire::{SessionCapabilitiesArguments, SessionCreateReply},
     session_focus_wire::{SessionFocusArguments, SessionFocusResult},
     session_list_wire::SessionListReply,
 };
@@ -208,9 +206,7 @@ pub fn metadata() -> VecDeque<Step> {
         E::CapabilitiesAnswered {
             target: target(),
             generation: 2,
-            reply: SessionCapabilitiesReply::Ready {
-                capabilities: capabilities(),
-            },
+            reply: Ok(capabilities()),
         },
         "capabilities ready",
         |m| {

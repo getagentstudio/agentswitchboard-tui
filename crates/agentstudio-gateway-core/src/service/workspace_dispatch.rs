@@ -5,7 +5,7 @@ use super::{
 };
 use crate::session::{
     gateway_scope::GatewayScope,
-    session_workspace_ext::{SessionWorkspaceExtSource, is_forbidden_remote_mode},
+    session_workspace_ext::{SessionWorkspaceExtSource, valid_create},
 };
 use agentstudio_gateway_contract::{
     local_gateway_wire::EnvelopeCode,
@@ -13,28 +13,10 @@ use agentstudio_gateway_contract::{
         SessionCreateArguments, SessionCreateRefusalReason, SessionCreateReply,
     },
 };
+use agentstudio_link_core::request_ids::uuid_v7;
 use tokio_util::sync::CancellationToken;
 
 const UNAVAILABLE: &str = "Workspace operations are unavailable on this gateway";
-
-pub(super) fn uuid_v7(id: &str) -> bool {
-    uuid::Uuid::try_parse(id).is_ok_and(|value| {
-        value.get_version_num() == 7
-            && value.get_variant() == uuid::Variant::RFC4122
-            && value.to_string() == id
-    })
-}
-
-pub(super) fn setting(value: &str) -> bool {
-    !value.trim().is_empty() && value.len() <= 128 && !value.contains('\0')
-}
-
-fn absolute_path(path: &str) -> bool {
-    path.starts_with('/')
-        && path.len() <= 4096
-        && !path.contains('\0')
-        && !path.split('/').any(|segment| segment == "..")
-}
 
 pub(super) fn relative_entry(path: &str) -> bool {
     !path.contains(['\0', '\\'])
@@ -42,19 +24,23 @@ pub(super) fn relative_entry(path: &str) -> bool {
         && !path.split('/').next().is_some_and(|s| s.contains(':'))
 }
 
-fn valid_create(args: &SessionCreateArguments) -> bool {
-    !args.delegate
-        && uuid_v7(&args.operation_id)
-        && uuid_v7(&args.target_machine_id)
-        && args.workspace_id.as_deref().is_none_or(uuid_v7)
-        && absolute_path(&args.working_directory)
-        && setting(&args.mode)
-        && !is_forbidden_remote_mode(&args.mode)
-        && [&args.model, &args.effort, &args.fast]
-            .into_iter()
-            .all(|s| s.as_deref().is_none_or(setting))
-        && args.work_roots.len() <= 64
-        && args.work_roots.iter().all(|root| absolute_path(root))
+pub(super) fn start_machine(
+    scope: &GatewayScope,
+    source: &dyn SessionWorkspaceExtSource,
+    endpoint: &agentstudio_gateway_contract::session_contract::EndpointRef,
+    workspace: &str,
+) -> Option<workspace_ids::MachineId> {
+    if !scope.allows_endpoint(endpoint) {
+        return None;
+    }
+    let machine = match scope {
+        GatewayScope::Single(_) => None,
+        GatewayScope::Endpoint(_) | GatewayScope::Machine { .. } => source.start_machine(),
+        GatewayScope::MultiMachine { .. } => scope.machine_for_endpoint(endpoint),
+    }?;
+    source
+        .admits_workspace(&machine, workspace)
+        .then_some(machine)
 }
 
 pub(super) async fn answer_workspace_tool(
@@ -83,22 +69,14 @@ pub(super) async fn answer_workspace_tool(
                     detail: "Invalid remote session settings".into(),
                 }
             } else if let Some(source) = source {
-                let machine = match scope {
-                    GatewayScope::Single(_) => None,
-                    GatewayScope::Endpoint(_) | GatewayScope::Machine { .. } => {
-                        source.start_machine()
-                    }
-                    GatewayScope::MultiMachine { .. } => scope.machine_for_endpoint(&args.endpoint),
-                };
+                let machine = args
+                    .workspace_id
+                    .as_deref()
+                    .and_then(|workspace| start_machine(scope, source, &args.endpoint, workspace));
                 let Some(machine) = machine else {
                     return refusal(EnvelopeCode::ScopeDenied);
                 };
-                if machine.to_string() != args.target_machine_id
-                    || !args
-                        .workspace_id
-                        .as_deref()
-                        .is_some_and(|workspace| source.admits_workspace(&machine, workspace))
-                {
+                if machine.to_string() != args.target_machine_id {
                     return refusal(EnvelopeCode::ScopeDenied);
                 }
                 let endpoint = args.endpoint.clone();

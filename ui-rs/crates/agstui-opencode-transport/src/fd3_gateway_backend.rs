@@ -6,8 +6,7 @@ use agentstudio_gateway_contract::session_command_wire::{
     SessionCommandStatusArguments,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
-    SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-    SessionCreateReply,
+    SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
@@ -120,7 +119,7 @@ impl Fd3GatewayBackend {
         args: impl Serialize,
         id: &str,
     ) -> Result<SessionCommandResult, BackendError> {
-        if !valid_uuid(id) {
+        if !agentstudio_link_core::request_ids::valid_command_id(id) {
             return Err(transport("invalid command id"));
         }
         let result: SessionCommandResult = self.call(name, args).await?;
@@ -129,17 +128,6 @@ impl Fd3GatewayBackend {
         }
         Ok(result)
     }
-}
-
-pub(crate) fn valid_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
-            }
-        })
 }
 
 impl GatewayBackendPort for Fd3GatewayBackend {
@@ -272,7 +260,7 @@ impl GatewayBackendPort for Fd3GatewayBackend {
     fn session_capabilities(
         &self,
         args: SessionCapabilitiesArguments,
-    ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
+    ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
         Box::pin(async move {
             use agentstudio_gateway_contract::session_commands_ext_wire::{Routed, client};
             let value: Value = self.call("session_capabilities", args).await?;
@@ -286,31 +274,17 @@ impl GatewayBackendPort for Fd3GatewayBackend {
                     .pointer("/capabilities/remoteWorkingDirectory")
                     .is_some_and(Value::is_string)
             {
-                return Ok(SessionCapabilitiesReply::Unavailable {
-                    reason: "olderGateway".into(),
-                });
+                return Ok(Err("olderGateway".into()));
             }
             let reply: Routed<client::CapabilitiesResponse> =
                 serde_json::from_value(value).map_err(transport)?;
             Ok(match reply {
-                Routed::Reply(client::ClientReply::Answer(caps)) => {
-                    SessionCapabilitiesReply::Ready {
-                        capabilities: Box::new(caps),
-                    }
-                }
+                Routed::Reply(client::ClientReply::Answer(caps)) => Ok(Box::new(caps)),
                 Routed::Reply(client::ClientReply::End(client::ClientEnding::Refused)) => {
-                    SessionCapabilitiesReply::Unavailable {
-                        reason: "refused".into(),
-                    }
+                    Err("refused".into())
                 }
-                Routed::Reply(client::ClientReply::End(_)) => {
-                    SessionCapabilitiesReply::Unavailable {
-                        reason: "offline".into(),
-                    }
-                }
-                Routed::Older(_) => SessionCapabilitiesReply::Unavailable {
-                    reason: "olderRouter".into(),
-                },
+                Routed::Reply(client::ClientReply::End(_)) => Err("offline".into()),
+                Routed::Older(_) => Err("olderRouter".into()),
             })
         })
     }

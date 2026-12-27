@@ -33,28 +33,30 @@ fn mb(bytes: u64) -> String {
 }
 fn validate(name: &str, media: &str, bytes: u64, caps: &SessionCapabilities) -> Result<(), String> {
     let agent = program(caps.agent_program).1;
+    let shown = words::file_name(name);
     if let ActionAvailability::No(reason) = caps.can.attach
         && reason != ActionReason::NotLoaded
     {
         if reason == ActionReason::AgentCannot {
-            return Err(format!(r#"{agent} can't take "{name}"."#));
+            return Err(format!(r#"{agent} can't take "{shown}"."#));
         }
-        return Err(format!("{name} · {}", words::action(reason, agent)));
+        return Err(words::file_notice(name, &words::action(reason, agent)));
     }
     if !matches!(
         media,
         "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "application/pdf"
     ) {
-        return Err(format!("{name} · {}", words::FILE_TYPE));
+        return Err(words::file_notice(name, words::FILE_TYPE));
     }
     if !caps.attachments.media_types.iter().any(|m| m == media) {
         return Err(words::refused_file(name));
     }
     if bytes > caps.attachments.max_bytes {
-        return Err(format!(
-            "\"{name}\" is {}. {agent} takes up to {}.",
-            mb(bytes),
-            mb(caps.attachments.max_bytes)
+        return Err(words::file_size_notice(
+            name,
+            &mb(bytes),
+            agent,
+            &mb(caps.attachments.max_bytes),
         ));
     }
     Ok(())
@@ -181,7 +183,7 @@ impl SwitchboardTransport {
             }
             let name = basename(file.name.as_deref().unwrap_or("attachment"))
                 .ok_or_else(|| denied(words::FILE_TYPE))?;
-            let invalid = || denied(&format!("{name} · {}", words::FILE_TYPE));
+            let invalid = || denied(&words::file_notice(&name, words::FILE_TYPE));
             let (media_type, encoded) = file
                 .uri
                 .strip_prefix("data:")
@@ -493,7 +495,7 @@ fn stored(reply: CommandResponse, file: &UploadFile<'_>) -> Result<String, Failu
                 .get("reason")
                 .and_then(Value::as_str)
                 .map_or_else(cut_off, words::refusal);
-            Err(Failure::Stopped(format!("{} · {message}", file.name)))
+            Err(Failure::Stopped(words::file_notice(&file.name, &message)))
         }
         CommandResponse::Refused => Err(Failure::Stopped(words::refused_file(&file.name))),
         CommandResponse::Unavailable { .. } => Err(Failure::Unknown),

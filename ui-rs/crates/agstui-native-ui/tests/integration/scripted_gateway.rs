@@ -11,8 +11,7 @@ use agentstudio_gateway_contract::{
         SessionCommandStatusArguments,
     },
     session_commands_ext_wire::{
-        SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-        SessionCreateReply,
+        SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
     },
     session_contract::SessionRef,
     session_focus_wire::{SessionFocusArguments, SessionFocusResult},
@@ -188,7 +187,7 @@ impl GatewayBackendPort for ScriptedGateway {
     fn session_capabilities(
         &self,
         _: SessionCapabilitiesArguments,
-    ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
+    ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
         unavailable()
     }
 }

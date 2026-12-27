@@ -359,6 +359,7 @@ impl SwitchboardTransport {
                 .pop();
             (target, expected, effect, state.generation)
         };
+        let mac = self.session_mac(&target);
         let result = self
             .submit_effect(target.clone(), command_id.clone(), effect)
             .await
@@ -372,14 +373,7 @@ impl SwitchboardTransport {
                 _ => error,
             })?;
         if let SessionCommandOutcome::NotTaken { reason } = &result.outcome {
-            let label = self
-                .listed(id)
-                .ok()
-                .and_then(|(_, entry)| entry.machine_label);
-            let message = agstui_projection::router_reason_words::not_taken(
-                *reason,
-                label.as_deref().unwrap_or("this Mac"),
-            );
+            let message = agstui_projection::router_reason_words::not_taken(*reason, &mac);
             return Err(action_refusal(route, &message));
         }
         if matches!(

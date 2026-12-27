@@ -132,6 +132,12 @@
     "session_approvals_reply": {
       "$ref": "#/$defs/SessionApprovalsReply"
     },
+    "session_attachment_finalize": {
+      "$ref": "#/$defs/Routed6"
+    },
+    "session_attachment_stage": {
+      "$ref": "#/$defs/Routed5"
+    },
     "session_body_range_arguments": {
       "$ref": "#/$defs/SessionBodyRangeArguments"
     },
@@ -199,6 +205,8 @@
     "session_start_options",
     "session_files_find",
     "session_settings_change",
+    "session_attachment_stage",
+    "session_attachment_finalize",
     "session_list_arguments",
     "session_list_reply",
     "read_page_arguments",
@@ -599,6 +607,15 @@
         "newer"
       ]
     },
+    "AttachmentGeneration": {
+      "type": "integer",
+      "maximum": 9007199254740991,
+      "minimum": 1
+    },
+    "AttachmentId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
     "AttachmentLimits": {
       "type": "object",
       "properties": {
@@ -630,12 +647,22 @@
         "maxCount"
       ]
     },
+    "BodyBlobId": {
+      "description": "The Router's UUIDv7 for one body kept by reference in the log's file store (R78).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
     "Catalogue": {
       "type": "string",
       "enum": [
         "lastSeen",
         "none"
       ]
+    },
+    "CentralSessionId": {
+      "description": "The never-reused Central identity of one provider session incarnation.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     },
     "ClientEnding": {
       "oneOf": [
@@ -1019,6 +1046,458 @@
         }
       ]
     },
+    "CommandEnding": {
+      "description": "How a command was decided.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "compactionStarted"
+            },
+            "turnId": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber",
+            "turnId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "closed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "reopened"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "archived"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber"
+          ]
+        },
+        {
+          "description": "Saved as received; it acts at once (R61).",
+          "type": "object",
+          "properties": {
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "received"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber"
+          ]
+        },
+        {
+          "description": "Saved in the waiting list (R66).",
+          "type": "object",
+          "properties": {
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "queued"
+            },
+            "order": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1
+            },
+            "version": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber",
+            "order",
+            "version"
+          ]
+        },
+        {
+          "description": "Handed to the agent and placed in the history as a new turn.",
+          "type": "object",
+          "properties": {
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "itemId": {
+              "$ref": "#/$defs/ItemId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "started"
+            },
+            "turnId": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber",
+            "turnId",
+            "itemId"
+          ]
+        },
+        {
+          "description": "Handed to the agent into the running turn.",
+          "type": "object",
+          "properties": {
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "itemId": {
+              "$ref": "#/$defs/ItemId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "steered"
+            },
+            "turnId": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber",
+            "turnId",
+            "itemId"
+          ]
+        },
+        {
+          "description": "Claimed and handed on, but the agent's answer was lost: it may have happened, and\nit is never sent again (R61).",
+          "type": "object",
+          "properties": {
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "mayHaveHappened"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber"
+          ]
+        },
+        {
+          "description": "The stop for the named turn was recorded and sent (R68).",
+          "type": "object",
+          "properties": {
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "stopRequested"
+            },
+            "turnId": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber",
+            "turnId"
+          ]
+        },
+        {
+          "description": "The disk cannot write: the stop was sent once and is not recorded (D46).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopRequestedRecordingUnavailable"
+            },
+            "turnId": {
+              "$ref": "#/$defs/TurnId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "turnId"
+          ]
+        },
+        {
+          "description": "A waiting entry changed (R67).",
+          "type": "object",
+          "properties": {
+            "change": {
+              "$ref": "#/$defs/QueueChange"
+            },
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "queueChanged"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber",
+            "change"
+          ]
+        },
+        {
+          "description": "The entry is claimed; being delivered does not mean delivered (R67).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "beingDelivered"
+            },
+            "targetRequestId": {
+              "$ref": "#/$defs/RequestId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "targetRequestId"
+          ]
+        },
+        {
+          "description": "The entry is already placed in the history (R67).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "alreadyPlaced"
+            },
+            "targetRequestId": {
+              "$ref": "#/$defs/RequestId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "targetRequestId"
+          ]
+        },
+        {
+          "description": "The Router's title changed (R75).",
+          "type": "object",
+          "properties": {
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "renamed"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber",
+            "title"
+          ]
+        },
+        {
+          "description": "A new session forked from this one, registered with Central (R76).",
+          "type": "object",
+          "properties": {
+            "child": {
+              "$ref": "#/$defs/ForkedSession"
+            },
+            "eventNumber": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "forked"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "eventNumber",
+            "child"
+          ]
+        },
+        {
+          "description": "Refused with the reason; `event_number` names the recorded refusal, when the\nrefusal could be recorded (R62).",
+          "type": "object",
+          "properties": {
+            "eventNumber": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "expectedSequence": {
+              "description": "For an out-of-order prompt, the sequence the Router expects next (R69).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "refused"
+            },
+            "next": {
+              "$ref": "#/$defs/CommandNextMove"
+            },
+            "reason": {
+              "$ref": "#/$defs/CommandRefusalCode"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason",
+            "next"
+          ]
+        }
+      ]
+    },
+    "CommandNextMove": {
+      "description": "What the sender can do next after a refusal (R64, R65, R73).",
+      "oneOf": [
+        {
+          "description": "Read the session again and send again.",
+          "type": "string",
+          "const": "refreshAndResend"
+        },
+        {
+          "description": "A turn runs: steer it or queue.",
+          "type": "string",
+          "const": "steerOrQueue"
+        },
+        {
+          "description": "No turn runs: send a new prompt.",
+          "type": "string",
+          "const": "sendNewPrompt"
+        },
+        {
+          "description": "Queue the prompt instead.",
+          "type": "string",
+          "const": "queuePrompt"
+        },
+        {
+          "description": "Ask what happened again later.",
+          "type": "string",
+          "const": "askAgainLater"
+        },
+        {
+          "description": "Send the prompt in pieces.",
+          "type": "string",
+          "const": "sendInPieces"
+        },
+        {
+          "description": "Send again under a new request id.",
+          "type": "string",
+          "const": "newRequestId"
+        },
+        {
+          "description": "Send the missing prompt first.",
+          "type": "string",
+          "const": "sendMissingFirst"
+        },
+        {
+          "description": "Nothing the sender can do changes this.",
+          "type": "string",
+          "const": "nothing"
+        }
+      ]
+    },
     "CommandNotTakenReason": {
       "description": "Why the gateway did not take an action.",
       "oneOf": [
@@ -1081,6 +1560,257 @@
         "noRoom"
       ]
     },
+    "CommandRefusalCode": {
+      "description": "Why the Router refused a command it recorded, or would refuse it. A refusal for a\ncaller who may not drive or may not see the session is never one of these: it is the\none generic refusal and nothing is written (R70, D43).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "sessionClosed",
+            "sessionArchived",
+            "compactUnsupported",
+            "sessionEnded"
+          ]
+        },
+        {
+          "description": "The request id was used before for other content, target, order or sender (R60).",
+          "type": "string",
+          "const": "requestIdConflict"
+        },
+        {
+          "description": "The request id is on record as retired, not admitted (R62).",
+          "type": "string",
+          "const": "requestRetired"
+        },
+        {
+          "description": "The request's own time ran out before it was admitted (R60).",
+          "type": "string",
+          "const": "requestExpired"
+        },
+        {
+          "description": "A prompt from this sender arrived ahead of an earlier one (R69).",
+          "type": "string",
+          "const": "outOfOrder"
+        },
+        {
+          "description": "The idle state the request named is older than A21 (R64).",
+          "type": "string",
+          "const": "stateExpired"
+        },
+        {
+          "description": "The session changed since the state the request named (R64).",
+          "type": "string",
+          "const": "sessionStateChanged"
+        },
+        {
+          "description": "A turn is running; steer or queue instead (R64).",
+          "type": "string",
+          "const": "turnRunning"
+        },
+        {
+          "description": "No turn is running; send a new prompt (R65).",
+          "type": "string",
+          "const": "noRunningTurn"
+        },
+        {
+          "description": "The named turn ended; send a new prompt (R65).",
+          "type": "string",
+          "const": "turnEnded"
+        },
+        {
+          "description": "The agent cannot take text mid-turn; queue it instead (R65, R73, R74).",
+          "type": "string",
+          "const": "steerUnsupported"
+        },
+        {
+          "description": "The waiting list is at its bound (A20).",
+          "type": "string",
+          "const": "queueFull"
+        },
+        {
+          "description": "The named entry's version is not the current one (R67).",
+          "type": "string",
+          "const": "versionMismatch"
+        },
+        {
+          "description": "The named turn already ended; the newer turn is untouched (R68).",
+          "type": "string",
+          "const": "turnAlreadyEnded"
+        },
+        {
+          "description": "Recording is behind; no new work is admitted for this session (D41).",
+          "type": "string",
+          "const": "recordingBehind"
+        },
+        {
+          "description": "A stop is not yet settled; no next turn starts (R68).",
+          "type": "string",
+          "const": "stopNotSettled"
+        },
+        {
+          "description": "The sender may no longer drive the session (R70).",
+          "type": "string",
+          "const": "permissionWithdrawn"
+        },
+        {
+          "description": "The agent cannot fork (R76).",
+          "type": "string",
+          "const": "forkUnsupported"
+        },
+        {
+          "description": "The Router could not create or keep the copy. A new request may succeed.",
+          "type": "string",
+          "const": "forkUnavailable"
+        },
+        {
+          "description": "The agent or Central refused the new session.",
+          "type": "string",
+          "const": "forkRefused"
+        },
+        {
+          "description": "No agent can rewind in M4 (R77).",
+          "type": "string",
+          "const": "rewindUnsupported"
+        },
+        {
+          "description": "An empty title would be made up automatically; name it (R75).",
+          "type": "string",
+          "const": "emptyTitle"
+        },
+        {
+          "description": "Only the Router's own title is set; the agent's own rename is not (R73, R75).",
+          "type": "string",
+          "const": "agentRenameUnsupported"
+        },
+        {
+          "description": "The prompt carries content or a setting the agent does not take (R73).",
+          "type": "string",
+          "const": "contentUnsupported"
+        },
+        {
+          "description": "The prompt is larger than one call carries; send it in pieces (A22).",
+          "type": "string",
+          "const": "promptTooLarge"
+        },
+        {
+          "description": "The stage was retired by a stop, a cancel, its expiry, a status question or a\nrestart, or its pieces do not add up (R61).",
+          "type": "string",
+          "const": "stageRetired"
+        },
+        {
+          "description": "The pieces' length or hash differ from the manifest (R60).",
+          "type": "string",
+          "const": "stageMismatch"
+        },
+        {
+          "description": "The exact history could not be restored for the prompt (R64).",
+          "type": "string",
+          "const": "historyNotRestored"
+        },
+        {
+          "description": "A body kept by reference does not match its hash; nothing was delivered (R79).",
+          "type": "string",
+          "const": "bodyHashMismatch"
+        },
+        {
+          "description": "The named queued entry does not exist.",
+          "type": "string",
+          "const": "unknownEntry"
+        }
+      ]
+    },
+    "CommandResponse": {
+      "description": "The reply to a command.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "attachmentId": {
+              "$ref": "#/$defs/AttachmentId"
+            },
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "expiresAtMs": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "attachmentStored"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "attachmentId",
+            "bytes",
+            "expiresAtMs"
+          ]
+        },
+        {
+          "description": "The command was decided for this session.",
+          "type": "object",
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SessionReadAddress"
+            },
+            "ending": {
+              "$ref": "#/$defs/CommandEnding"
+            },
+            "kind": {
+              "type": "string",
+              "const": "answered"
+            },
+            "requestId": {
+              "$ref": "#/$defs/RequestId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "address",
+            "requestId",
+            "ending"
+          ]
+        },
+        {
+          "description": "The one refusal: says nothing about the session (R70).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "refused"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The Router cannot decide commands now; nothing was admitted.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unavailable"
+            },
+            "reason": {
+              "$ref": "#/$defs/UnavailableReason"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
     "Compatibility": {
       "oneOf": [
         {
@@ -1101,6 +1831,12 @@
     "Confirmed": {
       "type": "boolean",
       "const": true
+    },
+    "DecimalCount": {
+      "description": "A nonnegative integer represented on the wire by its exact decimal digits.",
+      "type": "string",
+      "maxLength": 20,
+      "pattern": "^(?:0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4][0-9]{0}|18446744073709551615)$(?![\\s\\S])"
     },
     "DecimalPosition": {
       "type": "string",
@@ -1308,6 +2044,27 @@
       "enum": [
         "entries",
         "time"
+      ]
+    },
+    "ForkedSession": {
+      "description": "The session a fork made: Router-made ids, the same workspace and Mac (R76, D44).",
+      "type": "object",
+      "properties": {
+        "centralSessionId": {
+          "$ref": "#/$defs/CentralSessionId"
+        },
+        "historyId": {
+          "$ref": "#/$defs/HistoryId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "centralSessionId",
+        "historyId"
       ]
     },
     "GapFrame": {
@@ -2188,6 +2945,11 @@
         "available"
       ]
     },
+    "HistoryId": {
+      "description": "One Router-minted saved history of a session; a destructive replacement makes a new one.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
     "HitMatch": {
       "description": "For a page around a search hit: whether the hit's item changed since the search.",
       "type": "string",
@@ -2236,11 +2998,54 @@
         "record"
       ]
     },
+    "ItemId": {
+      "description": "A stable name for an item within a session.",
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$(?![\\s\\S])",
+      "x-maxUtf8Bytes": 256
+    },
     "ItemPhase": {
       "type": "string",
       "enum": [
         "history",
         "live"
+      ]
+    },
+    "LargeBodyRef": {
+      "description": "Where the full body of a large user message is kept (R78): its blob, type, name, size,\nhash and its order among the message's parts. A reader verifies the whole body against\nthe hash before using it (R79).",
+      "type": "object",
+      "properties": {
+        "blobId": {
+          "$ref": "#/$defs/BodyBlobId"
+        },
+        "fullBytes": {
+          "$ref": "#/$defs/DecimalCount"
+        },
+        "mediaType": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "partOrder": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sha256Hex": {
+          "$ref": "#/$defs/Sha256Hex"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "blobId",
+        "mediaType",
+        "name",
+        "fullBytes",
+        "sha256Hex",
+        "partOrder"
       ]
     },
     "ListedMachine": {
@@ -2337,6 +3142,13 @@
     "ListedWorkspace": {
       "type": "object",
       "properties": {
+        "machineId": {
+          "description": "Older directories identify the workspace only. A grant belongs to one Mac.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "type": [
             "string",
@@ -2385,6 +3197,11 @@
           ]
         }
       ]
+    },
+    "MachineId": {
+      "description": "The Router install's durable identity, shared with central.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     },
     "MessageGroup": {
       "description": "One whole message: the unchanged Router items that make it, oldest first.",
@@ -3739,6 +4556,149 @@
         "message"
       ]
     },
+    "PulledBackPart": {
+      "description": "One part of a pulled-back prompt, in order, as it was admitted (R67, R78).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "attachmentId": {
+              "$ref": "#/$defs/AttachmentId"
+            },
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "attachment"
+            },
+            "mediaType": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "attachmentId",
+            "mediaType",
+            "name",
+            "bytes"
+          ]
+        },
+        {
+          "description": "Text the prompt carried inline.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "text"
+          ]
+        },
+        {
+          "description": "A body kept in the log's body store: its preview and the reference that reads the\nwhole body back (R78).",
+          "type": "object",
+          "properties": {
+            "bodyRef": {
+              "$ref": "#/$defs/LargeBodyRef"
+            },
+            "kind": {
+              "type": "string",
+              "const": "byReference"
+            },
+            "preview": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "preview",
+            "bodyRef"
+          ]
+        }
+      ]
+    },
+    "QueueChange": {
+      "description": "What a queue change did.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "deleted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The entry's prompt returns to the composer, once, after the event (R67), whole: a\nbody kept by reference comes back as its reference, readable by the body range read.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pulledBack"
+            },
+            "parts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PulledBackPart"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "parts"
+          ]
+        },
+        {
+          "description": "The entry was released to run now (R66).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "released"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Every paused entry runs again.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "resumed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
     "QueuePauseReason": {
       "oneOf": [
         {
@@ -3907,6 +4867,11 @@
         }
       ]
     },
+    "RequestId": {
+      "description": "One idempotent caller-supplied request or operation identifier.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
     "Routed": {
       "anyOf": [
         {
@@ -3944,6 +4909,26 @@
         },
         {
           "$ref": "#/$defs/ClientReply4"
+        }
+      ]
+    },
+    "Routed5": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Compatibility"
+        },
+        {
+          "$ref": "#/$defs/StageResponse"
+        }
+      ]
+    },
+    "Routed6": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Compatibility"
+        },
+        {
+          "$ref": "#/$defs/CommandResponse"
         }
       ]
     },
@@ -4841,6 +5826,14 @@
         "currentSwitchNumber"
       ]
     },
+    "SessionId": {
+      "description": "One agent conversation, as its provider (Claude Code, Codex) minted it:\nstored as given, 1 to 4096 UTF-8 bytes without NUL.",
+      "type": "string",
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "x-maxUtf8Bytes": 4096
+    },
     "SessionListArguments": {
       "description": "The arguments of the `session_list` tool.",
       "type": "object",
@@ -4953,6 +5946,27 @@
             "event"
           ]
         }
+      ]
+    },
+    "SessionReadAddress": {
+      "description": "The address every session read call names: the Router install holding the session, the\nprovider's session id, and the attachment generation the caller last saw.",
+      "type": "object",
+      "properties": {
+        "attachmentGeneration": {
+          "$ref": "#/$defs/AttachmentGeneration"
+        },
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "machineId",
+        "sessionId",
+        "attachmentGeneration"
       ]
     },
     "SessionReadiness": {
@@ -5081,6 +6095,11 @@
         "current"
       ]
     },
+    "Sha256Hex": {
+      "description": "A whole body's SHA-256, as 64 lower-case hex digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
     "SkillsNote": {
       "type": "string",
       "enum": [
@@ -5097,6 +6116,118 @@
       },
       "required": [
         "cursor"
+      ]
+    },
+    "StageId": {
+      "description": "The Router's UUIDv7 for one prompt being sent in pieces (daemon-gateway-tui D18).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "StageResponse": {
+      "description": "The reply to begin, append and cancel. \"Staging\" is not \"received\" (R60).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "attachmentId": {
+              "$ref": "#/$defs/AttachmentId"
+            },
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "expiresAtMs": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "attachmentStored"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "attachmentId",
+            "bytes",
+            "expiresAtMs"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SessionReadAddress"
+            },
+            "expiresAtMs": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "staging"
+            },
+            "receivedBytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "stageId": {
+              "$ref": "#/$defs/StageId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "address",
+            "stageId",
+            "expiresAtMs",
+            "receivedBytes"
+          ]
+        },
+        {
+          "description": "The stage is gone; nothing of it is in the log.",
+          "type": "object",
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/SessionReadAddress"
+            },
+            "kind": {
+              "type": "string",
+              "const": "cancelled"
+            },
+            "stageId": {
+              "$ref": "#/$defs/StageId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "address",
+            "stageId"
+          ]
+        },
+        {
+          "description": "The command was decided instead, as a whole command would be: a repeat of a\nrequest on record, or a refusal.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "command"
+            },
+            "response": {
+              "$ref": "#/$defs/CommandResponse"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "response"
+          ]
+        }
       ]
     },
     "StartAgainReason": {
@@ -5520,6 +6651,14 @@
         "running",
         "ended"
       ]
+    },
+    "TurnId": {
+      "description": "The name of a turn to which an item belongs.",
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$(?![\\s\\S])",
+      "x-maxUtf8Bytes": 256
     },
     "TurnLostReason": {
       "type": "string",

@@ -6,8 +6,7 @@ use agentstudio_gateway_contract::session_command_wire::{
     SessionCommandResult, SessionCommandStatusArguments,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
-    SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-    SessionCreateReply,
+    SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agentstudio_gateway_contract::session_focus_wire::{SessionFocusArguments, SessionFocusResult};
@@ -229,12 +228,8 @@ impl GatewayBackendPort for Gateway {
     fn session_capabilities(
         &self,
         args: SessionCapabilitiesArguments,
-    ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
+    ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
         assert_eq!(args.target, target());
-        Box::pin(async {
-            Ok(SessionCapabilitiesReply::Unavailable {
-                reason: "storeUnavailable".into(),
-            })
-        })
+        Box::pin(async { Ok(Err("storeUnavailable".into())) })
     }
 }

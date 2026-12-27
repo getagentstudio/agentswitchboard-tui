@@ -83,12 +83,7 @@ impl SwitchboardTransport {
                         ActionAvailability::Yes(_) => None,
                     })
                 };
-            let mac = screen
-                .selection
-                .last
-                .as_ref()
-                .and_then(|row| row.machine_label.clone())
-                .unwrap_or_else(|| "this Mac".to_owned());
+            let mac = screen.target_mac(&target);
             (
                 target,
                 screen.focus_revision.clone(),

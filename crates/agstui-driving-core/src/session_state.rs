@@ -8,8 +8,7 @@ use crate::{
 };
 use agentstudio_gateway_contract::{
     session_commands_ext_wire::{
-        SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-        SessionCreateReply,
+        SessionCapabilitiesArguments, SessionCreateArguments, SessionCreateReply,
     },
     session_contract::SessionRef,
     session_focus_wire::{SessionFocusArguments, SessionFocusResult},
@@ -134,7 +133,7 @@ impl Sessions {
         &mut self,
         target: SessionRef,
         generation: u64,
-        reply: SessionCapabilitiesReply,
+        reply: crate::CapabilitiesResult,
     ) {
         let Some(slot) = self.capabilities.get_mut(&SessionKey(target)) else {
             return;
@@ -143,13 +142,11 @@ impl Sessions {
             return;
         }
         slot.state = match reply {
-            SessionCapabilitiesReply::Ready { capabilities } => CapabilitiesState::Ready {
+            Ok(capabilities) => CapabilitiesState::Ready {
                 generation,
                 capabilities,
             },
-            SessionCapabilitiesReply::Unavailable { reason } => {
-                CapabilitiesState::Unavailable { generation, reason }
-            }
+            Err(reason) => CapabilitiesState::Unavailable { generation, reason },
         };
     }
 

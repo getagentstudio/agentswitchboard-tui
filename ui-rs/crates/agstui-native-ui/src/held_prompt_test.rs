@@ -123,9 +123,9 @@ fn run(case: Case) {
         let changed = Rc::new(Cell::new(false));
         let settled = Rc::new(Cell::new(false));
         let waiting = if narrow {
-            "Waiting for this Mac …"
+            "Waiting for another Mac …"
         } else {
-            "Waiting for this Mac. Your prompt goes out then."
+            "Waiting for another Mac. Your prompt goes out then."
         };
         tui.app.on_headless_frame(move |cx, frame| {
             let ui = window.upgrade().unwrap();

@@ -495,3 +495,21 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
     assert_eq!(calls.observations, [FIRST, SECOND, FIRST]);
     transport.with_driving_core(|c| assert_eq!(c.active_focus().unwrap().session_id, FIRST));
 }
+
+#[test]
+fn rewritten_start_notices_still_guard_a_restored_draft() {
+    observe_mounted_shell(|_, ui| {
+        assert!(ui.prompt.drafts.take(None).is_none());
+        ui.toasts.error("start");
+        for title in ["Not known yet", "Not started", "Not sent", "Other"] {
+            let toast = ui.toasts.current().unwrap().title(title);
+            ui.toasts.show(toast);
+            assert_eq!(
+                crate::attachment_editor::returning_draft(ui),
+                title != "Other",
+                "{title}"
+            );
+        }
+        String::new()
+    });
+}

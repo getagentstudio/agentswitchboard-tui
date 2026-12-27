@@ -224,8 +224,7 @@ async fn every_driving_tool_uses_its_gateway_contract() {
             SessionCommandStatusArguments,
         },
         session_commands_ext_wire::{
-            SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateRefusalReason,
-            SessionCreateReply,
+            SessionCapabilitiesArguments, SessionCreateRefusalReason, SessionCreateReply,
         },
         session_read_wire::{SearchArguments, SearchReply, SearchScope},
     };
@@ -321,9 +320,7 @@ async fn every_driving_tool_uses_its_gateway_contract() {
             .session_capabilities(SessionCapabilitiesArguments { target })
             .await
             .unwrap(),
-        SessionCapabilitiesReply::Unavailable {
-            reason: "offline".into()
-        }
+        Err("offline".into())
     );
     fixture.shutdown().await;
 }

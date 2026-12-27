@@ -279,6 +279,12 @@ impl SessionWorkspaceExtSource for InvalidReply {
         tool: ClientTool,
         _: CancellationToken,
     ) -> BoxFuture<'_, Result<Value, SessionSourceError>> {
+        if matches!(
+            tool,
+            ClientTool::SessionAttachmentBegin { .. } | ClientTool::SessionStartOptions { .. }
+        ) {
+            return Box::pin(async { Ok(json!({"forwarded":true})) });
+        }
         let ClientTool::SessionFilesFind { limit, .. } = tool else {
             panic!("expected files")
         };
@@ -557,3 +563,6 @@ async fn start_scope_is_checked_before_the_central_call() {
     }
     assert_eq!(creates(), 3);
 }
+
+#[path = "client_admission_test.rs"]
+mod client_admission;
