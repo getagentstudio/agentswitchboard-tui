@@ -275,10 +275,6 @@ impl History {
         self.peer.script.lock().unwrap().approvals.sent
     }
 
-    pub(super) fn supply_fresh_credential(&self) {
-        self.peer.script.lock().unwrap().token += 1;
-    }
-
     pub(super) fn assert_dials(&self, expected: usize) {
         let script = self.peer.script.lock().unwrap();
         assert_eq!(script.connects, expected);

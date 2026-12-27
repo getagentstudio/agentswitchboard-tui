@@ -20,10 +20,14 @@ fn escaped(text: &str) -> String {
         .collect()
 }
 
+// Unicode White_Space, including the controls that are escaped in nonblank text.
+const WHITE_SPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
+    \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
+
 fn blank(text: &str) -> Option<&'static str> {
     if text.is_empty() {
         Some("(empty)")
-    } else if text.trim_matches(' ').is_empty() {
+    } else if text.chars().all(|ch| WHITE_SPACE.contains(ch)) {
         Some("(only spaces)")
     } else {
         None
@@ -258,4 +262,60 @@ fn every_tool_kind_preserves_the_document_across_pages() {
             assert_document(&mut rows.into_iter().peekable(), &case);
         }
     });
+}
+
+#[test]
+fn unicode_whitespace_is_named_in_every_tool_field() {
+    use serde_json::json;
+
+    for spaces in WHITE_SPACE
+        .chars()
+        .map(|ch| ch.to_string())
+        .chain([WHITE_SPACE.to_owned()])
+    {
+        let input = json!({(spaces.clone()): spaces}).to_string();
+        let offer = serde_json::from_value(json!({
+            "kind":"providerToolRequest","requestId":"blank","toolKind":"other",
+            "title":spaces,"tool":spaces,"input":{"kind":"reported","json":input},
+            "changes":[{"path":spaces,"oldText":spaces,"newText":spaces}],
+            "texts":[spaces,"","\u{a0}x\u{3000}","\u{200b}"],
+            "locations":[{"path":spaces,"line":42},{"path":spaces,"line":null}],
+            "attachments":[{"kind":"image","name":spaces,"size":null}],
+            "options":[]
+        }))
+        .unwrap();
+        let rows = read_rows(&fixture_for(offer), (48, 24), "Approval 1/1");
+        assert_eq!(
+            rows,
+            [
+                "The agent asks:",
+                "(only spaces)",
+                "Tool:",
+                "(only spaces)",
+                "Input:",
+                "(only spaces):",
+                "  (only spaces)",
+                "Change 1 of 1 ·",
+                "(only spaces)",
+                "- (only spaces)",
+                "+ (only spaces)",
+                "The agent adds (1 of 4):",
+                "(only spaces)",
+                "The agent adds (2 of 4):",
+                "(empty)",
+                "The agent adds (3 of 4):",
+                "│ \u{a0}x\u{3000}",
+                "The agent adds (4 of 4):",
+                r"│ \u{200b}",
+                "Places:",
+                "Line 42 ·",
+                "(only spaces)",
+                "(only spaces)",
+                "Not shown here:",
+                "image ·",
+                "(only spaces)"
+            ],
+            "{spaces:?}"
+        );
+    }
 }

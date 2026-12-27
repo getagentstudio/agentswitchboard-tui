@@ -108,7 +108,7 @@ fn list(
 }
 
 #[tokio::test]
-async fn unknown_kind_on_the_reused_socket_fails_without_a_timeout_or_redial() {
+async fn unreadable_reply_keeps_the_socket_for_the_next_call_without_replaying() {
     let (history, result) = list(Pages {
         malformed: true,
         ..Default::default()
@@ -118,7 +118,7 @@ async fn unknown_kind_on_the_reused_socket_fails_without_a_timeout_or_redial() {
     };
     assert_eq!(reason, "Central's reply could not be read");
     history.assert_dials(1);
-    history.supply_fresh_credential();
+    let before_follow_up = history.now();
     let next = history
         .client
         .list_person_sessions(None)
@@ -126,7 +126,8 @@ async fn unknown_kind_on_the_reused_socket_fails_without_a_timeout_or_redial() {
         .unwrap()
         .unwrap();
     assert_eq!(next.sessions, vec![summary(1, MACHINE, "seen")]);
-    history.assert_dials(2);
+    assert_eq!(history.now(), before_follow_up);
+    history.assert_dials(1);
     assert_eq!(history.approval_pages_sent(), 1);
 }
 

@@ -35,7 +35,7 @@ impl Document<'_> {
     }
 
     fn marked(&mut self, prefix: &str, text: &str) {
-        if text.is_empty() || text.bytes().all(|b| b == b' ') {
+        if text.trim().is_empty() {
             let empty = if text.is_empty() {
                 "(empty)"
             } else {
@@ -64,7 +64,7 @@ impl Document<'_> {
     fn member_name(&mut self, name: &str) {
         if name.is_empty() {
             self.label("(empty name):");
-        } else if name.bytes().all(|b| b == b' ') {
+        } else if name.trim().is_empty() {
             self.label("(only spaces):");
         } else {
             let safe = SanitizedText::escape_controls_single_line(name);
@@ -78,13 +78,15 @@ impl Document<'_> {
     }
 
     fn named(&mut self, label: &str, text: &str) {
-        let safe = SanitizedText::escape_controls_single_line(text);
-        if text.bytes().all(|b| b == b' ') {
+        if text.trim().is_empty() {
             if !label.is_empty() {
                 self.label(label);
             }
             self.agent(text);
-        } else if label.chars().count() + 5 >= self.grid.width {
+            return;
+        }
+        let safe = SanitizedText::escape_controls_single_line(text);
+        if label.chars().count() + 5 >= self.grid.width {
             self.label(label);
             self.single_line("", safe.as_str());
         } else {

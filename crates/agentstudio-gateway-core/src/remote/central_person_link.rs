@@ -3,8 +3,8 @@
 //! `issueMachineCapabilityTicket` (`sessions/DEL-23`), each a `CallCentral` frame answered by
 //! the `CentralCallReply` with its correlation id.
 //!
-//! One socket, opened on the first call and opened again after any failure; one call on it
-//! at a time. The upgrade carries the bearer only inside `Sec-WebSocket-Protocol`
+//! One socket serves one call at a time. A complete but unreadable reply fails only
+//! its call. The upgrade carries the bearer only inside `Sec-WebSocket-Protocol`
 //! (`switchboard.v1, bearer.<jwt>`) and Central's 101 must name `switchboard.v1` back. Every
 //! wait is on the gateway's one injected clock. Nothing here prints or carries the bearer or
 //! a ticket's bytes.
@@ -97,11 +97,7 @@ impl PersonLinkError {
     fn ends_socket(&self) -> bool {
         matches!(
             self,
-            Self::TimedOut
-                | Self::DialTimedOut { .. }
-                | Self::Closed
-                | Self::Transport
-                | Self::MalformedReply
+            Self::TimedOut | Self::DialTimedOut { .. } | Self::Closed | Self::Transport
         )
     }
 }
@@ -384,7 +380,6 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             )
             .await
         {
-            Err(PersonLinkError::MalformedReply) => Err(PersonLinkError::MalformedReply),
             Err(error) if reused && error.ends_socket() => {
                 self.call_on(&mut dial, None, request, &mut SendPhase::BeforeSend)
                     .await
