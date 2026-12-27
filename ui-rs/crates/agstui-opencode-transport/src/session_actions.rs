@@ -335,8 +335,8 @@ impl SwitchboardTransport {
                 return Err(action_refusal(route, "Archived session is read-only"));
             }
             if matches!(route, ActionRoute::Compact)
-                && state.selection.current.is_none()
-                && let Some(message) = &state.selection.catalog_notice
+                && let Some(crate::client_selection::CatalogNotice::OlderRouter(message)) =
+                    &state.selection.catalog_notice
             {
                 return Err(action_refusal(route, message));
             }

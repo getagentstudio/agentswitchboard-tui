@@ -6,7 +6,6 @@ use crate::{
     client_selection::{StartInput, program},
     opencode_route_table::json_response,
     opencode_transport::Reply,
-    session_folder::UNREPORTED_FOLDER,
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::{
     SessionAgentProgram, SessionCreateAccess, SessionCreateArguments, SessionCreateReply,
@@ -49,7 +48,7 @@ impl SwitchboardTransport {
         }
         Some(state.selection.resolve(id))
     }
-    pub fn complete_navigation(&self, id: &str) {
+    pub fn complete_navigation(&self, id: &str) -> bool {
         let mut state = self.lock();
         if state
             .selection
@@ -60,7 +59,9 @@ impl SwitchboardTransport {
         {
             drop(state);
             self.emit("session.deleted", json!({"sessionID":alias}));
+            return true;
         }
+        false
     }
     pub(crate) async fn folders(&self, body: &[u8]) -> Reply {
         let home = self
@@ -84,6 +85,8 @@ impl SwitchboardTransport {
                 let mut state = self.lock();
                 state.selection.workspace = Some(input.workspace);
                 state.selection.folder = Some(folder);
+                state.selection.home = None;
+                state.selection.catalog_notice = None;
                 drop(state);
                 self.invalidate_lists();
                 return Ok(json_response(200, json!({"saved":true})));
@@ -99,9 +102,14 @@ impl SwitchboardTransport {
         } else {
             None
         };
+        let choices: Vec<_> = home
+            .workspaces
+            .iter()
+            .map(|id| json!({"workspaceId":id,"name":self.workspace_name(id)}))
+            .collect();
         Ok(json_response(
             200,
-            json!({"workspace":workspace,"workspaces":home.workspaces,"folders":options.map(|o|o.folders),"current":home.folder}),
+            json!({"workspace":workspace,"workspaces":choices,"folders":options.map(|o|o.folders),"current":home.folder}),
         ))
     }
     pub(crate) async fn start_session(&self, body: &[u8]) -> Reply {
@@ -215,7 +223,11 @@ impl SwitchboardTransport {
             agent_program: program,
             working_directory: folder,
             access: SessionCreateAccess::WriteRestricted,
-            mode: mode.to_owned(),
+            mode: if agent.modes.is_empty() {
+                "auto".into()
+            } else {
+                mode.to_owned()
+            },
             model: (input.model.id != "default").then(|| input.model.id.clone()),
             effort: input.model.variant.clone(),
             fast: None,
@@ -252,7 +264,7 @@ impl SwitchboardTransport {
             return;
         };
         let info = self.listed_info(&row);
-        self.emit("session.created",json!({"sessionID":target.session_id,"projectID":"switchboard","location":{"directory":UNREPORTED_FOLDER},"slug":target.session_id,"title":row.title,"agent":info.get("agent"),"model":info.get("model"),"version":"1"}));
+        self.emit("session.created",json!({"sessionID":target.session_id,"projectID":"switchboard","location":info.get("location"),"slug":target.session_id,"title":row.title,"agent":info.get("agent"),"model":info.get("model"),"version":"1"}));
         self.emit(
             "switchboard.start.ready",
             json!({"alias":alias,"sessionID":target.session_id}),

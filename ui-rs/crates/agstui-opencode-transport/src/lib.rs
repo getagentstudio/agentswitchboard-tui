@@ -55,6 +55,7 @@ mod route_backend;
 #[path = "scripted_pages_test.rs"]
 mod scripted_pages;
 
+pub use client_catalog::READ_FAILED;
 pub use fd3_gateway_backend::Fd3GatewayBackend;
 pub use fd3_http_client::{Fd3HttpClient, HttpResponse, MAX_HEADER_BYTES, Method};
 pub use fd3_mux_client::{Fd3MuxClient, RelayStream};

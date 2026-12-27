@@ -277,6 +277,11 @@ impl GatewayBackendPort for Fd3GatewayBackend {
                         capabilities: Box::new(caps),
                     }
                 }
+                Routed::Reply(client::ClientReply::End(client::ClientEnding::Refused)) => {
+                    SessionCapabilitiesReply::Unavailable {
+                        reason: "refused".into(),
+                    }
+                }
                 Routed::Reply(client::ClientReply::End(_)) => {
                     SessionCapabilitiesReply::Unavailable {
                         reason: "offline".into(),

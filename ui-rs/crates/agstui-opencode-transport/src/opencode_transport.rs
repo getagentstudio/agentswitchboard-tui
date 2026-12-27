@@ -86,7 +86,7 @@ pub struct SwitchboardTransport {
     pub(crate) follow: Arc<tokio::sync::Mutex<()>>,
     pub(crate) approval_refresh: Arc<tokio::sync::Mutex<()>>,
     pub(crate) start_lock: Arc<tokio::sync::Mutex<()>>,
-    session_navigation: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) session_navigation: Arc<tokio::sync::Mutex<()>>,
     focus_changed: Arc<Notify>,
     initial_workspace_filter: Option<String>,
     /// `--machine` with `--session`: the Mac that holds that one session ID.
@@ -316,10 +316,13 @@ impl SwitchboardTransport {
         &self.backend
     }
     pub(crate) fn event(&self, kind: &str, data: Value) -> Bytes {
+        self.event_at(kind, data, UNREPORTED_FOLDER)
+    }
+    pub(crate) fn event_at(&self, kind: &str, data: Value, directory: &str) -> Bytes {
         let sequence = self.serial.fetch_add(1, Ordering::Relaxed);
         let mut value = json!({
             "id":format!("evt_{sequence}"), "type":kind,
-            "created":self.clock.now_unix_ms(), "location":{"directory":UNREPORTED_FOLDER}, "data":data
+            "created":self.clock.now_unix_ms(), "location":{"directory":directory}, "data":data
         });
         if matches!(
             kind,
@@ -410,10 +413,7 @@ impl SwitchboardTransport {
                 state.selection.machines = machines;
                 state.selection.workspaces = workspaces;
             }
-            let rows: Vec<_> = sessions
-                .iter()
-                .map(|s| session_info(s, state.executions.get(&s.session_id)))
-                .collect();
+            let rows: Vec<_> = sessions.iter().map(|s| state.listed_info(s)).collect();
             state.archived.extend(
                 sessions
                     .iter()
@@ -435,7 +435,7 @@ impl SwitchboardTransport {
                     "session.created",
                     json!({
                         "sessionID":row.get("id"), "projectID":"switchboard",
-                        "location":{"directory":UNREPORTED_FOLDER}, "slug":row.get("id"),
+                        "location":row.get("location"), "slug":row.get("id"),
                         "title":row.get("title"), "version":"1"
                     }),
                 );
@@ -476,14 +476,7 @@ impl SwitchboardTransport {
     }
 
     pub(crate) fn listed_info(&self, session: &ListedSession) -> Value {
-        let state = self.lock();
-        let mut info = session_info(session, state.executions.get(&session.session_id));
-        if let Some(target) = &state.focused
-            && target.session_id == session.session_id
-        {
-            state.selection.describe(target, &mut info);
-        }
-        info
+        self.lock().listed_info(session)
     }
 
     async fn focus(&self, id: &str) -> Reply {

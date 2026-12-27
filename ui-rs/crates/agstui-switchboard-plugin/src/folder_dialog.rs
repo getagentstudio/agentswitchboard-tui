@@ -10,6 +10,21 @@ use opencode_plugin_abi::{
 };
 const NAME: &str = "switchboard.folder";
 const PATH: &str = "/api/switchboard/folder";
+pub(super) fn workspace_label(id: &str, name: Option<&str>) -> String {
+    name.map(SanitizedText::sanitize)
+        .map(|n| n.as_str().split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| {
+            let safe = SanitizedText::sanitize(id);
+            let suffix: String = safe
+                .as_str()
+                .chars()
+                .skip(safe.as_str().chars().count().saturating_sub(4))
+                .collect();
+            format!("Workspace {suffix}")
+        })
+}
+
 async fn choose(cx: &Cx) -> Result<bool, String> {
     let mut choices = cx.fetch(Fetch::new("GET", PATH)).await?;
     let workspaces = choices
@@ -19,8 +34,11 @@ async fn choose(cx: &Cx) -> Result<bool, String> {
     let workspace = if workspaces.len() > 1 {
         let options = workspaces
             .iter()
-            .filter_map(|w| w.as_str())
-            .map(|id| SelectOption::new(id, id))
+            .filter_map(|w| {
+                let id = w.get("workspaceId")?.as_str()?;
+                let label = workspace_label(id, w.get("name").and_then(|v| v.as_str()));
+                Some(SelectOption::new(label, id))
+            })
             .collect();
         let Some(id) = cx.select(Select::ask("Workspace", options)).await else {
             return Ok(false);
@@ -82,14 +100,21 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     }
     let catalog = handle.clone();
     setup.layer(guard, move |host, _| {
-        if let Route::Session { id } = host.route()
-            && let Some(message) = catalog
-                .state()
-                .snapshot()
-                .active
-                .filter(|session| session.target.session_id == id)
-                .and_then(|session| session.catalog_notice)
-        {
+        let screen = catalog.state().snapshot();
+        let (target, notice) = match host.route() {
+            Route::Session { id } => {
+                let Some(active) = screen.active.filter(|s| s.target.session_id == id) else {
+                    return Handled::Pass;
+                };
+                (Some(active.target), active.catalog_notice)
+            }
+            Route::Home => (None, screen.home_notice),
+            Route::Plugin { .. } => return Handled::Pass,
+        };
+        catalog
+            .state()
+            .send(crate::PluginAction::RefreshChoices(target));
+        if let Some(message) = notice {
             host.toast(Toast::new(Variant::Info, message));
             return Handled::Consume;
         }

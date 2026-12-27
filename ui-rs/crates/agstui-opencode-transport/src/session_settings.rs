@@ -70,8 +70,7 @@ impl SwitchboardTransport {
         if request.provider_id.as_str() != provider {
             return Err(denied("Choose a model from this session's agent."));
         }
-        let mode =
-            requested_mode.filter(|m| m != "default" && Some(m) != caps.current.mode.as_ref());
+        let mode = requested_mode.filter(|m| m != caps.current.mode.as_deref().unwrap_or("auto"));
         let model = (request.id != "default" && caps.current.model.as_ref() != Some(&request.id))
             .then_some(request.id);
         let effort = request
@@ -133,7 +132,7 @@ impl SwitchboardTransport {
         id: &str,
         caps: &agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities,
     ) {
-        let (agent, model) = selection(caps.agent_program, &caps.current);
+        let (agent, model) = selection(caps);
         self.emit(
             "session.agent.selected",
             json!({"sessionID":id,"agent":agent}),

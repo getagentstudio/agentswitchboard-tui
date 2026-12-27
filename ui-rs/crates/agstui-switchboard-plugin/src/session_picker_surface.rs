@@ -142,19 +142,21 @@ impl Picker {
                 }
                 if *workspace_filter_applied == Some(true) || screen.filters.workspace_id.is_some()
                 {
+                    let workspace = screen.filters.workspace_id.as_deref().map_or_else(
+                        || "Workspace: scoped".to_owned(),
+                        |id| {
+                            crate::folder_dialog::workspace_label(
+                                id,
+                                screen.workspace_name.as_deref(),
+                            )
+                        },
+                    );
                     let label = match workspace_filter_applied {
-                        Some(false) => "Workspace not applied",
-                        Some(true) => "Workspace",
-                        None => "Workspace requested",
+                        Some(false) => format!("Workspace not applied: {workspace}"),
+                        Some(true) => workspace,
+                        None => format!("Workspace requested: {workspace}"),
                     };
-                    rows.push(grid.row(
-                        "workspace",
-                        &format!(
-                            "{label}: {}",
-                            screen.filters.workspace_id.as_deref().unwrap_or("scoped")
-                        ),
-                        false,
-                    ));
+                    rows.push(grid.row("workspace", &label, false));
                 }
                 let archived = sessions
                     .iter()

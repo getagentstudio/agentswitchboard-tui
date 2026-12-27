@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// before passing the hit to ProjectionStoreBridge::jump.
 pub enum PluginAction {
     RefreshSessions,
+    RefreshChoices(Option<SessionRef>),
     Focus(ListedSession),
     Decide {
         key: DecisionKey,
@@ -65,6 +66,8 @@ pub struct ActiveSession {
 
 #[derive(Clone)]
 pub struct ScreenSnapshot {
+    pub workspace_name: Option<String>,
+    pub home_notice: Option<String>,
     pub closed_relay_at_ms: Option<u64>,
     pub sessions: SessionListViewState,
     pub filters: SessionListArguments,
@@ -75,6 +78,8 @@ pub struct ScreenSnapshot {
 impl Default for ScreenSnapshot {
     fn default() -> Self {
         Self {
+            workspace_name: None,
+            home_notice: None,
             closed_relay_at_ms: None,
             sessions: SessionListViewState::Idle,
             filters: Default::default(),
@@ -122,6 +127,8 @@ impl ScreenSnapshot {
                 newer_trimmed: false,
             });
         Self {
+            workspace_name: None,
+            home_notice: None,
             closed_relay_at_ms: None,
             sessions: core.session_list().clone(),
             active,

@@ -118,3 +118,22 @@ async fn picker_sessions_have_distinct_create_targets_and_file_search_is_bounded
         );
     }
 }
+
+#[test]
+fn auto_is_a_valid_change_even_when_the_catalog_only_names_explicit_modes() {
+    let ext = FixtureWorkspaceExt::new(
+        Arc::new(FixtureSessionSource::default()),
+        Arc::new(TrackedClock::default()),
+    )
+    .unwrap();
+    let reply = ext
+        .answer_client(ClientTool::SessionSettingsChange {
+            target: fixture_target(),
+            model: None,
+            effort: None,
+            mode: Some("auto".into()),
+        })
+        .unwrap();
+    assert_eq!(reply["current"]["mode"], "auto");
+    assert_eq!(reply["applied"]["mode"], "auto");
+}

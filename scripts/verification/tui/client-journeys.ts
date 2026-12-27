@@ -40,7 +40,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number]): S
       const fixture = rig.writeFixture("fixture.json",{...fixtureOf(numberedHistory(20)),clientScenario});
       await rig.startGateway(["--fixture-file",fixture,...twoSessions]);
       const screen = await rig.openScreen("ui",grid);
-      await screen.visible("picker",state === "empty-machine" ? "No sessions" : primaryTitle);
+      await screen.visible("picker","Enter switch",state === "empty-machine" ? "No sessions" : primaryTitle);
       await cases.check(id,async (): Promise<void> => {
         const submit = async (text:string): Promise<void> => {
           await screen.type(text);
@@ -48,6 +48,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number]): S
         };
         if (state === "choose-on-enter" || state === "empty-machine") {
           screen.send("Escape");
+          await screen.gone("picker-closed","Enter switch");
           const offset = rig.gatewayLog().length;
           const text = "first prompt here";
           await submit(text);
@@ -67,6 +68,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number]): S
         }
         if (state.endsWith("workspaces") || state === "one-workspace") {
           screen.send("Escape");
+          await screen.gone("picker-closed","Enter switch");
           screen.send("F5");
           if (state === "many-workspaces") {
             await screen.visible("workspace","Workspace");
@@ -107,7 +109,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number]): S
         } else if (state === "agent-command" || state === "agent-skill") {
           if (state === "agent-skill") {
             await screen.type("@code-review");
-            await screen.visible("skill","code-review");
+            await screen.visible("skill","code-review","skill");
             screen.send("Enter");
             await submit(" review this");
           } else await submit("/review-diff review this");

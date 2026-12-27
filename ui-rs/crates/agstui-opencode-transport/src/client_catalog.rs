@@ -1,7 +1,7 @@
 //! Catalogs are scoped to the selected machine, workspace and active session.
 use crate::{
     SwitchboardTransport,
-    client_selection::{Home, program},
+    client_selection::{CatalogNotice, Home, HomeCatalog, program},
     opencode_route_table::json_response,
     session_folder::UNREPORTED_FOLDER,
 };
@@ -20,6 +20,8 @@ use agstui_projection::router_reason_words as words;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+pub const READ_FAILED: &str = "The Mac didn't answer. Try again.";
+
 pub(crate) fn denied(message: &str) -> Response {
     json_response(400, json!({"error":message,"message":message}))
 }
@@ -29,6 +31,16 @@ impl SwitchboardTransport {
         self.launch_directory =
             cwd.filter(|path| path.starts_with('/') && !path.chars().any(char::is_control));
         self
+    }
+    pub fn workspace_name(&self, id: &str) -> Option<String> {
+        self.lock()
+            .selection
+            .workspaces
+            .as_ref()?
+            .iter()
+            .find(|w| w.workspace_id == id)?
+            .name
+            .clone()
     }
     pub fn needs_workspace(&self) -> bool {
         self.home_context()
@@ -125,22 +137,27 @@ impl SwitchboardTransport {
         tool: ClientTool,
         mac: &str,
     ) -> Result<T, String> {
+        let failure = if matches!(&tool, ClientTool::SessionSettingsChange { .. }) {
+            words::setting(client::SettingReason::NotKnown, "")
+        } else {
+            READ_FAILED.into()
+        };
         let bytes = run_with_budget(
             self.clock.as_ref(),
             METADATA_CALL_BUDGET,
             self.backend.client_tool(tool),
         )
         .await
-        .map_err(|_| words::UNKNOWN_OUTCOME.to_owned())?;
+        .map_err(|_| failure.clone())?;
         match serde_json::from_value::<Routed<ClientReply<T>>>(bytes)
-            .map_err(|_| words::UNKNOWN_OUTCOME.to_owned())?
+            .map_err(|_| failure.clone())?
         {
             Routed::Reply(ClientReply::Answer(answer)) => Ok(answer),
             Routed::Reply(ClientReply::End(client::ClientEnding::Refused)) => {
                 Err(words::action(client::ActionReason::NotOwner, ""))
             }
             Routed::Reply(ClientReply::End(client::ClientEnding::Unavailable { .. })) => {
-                Err(words::UNKNOWN_OUTCOME.to_owned())
+                Err(failure)
             }
             Routed::Older(_) => Err(words::older(mac)),
         }
@@ -160,6 +177,17 @@ impl SwitchboardTransport {
         .await
     }
     pub(crate) fn invalidate_lists(&self) {
+        let directory = self
+            .lock()
+            .selection
+            .current
+            .as_ref()
+            .map(|(_, caps)| {
+                caps.working_directory
+                    .clone()
+                    .unwrap_or_else(|| "folder not known".into())
+            })
+            .unwrap_or_else(|| UNREPORTED_FOLDER.into());
         for name in [
             "agent.updated",
             "provider.updated",
@@ -167,15 +195,41 @@ impl SwitchboardTransport {
             "command.updated",
             "skill.updated",
         ] {
-            self.emit(name, json!({}));
+            let _ = self.events.send(self.event_at(name, json!({}), &directory));
+        }
+    }
+    pub async fn refresh_picker(&self, target: Option<SessionRef>) {
+        if let Some(target) = target {
+            if self.lock().focused.as_ref() == Some(&target) {
+                self.refresh_choices(target, true).await;
+            }
+        } else {
+            self.retry_home_catalog();
+        }
+    }
+    pub fn retry_home_catalog(&self) {
+        let mut screen = self.lock();
+        if screen.focused.is_none() {
+            screen.selection.home = None;
+            drop(screen);
+            self.invalidate_lists();
         }
     }
     pub fn catalog_notice(&self) -> Option<String> {
-        self.lock().selection.catalog_notice.clone()
+        self.lock()
+            .selection
+            .catalog_notice
+            .as_ref()
+            .map(|notice| match notice {
+                CatalogNotice::OlderRouter(text) | CatalogNotice::ChoicesUnavailable(text) => {
+                    text.clone()
+                }
+            })
     }
     pub fn show_home(&self) {
         let mut state = self.lock();
         self.detach_locked(&mut state);
+        state.selection.home = None;
         state.selection.current = None;
         state.selection.catalog_notice = None;
         state.selection.mode = None;
@@ -188,45 +242,51 @@ impl SwitchboardTransport {
         let arguments = SessionCapabilitiesArguments {
             target: target.clone(),
         };
-        let Ok(reply) = run_with_budget(
+        let reply = run_with_budget(
             self.clock.as_ref(),
             METADATA_CALL_BUDGET,
             self.backend.session_capabilities(arguments),
         )
-        .await
-        else {
-            return;
-        };
+        .await;
         use agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilitiesReply;
-        let capabilities = match reply {
-            SessionCapabilitiesReply::Ready { capabilities } => capabilities,
-            SessionCapabilitiesReply::Unavailable { reason } => {
-                if reason == "olderRouter" {
-                    let mut screen = self.lock();
-                    if screen.focused.as_ref() == Some(&target) {
-                        let label = screen
-                            .selection
-                            .last
-                            .as_ref()
-                            .and_then(|s| s.machine_label.as_deref())
-                            .unwrap_or("this Mac");
-                        let notice = words::older(label);
-                        screen.selection.catalog_notice = Some(notice);
-                    }
-                }
-                return;
-            }
-        };
         let mut screen = self.lock();
         if screen.focused.as_ref() != Some(&target) {
             return;
         }
+        let capabilities = match reply {
+            Ok(SessionCapabilitiesReply::Ready { capabilities }) => capabilities,
+            other => {
+                let label = screen
+                    .selection
+                    .last
+                    .as_ref()
+                    .and_then(|s| s.machine_label.as_deref())
+                    .unwrap_or("this Mac");
+                let message = match other {
+                    Ok(SessionCapabilitiesReply::Unavailable { reason })
+                        if reason == "olderRouter" =>
+                    {
+                        CatalogNotice::OlderRouter(words::older(label))
+                    }
+                    Ok(SessionCapabilitiesReply::Unavailable { reason }) if reason == "refused" => {
+                        CatalogNotice::ChoicesUnavailable(words::action(
+                            client::ActionReason::NotOwner,
+                            "",
+                        ))
+                    }
+                    _ => CatalogNotice::ChoicesUnavailable(READ_FAILED.to_owned()),
+                };
+                screen.selection.catalog_notice = Some(message);
+                // A failed read publishes no new choices. Keep the current lists.
+                return;
+            }
+        };
         screen.selection.catalog_notice =
             if capabilities.models.is_empty() && capabilities.modes.is_empty() {
-                Some(words::action(
+                Some(CatalogNotice::ChoicesUnavailable(words::action(
                     client::ActionReason::NoCatalogue,
                     program(capabilities.agent_program).1,
-                ))
+                )))
             } else {
                 None
             };
@@ -237,39 +297,104 @@ impl SwitchboardTransport {
             self.invalidate_lists();
         }
     }
-    pub(crate) async fn catalog_response(&self, path: &str) -> Option<Response> {
-        let focused = self.lock().focused.clone();
-        if let Some(target) = focused.clone() {
-            if matches!(path, "model" | "agent" | "skill" | "command") {
-                self.refresh_choices(target.clone(), false).await;
-            }
+    pub(crate) async fn catalog_response(&self, path: &str, url: &url::Url) -> Option<Response> {
+        // OpenCode stores each returned collection under the response location.
+        let requested = url
+            .query_pairs()
+            .find(|(k, _)| k == "location[directory]")
+            .map(|(_, v)| v.into_owned());
+        let directory = requested.as_deref().unwrap_or(UNREPORTED_FOLDER);
+        // List and focus changes replace both the available agents and their
+        // models. Never answer half of a catalog from an in-flight selection.
+        let navigation = self.session_navigation.lock().await;
+        {
             let screen = self.lock();
-            if screen.focused != focused {
-                return None;
+            if let Some(target) = &screen.focused {
+                let (_, caps) = screen
+                    .selection
+                    .current
+                    .as_ref()
+                    .filter(|(t, _)| t == target)?;
+                let mut lists = Lists::default();
+                lists.add(caps.agent_program, &caps.modes, &caps.models, &caps.current);
+                lists.skills=caps.skills.iter().map(|s|json!({"id":s.name,"name":s.name,"description":s.description,"path":format!("/{}",s.name),"content":""})).collect();
+                lists.commands = caps
+                    .commands
+                    .iter()
+                    .map(|c| json!({"name":c.name,"description":c.description}))
+                    .collect();
+                return lists.response(path, directory);
             }
-            let (_, caps) = screen
-                .selection
-                .current
-                .as_ref()
-                .filter(|(t, _)| t == &target)?;
-            let mut lists = Lists::default();
-            lists.add(caps.agent_program, &caps.modes, &caps.models, &caps.current);
-            lists.skills=caps.skills.iter().map(|s|json!({"id":s.name,"name":s.name,"description":s.description,"path":format!("/{}",s.name),"content":""})).collect();
-            lists.commands = caps
-                .commands
-                .iter()
-                .map(|c| json!({"name":c.name,"description":c.description}))
-                .collect();
-            return lists.response(path);
         }
-        let home = self.home_context()?;
+        let Some(home) = self.home_context() else {
+            let mut screen = self.lock();
+            if screen.focused.is_none()
+                && matches!(
+                    screen.core.session_list(),
+                    SessionListViewState::Error { .. } | SessionListViewState::Loaded { .. }
+                )
+            {
+                screen.selection.catalog_notice =
+                    Some(CatalogNotice::ChoicesUnavailable(READ_FAILED.to_owned()));
+                return Lists::default().response(path, directory);
+            }
+            return None;
+        };
         // Preview the machine catalog without committing the workspace selection.
-        let workspace = home
-            .workspace
-            .as_ref()
-            .or_else(|| home.workspaces.first())?;
-        let options = self.start_options(&home, workspace).await.ok()?;
+        let Some(workspace) = home.workspace.as_ref().or_else(|| home.workspaces.first()) else {
+            use agentstudio_gateway_contract::session_commands_ext_wire::SessionCreateRefusalReason;
+            let reason = words::start(SessionCreateRefusalReason::WorkspaceRequired, &home.label);
+            self.lock().selection.catalog_notice = Some(CatalogNotice::ChoicesUnavailable(reason));
+            return Lists::default().response(path, directory);
+        };
+        let cache = {
+            let mut state = self.lock();
+            let cached = &mut state.selection.home;
+            if cached
+                .as_ref()
+                .is_none_or(|c| c.workspace != *workspace || c.endpoint != home.endpoint)
+            {
+                *cached = Some(HomeCatalog {
+                    workspace: workspace.clone(),
+                    endpoint: home.endpoint.clone(),
+                    result: Default::default(),
+                });
+            }
+            cached.as_ref()?.result.clone()
+        };
+        drop(navigation);
+        let result = cache
+            .get_or_init(|| self.start_options(&home, workspace))
+            .await;
         let mut lists = Lists::default();
+        let mut state = self.lock();
+        if state.focused.is_some()
+            || state
+                .selection
+                .home
+                .as_ref()
+                .is_none_or(|c| !std::sync::Arc::ptr_eq(&cache, &c.result))
+        {
+            // An obsolete Home read must never install the session fallback.
+            return Some(denied(READ_FAILED));
+        }
+        let options = match result {
+            Ok(options) if !options.agents.is_empty() => options,
+            failed => {
+                state.selection.catalog_notice = Some(CatalogNotice::ChoicesUnavailable(
+                    failed
+                        .as_ref()
+                        .err()
+                        .cloned()
+                        .unwrap_or_else(|| READ_FAILED.into()),
+                ));
+                drop(state);
+                self.notify_change();
+                return lists.response(path, directory);
+            }
+        };
+        state.selection.catalog_notice = None;
+        drop(state);
         for agent in &options.agents {
             lists.add(
                 agent.agent_program,
@@ -278,10 +403,7 @@ impl SwitchboardTransport {
                 &SessionChoices::default(),
             );
         }
-        if self.lock().focused.is_some() {
-            return None;
-        }
-        lists.response(path)
+        lists.response(path, directory)
     }
 }
 
@@ -319,37 +441,45 @@ impl Lists {
             let variants = models_variant(&model.efforts);
             self.models.push(json!({"id":model.id,"modelID":model.id,"providerID":id,"name":model.name,"status":"active","enabled":true,"capabilities":{"tools":false,"input":["text"],"output":["text"]},"limit":{"context":0,"output":0},"variants":variants,"time":{"released":0},"cost":[]}));
         }
-        let default_mode = AgentMode {
-            id: current.mode.clone().unwrap_or_else(|| "default".into()),
-            name: current.mode.clone().unwrap_or_else(|| "default".into()),
+        let auto = AgentMode {
+            id: "auto".into(),
+            name: "Auto".into(),
         };
-        let modes = if modes.is_empty() {
-            std::slice::from_ref(&default_mode)
-        } else {
-            modes
-        };
-        for mode in modes {
+        let missing_auto = (!modes.iter().any(|m| m.id == "auto")).then_some(&auto);
+        let present = current
+            .mode
+            .as_ref()
+            .filter(|id| *id != "auto" && !modes.iter().any(|m| m.id == **id))
+            .map(|id| AgentMode {
+                id: id.clone(),
+                name: id.clone(),
+            });
+        for mode in missing_auto
+            .into_iter()
+            .chain(modes)
+            .chain(present.as_ref())
+        {
             let model = current
                 .model
                 .as_ref()
                 .filter(|m| models.iter().any(|offered| offered.id == **m))
                 .or_else(|| models.first().map(|m| &m.id));
-            self.agents.push(json!({"id":format!("{id}/{}",mode.id),"name":format!("{name} · {}",mode.name),"mode":"primary","hidden":false,"model":{"providerID":id,"id":model},"request":{"settings":{},"headers":{},"body":{}},"permissions":[]}));
+            self.agents.push(json!({"id":format!("{id}/{}",mode.id),"name":format!("{name} · {}",mode.name),"description":format!("{name} · {}",mode.name),"mode":"primary","hidden":false,"model":{"providerID":id,"id":model},"request":{"settings":{},"headers":{},"body":{}},"permissions":[]}));
         }
     }
-    fn response(self, path: &str) -> Option<Response> {
+    fn response(self, path: &str, directory: &str) -> Option<Response> {
         let data = match path {
             "agent" => json!(self.agents),
             "provider" => json!(self.providers),
             "model" => json!(self.models),
-            "model/default" => self.models.first()?.clone(),
+            "model/default" => self.models.first().cloned().unwrap_or(Value::Null),
             "skill" => json!(self.skills),
             "command" => json!(self.commands),
             _ => return None,
         };
         Some(json_response(
             200,
-            json!({"location":{"directory":UNREPORTED_FOLDER},"data":data}),
+            json!({"location":{"directory":directory},"data":data}),
         ))
     }
 }

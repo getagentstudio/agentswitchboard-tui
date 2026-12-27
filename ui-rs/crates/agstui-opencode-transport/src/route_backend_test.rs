@@ -353,10 +353,13 @@ impl GatewayBackendPort for Backend {
     ) -> BoxFuture<'_, Result<serde_json::Value, BackendError>> {
         use agentstudio_gateway_contract::session_commands_ext_wire::ClientTool;
         self.tools.lock().unwrap().push(tool.clone());
+        if self.fail.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(offline()) });
+        }
         Box::pin(async move {
             match tool {
                 ClientTool::SessionStartOptions { endpoint, .. } => Ok(
-                    json!({"agents":[{"agentProgram":"claude","endpoint":endpoint,"modes":[],"models":[],"catalogue":"none"}],"folders":["/demo"],"foldersTruncated":false}),
+                    json!({"agents":[{"agentProgram":"claude","endpoint":endpoint,"modes":[{"id":"code","name":"code"},{"id":"plan","name":"plan"}],"models":[],"catalogue":"lastSeen"}],"folders":["/demo"],"foldersTruncated":false}),
                 ),
                 ClientTool::SessionSettingsChange { mode, effort, .. } => Ok(
                     json!({"current":{"model":"a","mode":mode,"effort":effort},"applied":{"mode":mode,"effort":effort}}),

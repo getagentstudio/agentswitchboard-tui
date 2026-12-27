@@ -2,13 +2,18 @@
 use agentstudio_gateway_contract::{
     session_commands_ext_wire::{
         SessionCreateArguments,
-        client::{AgentProgram, SessionCapabilities, SessionChoices},
+        client::{AgentProgram, SessionCapabilities, StartOptions},
     },
     session_contract::{EndpointRef, SessionRef},
     session_list_wire::{ListedMachine, ListedSession, ListedWorkspace},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+pub(crate) enum CatalogNotice {
+    OlderRouter(String),
+    ChoicesUnavailable(String),
+}
 
 #[derive(Default)]
 pub(crate) struct ClientSelection {
@@ -22,7 +27,8 @@ pub(crate) struct ClientSelection {
     pub attempt: Option<SessionCreateArguments>,
     pub alias: Option<(String, SessionRef)>,
     pub pending: Option<String>,
-    pub catalog_notice: Option<String>,
+    pub home: Option<HomeCatalog>,
+    pub catalog_notice: Option<CatalogNotice>,
 }
 pub(crate) fn program(agent: AgentProgram) -> (&'static str, &'static str) {
     match agent {
@@ -32,11 +38,17 @@ pub(crate) fn program(agent: AgentProgram) -> (&'static str, &'static str) {
         AgentProgram::Codex => ("codex", "Codex"),
     }
 }
-pub(crate) fn selection(agent: AgentProgram, current: &SessionChoices) -> (String, Value) {
-    let (id, _) = program(agent);
+pub(crate) fn selection(caps: &SessionCapabilities) -> (String, Value) {
+    let (id, _) = program(caps.agent_program);
+    let current = &caps.current;
+    let model = if caps.models.is_empty() {
+        "default"
+    } else {
+        current.model.as_deref().unwrap_or("default")
+    };
     (
-        format!("{id}/{}", current.mode.as_deref().unwrap_or("default")),
-        json!({"providerID":id,"id":current.model.as_deref().unwrap_or("default"),"variant":current.effort}),
+        format!("{id}/{}", current.mode.as_deref().unwrap_or("auto")),
+        json!({"providerID":id,"id":model,"variant":current.effort}),
     )
 }
 impl ClientSelection {
@@ -46,7 +58,7 @@ impl ClientSelection {
             .as_ref()
             .filter(|(session, _)| session == target)
         {
-            let (agent, model) = selection(caps.agent_program, &caps.current);
+            let (agent, model) = selection(caps);
             if let Some(fields) = info.as_object_mut() {
                 fields.insert("agent".into(), agent.into());
                 fields.insert("model".into(), model);
@@ -61,6 +73,12 @@ impl ClientSelection {
             .map_or_else(|| id.to_owned(), |(_, target)| target.session_id.clone())
     }
 }
+pub(crate) struct HomeCatalog {
+    pub endpoint: EndpointRef,
+    pub workspace: String,
+    pub result: std::sync::Arc<tokio::sync::OnceCell<Result<StartOptions, String>>>,
+}
+
 pub(crate) struct Home {
     pub machine: String,
     pub label: String,

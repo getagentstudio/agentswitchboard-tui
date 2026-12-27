@@ -140,6 +140,40 @@ fn bind_bare_side_chat(tui: &Tui) -> Disposer {
     )
 }
 
+// The inline editor consumes Ctrl+C as clear or dismiss. The first press
+// remains its own. Catch a second consecutive press before form key routing.
+fn install_form_exit(app: &App) -> Rc<std::cell::OnceCell<std::rc::Weak<Tui>>> {
+    let owner = Rc::new(std::cell::OnceCell::<std::rc::Weak<Tui>>::new());
+    let window = owner.clone();
+    let mut previous = None;
+    app.on_key_capture(move |cx, key| {
+        if key.kind != opentui::input::KeyEventKind::Press {
+            return;
+        }
+        let Some(tui) = window.get().and_then(std::rc::Weak::upgrade) else {
+            return;
+        };
+        if !key.matches("ctrl+c") || tui.dialogs.is_open() || tui.keymap.mode() != FORM_MODE {
+            previous = None;
+            return;
+        }
+        let route = tui.route();
+        if previous
+            .replace(route.clone())
+            .is_some_and(|last| Rc::ptr_eq(&last, &route))
+        {
+            cx.prevent_default();
+            cx.stop_propagation();
+            // The same terminal cleanup as the host's app.exit command.
+            opencode_tui::features::title::clear(&tui);
+            opencode_tui::features::attention::program_status::clear(&tui);
+            opencode_tui::features::program_resume::clear(&tui);
+            cx.quit();
+        }
+    });
+    owner
+}
+
 pub(crate) fn run_shell(
     app: &App,
     transport: Arc<SwitchboardTransport>,
@@ -153,7 +187,9 @@ pub(crate) fn run_shell(
     let resume = Rc::new(resume);
     with_bound_state(handle.clone(), || {
         let home = route == Route::Home;
+        let form_exit = install_form_exit(app);
         let tui = mount_switchboard_shell(app, transport.clone(), route)?;
+        let _ = form_exit.set(tui.weak());
         // Before the terminal starts: OpenTUI sends the kept report once it has the terminal.
         resume.sync(app, &tui.route());
         let owner = tui.weak();
@@ -191,6 +227,35 @@ pub(crate) fn run_shell(
                     })
                 }))
                 .binding(Binding::new("enter").cmd("switchboard.start.choose")),
+        );
+        let window = tui.weak();
+        let retry = window.clone();
+        let unavailable = transport.clone();
+        let _explain_missing_catalog = tui.keymap.keymap().register_layer(
+            Layer::new()
+                .priority(3)
+                .enabled(Condition::when(move || {
+                    window.upgrade().is_some_and(|ui| {
+                        !ui.dialogs.is_open()
+                            && ui.keymap.mode() == "base"
+                            && ui.textarea.borrow().as_ref().is_some_and(|area| {
+                                ui.app.focused().is_some_and(|focus| focus.is(area))
+                                    && !area.text().trim().is_empty()
+                                    && area.text() != "/folder"
+                            })
+                            && (!ui.local.catalog_ready() || ui.local.agent().is_none())
+                    })
+                }))
+                .binding(Binding::new("enter").run(move |_| {
+                    if let Some(tui) = retry.upgrade() {
+                        tui.toasts.error(
+                            unavailable
+                                .catalog_notice()
+                                .unwrap_or_else(|| agstui_opencode_transport::READ_FAILED.into()),
+                        );
+                        unavailable.retry_home_catalog();
+                    }
+                })),
         );
         let _form_navigation = bind_form_navigation(&tui);
         let _bare_side_chat = bind_bare_side_chat(&tui);

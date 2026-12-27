@@ -201,3 +201,74 @@ async fn a_closed_relay_disables_retry_and_refuses_prompt_delivery() {
         "Connection lost at 14:32. What you see is from then. Close this window and open it again."
     );
 }
+
+#[tokio::test]
+async fn auto_is_offered_once_without_displacing_the_current_mode() {
+    use crate::opencode_transport::tests::get;
+    for named in [false, true] {
+        let mut backend = driver();
+        if named {
+            backend
+                .catalog
+                .as_mut()
+                .unwrap()
+                .modes
+                .push(serde_json::from_value(json!({"id":"auto","name":"Automatic"})).unwrap());
+        }
+        let (t, _) = setup_with_backend(backend);
+        open(&t).await;
+        let agents = get(&t, "agent?location%5Bdirectory%5D=%2Fdemo").await;
+        assert_eq!(agents["location"]["directory"], "/demo");
+        let rows = agents["data"].as_array().unwrap();
+        assert_eq!(rows.iter().filter(|a| a["id"] == "claude/auto").count(), 1);
+        if !named {
+            assert_eq!(rows[0]["name"], "Claude · Auto");
+        }
+        assert_eq!(
+            get(&t, "session/ses_demo").await["data"]["agent"],
+            "claude/code"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unanswered_read_and_change_have_distinct_outcomes() {
+    let (t, backend) = setup_with_backend(driver());
+    open(&t).await;
+    backend
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let home = t.home_context().unwrap();
+    assert_eq!(
+        t.start_options(&home, home.workspace.as_deref().unwrap())
+            .await
+            .unwrap_err(),
+        "The Mac didn't answer. Try again."
+    );
+    let model = json!({"model":{"providerID":"claude","id":"b"}});
+    let response = send(&t, "session/ses_demo/model", Some(model)).await;
+    assert_eq!(response.status, 400);
+    let message: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        message["message"],
+        "The change may have been made. Open the list to see."
+    );
+    assert!(backend.commands.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn home_catalog_waits_for_a_list_refresh_without_returning_a_placeholder() {
+    use crate::opencode_transport::tests::get;
+    let (t, backend) = setup_with_backend(empty_mac(true, false));
+    assert!(t.refresh_sessions().await);
+    let navigation = t.session_navigation.lock().await;
+    let mut agents = std::pin::pin!(get(&t, "agent"));
+    let mut models = std::pin::pin!(get(&t, "model"));
+    assert!(futures_util::poll!(&mut agents).is_pending());
+    assert!(futures_util::poll!(&mut models).is_pending());
+    drop(navigation);
+    let (agents, models) = tokio::join!(agents, models);
+    assert_eq!(agents["data"][0]["id"], "claude/auto");
+    assert_eq!(models["data"][0]["providerID"], "claude");
+    assert_eq!(backend.tools.lock().unwrap().len(), 1);
+}

@@ -14,7 +14,7 @@ impl SwitchboardTransport {
                 path,
                 "agent" | "model" | "model/default" | "provider" | "command" | "skill"
             )
-            && let Some(reply) = self.catalog_response(path).await
+            && let Some(reply) = self.catalog_response(path, &request.url).await
         {
             return Ok(reply);
         }

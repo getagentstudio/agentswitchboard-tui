@@ -300,7 +300,9 @@ impl FixtureWorkspaceExt {
                     let Some(value) = value else { continue };
                     let offered = match setting {
                         client::ClientSetting::Model => caps.models.iter().any(|m| m.id == value),
-                        client::ClientSetting::Mode => caps.modes.iter().any(|m| m.id == value),
+                        client::ClientSetting::Mode => {
+                            value == "auto" || caps.modes.iter().any(|m| m.id == value)
+                        }
                         client::ClientSetting::Effort => caps.models.iter().any(|m| {
                             current.model.as_ref() == Some(&m.id) && m.efforts.contains(&value)
                         }),

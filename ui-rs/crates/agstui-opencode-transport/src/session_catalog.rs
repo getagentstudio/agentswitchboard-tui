@@ -7,6 +7,22 @@ use agentstudio_gateway_contract::{
 };
 use agstui_driving_core::SessionListViewState;
 
+impl Screen {
+    pub(crate) fn listed_info(&self, session: &ListedSession) -> serde_json::Value {
+        let mut info = crate::opencode_transport::session_info(
+            session,
+            self.executions.get(&session.session_id),
+        );
+        if let Some(target) = &self.focused
+            && target.session_id == session.session_id
+            && session.endpoint.as_ref() == Some(&target.endpoint)
+        {
+            self.selection.describe(target, &mut info);
+        }
+        info
+    }
+}
+
 impl SwitchboardTransport {
     pub(crate) fn listed(&self, id: &str) -> Result<(SessionRef, ListedSession), Response> {
         self.listed_on(&self.lock(), id)
@@ -49,8 +65,33 @@ impl SwitchboardTransport {
         Ok((target, session.clone()))
     }
 
-    /// The Mac that holds the session OpenCode shows as `id`: the focused session's when the
-    /// same ID is listed on several Macs, else the only listing. `None` when unknown.
+    /// Force one coherent set of local reads before switching from Home.
+    /// The folder can be shared by several tabs with different agent choices.
+    pub fn prepare_catalog(
+        data: &opencode_store::Data,
+        location: &opencode_store::location::Location,
+    ) {
+        use opencode_store::location::Catalog;
+        for part in [
+            Catalog::Agent,
+            Catalog::Model,
+            Catalog::Provider,
+            Catalog::Command,
+            Catalog::Skill,
+        ] {
+            data.catalog_invalidate(part, Some(location));
+        }
+    }
+
+    /// The authoritative selection and location before the session composer mounts.
+    pub fn focused_info(&self, id: &str) -> Option<adapter_api::generated::SessionInfo> {
+        let (target, session) = self.listed(id).ok()?;
+        if self.lock().focused.as_ref() != Some(&target) {
+            return None;
+        }
+        serde_json::from_value(self.listed_info(&session)).ok()
+    }
+    /// The Mac that holds the focused session or its only matching listing.
     pub fn session_machine(&self, id: &str) -> Option<String> {
         let state = self.lock();
         let SessionListViewState::Loaded { sessions, .. } = state.core.session_list() else {

@@ -14,6 +14,7 @@ fn decoder_reports_unavailable() {
 }
 
 mod live_prompt;
+mod prompt_catalog;
 mod relay_server;
 mod scripted_gateway;
 mod turn_footer;
@@ -172,7 +173,17 @@ mod native_shell {
                     assert_eq!(tui.dialogs.key().as_deref(), Some(dialog), "{key}");
                     tui.dialogs.clear();
                 }
-                tui.app.defer(|cx| cx.quit());
+                // The exit key must still work after the Switchboard dialog closes.
+                tui.app.defer(move |cx| {
+                    let _mounted = prompt;
+                    cx.app()
+                        .dispatch(Event::Key(KeyEvent::from_shortcut("ctrl+c").unwrap()));
+                    cx.app()
+                        .dispatch(Event::Key(KeyEvent::from_shortcut("ctrl+c").unwrap()));
+                });
+                let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |_| {
+                    panic!("empty inline form swallowed both exit keys")
+                });
             },
         );
         assert_eq!(result, Ok(()));
@@ -204,7 +215,10 @@ mod native_shell {
                         0 if screen.contains("No sessions") => &["escape"],
                         1 if !screen.contains("No sessions") => &["d", "r", "a", "f", "t"],
                         2 if screen.contains("draft") => &["enter"],
-                        3 if screen.contains("Workspace") && screen.contains(WORKSPACE) => {
+                        3 if screen.contains("Workspace 0123")
+                            && screen.contains("Garden")
+                            && !screen.contains(WORKSPACE) =>
+                        {
                             &["enter"]
                         }
                         4 if screen.contains("Folder") && screen.contains("/demo") => &["enter"],
@@ -281,7 +295,8 @@ mod native_shell {
                 (false, 0)
                     if screen.contains("Partial list")
                         && screen.contains("Native test")
-                        && screen.contains(WORKSPACE) =>
+                        && screen.contains("Workspace 0123")
+                        && !screen.contains(WORKSPACE) =>
                 {
                     &["enter"]
                 }
