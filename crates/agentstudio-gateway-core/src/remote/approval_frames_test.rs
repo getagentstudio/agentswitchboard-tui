@@ -20,6 +20,7 @@ pub(super) struct Pages {
     total: usize,
     pub(super) sent: usize,
     malformed: bool,
+    unrelated_kind: bool,
     largest: bool,
 }
 
@@ -75,6 +76,14 @@ impl Pages {
         self.frames.push_back("bad JSON".into());
         self.frames.push_back(r#"{"kind":"unknown"}"#.into());
         self.frames.push_back(unknown.replace(&ours, &id(0)));
+        if self.unrelated_kind {
+            self.frames.push_back(
+                json!({
+                    "kind":"callMac", "correlationId":ours, "request":{"kind":"futureCall"}
+                })
+                .to_string(),
+            );
+        }
         self.frames
             .push_back(if self.malformed { unknown } else { frame });
     }
@@ -108,7 +117,29 @@ async fn unknown_kind_on_the_reused_socket_fails_without_a_timeout_or_redial() {
         panic!("missing failure")
     };
     assert_eq!(reason, "Central's reply could not be read");
-    history.assert_single_dial();
+    history.assert_dials(1);
+    history.supply_fresh_credential();
+    let next = history
+        .client
+        .list_person_sessions(None)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.sessions, vec![summary(1, MACHINE, "seen")]);
+    history.assert_dials(2);
+    assert_eq!(history.approval_pages_sent(), 1);
+}
+
+#[tokio::test]
+async fn malformed_non_reply_with_our_id_does_not_end_the_call() {
+    let (history, result) = list(Pages {
+        unrelated_kind: true,
+        ..Default::default()
+    });
+    let items = result.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].request_id(), id(1));
+    history.assert_dials(1);
 }
 
 #[tokio::test]

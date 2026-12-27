@@ -213,29 +213,11 @@ fn waiting_kinds_never_disappear_from_a_mixed_list() {
 
 #[test]
 fn every_tool_kind_reaches_the_dialog_wire_without_changes() {
-    use agentstudio_test_support::tool_request_cases::{
-        exercise_tool_requests, expected_tool_request,
-    };
-    exercise_tool_requests(|kind, _, input, payload, _, _| {
-        let request = view(
-            "providerToolRequest",
-            json!({
-                "kind":kind,"title":"Review","tool":"run\nit","input":{"kind":"reported","json":input},
-                "changes":[{"path":"a","oldText":"old\nline","newText":"new\ntext"},
-                           {"path":"b","oldText":null,"newText":""}],
-                "texts":[payload,"   ","{\"raw\":1.0}"],
-                "locations":[{"path":"x","line":42},{"path":"y","line":null}],
-                "attachments":[{"kind":"image","name":"shot.png","size":1500000},
-                               {"kind":"terminal","name":null,"size":null}],
-                "options":[{"id":255,"label":"Once","effect":"allow","lasts":{"kind":"thisRequest"}},
-                           {"id":254,"label":"Always","effect":"allow","lasts":{"kind":"keptUntilChanged","kept":"agentSettingsFile"}},
-                           {"id":17,"label":"No","effect":"decline","lasts":{"kind":"thisRequest"}}]
-            }),
-            waiting(),
-        );
+    use agentstudio_test_support::tool_request_cases::exercise_tool_requests;
+    exercise_tool_requests(|case| {
+        let request = view("providerToolRequest", case.central_offer, waiting());
         let actual = waiting_approval(&request).unwrap();
-        let expected: GatewayWaitingApproval =
-            serde_json::from_value(expected_tool_request(kind, input, payload)).unwrap();
+        let expected: GatewayWaitingApproval = serde_json::from_value(case.wire).unwrap();
         assert_eq!(
             serde_json::to_vec(&actual).unwrap(),
             serde_json::to_vec(&expected).unwrap()

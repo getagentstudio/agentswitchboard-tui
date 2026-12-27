@@ -6,10 +6,26 @@ use crate::{
 use agentstudio_gateway_contract::local_approval_wire::{
     GatewayApprovalAnswer as Answer, GatewayWaitingApproval as Offer,
 };
-use agentstudio_test_support::tool_request_cases::{exercise_tool_requests, expected_tool_request};
+
 use agstui_driving_core::{ApprovalListState, DecisionKey, PendingDecision};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+fn expected_tool_request(kind: &str, input: &str, payload: &str) -> Value {
+    json!({
+        "kind":"providerToolRequest","requestId":"01938a3e-7c2d-7a11-8b22-3344556678b1",
+        "toolKind":kind,"title":"Review","tool":"run\nit","input":{"kind":"reported","json":input},
+        "changes":[{"path":"a","oldText":"old\nline","newText":"new\ntext"},
+                   {"path":"b","oldText":null,"newText":""}],
+        "texts":[payload,"   ","{\"raw\":1.0}"],
+        "locations":[{"path":"x","line":42},{"path":"y","line":null}],
+        "attachments":[{"kind":"image","name":"shot.png","size":1500000},
+                       {"kind":"terminal","name":null,"size":null}],
+        "options":[{"id":255,"label":"Once","effect":"allow","lasts":"thisRequest","allowAlways":false},
+                   {"id":254,"label":"Always","effect":"allow","lasts":"keptUntilChanged","allowAlways":true},
+                   {"id":17,"label":"No","effect":"decline","lasts":"thisRequest","allowAlways":false}]
+    })
+}
 
 fn from_wire(kind: &str, input: &str, payload: &str) -> Offer {
     let expected: Offer =
@@ -42,69 +58,75 @@ fn read_rows(fixture: &Fixture, grid: (u16, u16), heading: &str) -> Vec<String> 
 }
 
 #[test]
-fn every_tool_kind_preserves_the_document_across_pages() {
-    exercise_tool_requests(|kind, suffix, input, payload, number, command| {
-        let item = from_wire(kind, input, payload);
-        for grid in [(48, 24), (80, 30), (120, 36)] {
-            let rows = read_rows(
-                &fixture_for(item.clone()),
-                grid,
-                &format!("Approval 1/1{suffix}"),
-            );
-            let mut expected = vec![
-                "The agent asks:",
-                "│ Review",
-                r"Tool: │ run\nit",
-                "Input:",
-                &format!("│ {command}"),
-                "│ go",
-                "│ now",
-                "│ __proto__",
-                "│ 1.0",
-                "(empty)",
-                "│ 9007199254740993",
-                "│ 命令",
-                "│ 0.5",
-                "│ 命令",
-                &format!("│ [{number}, true]"),
-                "│ x",
-                r"│ \u{202e}\u{200b}\u{3164}\x85",
-                "Change 1 of 2 · │ a",
-                "│ - old",
-                "│ - line",
-                "│ + new",
-                "│ + text",
-                "New file · │ b",
-                "+ (empty)",
-                "The agent adds (1 of 3):",
+fn repeated_names_and_number_spellings_survive_a_long_document() {
+    let kind = "execute";
+    let suffix = " · run a command";
+    let command = "CommandLine";
+    let number = u64::MAX;
+    let payload = "x".repeat(600);
+    let input = format!(
+        r#"{{"__proto__":1.0,"":9007199254740993,"命令":0.5,"{command}":"go\nnow","命令":[{number}, true],"x":"\u202e\u200b\u3164\u0085"}}"#
+    );
+    let item = from_wire(kind, &input, &payload);
+    for grid in [(48, 24), (80, 30), (120, 36)] {
+        let rows = read_rows(
+            &fixture_for(item.clone()),
+            grid,
+            &format!("Approval 1/1{suffix}"),
+        );
+        let mut expected = vec![
+            "The agent asks:",
+            "│ Review",
+            r"Tool: │ run\nit",
+            "Input:",
+            &format!("│ {command}:"),
+            "│   go",
+            "│   now",
+            "│ __proto__:",
+            "│   1.0",
+            "(empty name):",
+            "│   9007199254740993",
+            "│ 命令:",
+            "│   0.5",
+            "│ 命令:",
+            &format!("│   [{number}, true]"),
+            "│ x:",
+            r"│   \u{202e}\u{200b}\u{3164}\x85",
+            "Change 1 of 2 · │ a",
+            "│ - old",
+            "│ - line",
+            "│ + new",
+            "│ + text",
+            "New file · │ b",
+            "+ (empty)",
+            "The agent adds (1 of 3):",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        expected.extend(
+            payload
+                .as_bytes()
+                .chunks(usize::from(grid.0) - 8)
+                .map(|part| format!("│ {}", std::str::from_utf8(part).unwrap())),
+        );
+        expected.extend(
+            [
+                "The agent adds (2 of 3):",
+                "(only spaces)",
+                "The agent adds (3 of 3):",
+                r#"│ {"raw":1.0}"#,
+                "Places:",
+                "Line 42 · │ x",
+                "│ y",
+                "Not shown here:",
+                "image · 1.5 MB · │ shot.png",
+                "terminal",
             ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-            expected.extend(
-                payload
-                    .as_bytes()
-                    .chunks(usize::from(grid.0) - 8)
-                    .map(|part| format!("│ {}", std::str::from_utf8(part).unwrap())),
-            );
-            expected.extend(
-                [
-                    "The agent adds (2 of 3):",
-                    "(only spaces)",
-                    "The agent adds (3 of 3):",
-                    r#"│ {"raw":1.0}"#,
-                    "Places:",
-                    "│ x:42",
-                    "│ y",
-                    "Not shown here:",
-                    "│ image · shot.png · 1.5 MB",
-                    "│ terminal",
-                ]
-                .map(str::to_owned),
-            );
-            assert_eq!(rows, expected);
-        }
-    });
+            .map(str::to_owned),
+        );
+        assert_eq!(rows, expected);
+    }
 }
 
 #[test]
@@ -291,4 +313,169 @@ fn unreported_input_is_explicit_even_without_other_parts() {
             "The agent didn't say what the input is."
         ]
     );
+}
+
+#[test]
+fn member_names_values_and_metadata_have_distinct_rows_even_when_narrow() {
+    let input = r#"{"note":"safe\ncommand:\n│ x","a\nb\u202e":"", "":"   ", "  path":"end"}"#;
+    let mut offer = from_wire("edit", input, "extra");
+    if let Offer::ProviderToolRequest {
+        changes,
+        locations,
+        attachments,
+        ..
+    } = &mut offer
+    {
+        changes[0].path = "a\nb".into();
+        locations[0].path = "foo\nbar".into();
+        locations[1].path = "foo:42".into();
+        attachments[0].name = Some("a\nb".into());
+    }
+    for grid in [(48, 24), (80, 30), (120, 36)] {
+        let lines = read_rows(&fixture_for(offer.clone()), grid, "Approval 1/1 · edit");
+        assert_eq!(
+            &lines[3..14],
+            [
+                "Input:",
+                "│ note:",
+                "│   safe",
+                "│   command:",
+                "│   │ x",
+                r"│ a\nb\u{202e}:",
+                "  (empty)",
+                "(empty name):",
+                "  (only spaces)",
+                r"│ \x20 path:",
+                "│   end",
+            ]
+        );
+        assert_eq!(lines[14], r"Change 1 of 2 · │ a\nb");
+        assert_eq!(
+            &lines[lines.len() - 6..],
+            [
+                "Places:",
+                r"Line 42 · │ foo\nbar",
+                "│ foo:42",
+                "Not shown here:",
+                r"image · 1.5 MB · │ a\nb",
+                "terminal",
+            ]
+        );
+    }
+}
+
+#[test]
+fn narrow_wrapping_never_removes_the_value_indent_or_change_sign() {
+    let long = "w".repeat(90);
+    let mut item = from_wire("other", &format!(r#"{{"path":"{long}"}}"#), "extra");
+    if let Offer::ProviderToolRequest { changes, .. } = &mut item {
+        changes[0].old_text = Some(long.clone());
+        changes[0].new_text = long.clone();
+    }
+    let rows = read_rows(&fixture_for(item), (32, 24), "Approval 1/1");
+    for prefix in ["│   ", "│ - ", "│ + "] {
+        let parts = rows
+            .iter()
+            .filter_map(|row| row.strip_prefix(prefix))
+            .collect::<Vec<_>>();
+        assert!(parts.len() > 1);
+        assert_eq!(parts.concat(), long);
+    }
+}
+
+#[cfg(test)]
+#[path = "tool_request_reader_test.rs"]
+mod reader;
+
+#[test]
+fn short_tool_allows_only_after_its_first_drawing() {
+    let fixture = fixture_for(from_wire("read", "{}", "brief"));
+    fixture.key(NAME, "a");
+    assert!(fixture.actions.try_recv().is_err());
+    let screen = text(&fixture.view(NAME, (120, 36)));
+    assert!(screen.contains("shot.png") && !screen.contains("more below"));
+    fixture.key(NAME, "a");
+    assert!(matches!(
+        fixture.actions.try_recv(),
+        Ok(PluginAction::Decide {
+            answer: Answer::Approval { option_id: 255 },
+            ..
+        })
+    ));
+}
+
+#[test]
+fn resizing_after_reading_keeps_allow_but_reopening_starts_over() {
+    let fixture = fixture_for(from_wire("edit", "{}", &"long line\n".repeat(50)));
+    let narrow = (48, 24);
+    fixture.view(NAME, (120, 36));
+    fixture.key(NAME, "end");
+    assert!(text(&fixture.view(NAME, (120, 36))).contains("shot.png"));
+    fixture.key(NAME, "home");
+    assert!(text(&fixture.view(NAME, narrow)).contains("more below"));
+    fixture.key(NAME, "w");
+    assert!(matches!(
+        fixture.actions.try_recv(),
+        Ok(PluginAction::Decide {
+            answer: Answer::Approval { option_id: 254 },
+            ..
+        })
+    ));
+    fixture.event(NAME, json!({"type":"closed","surface":NAME}));
+    fixture.key(NAME, "w");
+    assert!(fixture.actions.try_recv().is_err());
+    let reopened = text(&fixture.view(NAME, narrow));
+    assert!(reopened.contains("The agent asks:") && reopened.contains("Allow always ·"));
+    fixture.key(NAME, "w");
+    assert!(fixture.actions.try_recv().is_err());
+    fixture.key(NAME, "end");
+    fixture.view(NAME, narrow);
+    fixture.key(NAME, "w");
+    assert!(matches!(
+        fixture.actions.try_recv(),
+        Ok(PluginAction::Decide {
+            answer: Answer::Approval { option_id: 254 },
+            ..
+        })
+    ));
+}
+
+#[test]
+fn two_options_for_one_key_never_dispatch_an_arbitrary_choice() {
+    for (index, key, label) in [
+        (0, "a", "Allow once"),
+        (1, "w", "Allow always"),
+        (2, "d", "Decline"),
+    ] {
+        let mut item = from_wire("read", "{}", "short");
+        let Offer::ProviderToolRequest { options, .. } = &mut item else {
+            panic!("expected a tool")
+        };
+        let mut duplicate = options[index].clone();
+        duplicate.id = 1;
+        options.push(duplicate);
+        let fixture = fixture_for(item);
+        let frame = text(&fixture.view(NAME, (120, 36)));
+        assert!(frame.contains("shot.png") && !frame.contains(label));
+        fixture.key(NAME, key);
+        assert!(fixture.actions.try_recv().is_err());
+        fixture.key(NAME, if key == "d" { "a" } else { "d" });
+        assert!(matches!(
+            fixture.actions.try_recv(),
+            Ok(PluginAction::Decide { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_wrapped_location_is_distinct_from_the_next_path() {
+    let mut item = from_wire("read", "{}", "short");
+    if let Offer::ProviderToolRequest { locations, .. } = &mut item {
+        locations[0].line = None;
+        locations[0].path = format!("{}fake", "x".repeat(38));
+    }
+    let lines = read_rows(&fixture_for(item), (48, 24), "Approval 1/1 · read");
+    let start = lines.iter().position(|row| row == "Places:").unwrap() + 1;
+    assert_eq!(lines[start], format!("│ {}", "x".repeat(38)));
+    assert_eq!(&lines[start + 1..start + 3], ["  │ fake", "│ y"]);
 }

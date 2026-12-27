@@ -1,0 +1,261 @@
+//! Read the visible document without the renderer, JSON parser, or field positions.
+use super::{fixture_for, read_rows};
+use agentstudio_gateway_contract::local_approval_wire::GatewayWaitingApproval as Offer;
+use agentstudio_test_support::tool_request_cases::{
+    DrawnInput, ToolRequestCase, exercise_tool_requests,
+};
+use std::{iter::Peekable, vec::IntoIter};
+
+type Rows = Peekable<IntoIter<String>>;
+
+fn escaped(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '\n' => r"\n".into(),
+            '\t' => r"\t".into(),
+            '\x1b' | '\r' | '\u{85}' => format!(r"\x{:02x}", u32::from(ch)),
+            '\u{202e}' | '\u{200b}' | '\u{3164}' => format!(r"\u{{{:x}}}", u32::from(ch)),
+            _ => ch.to_string(),
+        })
+        .collect()
+}
+
+fn blank(text: &str) -> Option<&'static str> {
+    if text.is_empty() {
+        Some("(empty)")
+    } else if text.trim_matches(' ').is_empty() {
+        Some("(only spaces)")
+    } else {
+        None
+    }
+}
+
+fn take(rows: &mut Rows, prefix: &str) -> String {
+    let row = rows.next().expect("missing line");
+    row.strip_prefix(prefix)
+        .unwrap_or_else(|| panic!("expected {prefix:?} in {row:?}"))
+        .into()
+}
+
+fn single_line(rows: &mut Rows, prefix: &str) -> String {
+    let mut text = take(rows, prefix);
+    while rows.peek().is_some_and(|line| line.starts_with("  │ ")) {
+        text.push_str(&take(rows, "  │ "));
+    }
+    text
+}
+
+fn assert_named(rows: &mut Rows, label: &str, text: &str) {
+    if let Some(empty) = blank(text) {
+        if !label.is_empty() {
+            assert_eq!(rows.next().unwrap(), label);
+        }
+        assert_eq!(rows.next().unwrap(), empty);
+    } else {
+        let prefix = if label.is_empty() {
+            "│ ".to_owned()
+        } else {
+            format!("{label} │ ")
+        };
+        assert_eq!(single_line(rows, &prefix), escaped(text));
+    }
+}
+
+// Each original line starts a row. Only a soft wrap may divide its characters.
+fn assert_content(mut pieces: impl Iterator<Item = String>, text: &str) {
+    for paragraph in text.split('\n') {
+        let expected = escaped(paragraph);
+        let mut observed = pieces.next().expect("missing paragraph");
+        while observed.len() < expected.len() {
+            observed.push_str(&pieces.next().expect("lost wrapped characters"));
+        }
+        assert_eq!(observed, expected);
+    }
+    assert_eq!(pieces.next(), None);
+}
+
+fn assert_block(rows: &mut Rows, sign: &str, text: &str) {
+    if let Some(empty) = blank(text) {
+        assert_eq!(rows.next().unwrap(), format!("{sign}{empty}"));
+        return;
+    }
+    let prefix = format!("│ {sign}");
+    let pieces = std::iter::from_fn(|| {
+        if rows.peek()?.starts_with(&prefix) {
+            Some(take(rows, &prefix))
+        } else {
+            None
+        }
+    });
+    assert_content(pieces, text);
+}
+
+#[derive(Debug, PartialEq)]
+enum FieldText {
+    Placeholder(String),
+    Agent(Vec<String>),
+}
+
+// Boundaries come only from the markers on the screen. No expected lengths or
+// member counts are available here, even for a multiline value ending in ':'.
+fn read_members(rows: &mut Rows) -> Vec<(FieldText, FieldText)> {
+    let mut fields = vec![];
+    while let Some(row) = rows.peek() {
+        let name = if row == "(empty name):" || row == "(only spaces):" {
+            FieldText::Placeholder(rows.next().unwrap())
+        } else if row.starts_with("│ ") {
+            assert!(!row.starts_with("│   "), "value without a name");
+            let name = single_line(rows, "│ ");
+            FieldText::Agent(vec![
+                name.strip_suffix(':').expect("missing colon").to_owned(),
+            ])
+        } else {
+            break;
+        };
+        let value = if rows.peek().is_some_and(|row| row.starts_with("  (")) {
+            FieldText::Placeholder(take(rows, "  "))
+        } else {
+            let mut parts = vec![];
+            while rows.peek().is_some_and(|row| row.starts_with("│   ")) {
+                parts.push(take(rows, "│   "));
+            }
+            assert!(!parts.is_empty(), "missing value");
+            FieldText::Agent(parts)
+        };
+        fields.push((name, value));
+    }
+    fields
+}
+
+fn assert_input(rows: &mut Rows, input: &DrawnInput) {
+    match input {
+        DrawnInput::NotReported => assert_eq!(
+            rows.next().unwrap(),
+            "The agent didn't say what the input is."
+        ),
+        DrawnInput::AsSent(raw) => {
+            assert_eq!(rows.next().unwrap(), "Input, as sent:");
+            assert_block(rows, "", raw);
+        }
+        DrawnInput::Members(members) => {
+            if members.is_empty() {
+                return;
+            }
+            assert_eq!(rows.next().unwrap(), "Input:");
+            let actual = read_members(rows);
+            let mut expected = members.iter().collect::<Vec<_>>();
+            expected.sort_by_key(|(key, _)| key != "command" && key != "CommandLine");
+            assert_eq!(actual.len(), expected.len());
+            for ((name, value), (key, text)) in actual.into_iter().zip(expected) {
+                let key_text = match blank(key) {
+                    Some("(empty)") => FieldText::Placeholder("(empty name):".into()),
+                    Some(spaces) => FieldText::Placeholder(format!("{spaces}:")),
+                    None => {
+                        let name = escaped(key);
+                        let visible = if name.starts_with("  ") {
+                            name.replacen(' ', r"\x20", 1)
+                        } else {
+                            name
+                        };
+                        FieldText::Agent(vec![visible])
+                    }
+                };
+                assert_eq!(name, key_text);
+                match (value, blank(text)) {
+                    (FieldText::Placeholder(own), Some(expected)) => assert_eq!(own, expected),
+                    (FieldText::Agent(parts), None) => assert_content(parts.into_iter(), text),
+                    other => panic!("wrong value attribution: {other:?}"),
+                }
+            }
+        }
+    }
+}
+
+fn size(bytes: u64) -> String {
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let (units, label) = if bytes < 1_000_000 {
+        (1000u128, "KB")
+    } else {
+        (1_000_000, "MB")
+    };
+    let rounded = (u128::from(bytes) + units / 20) / (units / 10);
+    format!("{}.{} {label}", rounded / 10, rounded % 10)
+}
+
+fn assert_document(rows: &mut Rows, case: &ToolRequestCase) {
+    let source = &case.central_offer;
+    assert_eq!(rows.next().unwrap(), "The agent asks:");
+    assert_block(rows, "", source["title"].as_str().unwrap());
+    if let Some(tool) = source["tool"].as_str() {
+        assert_named(rows, "Tool:", tool);
+    }
+    assert_input(rows, &case.input);
+    let changes = source["changes"].as_array().unwrap();
+    for (index, change) in changes.iter().enumerate() {
+        let path = change["path"].as_str().unwrap();
+        if let Some(old) = change["oldText"].as_str() {
+            assert_named(
+                rows,
+                &format!("Change {} of {} ·", index + 1, changes.len()),
+                path,
+            );
+            assert_block(rows, "- ", old);
+        } else {
+            assert_named(rows, "New file ·", path);
+        }
+        assert_block(rows, "+ ", change["newText"].as_str().unwrap());
+    }
+    let texts = source["texts"].as_array().unwrap();
+    for (index, text) in texts.iter().enumerate() {
+        let expected = if texts.len() == 1 {
+            "The agent adds:".to_owned()
+        } else {
+            format!("The agent adds ({} of {}):", index + 1, texts.len())
+        };
+        assert_eq!(rows.next().unwrap(), expected);
+        assert_block(rows, "", text.as_str().unwrap());
+    }
+    let places = source["locations"].as_array().unwrap();
+    if !places.is_empty() {
+        assert_eq!(rows.next().unwrap(), "Places:");
+    }
+    for place in places {
+        let label = place["line"]
+            .as_u64()
+            .map(|n| format!("Line {n} ·"))
+            .unwrap_or_default();
+        assert_named(rows, &label, place["path"].as_str().unwrap());
+    }
+    let attachments = source["attachments"].as_array().unwrap();
+    if !attachments.is_empty() {
+        assert_eq!(rows.next().unwrap(), "Not shown here:");
+    }
+    for file in attachments {
+        let mut label = file["kind"].as_str().unwrap().to_owned();
+        if let Some(bytes) = file["size"].as_u64() {
+            label.push_str(&format!(" · {}", size(bytes)));
+        }
+        if let Some(name) = file["name"].as_str() {
+            assert_named(rows, &format!("{label} ·"), name);
+        } else {
+            assert_eq!(rows.next().unwrap(), label);
+        }
+    }
+    assert_eq!(rows.next(), None);
+}
+
+#[test]
+fn every_tool_kind_preserves_the_document_across_pages() {
+    exercise_tool_requests(|case| {
+        let expected: Offer = serde_json::from_value(case.wire.clone()).unwrap();
+        let encoded = serde_json::to_vec(&expected).unwrap();
+        for grid in [(48, 24), (80, 30), (120, 36)] {
+            let fixture = fixture_for(serde_json::from_slice(&encoded).unwrap());
+            let heading = format!("Approval 1/1{}", case.heading_suffix);
+            let rows = read_rows(&fixture, grid, &heading);
+            assert_document(&mut rows.into_iter().peekable(), &case);
+        }
+    });
+}

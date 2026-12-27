@@ -131,3 +131,15 @@ fn new_and_unshown_requests_each_notify_once_without_content() {
         assert_eq!(host.0.borrow()[index].message,"Permission needs input");
     }
 }
+
+#[test]
+fn unreadable_list_never_triggers_desktop_attention() {
+    let host = Notified::default();
+    let mut screen = session("one", &["a"]);
+    screen.approvals.as_mut().unwrap().state = ApprovalListState::Unavailable {
+        generation: 1,
+        reason: "timeout".into(),
+    };
+    WaitingNotices::default().announce(&host, Some(&screen));
+    assert!(host.0.borrow().is_empty());
+}

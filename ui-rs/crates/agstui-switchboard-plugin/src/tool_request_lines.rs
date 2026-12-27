@@ -61,22 +61,56 @@ impl Document<'_> {
         self.lines.extend(rows);
     }
 
+    fn member_name(&mut self, name: &str) {
+        if name.is_empty() {
+            self.label("(empty name):");
+        } else if name.bytes().all(|b| b == b' ') {
+            self.label("(only spaces):");
+        } else {
+            let safe = SanitizedText::escape_controls_single_line(name);
+            // Leading spaces in a name must not put it in the value column.
+            let name = match safe.as_str().strip_prefix("  ") {
+                Some(tail) => format!(r"\x20 {tail}:"),
+                None => format!("{}:", safe.as_str()),
+            };
+            self.single_line("", &name);
+        }
+    }
+
     fn named(&mut self, label: &str, text: &str) {
         let safe = SanitizedText::escape_controls_single_line(text);
-        if text.bytes().all(|b| b == b' ') || label.chars().count() + 5 >= self.grid.width {
+        if text.bytes().all(|b| b == b' ') {
+            if !label.is_empty() {
+                self.label(label);
+            }
+            self.agent(text);
+        } else if label.chars().count() + 5 >= self.grid.width {
             self.label(label);
-            self.agent(safe.as_str());
-            return;
+            self.single_line("", safe.as_str());
+        } else {
+            self.single_line(label, safe.as_str());
         }
+    }
+
+    // Indent the bar of a continuation, so it cannot start another field or path.
+    fn single_line(&mut self, label: &str, text: &str) {
+        let prefix = if label.is_empty() {
+            String::new()
+        } else {
+            format!("{label} ")
+        };
         let grid = Grid {
-            width: self.grid.width - label.chars().count() - 1,
+            width: self
+                .grid
+                .width
+                .saturating_sub(prefix.chars().count().max(2)),
             ..self.grid
         };
-        let mut rows = grid.agent_text(safe.as_str()).into_iter();
+        let mut rows = grid.agent_text(text).into_iter();
         if let Some(first) = rows.next() {
-            self.lines.push(format!("{label} {first}"));
+            self.lines.push(format!("{prefix}{first}"));
         }
-        self.lines.extend(rows);
+        self.lines.extend(rows.map(|row| format!("  {row}")));
     }
 
     fn input(&mut self, input: &GatewayToolInput) {
@@ -98,8 +132,8 @@ impl Document<'_> {
                 if matches!(name.as_str(), "command" | "CommandLine") != first {
                     continue;
                 }
-                self.agent(name);
-                self.agent(value);
+                self.member_name(name);
+                self.marked("  ", value);
             }
         }
     }
@@ -203,15 +237,10 @@ pub(super) fn document(grid: Grid<'_>, offer: &Offer) -> Vec<String> {
                 doc.label("Places:");
             }
             for place in locations {
-                if let Some(line) = place.line
-                    && place.path.bytes().all(|b| b == b' ')
-                {
-                    doc.agent(&place.path);
-                    doc.label(&format!(":{line}"));
-                } else if let Some(line) = place.line {
-                    doc.agent(&format!("{}:{line}", place.path));
+                if let Some(line) = place.line {
+                    doc.named(&format!("Line {line} ·"), &place.path);
                 } else {
-                    doc.agent(&place.path);
+                    doc.named("", &place.path);
                 }
             }
             if !attachments.is_empty() {
@@ -224,28 +253,15 @@ pub(super) fn document(grid: Grid<'_>, offer: &Offer) -> Vec<String> {
                     GatewayAttachmentKind::Resource => "resource",
                     GatewayAttachmentKind::Terminal => "terminal",
                 };
-                if let Some(name) = &attachment.name
-                    && name.bytes().all(|b| b == b' ')
-                {
-                    doc.label(kind);
-                    doc.agent(name);
-                    if let Some(size) = attachment.size {
-                        doc.label(&size_label(size));
-                    }
-                    continue;
-                }
-                let mut parts = vec![kind.to_owned()];
+                let label = match attachment.size {
+                    Some(bytes) => format!("{kind} · {}", size_label(bytes)),
+                    None => kind.to_owned(),
+                };
                 if let Some(name) = &attachment.name {
-                    parts.push(
-                        SanitizedText::escape_controls_single_line(name)
-                            .as_str()
-                            .to_owned(),
-                    );
+                    doc.named(&format!("{label} ·"), name);
+                } else {
+                    doc.label(&label);
                 }
-                if let Some(size) = attachment.size {
-                    parts.push(size_label(size));
-                }
-                doc.agent(&parts.join(" · "));
             }
         }
     }

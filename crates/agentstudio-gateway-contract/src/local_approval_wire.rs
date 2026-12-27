@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::session_contract::SessionRef;
 
+/// Existing unavailable reason for gateways without an approval source.
+pub const NO_APPROVAL_SOURCE: &str = "this gateway reads no approvals";
 pub const TOO_MANY_REQUESTS: &str =
     "Too many requests are waiting to list them here. Open Switchboard on the web.";
 pub const ANSWER_TOO_LONG: &str = "This answer is too long. It can hold up to 128 KB.";

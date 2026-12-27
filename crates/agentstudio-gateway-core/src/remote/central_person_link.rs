@@ -179,9 +179,11 @@ fn answers_call(text: &str, expected: &CorrelationId) -> bool {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct ReplyId {
+        kind: String,
         correlation_id: CorrelationId,
     }
-    serde_json::from_str::<ReplyId>(text).is_ok_and(|reply| &reply.correlation_id == expected)
+    serde_json::from_str::<ReplyId>(text)
+        .is_ok_and(|reply| reply.kind == "centralCallReply" && &reply.correlation_id == expected)
 }
 
 async fn exchange(

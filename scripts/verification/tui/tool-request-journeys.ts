@@ -28,7 +28,10 @@ function toolRequestJourney(grid: JourneyGrid): Scenario {
           ...decision, requestId: "01938a3e-7c2d-7a11-8b22-3344556678d1", optionId: 17,
         });
         const heading = "Approval 1/2";
-        await screen.visible("declined", heading, "run a command", "check sample", "9007199254740993");
+        await screen.observe("declined", (flat, raw) =>
+          flat.includes(heading) && flat.includes("run a command") &&
+          raw.includes("│ command:") && raw.includes("│   check sample") &&
+          raw.includes("│   9007199254740993"));
         await rig.capture(screen, "declined");
         offset = rig.gatewayLog().length;
         for (let page = 1; ; page++) {
@@ -45,7 +48,9 @@ function toolRequestJourney(grid: JourneyGrid): Scenario {
             await rig.capture(screen, "middle");
           }
         }
-        await screen.visible("end", "new.txt", "extra", "sample.txt:42", "shot.png", "1.5 MB");
+        await screen.observe("end", (flat, raw) =>
+          flat.includes("new.txt") && flat.includes("extra") &&
+          raw.includes("Line 42 · │ sample.txt") && raw.includes("image · 1.5 MB · │ shot.png"));
         await rig.capture(screen, "end");
         adopted(!rig.gatewayLog().slice(offset).includes("approval_decide"), "premature decision");
         screen.send("-l", "a");
