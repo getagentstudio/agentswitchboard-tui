@@ -17,6 +17,11 @@ interface PtyLaunch {
   readonly now?: () => number;
 }
 
+function readTerminalFlags(terminal: Bun.Terminal): readonly number[] {
+  const { inputFlags, outputFlags, localFlags, controlFlags } = terminal;
+  return [inputFlags, outputFlags, localFlags, controlFlags];
+}
+
 export class ManagedPty {
   readonly proc: Bun.Subprocess;
   readonly pty: Bun.Terminal;
@@ -35,10 +40,10 @@ export class ManagedPty {
 
   constructor({ argv, env, initial, exitFile, now = driverNow }: PtyLaunch) {
     this.current = this.initial = initial;
-    this.pty = new Bun.Terminal({
+    const options = {
       cols: initial.columns,
       rows: initial.rows,
-      data: (_term, chunk): void => {
+      data: (_term: Bun.Terminal, chunk: Uint8Array): void => {
         if (this.stopped) return;
         const arrivedMs = now();
         const copy = Uint8Array.from(chunk);
@@ -50,19 +55,21 @@ export class ManagedPty {
           this.onOutput?.(arrivedMs);
         }
       },
-    });
+    };
+    // Sample pristine flags before the child can enter raw mode. Bun must
+    // create the child's controlling PTY inside spawn to deliver SIGWINCH.
+    const baseline = new Bun.Terminal(options);
     try {
-      // The child can enter raw mode before spawn returns.
-      this.initialFlags = this.terminalFlags();
-      this.proc = Bun.spawn([...argv], { env, terminal: this.pty });
-      if (this.proc.terminal !== this.pty) {
-        this.proc.kill("SIGKILL");
-        throw new Error("Child did not attach to the measured PTY");
-      }
-    } catch (error) {
-      this.pty.close();
-      throw error;
+      this.initialFlags = readTerminalFlags(baseline);
+    } finally {
+      baseline.close();
     }
+    this.proc = Bun.spawn([...argv], { env, terminal: options });
+    if (!this.proc.terminal) {
+      this.proc.kill("SIGKILL");
+      throw new Error("Child has no PTY");
+    }
+    this.pty = this.proc.terminal;
     this.exitReceipt = this.proc.exited.then((code) => {
       writeFileSync(exitFile, String(code) + "\n", { mode: 0o600 });
       return code;
@@ -75,8 +82,7 @@ export class ManagedPty {
   }
 
   terminalFlags(): readonly number[] {
-    const { inputFlags, outputFlags, localFlags, controlFlags } = this.pty;
-    return [inputFlags, outputFlags, localFlags, controlFlags];
+    return readTerminalFlags(this.pty);
   }
 
   private async initializeCore(): Promise<void> {
