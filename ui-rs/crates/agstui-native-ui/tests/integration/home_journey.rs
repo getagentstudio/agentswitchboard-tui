@@ -103,7 +103,7 @@ fn exercise(catalog: Catalog, order: Order, opening: Option<&'static [&'static s
                         && screen.contains("Claude · Auto")
                         && !screen.contains("~/.")
                         && !screen.contains("session folder not reported")
-                        && screen.contains("on this Mac") =>
+                        && screen.contains("on another Mac") =>
                     {
                         send
                     }
