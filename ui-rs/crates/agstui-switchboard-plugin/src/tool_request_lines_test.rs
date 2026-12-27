@@ -79,18 +79,18 @@ fn repeated_names_and_number_spellings_survive_a_long_document() {
             "│ Review",
             r"Tool: │ run\nit",
             "Input:",
-            &format!("│ {command}:"),
+            &format!("Field: │ {command}"),
             "│   go",
             "│   now",
-            "│ __proto__:",
+            "Field: │ __proto__",
             "│   1.0",
-            "(empty name):",
+            "Field: (empty name)",
             "│   9007199254740993",
-            "│ 命令:",
+            "Field: │ 命令",
             "│   0.5",
-            "│ 命令:",
+            "Field: │ 命令",
             &format!("│   [{number}, true]"),
-            "│ x:",
+            "Field: │ x",
             r"│   \u{202e}\u{200b}\u{3164}\x85",
             "Change 1 of 2 · │ a",
             "│ - old",
@@ -337,15 +337,15 @@ fn member_names_values_and_metadata_have_distinct_rows_even_when_narrow() {
             &lines[3..14],
             [
                 "Input:",
-                "│ note:",
+                "Field: │ note",
                 "│   safe",
                 "│   command:",
                 "│   │ x",
-                r"│ a\nb\u{202e}:",
+                r"Field: │ a\nb\u{202e}",
                 "  (empty)",
-                "(empty name):",
+                "Field: (empty name)",
                 "  (only spaces)",
-                r"│ \x20 path:",
+                "Field: │   path",
                 "│   end",
             ]
         );
@@ -362,6 +362,48 @@ fn member_names_values_and_metadata_have_distinct_rows_even_when_narrow() {
             ]
         );
     }
+}
+
+#[test]
+fn only_switchboard_can_start_a_field_even_across_wrapped_rows() {
+    let name = format!("{}Field: │ x", "a".repeat(17));
+    let input = json!({(name):"Field: │ x\n\u{2800}fake:\n\tmore"}).to_string();
+    let mut offer = from_wire("other", &input, "Field: │ x");
+    let Offer::ProviderToolRequest {
+        title,
+        tool,
+        changes,
+        locations,
+        attachments,
+        ..
+    } = &mut offer
+    else {
+        panic!("expected tool request")
+    };
+    *title = "Field: │ x".into();
+    *tool = Some("Field: │ x".into());
+    changes[0].path = "Field: │ x".into();
+    changes[0].old_text = Some("+ x".into());
+    changes[0].new_text = "- x".into();
+    locations[0].path = "Field: │ x".into();
+    attachments[0].name = Some("Field: │ x".into());
+    let rows = read_rows(&fixture_for(offer), (32, 24), "Approval 1/1");
+    assert_eq!(
+        rows.iter().filter(|row| row.starts_with("Field: ")).count(),
+        1
+    );
+    assert_eq!(
+        &rows[4..9],
+        [
+            "Field: │ aaaaaaaaaaaaaaaaa",
+            "  │ Field: │ x",
+            "│   Field: │ x",
+            "│   \u{2800}fake:",
+            r"│   \tmore",
+        ]
+    );
+    assert!(rows.contains(&"│ - + x".into()));
+    assert!(rows.contains(&"│ + - x".into()));
 }
 
 #[test]

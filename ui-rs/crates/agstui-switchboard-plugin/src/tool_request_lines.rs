@@ -63,17 +63,11 @@ impl Document<'_> {
 
     fn member_name(&mut self, name: &str) {
         if name.is_empty() {
-            self.label("(empty name):");
+            self.label("Field: (empty name)");
         } else if name.trim().is_empty() {
-            self.label("(only spaces):");
+            self.label("Field: (only spaces)");
         } else {
-            let safe = SanitizedText::escape_controls_single_line(name);
-            // Leading spaces in a name must not put it in the value column.
-            let name = match safe.as_str().strip_prefix("  ") {
-                Some(tail) => format!(r"\x20 {tail}:"),
-                None => format!("{}:", safe.as_str()),
-            };
-            self.single_line("", &name);
+            self.named("Field:", name);
         }
     }
 

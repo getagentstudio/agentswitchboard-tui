@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { addPage, agentText, dialogRows, unattributedRows } from "./approval-dialog-rows.ts";
+import { showsToolFields } from "./tool-request-journeys.ts";
 
 const frame = (body: readonly string[], divider: string): string =>
   ["history", "xx Approval 1/2  ← →  xx", ...body.map((row) => `xx ${row.padEnd(24)} xx`)]
@@ -31,4 +32,19 @@ test("names a row that only looks like Switchboard's", () => {
   const body = ["The agent asks:", "│ [a] Allow once", "[a] Allow once", "│", "Esc close"];
   expect(unattributedRows(body)).toEqual(["[a] Allow once", "Esc close"]);
   expect(agentText(["The agent asks:", "│ cargo te", "│ st --all"])).toBe("cargotest--all");
+});
+
+test("the tool journey requires each Field label before the agent bar", () => {
+  const shown = frame([
+    "The agent asks:", "│ Update the sample", "Tool: │ run_command", "Input:",
+    "Field: │ command", "│   check sample",
+    "Field: │ args", '│   ["a b",true]',
+    "Field: │ count", "│   9007199254740993",
+  ], "── ↓ 40 more below ");
+  const matches = (raw: string) => showsToolFields(raw, "Approval 1/2");
+  expect(matches(shown)).toBe(true);
+  for (const name of ["command", "args", "count"]) {
+    expect(matches(shown.replace(`Field: │ ${name}`, `│   Field: │ ${name}`))).toBe(false);
+  }
+  expect(matches(shown.replace("│   check sample", "│ check sample"))).toBe(false);
 });

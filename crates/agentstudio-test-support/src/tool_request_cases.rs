@@ -77,6 +77,24 @@ fn optional_word(case: &TestCase) -> Option<String> {
     case.draw(draw::booleans()).then(|| word(case))
 }
 
+const FIELD_PREFIXES: [&str; 6] = [
+    "\u{a0}",
+    "\u{2000}",
+    "\u{3000}",
+    "\u{2800}",
+    "\t",
+    "Field: │ x",
+];
+
+fn member_text(case: &TestCase) -> String {
+    let prefix = if case.draw(draw::booleans()) {
+        case.draw(draw::sampled_from(&FIELD_PREFIXES))
+    } else {
+        ""
+    };
+    format!("{prefix}{}", word(case))
+}
+
 fn member_value(case: &TestCase) -> (String, String) {
     let raw = match case.draw(draw::integers::<u8>().max_value(9)) {
         0 => case.draw(draw::integers::<i64>()).to_string(),
@@ -95,7 +113,7 @@ fn member_value(case: &TestCase) -> (String, String) {
         3 => format!(r#"[{}, true, {{"a": 1.00}}]"#, json!(word(case))),
         4 => format!(r#"{{"n":0.50,"n":[null, {}]}}"#, json!(word(case))),
         _ => {
-            let decoded = word(case);
+            let decoded = member_text(case);
             return (json!(decoded).to_string(), decoded);
         }
     };
@@ -125,7 +143,7 @@ fn draw_input(case: &TestCase, reach: &mut ReachTracker) -> (Value, DrawnInput) 
                     0 => "command".into(),
                     1 => "CommandLine".into(),
                     2 if !members.is_empty() => case.draw(draw::sampled_from(members.as_slice())).0,
-                    _ => word(case),
+                    _ => member_text(case),
                 };
                 if members.iter().any(|(previous, _)| *previous == name) {
                     reach.mark("duplicate");
@@ -153,6 +171,8 @@ fn draw_input(case: &TestCase, reach: &mut ReachTracker) -> (Value, DrawnInput) 
 struct Combinations {
     options: BTreeSet<(&'static str, &'static str)>,
     attachments: BTreeSet<(&'static str, bool, bool)>,
+    name_prefixes: BTreeSet<&'static str>,
+    value_prefixes: BTreeSet<&'static str>,
 }
 
 fn draw_options(
@@ -208,6 +228,18 @@ fn draw_request(
     let title = word(case);
     let tool = optional_word(case);
     let (reported, input) = draw_input(case, reach);
+    if let DrawnInput::Members(members) = &input {
+        for (name, value) in members {
+            for prefix in FIELD_PREFIXES {
+                if name.starts_with(prefix) && !name.trim().is_empty() {
+                    combinations.name_prefixes.insert(prefix);
+                }
+                if value.starts_with(prefix) && !value.trim().is_empty() {
+                    combinations.value_prefixes.insert(prefix);
+                }
+            }
+        }
+    }
     let count = || case.draw(draw::integers::<u8>().max_value(4));
     let changes = (0..count())
         .map(|_| {
@@ -322,6 +354,10 @@ pub fn exercise_tool_requests(mut check: impl FnMut(ToolRequestCase)) {
         combinations.attachments.len()
     );
     reach.assert_all_reached();
+    let required = BTreeSet::from(FIELD_PREFIXES);
+    assert_eq!(combinations.name_prefixes, required);
+    assert_eq!(combinations.value_prefixes, required);
+    eprintln!("field name and value prefixes {required:?}");
     assert_eq!(
         combinations.options.len(),
         3 * 5,

@@ -100,21 +100,13 @@ enum FieldText {
     Agent(Vec<String>),
 }
 
-// Boundaries come only from the markers on the screen. No expected lengths or
-// member counts are available here, even for a multiline value ending in ':'.
+// Only a label before the bar starts a member, regardless of the text behind it.
 fn read_members(rows: &mut Rows) -> Vec<(FieldText, FieldText)> {
     let mut fields = vec![];
-    while let Some(row) = rows.peek() {
-        let name = if row == "(empty name):" || row == "(only spaces):" {
-            FieldText::Placeholder(rows.next().unwrap())
-        } else if row.starts_with("│ ") {
-            assert!(!row.starts_with("│   "), "value without a name");
-            let name = single_line(rows, "│ ");
-            FieldText::Agent(vec![
-                name.strip_suffix(':').expect("missing colon").to_owned(),
-            ])
-        } else {
-            break;
+    while let Some(name) = rows.peek().and_then(|row| row.strip_prefix("Field: ")) {
+        let name = match name {
+            "(empty name)" | "(only spaces)" => FieldText::Placeholder(take(rows, "Field: ")),
+            _ => FieldText::Agent(vec![single_line(rows, "Field: │ ")]),
         };
         let value = if rows.peek().is_some_and(|row| row.starts_with("  (")) {
             FieldText::Placeholder(take(rows, "  "))
@@ -152,17 +144,9 @@ fn assert_input(rows: &mut Rows, input: &DrawnInput) {
             assert_eq!(actual.len(), expected.len());
             for ((name, value), (key, text)) in actual.into_iter().zip(expected) {
                 let key_text = match blank(key) {
-                    Some("(empty)") => FieldText::Placeholder("(empty name):".into()),
-                    Some(spaces) => FieldText::Placeholder(format!("{spaces}:")),
-                    None => {
-                        let name = escaped(key);
-                        let visible = if name.starts_with("  ") {
-                            name.replacen(' ', r"\x20", 1)
-                        } else {
-                            name
-                        };
-                        FieldText::Agent(vec![visible])
-                    }
+                    Some("(empty)") => FieldText::Placeholder("(empty name)".into()),
+                    Some(spaces) => FieldText::Placeholder(spaces.into()),
+                    None => FieldText::Agent(vec![escaped(key)]),
                 };
                 assert_eq!(name, key_text);
                 match (value, blank(text)) {
@@ -293,7 +277,7 @@ fn unicode_whitespace_is_named_in_every_tool_field() {
                 "Tool:",
                 "(only spaces)",
                 "Input:",
-                "(only spaces):",
+                "Field: (only spaces)",
                 "  (only spaces)",
                 "Change 1 of 1 ·",
                 "(only spaces)",

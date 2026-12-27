@@ -5,6 +5,24 @@ import { decidedWith } from "./received-option.ts";
 import { primaryTitle, twoSessions } from "./stage1-journeys.ts";
 import type { JourneyGrid } from "./wterm-terminal-core.ts";
 
+const expectedStart = [
+  "The agent asks:",
+  "│ Update the sample",
+  "Tool: │ run_command",
+  "Input:",
+  "Field: │ command",
+  "│   check sample",
+  "Field: │ args",
+  '│   ["a b",true]',
+  "Field: │ count",
+  "│   9007199254740993",
+];
+
+export function showsToolFields(raw: string, heading: string): boolean {
+  const rows = dialogRows(raw, heading)?.body;
+  return rows !== undefined && expectedStart.every((line, index) => rows[index] === line);
+}
+
 function toolRequestJourney(grid: JourneyGrid): Scenario {
   const check = `whole-request-${grid}`;
   return {
@@ -20,7 +38,9 @@ function toolRequestJourney(grid: JourneyGrid): Scenario {
       screen.send("F7");
       await cases.check(check, async () => {
         const decision = { target: primarySession, offered: [255, 17] };
-        await screen.visible("first", "Approval 1/3", "[d] Decline", "more below");
+        await screen.observe("first", (flat, raw) =>
+          flat.includes("[d] Decline") && flat.includes("more below") &&
+          showsToolFields(raw, "Approval 1/3"));
         await rig.capture(screen, "start");
         let offset = rig.gatewayLog().length;
         screen.send("-l", "d");
@@ -29,9 +49,7 @@ function toolRequestJourney(grid: JourneyGrid): Scenario {
         });
         const heading = "Approval 1/2";
         await screen.observe("declined", (flat, raw) =>
-          flat.includes(heading) && flat.includes("run a command") &&
-          raw.includes("│ command:") && raw.includes("│   check sample") &&
-          raw.includes("│   9007199254740993"));
+          flat.includes("run a command") && showsToolFields(raw, heading));
         await rig.capture(screen, "declined");
         offset = rig.gatewayLog().length;
         for (let page = 1; ; page++) {
