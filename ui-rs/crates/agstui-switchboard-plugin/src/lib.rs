@@ -8,6 +8,7 @@ mod driving_status_surface;
 #[cfg(test)]
 #[path = "surface_fixture_test.rs"]
 mod fixture;
+mod folder_dialog;
 mod interrupt_gesture;
 mod plugin_binding;
 mod plugin_state;
@@ -56,6 +57,7 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
             Handled::Consume
         },
     );
+    folder_dialog::register(setup, handle.clone());
     interrupt_gesture::register(setup, handle.clone());
     side_chat_panel_surface::register(setup, handle.clone());
     session_controls::register(setup, handle);

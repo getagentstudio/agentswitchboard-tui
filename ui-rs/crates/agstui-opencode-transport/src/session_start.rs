@@ -1,0 +1,261 @@
+//! Central owns creation. Keep its operation id until the result is known.
+//! The client creates an optimistic record before its first POST completes.
+use crate::{
+    SwitchboardTransport,
+    client_catalog::denied,
+    client_selection::{StartInput, program},
+    opencode_route_table::json_response,
+    opencode_transport::Reply,
+    session_folder::UNREPORTED_FOLDER,
+};
+use agentstudio_gateway_contract::session_commands_ext_wire::{
+    SessionAgentProgram, SessionCreateAccess, SessionCreateArguments, SessionCreateReply,
+    client::{AgentProgram, StartOptions},
+};
+use agentstudio_gateway_contract::session_contract::EndpointRef;
+use agstui_driving_core::{METADATA_CALL_BUDGET, run_with_budget};
+use agstui_projection::router_reason_words as words;
+use serde::Deserialize;
+use serde_json::json;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderChoice {
+    workspace: String,
+    folder: Option<String>,
+}
+impl SwitchboardTransport {
+    pub fn is_starting(&self, id: &str) -> bool {
+        let screen = self.lock();
+        screen.selection.pending.as_deref() == Some(id)
+            || screen
+                .selection
+                .alias
+                .as_ref()
+                .is_some_and(|(local, _)| local == id)
+    }
+    pub fn real_id(&self, id: &str) -> Option<String> {
+        let state = self.lock();
+        if state.selection.pending.as_deref() == Some(id)
+            || (id.starts_with("ses_")
+                && id.len() == 30
+                && state
+                    .selection
+                    .alias
+                    .as_ref()
+                    .is_none_or(|(local, _)| local != id)
+                && self.listed_on(&state, id).is_err())
+        {
+            return None;
+        }
+        Some(state.selection.resolve(id))
+    }
+    pub fn complete_navigation(&self, id: &str) {
+        let mut state = self.lock();
+        if state
+            .selection
+            .alias
+            .as_ref()
+            .is_some_and(|(_, real)| real.session_id == id)
+            && let Some((alias, _)) = state.selection.alias.take()
+        {
+            drop(state);
+            self.emit("session.deleted", json!({"sessionID":alias}));
+        }
+    }
+    pub(crate) async fn folders(&self, body: &[u8]) -> Reply {
+        let home = self
+            .home_context()
+            .ok_or_else(|| denied("Choose a Mac first."))?;
+        let workspace = if body.is_empty() {
+            home.workspace.clone()
+        } else {
+            let input: FolderChoice =
+                serde_json::from_slice(body).map_err(|_| denied("Choose a workspace."))?;
+            if !home.workspaces.contains(&input.workspace) {
+                return Err(denied("Choose a workspace."));
+            }
+            if let Some(folder) = input.folder {
+                if !folder.starts_with('/')
+                    || folder.chars().any(char::is_control)
+                    || folder.split('/').any(|part| part == "..")
+                {
+                    return Err(denied("Choose an absolute folder path."));
+                }
+                let mut state = self.lock();
+                state.selection.workspace = Some(input.workspace);
+                state.selection.folder = Some(folder);
+                drop(state);
+                self.invalidate_lists();
+                return Ok(json_response(200, json!({"saved":true})));
+            }
+            Some(input.workspace)
+        };
+        let options = if let Some(workspace) = &workspace {
+            Some(
+                self.start_options(&home, workspace)
+                    .await
+                    .map_err(|reason| denied(&reason))?,
+            )
+        } else {
+            None
+        };
+        Ok(json_response(
+            200,
+            json!({"workspace":workspace,"workspaces":home.workspaces,"folders":options.map(|o|o.folders),"current":home.folder}),
+        ))
+    }
+    pub(crate) async fn start_session(&self, body: &[u8]) -> Reply {
+        let input: StartInput =
+            serde_json::from_slice(body).map_err(|_| denied("Choose an agent and model."))?;
+        if input.id.is_empty()
+            || input.id.contains(['/', '?', '#', '%'])
+            || self.listed(&input.id).is_ok()
+        {
+            return Err(denied("Invalid session ID."));
+        }
+        let _guard = self.start_lock.lock().await;
+        self.lock().selection.pending = Some(input.id.clone());
+        let result = self.begin_start(&input).await;
+        self.lock().selection.pending = None;
+        self.notify_change();
+        result
+    }
+    async fn begin_start(&self, input: &StartInput) -> Reply {
+        let home = self
+            .home_context()
+            .ok_or_else(|| denied("Choose a Mac first."))?;
+        let workspace = home
+            .workspace
+            .clone()
+            .ok_or_else(|| denied("Choose a workspace with /folder."))?;
+        let options = self
+            .start_options(&home, &workspace)
+            .await
+            .map_err(|reason| denied(&reason))?;
+        let args = self.start_request(input, home.machine, workspace, home.folder, &options)?;
+        let response = run_with_budget(
+            self.clock.as_ref(),
+            METADATA_CALL_BUDGET,
+            self.backend.create_session(args.clone()),
+        )
+        .await;
+        let target = match response {
+            Ok(SessionCreateReply::Created { target, .. }) => target,
+            Err(_) | Ok(SessionCreateReply::NotKnown) => return Err(denied(words::START_UNKNOWN)),
+            Ok(SessionCreateReply::Refused { reason, .. }) => {
+                self.lock().selection.attempt = None;
+                return Err(denied(&words::start(reason, &home.label)));
+            }
+        };
+        if target.endpoint != args.endpoint || !target.is_valid() {
+            return Err(denied(words::START_UNKNOWN));
+        }
+        self.lock().selection.alias = Some((input.id.clone(), target.clone()));
+        if !self.refresh_sessions().await || !self.open_session(&target.session_id).await {
+            return Err(denied(words::START_UNKNOWN));
+        }
+        let (_, session) = self.listed(&target.session_id)?;
+        let mut info = self.listed_info(&session);
+        let fields = info
+            .as_object_mut()
+            .ok_or_else(|| denied(words::START_UNKNOWN))?;
+        fields.insert("id".into(), input.id.clone().into());
+        fields.insert("agent".into(), input.agent.clone().into());
+        fields.insert("model".into(), json!(input.model));
+        Ok(json_response(200, json!({"data":info})))
+    }
+    fn start_request(
+        &self,
+        input: &StartInput,
+        machine: String,
+        workspace: String,
+        folder: Option<String>,
+        options: &StartOptions,
+    ) -> Result<SessionCreateArguments, adapter_api::transport::Response> {
+        let (selected, mode) = input
+            .agent
+            .split_once('/')
+            .ok_or_else(|| denied("Choose an agent."))?;
+        if selected == "codex" {
+            return Err(denied(words::CODEX_START));
+        }
+        let agent = options
+            .agents
+            .iter()
+            .find(|a| program(a.agent_program).0 == selected)
+            .ok_or_else(|| denied("Choose an agent."))?;
+        if input.model.provider_id.as_str() != selected {
+            let name = options
+                .agents
+                .iter()
+                .map(|a| program(a.agent_program))
+                .find(|(id, _)| *id == input.model.provider_id.as_str())
+                .map_or(input.model.provider_id.as_str(), |(_, name)| name);
+            return Err(denied(&format!(
+                "This model is {name}'s. Choose {name} first."
+            )));
+        }
+        let program = match agent.agent_program {
+            AgentProgram::Claude => SessionAgentProgram::Claude,
+            AgentProgram::Cursor => SessionAgentProgram::Cursor,
+            AgentProgram::Antigravity => SessionAgentProgram::Antigravity,
+            AgentProgram::Codex => return Err(denied(words::CODEX_START)),
+        };
+        let folder = folder
+            .or_else(|| options.folders.first().cloned())
+            .ok_or_else(|| denied("Choose a folder with /folder."))?;
+        let mut args = SessionCreateArguments {
+            operation_id: String::new(),
+            target_machine_id: machine,
+            workspace_id: Some(workspace),
+            endpoint: EndpointRef {
+                service_id: agent.endpoint.service_id.clone(),
+                endpoint_id: agent.endpoint.endpoint_id.clone(),
+            },
+            agent_program: program,
+            working_directory: folder,
+            access: SessionCreateAccess::WriteRestricted,
+            mode: mode.to_owned(),
+            model: (input.model.id != "default").then(|| input.model.id.clone()),
+            effort: input.model.variant.clone(),
+            fast: None,
+            work_roots: Vec::new(),
+            delegate: false,
+        };
+        let mut state = self.lock();
+        if let Some(previous) = &state.selection.attempt {
+            args.operation_id.clone_from(&previous.operation_id);
+            if previous == &args {
+                return Ok(args);
+            }
+        }
+        args.operation_id = self.fresh_id()?;
+        state.selection.attempt = Some(args.clone());
+        Ok(args)
+    }
+    pub(crate) fn announce_created(&self, alias: &str) {
+        let target = {
+            let mut state = self.lock();
+            let Some((_, target)) = state
+                .selection
+                .alias
+                .as_ref()
+                .filter(|(local, _)| local == alias)
+            else {
+                return;
+            };
+            let target = target.clone();
+            state.selection.attempt = None;
+            target
+        };
+        let Ok((_, row)) = self.listed(&target.session_id) else {
+            return;
+        };
+        let info = self.listed_info(&row);
+        self.emit("session.created",json!({"sessionID":target.session_id,"projectID":"switchboard","location":{"directory":UNREPORTED_FOLDER},"slug":target.session_id,"title":row.title,"agent":info.get("agent"),"model":info.get("model"),"version":"1"}));
+        self.emit(
+            "switchboard.start.ready",
+            json!({"alias":alias,"sessionID":target.session_id}),
+        );
+    }
+}

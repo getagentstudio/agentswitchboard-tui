@@ -226,6 +226,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
     let args = &rpc["params"]["arguments"];
     let session = || args["target"]["sessionId"].as_str().unwrap();
     let result = match rpc["params"]["name"].as_str().unwrap() {
+        "session_capabilities" => json!({"kind":"unavailable","reason":"storeUnavailable"}),
         "session_list" => {
             let sessions = [FIRST,SECOND].map(|id|json!({
                 "sessionId": id,"machineId":"desktop","title":id,
@@ -336,7 +337,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
     let calls = Arc::new(std::sync::Mutex::new(TabCalls::default()));
     let server = runtime.spawn(serve_tabs(relay, calls.clone()));
     let (mux, driver) = Fd3MuxClient::new(stream);
-    let guard = ShutdownGuard::monitor(&runtime, app.proxy(), driver);
+
     let backend = Fd3GatewayBackend::new(Arc::new(Fd3HttpClient::new(mux)));
     let clock = Arc::new(ManualLinkClock::new());
     let transport = Arc::new(
@@ -348,6 +349,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
         )
         .unwrap(),
     );
+    let guard = ShutdownGuard::monitor(&runtime, transport.clone(), driver);
     assert!(runtime.block_on(transport.refresh_sessions()));
     assert!(runtime.block_on(transport.open_session(FIRST)));
     let finished = Rc::new(Cell::new(false));

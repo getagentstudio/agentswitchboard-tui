@@ -15,8 +15,8 @@ use crate::wire_frame_encoder::{
     ENVELOPE_LENGTH_BYTES, TAG_COMMAND_CALL, TAG_COMMAND_PIECE, TAG_COMMAND_REPLY,
     TAG_CONTROL_REFUSED, TAG_FOLLOW_END, TAG_FOLLOW_EVENT, TAG_FOLLOW_PIECE, TAG_FOLLOW_REQUEST,
     TAG_HELLO, TAG_HELLO_ACCEPTED, TAG_PAGE_END, TAG_PAGE_ITEM, TAG_PAGE_REQUEST,
-    TAG_PRESENT_WORKSPACE_TICKET, TAG_STREAM_OPEN, TAG_STREAM_REFUSED, TAG_SWITCH,
-    TAG_WORKSPACE_TICKET_ACCEPTED, TAG_WORKSPACE_TICKET_REFUSED, follow_end_from_code,
+    TAG_PRESENT_WORKSPACE_TICKET, TAG_START_OPTIONS, TAG_STREAM_OPEN, TAG_STREAM_REFUSED,
+    TAG_SWITCH, TAG_WORKSPACE_TICKET_ACCEPTED, TAG_WORKSPACE_TICKET_REFUSED, follow_end_from_code,
     router_tool_from_code, ticket_refusal_code,
 };
 use crate::wire_limits::{
@@ -338,6 +338,11 @@ pub fn decode_link_body(body: &[u8]) -> Result<LinkFrame, FramingError> {
     let connection = ConnectionNumber(envelope.u64()?);
     let tag = envelope.u8()?;
     let message = decode_message(tag, &mut envelope, router_bytes)?;
+    if matches!(message, LinkMessage::StartOptions { .. }) && version.0 != 2 {
+        return Err(FramingError::MalformedEnvelope(
+            "start options require wire two",
+        ));
+    }
     if version.0 == 1 {
         match &message {
             LinkMessage::CommandCall(call)
@@ -370,6 +375,7 @@ fn decode_message(
         tag,
         TAG_PAGE_ITEM
             | TAG_PAGE_END
+            | TAG_START_OPTIONS
             | TAG_PAGE_REQUEST
             | TAG_FOLLOW_EVENT
             | TAG_FOLLOW_PIECE
@@ -420,6 +426,11 @@ fn decode_message(
             5 => StreamRefusal::IdentityNotCurrent,
             _ => return Err(FramingError::MalformedEnvelope("unknown stream refusal")),
         }),
+        TAG_START_OPTIONS => LinkMessage::StartOptions {
+            request_id: RequestId(envelope.u64()?),
+            arguments: RouterCallArguments::new(router_bytes.to_vec())
+                .ok_or(FramingError::MalformedEnvelope("invalid start options"))?,
+        },
         TAG_PAGE_REQUEST => {
             let request_id = RequestId(envelope.u64()?);
             let session = envelope.session()?;

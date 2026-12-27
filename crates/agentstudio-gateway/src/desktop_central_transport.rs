@@ -275,6 +275,18 @@ impl agentstudio_gateway_core::session::gateway_scope::SessionEndpointResolver
         .endpoint_for_session_id(id)
     }
 
+    fn directory(
+        &self,
+        local: &workspace_ids::MachineId,
+    ) -> Vec<(
+        workspace_ids::MachineId,
+        Vec<agentstudio_gateway_contract::session_contract::EndpointRef>,
+    )> {
+        agentstudio_gateway_core::session::gateway_scope::SessionRoutes {
+            scope: self.scope.clone(),
+        }
+        .directory(local)
+    }
     fn serves_machine(&self, machine_id: &workspace_ids::MachineId) -> bool {
         agentstudio_gateway_core::session::gateway_scope::SessionRoutes {
             scope: self.scope.clone(),

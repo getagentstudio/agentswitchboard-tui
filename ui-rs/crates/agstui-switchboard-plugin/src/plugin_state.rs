@@ -53,6 +53,8 @@ pub struct ActiveSession {
     pub approvals_fenced: bool,
     pub pending: Vec<PendingDecision>,
     pub commands: Vec<TrackedCommand>,
+    pub catalog_notice: Option<String>,
+    pub relay_closed: bool,
     pub lost_at_ms: Option<u64>,
     pub unreadable_waiting: Option<std::num::NonZeroU32>,
     pub waiting_prompts: Vec<WaitingPromptSummary>,
@@ -63,6 +65,7 @@ pub struct ActiveSession {
 
 #[derive(Clone)]
 pub struct ScreenSnapshot {
+    pub closed_relay_at_ms: Option<u64>,
     pub sessions: SessionListViewState,
     pub filters: SessionListArguments,
     pub machine_filter: Option<String>,
@@ -72,6 +75,7 @@ pub struct ScreenSnapshot {
 impl Default for ScreenSnapshot {
     fn default() -> Self {
         Self {
+            closed_relay_at_ms: None,
             sessions: SessionListViewState::Idle,
             filters: Default::default(),
             machine_filter: None,
@@ -108,6 +112,8 @@ impl ScreenSnapshot {
                     .filter(|c| c.target == *target)
                     .cloned()
                     .collect(),
+                catalog_notice: None,
+                relay_closed: false,
                 lost_at_ms: None,
                 unreadable_waiting: None,
                 waiting_prompts: vec![],
@@ -116,6 +122,7 @@ impl ScreenSnapshot {
                 newer_trimmed: false,
             });
         Self {
+            closed_relay_at_ms: None,
             sessions: core.session_list().clone(),
             active,
             filters,
@@ -169,6 +176,7 @@ pub(crate) struct Interaction {
 }
 
 pub struct SwitchboardPluginState {
+    before_action: Option<Box<dyn Fn() + Send + Sync>>,
     pub(crate) clock: Option<Box<dyn Fn() -> u64 + Send + Sync>>,
     snapshot: Box<dyn Fn() -> ScreenSnapshot + Send + Sync>,
     dispatch: Box<dyn Fn(PluginAction) + Send + Sync>,
@@ -181,6 +189,7 @@ impl SwitchboardPluginState {
         dispatch: impl Fn(PluginAction) + Send + Sync + 'static,
     ) -> Self {
         Self {
+            before_action: None,
             clock: None,
             snapshot: Box::new(snapshot),
             dispatch: Box::new(dispatch),
@@ -205,6 +214,16 @@ impl SwitchboardPluginState {
     pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         self.clock = Some(Box::new(now));
         self
+    }
+    #[must_use]
+    pub fn with_action_hook(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.before_action = Some(Box::new(hook));
+        self
+    }
+    pub(crate) fn begin_action(&self) {
+        if let Some(hook) = &self.before_action {
+            hook();
+        }
     }
     pub fn reset_interrupt(&self) -> bool {
         self.interaction().armed.take().is_some()

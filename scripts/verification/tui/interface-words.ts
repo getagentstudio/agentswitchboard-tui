@@ -78,10 +78,12 @@ const codes = [
   "invalidArguments",
   "sideChatUnsupported",
   "beingDelivered",
-  "alreadyPlaced"
+  "notOpen", "olderRouter", "tooManyStages", "tooManyCommands", "emptyPrompt", "noRoom", "inlineSized", "badRequest", "alreadySettled", "conflictingContent", "alreadyPlaced"
 ];
+const wholeCodes = new Set(codes.map((code) => code.toLowerCase()));
+const names = codes.filter((code) => /[a-z][A-Z]/.test(code));
 const leaked = new RegExp(
-  String.raw`\b(?:${codes.join("|")}|declared\s+error|UnexpectedStatus)\b|(?<![#\d])\b[45]\d\d\b`, "i",
+  String.raw`\b(?:${names.join("|")}|SessionCommandRefused|NamedTurnRequired|declared\s+error|UnexpectedStatus)\b|(?<![#\d])\b[45]\d\d\b`, "i",
 );
 
 export function checkInterfaceWords(lines: readonly string[], checkpoint: string): void {
@@ -89,6 +91,8 @@ export function checkInterfaceWords(lines: readonly string[], checkpoint: string
   for (const line of lines) {
     const notice = /(?:[✗×x!]\s*┃|┃\s*[✗×x!]\s+|\b(?:Refused|Error|Failed to send prompt)\s*[:·])\s*(.*)/.exec(line);
     if (notice) controls.push(notice[1] ?? "");
+    const toast = /┃\s*(.*?)\s+x\s+┃/.exec(line);
+    if (toast) controls.push(toast[1] ?? "");
     const queue = /(?:\d+ waiting|^\s*\d+\. .*)\s*·\s*(.*)/.exec(line);
     if (queue) controls.push(queue[1] ?? "");
     const text = line.replace(/^[\s│┃]+|[\s│┃]+$/g, "");
@@ -96,6 +100,6 @@ export function checkInterfaceWords(lines: readonly string[], checkpoint: string
   }
   for (const control of controls) {
     const match = leaked.exec(control);
-    assert(!match, `${checkpoint} shows a code in a control (${match?.[0]})`);
+    assert(!wholeCodes.has(control.trim().toLowerCase()) && !match, `${checkpoint} shows a code in a control (${match?.[0]})`);
   }
 }

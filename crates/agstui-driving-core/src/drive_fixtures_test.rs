@@ -180,27 +180,7 @@ pub fn refusal() -> SessionCreateReply {
 }
 
 pub fn capabilities() -> Box<SessionCapabilities> {
-    Box::new(SessionCapabilities {
-        agent_name: "agent".into(),
-        agent_version: "1".into(),
-        agent_program: SessionAgentProgram::Codex,
-        remote_working_directory: "project".into(),
-        create_target: None,
-        supports_create: false,
-        supports_effort_in_prompt: true,
-        supports_skills: true,
-        supports_slash_commands: true,
-        supports_file_search: false,
-        supports_attachments: false,
-        supports_structured_staging: false,
-        current_model: None,
-        current_mode: None,
-        models: vec![],
-        modes: vec![],
-        skills: vec![],
-        commands: vec![],
-        size_bounds: None,
-    })
+    Box::new(serde_json::from_value(json!({"agentProgram":"codex","workingDirectory":"project","state":"loaded","current":{},"models":[],"modes":[],"skills":[],"commands":[],"attachments":{"maxBytes":0,"mediaTypes":[],"maxCount":32,"measured":false},"can":{"changeSettings":{"no":"noCatalogue"},"fork":{"yes":true},"findFiles":{"yes":true},"attach":{"no":"agentCannot"},"compact":{"yes":true}}})).unwrap())
 }
 
 pub fn question(id: &str) -> GatewayWaitingApproval {

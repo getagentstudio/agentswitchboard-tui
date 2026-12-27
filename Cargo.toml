@@ -80,7 +80,7 @@ rustix = { version = "1", features = ["process", "fs"] }
 zeroize = { version = "1", features = ["alloc"] }
 schemars = { version = "1", features = ["derive"] }
 thiserror = "2"
-state-machine-core = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e" }
+state-machine-core = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "02655d9ab55c6d1cb317c4f70dda9aa259f800c2" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "fs", "io-util"] }
 tokio-util = "0.7"
 # M3 link (gw/DEL-03): stock crates.io tokio-quiche, public interfaces only,
@@ -101,20 +101,20 @@ uuid = { version = "1", default-features = false, features = ["std", "v7"] }
 # (sessions/DEL-23), and the Router's session read calls, item payloads and
 # ids served on /mcp/session (mac-cutover/DEL-15), all at one exact revision
 # so the daemon and the Router read the same shapes (M2, D12).
-workspace-capability-ticket = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e" }
-switchboard-session-calls = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e" }
-switchboard-session-payloads = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e" }
-workspace-ids = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e" }
+workspace-capability-ticket = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "02655d9ab55c6d1cb317c4f70dda9aa259f800c2" }
+switchboard-session-calls = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "02655d9ab55c6d1cb317c4f70dda9aa259f800c2" }
+switchboard-session-payloads = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "02655d9ab55c6d1cb317c4f70dda9aa259f800c2" }
+workspace-ids = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "02655d9ab55c6d1cb317c4f70dda9aa259f800c2" }
 # Central's link frames (`sessions/DEL-22`, `sessions/DEL-23`): the daemon's
 # Machine-Link ticket authority feed and the gateway's Person-Link calls, at the
 # same revision as the ticket and session crates above.
-central-link-protocol = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e" }
+central-link-protocol = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "02655d9ab55c6d1cb317c4f70dda9aa259f800c2" }
 # The approval request shapes the Person-Link's approval calls carry (`approvals/DEL-01`),
 # named by the gateway's approval source (daemon-gateway-tui `M16`).
-approval-request-protocol = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e" }
+approval-request-protocol = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "02655d9ab55c6d1cb317c4f70dda9aa259f800c2" }
 # The call envelope and the organization and title types those calls name.
-fleet-rpc = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e" }
-fleet-identity-protocol = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e" }
+fleet-rpc = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "02655d9ab55c6d1cb317c4f70dda9aa259f800c2" }
+fleet-identity-protocol = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "02655d9ab55c6d1cb317c4f70dda9aa259f800c2" }
 # The WebSocket client both Central links ride. TLS (`wss://`) goes through
 # rustls on the aws-lc-rs provider (preferring X25519MLKEM768 per D130, never
 # ring or FIPS) with the platform verifier. Its trust sources vary by platform.

@@ -62,6 +62,12 @@ impl LinkSessionSource {
     }
 }
 impl SessionSource for LinkSessionSource {
+    fn reachable(
+        &self,
+        endpoint: &agentstudio_gateway_contract::session_contract::EndpointRef,
+    ) -> bool {
+        self.0.reachable(endpoint)
+    }
     fn client_tools_available(&self) -> bool {
         true
     }

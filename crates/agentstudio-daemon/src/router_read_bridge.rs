@@ -28,7 +28,7 @@ use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
 use workspace_capability_ticket::WorkspaceId;
 
-use crate::router_call_shapes::{http_tool, link_answer, router_request};
+use crate::router_call_shapes::{http_tool, link_answer, router_request_for};
 use crate::router_follow_frames::{
     KnownPlace, SortedFrame, follow_request, follow_start, pre_target_end, sort_frame,
 };
@@ -137,8 +137,20 @@ impl RouterReadBridge {
         let PageQuery::RouterCall { tool, arguments } = &request.query else {
             return refused(PageRefusalReason::BadRequest);
         };
-        let Ok(mut body) = router_request(*tool, arguments, &self.machine_id, &request.session)
-        else {
+        if *tool == RouterReadTool::StartOptions {
+            return refused(PageRefusalReason::BadRequest);
+        }
+        self.start_router_read(read, *tool, arguments, Some(&request.session), ticket)
+    }
+    fn start_router_read(
+        &mut self,
+        read: ReadKey,
+        tool: RouterReadTool,
+        arguments: &agentstudio_link_wire::RouterCallArguments,
+        session: Option<&SessionRef>,
+        ticket: Option<&WorkspaceTicketBytes>,
+    ) -> SourcePage {
+        let Ok(mut body) = router_request_for(tool, arguments, &self.machine_id, session) else {
             return refused(PageRefusalReason::BadRequest);
         };
         self.apply_version(read.link, &mut body);
@@ -158,9 +170,9 @@ impl RouterReadBridge {
         // Only a newest page is a new baseline whose history a follow starts
         // after; an older or around page read while following keeps the
         // follow's own place.
-        let baseline = *tool == RouterReadTool::Page && asks_newest(arguments.as_bytes());
+        let baseline = tool == RouterReadTool::Page && asks_newest(arguments.as_bytes());
         let mut pending = None;
-        let reader = if *tool == RouterReadTool::Page {
+        let reader = if tool == RouterReadTool::Page {
             match body
                 .pointer("/selector/kind")
                 .and_then(serde_json::Value::as_str)
@@ -179,23 +191,22 @@ impl RouterReadBridge {
                 Some("olderThan") => body
                     .pointer("/selector/pinId")
                     .and_then(serde_json::Value::as_str)
-                    .and_then(|pin| self.pin_readers.lookup(read.link, &request.session, pin))
+                    .and_then(|pin| self.pin_readers.lookup(read.link, session?, pin))
                     .unwrap_or(reader),
                 _ => reader,
             }
         } else {
             reader
         };
-        let tool = *tool;
-        let session = request.session.clone();
+        let session = session.cloned();
         let task = self.runtime.spawn(async move {
             let answered = client
                 .call(http_tool(tool), &body, &credential, &reader)
                 .await;
             let page = match answered {
                 Ok(reply) => {
-                    if baseline {
-                        remember_page_history(&places, read.link, &session, reply.as_str());
+                    if baseline && let Some(session) = &session {
+                        remember_page_history(&places, read.link, session, reply.as_str());
                     }
                     if matches!(
                         tool,
@@ -223,7 +234,9 @@ impl RouterReadBridge {
                     failed(PageFailureReason::BadFrame)
                 }
             };
-            if let (Some(pin), PageEnd::Answered { reply, .. }) = (pending, &page.end) {
+            if let (Some(pin), Some(session), PageEnd::Answered { reply, .. }) =
+                (pending, session, &page.end)
+            {
                 pin.register(session, reply.as_bytes());
             }
             Self::send(&daemon, DaemonCommand::AnswerPage { read, page });
@@ -403,6 +416,14 @@ impl RouterReadBridge {
     }
 }
 impl ScriptedSource for RouterReadBridge {
+    fn start_options_on(
+        &mut self,
+        read: ReadKey,
+        arguments: &agentstudio_link_wire::RouterCallArguments,
+        ticket: Option<&WorkspaceTicketBytes>,
+    ) -> SourcePage {
+        self.start_router_read(read, RouterReadTool::StartOptions, arguments, None, ticket)
+    }
     fn link_version(&mut self, link: LinkSerial, version: agentstudio_link_wire::WireVersion) {
         if version.0 == 1 {
             self.legacy_links.insert(link);

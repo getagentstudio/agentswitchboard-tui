@@ -1,7 +1,6 @@
 //! Optional workspace operations for an attached session. GatewayService owns scope checks.
 use agentstudio_gateway_contract::session_commands_ext_wire::{
-    SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-    SessionCreateReply, SessionFsFindArguments, SessionFsFindReply,
+    ClientTool, SessionCreateArguments, SessionCreateReply,
 };
 use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
@@ -12,16 +11,13 @@ pub trait SessionWorkspaceExtSource: Send + Sync {
         args: SessionCreateArguments,
         cancel: CancellationToken,
     ) -> BoxFuture<'_, SessionCreateReply>;
-    fn capabilities(
+    fn client_tool(
         &self,
-        args: SessionCapabilitiesArguments,
-        cancel: CancellationToken,
-    ) -> BoxFuture<'_, SessionCapabilitiesReply>;
-    fn fs_find(
-        &self,
-        args: SessionFsFindArguments,
-        cancel: CancellationToken,
-    ) -> BoxFuture<'_, SessionFsFindReply>;
+        _tool: ClientTool,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<serde_json::Value, super::session_source::SessionSourceError>> {
+        Box::pin(async { Err(super::session_source::SessionSourceError::Unavailable) })
+    }
 }
 
 /// Mirrors the remote-create guard in central-link-protocol v0.1.233.

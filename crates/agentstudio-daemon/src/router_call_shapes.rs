@@ -75,6 +75,14 @@ pub fn router_request(
     machine_id: &str,
     session: &SessionRef,
 ) -> Result<serde_json::Value, CallRefusal> {
+    router_request_for(tool, arguments, machine_id, Some(session))
+}
+pub(crate) fn router_request_for(
+    tool: RouterReadTool,
+    arguments: &RouterCallArguments,
+    machine_id: &str,
+    session: Option<&SessionRef>,
+) -> Result<serde_json::Value, CallRefusal> {
     let mut object: serde_json::Map<String, serde_json::Value> =
         serde_json::from_slice(arguments.as_bytes()).map_err(|_| CallRefusal::NotAnObject)?;
     for owned in ["address", "machineId", "readVersion"] {
@@ -92,7 +100,13 @@ pub fn router_request(
         | RouterReadTool::Page
         | RouterReadTool::Inspect
         | RouterReadTool::WaitingApprovals => {
-            object.insert("address".into(), read_address(machine_id, session));
+            object.insert(
+                "address".into(),
+                read_address(
+                    machine_id,
+                    session.ok_or(CallRefusal::NotTheRoutersRequest)?,
+                ),
+            );
         }
     }
     object.insert("readVersion".into(), READ_CONTRACT_VERSION.into());

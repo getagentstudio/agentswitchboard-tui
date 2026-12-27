@@ -9,6 +9,8 @@ use serde_json::value::RawValue;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FixtureFile {
+    #[serde(default)]
+    pub client_scenario: ClientScenario,
     pub turns: Vec<RecordedTurnEntry>,
     /// Each batch is published as live items on one publish signal, in order.
     #[serde(default)]
@@ -43,4 +45,18 @@ impl ReadTiming {
     pub fn search_delay(&self, words: &str) -> Duration {
         Duration::from_millis(self.search_delay_ms.get(words).copied().unwrap_or(0))
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum ClientScenario {
+    #[default]
+    Standard,
+    OneWorkspace,
+    EmptyMachine,
+    StartRefused,
+    AnswerLost,
+    Legacy,
+    Codex,
+    SettingRefused,
 }

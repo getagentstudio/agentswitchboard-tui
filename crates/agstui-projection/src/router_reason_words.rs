@@ -127,12 +127,22 @@ pub fn unknown(code: &str) -> String {
     )
 }
 pub fn refusal(code: &str) -> String {
+    if code == "sideChatUnsupported" {
+        return "This agent can't take a side question.".into();
+    }
     serde_json::from_value::<CommandRefusalCode>(code.into())
         .map_or_else(|_| unknown(code), |r| command(r).to_owned())
 }
 pub fn queue_reason(code: &str) -> String {
     serde_json::from_value::<WaitingReason>(code.into())
         .map_or_else(|_| unknown(code), |r| waiting(r).to_owned())
+}
+pub fn relay_lost(ms: u64) -> String {
+    format!(
+        "Connection lost at {:02}:{:02}. What you see is from then. Close this window and open it again.",
+        ms / 3600000 % 24,
+        ms / 60000 % 60
+    )
 }
 pub fn lost(ms: u64) -> String {
     format!(
@@ -156,6 +166,7 @@ pub fn older(mac: &str) -> String {
 }
 pub fn setting(reason: SettingReason, value: &str) -> String {
     match reason {
+        SettingReason::NotOpen => command(CommandRefusalCode::SessionClosed).into(),
         SettingReason::NeedsApproval => "Full access needs an approval in Switchboard.".into(),
         SettingReason::NotOffered => {
             "This agent no longer offers that. The list is up to date now.".into()
@@ -173,8 +184,11 @@ pub fn action(reason: ActionReason, agent: &str) -> String {
         ActionReason::NotOwner => "Only the owner of this Mac can do that here.".into(),
         ActionReason::NotDriver => "You may read this session, not drive it.".into(),
         ActionReason::AgentCannot => format!("{} can't do that.", bounded(agent, 72)),
-        ActionReason::NotLoaded => unknown("notLoaded"),
-        ActionReason::NoCatalogue => unknown("noCatalogue"),
+        ActionReason::NotOpen => command(CommandRefusalCode::SessionClosed).into(),
+        ActionReason::NotLoaded => "The agent isn't loaded yet. Send a prompt first.".into(),
+        ActionReason::NoCatalogue => {
+            format!("{} doesn't tell its choices yet.", bounded(agent, 55))
+        }
     }
 }
 pub fn start(reason: SessionCreateRefusalReason, mac: &str) -> String {
@@ -183,30 +197,56 @@ pub fn start(reason: SessionCreateRefusalReason, mac: &str) -> String {
         R::CreatorNotAllowed => "Only an owner of the organization can start sessions.".into(),
         R::MachineOffline => format!("{} is offline. Your text is still here.", bounded(mac, 50)),
         R::FullAccessForbidden => setting(SettingReason::NeedsApproval, ""),
-        R::AuthenticationRequired
-        | R::CallerMismatch
-        | R::WorkspaceRequired
+        R::AuthenticationRequired => "Sign in to Switchboard again to start a session.".into(),
+        R::WorkspaceRequired
         | R::WorkspaceNotFound
         | R::WorkspaceNotActive
-        | R::WorkspaceNotAllowed
-        | R::CrossWorkspaceDelegateDenied
-        | R::MachineOwnerNotMember
+        | R::WorkspaceNotAllowed => "This workspace can't be used here. Choose another one.".into(),
+        R::MachineOwnerNotMember => {
+            format!("The owner of {} isn't in this workspace.", bounded(mac, 48))
+        }
+        R::MachineDoesNotHandleCreate => older(mac),
+        R::UnsupportedProgram => format!("{} can't start this agent.", bounded(mac, 58)),
+        R::ExecutionFailed => "The agent didn't start. Your text is still here.".into(),
+        R::CapabilityUnavailable => format!("{} can't start sessions right now.", bounded(mac, 53)),
+        R::OperationConflict => {
+            "This start was already used. Press Enter to start a new one.".into()
+        }
+        R::CallerMismatch
         | R::ParentNotActive
         | R::ParentIsDelegate
-        | R::MachineDoesNotHandleCreate
-        | R::UnsupportedProgram
-        | R::ExecutionFailed
-        | R::CapabilityUnavailable
-        | R::OperationConflict
-        | R::InvalidArguments => unknown(
-            serde_json::to_value(reason)
-                .ok()
-                .as_ref()
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default(),
-        ),
+        | R::CrossWorkspaceDelegateDenied
+        | R::InvalidArguments => "Switchboard refused the start. Nothing was started.".into(),
     }
 }
+pub fn files(reason: switchboard_session_payloads::session_client::FileRefusal) -> &'static str {
+    match reason {
+        switchboard_session_payloads::session_client::FileRefusal::FolderMissing => {
+            "The session's folder is gone."
+        }
+    }
+}
+pub const BEING_DELIVERED: &str = "This prompt is being sent right now.";
+pub const ALREADY_PLACED: &str = "This prompt was already sent.";
+pub const MESSAGE_TOO_LARGE: &str = "This message is too large to show here.";
+pub fn not_taken(
+    reason: agentstudio_gateway_contract::session_command_wire::CommandNotTakenReason,
+    mac: &str,
+) -> String {
+    use agentstudio_gateway_contract::session_command_wire::CommandNotTakenReason as R;
+    match reason {
+        R::OlderRouter => older(mac),
+        R::BadRequest => command(CommandRefusalCode::ContentUnsupported).into(),
+        R::ConflictingContent => command(CommandRefusalCode::RequestIdConflict).into(),
+        R::AlreadySettled => command(CommandRefusalCode::RequestRetired).into(),
+        R::TooManyCommands | R::TooManyStages | R::NoRoom => {
+            "The gateway is busy. Nothing was sent. Try again in a moment.".into()
+        }
+        R::EmptyPrompt => "Type a prompt first.".into(),
+        R::InlineSized => "This prompt fits in one message. Send it again.".into(),
+    }
+}
+
 #[cfg(test)]
 #[path = "router_reason_words_test.rs"]
 mod tests;

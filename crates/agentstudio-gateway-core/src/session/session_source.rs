@@ -138,6 +138,9 @@ impl DrivingCall {
 }
 
 pub trait SessionSource: Send + Sync {
+    fn reachable(&self, _endpoint: &EndpointRef) -> bool {
+        false
+    }
     fn client_tools_available(&self) -> bool {
         false
     }
@@ -206,6 +209,12 @@ pub trait SessionSource: Send + Sync {
 }
 
 impl<S: SessionSource> SessionSource for std::sync::Arc<S> {
+    fn reachable(
+        &self,
+        endpoint: &agentstudio_gateway_contract::session_contract::EndpointRef,
+    ) -> bool {
+        self.as_ref().reachable(endpoint)
+    }
     fn client_tools_available(&self) -> bool {
         self.as_ref().client_tools_available()
     }

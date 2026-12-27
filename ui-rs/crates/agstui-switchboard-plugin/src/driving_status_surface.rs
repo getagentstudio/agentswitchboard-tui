@@ -6,7 +6,7 @@ use agentstudio_gateway_contract::session_command_wire::{
 use agstui_driving_core::{CommandKind, CommandLifecycle as Life, TrackedCommand};
 use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
-    Action, Click, Command, ComposerEdit, Host, Node, Placement, Render, Route, Setup, Span,
+    Action, Click, Command, ComposerEdit, Host, Node, Placement, Render, Setup, Span,
     interact::Handled,
     v2::{self, Place, Surface},
 };
@@ -206,6 +206,26 @@ pub(crate) fn interrupt_turn(active: &ActiveSession) -> Option<&str> {
     (!busy).then_some(turn)
 }
 
+fn loss_rows(ms: u64, closed: bool) -> Vec<Node> {
+    use agstui_projection::router_reason_words;
+    let line = if closed {
+        router_reason_words::relay_lost(ms)
+    } else {
+        router_reason_words::lost(ms)
+    };
+    let mut rows = Vec::new();
+    let mut rest = line.as_str();
+    while let Some((first, second)) = rest.split_once(". ") {
+        rows.push(Node::text([Span::new(format!("{first}.")).bold()]));
+        rest = second;
+        if !closed {
+            break;
+        }
+    }
+    rows.push(Node::text([Span::new(rest).bold()]));
+    rows
+}
+
 struct Controls<'a> {
     active: &'a ActiveSession,
     turn: Option<&'a str>,
@@ -239,13 +259,16 @@ impl<'a> Controls<'a> {
             RESTORE => self.restore.is_some(),
             CHECK => self.active.commands.iter().any(|c| pollable(&c.lifecycle)),
             LATEST => self.active.newer_trimmed,
-            RECONNECT => self.reconnect,
+            RECONNECT => self.reconnect && !self.active.relay_closed,
             _ => false,
         }
     }
 
     fn actions(&self) -> Render {
         let mut rows = Vec::new();
+        if let Some(ms) = self.active.lost_at_ms {
+            rows.extend(loss_rows(ms, self.active.relay_closed));
+        }
         if !self.active.approvals_fenced
             && !self.reconnect
             && self
@@ -424,28 +447,19 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         }
         Controls::read(&active, source.state()).actions()
     });
-    let banner = handle.clone();
-    setup.slot(Placement::append("app"), move |host, _, _| {
-        let Route::Session { id } = host.route() else {
-            return Render::Hide;
-        };
-        let Some(ms) = banner
-            .state()
-            .snapshot()
-            .active
-            .filter(|a| a.target.session_id == id)
-            .and_then(|a| a.lost_at_ms)
-        else {
-            return Render::Hide;
-        };
-        Render::Show(Node::text([Span::new(
-            agstui_projection::router_reason_words::lost(ms),
-        )
-        .bold()]))
+    let home = handle.clone();
+    setup.slot(Placement::append("home.footer"), move |_, _, _| match home
+        .state()
+        .snapshot()
+        .closed_relay_at_ms
+    {
+        Some(at) => Render::Show(Node::column(loss_rows(at, true))),
+        None => Render::Hide,
     });
     for (name, title) in COMMANDS {
         let handler = handle.clone();
         setup.command(Command::new(name).title(title).palette(), move |host, _| {
+            handler.state().begin_action();
             activate(host, handler.state(), name)
         });
     }
@@ -454,6 +468,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     setup.on_wake(move |host| update_commands(host, wake.state()));
     setup.on_event(
         &[
+            "switchboard.observation.restored",
             "switchboard.events.lagged",
             "switchboard.observation.ended",
             "switchboard.transcript.stale",
@@ -461,6 +476,12 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         ],
         move |host, event| {
             let state = handle.state();
+            if event.tag() == "switchboard.observation.restored"
+                && let Some(active) = state.snapshot().active
+                && active.lost_at_ms.is_none()
+            {
+                state.finish_reconnect(&active.target);
+            }
             if matches!(
                 event.tag(),
                 "switchboard.events.lagged"

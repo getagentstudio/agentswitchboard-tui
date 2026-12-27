@@ -139,34 +139,49 @@ impl SwitchboardTransport {
     ) -> Result<(), String> {
         while updates.changed().await.is_ok() {
             let mut next = updates.borrow_and_update().clone();
-            while let Some((generation, target)) = next {
-                if self
-                    .lock()
-                    .attachment
-                    .as_ref()
-                    .is_some_and(|a| a.unavailable_reason.is_some())
-                {
+            let mut pause = 1;
+            while let Some((generation, target)) = next.take() {
+                if self.relay_is_closed() {
                     break;
                 }
-                tokio::select! {
-                    changed = updates.changed() => {
-                        changed.map_err(|e| e.to_string())?;
+                let result = tokio::select! {
+                    _ = updates.changed() => {
                         next = updates.borrow_and_update().clone();
+                        pause = 1;
+                        continue;
                     }
-                    result = self.observe_session(generation, target.clone()) => {
-                        if let Err(error) = result {
-                            let mut state = self.lock();
-                            if state.generation == generation
-                                && let Some(a) = state.attachment.as_mut()
-                                && a.target == target && !a.projection.revoked()
-                                && a.unavailable_reason.is_none()
-                            {
-                                a.mark_unavailable(&error);
-                                drop(state);
-                                self.apply_event(generation, Event::Ended(EndReason::Lost))?;
-                            }
-                        }
-                        next = None;
+                    result = self.observe_session(generation, target.clone()) => result,
+                };
+                let lost = {
+                    let state = self.lock();
+                    let Some(active) = &state.attachment else {
+                        break;
+                    };
+                    if state.relay_lost.is_some()
+                        || state.generation != generation
+                        || active.target != target
+                        || active.projection.revoked()
+                    {
+                        break;
+                    }
+                    active.lost_at_ms.is_some()
+                };
+                if !lost {
+                    if result.is_ok() {
+                        break;
+                    }
+                    self.apply_event(generation, Event::Ended(EndReason::Lost))?;
+                    pause = 1;
+                }
+                let deadline = self.clock.now().after(Duration::from_secs(pause));
+                tokio::select! {
+                    _ = updates.changed() => {
+                        next = updates.borrow_and_update().clone();
+                        pause = 1;
+                    }
+                    () = self.clock.sleep_until(deadline) => {
+                        pause = (2 * pause).min(30);
+                        next = Some((generation, target));
                     }
                 }
             }
@@ -198,6 +213,10 @@ impl SwitchboardTransport {
                     }
                     self.apply_event(generation, Event::Ended(EndReason::Completed))?;
                 }
+                Event::Ended(EndReason::Lost) => {
+                    self.apply_event(generation, Event::Ended(EndReason::Lost))?;
+                    break;
+                }
                 observation => self.apply_event(generation, observation)?,
             }
         }
@@ -214,8 +233,12 @@ impl SwitchboardTransport {
         };
         if matches!(observation, Event::Ended(EndReason::Lost)) {
             a.lost_at_ms.get_or_insert_with(|| self.clock.now_unix_ms());
-        } else if matches!(observation, Event::SnapshotEnd(_)) {
-            a.lost_at_ms = None;
+        } else if matches!(observation, Event::SnapshotEnd(_)) && a.lost_at_ms.take().is_some() {
+            a.unavailable_reason = None;
+            self.emit(
+                "switchboard.observation.restored",
+                json!({"sessionID":a.target.session_id}),
+            );
         }
         let first_page_change = a.change_first_page(&observation);
         let was_stale = a.projection.needs_fresh_cut();
@@ -268,7 +291,8 @@ impl SwitchboardTransport {
         }
         // Stream termination can clear the running turn or revoke the session.
         // Text deltas alone do not change the plugin's controls.
-        let controls_changed = was_trimmed != projection.newer_trimmed()
+        let controls_changed = matches!(delta, ObservationDelta::SnapshotEnded { .. })
+            || was_trimmed != projection.newer_trimmed()
             || matches!(
                 delta,
                 ObservationDelta::RunningTurnChanged { .. }
@@ -520,3 +544,7 @@ impl SwitchboardTransport {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "observation_retry_test.rs"]
+mod retry_tests;

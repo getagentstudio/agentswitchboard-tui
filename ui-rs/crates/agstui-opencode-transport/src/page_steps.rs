@@ -270,6 +270,13 @@ impl PageRefusal {
         match self {
             Self::Invalid => refusal(502, "invalid page"),
             Self::Superseded => refusal(409, "superseded page"),
+            Self::Notice(ProjectionNotice::MessageTooLarge { .. }) => {
+                let message = agstui_projection::router_reason_words::MESSAGE_TOO_LARGE;
+                crate::opencode_route_table::json_response(
+                    400,
+                    serde_json::json!({"message":message,"error":message}),
+                )
+            }
             Self::Notice(notice) => refusal(409, &format!("{notice:?}")),
         }
     }

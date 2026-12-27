@@ -440,6 +440,7 @@ impl SessionProjection {
                 delta
             }
             SessionObservation::SnapshotEnd(cursor) => {
+                self.observation_lost = false;
                 self.cursor = Some(cursor);
                 ObservationDelta::SnapshotEnded { cursor }
             }

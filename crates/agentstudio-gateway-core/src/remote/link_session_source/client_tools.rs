@@ -16,6 +16,9 @@ use switchboard_session_calls::{CommandResponse, StageResponse, session_client a
 fn checked<T: serde::de::DeserializeOwned + serde::Serialize>(
     bytes: &[u8],
 ) -> Result<Value, SessionSourceError> {
+    if bytes == br#"{"kind":"olderRouter"}"# {
+        return Ok(json!({"kind":"olderRouter"}));
+    }
     let result = serde_json::from_slice::<T>(bytes).map_err(|_| Unavailable)?;
     serde_json::to_value(result).map_err(|_| Unavailable)
 }
@@ -27,7 +30,7 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
     }
     async fn client_read<T: serde::de::DeserializeOwned + serde::Serialize>(
         &self,
-        session: LinkSessionRef,
+        session: Option<LinkSessionRef>,
         tool: Read,
         params: Value,
         cancel: &CancellationToken,
@@ -37,7 +40,7 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
         let query = PageQuery::RouterCall { tool, arguments };
         match self
             .pages
-            .ask_page(session, query, cancel)
+            .ask(session, query, cancel)
             .await
             .map_err(super::source_error)?
         {
@@ -58,46 +61,40 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
         cancel: CancellationToken,
     ) -> Result<Value, SessionSourceError> {
         if self.version.0 != 2 {
-            return Err(Unavailable);
+            return Ok(json!({"kind":"olderRouter"}));
         }
-        let session = match tool.target() {
-            Some(target) => self.addresses.link_session(target).ok_or(Denied)?,
-            None => {
-                self.addresses
-                    .readable_sessions()
-                    .into_iter()
-                    .next()
-                    .ok_or(Unavailable)?
-                    .1
-            }
-        };
+        if let Tool::SessionStartOptions { workspace_id, .. } = &tool {
+            return self
+                .client_read::<client::StartOptionsResponse>(
+                    None,
+                    Read::StartOptions,
+                    json!({"workspaceId":workspace_id}),
+                    &cancel,
+                )
+                .await;
+        }
+        let session = self
+            .addresses
+            .link_session(tool.target().ok_or(Denied)?)
+            .ok_or(Denied)?;
         let (kind, params) = match tool {
             Tool::SessionCapabilities { .. } => {
                 return self
                     .client_read::<client::CapabilitiesResponse>(
-                        session,
+                        Some(session),
                         Read::Capabilities,
                         json!({}),
                         &cancel,
                     )
                     .await;
             }
-            Tool::SessionStartOptions { workspace_id, .. } => {
-                return self
-                    .client_read::<client::StartOptionsResponse>(
-                        session,
-                        Read::StartOptions,
-                        json!({"workspaceId":workspace_id}),
-                        &cancel,
-                    )
-                    .await;
-            }
+            Tool::SessionStartOptions { .. } => return Err(Denied),
             Tool::SessionFilesFind {
                 query, kind, limit, ..
             } => {
                 return self
                     .client_read::<client::FilesFindResponse>(
-                        session,
+                        Some(session),
                         Read::FilesFind,
                         json!({"query":query,"kind":kind,"limit":limit}),
                         &cancel,

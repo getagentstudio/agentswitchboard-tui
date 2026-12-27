@@ -268,7 +268,7 @@ async fn serve(
             assert_eq!(args["agentProgram"], "codex");
             json!({"status":"refused","reason":"machineOffline","detail":"offline"})
         }
-        "session_capabilities" => json!({"status":"unavailable","reason":"offline"}),
+        "session_capabilities" => json!({"kind":"unavailable","reason":"storeUnavailable"}),
         "events_observe" => {
             assert_eq!(
                 args,

@@ -68,6 +68,7 @@ impl Sessions {
                 sessions,
                 partial,
                 workspace_filter_applied,
+                ..
             }) => SessionListViewState::Loaded {
                 generation,
                 sessions,

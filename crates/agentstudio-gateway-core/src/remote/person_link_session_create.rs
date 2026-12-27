@@ -5,10 +5,8 @@ use crate::{
 };
 use agentstudio_gateway_contract::{
     session_commands_ext_wire::{
-        SessionAgentProgram, SessionCapabilitiesArguments, SessionCapabilitiesReply,
-        SessionCreateAccess, SessionCreateArguments, SessionCreateRefusalReason as Reason,
-        SessionCreateReply as Reply, SessionFsFindArguments, SessionFsFindReply,
-        SessionFsRefusalReason,
+        SessionAgentProgram, SessionCreateAccess, SessionCreateArguments,
+        SessionCreateRefusalReason as Reason, SessionCreateReply as Reply,
     },
     session_contract::{EndpointRef, SessionRef},
 };
@@ -141,10 +139,7 @@ fn unavailable(phase: SendPhase) -> Reply {
             reason: Reason::CapabilityUnavailable,
             detail: "Person-Link is unavailable before sending createSession".into(),
         },
-        SendPhase::Attempted => Reply::Refused {
-            reason: Reason::ExecutionFailed,
-            detail: "Outcome unknown after send; retry with the same operationId".into(),
-        },
+        SendPhase::Attempted => Reply::NotKnown,
     }
 }
 
@@ -173,29 +168,6 @@ impl<T: CentralEndpointTarget> SessionWorkspaceExtSource for LinkWorkspaceExtSou
                         |r| local_reply(r.body),
                     ),
                 Err(phase) => unavailable(phase),
-            }
-        })
-    }
-    fn capabilities(
-        &self,
-        _: SessionCapabilitiesArguments,
-        _: CancellationToken,
-    ) -> BoxFuture<'_, SessionCapabilitiesReply> {
-        Box::pin(async {
-            SessionCapabilitiesReply::Unavailable {
-                reason: "No provider endpoint in Central's session list".into(),
-            }
-        })
-    }
-    fn fs_find(
-        &self,
-        _: SessionFsFindArguments,
-        _: CancellationToken,
-    ) -> BoxFuture<'_, SessionFsFindReply> {
-        Box::pin(async {
-            SessionFsFindReply::Refused {
-                reason: SessionFsRefusalReason::CapabilityUnavailable,
-                detail: "File search is unavailable on Person-Link".into(),
             }
         })
     }

@@ -106,10 +106,7 @@ async fn side_chat_rejects_malformed_input_before_dispatch_and_preserves_refusal
     assert!(b.commands.lock().unwrap().is_empty());
     let (status, reply) = action(&t, "POST", "/side-chat", json!({"question":"hi"})).await;
     assert_eq!(status, 409);
-    assert_eq!(
-        reply["error"],
-        "The Router refused this for a reason this version doesn't know (sideChatUnsupported)."
-    );
+    assert_eq!(reply["error"], "This agent can't take a side question.");
     for (reason, display) in [
         ("compactUnsupported", "This agent can't compact."),
         (

@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { clientCaptions } from "./client-journeys.ts";
 import { commandStates } from "./slice3-command-driver.ts";
 
 const expected = new Map<string, string>([
@@ -23,6 +24,9 @@ const expected = new Map<string, string>([
   ["transcript", "Resize the session. The transcript stays in order."],
   ["recorded-turns-1", "Page through recorded turns. Tools and changes appear in order."],
 ]);
+for (const [key,caption] of clientCaptions) expected.set(key,caption);
+expected.set("workspace-choice","Open F5. The list lets you select the workspace.");
+expected.set("start-unknown","Lose the first reply. Enter asks again with the same operation.");
 const captions = [
   "Open side chat. The question field is empty.", "Ask a question. The answer is pending.",
   "Wait for the answer. It appears beside the transcript.", "Ask in an archive. The question stays.",
@@ -38,7 +42,9 @@ function escapeHtml(text: string): string {
   return text.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
 }
 
+const comparisons = new Set(["07-compact-busy","09-fork-refusal","11-archive-dialog","item-over-limit","refused-actions","fork-refused","lost-gateway","queue-paused","text-only-refusal"]);
 export function contactSheet(folder: string, inputs: readonly string[]): string {
+  const before = new Map<string,Map<string,string>>();
   const rows = new Map<string, Map<string, string>>();
   for (const key of expected.keys()) rows.set(key, new Map());
   const grids = new Set(["48x24", "80x30", "120x36"]);
@@ -48,10 +54,12 @@ export function contactSheet(folder: string, inputs: readonly string[]): string 
       const state = match?.[1] ?? match?.[4] ?? (file === "primary-transcript.png" ? "transcript" : undefined);
       const grid = match?.[2] ?? match?.[3] ?? (file === "primary-transcript.png" ? "120x36" : undefined);
       if (!state || !grid) continue;
-      const cells = rows.get(state) ?? new Map<string,string>();
+      const group = file.startsWith("3f72825") ? before : rows;
+      if (group === before && !comparisons.has(state)) continue;
+      const cells = group.get(state) ?? new Map<string,string>();
       if (cells.has(grid)) throw new Error(`Duplicate picture for ${state} at ${grid}`);
       cells.set(grid, relative(folder, join(input,file)));
-      rows.set(state,cells);
+      group.set(state,cells);
       grids.add(grid);
     }
   }
@@ -60,10 +68,12 @@ export function contactSheet(folder: string, inputs: readonly string[]): string 
   const body = [...rows].sort(([a],[b]) => rank(a)-rank(b)).map(([state,cells]) => {
     const caption = expected.get(state) ?? (state.startsWith("recorded-turns-") ? expected.get("recorded-turns-1") : state);
     const pictures = widths.map((grid) => {
-      const path = cells.get(grid);
-      const url = path?.split("/").map(encodeURIComponent).join("/");
-      const image = url ? `<a href="${url}"><img loading="lazy" alt="${escapeHtml(state)} at ${grid}" src="${url}"></a>` : "<span>Missing</span>";
-      return `<figure><figcaption>${grid}</figcaption>${image}</figure>`;
+      const image = (path: string | undefined): string => {
+        const url = path?.split("/").map(encodeURIComponent).join("/");
+        return url ? `<a href="${url}"><img loading="lazy" alt="${escapeHtml(state)} at ${grid}" src="${url}"></a>` : "<span>Missing</span>";
+      };
+      const original = comparisons.has(state) ? `<p>Before</p>${image(before.get(state)?.get(grid))}<p>After</p>` : "";
+      return `<figure><figcaption>${grid}</figcaption>${original}${image(cells.get(grid))}</figure>`;
     }).join("");
     return `<section><h2>${escapeHtml(state)}</h2><p>${escapeHtml(caption ?? state)}</p><div>${pictures}</div></section>`;
   }).join("");

@@ -402,9 +402,9 @@ async fn queue_commands_bind_the_selected_version_and_never_edit_a_snapshot_loca
             assert_eq!(
                 reply["error"],
                 if change == "beingDelivered" {
-                    "The Router refused this for a reason this version doesn't know (beingDelivered)."
+                    "This prompt is being sent right now."
                 } else {
-                    "The Router refused this for a reason this version doesn't know (alreadyPlaced)."
+                    "This prompt was already sent."
                 }
             );
             assert!(reply.get("data").is_none());

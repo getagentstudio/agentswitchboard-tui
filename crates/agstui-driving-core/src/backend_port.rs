@@ -90,6 +90,16 @@ pub trait GatewayBackendPort: Send + Sync {
         &self,
         args: SessionCreateArguments,
     ) -> BoxFuture<'_, Result<SessionCreateReply, BackendError>>;
+    fn client_tool(
+        &self,
+        _tool: agentstudio_gateway_contract::session_commands_ext_wire::ClientTool,
+    ) -> BoxFuture<'_, Result<serde_json::Value, BackendError>> {
+        Box::pin(async {
+            Err(BackendError::Transport {
+                message: "client tools unavailable".into(),
+            })
+        })
+    }
     fn session_capabilities(
         &self,
         args: SessionCapabilitiesArguments,

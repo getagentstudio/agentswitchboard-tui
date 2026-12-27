@@ -24,10 +24,22 @@ async fn fork_errors_distinguish_an_unknown_outcome_from_an_unlisted_child() {
             json!({"kind":"mayHaveHappened"}),
             agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
         ),
-        (json!({"kind":"received"}), "command not confirmed"),
-        (json!({"kind":"queueChanged"}), "command not confirmed"),
-        (json!({"kind":"sideChatAnswered"}), "command not confirmed"),
-        (json!({"kind":"forked"}), "command not confirmed"),
+        (
+            json!({"kind":"received"}),
+            "It may have been sent. Look at the session before you send it again.",
+        ),
+        (
+            json!({"kind":"queueChanged"}),
+            "It may have been sent. Look at the session before you send it again.",
+        ),
+        (
+            json!({"kind":"sideChatAnswered"}),
+            "It may have been sent. Look at the session before you send it again.",
+        ),
+        (
+            json!({"kind":"forked"}),
+            "It may have been sent. Look at the session before you send it again.",
+        ),
         (
             json!({"kind":"forked","child":{"sessionId":"missing"}}),
             "Fork created, refresh sessions to open it",

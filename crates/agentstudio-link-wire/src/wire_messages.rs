@@ -347,6 +347,10 @@ pub enum LinkMessage {
     Switch(ScreenFocus),
     /// Daemon to gateway: this stream is refused at its header.
     StreamRefused(StreamRefusal),
+    StartOptions {
+        request_id: RequestId,
+        arguments: RouterCallArguments,
+    },
     PageRequest(PageRequest),
     PageItem(RouterFrame),
     PageEnd(PageEnd),

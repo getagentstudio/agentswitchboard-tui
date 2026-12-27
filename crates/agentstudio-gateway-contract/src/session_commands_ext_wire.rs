@@ -49,6 +49,7 @@ pub struct SessionCreateArguments {
     deny_unknown_fields
 )]
 pub enum SessionCreateReply {
+    NotKnown,
     Created {
         target: SessionRef,
         central_session_id: String,
@@ -107,113 +108,21 @@ pub enum SessionCapabilitiesReply {
     },
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionCapabilities {
-    pub agent_name: String,
-    pub agent_version: String,
-    pub agent_program: SessionAgentProgram,
-    pub remote_working_directory: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub create_target: Option<SessionCreateTarget>,
-    pub supports_create: bool,
-    pub supports_effort_in_prompt: bool,
-    pub supports_skills: bool,
-    pub supports_slash_commands: bool,
-    pub supports_file_search: bool,
-    pub supports_attachments: bool,
-    pub supports_structured_staging: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_mode: Option<String>,
-    pub models: Vec<SessionModel>,
-    pub modes: Vec<String>,
-    pub skills: Vec<String>,
-    pub commands: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size_bounds: Option<SessionSizeBounds>,
+pub use switchboard_session_calls::session_client::{
+    self as client, FileFilter, SessionCapabilities,
+};
+pub use switchboard_session_calls::{CommandResponse, StageResponse};
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Compatibility {
+    OlderRouter,
 }
-
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionCreateTarget {
-    pub target_machine_id: String,
-    pub endpoint: EndpointRef,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_id: Option<String>,
-    pub agent_program: SessionAgentProgram,
-    pub default_working_directory: String,
-    pub default_mode: String,
-    pub default_access: SessionCreateAccess,
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Routed<T> {
+    Older(Compatibility),
+    Reply(T),
 }
-
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionModel {
-    pub id: String,
-    pub efforts: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionSizeBounds {
-    pub max_prompt_bytes: u32,
-    pub max_attachment_bytes: u32,
-    pub max_parts: u32,
-    pub allowed_media_types: Vec<String>,
-    pub measured: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionFsFindArguments {
-    pub target: SessionRef,
-    pub query: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entry_type: Option<SessionFsEntryType>,
-    pub limit: u32,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(
-    tag = "status",
-    rename_all_fields = "camelCase",
-    rename_all = "camelCase",
-    deny_unknown_fields
-)]
-pub enum SessionFsFindReply {
-    Ready {
-        entries: Vec<SessionFsEntry>,
-        truncated: bool,
-    },
-    Refused {
-        reason: SessionFsRefusalReason,
-        detail: String,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum SessionFsRefusalReason {
-    CapabilityUnavailable,
-    InvalidArguments,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionFsEntry {
-    pub path: String,
-    pub entry_type: SessionFsEntryType,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum SessionFsEntryType {
-    File,
-    Directory,
-}
-
 /// Local routing is removed before the daemon supplies the Router address.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(
@@ -268,13 +177,6 @@ pub enum ClientTool {
     },
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum FileFilter {
-    File,
-    Directory,
-    Any,
-}
 impl ClientTool {
     pub fn target(&self) -> Option<&SessionRef> {
         match self {

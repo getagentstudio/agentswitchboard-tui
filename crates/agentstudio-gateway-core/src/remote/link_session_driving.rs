@@ -128,7 +128,20 @@ impl<S: crate::ports::task_spawner::TaskSpawner> LinkSessionSource<S> {
                 (parsed, waiting, AnswerWhen::Asked)
             }
         };
-        Ok(answer_within_bound(owner, command_id, waiting, when).await)
+        let reply = answer_within_bound(owner, command_id, waiting, when).await;
+        if reply
+            .router_reply
+            .as_ref()
+            .and_then(|r| r.get("kind"))
+            .and_then(serde_json::Value::as_str)
+            == Some("olderRouter")
+        {
+            return Ok(not_taken(
+                &reply.command_id,
+                CommandNotTakenReason::OlderRouter,
+            ));
+        }
+        Ok(reply)
     }
 }
 

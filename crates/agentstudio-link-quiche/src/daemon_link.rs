@@ -263,6 +263,35 @@ impl DaemonLink {
                     self.present_ticket(stream_id, &ticket);
                 }
             }
+            (
+                DaemonStream::AwaitingPageRequest(_),
+                LinkMessage::StartOptions {
+                    request_id,
+                    arguments,
+                },
+            ) if hello_done && self.served_version.0 == 2 => {
+                let read = ReadKey {
+                    link: self.serial,
+                    request: request_id,
+                };
+                let answer = match self.admit_search(stream_id) {
+                    Ok(()) => source.start_options_on(read, &arguments, self.admitting_ticket()),
+                    Err(end) => SourcePage::ending(end),
+                };
+                self.streams
+                    .insert(stream_id, DaemonStream::ServingPage(request_id));
+                if self
+                    .offers
+                    .open_lane(stream_id, StreamKind::Page, None)
+                    .is_ok()
+                {
+                    if answer.raw_bytes_follow {
+                        self.awaiting_answer.insert(stream_id);
+                    } else {
+                        self.write_page_answer(stream_id, answer);
+                    }
+                }
+            }
             (DaemonStream::AwaitingPageRequest(_), LinkMessage::PageRequest(request)) => {
                 self.page_request(stream_id, request, transport, source);
             }

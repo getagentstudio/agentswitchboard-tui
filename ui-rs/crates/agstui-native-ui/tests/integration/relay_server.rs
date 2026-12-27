@@ -11,7 +11,12 @@ use std::{
 pub const WORKSPACE: &str = "00000000-0000-7000-8000-000000000123";
 pub const SESSION: &str = "00000000-0000-7000-8000-000000000222";
 
-fn response(request: &[u8], error: bool, decided_elsewhere: &mut bool) -> String {
+fn response(
+    request: &[u8],
+    error: bool,
+    decided_elsewhere: &mut bool,
+    starts: Option<&mut Vec<String>>,
+) -> String {
     let wire = std::str::from_utf8(request).unwrap();
     assert!(wire.starts_with("POST /mcp HTTP/1.1"));
     let rpc: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
@@ -20,7 +25,31 @@ fn response(request: &[u8], error: bool, decided_elsewhere: &mut bool) -> String
     let endpoint =
         json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"});
     let result = match name {
+        "session_list" if starts.is_some() => {
+            assert!(args.get("workspaceId").is_none());
+            json!({"sessions":[],"machines":[{"machineId":SESSION,"thisMac":false,"reachable":true,"endpoints":[endpoint]}],
+              "workspaces":[{"workspaceId":WORKSPACE},{"workspaceId":"00000000-0000-7000-8000-000000000124"}]})
+        }
+        "session_start_options" if starts.is_some() => {
+            assert_eq!(args["workspaceId"], WORKSPACE);
+            json!({"agents":[{"agentProgram":"claude","endpoint":endpoint,"modes":[],"models":[],"catalogue":"none"}],"folders":["/demo"],"foldersTruncated":false})
+        }
+        "session_create" if starts.is_some() => {
+            assert_eq!(args["workspaceId"], WORKSPACE);
+            assert_eq!(args["workingDirectory"], "/demo");
+            let starts = starts.unwrap();
+            starts.push(args["operationId"].as_str().unwrap().to_owned());
+            if starts.len() == 1 {
+                json!({"status":"notKnown"})
+            } else {
+                json!({"status":"refused","reason":"creatorNotAllowed","detail":"Refused"})
+            }
+        }
+        "session_capabilities" | "session_start_options" => {
+            json!({"kind":"unavailable","reason":"storeUnavailable"})
+        }
         "session_list" => {
+            assert!(wire.contains("agentstudio-session-directory: 1\r\n"));
             assert_eq!(args["workspaceId"], WORKSPACE);
             if error {
                 return "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".into();
@@ -88,7 +117,22 @@ fn response(request: &[u8], error: bool, decided_elsewhere: &mut bool) -> String
     )
 }
 
-pub fn serve(mut relay: UnixStream, ready: Arc<AtomicBool>, error: bool) {
+pub fn serve(relay: UnixStream, ready: Arc<AtomicBool>, error: bool) {
+    serve_requests(relay, ready, error, None);
+}
+
+pub fn serve_empty(relay: UnixStream) -> Vec<String> {
+    let mut attempts = Vec::new();
+    serve_requests(relay, Arc::default(), false, Some(&mut attempts));
+    attempts
+}
+
+fn serve_requests(
+    mut relay: UnixStream,
+    ready: Arc<AtomicBool>,
+    error: bool,
+    mut starts: Option<&mut Vec<String>>,
+) {
     let mut decided_elsewhere = false;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut head = [0; 9];
@@ -136,7 +180,7 @@ pub fn serve(mut relay: UnixStream, ready: Arc<AtomicBool>, error: bool) {
         client.write_all(&request).unwrap();
         let mut buf = vec![0; request.len()];
         server.read_exact(&mut buf).unwrap();
-        let reply = response(&buf, error, &mut decided_elsewhere);
+        let reply = response(&buf, error, &mut decided_elsewhere, starts.as_deref_mut());
         if !ready.load(Ordering::SeqCst) {
             assert_eq!(id, 1);
             assert!(String::from_utf8_lossy(&buf).contains("session_list"));

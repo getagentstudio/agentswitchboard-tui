@@ -199,6 +199,7 @@ impl Drop for ConnectionDriver {
 /// An open follow stream. Dropping it closes the connection.
 #[derive(Debug)]
 pub struct RouterFollowStream {
+    catalog: Arc<tokio::sync::Mutex<Option<router_version::Catalog>>>,
     body: Incoming,
     decoder: SseEventDecoder,
     ready: std::collections::VecDeque<String>,
@@ -213,8 +214,12 @@ impl RouterFollowStream {
                 return parse_follow_event(&data).map(Some);
             }
             let Some(frame) = self.body.frame().await else {
+                *self.catalog.lock().await = None;
                 return Ok(None);
             };
+            if frame.is_err() {
+                *self.catalog.lock().await = None;
+            }
             let frame = frame.map_err(|error| RouterCallError::StreamBroken(error.to_string()))?;
             if let Ok(data) = frame.into_data() {
                 let events = self.decoder.feed(&data).map_err(|error| match error {
@@ -280,6 +285,7 @@ fn parse_follow_event(data: &str) -> Result<FollowStreamEvent, RouterCallError> 
 /// Calls the Router at one address.
 #[derive(Clone, Debug)]
 pub struct RouterHttpClient {
+    catalog: Arc<tokio::sync::Mutex<Option<router_version::Catalog>>>,
     transport: RouterTransport,
 }
 #[derive(Clone)]
@@ -303,11 +309,15 @@ impl RouterHttpClient {
     pub fn new(address: SocketAddr) -> Self {
         Self {
             transport: RouterTransport::Tcp(address),
+            catalog: Arc::default(),
         }
     }
 
     pub fn with_transport(transport: RouterTransport) -> Self {
-        Self { transport }
+        Self {
+            transport,
+            catalog: Arc::default(),
+        }
     }
     pub fn address(&self) -> Option<SocketAddr> {
         match self.transport {
@@ -346,13 +356,30 @@ impl RouterHttpClient {
         credential: &RouterCredential,
         reader: &ReaderSessionId,
     ) -> Result<ToolReply, RouterCallError> {
-        let (response, _driver) = self.send(tool_name, arguments, credential, reader).await?;
-        let body = Limited::new(response.into_body(), MAX_UNARY_REPLY_BYTES)
-            .collect()
-            .await
-            .map_err(|_| RouterCallError::MalformedReply("a reply past its bound or broken"))?
-            .to_bytes();
-        parse_unary(&body)
+        let Some(arguments) = self
+            .prepare(tool_name, arguments, credential, reader)
+            .await?
+        else {
+            return router_version::older();
+        };
+        let result = async {
+            let (response, _driver) = self.send(tool_name, &arguments, credential, reader).await?;
+            let body = Limited::new(response.into_body(), MAX_UNARY_REPLY_BYTES)
+                .collect()
+                .await
+                .map_err(|_| RouterCallError::MalformedReply("a reply past its bound or broken"))?
+                .to_bytes();
+            if router_version::unknown(&body) {
+                *self.catalog.lock().await = None;
+                return router_version::older();
+            }
+            parse_unary(&body)
+        }
+        .await;
+        if result.is_err() {
+            *self.catalog.lock().await = None;
+        }
+        result
     }
 
     /// Opens a follow with `arguments` (the follow request object).
@@ -362,28 +389,40 @@ impl RouterHttpClient {
         credential: &RouterCredential,
         reader: &ReaderSessionId,
     ) -> Result<FollowReply, RouterCallError> {
-        let (response, driver) = self
-            .send(RouterReadTool::Follow.name(), arguments, credential, reader)
-            .await?;
-        let event_stream = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.starts_with("text/event-stream"));
-        if !event_stream {
-            let body = Limited::new(response.into_body(), MAX_UNARY_REPLY_BYTES)
-                .collect()
-                .await
-                .map_err(|_| RouterCallError::MalformedReply("a reply past its bound or broken"))?
-                .to_bytes();
-            return parse_unary(&body).map(FollowReply::Ended);
+        let name = RouterReadTool::Follow.name();
+        let Some(arguments) = self.prepare(name, arguments, credential, reader).await? else {
+            return router_version::older().map(FollowReply::Ended);
+        };
+        let result = async {
+            let (response, driver) = self.send(name, &arguments, credential, reader).await?;
+            let event_stream = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("text/event-stream"));
+            if !event_stream {
+                let body = Limited::new(response.into_body(), MAX_UNARY_REPLY_BYTES)
+                    .collect()
+                    .await
+                    .map_err(|_| {
+                        RouterCallError::MalformedReply("a reply past its bound or broken")
+                    })?
+                    .to_bytes();
+                return parse_unary(&body).map(FollowReply::Ended);
+            }
+            Ok(FollowReply::Stream(RouterFollowStream {
+                body: response.into_body(),
+                decoder: SseEventDecoder::new(MAX_FOLLOW_EVENT_BYTES),
+                ready: std::collections::VecDeque::new(),
+                _driver: driver,
+                catalog: self.catalog.clone(),
+            }))
         }
-        Ok(FollowReply::Stream(RouterFollowStream {
-            body: response.into_body(),
-            decoder: SseEventDecoder::new(MAX_FOLLOW_EVENT_BYTES),
-            ready: std::collections::VecDeque::new(),
-            _driver: driver,
-        }))
+        .await;
+        if result.is_err() {
+            *self.catalog.lock().await = None;
+        }
+        result
     }
 
     async fn send(
@@ -500,6 +539,8 @@ impl RouterHttpClient {
     }
 }
 
+#[path = "router_version.rs"]
+mod router_version;
 #[cfg(test)]
 #[path = "router_http_client_test.rs"]
 mod tests;

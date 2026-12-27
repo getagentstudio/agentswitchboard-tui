@@ -151,6 +151,7 @@ impl SidePanel {
         let Some(target) = self.target(host) else {
             return Handled::Pass;
         };
+        self.handle.state().begin_action();
         self.handle.state().reset_interrupt();
         host.open_panel(OpenPanel::new(PANEL).session(target.session_id.clone()));
         host.focus(INPUT);

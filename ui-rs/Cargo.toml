@@ -56,6 +56,7 @@ opencode-local = { path = "../vendors/opencode/packages/cli-rs/crates/local", de
 opencode-plugin = { path = "../vendors/opencode/packages/cli-rs/crates/plugin", default-features = false }
 opencode-plugin-abi = { path = "../vendors/opencode/packages/cli-rs/crates/plugin-abi", default-features = false }
 opencode-store = { path = "../vendors/opencode/packages/cli-rs/crates/store", default-features = false }
+opencode-util = { path = "../vendors/opencode/packages/cli-rs/crates/util", default-features = false }
 opencode-tui = { path = "../vendors/opencode/packages/cli-rs/crates/tui", default-features = false }
 opentui = "=0.9.18"
 futures-timer = "3"

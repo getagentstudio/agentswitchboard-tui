@@ -20,7 +20,7 @@ fn fullscreen_side_chat_keeps_typing_across_a_live_main_event() {
     }));
     let server = runtime.spawn(serve_tabs(relay, calls.clone()));
     let (mux, driver) = Fd3MuxClient::new(stream);
-    let guard = ShutdownGuard::monitor(&runtime, app.proxy(), driver);
+
     let clock = Arc::new(ManualLinkClock::new());
     let transport = Arc::new(
         SwitchboardTransport::new(
@@ -31,6 +31,7 @@ fn fullscreen_side_chat_keeps_typing_across_a_live_main_event() {
         )
         .unwrap(),
     );
+    let guard = ShutdownGuard::monitor(&runtime, transport.clone(), driver);
     assert!(runtime.block_on(transport.refresh_sessions()));
     assert!(runtime.block_on(transport.open_session(FIRST)));
     let done = Rc::new(Cell::new(false));

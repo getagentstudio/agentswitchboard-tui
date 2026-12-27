@@ -486,7 +486,7 @@ async fn unconfirmed_commands_never_acknowledge_a_prompt_or_interrupt() {
                         SessionCommandOutcome::Unknown { .. } => {
                             "It may have been sent. Look at the session before you send it again."
                         }
-                        _ => "command not confirmed",
+                        _ => "It may have been sent. Look at the session before you send it again.",
                     };
                     json!({"error":reason,"message":reason})
                 }

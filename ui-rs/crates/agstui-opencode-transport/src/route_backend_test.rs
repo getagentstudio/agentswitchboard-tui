@@ -40,7 +40,13 @@ pub struct Backend {
     pub page_calls: AtomicUsize,
     pub first_approval_release: Option<tokio::sync::Notify>,
     pub approval_calls: AtomicUsize,
+    pub catalog:
+        Option<agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities>,
+    pub tools: Mutex<Vec<agentstudio_gateway_contract::session_commands_ext_wire::ClientTool>>,
+    pub starts: Mutex<Vec<SessionCreateArguments>>,
+    pub directory: Option<SessionListReply>,
     pub extra_sessions: usize,
+    pub create_child: bool,
     /// Listed after the demo sessions, such as the same ID on another Mac.
     pub listed_elsewhere: Vec<ListedSession>,
     pub focus_calls: AtomicUsize,
@@ -116,18 +122,31 @@ impl GatewayBackendPort for Backend {
         _args: SessionListArguments,
     ) -> BoxFuture<'_, Result<SessionListReply, BackendError>> {
         Box::pin(async move {
+            if let Some(directory) = &self.directory {
+                return Ok(directory.clone());
+            }
             let session = json!({
                 "sessionId":"ses_demo", "machineId":"m", "title":"Demo",
                 "endpoint":{"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"}
             });
-            let demo: ListedSession = serde_json::from_value(session).unwrap();
+            let mut demo: ListedSession = serde_json::from_value(session).unwrap();
+            if self.catalog.is_some() {
+                demo.workspace_id = Some("01938a3e-7c2d-7a11-8b22-334455667741".into());
+            }
             let mut sessions = vec![demo.clone()];
-            sessions.extend((1..=self.extra_sessions).map(|index| ListedSession {
+            let count = if self.create_child && !self.starts.lock().unwrap().is_empty() {
+                1
+            } else {
+                self.extra_sessions
+            };
+            sessions.extend((1..=count).map(|index| ListedSession {
                 session_id: format!("ses_{index}"),
                 ..demo.clone()
             }));
             sessions.extend(self.listed_elsewhere.iter().cloned());
             Ok(SessionListReply {
+                machines: None,
+                workspaces: None,
                 partial: true,
                 workspace_filter_applied: None,
                 sessions,
@@ -298,15 +317,53 @@ impl GatewayBackendPort for Backend {
     }
     fn create_session(
         &self,
-        _args: SessionCreateArguments,
+        args: SessionCreateArguments,
     ) -> BoxFuture<'_, Result<SessionCreateReply, BackendError>> {
-        Box::pin(async move { Err(offline()) })
+        self.starts.lock().unwrap().push(args.clone());
+        if self.create_child {
+            return Box::pin(async move {
+                Ok(SessionCreateReply::Created {
+                    target: SessionRef {
+                        session_id: "ses_1".into(),
+                        endpoint: args.endpoint.clone(),
+                    },
+                    provider_endpoint: args.endpoint,
+                    central_session_id: args.operation_id,
+                })
+            });
+        }
+        Box::pin(async { Err(offline()) })
     }
     fn session_capabilities(
         &self,
-        _args: SessionCapabilitiesArguments,
+        _: SessionCapabilitiesArguments,
     ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
-        Box::pin(async move { Err(offline()) })
+        Box::pin(async move {
+            self.catalog
+                .clone()
+                .map(|c| SessionCapabilitiesReply::Ready {
+                    capabilities: Box::new(c),
+                })
+                .ok_or_else(offline)
+        })
+    }
+    fn client_tool(
+        &self,
+        tool: agentstudio_gateway_contract::session_commands_ext_wire::ClientTool,
+    ) -> BoxFuture<'_, Result<serde_json::Value, BackendError>> {
+        use agentstudio_gateway_contract::session_commands_ext_wire::ClientTool;
+        self.tools.lock().unwrap().push(tool.clone());
+        Box::pin(async move {
+            match tool {
+                ClientTool::SessionStartOptions { endpoint, .. } => Ok(
+                    json!({"agents":[{"agentProgram":"claude","endpoint":endpoint,"modes":[],"models":[],"catalogue":"none"}],"folders":["/demo"],"foldersTruncated":false}),
+                ),
+                ClientTool::SessionSettingsChange { mode, effort, .. } => Ok(
+                    json!({"current":{"model":"a","mode":mode,"effort":effort},"applied":{"mode":mode,"effort":effort}}),
+                ),
+                _ => Err(offline()),
+            }
+        })
     }
     fn observe(&self, _: SessionRef) -> BoxFuture<'_, Result<ObservationStream, BackendError>> {
         if let Some(stream) = self.observation.lock().unwrap().take() {

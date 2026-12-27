@@ -70,6 +70,63 @@ mod staged {
         }
     }
 
+    #[tokio::test]
+    async fn empty_directory_lists_only_active_ticket_workspaces_before_any_session() {
+        use crate::remote::central_person_link::tests::answers;
+        let ticket = answers(10_000, None);
+        let central = FakePersonCentral::start(
+            Arc::new(move |call| match call {
+                CentralCall::ListPersonSessions(request) => TypedCallResult::Answered {
+                    reply: ListPersonSessionsRpc::reply(Envelope {
+                        target: request.target.clone(),
+                        body: page(vec![], false),
+                    }),
+                },
+                other => ticket(other),
+            }),
+            Some(LINK_SUBPROTOCOL),
+            AfterReply::KeepOpen,
+        )
+        .await;
+        let clock = Arc::new(ManualLinkClock::at_unix_ms(1));
+        let client = Arc::new(crate::desktop_central_transport::desktop_client(
+            central.settings(),
+            clock.clone(),
+        ));
+        let list = PersonLinkSessionList::new(
+            client.clone(),
+            ReplaceableLinkSessions::default(),
+            machine_routes(),
+            MACHINE.parse().unwrap(),
+            clock.clone(),
+        );
+        bounded(
+            "issue ticket",
+            client.issue_machine_capability_ticket(MACHINE.parse().unwrap(), None),
+        )
+        .await
+        .unwrap();
+        let reply = bounded("empty list", list.refresh(None)).await.unwrap();
+        assert!(reply.sessions.is_empty());
+        let machines = reply.machines.unwrap();
+        assert_eq!(machines.len(), 1);
+        assert!(machines[0].this_mac);
+        assert_eq!(machines[0].machine_id, MACHINE);
+        assert_eq!(machines[0].endpoints.len(), 2);
+        let workspaces = reply.workspaces.unwrap();
+        assert_eq!(workspaces.len(), 1);
+        assert_eq!(
+            workspaces[0].workspace_id,
+            "01938a3e-7c2d-7a11-8b22-334455667755"
+        );
+        clock.advance(std::time::Duration::from_secs(10));
+        let expired = bounded("expired ticket", list.remote_peer().refresh(None))
+            .await
+            .unwrap();
+        assert!(expired.workspaces.unwrap().is_empty());
+        assert!(!expired.machines.unwrap()[0].this_mac);
+    }
+
     #[test]
     fn staged_overrides_require_an_admitted_endpoint_and_attached_machine() {
         use crate::session::gateway_scope::SessionEndpointResolver;

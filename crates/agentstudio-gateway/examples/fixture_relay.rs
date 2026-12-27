@@ -75,7 +75,13 @@ const TOOLS: &[&str] = &[
     "session_command_interrupt",
     "session_capabilities",
     "session_create",
-    "session_fs_find",
+    "session_files_find",
+    "session_settings_change",
+    "session_start_options",
+    "session_attachment_begin",
+    "session_attachment_append",
+    "session_attachment_finalize",
+    "session_attachment_cancel",
     "gateway_stats",
 ];
 

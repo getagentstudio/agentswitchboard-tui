@@ -373,3 +373,17 @@ fn recorded_state_distinguishes_refusal_queue_running_and_only_counts_pending() 
         "Queued · 2 pending"
     );
 }
+
+#[test]
+fn an_ended_observation_cannot_offer_to_reconnect_a_dead_relay() {
+    let mut session = active();
+    session.relay_closed = true;
+    session.lost_at_ms = Some(0);
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(session),
+        ..Default::default()
+    });
+    fixture.handle.state().interaction().reconnect = Some(active().target);
+    assert_eq!(fixture.command(RECONNECT), Handled::Pass);
+    assert!(fixture.actions.try_recv().is_err());
+}

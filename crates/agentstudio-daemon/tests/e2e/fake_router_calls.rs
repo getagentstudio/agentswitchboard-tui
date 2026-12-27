@@ -129,6 +129,14 @@ pub async fn answer(shared: Arc<Shared>, request: Request<Incoming>) -> Response
     // The whole request is read first, so the connection is watched for its
     // close while the answer is held.
     let body = request.into_body().collect().await.unwrap().to_bytes();
+    if serde_json::from_slice::<serde_json::Value>(&body).unwrap()["method"] == "tools/list" {
+        return Response::new(
+            Full::new(Bytes::from_static(
+                br#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"session_capabilities"}]}}"#,
+            ))
+            .boxed(),
+        );
+    }
     let call: RpcCall = serde_json::from_slice(&body).unwrap();
     let mut unanswered = UnansweredCall {
         shared: shared.clone(),

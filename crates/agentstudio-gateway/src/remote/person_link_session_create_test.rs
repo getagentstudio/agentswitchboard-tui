@@ -120,13 +120,7 @@ async fn create_never_replays_a_lost_reply_on_a_reused_socket() {
         source.create_session(arguments(), CancellationToken::new()),
     )
     .await;
-    assert_eq!(
-        lost,
-        Reply::Refused {
-            reason: Reason::ExecutionFailed,
-            detail: "Outcome unknown after send; retry with the same operationId".into()
-        }
-    );
+    assert_eq!(lost, Reply::NotKnown);
     assert!(matches!(
         central.calls().as_slice(),
         [

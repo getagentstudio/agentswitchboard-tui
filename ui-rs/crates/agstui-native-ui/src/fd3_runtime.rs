@@ -40,6 +40,7 @@ pub fn run_with_stream(
             Default::default(),
         )
         .map_err(|_| StartupError::Shell)?
+        .with_launch_directory(launch_cwd.clone())
         .with_workspace_filter(options.workspace.map(|id| id.to_string()))
         .with_launch_machine(
             options.session.map(|id| id.to_string()),
@@ -61,7 +62,7 @@ pub fn run_with_stream(
             route = initial_route(&transport, options) => Ok(route),
         }
     })?;
-    let guard = ShutdownGuard::monitor(&runtime, app.proxy(), driver);
+    let guard = ShutdownGuard::monitor(&runtime, transport.clone(), driver);
     let result = shell_assembly::run_shell(&app, transport, clock, route, resume, &guard, mounted);
     guard.stop(&runtime)?;
     result

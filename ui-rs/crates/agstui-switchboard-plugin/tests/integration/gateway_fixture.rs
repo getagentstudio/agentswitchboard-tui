@@ -228,8 +228,13 @@ impl GatewayBackendPort for Gateway {
     }
     fn session_capabilities(
         &self,
-        _: SessionCapabilitiesArguments,
+        args: SessionCapabilitiesArguments,
     ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
-        panic!("unexpected capabilities")
+        assert_eq!(args.target, target());
+        Box::pin(async {
+            Ok(SessionCapabilitiesReply::Unavailable {
+                reason: "storeUnavailable".into(),
+            })
+        })
     }
 }

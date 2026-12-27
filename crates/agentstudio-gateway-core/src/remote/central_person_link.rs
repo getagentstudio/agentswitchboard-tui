@@ -201,12 +201,18 @@ async fn exchange(
     }
 }
 
+struct WorkspaceGrant {
+    expires_at_ms: u64,
+    ids: Vec<workspace_ids::WorkspaceId>,
+}
+
 /// Central's Person-Link for one reader.
 pub struct CentralPersonLinkClient<T: CentralEndpointTarget = PersonLinkUrl> {
     transport: Arc<dyn CentralWebSocketTransport>,
     issuer: Arc<dyn CorrelationIdIssuer>,
     url: T,
     clock: Arc<dyn LinkClock>,
+    grants: std::sync::Mutex<std::collections::BTreeMap<workspace_ids::MachineId, WorkspaceGrant>>,
     dial: Mutex<DialOwner<T>>,
 }
 
@@ -237,6 +243,7 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             transport,
             issuer,
             clock,
+            grants: Default::default(),
             dial: Mutex::new(DialOwner {
                 provider: settings.provider,
                 socket: None,
@@ -329,8 +336,8 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
         let request = IssueMachineCapabilityTicketRpc::request(Envelope {
             target: self.organization().clone(),
             body: IssueMachineCapabilityTicket {
-                machine_id,
-                workspace_ids,
+                machine_id: machine_id.clone(),
+                workspace_ids: workspace_ids.clone(),
             },
         });
         let reply = self.call(request).await?;
@@ -338,17 +345,45 @@ impl<T: CentralEndpointTarget> CentralPersonLinkClient<T> {
             .map(|envelope| envelope.body)
             .ok_or(PersonLinkError::MalformedReply)?;
         match result {
-            IssueMachineCapabilityTicketResult::Issued { ticket } => Ok(IssuedWorkspaceTicket {
-                ticket: WorkspaceTicketBytes::new(ticket.token.into_bytes())
-                    .map_err(|_| PersonLinkError::TicketMalformed)?,
-                expires_at_ms: ticket.expires_at_ms,
-            }),
+            IssueMachineCapabilityTicketResult::Issued { ticket } => {
+                let issued = IssuedWorkspaceTicket {
+                    ticket: WorkspaceTicketBytes::new(ticket.token.into_bytes())
+                        .map_err(|_| PersonLinkError::TicketMalformed)?,
+                    expires_at_ms: ticket.expires_at_ms,
+                };
+                let granted = ticket
+                    .workspace_ids
+                    .into_iter()
+                    .filter(|id| workspace_ids.as_ref().is_none_or(|ids| ids.contains(id)))
+                    .collect();
+                self.grants
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(
+                        machine_id,
+                        WorkspaceGrant {
+                            expires_at_ms: issued.expires_at_ms,
+                            ids: granted,
+                        },
+                    );
+                Ok(issued)
+            }
             IssueMachineCapabilityTicketResult::Refused { reason } => {
                 Err(PersonLinkError::TicketRefused(ticket_refusal(&reason)))
             }
         }
     }
 
+    pub(super) fn active_workspaces(&self, machine: &workspace_ids::MachineId) -> Vec<String> {
+        let now = self.clock.now_unix_ms();
+        self.grants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(machine)
+            .filter(|grant| now < grant.expires_at_ms)
+            .map(|grant| grant.ids.iter().map(ToString::to_string).collect())
+            .unwrap_or_default()
+    }
     /// The organization every call names as its target.
     pub(crate) fn organization(&self) -> &fleet_identity_protocol::OrganizationId {
         self.url.organization()

@@ -37,7 +37,7 @@ mod native_shell {
     };
 
     #[test]
-    fn list_before_mount_and_close_on_relay_eof() {
+    fn list_before_mount_and_keep_the_draft_on_relay_eof() {
         exercise_shell(false);
     }
     #[test]
@@ -179,6 +179,70 @@ mod native_shell {
         server.join().unwrap();
     }
 
+    #[test]
+    fn enter_on_an_empty_mac_asks_once_and_recovers_the_draft_after_an_unknown_start() {
+        let app = App::headless(Default::default()).unwrap();
+        let (ui, relay) = UnixStream::pair().unwrap();
+        let server = std::thread::spawn(move || relay_server::serve_empty(relay));
+        let finished = Rc::new(Cell::new(false));
+        let seen = finished.clone();
+        let result = run_with_stream(
+            app,
+            ui,
+            CliOptions {
+                machine: None,
+                session: None,
+                workspace: None,
+            },
+            Arc::new(ManualLinkClock::new()),
+            None,
+            |tui| {
+                let mut phase = 0;
+                tui.app.on_headless_frame(move |cx, frame| {
+                    let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
+                    let keys: &[&str] = match phase {
+                        0 if screen.contains("No sessions") => &["escape"],
+                        1 if !screen.contains("No sessions") => &["d", "r", "a", "f", "t"],
+                        2 if screen.contains("draft") => &["enter"],
+                        3 if screen.contains("Workspace") && screen.contains(WORKSPACE) => {
+                            &["enter"]
+                        }
+                        4 if screen.contains("Folder") && screen.contains("/demo") => &["enter"],
+                        5 if screen.contains("Press Enter") && screen.contains("draft") => {
+                            &["enter"]
+                        }
+                        6 if screen.contains("Only an owner") && screen.contains("draft") => {
+                            seen.set(true);
+                            cx.quit();
+                            return;
+                        }
+                        _ => return,
+                    };
+                    eprintln!("observed home frame {phase}");
+                    phase += 1;
+                    cx.app().defer(move |cx| {
+                        for key in keys {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                        }
+                    });
+                });
+                let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| {
+                    let frame = cx.app().capture().unwrap();
+                    for row in 0..frame.height {
+                        eprintln!("{}", frame.row(row));
+                    }
+                    cx.quit();
+                });
+            },
+        );
+        assert_eq!(result, Ok(()));
+        let attempts = server.join().unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0], attempts[1]);
+        assert!(finished.get());
+    }
+
     fn exercise_shell(error: bool) {
         let app = App::headless(Default::default()).unwrap();
         let (ui, relay) = UnixStream::pair().unwrap();
@@ -211,8 +275,9 @@ mod native_shell {
                 (true, 0)
                     if screen.contains("Sessions unavailable") && screen.contains("Refresh") =>
                 {
-                    &[]
+                    &["escape"]
                 }
+                (true, 1) if !screen.contains("Sessions unavailable") => &["d", "r", "a", "f", "t"],
                 (false, 0)
                     if screen.contains("Partial list")
                         && screen.contains("Native test")
@@ -287,14 +352,27 @@ mod native_shell {
                             .scroll_anchor(&tui, relay_server::SESSION)
                             .is_none()
                     );
-                    &[]
+                    &["d", "r", "a", "f", "t"]
+                }
+                (true, 2) | (false, 14) if screen.contains("draft") => &[],
+                (true, 3) | (false, 15)
+                    if screen.contains("Connection lost at")
+                        && screen.contains("What you see is from then.")
+                        && screen.contains("Close this window and open it again.") =>
+                {
+                    assert!(screen.contains("draft"));
+                    assert!(!screen.contains("Trying again"));
+                    assert!(!screen.contains("Refresh · Reconnect"));
+                    assert!(error || screen.contains("Native transcript"));
+                    observed.set(true);
+                    cx.quit();
+                    return;
                 }
                 _ => return,
             };
             eprintln!("observed native frame {phase}");
             phase += 1;
             if keys.is_empty() {
-                observed.set(true);
                 end.shutdown(Shutdown::Both).unwrap();
             } else {
                 cx.app().defer(move |cx| {
@@ -347,9 +425,9 @@ mod native_shell {
         );
         assert!(
             !timed_out.get(),
-            "shell hung until watchdog timeout instead of quitting promptly on FD 3 EOF"
+            "shell failed to preserve the draft and explain the closed relay before the watchdog"
         );
-        assert_eq!(result, Err(StartupError::Relay));
+        assert_eq!(result, Ok(()));
         assert!(seen.get());
         assert!(
             !retained

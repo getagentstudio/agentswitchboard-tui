@@ -84,6 +84,8 @@ fn newer_session_list_preserves_partial_and_filter_status() {
         });
     }
     let reply = Ok(SessionListReply {
+        machines: None,
+        workspaces: None,
         sessions: vec![],
         partial: true,
         workspace_filter_applied: Some(false),

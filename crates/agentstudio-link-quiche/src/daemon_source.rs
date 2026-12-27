@@ -57,6 +57,16 @@ pub struct FollowKey {
 
 /// The source behind the daemon link.
 pub trait ScriptedSource: Send + 'static {
+    fn start_options_on(
+        &mut self,
+        _read: ReadKey,
+        _arguments: &agentstudio_link_wire::RouterCallArguments,
+        _ticket: Option<&WorkspaceTicketBytes>,
+    ) -> SourcePage {
+        SourcePage::ending(PageEnd::Refused {
+            reason: agentstudio_link_wire::PageRefusalReason::NotAdmitted,
+        })
+    }
     fn link_version(&mut self, _link: LinkSerial, _version: agentstudio_link_wire::WireVersion) {}
     /// Starts (and here completes) one Router read for a page-kind request.
     fn read_page(&mut self, request: &PageRequest) -> SourcePage;

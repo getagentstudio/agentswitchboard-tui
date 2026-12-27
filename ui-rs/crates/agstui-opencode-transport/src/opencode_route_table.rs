@@ -45,8 +45,9 @@ pub(crate) enum Route<'a> {
     SessionMetadata(&'a str),
     View(&'a str),
     Messages(MessageRoute<'a>),
-    SwitchAgent,
-    SwitchModel,
+    SwitchAgent(&'a str),
+    SwitchModel(&'a str),
+    Command(&'a str),
     Prompt(&'a str),
     Inbox(&'a str),
     Action(&'a str, ActionRoute<'a>),
@@ -151,12 +152,13 @@ pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
         ("POST", ["", "api", "session", id, "view"]) => Route::View(id),
         ("POST", ["", "api", "session", id, "revert", "stage" | "commit"])
         | ("DELETE", ["", "api", "session", id, "revert"]) => Route::Action(id, Action::Rewind),
-        ("POST", ["", "api", "session", _, "agent"]) => Route::SwitchAgent,
-        ("POST", ["", "api", "session", _, "model"]) => Route::SwitchModel,
+        ("POST", ["", "api", "session", id, "agent"]) => Route::SwitchAgent(id),
+        ("POST", ["", "api", "session", id, "model"]) => Route::SwitchModel(id),
+        ("POST", ["", "api", "session", id, "command"]) => Route::Command(id),
         ("POST", ["", "api", "session", id, "prompt"]) => Route::Prompt(id),
         ("POST", ["", "api", "session", _, "abort" | "interrupt"]) => Route::Static(json_response(
             409,
-            json!({"_tag":"NamedTurnRequired","message":"Use Switchboard interrupt to stop a named turn","error":"Use Switchboard interrupt to stop a named turn"}),
+            json!({"message":"Use Switchboard interrupt to stop a named turn","error":"Use Switchboard interrupt to stop a named turn"}),
         )),
         ("POST", ["", "api", "session", session, "form", request, "reply"]) => {
             Route::FormAnswer { session, request }

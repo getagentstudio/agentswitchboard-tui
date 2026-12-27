@@ -98,6 +98,38 @@ async fn removing_a_live_binding_ends_the_active_follow_as_not_admitted() {
     remember_page_history(&bridge.places, key.link, &key.session, PAGE_REPLY);
     bridge.follow_in_workspace(&key, EventNumber(0), Some(&ticket), Some(admitted));
     let task = bridge.follows.remove(&key).unwrap();
+    let (mut probe, _) = router.accept().await.unwrap();
+    let mut buf = Vec::new();
+    while !buf.ends_with(b"\r\n\r\n") {
+        buf.push(probe.read_u8().await.unwrap());
+    }
+    let n = String::from_utf8(buf)
+        .unwrap()
+        .to_lowercase()
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let mut body = vec![0; n];
+    probe.read_exact(&mut body).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["method"],
+        "tools/list"
+    );
+    let listing =
+        br#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"session_capabilities"}]}}"#;
+    probe
+        .write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                listing.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    probe.write_all(listing).await.unwrap();
     let (mut stream, _) = router.accept().await.unwrap();
     let mut headers = Vec::new();
     while !headers.ends_with(b"\r\n\r\n") {
@@ -239,6 +271,12 @@ async fn page_router() -> (RouterHttpClient, mpsc::UnboundedReceiver<(Method, St
                         .to_owned();
                     let method = request.method().clone();
                     let bytes = request.into_body().collect().await.unwrap().to_bytes();
+                    if method == Method::POST
+                        && serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["method"]
+                            == "tools/list"
+                    {
+                        return Ok::<_,Infallible>(Response::new(Full::new(Bytes::from_static(br#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"session_capabilities"}]}}"#))));
+                    }
                     sent.send((method.clone(), reader)).unwrap();
                     let response = if method == Method::DELETE {
                         Response::builder()

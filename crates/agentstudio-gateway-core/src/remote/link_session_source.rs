@@ -320,6 +320,13 @@ fn newest_page_items(max_events: usize) -> u32 {
 }
 
 impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
+    fn reachable(
+        &self,
+        endpoint: &agentstudio_gateway_contract::session_contract::EndpointRef,
+    ) -> bool {
+        let _ = endpoint;
+        lock(&self.routes).serving == LinkServing::Serving
+    }
     fn client_tools_available(&self) -> bool {
         true
     }

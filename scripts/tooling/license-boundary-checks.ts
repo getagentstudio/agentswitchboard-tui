@@ -26,7 +26,7 @@ export function checkCanonicalApacheLicense(root: string) {
 
 export const reviewedCollaborationRepoPrefix =
   "git+https://github.com/agentswitchboard/agent-collaboration";
-export const reviewedCollaborationRevision = "dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e";
+export const reviewedCollaborationRevision = "02655d9ab55c6d1cb317c4f70dda9aa259f800c2";
 export const reviewedCollaborationLicense = "MIT OR Apache-2.0";
 
 export interface ResolvedCollaborationPackage {

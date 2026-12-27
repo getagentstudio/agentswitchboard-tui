@@ -468,7 +468,7 @@ async fn dispatch<Source: SessionSource + 'static>(
                 .any(|item| item.trim() == "text/event-stream")
         });
     let outcome = service
-        .dispatch_tool_call(
+        .dispatch_with_directory(
             GatewayToolCall {
                 id,
                 tool_name: params.name,
@@ -477,6 +477,10 @@ async fn dispatch<Source: SessionSource + 'static>(
                 accepts_event_stream,
             },
             cancellation,
+            parts
+                .headers
+                .get(agentstudio_gateway_contract::session_list_wire::DIRECTORY_HEADER)
+                .is_some_and(|v| v == "1"),
         )
         .await;
     if matches!(outcome, GatewayCallOutcome::Observation(_)) {

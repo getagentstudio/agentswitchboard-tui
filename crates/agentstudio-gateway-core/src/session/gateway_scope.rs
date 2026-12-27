@@ -126,6 +126,27 @@ impl GatewayScope {
         mut reply: SessionListReply,
         workspace: Option<&str>,
     ) -> SessionListReply {
+        if matches!(self, Self::Single(_)) {
+            reply.machines = None;
+            reply.workspaces = None;
+        }
+        if let Some(machines) = &mut reply.machines {
+            machines.retain_mut(|machine| {
+                machine.endpoints.retain(|ep| {
+                    self.allows_endpoint(ep)
+                        && self
+                            .machine_for_endpoint(ep)
+                            .is_none_or(|id| id.to_string() == machine.machine_id)
+                });
+                !machine.endpoints.is_empty()
+            });
+            if machines.is_empty() {
+                reply.workspaces = None;
+            }
+        }
+        if let Some(workspaces) = &mut reply.workspaces {
+            workspaces.retain(|w| workspace.is_none_or(|id| w.workspace_id == id));
+        }
         let source_empty = reply.sessions.is_empty();
         let source_has_workspace_ids = reply.sessions.iter().any(|row| row.workspace_id.is_some());
         reply.sessions.retain(|row| {
@@ -178,6 +199,9 @@ pub trait SessionEndpointResolver: Send + Sync + 'static {
     /// Static and legacy lists carry no authoritative harness.
     fn endpoint_for_session_id(&self, id: &str) -> Option<EndpointRef>;
 
+    fn directory(&self, _local: &MachineId) -> Vec<(MachineId, Vec<EndpointRef>)> {
+        Vec::new()
+    }
     /// Whether a multi-machine list keeps this machine's sessions. A resolver that never
     /// says so keeps none.
     fn serves_machine(&self, _machine_id: &MachineId) -> bool {
@@ -230,6 +254,38 @@ impl SessionEndpointResolver for SessionRoutes {
         }
     }
 
+    fn directory(&self, local: &MachineId) -> Vec<(MachineId, Vec<EndpointRef>)> {
+        match &self.scope {
+            GatewayScope::Single(_) => vec![],
+            GatewayScope::Endpoint(ep) => vec![(local.clone(), vec![ep.clone()])],
+            GatewayScope::Machine {
+                service_id,
+                endpoints,
+            } => vec![(
+                local.clone(),
+                endpoints
+                    .iter()
+                    .map(|endpoint_id| EndpointRef {
+                        service_id: service_id.clone(),
+                        endpoint_id: endpoint_id.clone(),
+                    })
+                    .collect(),
+            )],
+            GatewayScope::MultiMachine { machines } => machines
+                .iter()
+                .map(|(id, machine)| {
+                    (
+                        id.clone(),
+                        machine
+                            .endpoints
+                            .iter()
+                            .map(|ep| machine.endpoint(ep))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        }
+    }
     fn serves_machine(&self, machine_id: &MachineId) -> bool {
         matches!(&self.scope, GatewayScope::MultiMachine { machines } if machines.contains_key(machine_id))
     }

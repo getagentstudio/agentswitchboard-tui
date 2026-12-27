@@ -10,9 +10,7 @@ use crate::session::{
 use agentstudio_gateway_contract::{
     local_gateway_wire::EnvelopeCode,
     session_commands_ext_wire::{
-        SessionCapabilitiesArguments, SessionCapabilitiesReply, SessionCreateArguments,
-        SessionCreateRefusalReason, SessionCreateReply, SessionFsFindArguments, SessionFsFindReply,
-        SessionFsRefusalReason,
+        SessionCreateArguments, SessionCreateRefusalReason, SessionCreateReply,
     },
 };
 use tokio_util::sync::CancellationToken;
@@ -64,7 +62,6 @@ pub(super) async fn answer_workspace_tool(
     arguments: &str,
     scope: &GatewayScope,
     source: Option<&dyn SessionWorkspaceExtSource>,
-    structured_staging: bool,
     context: super::DispatchContext<'_>,
     cancellation: CancellationToken,
 ) -> GatewayCallOutcome {
@@ -108,69 +105,6 @@ pub(super) async fn answer_workspace_tool(
             } else {
                 SessionCreateReply::Refused {
                     reason: SessionCreateRefusalReason::CapabilityUnavailable,
-                    detail: UNAVAILABLE.into(),
-                }
-            };
-            encode_tool_response(id, reply, false)
-        }
-        "session_capabilities" => {
-            let Ok(args) = serde_json::from_str::<SessionCapabilitiesArguments>(arguments) else {
-                return refusal(EnvelopeCode::InvalidFrame);
-            };
-            if !args.target.is_valid() || !scope.allows(&args.target) {
-                return refusal(EnvelopeCode::ScopeDenied);
-            }
-            context.record("session_capabilities", String::new());
-            let mut reply = match source {
-                Some(source) => source.capabilities(args, cancellation).await,
-                None => SessionCapabilitiesReply::Unavailable {
-                    reason: UNAVAILABLE.into(),
-                },
-            };
-            if let SessionCapabilitiesReply::Ready { capabilities } = &mut reply {
-                capabilities.supports_structured_staging = structured_staging;
-                if matches!(scope, GatewayScope::Single(_))
-                    || !capabilities.supports_create
-                    || capabilities
-                        .create_target
-                        .as_ref()
-                        .is_none_or(|t| !scope.allows_endpoint(&t.endpoint))
-                {
-                    capabilities.supports_create = false;
-                    capabilities.create_target = None;
-                }
-            }
-            encode_tool_response(id, reply, false)
-        }
-        "session_fs_find" => {
-            let Ok(args) = serde_json::from_str::<SessionFsFindArguments>(arguments) else {
-                return refusal(EnvelopeCode::InvalidFrame);
-            };
-            if !args.target.is_valid() || !scope.allows(&args.target) {
-                return refusal(EnvelopeCode::ScopeDenied);
-            }
-            let limit = args.limit;
-            let reply = if !(1..=100).contains(&limit)
-                || args.query.len() > 256
-                || args.query.contains('\0')
-            {
-                SessionFsFindReply::Refused {
-                    reason: SessionFsRefusalReason::InvalidArguments,
-                    detail: "Invalid file search".into(),
-                }
-            } else if let Some(source) = source {
-                context.record("session_fs_find", String::new());
-                let reply = source.fs_find(args, cancellation).await;
-                if let SessionFsFindReply::Ready { entries, .. } = &reply
-                    && (entries.len() > limit as usize
-                        || entries.iter().any(|entry| !relative_entry(&entry.path)))
-                {
-                    return refusal(EnvelopeCode::ProtocolError);
-                }
-                reply
-            } else {
-                SessionFsFindReply::Refused {
-                    reason: SessionFsRefusalReason::CapabilityUnavailable,
                     detail: UNAVAILABLE.into(),
                 }
             };

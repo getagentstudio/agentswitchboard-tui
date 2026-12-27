@@ -108,3 +108,31 @@ async fn opening_and_follow_use_authorized_queue_cuts_and_ignore_redacted_steps(
             .any(|command| matches!(command, GatewayCommand::RequestPage(_)))
     );
 }
+
+#[tokio::test]
+async fn start_options_need_no_session_even_for_the_first_page() {
+    use crate::remote::link_session_addresses::FixedLinkSessions;
+    use agentstudio_gateway_contract::session_commands_ext_wire::ClientTool;
+    use tokio::sync::mpsc;
+    let (sent, mut commands) = mpsc::unbounded_channel();
+    let source = LinkSessionSource::<crate::ports::task_spawner::tests::TestSpawner>::new(
+        Arc::new(move |cmd| {
+            let _ = sent.send(cmd);
+        }),
+        stream::pending(),
+        Arc::new(FixedLinkSessions::default()),
+    );
+    let call = ClientTool::SessionStartOptions {
+        endpoint: target().endpoint,
+        workspace_id: "01938a3e-7c2d-7a11-8b22-334455667741".into(),
+    };
+    let mut pending = std::pin::pin!(source.client_tool(call, CancellationToken::new()));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    let GatewayCommand::RequestStartOptions { arguments, .. } = commands.try_recv().unwrap() else {
+        panic!("no session should be requested")
+    };
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(arguments.as_bytes()).unwrap(),
+        serde_json::json!({"workspaceId":"01938a3e-7c2d-7a11-8b22-334455667741"})
+    );
+}

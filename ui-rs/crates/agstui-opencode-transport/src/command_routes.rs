@@ -26,7 +26,8 @@ struct Prompt {
     #[serde(default)]
     agents: Vec<Value>,
     #[serde(default)]
-    skills: Vec<Value>,
+    skills: Vec<crate::skill_prompt::SkillInput>,
+    name: Option<String>,
 }
 fn recorded(result: &SessionCommandResult) -> bool {
     if !matches!(result.outcome, SessionCommandOutcome::OnRecord { .. }) {
@@ -134,7 +135,7 @@ impl SwitchboardTransport {
                 return Err(refusal(403, "attachment revoked"));
             }
             let (event, success) = if let Some(wire) = body {
-                let prompt: Prompt =
+                let mut prompt: Prompt =
                     serde_json::from_slice(wire).map_err(|_| refusal(400, "invalid prompt"))?;
                 if let Some(file) = prompt.files.first() {
                     let reason = file
@@ -143,10 +144,19 @@ impl SwitchboardTransport {
                         .map_or_else(|| words::FILE_TYPE.to_owned(), words::refused_file);
                     return Err(json_response(400, json!({"error":reason,"message":reason})));
                 }
-                if prompt.text.trim().is_empty()
-                    || !prompt.agents.is_empty()
-                    || !prompt.skills.is_empty()
-                {
+                prompt.text = crate::skill_prompt::prompt_text(
+                    prompt.text,
+                    prompt.name.as_deref(),
+                    &prompt.skills,
+                    state
+                        .selection
+                        .current
+                        .as_ref()
+                        .filter(|(session, _)| session == &target)
+                        .map(|(_, caps)| caps),
+                )
+                .map_err(crate::client_catalog::denied)?;
+                if prompt.text.trim().is_empty() || !prompt.agents.is_empty() {
                     return Err(refusal(400, "expected text prompt"));
                 }
                 let delivery = prompt.delivery.as_deref().unwrap_or("steer");
@@ -216,6 +226,14 @@ impl SwitchboardTransport {
         let accepted = recorded(&result);
         if !accepted {
             let reason = match result.outcome {
+                SessionCommandOutcome::NotTaken { reason } => words::not_taken(
+                    reason,
+                    self.listed(id)
+                        .ok()
+                        .and_then(|(_, s)| s.machine_label)
+                        .as_deref()
+                        .unwrap_or("this Mac"),
+                ),
                 SessionCommandOutcome::Unknown { .. }
                 | SessionCommandOutcome::CannotTellYet
                 | SessionCommandOutcome::Unreachable => words::UNKNOWN_OUTCOME.into(),
@@ -224,7 +242,7 @@ impl SwitchboardTransport {
                     .as_ref()
                     .and_then(|r| r.pointer("/ending/reason")?.as_str())
                     .map(words::refusal)
-                    .unwrap_or_else(|| "command not confirmed".to_owned()),
+                    .unwrap_or_else(|| words::UNKNOWN_OUTCOME.to_owned()),
             };
             return Err(json_response(409, json!({"error":reason,"message":reason})));
         }

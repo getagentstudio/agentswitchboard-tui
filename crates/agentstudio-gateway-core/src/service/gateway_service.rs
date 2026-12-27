@@ -117,6 +117,14 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
         call: GatewayToolCall,
         cancellation: CancellationToken,
     ) -> GatewayCallOutcome {
+        self.dispatch_with_directory(call, cancellation, true).await
+    }
+    pub async fn dispatch_with_directory(
+        &self,
+        call: GatewayToolCall,
+        cancellation: CancellationToken,
+        directory: bool,
+    ) -> GatewayCallOutcome {
         let cancel_on_drop = cancellation.clone().drop_guard();
         let GatewayToolCall {
             id,
@@ -136,6 +144,7 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
             return refusal(EnvelopeCode::FrameTooLarge);
         }
         let context = DispatchContext {
+            directory,
             id: id.clone(),
             diagnostics: self.diagnostics.as_ref(),
         };
@@ -216,16 +225,19 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
             "session_search" => {
                 answer_search(raw_arguments.get(), scope, pages, context, cancellation).await
             }
-            tool @ ("session_start_options"
+            tool @ ("session_capabilities"
+            | "session_start_options"
             | "session_settings_change"
             | "session_files_find"
             | "session_attachment_begin"
             | "session_attachment_append"
             | "session_attachment_cancel"
             | "session_attachment_finalize") => {
+                context.record(tool, String::new());
                 super::client_dispatch::dispatch(
                     source,
                     scope,
+                    workspace_ext,
                     id,
                     tool,
                     raw_arguments.get(),
@@ -233,24 +245,12 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
                 )
                 .await
             }
-            "session_capabilities" if source.client_tools_available() => {
-                super::client_dispatch::dispatch(
-                    source,
-                    scope,
-                    id,
-                    "session_capabilities",
-                    raw_arguments.get(),
-                    cancellation,
-                )
-                .await
-            }
-            tool @ ("session_create" | "session_capabilities" | "session_fs_find") => {
+            tool @ "session_create" => {
                 answer_workspace_tool(
                     tool,
                     raw_arguments.get(),
                     scope,
                     workspace_ext,
-                    source.supports_structured_staging(),
                     context,
                     cancellation,
                 )

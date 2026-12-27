@@ -146,7 +146,7 @@ pub(crate) fn run_shell(
     clock: Arc<dyn LinkClock>,
     route: Route,
     resume: ResumeReport,
-    guard: &ShutdownGuard,
+    _guard: &ShutdownGuard,
     mounted: impl FnOnce(&Rc<Tui>),
 ) -> Result<(), StartupError> {
     let handle = desktop_actions::bind(app, transport.clone());
@@ -156,6 +156,42 @@ pub(crate) fn run_shell(
         let tui = mount_switchboard_shell(app, transport.clone(), route)?;
         // Before the terminal starts: OpenTUI sends the kept report once it has the terminal.
         resume.sync(app, &tui.route());
+        let owner = tui.weak();
+        let ids = transport.clone();
+        let _copy = tui.keymap.keymap().register_layer(
+            Layer::new().priority(2).command(
+                opentui::keymap::Command::new("session.copy.id", move |_| {
+                    if let Some(tui) = owner.upgrade()
+                        && let Route::Session { id } = &*tui.route()
+                        && let Some(real) = ids.real_id(id.as_str())
+                    {
+                        tui.app.copy_to_clipboard(&real);
+                        tui.dialogs.clear();
+                    }
+                })
+                .title("Copy session ID"),
+            ),
+        );
+        let window = tui.weak();
+        let start = transport.clone();
+        let _choose_before_submit = tui.keymap.keymap().register_layer(
+            Layer::new()
+                .priority(2)
+                .enabled(Condition::when(move || {
+                    window.upgrade().is_some_and(|ui| {
+                        matches!(&*ui.route(), Route::Home)
+                            && !ui.dialogs.is_open()
+                            && ui.keymap.mode() == "base"
+                            && ui.textarea.borrow().as_ref().is_some_and(|area| {
+                                ui.app.focused().is_some_and(|focus| focus.is(area))
+                                    && !area.text().trim().is_empty()
+                                    && area.text() != "/folder"
+                            })
+                            && start.needs_workspace()
+                    })
+                }))
+                .binding(Binding::new("enter").cmd("switchboard.start.choose")),
+        );
         let _form_navigation = bind_form_navigation(&tui);
         let _bare_side_chat = bind_bare_side_chat(&tui);
         let _route = desktop_actions::watch_session_route(
@@ -174,11 +210,7 @@ pub(crate) fn run_shell(
             });
         }
         mounted(&tui);
-        let result = if guard.disconnected() {
-            Err(StartupError::Relay)
-        } else {
-            app.clone().run().map_err(|_| StartupError::TerminalSetup)
-        };
+        let result = app.clone().run().map_err(|_| StartupError::TerminalSetup);
         tui.plugins.deactivate_all();
         result
     })

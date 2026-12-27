@@ -49,6 +49,7 @@ pub(crate) const TAG_FOLLOW_PIECE: u8 = 16;
 pub(crate) const TAG_COMMAND_CALL: u8 = 17;
 pub(crate) const TAG_COMMAND_PIECE: u8 = 18;
 pub(crate) const TAG_COMMAND_REPLY: u8 = 19;
+pub(crate) const TAG_START_OPTIONS: u8 = 20;
 
 /// The wire code of each Router read tool; `wire_frame_decoder` reads it back.
 pub(crate) fn router_tool_code(tool: RouterReadTool) -> u8 {
@@ -183,6 +184,14 @@ fn encode_message<'message>(
                 StreamRefusal::TicketRequired => 4,
                 StreamRefusal::IdentityNotCurrent => 5,
             });
+        }
+        LinkMessage::StartOptions {
+            request_id,
+            arguments,
+        } => {
+            envelope.put_u8(TAG_START_OPTIONS);
+            envelope.put_u64(request_id.0);
+            return Ok(Some(arguments.as_bytes()));
         }
         LinkMessage::PageRequest(request) => {
             envelope.put_u8(TAG_PAGE_REQUEST);

@@ -276,6 +276,8 @@ pub fn lists(timeout: bool, filtered: bool) -> VecDeque<Step> {
             E::SessionListAnswered {
                 generation: 2,
                 reply: Ok(SessionListReply {
+                    machines: None,
+                    workspaces: None,
                     sessions: vec![],
                     partial: true,
                     workspace_filter_applied: Some(filtered),

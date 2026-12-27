@@ -3,6 +3,7 @@ use crate::clock_tracker::TrackedClock;
 use crate::session::session_source::{
     SessionSource, SourcePageOutcome, SourcePageRequest, SourcePageSelector,
 };
+use agentstudio_gateway_contract::session_commands_ext_wire::SessionCreateAccess;
 use agentstudio_gateway_contract::session_contract::InspectArguments;
 
 fn create_args() -> SessionCreateArguments {
@@ -86,45 +87,34 @@ async fn picker_sessions_have_distinct_create_targets_and_file_search_is_bounded
             session_id: row.session_id,
             ..fixture_target()
         };
-        let reply = ext
-            .capabilities(
-                SessionCapabilitiesArguments {
-                    target: target.clone(),
-                },
-                CancellationToken::new(),
-            )
-            .await;
-        let SessionCapabilitiesReply::Ready { capabilities } = reply else {
-            panic!("missing fixture catalog")
-        };
-        let create = capabilities.create_target.unwrap();
-        assert_eq!(create.default_access, SessionCreateAccess::WriteRestricted);
-        assert_eq!(create.workspace_id, row.workspace_id);
-        assert_eq!(capabilities.remote_working_directory, "/workspace/demo");
+        let capabilities = ext.catalog(&target).unwrap();
         assert_eq!(
-            capabilities.size_bounds.unwrap().max_attachment_bytes,
-            3_000_000
+            capabilities.working_directory.as_deref(),
+            Some("/workspace/demo")
         );
+        assert_eq!(capabilities.attachments.max_bytes, 3000000);
+        let options = ext
+            .answer_client(ClientTool::SessionStartOptions {
+                workspace_id: row.workspace_id.unwrap(),
+                endpoint: target.endpoint.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            options["agents"][0]["endpoint"],
+            serde_json::json!(target.endpoint)
+        );
+        assert_eq!(options["folders"][0], ROOT);
         let files = ext
-            .fs_find(
-                SessionFsFindArguments {
-                    target,
-                    query: "src/".into(),
-                    limit: 1,
-                    entry_type: Some(SessionFsEntryType::File),
-                },
-                CancellationToken::new(),
-            )
-            .await;
+            .answer_client(ClientTool::SessionFilesFind {
+                target,
+                query: "src/".into(),
+                kind: client::FileFilter::File,
+                limit: 1,
+            })
+            .unwrap();
         assert_eq!(
             files,
-            SessionFsFindReply::Ready {
-                entries: vec![SessionFsEntry {
-                    path: "src/main.rs".into(),
-                    entry_type: SessionFsEntryType::File
-                }],
-                truncated: true
-            }
+            serde_json::json!({"entries":[{"path":"src/main.rs","kind":"file"}],"truncated":true})
         );
     }
 }

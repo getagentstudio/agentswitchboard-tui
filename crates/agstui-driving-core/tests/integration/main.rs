@@ -59,6 +59,8 @@ impl GatewayBackendPort for DelayedBackend {
         _args: SessionListArguments,
     ) -> BoxFuture<'_, Result<SessionListReply, BackendError>> {
         self.respond(SessionListReply {
+            machines: None,
+            workspaces: None,
             sessions: vec![],
             partial: true,
             workspace_filter_applied: Some(true),
@@ -217,6 +219,8 @@ fn twenty_second_refresh_completes_but_a_stall_expires_at_twenty_five() {
             assert_eq!(
                 at_boundary(&clock, call, *budget, 20),
                 Poll::Ready(Ok(SessionListReply {
+                    machines: None,
+                    workspaces: None,
                     sessions: vec![],
                     partial: true,
                     workspace_filter_applied: Some(true)

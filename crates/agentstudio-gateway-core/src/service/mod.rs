@@ -21,6 +21,7 @@ pub enum GatewayCallOutcome {
 }
 struct DispatchContext<'a> {
     pub id: RequestId,
+    pub directory: bool,
     pub diagnostics: &'a dyn DiagnosticSink,
 }
 impl DispatchContext<'_> {

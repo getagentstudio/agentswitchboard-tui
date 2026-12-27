@@ -71,17 +71,20 @@ impl Fd3GatewayBackend {
         {
             return Err(transport("gateway request too large"));
         }
+        let mut headers = vec![
+            (VERSION_HEADER, WIRE_VERSION),
+            ("content-type", "application/json"),
+            ("accept", accept),
+        ];
+        if name == "session_list" {
+            headers.push((
+                agentstudio_gateway_contract::session_list_wire::DIRECTORY_HEADER,
+                "1",
+            ));
+        }
         let response = self
             .http
-            .send(
-                Method::Post,
-                &[
-                    (VERSION_HEADER, WIRE_VERSION),
-                    ("content-type", "application/json"),
-                    ("accept", accept),
-                ],
-                &wire,
-            )
+            .send(Method::Post, &headers, &wire)
             .await
             .map_err(transport)?;
         if response.status != 200 || response.content_type != accept {
@@ -244,11 +247,46 @@ impl GatewayBackendPort for Fd3GatewayBackend {
     ) -> BoxFuture<'_, Result<SessionCreateReply, BackendError>> {
         Box::pin(async move { self.call("session_create", args).await })
     }
+    fn client_tool(
+        &self,
+        tool: agentstudio_gateway_contract::session_commands_ext_wire::ClientTool,
+    ) -> BoxFuture<'_, Result<Value, BackendError>> {
+        Box::pin(async move {
+            let call = serde_json::to_value(tool).map_err(transport)?;
+            let name = call
+                .get("tool")
+                .and_then(Value::as_str)
+                .ok_or_else(|| transport("missing tool"))?;
+            let arguments = call
+                .get("arguments")
+                .ok_or_else(|| transport("missing arguments"))?;
+            self.call(name, arguments).await
+        })
+    }
     fn session_capabilities(
         &self,
         args: SessionCapabilitiesArguments,
     ) -> BoxFuture<'_, Result<SessionCapabilitiesReply, BackendError>> {
-        Box::pin(async move { self.call("session_capabilities", args).await })
+        Box::pin(async move {
+            use agentstudio_gateway_contract::session_commands_ext_wire::{Routed, client};
+            let reply: Routed<client::CapabilitiesResponse> =
+                self.call("session_capabilities", args).await?;
+            Ok(match reply {
+                Routed::Reply(client::ClientReply::Answer(caps)) => {
+                    SessionCapabilitiesReply::Ready {
+                        capabilities: Box::new(caps),
+                    }
+                }
+                Routed::Reply(client::ClientReply::End(_)) => {
+                    SessionCapabilitiesReply::Unavailable {
+                        reason: "offline".into(),
+                    }
+                }
+                Routed::Older(_) => SessionCapabilitiesReply::Unavailable {
+                    reason: "olderRouter".into(),
+                },
+            })
+        })
     }
     fn observe(
         &self,

@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 pub(super) async fn dispatch(
     source: &impl SessionSource,
     scope: &GatewayScope,
+    extension: Option<&dyn crate::session::session_workspace_ext::SessionWorkspaceExtSource>,
     id: RequestId,
     name: &str,
     arguments: &str,
@@ -88,7 +89,14 @@ pub(super) async fn dispatch(
         Tool::SessionFilesFind { limit, .. } => Some(*limit),
         _ => None,
     };
-    match source.client_tool(tool, cancel).await {
+    let result = if source.client_tools_available() {
+        source.client_tool(tool, cancel).await
+    } else if let Some(ext) = extension {
+        ext.client_tool(tool, cancel).await
+    } else {
+        Err(crate::session::session_source::SessionSourceError::Unavailable)
+    };
+    match result {
         Ok(reply) => {
             if let Some(limit) = limit
                 && let Some(entries) = reply.get("entries").and_then(serde_json::Value::as_array)

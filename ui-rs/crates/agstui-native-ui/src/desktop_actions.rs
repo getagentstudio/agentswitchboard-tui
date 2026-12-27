@@ -21,6 +21,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 struct Dispatch(RefCell<Option<PluginAction>>);
 struct Refresh;
+struct DismissNotice;
 
 /// The one search on its way to the gateway. A newer one takes its place.
 #[derive(Default)]
@@ -43,6 +44,11 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
     }));
     let proxy = app.proxy();
     let timer = transport.clone();
+    let sent = app.proxy();
+    transport.set_before_action(Arc::new(move || {
+        let _ = sent.send(DismissNotice);
+    }));
+    let acted = app.proxy();
     PluginHandle::new(
         SwitchboardPluginState::from_transport(
             transport,
@@ -51,8 +57,17 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                     ScreenSnapshot::from_filtered_core(core, transport.list_arguments(), None)
                 });
                 transport.with_projection(|projection| screen.apply_projection(projection));
+                let lost_at_ms = transport
+                    .lost_at_ms()
+                    .and_then(|ms| opencode_util::time::Zone::Local.at(i64::try_from(ms).ok()?))
+                    .map(|civil| u64::from(civil.hour * 60 + civil.minute) * 60_000);
+                if transport.relay_is_closed() {
+                    screen.closed_relay_at_ms = lost_at_ms;
+                }
                 if let Some(active) = screen.active.as_mut() {
-                    active.lost_at_ms = transport.lost_at_ms();
+                    active.relay_closed = screen.closed_relay_at_ms.is_some();
+                    active.catalog_notice = transport.catalog_notice();
+                    active.lost_at_ms = lost_at_ms;
                 }
                 screen
             },
@@ -60,7 +75,10 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                 let _ = proxy.send(Dispatch(RefCell::new(Some(action))));
             },
         )
-        .with_clock(move || timer.monotonic_ms()),
+        .with_clock(move || timer.monotonic_ms())
+        .with_action_hook(move || {
+            let _ = acted.send(DismissNotice);
+        }),
     )
 }
 
@@ -73,17 +91,49 @@ pub(crate) fn watch_session_route(
     resume: Rc<ResumeReport>,
 ) -> Disposer {
     let dismiss = tui.weak();
-    tui.app.on_key_capture(move |_, _| {
+    tui.app.on_message(move |_, _: &DismissNotice| {
         if let Some(tui) = dismiss.upgrade() {
             tui.toasts.dismiss();
         }
     });
+    // The store can remove an optimistic tab before OpenCode's submit
+    // failure saves its draft. In that order Home is already mounted.
+    let home = tui.weak();
+    tui.app.on_layout_changed(move |cx, _, _| {
+        let Some(tui) = home.upgrade() else { return };
+        if tui.toasts.current().is_none() {
+            return;
+        }
+        tui.toasts.pause();
+        if !matches!(&*tui.route(), Route::Home) {
+            return;
+        }
+        let window = tui.weak();
+        cx.app().defer(move |_| {
+            let Some(tui) = window.upgrade() else { return };
+            let empty = tui
+                .textarea
+                .borrow()
+                .as_ref()
+                .is_some_and(|area| area.text().is_empty());
+            if empty
+                && matches!(&*tui.route(), Route::Home)
+                && let Some(draft) = tui.prompt.drafts.take(None)
+            {
+                // Remount through the public route so OpenCode restores the
+                // full entry, including its cursor and mention metadata.
+                tui.prompt.drafts.save(None, draft);
+                tui.navigate(Route::Home);
+            }
+        });
+    });
+    let was_open = std::cell::Cell::new(false);
     let previous = RefCell::new(tui.route());
     let weak = tui.weak();
     tui.keymap.keymap().on_state(move || {
         let Some(tui) = weak.upgrade() else { return };
         let route = tui.route();
-        if tui.dialogs.is_open() {
+        if !was_open.replace(tui.dialogs.is_open()) && tui.dialogs.is_open() {
             tui.toasts.dismiss();
         }
         if (*previous.borrow() != route
@@ -103,8 +153,15 @@ pub(crate) fn watch_session_route(
         previous.replace(route.clone());
         resume.sync(&tui.app, &route);
         let Route::Session { id } = &*route else {
+            if matches!(&*route, Route::Home) {
+                transport.show_home();
+            }
             return;
         };
+        transport.complete_navigation(id.as_str());
+        if transport.is_starting(id.as_str()) {
+            return;
+        }
         if !transport.with_driving_core(|core| {
             core.active_focus()
                 .is_some_and(|t| t.session_id == id.as_str())
@@ -153,6 +210,12 @@ pub(crate) fn install(
                 focus(&tui, transport, handle, session.session_id, None)
             }
             PluginAction::Reconnect(target) => {
+                if transport.relay_is_closed() {
+                    return;
+                }
+                if transport.retry_lost(&target) {
+                    return;
+                }
                 transport.detach();
                 handle.state().finish_reconnect(&target);
                 focus(&tui, transport, handle, target.session_id, None);

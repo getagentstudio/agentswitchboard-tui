@@ -94,10 +94,7 @@ fn action_refusal(route: ActionRoute<'_>, reason: &str) -> Response {
 
 fn conflict(reason: &str) -> Response {
     let safe = SanitizedText::sanitize(reason);
-    json_response(
-        409,
-        json!({"_tag":"SessionCommandRefused","error":safe.as_str(),"message":safe.as_str()}),
-    )
+    json_response(409, json!({"error":safe.as_str(),"message":safe.as_str()}))
 }
 
 fn queue_request(
@@ -305,7 +302,13 @@ impl SwitchboardTransport {
         route: ActionRoute<'_>,
         body: &[u8],
     ) -> Reply {
-        let unconfirmed = || request_error(route, 409, "command not confirmed");
+        let unconfirmed = || {
+            request_error(
+                route,
+                409,
+                agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
+            )
+        };
         let command_id = self.fresh_id().map_err(|error| match route {
             ActionRoute::Fork => action_refusal(route, "Could not create a fork request ID"),
             _ => error,
@@ -330,6 +333,12 @@ impl SwitchboardTransport {
             let target = a.target.clone();
             if state.archived.contains(&target) && !matches!(route, ActionRoute::CloseSideChat(_)) {
                 return Err(action_refusal(route, "Archived session is read-only"));
+            }
+            if matches!(route, ActionRoute::Compact)
+                && state.selection.current.is_none()
+                && let Some(message) = &state.selection.catalog_notice
+            {
+                return Err(action_refusal(route, message));
             }
             let (action, expected) = parse_action(route, body, &a.projection)?;
             let wire = json!({"requestId":command_id,"expiresAtMs":self.clock.now_unix_ms().saturating_add(60_000),"action":action});
@@ -359,16 +368,13 @@ impl SwitchboardTransport {
                 ),
                 _ => error,
             })?;
-        if let SessionCommandOutcome::NotTaken {
-            reason:
-                agentstudio_gateway_contract::session_command_wire::CommandNotTakenReason::OlderRouter,
-        } = &result.outcome
-        {
+        if let SessionCommandOutcome::NotTaken { reason } = &result.outcome {
             let label = self
                 .listed(id)
                 .ok()
                 .and_then(|(_, entry)| entry.machine_label);
-            let message = agstui_projection::router_reason_words::older(
+            let message = agstui_projection::router_reason_words::not_taken(
+                *reason,
                 label.as_deref().unwrap_or("this Mac"),
             );
             return Err(action_refusal(route, &message));
@@ -481,11 +487,11 @@ impl SwitchboardTransport {
             )),
             Some("beingDelivered") => Err(action_refusal(
                 route,
-                &agstui_projection::router_reason_words::unknown("beingDelivered"),
+                agstui_projection::router_reason_words::BEING_DELIVERED,
             )),
             Some("alreadyPlaced") => Err(action_refusal(
                 route,
-                &agstui_projection::router_reason_words::unknown("alreadyPlaced"),
+                agstui_projection::router_reason_words::ALREADY_PLACED,
             )),
             Some("renamed") if matches!(expected, Expected::Renamed) => {
                 let title = ending
@@ -521,7 +527,12 @@ impl SwitchboardTransport {
             .pointer("/child/sessionId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty() && *id != parent.session_id)
-            .ok_or_else(|| action_refusal(ActionRoute::Fork, "command not confirmed"))?;
+            .ok_or_else(|| {
+                action_refusal(
+                    ActionRoute::Fork,
+                    agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
+                )
+            })?;
         if self.refresh_sessions().await
             && let Ok((target, session)) = self.listed(id)
             && target.endpoint == parent.endpoint
@@ -539,7 +550,7 @@ impl SwitchboardTransport {
 }
 
 fn queue_reply(expected: Expected, command_id: &str, ending: &Value) -> Reply {
-    let unconfirmed = || refusal(409, "command not confirmed");
+    let unconfirmed = || refusal(409, agstui_projection::router_reason_words::UNKNOWN_OUTCOME);
     let change = ending.pointer("/change/kind").and_then(Value::as_str);
     match (expected, change) {
         (Expected::Queue(QueueAction::SendNow), Some("released"))

@@ -79,6 +79,7 @@ const CODEC_REACH: &[&str] = &[
     "page request: router call",
     "read capabilities",
     "read start options",
+    "machine start without a session",
     "find files",
     "router call arguments of varied bytes at the 16 KiB limit",
     "router frame of varied bytes at the 512 KiB limit",
@@ -339,6 +340,16 @@ fn link_messages(tc: &TestCase) -> LinkMessage {
 
 #[hegel::composite]
 fn link_frames(tc: &TestCase) -> LinkFrame {
+    if tc.draw(gs::integers::<u8>().max_value(30)) == 30 {
+        return LinkFrame {
+            version: WireVersion(2),
+            connection: ConnectionNumber(tc.draw(gs::integers::<u64>())),
+            message: LinkMessage::StartOptions {
+                request_id: RequestId(tc.draw(gs::integers::<u64>())),
+                arguments: tc.draw(router_call_arguments()),
+            },
+        };
+    }
     let mut version = WireVersion(tc.draw(gs::integers::<u16>()));
     let connection = ConnectionNumber(tc.draw(gs::integers::<u64>()));
     let message = tc.draw(link_messages());
@@ -453,6 +464,7 @@ fn frame_labels(frame: &LinkFrame) -> Vec<&'static str> {
             }
             labels
         }
+        LinkMessage::StartOptions { .. } => vec!["machine start without a session"],
         LinkMessage::PageItem(item) => {
             let mut labels = vec!["message: page item"];
             labels.extend(payload_labels(item));

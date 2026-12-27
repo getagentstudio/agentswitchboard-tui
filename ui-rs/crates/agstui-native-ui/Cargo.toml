@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 adapter-api.workspace = true
 opencode-tui.workspace = true
+opencode-util.workspace = true
 opencode-plugin.workspace = true
 opencode-local.workspace = true
 opentui.workspace = true

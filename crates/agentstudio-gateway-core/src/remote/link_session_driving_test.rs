@@ -197,12 +197,13 @@ async fn legacy_link_never_queues_a_client_tool() {
             stage_id: REQUEST_ID.into(),
         },
     ] {
-        assert!(matches!(
+        assert_eq!(
             source
                 .client_tool(tool, tokio_util::sync::CancellationToken::new())
-                .await,
-            Err(SessionSourceError::Unavailable)
-        ));
+                .await
+                .unwrap(),
+            json!({"kind":"olderRouter"})
+        );
         assert!(commands.try_recv().is_err());
     }
 }

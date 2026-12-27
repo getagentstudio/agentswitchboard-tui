@@ -7,7 +7,7 @@ import { GhosttyCore } from "@wterm/ghostty";
 export const WTERM_EXPECTED_VERSION = "0.6.1";
 export const WTERM_RELEASE_COMMIT = "3a6dd93580e5038de4ea32db6c0802d058bf9f89";
 export const ADOPTED_TUI_GRIDS = ["120x36", "76x30", "48x24", "48x12", "40x24", "32x24"] as const;
-export type AdoptedTuiGrid = (typeof ADOPTED_TUI_GRIDS)[number];
+export type AdoptedTuiGrid = (typeof ADOPTED_TUI_GRIDS)[number] | "80x30";
 
 export interface GridDimensions {
   readonly columns: number;
@@ -25,7 +25,7 @@ export function checkedDimensions(columns: number, rows: number): GridDimensions
   return { columns, rows };
 }
 
-export function parseGridDimensions(grid: AdoptedTuiGrid | "80x30"): GridDimensions {
+export function parseGridDimensions(grid: AdoptedTuiGrid): GridDimensions {
   const [columns, rows] = grid.split("x");
   return checkedDimensions(Number(columns), Number(rows));
 }

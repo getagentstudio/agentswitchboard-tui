@@ -240,6 +240,10 @@ pub(crate) async fn serve_remote_link(
                 central_machine_id,
                 clock.clone(),
             );
+            let list = match &live_peer {
+                ActivePeer::Broker { .. } => list,
+                ActivePeer::Static(_) => list.remote_peer(),
+            };
             // Once now, so a target is readable before the screen lists anything.
             match list.refresh(None).await {
                 Ok(listed) => eprintln!(

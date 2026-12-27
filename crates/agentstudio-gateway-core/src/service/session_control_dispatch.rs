@@ -89,11 +89,23 @@ pub(super) async fn answer_session_control<Source: SessionSource + 'static>(
                 .list(arguments.title_filter.as_ref(), cancellation)
                 .await
             {
-                Ok(reply) => encode_tool_response(
-                    id,
-                    scope.filter_list(reply, arguments.workspace_id.as_deref()),
-                    false,
-                ),
+                Ok(reply) => {
+                    let mut list = scope.filter_list(reply, arguments.workspace_id.as_deref());
+                    if !context.directory {
+                        list.machines = None;
+                        list.workspaces = None;
+                    } else if source.client_tools_available()
+                        && let Some(machines) = &mut list.machines
+                    {
+                        for machine in machines {
+                            machine.reachable = machine
+                                .endpoints
+                                .iter()
+                                .any(|endpoint| source.reachable(endpoint));
+                        }
+                    }
+                    encode_tool_response(id, list, false)
+                }
                 Err(CentralListError::Cancelled) => {
                     encode_source_error(id, SourceReadError::Cancelled)
                 }

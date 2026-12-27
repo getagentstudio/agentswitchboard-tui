@@ -1,4 +1,4 @@
-use super::{SessionCreateArguments, SessionCreateReply, SessionFsFindArguments};
+use super::{ClientTool, SessionCreateArguments, SessionCreateReply};
 use serde_json::json;
 
 #[test]
@@ -24,8 +24,8 @@ fn creation_wire_keeps_the_endpoint_separate_and_cannot_spell_full_access() {
 fn unknown_request_fields_and_mixed_outcomes_are_rejected() {
     let target = json!({"endpoint":{"serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"claude-local"},"sessionId":"s"});
     assert!(
-        serde_json::from_value::<SessionFsFindArguments>(
-            json!({"target":target,"limit":1,"query":"","source":"/local"})
+        serde_json::from_value::<ClientTool>(
+            json!({"tool":"session_files_find","arguments":{"target":target,"kind":"any","limit":1,"query":"","source":"/local"}})
         )
         .is_err()
     );

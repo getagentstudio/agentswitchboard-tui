@@ -44,6 +44,7 @@ const RECORDED_TURNS_JSON: &str = include_str!(
 );
 
 pub struct FixtureSessionSource {
+    pub(super) client_scenario: super::fixture_script::ClientScenario,
     /// The fixture endpoint's session this source holds: `ses_fixture`, or a fork's child.
     session_id: String,
     state: Mutex<FixtureState>,
@@ -131,6 +132,7 @@ impl FixtureSessionSource {
             })
             .collect();
         let mut source = Self::from_records(1, retained);
+        source.client_scenario = parsed.client_scenario;
         source.live_script = Mutex::new(parsed.live_script.into());
         Ok((source, parsed.timing))
     }
@@ -155,6 +157,7 @@ impl FixtureSessionSource {
     pub fn from_records(epoch: u64, retained: Vec<OrderedRecord>) -> Self {
         let last_sequence = retained.last().map_or(0, |record| record.sequence);
         Self {
+            client_scenario: Default::default(),
             session_id: FIXTURE_SESSION_ID.into(),
             state: Mutex::new(FixtureState {
                 cursor: Cursor {

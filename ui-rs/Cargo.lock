@@ -15,6 +15,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "switchboard-session-calls",
 ]
 
 [[package]]
@@ -74,6 +75,7 @@ dependencies = [
  "opencode-local",
  "opencode-plugin",
  "opencode-tui",
+ "opencode-util",
  "opentui",
  "rustix",
  "serde_json",
@@ -1607,7 +1609,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "switchboard-session-calls"
 version = "0.1.257"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e#dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=02655d9ab55c6d1cb317c4f70dda9aa259f800c2#02655d9ab55c6d1cb317c4f70dda9aa259f800c2"
 dependencies = [
  "schemars",
  "serde",
@@ -1619,7 +1621,7 @@ dependencies = [
 [[package]]
 name = "switchboard-session-payloads"
 version = "0.1.257"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e#dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=02655d9ab55c6d1cb317c4f70dda9aa259f800c2#02655d9ab55c6d1cb317c4f70dda9aa259f800c2"
 dependencies = [
  "schemars",
  "serde",
@@ -2511,7 +2513,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 [[package]]
 name = "workspace-capability-ticket"
 version = "0.1.257"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e#dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=02655d9ab55c6d1cb317c4f70dda9aa259f800c2#02655d9ab55c6d1cb317c4f70dda9aa259f800c2"
 dependencies = [
  "base64 0.22.1",
  "thiserror",
@@ -2521,7 +2523,7 @@ dependencies = [
 [[package]]
 name = "workspace-ids"
 version = "0.1.257"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e#dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=02655d9ab55c6d1cb317c4f70dda9aa259f800c2#02655d9ab55c6d1cb317c4f70dda9aa259f800c2"
 dependencies = [
  "schemars",
  "serde",

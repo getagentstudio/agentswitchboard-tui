@@ -113,6 +113,11 @@ async fn stub_router(answer: StubAnswer) -> StubRouter {
                         let authorization = header(&request, "authorization");
                         let reader = header(&request, "mcp-session-id");
                         let bytes = request.into_body().collect().await.unwrap().to_bytes();
+                        if serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["method"]
+                            == "tools/list"
+                        {
+                            return Ok::<_,Infallible>(Response::new(Full::new(Bytes::from_static(br#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"session_capabilities"}]}}"#)).boxed()));
+                        }
                         let _ = seen_tx.send(SeenRequest {
                             path,
                             authorization,

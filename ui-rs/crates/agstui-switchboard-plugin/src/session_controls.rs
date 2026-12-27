@@ -12,6 +12,7 @@ use opencode_plugin_abi::{
     Select, SelectOption, Setup, Span, Toast, Variant, interact::Handled, task::Cx,
 };
 
+const WAITING: &str = "switchboard.waiting_prompts";
 const SEND: &str = "switchboard.queue_send_now";
 const DELETE: &str = "switchboard.queue_delete";
 const PULL: &str = "switchboard.queue_pull_back";
@@ -21,7 +22,8 @@ const FORK: &str = "switchboard.fork";
 const REWIND: &str = "switchboard.rewind";
 const CLOSE: &str = "switchboard.close";
 const ARCHIVE: &str = "switchboard.archive";
-const COMMANDS: [(&str, &str); 9] = [
+const COMMANDS: [(&str, &str); 10] = [
+    (WAITING, "Waiting prompts"),
     (CLOSE, "Close session (at rest)"),
     (ARCHIVE, "Archive session (end at Central)"),
     (REWIND, "Undo Switchboard message"),
@@ -40,6 +42,7 @@ fn sendable(entry: &WaitingPromptSummary) -> bool {
 fn enabled(active: &ActiveSession, name: &str) -> bool {
     match name {
         RENAME | FORK | REWIND | CLOSE | ARCHIVE => true,
+        WAITING => !active.waiting_prompts.is_empty() || active.unreadable_waiting.is_some(),
         SEND => active.waiting_prompts.iter().any(sendable),
         RESUME => {
             !active.waiting_prompts.is_empty()
@@ -107,7 +110,22 @@ fn bar(active: &ActiveSession) -> Render {
             || format!("{count} waiting"),
             |line| format!("{count} waiting · {line}"),
         );
-    let mut rows = vec![Node::text([Span::new(title).bold()])];
+    let title = if count == 0 {
+        match active.unreadable_waiting.map(std::num::NonZeroU32::get) {
+            Some(1) => "1 waiting prompt can't be read".into(),
+            Some(n) => format!("{n} waiting prompts can't be read"),
+            None => return Render::Hide,
+        }
+    } else {
+        title
+    };
+    let mut rows = vec![
+        Node::text([Span::new(format!("{title} · F9")).bold()])
+            .on_click(Click::new(Action::command(WAITING))),
+    ];
+    if count == 0 {
+        return Render::Show(Node::column(rows));
+    }
     for entry in active.waiting_prompts.iter().take(2) {
         let mut line = preview(entry);
         if let Some(why) = reason(entry, active.queue_paused) {
@@ -125,19 +143,16 @@ fn bar(active: &ActiveSession) -> Render {
         ))]));
     }
     let actions = [
-        (SEND, "F9", "Send now"),
-        (PULL, "F10", "Take back"),
-        (DELETE, "F11", "Delete"),
-        (RESUME, "F12", "Resume"),
+        (SEND, "Send now"),
+        (PULL, "Take back"),
+        (DELETE, "Delete"),
+        (RESUME, "Resume"),
     ]
     .into_iter()
-    .filter(|(name, _, _)| enabled(active, name))
-    .map(|(name, key, label)| {
-        Node::text([
-            Span::new(format!("{key} ")),
-            Span::new(format!("{label}  ")).underline(),
-        ])
-        .on_click(Click::new(Action::command(name)))
+    .filter(|(name, _)| enabled(active, name))
+    .map(|(name, label)| {
+        Node::text([Span::new(format!("{label}  ")).underline()])
+            .on_click(Click::new(Action::command(name)))
     })
     .collect::<Vec<_>>();
     let mut actions = actions;
@@ -262,6 +277,48 @@ async fn request(cx: &Cx, active: &ActiveSession, name: &str, title: &str) -> Op
     Some(fetch)
 }
 
+async fn choose_waiting(cx: &Cx, active: &mut ActiveSession) -> Option<&'static str> {
+    let mut options = active
+        .waiting_prompts
+        .iter()
+        .map(|entry| {
+            let line = reason(entry, active.queue_paused).map_or_else(
+                || preview(entry),
+                |why| format!("{} · {why}", preview(entry)),
+            );
+            SelectOption::new(line, entry.entry_id.clone())
+        })
+        .collect::<Vec<_>>();
+    if enabled(active, RESUME) {
+        options.push(SelectOption::new("Resume all", RESUME));
+    }
+    if let Some(more) = active.unreadable_waiting {
+        options.push(SelectOption::new(format!("{more} can't be read"), ""));
+    }
+    let id = cx.select(Select::ask("Waiting prompts", options)).await?;
+    if id == RESUME {
+        return Some(RESUME);
+    }
+    active.waiting_prompts.retain(|e| e.entry_id == id);
+    let entry = active.waiting_prompts.first()?;
+    let mut actions = vec![
+        SelectOption::new("Take back", PULL),
+        SelectOption::new("Delete", DELETE),
+    ];
+    if sendable(entry) {
+        actions.insert(0, SelectOption::new("Send now", SEND));
+    }
+    match cx
+        .select(Select::ask(preview(entry), actions).filterless())
+        .await?
+        .as_str()
+    {
+        SEND => Some(SEND),
+        PULL => Some(PULL),
+        DELETE => Some(DELETE),
+        _ => None,
+    }
+}
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let source = handle.clone();
     setup.slot(
@@ -280,16 +337,10 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     );
     let keys = handle.clone();
     setup.layer(
-        crate::dialog_layout::layer(
-            opencode_plugin_abi::interact::LayerScope::Global,
-            &["f9", "f10", "f11", "f12"],
-        ),
+        crate::dialog_layout::layer(opencode_plugin_abi::interact::LayerScope::Global, &["f9"]),
         move |host, event| {
             let action = match crate::dialog_layout::key_name(event) {
-                Some("f9") => SEND,
-                Some("f10") => PULL,
-                Some("f11") => DELETE,
-                Some("f12") => RESUME,
+                Some("f9") => WAITING,
                 _ => return Handled::Pass,
             };
             if let Route::Session { id } = host.route()
@@ -325,9 +376,19 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             else {
                 return Handled::Pass;
             };
+            source.state().begin_action();
             source.state().reset_interrupt();
             let source = source.clone();
             tasks.spawn(host, move |cx| async move {
+                let mut active = active;
+                let name = if name == WAITING {
+                    let Some(choice) = choose_waiting(&cx, &mut active).await else {
+                        return;
+                    };
+                    choice
+                } else {
+                    name
+                };
                 let Some(fetch) = request(&cx, &active, name, title).await else {
                     return;
                 };
