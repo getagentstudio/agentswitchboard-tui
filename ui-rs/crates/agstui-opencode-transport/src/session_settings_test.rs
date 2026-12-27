@@ -282,9 +282,10 @@ async fn home_uses_the_label_or_locality_and_the_answer_note_follows_the_width()
     let (t, _) = setup_with_backend(empty_mac(false, false));
     t.refresh_sessions().await;
     get(&t, "agent").await;
-    assert_eq!(t.start_location(), "/demo on another Mac");
+    assert_eq!(t.start_folder().as_deref(), Some("/demo"));
+    assert_eq!(t.start_location(), "on another Mac");
     t.lock().selection.machines.as_mut().unwrap()[0].label = Some("Studio Mac".into());
-    assert_eq!(t.start_location(), "/demo on Studio Mac");
+    assert_eq!(t.start_location(), "on Studio Mac");
     for (cols, label) in [(48, ""), (80, "model not known"), (120, "model not known")] {
         t.set_columns(cols);
         let models = get(&t, "model").await;

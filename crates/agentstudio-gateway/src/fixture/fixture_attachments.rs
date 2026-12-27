@@ -28,12 +28,18 @@ impl FixtureSessionSource {
         let mut parts =
             vec![json!({"kind":"text","text":prompt.text.as_deref().unwrap_or_default()})];
         for id in &prompt.attachments {
-            parts.push(
-                stored
-                    .get(id.as_str())
+            let mut metadata = stored
+                .get(id.as_str())
+                .ok_or(SessionSourceError::Denied)?
+                .clone();
+            if self.client_scenario == crate::fixture::fixture_script::ClientScenario::ExpiredReturn
+            {
+                metadata
+                    .as_object_mut()
                     .ok_or(SessionSourceError::Denied)?
-                    .clone(),
-            );
+                    .insert("expiresAtMs".into(), json!(0));
+            }
+            parts.push(metadata);
         }
         Ok(parts)
     }

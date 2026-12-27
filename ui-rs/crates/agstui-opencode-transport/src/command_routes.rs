@@ -113,8 +113,11 @@ impl SwitchboardTransport {
             .transpose()
             .map_err(|_| refusal(400, "invalid prompt"))?;
         let mut batch = if let Some(prompt) = &input {
-            self.prepare_files(id, &command_id, &prompt.text, &prompt.files)
-                .await?
+            let prepared = self
+                .prepare_files(id, &command_id, &prompt.text, &prompt.files)
+                .await;
+            self.lock().selection.files.refused = prepared.is_err();
+            prepared?
         } else {
             None
         };

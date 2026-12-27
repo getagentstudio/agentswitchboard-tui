@@ -66,4 +66,5 @@ pub enum ClientScenario {
     UploadLimit,
     UploadType,
     LostFinalize,
+    ExpiredReturn,
 }

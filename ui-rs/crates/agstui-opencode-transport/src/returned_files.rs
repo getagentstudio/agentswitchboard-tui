@@ -50,9 +50,19 @@ impl SwitchboardTransport {
         if files.is_empty() {
             return;
         }
-        let expiry = self.clock.now().after(Duration::from_secs(600));
+        // The fixture can return an already expired grant. An explicit
+        // deadline can only shorten the normal ten-minute window.
+        let now = self.clock.now_unix_ms();
+        let until = files
+            .iter()
+            .filter_map(|f| f.expires_at_ms)
+            .fold(now.saturating_add(600_000), u64::min);
+        let remaining = until.saturating_sub(now);
+        if remaining == 0 {
+            files.clear();
+        }
+        let expiry = self.clock.now().after(Duration::from_millis(remaining));
         let command = result.command_id.clone();
-        let until = self.clock.now_unix_ms().saturating_add(600_000);
         {
             let mut state = self.lock();
             let stored = &mut state.selection.files.returned;
@@ -69,6 +79,9 @@ impl SwitchboardTransport {
             );
         }
         self.notify_change();
+        if remaining == 0 {
+            return;
+        }
         let target = target.clone();
         // An abandoned window must not retain its relay for ten minutes.
         let owner = std::sync::Arc::downgrade(&self.screen);

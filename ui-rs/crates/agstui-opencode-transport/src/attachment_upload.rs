@@ -19,7 +19,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::watch;
 
-const CANCELLED: &str = "Upload cancelled. Your text is still here.";
+pub const UPLOAD_CANCELLED: &str = "Upload cancelled. Your text is still here.";
 fn cut_off() -> String {
     words::refusal("stageRetired")
 }
@@ -36,6 +36,9 @@ fn validate(name: &str, media: &str, bytes: u64, caps: &SessionCapabilities) -> 
     if let ActionAvailability::No(reason) = caps.can.attach
         && reason != ActionReason::NotLoaded
     {
+        if reason == ActionReason::AgentCannot {
+            return Err(format!(r#"{agent} can't take "{name}"."#));
+        }
         return Err(format!("{name} · {}", words::action(reason, agent)));
     }
     if !matches!(
@@ -115,6 +118,9 @@ impl SwitchboardTransport {
     }
     pub fn cancel_upload(&self) -> bool {
         self.lock().selection.files.cancel()
+    }
+    pub fn take_file_refusal(&self) -> bool {
+        std::mem::take(&mut self.lock().selection.files.refused)
     }
     pub fn uploading(&self) -> bool {
         self.lock().selection.files.active.is_some()
@@ -286,10 +292,10 @@ impl Batch<'_> {
             .as_mut()
             .filter(|u| u.id == self.id)
         else {
-            return Err(denied(CANCELLED));
+            return Err(denied(UPLOAD_CANCELLED));
         };
         if *self.cancel.borrow() || screen.focused.as_ref() != Some(&self.target) {
-            return Err(denied(CANCELLED));
+            return Err(denied(UPLOAD_CANCELLED));
         }
         active.committing = true;
         active.progress = "Sending prompt…".into();
@@ -300,7 +306,7 @@ impl Batch<'_> {
     }
     async fn call<T: DeserializeOwned>(&mut self, tool: ClientTool) -> Result<T, Failure> {
         if *self.cancel.borrow() {
-            return Err(Failure::Stopped(CANCELLED.into()));
+            return Err(Failure::Stopped(UPLOAD_CANCELLED.into()));
         }
         // Begin carries no file body. If cancellation races its response,
         // keep the bounded read so Drop can retire the assigned stage.
@@ -312,7 +318,7 @@ impl Batch<'_> {
         );
         let result=tokio::select! {
             biased;
-            _ = self.cancel.changed(), if !beginning => return Err(Failure::Stopped(CANCELLED.into())),
+            _ = self.cancel.changed(), if !beginning => return Err(Failure::Stopped(UPLOAD_CANCELLED.into())),
             answer = read => answer,
         }.map_err(|_| Failure::Unknown)?;
         match serde_json::from_value::<Routed<T>>(result).map_err(|_| Failure::Unknown)? {

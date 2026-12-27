@@ -94,6 +94,12 @@ pub(super) fn install(app: &App, transport: Arc<SwitchboardTransport>) -> Rc<Onc
                 }
                 ui.keymap.dispatch("prompt.history.previous", None);
                 if draft(&ui).as_ref() == Some(&text) {
+                    // History navigation places the caret before the first chip.
+                    if let Some(area) = ui.textarea.borrow().as_ref()
+                        && let Ok(end) = area.buffer().byte_index_to_cell_offset(text.len())
+                    {
+                        area.set_cursor_offset(end);
+                    }
                     saved.replace(Some((id, text)));
                 }
             }

@@ -10,6 +10,7 @@ pub(crate) struct FileState {
     pub digest: Option<fn(&[u8]) -> String>,
     pub active: Option<ActiveUpload>,
     pub returned: HashMap<SessionRef, ReturnedFiles>,
+    pub refused: bool,
     pub finished: Option<(SessionRef, bool)>,
 }
 pub(crate) struct ActiveUpload {
@@ -38,6 +39,7 @@ pub(crate) struct ReturnedFile {
     pub name: String,
     pub media_type: String,
     pub bytes: u64,
+    pub expires_at_ms: Option<u64>,
 }
 #[derive(Clone)]
 pub(crate) struct ReturnedFiles {

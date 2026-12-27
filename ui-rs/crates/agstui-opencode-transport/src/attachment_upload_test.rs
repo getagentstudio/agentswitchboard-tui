@@ -171,3 +171,21 @@ async fn a_refusal_after_the_first_file_never_submits_a_partial_prompt() {
     assert!(body["message"].as_str().unwrap().contains("two.pdf"));
     assert!(b.commands.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn already_expired_grant_never_becomes_sendable() {
+    use agentstudio_gateway_contract::session_command_wire::{
+        SessionCommandOutcome, SessionCommandResult,
+    };
+    let (t, b) = setup().await;
+    let target = t.lock().focused.clone().unwrap();
+    t.remember_files(&target,&SessionCommandResult{command_id:ID.into(),outcome:SessionCommandOutcome::OnRecord{receipt:1},returned_text:None,router_reply:Some(json!({"ending":{"kind":"queueChanged","change":{"kind":"pulledBack","parts":[{"kind":"attachment","attachmentId":ID,"name":"sample.png","mediaType":"image/png","bytes":3,"expiresAtMs":0}]}}}))});
+    assert!(t.file_line().unwrap().contains("expired"));
+    assert_eq!(
+        send(&t, PATH, Some(json!({"text":"draft"}))).await.status,
+        400
+    );
+    assert!(b.commands.lock().unwrap().is_empty());
+    t.clear_returned_files();
+    assert!(t.file_line().is_none());
+}

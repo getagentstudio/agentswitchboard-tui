@@ -79,10 +79,9 @@ impl SwitchboardTransport {
         };
         self.start_folder().map_or_else(
             || "Choose a folder (F5)".into(),
-            |folder| {
-                let folder = agstui_projection::SanitizedText::sanitize(&folder);
+            |_| {
                 let mac = agstui_projection::SanitizedText::sanitize(&home.label);
-                format!("{} on {}", folder.as_str(), mac.as_str())
+                format!("on {}", mac.as_str())
             },
         )
     }

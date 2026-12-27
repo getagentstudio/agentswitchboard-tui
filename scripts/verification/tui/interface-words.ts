@@ -89,7 +89,7 @@ const leaked = new RegExp(
 export function checkInterfaceWords(lines: readonly string[], checkpoint: string): void {
   const controls: string[] = [];
   for (const line of lines) {
-    const notice = /(?:[✗×x!]\s*┃|┃\s*[✗×x!]\s+|\b(?:Refused|Error|Failed to send prompt)\s*[:·])\s*(.*)/.exec(line);
+    const notice = /(?:[✗×x!]\s*┃|┃\s*[✗×x!]\s+|\b(?:Refused|Error|Failed to send prompt|Not sent|Cancelled)\s*[:·])\s*(.*)/.exec(line);
     if (notice) controls.push(notice[1] ?? "");
     const toast = /┃\s*(.*?)\s+x\s+┃/.exec(line);
     if (toast) controls.push(toast[1] ?? "");

@@ -15,6 +15,11 @@ pub(crate) enum CatalogNotice {
     ChoicesUnavailable(String),
 }
 
+pub(crate) struct StartAttempt {
+    pub request: SessionCreateArguments,
+    pub created: Option<SessionRef>,
+}
+
 #[derive(Default)]
 pub(crate) struct ClientSelection {
     pub files: crate::prompt_files::FileState,
@@ -25,7 +30,7 @@ pub(crate) struct ClientSelection {
     pub folder: Option<String>,
     pub current: Option<(SessionRef, SessionCapabilities)>,
     pub mode: Option<(SessionRef, String)>,
-    pub attempt: Option<SessionCreateArguments>,
+    pub attempt: Option<StartAttempt>,
     pub alias: Option<(String, SessionRef)>,
     pub pending: Option<String>,
     pub home: Option<HomeCatalog>,

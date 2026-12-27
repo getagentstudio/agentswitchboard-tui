@@ -108,6 +108,7 @@ pub(crate) fn watch_session_route(
     });
     // The store can remove an optimistic tab before OpenCode's submit
     // failure saves its draft. In that order Home is already mounted.
+    let files = transport.clone();
     let home = tui.weak();
     tui.app.on_layout_changed(move |cx, _, _| {
         let Some(tui) = home.upgrade() else { return };
@@ -115,9 +116,19 @@ pub(crate) fn watch_session_route(
             return;
         };
         let creation_failed = notice.title.as_deref() == Some("Creating a session failed");
+        let failed_start =
+            creation_failed || notice.title.as_deref() == Some("Failed to set up session");
+        let failed_prompt =
+            failed_start || notice.title.as_deref() == Some("Failed to send prompt");
+        let file_refused = failed_prompt && files.take_file_refusal();
         let lifetime = std::time::Duration::from_secs(12);
-        if creation_failed || notice.duration != Some(lifetime) {
-            if creation_failed {
+        if creation_failed || file_refused || notice.duration != Some(lifetime) {
+            if failed_prompt && notice.message == agstui_opencode_transport::UPLOAD_CANCELLED {
+                notice.variant = Default::default();
+                notice.title = Some("Cancelled".into());
+            } else if file_refused {
+                notice.title = Some("Not sent".into());
+            } else if creation_failed {
                 let title = if notice.message.contains("The session may have been started") {
                     "Not known yet"
                 } else {
@@ -129,7 +140,7 @@ pub(crate) fn watch_session_route(
             // notices behind this one, including replacement-turn warnings.
             tui.toasts.show(notice.duration(lifetime));
         }
-        if !matches!(&*tui.route(), Route::Home) && !creation_failed {
+        if !matches!(&*tui.route(), Route::Home) && !failed_start {
             return;
         }
         let window = tui.weak();
@@ -141,7 +152,7 @@ pub(crate) fn watch_session_route(
                 .as_ref()
                 .is_some_and(|area| area.text().is_empty());
             if empty
-                && (matches!(&*tui.route(), Route::Home) || creation_failed)
+                && (matches!(&*tui.route(), Route::Home) || failed_start)
                 && let Some(draft) = tui.prompt.drafts.take(None)
             {
                 // Remount through the public route so OpenCode restores the
@@ -177,7 +188,7 @@ pub(crate) fn watch_session_route(
         if matches!(&**previous.borrow(), Route::Session { .. }) {
             transport.cancel_upload();
         }
-        previous.replace(route.clone());
+        let prior = previous.replace(route.clone());
         resume.sync(&tui.app, &route);
         let Route::Session { id } = &*route else {
             if matches!(&*route, Route::Home) {
@@ -197,6 +208,22 @@ pub(crate) fn watch_session_route(
             // will arrive live. Our first prompt was accepted before navigation.
             tui.data.message_invalidate(id);
             drop(tui.data.message_sync(id));
+        }
+        // Closing a failed provisional tab briefly selects its neighbour.
+        // Focusing it would replace Home's agent choices during an immediate retry.
+        if matches!(&*prior, Route::Session { id } if transport.is_starting(id.as_str()))
+            && let Some(draft) = tui.prompt.drafts.take(None)
+        {
+            tui.prompt.drafts.save(None, draft);
+            let weak = tui.weak();
+            tui.app.defer(move |_| {
+                if let Some(tui) = weak.upgrade()
+                    && Rc::ptr_eq(&route, &tui.route())
+                {
+                    tui.navigate(Route::Home);
+                }
+            });
+            return;
         }
         // The store installs its provisional tab before the transport can
         // see the POST. Never focus that local alias on the gateway.

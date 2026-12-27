@@ -165,7 +165,7 @@ export const promptBounds: Scenario = {
       await screen.visible("image-draft", "[Image 1] describe");
       const offset = rig.gatewayLog().length;
       screen.send("Enter");
-      await screen.visible("image-refused", "Failed to send prompt", "one-pixel.png", "[Image 1] describe");
+      await screen.visible("image-refused", "Not sent", "one-pixel.png", "[Image 1] describe");
       await rig.capture(screen, "text-only-refusal");
       const sent = rig.gatewayLog().slice(offset);
       adopted(!sent.includes("session_command"), "the prompt reached the gateway");

@@ -490,3 +490,25 @@ async fn lost_file_finalize_can_be_recovered_and_taken_back_without_the_body() {
         json!([{"kind":"text","text":"review"},{"kind":"attachment","attachmentId":id,"name":"a.pdf","mediaType":"application/pdf","bytes":3}])
     );
 }
+
+#[tokio::test]
+async fn expired_return_preserves_text_and_marks_only_the_attachment_expired() {
+    let source = Arc::new(FixtureSessionSource {
+        client_scenario: crate::fixture::fixture_script::ClientScenario::ExpiredReturn,
+        ..Default::default()
+    });
+    let id = "01900000-0000-7000-8000-000000000099";
+    source.remember_attachment(id,json!({"kind":"attachment","attachmentId":id,"name":"sample.png","mediaType":"image/png","bytes":3})).unwrap();
+    let queued=submit(&source,1,json!({"kind":"queuePrompt","parts":[{"kind":"text","text":"describe"},{"kind":"attachment","attachmentId":id}],"settings":{}})).await;
+    assert_eq!(queued["kind"], "queued");
+    let pulled = submit(
+        &source,
+        2,
+        queue_change("pullBackQueued", "01900000-0000-7000-8000-000000000001", 1),
+    )
+    .await;
+    let parts = &pulled["change"]["parts"];
+    assert_eq!(parts[0], json!({"kind":"text","text":"describe"}));
+    assert_eq!(parts[1]["expiresAtMs"], 0);
+    assert_eq!(parts[1]["attachmentId"], id);
+}

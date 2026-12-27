@@ -3,7 +3,7 @@
 use crate::{
     SwitchboardTransport,
     client_catalog::denied,
-    client_selection::{StartInput, mode_id, program},
+    client_selection::{StartAttempt, StartInput, mode_id, program},
     opencode_route_table::json_response,
     opencode_transport::Reply,
 };
@@ -141,23 +141,41 @@ impl SwitchboardTransport {
             .await
             .map_err(|reason| denied(&reason))?;
         let args = self.start_request(input, home.machine, workspace, home.folder, &options)?;
-        let response = run_with_budget(
-            self.clock.as_ref(),
-            METADATA_CALL_BUDGET,
-            self.backend.create_session(args.clone()),
-        )
-        .await;
-        let target = match response {
-            Ok(SessionCreateReply::Created { target, .. }) => target,
-            Err(_) | Ok(SessionCreateReply::NotKnown) => return Err(denied(words::START_UNKNOWN)),
-            Ok(SessionCreateReply::Refused { reason, .. }) => {
-                self.lock().selection.attempt = None;
-                return Err(denied(&words::start(reason, &home.label)));
+        // A refused first upload sends the draft back to Home. Only an
+        // unanswered creation needs to be replayed with the same operation id.
+        let known = self
+            .lock()
+            .selection
+            .attempt
+            .as_ref()
+            .and_then(|a| a.created.clone());
+        let target = if let Some(target) = known {
+            target
+        } else {
+            let response = run_with_budget(
+                self.clock.as_ref(),
+                METADATA_CALL_BUDGET,
+                self.backend.create_session(args.clone()),
+            )
+            .await;
+            let target = match response {
+                Ok(SessionCreateReply::Created { target, .. }) => target,
+                Err(_) | Ok(SessionCreateReply::NotKnown) => {
+                    return Err(denied(words::START_UNKNOWN));
+                }
+                Ok(SessionCreateReply::Refused { reason, .. }) => {
+                    self.lock().selection.attempt = None;
+                    return Err(denied(&words::start(reason, &home.label)));
+                }
+            };
+            if target.endpoint != args.endpoint || !target.is_valid() {
+                return Err(denied(words::START_UNKNOWN));
             }
+            if let Some(attempt) = &mut self.lock().selection.attempt {
+                attempt.created = Some(target.clone());
+            }
+            target
         };
-        if target.endpoint != args.endpoint || !target.is_valid() {
-            return Err(denied(words::START_UNKNOWN));
-        }
         self.lock().selection.alias = Some((input.id.clone(), target.clone()));
         if !self.refresh_sessions().await || !self.open_session(&target.session_id).await {
             return Err(denied(words::START_UNKNOWN));
@@ -232,13 +250,16 @@ impl SwitchboardTransport {
         };
         let mut state = self.lock();
         if let Some(previous) = &state.selection.attempt {
-            args.operation_id.clone_from(&previous.operation_id);
-            if previous == &args {
+            args.operation_id.clone_from(&previous.request.operation_id);
+            if previous.request == args {
                 return Ok(args);
             }
         }
         args.operation_id = self.fresh_id()?;
-        state.selection.attempt = Some(args.clone());
+        state.selection.attempt = Some(StartAttempt {
+            request: args.clone(),
+            created: None,
+        });
         Ok(args)
     }
     pub(crate) fn announce_created(&self, alias: &str) {
