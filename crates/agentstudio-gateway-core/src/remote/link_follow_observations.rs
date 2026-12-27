@@ -118,6 +118,14 @@ pub fn follow_step(output: GatewayOutput, cursor: &mut ObservationCursor) -> Fol
             None => FollowStep::End(EndReason::StartAgain),
         },
         GatewayOutput::LivePiece { frame } => match raw_json(&frame) {
+            Some(raw)
+                if matches!(
+                    serde_json::from_str::<switchboard_session_calls::FollowFrame>(raw.get()),
+                    Ok(switchboard_session_calls::FollowFrame::WaitingListChanged { .. })
+                ) =>
+            {
+                FollowStep::RefreshQueue
+            }
             Some(raw) => FollowStep::Show(SessionObservation::LivePiece {
                 frame: RawRouterFollowFrame::from_raw(raw),
             }),
@@ -250,12 +258,19 @@ fn receipt_step(status: CommandReceiptStatus, cursor: &mut ObservationCursor) ->
 
 pub(super) fn queue_event(
     prompts: Vec<switchboard_session_calls::WaitingPromptSummary>,
+    unreadable_waiting: Option<std::num::NonZeroU32>,
 ) -> TranscriptEvent {
     let mut paused = None;
     let entries = prompts
         .into_iter()
         .map(|prompt| {
             let state = match prompt.state {
+                switchboard_session_calls::WaitingPromptState::CannotBeSent => {
+                    WaitingPromptState::CannotBeSent
+                }
+                switchboard_session_calls::WaitingPromptState::MayHaveBeenSent => {
+                    WaitingPromptState::MayHaveBeenSent
+                }
                 switchboard_session_calls::WaitingPromptState::Queued => WaitingPromptState::Queued,
                 switchboard_session_calls::WaitingPromptState::Paused => {
                     paused = Some(QueuePauseReason::Unspecified);
@@ -263,6 +278,9 @@ pub(super) fn queue_event(
                 }
             };
             WaitingPromptSummary {
+                reason: prompt
+                    .reason
+                    .and_then(|r| serde_json::to_value(r).ok()?.as_str().map(str::to_owned)),
                 entry_id: prompt.request_id.to_string(),
                 order: prompt.order,
                 version: prompt.version,
@@ -271,7 +289,11 @@ pub(super) fn queue_event(
             }
         })
         .collect();
-    TranscriptEvent::QueueSnapshot { entries, paused }
+    TranscriptEvent::QueueSnapshot {
+        entries,
+        paused,
+        unreadable_waiting,
+    }
 }
 
 #[cfg(test)]

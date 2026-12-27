@@ -36,6 +36,8 @@ fn queued_session(paused: Option<QueuePauseReason>) -> ActiveSession {
         running_turn_id: None,
         newer_trimmed: false,
         queue_paused: paused,
+        lost_at_ms: None,
+        unreadable_waiting: None,
         waiting_prompts: vec![
             serde_json::from_value(json!({
                 "entryId":ENTRY_ID, "version":7, "order":1, "state":state,
@@ -140,7 +142,9 @@ fn restart_bar_and_pull_back_wait_for_confirmation_and_restore_only_once() {
         })
         .unwrap();
     assert!(
-        bar.contains("Paused (Restart)") && bar.contains("draft") && !bar.contains("hidden"),
+        bar.contains("1 waiting · held: the Router was restarted")
+            && bar.contains("draft")
+            && !bar.contains("hidden"),
         "{bar}"
     );
     assert_eq!(

@@ -12,6 +12,7 @@ use agstui_driving_core::{
     CommandReplyOrigin, DriveEffect, DriveEvent, ValidatedCommandRequest,
     ValidatedInterruptRequest, run_with_budget,
 };
+use agstui_projection::router_reason_words as words;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -111,6 +112,17 @@ impl SwitchboardTransport {
                 .clone()
                 .filter(|t| t.session_id == id)
                 .ok_or_else(|| refusal(409, "session is not focused"))?;
+            if body.is_some()
+                && state
+                    .attachment
+                    .as_ref()
+                    .is_some_and(|a| a.target == target && a.lost_at_ms.is_some())
+            {
+                return Err(json_response(
+                    409,
+                    json!({"message":words::DISCONNECTED,"error":words::DISCONNECTED}),
+                ));
+            }
             if state.archived.contains(&target) {
                 return Err(refusal(409, "Archived session is read-only"));
             }
@@ -124,8 +136,14 @@ impl SwitchboardTransport {
             let (event, success) = if let Some(wire) = body {
                 let prompt: Prompt =
                     serde_json::from_slice(wire).map_err(|_| refusal(400, "invalid prompt"))?;
+                if let Some(file) = prompt.files.first() {
+                    let reason = file
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map_or_else(|| words::FILE_TYPE.to_owned(), words::refused_file);
+                    return Err(json_response(400, json!({"error":reason,"message":reason})));
+                }
                 if prompt.text.trim().is_empty()
-                    || !prompt.files.is_empty()
                     || !prompt.agents.is_empty()
                     || !prompt.skills.is_empty()
                 {
@@ -197,7 +215,18 @@ impl SwitchboardTransport {
         let result = self.submit_effect(target, command_id, effect).await?;
         let accepted = recorded(&result);
         if !accepted {
-            return Err(refusal(409, "command not confirmed"));
+            let reason = match result.outcome {
+                SessionCommandOutcome::Unknown { .. }
+                | SessionCommandOutcome::CannotTellYet
+                | SessionCommandOutcome::Unreachable => words::UNKNOWN_OUTCOME.into(),
+                _ => result
+                    .router_reply
+                    .as_ref()
+                    .and_then(|r| r.pointer("/ending/reason")?.as_str())
+                    .map(words::refusal)
+                    .unwrap_or_else(|| "command not confirmed".to_owned()),
+            };
+            return Err(json_response(409, json!({"error":reason,"message":reason})));
         }
         if let Some((inbox_id, delivery, text)) = client_prompt {
             // Only the observed Router item belongs in transcript history.
@@ -243,7 +272,12 @@ impl SwitchboardTransport {
         );
         let result = run_with_budget(self.clock.as_ref(), budget, call)
             .await
-            .map_err(|_| refusal(502, "command outcome unknown"))?;
+            .map_err(|_| {
+                json_response(
+                    502,
+                    json!({"error":words::UNKNOWN_OUTCOME,"message":words::UNKNOWN_OUTCOME}),
+                )
+            })?;
         if result.command_id != command_id {
             return Err(refusal(502, "mismatched command id"));
         }

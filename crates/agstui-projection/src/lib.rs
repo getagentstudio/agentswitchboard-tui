@@ -6,6 +6,7 @@ mod projected_item;
 mod projection_events;
 mod projection_limits;
 mod retained_window;
+pub mod router_reason_words;
 mod sanitized_text;
 mod session_projection;
 mod tool_input;

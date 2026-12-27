@@ -25,7 +25,7 @@ export function checkedDimensions(columns: number, rows: number): GridDimensions
   return { columns, rows };
 }
 
-export function parseGridDimensions(grid: AdoptedTuiGrid): GridDimensions {
+export function parseGridDimensions(grid: AdoptedTuiGrid | "80x30"): GridDimensions {
   const [columns, rows] = grid.split("x");
   return checkedDimensions(Number(columns), Number(rows));
 }

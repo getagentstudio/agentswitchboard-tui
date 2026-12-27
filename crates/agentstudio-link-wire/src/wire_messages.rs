@@ -12,8 +12,8 @@ use crate::wire_limits::{MAX_ROUTER_FRAME_BYTES, MAX_WORKSPACE_TICKET_BYTES};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WireVersion(pub u16);
 
-/// The only wire version M3 serves.
-pub const CURRENT_WIRE_VERSION: WireVersion = WireVersion(1);
+/// The version offered on a new link. A daemon also accepts version one.
+pub const CURRENT_WIRE_VERSION: WireVersion = WireVersion(2);
 
 /// The gateway's number for one connection; only data naming the current
 /// number is let through (M5, R33).
@@ -104,6 +104,22 @@ pub enum RouterReadTool {
     Search,
     Inspect,
     WaitingApprovals,
+    Capabilities,
+    StartOptions,
+    FilesFind,
+}
+impl PageQuery {
+    pub fn requires_v2(&self) -> bool {
+        matches!(
+            self,
+            Self::RouterCall {
+                tool: RouterReadTool::Capabilities
+                    | RouterReadTool::StartOptions
+                    | RouterReadTool::FilesFind,
+                ..
+            }
+        )
+    }
 }
 
 /// The longest Router call arguments the link carries: the link's search

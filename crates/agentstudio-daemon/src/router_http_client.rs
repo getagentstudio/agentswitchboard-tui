@@ -47,6 +47,9 @@ pub enum RouterReadTool {
     Page,
     Search,
     WaitingApprovals,
+    Capabilities,
+    StartOptions,
+    FilesFind,
     Follow,
 }
 
@@ -56,6 +59,9 @@ impl RouterReadTool {
             Self::Inspect => "session_read_inspect",
             Self::Page => "session_read_page",
             Self::Search => "session_read_search",
+            Self::Capabilities => "session_capabilities",
+            Self::StartOptions => "session_start_options",
+            Self::FilesFind => "session_files_find",
             Self::WaitingApprovals => "session_read_waiting_approvals",
             Self::Follow => "session_read_follow",
         }
@@ -73,6 +79,7 @@ pub enum RouterCommandTool {
     StageCancel,
     Status,
     BodyRange,
+    SettingsChange,
 }
 
 impl RouterCommandTool {
@@ -84,6 +91,7 @@ impl RouterCommandTool {
             Self::StageFinalize => "session_command_stage_finalize",
             Self::StageCancel => "session_command_stage_cancel",
             Self::Status => "session_command_status",
+            Self::SettingsChange => "session_settings_change",
             Self::BodyRange => "session_command_body_range",
         }
     }

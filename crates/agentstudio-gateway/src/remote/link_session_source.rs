@@ -45,6 +45,10 @@ impl LinkSessionSource {
         )
     }
     #[must_use]
+    pub fn with_wire_version(self, version: agentstudio_link_wire::WireVersion) -> Self {
+        Self(self.0.with_wire_version(version))
+    }
+    #[must_use]
     pub fn with_follow_queue_limits(self, limits: FollowQueueLimits) -> Self {
         Self(self.0.with_follow_queue_limits(limits))
     }
@@ -58,6 +62,16 @@ impl LinkSessionSource {
     }
 }
 impl SessionSource for LinkSessionSource {
+    fn client_tools_available(&self) -> bool {
+        true
+    }
+    async fn client_tool(
+        &self,
+        tool: agentstudio_gateway_contract::session_commands_ext_wire::ClientTool,
+        cancel: CancellationToken,
+    ) -> Result<serde_json::Value, SessionSourceError> {
+        self.0.client_tool(tool, cancel).await
+    }
     async fn inspect(
         &self,
         request: InspectArguments,

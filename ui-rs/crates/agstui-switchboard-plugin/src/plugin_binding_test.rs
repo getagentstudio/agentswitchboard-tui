@@ -45,6 +45,11 @@ fn setup_requires_a_scoped_binding_and_registers_controls() {
         registry.renders().next().unwrap().1.path,
         "session.composer.top"
     );
+    assert!(
+        registry
+            .renders()
+            .any(|(_, placement, _)| placement.path == "app")
+    );
     let keys = registry.layers()[0]
         .0
         .keys

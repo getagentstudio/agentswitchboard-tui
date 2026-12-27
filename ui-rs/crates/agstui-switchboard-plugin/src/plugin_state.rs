@@ -53,6 +53,8 @@ pub struct ActiveSession {
     pub approvals_fenced: bool,
     pub pending: Vec<PendingDecision>,
     pub commands: Vec<TrackedCommand>,
+    pub lost_at_ms: Option<u64>,
+    pub unreadable_waiting: Option<std::num::NonZeroU32>,
     pub waiting_prompts: Vec<WaitingPromptSummary>,
     pub queue_paused: Option<QueuePauseReason>,
     pub running_turn_id: Option<String>,
@@ -106,6 +108,8 @@ impl ScreenSnapshot {
                     .filter(|c| c.target == *target)
                     .cloned()
                     .collect(),
+                lost_at_ms: None,
+                unreadable_waiting: None,
                 waiting_prompts: vec![],
                 queue_paused: None,
                 running_turn_id: None,
@@ -125,11 +129,13 @@ impl ScreenSnapshot {
         } else if let Some(active) = &mut self.active {
             if !projection.needs_fresh_cut() && projection.as_of().is_some() {
                 active.running_turn_id = projection.running_turn_id().map(str::to_owned);
+                active.unreadable_waiting = projection.unreadable_waiting;
                 active.waiting_prompts = projection.waiting_prompts().to_vec();
                 active.queue_paused = projection.queue_paused();
             } else {
                 active.running_turn_id = None;
                 active.waiting_prompts.clear();
+                active.unreadable_waiting = None;
                 active.queue_paused = None;
             }
             active.approvals_fenced = projection.approvals_fenced();

@@ -161,6 +161,7 @@ fn focus_without_projection_fails_closed_and_link_loss_retains_the_queue() {
             record: OrderedRecord {
                 sequence: 1,
                 event: TranscriptEvent::QueueSnapshot {
+                    unreadable_waiting: None,
                     entries: vec![entry],
                     paused: Some(QueuePauseReason::Unspecified),
                 },

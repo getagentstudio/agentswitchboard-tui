@@ -267,6 +267,7 @@ pub fn page_reply(
     let reply: PageResponse = SessionCallResponse::Ok {
         address,
         waiting_prompts: Vec::new(),
+        unreadable_waiting: None,
         body: PageBody {
             pin_id,
             history_id,
@@ -327,6 +328,7 @@ pub fn inspect_reply(address: SessionReadAddress, session: &FakeSession) -> Stri
     let reply: InspectResponse = SessionCallResponse::Ok {
         address,
         waiting_prompts: Vec::new(),
+        unreadable_waiting: None,
         body: InspectBody { readiness },
     };
     serde_json::to_string(&reply).unwrap()

@@ -165,7 +165,7 @@ export const promptBounds: Scenario = {
       await screen.visible("image-draft", "[Image 1] describe");
       const offset = rig.gatewayLog().length;
       screen.send("Enter");
-      await screen.visible("image-refused", "Failed to send prompt", "[Image 1] describe");
+      await screen.visible("image-refused", "Failed to send prompt", "one-pixel.png", "[Image 1] describe");
       await rig.capture(screen, "text-only-refusal");
       const sent = rig.gatewayLog().slice(offset);
       adopted(!sent.includes("session_command"), "the prompt reached the gateway");
@@ -220,18 +220,18 @@ export const queuedPrompts: Scenario = {
         await screen.visible(`draft-${index}`, word);
         screen.send("C-x", "Enter");
         await rig.logged(`queued ${word}`, offset, /action=queuePrompt/);
-        await screen.visible(`queue-${index}`, `Queued prompts · ${index + 1}`);
+        await screen.visible(`queue-${index}`, `${index + 1} waiting`);
       }
       adopted(inOrder(screen.flat(), "1. first parked", "2. second parked"), screen.flat());
     });
     await cases.check("J3.queue-paused", async () => {
       await rig.publish();
-      await screen.visible("paused", "Paused (Restart) · 3", "1. first parked", "2. second parked");
+      await screen.visible("paused", "3 waiting · held: the Router was restarted", "1. first parked", "2. second parked");
       await rig.capture(screen, "queue-paused");
       const offset = rig.gatewayLog().length;
       await screen.command("Resume queue");
       await rig.logged("resumed", offset, /action=resumeQueue/);
-      await screen.visible("resumed", "Queued prompts · 3", "1. first parked");
+      await screen.visible("resumed", "3 waiting", "1. first parked");
     });
     await cases.check("J3.send-first", async () => {
       const offset = rig.gatewayLog().length;
@@ -239,9 +239,9 @@ export const queuedPrompts: Scenario = {
       await screen.visible("send-choice", "1. first parked", "2. second parked", "3. third parked");
       screen.send("Enter");
       await rig.logged("sent", offset, /action=sendQueuedNow/);
-      await screen.visible("two-left", "Queued prompts · 2");
+      await screen.visible("two-left", "2 waiting");
       const flat = await screen.settle("two-left-settled").then(() => screen.flat());
-      const queue = flat.slice(flat.indexOf("Queued prompts"));
+      const queue = flat.slice(flat.indexOf("2 waiting"));
       adopted(inOrder(queue, "second parked", "third parked"), queue.slice(0, 160));
       adopted(!queue.includes("first parked"), "the sent prompt is still queued");
     });

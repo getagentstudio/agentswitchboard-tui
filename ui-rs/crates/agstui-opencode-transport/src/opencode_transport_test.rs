@@ -480,7 +480,16 @@ async fn unconfirmed_commands_never_acknowledge_a_prompt_or_interrupt() {
             assert_eq!(response.status, 409, "{path} {outcome:?}");
             assert_eq!(
                 serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
-                json!({"error":"command not confirmed"})
+                {
+                    let reason = match outcome {
+                        SessionCommandOutcome::OnRecord { .. } => "That turn has already ended.",
+                        SessionCommandOutcome::Unknown { .. } => {
+                            "It may have been sent. Look at the session before you send it again."
+                        }
+                        _ => "command not confirmed",
+                    };
+                    json!({"error":reason,"message":reason})
+                }
             );
         }
         let target = transport.lock().focused.clone().unwrap();

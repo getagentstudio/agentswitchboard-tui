@@ -138,6 +138,16 @@ impl DrivingCall {
 }
 
 pub trait SessionSource: Send + Sync {
+    fn client_tools_available(&self) -> bool {
+        false
+    }
+    fn client_tool(
+        &self,
+        _tool: agentstudio_gateway_contract::session_commands_ext_wire::ClientTool,
+        _cancel: CancellationToken,
+    ) -> impl Future<Output = Result<Value, SessionSourceError>> + Send {
+        async { Err(SessionSourceError::Unavailable) }
+    }
     fn inspect(
         &self,
         request: InspectArguments,
@@ -196,6 +206,16 @@ pub trait SessionSource: Send + Sync {
 }
 
 impl<S: SessionSource> SessionSource for std::sync::Arc<S> {
+    fn client_tools_available(&self) -> bool {
+        self.as_ref().client_tools_available()
+    }
+    async fn client_tool(
+        &self,
+        tool: agentstudio_gateway_contract::session_commands_ext_wire::ClientTool,
+        cancel: CancellationToken,
+    ) -> Result<serde_json::Value, SessionSourceError> {
+        self.as_ref().client_tool(tool, cancel).await
+    }
     async fn inspect(
         &self,
         request: InspectArguments,

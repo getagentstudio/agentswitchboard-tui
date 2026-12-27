@@ -420,7 +420,7 @@ async fn dispatch<Source: SessionSource + 'static>(
     if parts.method != Method::POST || parts.uri.path() != "/mcp" {
         return refusal(EnvelopeCode::InvalidFrame);
     }
-    // Only `session_command_submit` may pass `REQUEST_BYTES` (a prompt of up to 4 MiB, M4);
+    // Submit and bounded attachment appends may pass `REQUEST_BYTES` (a prompt of up to 4 MiB, M4);
     // every other request, and anything unreadable, stays refused past it.
     if parts
         .headers
@@ -441,9 +441,12 @@ async fn dispatch<Source: SessionSource + 'static>(
     };
     let parsed = serde_json::from_slice::<ToolRequest<Box<RawValue>>>(&collected);
     if collected.len() > REQUEST_BYTES
-        && !parsed
-            .as_ref()
-            .is_ok_and(|request| request.params.name == SUBMIT_TOOL)
+        && !parsed.as_ref().is_ok_and(|request| {
+            request.params.name == SUBMIT_TOOL
+                || (request.params.name
+                    == agentstudio_gateway_contract::session_commands_ext_wire::ATTACHMENT_APPEND
+                    && collected.len() <= REQUEST_BYTES + 4096)
+        })
     {
         return refusal(EnvelopeCode::FrameTooLarge);
     }

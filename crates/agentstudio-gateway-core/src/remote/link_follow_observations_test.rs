@@ -404,3 +404,14 @@ fn named_receipts_publish_the_turn_and_its_activity() {
         );
     }
 }
+
+#[test]
+fn waiting_hint_refreshes_without_advancing_the_cursor() {
+    let mut cursor = ObservationCursor::new(2);
+    let frame = RouterFrame::new(br#"{"kind":"waitingListChanged","ordinal":1}"#.to_vec()).unwrap();
+    assert!(matches!(
+        follow_step(GatewayOutput::LivePiece { frame }, &mut cursor),
+        FollowStep::RefreshQueue
+    ));
+    assert_eq!(cursor, ObservationCursor::new(2));
+}

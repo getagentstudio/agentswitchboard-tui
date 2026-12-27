@@ -1,0 +1,79 @@
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+import { commandStates } from "./slice3-command-driver.ts";
+
+const expected = new Map<string, string>([
+  ["refused-actions", "Ask to undo a message. The refusal explains that undo is unavailable."],
+  ["fork-refused", "Ask to copy a session. The refusal explains that this agent cannot copy it."],
+  ["lost-gateway", "Disconnect the gateway. The loss time and the last transcript stay visible."],
+  ["text-only-refusal", "Paste an image and send. The notice names the file and the draft remains."],
+  ["queue-paused", "Restart with three waiting prompts. Each visible prompt says why it waits."],
+  ["archived-read-only", "Ask a side question in an archive. The draft remains available."],
+  ["item-at-limit", "Open the largest supported item. Its last line is visible."],
+  ["item-over-limit", "Open an oversized item. The screen explains the interruption."],
+  ["changed-while-away", "Switch back after a change. The refreshed transcript is visible."],
+  ["approval-spoof", "Review an approval. Control characters are visible as escapes."],
+  ["approval-spoof-end", "Scroll to the end of the approval. The decision stays bound to the request."],
+  ["separate-approvals", "Decide in one session. The other session still has its own request."],
+  ["oldest-jump", "Jump to the oldest match. The item appears with its context."],
+  ["hit-in-context", "Choose a search hit. The selected row is visible."],
+  ["depth-600", "Choose a match at the depth limit. It opens."],
+  ["depth-601", "Choose a deeper match. The refusal explains the limit."],
+  ["picker", "Open F6. The current session is selected."],
+  ["transcript", "Resize the session. The transcript stays in order."],
+  ["recorded-turns-1", "Page through recorded turns. Tools and changes appear in order."],
+]);
+const captions = [
+  "Open side chat. The question field is empty.", "Ask a question. The answer is pending.",
+  "Wait for the answer. It appears beside the transcript.", "Ask in an archive. The question stays.",
+  "Copy the answer. The copy notice appears.", "Compact an idle session. The transcript confirms compaction.",
+  "Compact during a turn. The notice explains when to retry.", "Copy a session. Its child opens.",
+  "Request an unsupported copy. The parent remains open.", "Close a session. It can be reopened.",
+  "Request archive. Cancel is selected and no filter appears.", "Open F6. Archived sessions are hidden.",
+  "Show archived sessions. The ended session appears.", "Return to the session. Its history remains visible.",
+];
+commandStates.forEach((state, index): void => { expected.set(state, captions[index] ?? state); });
+
+function escapeHtml(text: string): string {
+  return text.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
+}
+
+export function contactSheet(folder: string, inputs: readonly string[]): string {
+  const rows = new Map<string, Map<string, string>>();
+  for (const key of expected.keys()) rows.set(key, new Map());
+  const grids = new Set(["48x24", "80x30", "120x36"]);
+  for (const input of inputs) {
+    for (const file of readdirSync(input).sort()) {
+      const match = /^(?:[0-9a-f]{12}-(.+)-(\d+x\d+)|(\d+x\d+)-(.+))\.png$/.exec(file);
+      const state = match?.[1] ?? match?.[4] ?? (file === "primary-transcript.png" ? "transcript" : undefined);
+      const grid = match?.[2] ?? match?.[3] ?? (file === "primary-transcript.png" ? "120x36" : undefined);
+      if (!state || !grid) continue;
+      const cells = rows.get(state) ?? new Map<string,string>();
+      if (cells.has(grid)) throw new Error(`Duplicate picture for ${state} at ${grid}`);
+      cells.set(grid, relative(folder, join(input,file)));
+      rows.set(state,cells);
+      grids.add(grid);
+    }
+  }
+  const widths = [...grids].sort((a,b) => parseInt(a,10)-parseInt(b,10));
+  const rank = (name: string): number => /refus|lost|empty|long|limit|depth|error|busy|paused|spoof/.test(name) ? 0 : 1;
+  const body = [...rows].sort(([a],[b]) => rank(a)-rank(b)).map(([state,cells]) => {
+    const caption = expected.get(state) ?? (state.startsWith("recorded-turns-") ? expected.get("recorded-turns-1") : state);
+    const pictures = widths.map((grid) => {
+      const path = cells.get(grid);
+      const url = path?.split("/").map(encodeURIComponent).join("/");
+      const image = url ? `<a href="${url}"><img loading="lazy" alt="${escapeHtml(state)} at ${grid}" src="${url}"></a>` : "<span>Missing</span>";
+      return `<figure><figcaption>${grid}</figcaption>${image}</figure>`;
+    }).join("");
+    return `<section><h2>${escapeHtml(state)}</h2><p>${escapeHtml(caption ?? state)}</p><div>${pictures}</div></section>`;
+  }).join("");
+  return `<!doctype html><meta charset="utf-8"><title>Switchboard client captures</title><style>body{font:16px system-ui;background:#121721;color:#eef3fc;margin:2rem}section{border-top:1px solid #485669;padding-bottom:2rem}div{display:flex;gap:1rem;overflow:auto}figure{margin:0;flex:1 0 240px}figcaption{margin-bottom:.6rem;color:#accef8}img{width:100%}span{color:#bcc5d0}</style><h1>Switchboard client captures</h1>${body}`;
+}
+
+if (import.meta.main) {
+  const [destination,...sources] = Bun.argv.slice(2);
+  if (!destination) throw new Error("Provide a captures folder, then the three driver capture folders");
+  const folder = resolve(destination);
+  mkdirSync(folder,{recursive:true});
+  writeFileSync(join(folder,"index.html"),contactSheet(folder,sources),{mode:0o600});
+}

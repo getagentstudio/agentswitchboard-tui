@@ -192,7 +192,7 @@ mod native_controls {
 
         assert_eq!(response.status, 409);
         let refusal: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-        assert_eq!(refusal["error"], "RewindUnsupported");
+        assert_eq!(refusal["error"], "Undo isn't available for this agent yet.");
         assert_eq!(
             *gateway.submitted_actions.lock().unwrap(),
             [json!({"kind":"rewindSession"})]

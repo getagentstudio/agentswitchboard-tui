@@ -15,7 +15,7 @@ const PANEL: &str = "switchboard.side_chat";
 fn screen(session: &str) -> ScreenSnapshot {
     let active = ActiveSession {
         target:serde_json::from_value(json!({"sessionId":session,"endpoint":{"serviceId":"00000000-0000-7000-8000-000000000001","endpointId":"codex-local"}})).unwrap(),
-        approvals:None, approvals_fenced:false, pending:vec![],commands:vec![],waiting_prompts:vec![],queue_paused:None,
+        approvals:None, approvals_fenced:false, pending:vec![],commands:vec![],lost_at_ms:None,unreadable_waiting:None,waiting_prompts:vec![],queue_paused:None,
         running_turn_id:Some("main-turn".into()),newer_trimmed:false,
     };
     ScreenSnapshot {

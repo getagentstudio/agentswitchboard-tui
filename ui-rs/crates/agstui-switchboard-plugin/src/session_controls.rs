@@ -6,7 +6,7 @@ use crate::{
     },
 };
 use agentstudio_gateway_contract::observation_records::{QueuePauseReason, WaitingPromptSummary};
-use agstui_projection::SanitizedText;
+use agstui_projection::{SanitizedText, router_reason_words as words};
 use opencode_plugin_abi::{
     Action, Click, Command, ComposerEdit, Fetch, Host, Node, Placement, Prompt, Render, Route,
     Select, SelectOption, Setup, Span, Toast, Variant, interact::Handled, task::Cx,
@@ -33,9 +33,14 @@ const COMMANDS: [(&str, &str); 9] = [
     (FORK, "Fork Switchboard session"),
 ];
 
+fn sendable(entry: &WaitingPromptSummary) -> bool {
+    use agentstudio_gateway_contract::observation_records::WaitingPromptState as S;
+    matches!(entry.state, S::Queued | S::Paused)
+}
 fn enabled(active: &ActiveSession, name: &str) -> bool {
     match name {
         RENAME | FORK | REWIND | CLOSE | ARCHIVE => true,
+        SEND => active.waiting_prompts.iter().any(sendable),
         RESUME => {
             !active.waiting_prompts.is_empty()
                 && matches!(
@@ -74,39 +79,75 @@ fn preview(entry: &WaitingPromptSummary) -> String {
     format!("{}. {line}", entry.order)
 }
 
+fn reason(entry: &WaitingPromptSummary, paused: Option<QueuePauseReason>) -> Option<String> {
+    entry
+        .reason
+        .as_deref()
+        .map(words::queue_reason)
+        .or_else(|| match paused {
+            Some(QueuePauseReason::Restart) => Some(words::queue_reason("restarted")),
+            Some(QueuePauseReason::UserInterrupt) => Some(words::queue_reason("stopped")),
+            Some(QueuePauseReason::AuthorityUnavailable) => {
+                Some(words::queue_reason("centralUnavailable"))
+            }
+            Some(QueuePauseReason::Unspecified) => Some("Queue paused".into()),
+            None => None,
+        })
+}
 fn bar(active: &ActiveSession) -> Render {
-    if active.waiting_prompts.is_empty() {
+    let count = active.waiting_prompts.len();
+    if count == 0 && active.unreadable_waiting.is_none() {
         return Render::Hide;
     }
-    let title = match active.queue_paused {
-        None => "Queued prompts",
-        Some(QueuePauseReason::Restart) => "Paused (Restart)",
-        Some(QueuePauseReason::UserInterrupt) => "Paused (User interrupt)",
-        Some(QueuePauseReason::AuthorityUnavailable) => "Paused (Authority unavailable)",
-        Some(QueuePauseReason::Unspecified) => "Queue paused",
-    };
-    let mut rows = vec![Node::text([Span::new(format!(
-        "{title} · {}",
-        active.waiting_prompts.len()
-    ))
-    .bold()])];
+    let title = active
+        .waiting_prompts
+        .first()
+        .and_then(|e| reason(e, active.queue_paused))
+        .map_or_else(
+            || format!("{count} waiting"),
+            |line| format!("{count} waiting · {line}"),
+        );
+    let mut rows = vec![Node::text([Span::new(title).bold()])];
     for entry in active.waiting_prompts.iter().take(2) {
-        rows.push(Node::text([Span::new(preview(entry))]));
+        let mut line = preview(entry);
+        if let Some(why) = reason(entry, active.queue_paused) {
+            line.push_str(" · ");
+            line.push_str(&why);
+        }
+        rows.push(Node::text([Span::new(line)]));
+    }
+    if count > 2 {
+        rows.push(Node::text([Span::new(format!("{} more below", count - 2))]));
+    }
+    if let Some(more) = active.unreadable_waiting {
+        rows.push(Node::text([Span::new(format!(
+            "{more} more can't be read"
+        ))]));
     }
     let actions = [
-        (SEND, "Send now"),
-        (PULL, "Pull back"),
-        (DELETE, "Delete"),
-        (RESUME, "Resume"),
+        (SEND, "F9", "Send now"),
+        (PULL, "F10", "Take back"),
+        (DELETE, "F11", "Delete"),
+        (RESUME, "F12", "Resume"),
     ]
     .into_iter()
-    .filter(|(name, _)| enabled(active, name))
-    .map(|(name, label)| {
-        Node::text([Span::new(format!("{label}  ")).underline()])
-            .on_click(Click::new(Action::command(name)))
+    .filter(|(name, _, _)| enabled(active, name))
+    .map(|(name, key, label)| {
+        Node::text([
+            Span::new(format!("{key} ")),
+            Span::new(format!("{label}  ")).underline(),
+        ])
+        .on_click(Click::new(Action::command(name)))
     })
     .collect::<Vec<_>>();
-    rows.push(Node::row(actions));
+    let mut actions = actions;
+    if actions.len() > 3 {
+        let more = actions.split_off(2);
+        rows.push(Node::row(actions));
+        rows.push(Node::row(more));
+    } else {
+        rows.push(Node::row(actions));
+    }
     Render::Show(Node::column(rows))
 }
 
@@ -149,13 +190,16 @@ async fn request(cx: &Cx, active: &ActiveSession, name: &str, title: &str) -> Op
         }
         ARCHIVE => {
             let choice = cx
-                .select(Select::ask(
-                    "Archive this session permanently?",
-                    vec![
-                        SelectOption::new("Cancel", "cancel"),
-                        SelectOption::new("Archive permanently", "archive"),
-                    ],
-                ))
+                .select(
+                    Select::ask(
+                        "Archive this session permanently?",
+                        vec![
+                            SelectOption::new("Cancel", "cancel"),
+                            SelectOption::new("Archive permanently", "archive"),
+                        ],
+                    )
+                    .filterless(),
+                )
                 .await?;
             if choice != "archive" {
                 return None;
@@ -182,7 +226,16 @@ async fn request(cx: &Cx, active: &ActiveSession, name: &str, title: &str) -> Op
             } else {
                 let options = entries
                     .iter()
-                    .map(|e| SelectOption::new(preview(e), e.entry_id.clone()))
+                    .filter(|e| name != SEND || sendable(e))
+                    .map(|e| {
+                        SelectOption::new(
+                            reason(e, active.queue_paused).map_or_else(
+                                || preview(e),
+                                |why| format!("{} · {why}", preview(e)),
+                            ),
+                            e.entry_id.clone(),
+                        )
+                    })
                     .collect();
                 let selected = cx.select(Select::ask(title, options)).await?;
                 entries.iter().find(|e| e.entry_id == selected)?
@@ -225,6 +278,34 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             bar(&active)
         },
     );
+    let keys = handle.clone();
+    setup.layer(
+        crate::dialog_layout::layer(
+            opencode_plugin_abi::interact::LayerScope::Global,
+            &["f9", "f10", "f11", "f12"],
+        ),
+        move |host, event| {
+            let action = match crate::dialog_layout::key_name(event) {
+                Some("f9") => SEND,
+                Some("f10") => PULL,
+                Some("f11") => DELETE,
+                Some("f12") => RESUME,
+                _ => return Handled::Pass,
+            };
+            if let Route::Session { id } = host.route()
+                && keys
+                    .state()
+                    .snapshot()
+                    .active
+                    .is_some_and(|a| a.target.session_id == id && enabled(&a, action))
+            {
+                host.dispatch(action, None);
+                Handled::Consume
+            } else {
+                Handled::Pass
+            }
+        },
+    );
     let tasks = setup.tasks();
     for (name, title) in COMMANDS {
         let tasks = tasks.clone();
@@ -259,15 +340,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 }
                 cx.with(|host| match reply {
                     Err(error) => {
-                        let reason = [
-                            "ForkUnsupported",
-                            "RewindUnsupported",
-                            "BeingDelivered",
-                            "AlreadyPlaced",
-                        ]
-                        .into_iter()
-                        .find(|reason| error.contains(reason))
-                        .unwrap_or(&error);
+                        let reason = &error;
                         host.toast(Toast::new(
                             Variant::Error,
                             SanitizedText::sanitize(reason).as_str(),

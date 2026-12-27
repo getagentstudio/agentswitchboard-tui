@@ -51,6 +51,9 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                     ScreenSnapshot::from_filtered_core(core, transport.list_arguments(), None)
                 });
                 transport.with_projection(|projection| screen.apply_projection(projection));
+                if let Some(active) = screen.active.as_mut() {
+                    active.lost_at_ms = transport.lost_at_ms();
+                }
                 screen
             },
             move |_, action| {
@@ -69,11 +72,20 @@ pub(crate) fn watch_session_route(
     handle: PluginHandle,
     resume: Rc<ResumeReport>,
 ) -> Disposer {
+    let dismiss = tui.weak();
+    tui.app.on_key_capture(move |_, _| {
+        if let Some(tui) = dismiss.upgrade() {
+            tui.toasts.dismiss();
+        }
+    });
     let previous = RefCell::new(tui.route());
     let weak = tui.weak();
     tui.keymap.keymap().on_state(move || {
         let Some(tui) = weak.upgrade() else { return };
         let route = tui.route();
+        if tui.dialogs.is_open() {
+            tui.toasts.dismiss();
+        }
         if (*previous.borrow() != route
             || tui.dialogs.is_open()
             || !tui.textarea.borrow().as_ref().is_some_and(|area| {

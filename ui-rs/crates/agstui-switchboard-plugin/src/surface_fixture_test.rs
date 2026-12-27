@@ -28,6 +28,8 @@ pub fn active() -> ActiveSession {
         approvals_fenced: false,
         pending: vec![],
         commands: vec![],
+        lost_at_ms: None,
+        unreadable_waiting: None,
         waiting_prompts: vec![],
         queue_paused: None,
         running_turn_id: None,

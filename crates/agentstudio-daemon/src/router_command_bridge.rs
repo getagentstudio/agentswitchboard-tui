@@ -140,9 +140,32 @@ impl RouterReadBridge {
         if self.commands.in_flight(command) {
             return refused(CommandRefusalReason::BadRequest);
         }
-        let Ok(body) = command_request(&call.arguments, &self.machine_id, &call.session) else {
+        let Ok(mut body) = command_request(&call.arguments, &self.machine_id, &call.session) else {
             return refused(CommandRefusalReason::BadRequest);
         };
+        if self.legacy_links.contains(&command.link)
+            && (call.kind == CommandCallKind::SettingsChange
+                || body
+                    .pointer("/verb/kind")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("attachment")
+                || body.get("attachments").is_some()
+                || body
+                    .pointer("/action/parts")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|parts| parts.iter().any(|p| p.get("attachmentId").is_some())))
+        {
+            return refused(CommandRefusalReason::BadRequest);
+        }
+        if call.kind == CommandCallKind::SettingsChange
+            && serde_json::from_value::<
+                switchboard_session_calls::session_client::SettingsChangeRequest,
+            >(body.clone())
+            .is_err()
+        {
+            return refused(CommandRefusalReason::BadRequest);
+        }
+        self.apply_version(command.link, &mut body);
         let Some((credential, reader)) = Self::command_credential(command.link, ticket) else {
             return refused(CommandRefusalReason::NotAdmitted);
         };
@@ -173,9 +196,10 @@ impl RouterReadBridge {
             Ok(placed) => placed,
             Err(reason) => return refused(reason),
         };
-        let Ok(body) = piece_request(piece, offset, &self.machine_id, &piece.session) else {
+        let Ok(mut body) = piece_request(piece, offset, &self.machine_id, &piece.session) else {
             return refused(CommandRefusalReason::BadRequest);
         };
+        self.apply_version(command.link, &mut body);
         let Some((credential, reader)) = Self::command_credential(command.link, ticket) else {
             return refused(CommandRefusalReason::NotAdmitted);
         };

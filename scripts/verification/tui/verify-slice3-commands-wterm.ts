@@ -28,7 +28,7 @@ import { findDeveloperIdHash } from "./stage1-signing.ts";
 import { ManagedPty } from "./wterm-pty-session.ts";
 import { installedWtermVersions, parseGridDimensions } from "./wterm-terminal-core.ts";
 
-const commandGrids = ["120x36", "76x30", "48x24"] as const;
+const commandGrids = ["120x36", "80x30", "76x30", "48x24"] as const;
 type CommandGrid = (typeof commandGrids)[number];
 
 // Ctrl+Y would otherwise replace the clipboard of whoever runs this.

@@ -22,7 +22,7 @@ async fn fork_errors_distinguish_an_unknown_outcome_from_an_unlisted_child() {
     for (ending, reason) in [
         (
             json!({"kind":"mayHaveHappened"}),
-            "Command outcome unknown. Check status before retrying.",
+            agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
         ),
         (json!({"kind":"received"}), "command not confirmed"),
         (json!({"kind":"queueChanged"}), "command not confirmed"),
@@ -44,7 +44,11 @@ async fn fork_errors_cover_missing_focus_and_failed_submission() {
     assert_fork_error(transport, "session is not focused").await;
     let (transport, backend) = ready("forkSession", json!({})).await;
     backend.fail.store(true, Ordering::SeqCst);
-    assert_fork_error(transport, "command outcome unknown").await;
+    assert_fork_error(
+        transport,
+        agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
+    )
+    .await;
 }
 
 #[tokio::test]

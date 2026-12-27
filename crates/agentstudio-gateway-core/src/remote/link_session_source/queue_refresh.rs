@@ -31,7 +31,7 @@ impl PageClient {
         session: LinkSessionRef,
         request: &SourcePageRequest,
         cancellation: &CancellationToken,
-        queue: &mut Vec<router::WaitingPromptSummary>,
+        queue: &mut super::super::link_page_calls::QueueCut,
     ) -> Result<SourcePageOutcome, SourceReadError> {
         let query = page_query(request).map_err(|_| unavailable())?;
         match self.ask_page(session, query, cancellation).await? {
@@ -73,9 +73,12 @@ impl PageClient {
         };
         match serde_json::from_slice::<router::InspectResponse>(reply.as_bytes()) {
             Ok(router::SessionCallResponse::Ok {
-                waiting_prompts, ..
+                waiting_prompts,
+                unreadable_waiting,
+                ..
             }) => Ok(super::super::link_follow_observations::queue_event(
                 waiting_prompts,
+                unreadable_waiting,
             )),
             Ok(
                 router::SessionCallResponse::Ending {

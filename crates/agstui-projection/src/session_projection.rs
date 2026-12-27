@@ -36,6 +36,7 @@ pub struct SessionProjection {
     parts: LiveParts,
     cursor: Option<Cursor>,
     title: Option<String>,
+    pub unreadable_waiting: Option<std::num::NonZeroU32>,
     waiting_prompts: Vec<WaitingPromptSummary>,
     queue_paused: Option<QueuePauseReason>,
     running_turn_id: Option<String>,
@@ -67,6 +68,7 @@ impl SessionProjection {
             parts: LiveParts::default(),
             cursor: None,
             title: None,
+            unreadable_waiting: None,
             waiting_prompts: Vec::new(),
             queue_paused: None,
             running_turn_id: None,
@@ -404,6 +406,7 @@ impl SessionProjection {
     fn invalidate(&mut self) {
         self.running_turn_id = None;
         self.waiting_prompts.clear();
+        self.unreadable_waiting = None;
         self.queue_paused = None;
         self.older = OlderEdge::Exhausted;
         self.parts = LiveParts::default();
@@ -470,9 +473,11 @@ impl SessionProjection {
             TranscriptEvent::QueueSnapshot {
                 mut entries,
                 paused,
+                unreadable_waiting,
             } => {
                 entries.sort_by_key(|entry| entry.order);
                 self.waiting_prompts = entries;
+                self.unreadable_waiting = unreadable_waiting;
                 self.queue_paused = paused;
                 return Ok(ObservationDelta::QueueChanged);
             }
@@ -543,43 +548,6 @@ impl SessionProjection {
             ended_outcome,
         })
     }
-
-    fn end_stream(&mut self, reason: EndReason) -> ObservationDelta {
-        self.parts = LiveParts::default();
-        if reason != EndReason::Continue {
-            self.running_turn_id = None;
-        }
-        let action = match reason {
-            EndReason::Continue => StreamEndAction::ReconnectFromCursor,
-            EndReason::StartAgain => {
-                self.invalidate();
-                self.cursor = None;
-                StreamEndAction::ReloadNewest
-            }
-            EndReason::NotAdmitted => {
-                self.title = None;
-                self.waiting_prompts.clear();
-                self.queue_paused = None;
-                self.revoked = true;
-                self.pending = None;
-                self.older = OlderEdge::Exhausted;
-                self.cursor = None;
-                self.as_of = None;
-                self.window = RetainedWindow::default();
-                StreamEndAction::RevokedCleared
-            }
-            EndReason::Lost => {
-                self.observation_lost = true;
-                StreamEndAction::LinkLost
-            }
-            EndReason::Completed => StreamEndAction::Stopped,
-            EndReason::Cancelled | EndReason::Closed | EndReason::Stop => {
-                self.observation_lost = true;
-                StreamEndAction::Stopped
-            }
-        };
-        ObservationDelta::StreamEnded { reason, action }
-    }
 }
 
 #[cfg(test)]
@@ -593,3 +561,5 @@ mod live_tests;
 #[cfg(test)]
 #[path = "session_notices_test.rs"]
 mod notice_tests;
+
+mod stream_endings;

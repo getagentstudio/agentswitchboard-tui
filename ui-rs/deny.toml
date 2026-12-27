@@ -40,7 +40,7 @@ allow-git = [
     # Decision 1b (2A). CI verifies the exact commit in the UI lockfile.
     "https://github.com/tree-sitter-grammars/tree-sitter-hcl?rev=fad991865fee927dd1de5e172fb3f08ac674d914",
     # state-machine-core is pinned to an exact revision in Cargo.toml.
-    "https://github.com/agent-collaboration/agent-collaboration",
+    "https://github.com/agentswitchboard/agent-collaboration",
 ]
 unknown-registry = "deny"
 unknown-git = "deny"

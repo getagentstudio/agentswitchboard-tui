@@ -1,0 +1,212 @@
+//! Human-facing reasons shared by transport notices and the queue.
+use crate::SanitizedText;
+use agentstudio_gateway_contract::session_commands_ext_wire::SessionCreateRefusalReason;
+use switchboard_session_calls::CommandRefusalCode;
+use switchboard_session_payloads::{
+    WaitingReason,
+    session_client::{ActionReason, SettingReason},
+};
+
+pub const UNKNOWN_OUTCOME: &str =
+    "It may have been sent. Look at the session before you send it again.";
+pub const DISCONNECTED: &str = "Not connected. Your text is still here.";
+pub const FILE_TYPE: &str = "Only images and PDF can be sent. Mention a text file with @.";
+pub const TOO_MANY_FILES: &str = "A prompt takes up to 32 files.";
+pub const START_UNKNOWN: &str = "The session may have been started. Press Enter to ask again.";
+pub const CODEX_START: &str = "Codex sessions can't be started from here yet.";
+
+pub fn command(reason: CommandRefusalCode) -> &'static str {
+    match reason {
+        CommandRefusalCode::RequestIdConflict => {
+            "This request was already used for something else. Send it again."
+        }
+        CommandRefusalCode::RequestRetired => {
+            "This request was already answered. Nothing was done twice."
+        }
+        CommandRefusalCode::RequestExpired => {
+            "It took too long to arrive and was not run. Send it again."
+        }
+        CommandRefusalCode::OutOfOrder => {
+            "A newer message of yours arrived first. Send this one again."
+        }
+        CommandRefusalCode::StateExpired | CommandRefusalCode::SessionStateChanged => {
+            "The session changed meanwhile. Look at it, then try again."
+        }
+        CommandRefusalCode::NoRunningTurn => "No turn is running.",
+        CommandRefusalCode::TurnRunning => "A turn is running. Stop it or wait, then try again.",
+        CommandRefusalCode::TurnEnded | CommandRefusalCode::TurnAlreadyEnded => {
+            "That turn has already ended."
+        }
+        CommandRefusalCode::SteerUnsupported => {
+            "This agent can't take text into a running turn. Queue it instead."
+        }
+        CommandRefusalCode::QueueFull => {
+            "The waiting list is full. Delete or take back a prompt first."
+        }
+        CommandRefusalCode::VersionMismatch => {
+            "This prompt changed meanwhile. The list is up to date now."
+        }
+        CommandRefusalCode::RecordingBehind => {
+            "The Mac is behind with saving. Nothing was sent. Try again in a moment."
+        }
+        CommandRefusalCode::StopNotSettled => "The stop isn't finished yet. Wait a moment.",
+        CommandRefusalCode::PermissionWithdrawn => "You may no longer drive this session.",
+        CommandRefusalCode::ForkUnsupported => "This agent can't copy a session.",
+        CommandRefusalCode::ForkUnavailable => "The Mac couldn't make the copy. Try again.",
+        CommandRefusalCode::ForkRefused => "The copy was refused. Nothing was made.",
+        CommandRefusalCode::CompactUnsupported => "This agent can't compact.",
+        CommandRefusalCode::SessionClosed => "This session is closed. Reopen it to go on.",
+        CommandRefusalCode::SessionArchived => {
+            "This session is archived. You can read it or copy it."
+        }
+        CommandRefusalCode::SessionEnded => "This session has ended. You can still read it.",
+        CommandRefusalCode::RewindUnsupported => "Undo isn't available for this agent yet.",
+        CommandRefusalCode::EmptyTitle => "A title can't be empty.",
+        CommandRefusalCode::AgentRenameUnsupported => {
+            "Only the title here changes, not the agent's own."
+        }
+        CommandRefusalCode::ContentUnsupported => "This agent can't take what is in this prompt.",
+        CommandRefusalCode::PromptTooLarge => "This prompt is too large.",
+        CommandRefusalCode::StageRetired => {
+            "The upload was cut off. Your text is still here. Send it again."
+        }
+        CommandRefusalCode::StageMismatch => {
+            "The upload arrived damaged and was not used. Send it again."
+        }
+        CommandRefusalCode::HistoryNotRestored => {
+            "The agent couldn't bring this session back. Start a new one or copy it."
+        }
+        CommandRefusalCode::BodyHashMismatch => {
+            "The saved text is damaged. What is left is in the list."
+        }
+        CommandRefusalCode::UnknownEntry => "That prompt is no longer in the list.",
+    }
+}
+pub fn waiting(reason: WaitingReason) -> &'static str {
+    match reason {
+        WaitingReason::TurnRunning => "after this turn",
+        WaitingReason::StopSettling => "the stop isn't finished yet",
+        WaitingReason::RecordingBehind => "the Mac is behind with saving",
+        WaitingReason::CentralUnavailable => "Switchboard can't be reached; goes on by itself",
+        WaitingReason::TextUnreadable => "its text can't be read just now; tries again",
+        WaitingReason::Stopped => "held: you stopped the turn",
+        WaitingReason::SessionClosed => "held: the session was closed",
+        WaitingReason::Restarted => "held: the Router was restarted",
+        WaitingReason::AgentGone => "held: the agent isn't there",
+        WaitingReason::ConfirmNeeded => "held: your rights changed; send it again to confirm",
+        WaitingReason::BehindHeld => "held behind another prompt",
+        WaitingReason::ContentUnsupported => "can't be sent: the agent doesn't take it",
+        WaitingReason::TextDamaged => "can't be sent: its text is damaged",
+        WaitingReason::SenderMayNotDrive => "can't be sent: its sender may no longer drive",
+        WaitingReason::MayHaveBeenSent => "may have been sent; won't be sent again",
+    }
+}
+fn bounded(value: &str, limit: usize) -> String {
+    let safe = SanitizedText::sanitize(value);
+    let single = safe
+        .as_str()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if single.chars().count() <= limit {
+        single
+    } else {
+        format!(
+            "{}…",
+            single
+                .chars()
+                .take(limit.saturating_sub(1))
+                .collect::<String>()
+        )
+    }
+}
+pub fn unknown(code: &str) -> String {
+    format!(
+        "The Router refused this for a reason this version doesn't know ({}).",
+        bounded(code, 23)
+    )
+}
+pub fn refusal(code: &str) -> String {
+    serde_json::from_value::<CommandRefusalCode>(code.into())
+        .map_or_else(|_| unknown(code), |r| command(r).to_owned())
+}
+pub fn queue_reason(code: &str) -> String {
+    serde_json::from_value::<WaitingReason>(code.into())
+        .map_or_else(|_| unknown(code), |r| waiting(r).to_owned())
+}
+pub fn lost(ms: u64) -> String {
+    format!(
+        "Connection lost at {:02}:{:02}. What you see is from then. Trying again …",
+        ms / 3600000 % 24,
+        ms / 60000 % 60
+    )
+}
+pub fn refused_file(name: &str) -> String {
+    format!(
+        "{} · {}",
+        bounded(name, 24),
+        command(CommandRefusalCode::ContentUnsupported)
+    )
+}
+pub fn older(mac: &str) -> String {
+    format!(
+        "The Router on {} is older. Update it to use this.",
+        bounded(mac, 42)
+    )
+}
+pub fn setting(reason: SettingReason, value: &str) -> String {
+    match reason {
+        SettingReason::NeedsApproval => "Full access needs an approval in Switchboard.".into(),
+        SettingReason::NotOffered => {
+            "This agent no longer offers that. The list is up to date now.".into()
+        }
+        SettingReason::AgentRefused => format!(
+            "The agent refused the change. It keeps \"{}\".",
+            bounded(value, 45)
+        ),
+        SettingReason::NotKnown => "The change may have been made. Open the list to see.".into(),
+        SettingReason::TurnRunning => command(CommandRefusalCode::TurnRunning).into(),
+    }
+}
+pub fn action(reason: ActionReason, agent: &str) -> String {
+    match reason {
+        ActionReason::NotOwner => "Only the owner of this Mac can do that here.".into(),
+        ActionReason::NotDriver => "You may read this session, not drive it.".into(),
+        ActionReason::AgentCannot => format!("{} can't do that.", bounded(agent, 72)),
+        ActionReason::NotLoaded => unknown("notLoaded"),
+        ActionReason::NoCatalogue => unknown("noCatalogue"),
+    }
+}
+pub fn start(reason: SessionCreateRefusalReason, mac: &str) -> String {
+    use SessionCreateRefusalReason as R;
+    match reason {
+        R::CreatorNotAllowed => "Only an owner of the organization can start sessions.".into(),
+        R::MachineOffline => format!("{} is offline. Your text is still here.", bounded(mac, 50)),
+        R::FullAccessForbidden => setting(SettingReason::NeedsApproval, ""),
+        R::AuthenticationRequired
+        | R::CallerMismatch
+        | R::WorkspaceRequired
+        | R::WorkspaceNotFound
+        | R::WorkspaceNotActive
+        | R::WorkspaceNotAllowed
+        | R::CrossWorkspaceDelegateDenied
+        | R::MachineOwnerNotMember
+        | R::ParentNotActive
+        | R::ParentIsDelegate
+        | R::MachineDoesNotHandleCreate
+        | R::UnsupportedProgram
+        | R::ExecutionFailed
+        | R::CapabilityUnavailable
+        | R::OperationConflict
+        | R::InvalidArguments => unknown(
+            serde_json::to_value(reason)
+                .ok()
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default(),
+        ),
+    }
+}
+#[cfg(test)]
+#[path = "router_reason_words_test.rs"]
+mod tests;

@@ -28,8 +28,8 @@ use switchboard_session_calls::{
 
 use crate::router_http_client::RouterReadTool as HttpTool;
 
-/// The read-contract version the daemon reads: the first published one.
-pub const READ_CONTRACT_VERSION: u32 = 1;
+/// The read-contract version the daemon reads: version two unless the peer negotiated version one.
+pub const READ_CONTRACT_VERSION: u32 = switchboard_session_calls::ReadContractVersion::V2.get();
 /// The most encoded bytes the daemon lets one page reply take: a page room
 /// less room for every item's slot and the ending (R14, R16: a 384 KiB item
 /// still fits).
@@ -50,6 +50,9 @@ pub enum CallRefusal {
 pub fn http_tool(tool: RouterReadTool) -> HttpTool {
     match tool {
         RouterReadTool::Page => HttpTool::Page,
+        RouterReadTool::Capabilities => HttpTool::Capabilities,
+        RouterReadTool::StartOptions => HttpTool::StartOptions,
+        RouterReadTool::FilesFind => HttpTool::FilesFind,
         RouterReadTool::Search => HttpTool::Search,
         RouterReadTool::Inspect => HttpTool::Inspect,
         RouterReadTool::WaitingApprovals => HttpTool::WaitingApprovals,
@@ -83,7 +86,12 @@ pub fn router_request(
         RouterReadTool::Search => {
             object.insert("machineId".into(), machine_id.into());
         }
-        RouterReadTool::Page | RouterReadTool::Inspect | RouterReadTool::WaitingApprovals => {
+        RouterReadTool::StartOptions => {}
+        RouterReadTool::Capabilities
+        | RouterReadTool::FilesFind
+        | RouterReadTool::Page
+        | RouterReadTool::Inspect
+        | RouterReadTool::WaitingApprovals => {
             object.insert("address".into(), read_address(machine_id, session));
         }
     }
@@ -96,7 +104,17 @@ pub fn router_request(
         object.insert("maxBytes".into(), asked.min(ROUTER_PAGE_REPLY_BYTES).into());
     }
     let request = serde_json::Value::Object(object);
+    use switchboard_session_calls::session_client as client;
     let typed = match tool {
+        RouterReadTool::Capabilities => {
+            serde_json::from_value::<client::CapabilitiesRequest>(request.clone()).is_ok()
+        }
+        RouterReadTool::FilesFind => {
+            serde_json::from_value::<client::FilesFindRequest>(request.clone()).is_ok()
+        }
+        RouterReadTool::StartOptions => {
+            serde_json::from_value::<client::StartOptionsRequest>(request.clone()).is_ok()
+        }
         RouterReadTool::Page => serde_json::from_value::<PageRequest>(request.clone()).is_ok(),
         RouterReadTool::Search => serde_json::from_value::<SearchRequest>(request.clone()).is_ok(),
         RouterReadTool::Inspect => {

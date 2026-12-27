@@ -214,6 +214,84 @@ pub enum SessionFsEntryType {
     Directory,
 }
 
+/// Local routing is removed before the daemon supplies the Router address.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(
+    tag = "tool",
+    content = "arguments",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ClientTool {
+    SessionCapabilities {
+        target: SessionRef,
+    },
+    SessionStartOptions {
+        endpoint: EndpointRef,
+        workspace_id: String,
+    },
+    SessionFilesFind {
+        target: SessionRef,
+        query: String,
+        kind: FileFilter,
+        limit: u8,
+    },
+    SessionSettingsChange {
+        target: SessionRef,
+        model: Option<String>,
+        effort: Option<String>,
+        mode: Option<String>,
+    },
+    SessionAttachmentBegin {
+        target: SessionRef,
+        request_id: String,
+        expires_at_ms: u64,
+        encoded_len: u64,
+        sha256_hex: String,
+        media_type: String,
+        name: String,
+    },
+    SessionAttachmentAppend {
+        target: SessionRef,
+        stage_id: String,
+        offset: u64,
+        piece: String,
+    },
+    SessionAttachmentFinalize {
+        target: SessionRef,
+        stage_id: String,
+    },
+    SessionAttachmentCancel {
+        target: SessionRef,
+        stage_id: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FileFilter {
+    File,
+    Directory,
+    Any,
+}
+impl ClientTool {
+    pub fn target(&self) -> Option<&SessionRef> {
+        match self {
+            Self::SessionStartOptions { .. } => None,
+            Self::SessionCapabilities { target }
+            | Self::SessionFilesFind { target, .. }
+            | Self::SessionSettingsChange { target, .. }
+            | Self::SessionAttachmentBegin { target, .. }
+            | Self::SessionAttachmentAppend { target, .. }
+            | Self::SessionAttachmentFinalize { target, .. }
+            | Self::SessionAttachmentCancel { target, .. } => Some(target),
+        }
+    }
+}
+pub const ATTACHMENT_APPEND: &str = "session_attachment_append";
+pub const ATTACHMENT_PIECE_BYTES: usize = 256 * 1024;
+
 #[cfg(test)]
 #[path = "session_commands_ext_wire_test.rs"]
 mod tests;

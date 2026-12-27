@@ -338,6 +338,9 @@ impl GatewayLink {
     }
 
     /// Speak another wire version (V6: a gateway the daemon does not serve).
+    pub fn wire_version(&self) -> WireVersion {
+        self.version
+    }
     pub fn set_wire_version(&mut self, version: WireVersion) {
         self.version = version;
     }

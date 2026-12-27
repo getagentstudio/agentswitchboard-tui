@@ -212,6 +212,11 @@ impl SwitchboardTransport {
         let Some(a) = state.attachment.as_mut() else {
             return Ok(());
         };
+        if matches!(observation, Event::Ended(EndReason::Lost)) {
+            a.lost_at_ms.get_or_insert_with(|| self.clock.now_unix_ms());
+        } else if matches!(observation, Event::SnapshotEnd(_)) {
+            a.lost_at_ms = None;
+        }
         let first_page_change = a.change_first_page(&observation);
         let was_stale = a.projection.needs_fresh_cut();
         let projection = &mut a.projection;

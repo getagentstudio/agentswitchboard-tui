@@ -29,6 +29,7 @@ pub(crate) struct Attachment {
     pub unavailable_reason: Option<String>,
     /// When this attachment opened: the time shown for saved rows that report none.
     pub opened_at_ms: u64,
+    pub lost_at_ms: Option<u64>,
     /// How the newest turn replayed before the snapshot ended, if one ended there.
     pub replayed_end: Option<ReplayedEnd>,
 }
@@ -50,6 +51,7 @@ impl Attachment {
             started_live_messages: Default::default(),
             unavailable_reason: None,
             opened_at_ms,
+            lost_at_ms: None,
             replayed_end: None,
         }
     }

@@ -214,6 +214,21 @@ impl DaemonLink {
         source: &mut dyn ScriptedSource,
     ) {
         let hello_done = self.connection.is_some() && !self.version_refused;
+        if hello_done
+            && (frame.version != self.served_version
+                || matches!(&frame.message, LinkMessage::Hello)
+                || (self.served_version.0 == 1
+                    && match &frame.message {
+                        LinkMessage::PageRequest(request) => request.query.requires_v2(),
+                        LinkMessage::CommandCall(call) => {
+                            call.kind == agentstudio_link_wire::CommandCallKind::SettingsChange
+                        }
+                        _ => false,
+                    }))
+        {
+            self.refuse_stream(stream_id, StreamRefusal::UnknownApplication, transport);
+            return;
+        }
         if let Some(connection) = self.connection
             && frame.connection != connection
         {
@@ -232,6 +247,9 @@ impl DaemonLink {
                 self.streams
                     .insert(stream_id, DaemonStream::Control(decoder));
                 self.hello(stream_id, frame.version, frame.connection, transport);
+                if !self.version_refused {
+                    source.link_version(self.serial, self.served_version);
+                }
             }
             (DaemonStream::Control(decoder), LinkMessage::Switch(focus)) => {
                 self.streams
@@ -311,7 +329,8 @@ impl DaemonLink {
         transport: &mut dyn LinkTransport,
     ) {
         self.connection = Some(connection);
-        let reply = if version == self.served_version {
+        let reply = if matches!(version.0, 1 | 2) && !self.version_refused {
+            self.served_version = version;
             LinkMessage::HelloAccepted
         } else {
             // Refused on the control stream before any request is taken.
@@ -357,7 +376,8 @@ impl DaemonLink {
         let searching = matches!(
             request.query,
             agentstudio_link_wire::PageQuery::RouterCall {
-                tool: agentstudio_link_wire::RouterReadTool::Search,
+                tool: agentstudio_link_wire::RouterReadTool::Search
+                    | agentstudio_link_wire::RouterReadTool::StartOptions,
                 ..
             }
         );

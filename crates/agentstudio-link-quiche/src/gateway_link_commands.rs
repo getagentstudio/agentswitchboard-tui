@@ -274,6 +274,15 @@ impl GatewayLink {
         request: PageRequest,
     ) -> Result<(), PageRequest> {
         let id = request.request_id;
+        if self.version.0 == 1 && request.query.requires_v2() {
+            self.emit(GatewayOutput::PageEnded {
+                request: id,
+                end: agentstudio_link_wire::PageEnd::Refused {
+                    reason: agentstudio_link_wire::PageRefusalReason::BadRequest,
+                },
+            });
+            return Ok(());
+        }
         // The number is classified before the asks in flight are counted: a
         // replay stays silent and a number at the floor is told why, however
         // many asks are in flight.
@@ -307,7 +316,12 @@ impl GatewayLink {
             } => PageKind::Search,
             PageQuery::Inspect { .. }
             | PageQuery::RouterCall {
-                tool: RouterReadTool::Inspect | RouterReadTool::WaitingApprovals,
+                tool:
+                    RouterReadTool::Inspect
+                    | RouterReadTool::WaitingApprovals
+                    | RouterReadTool::Capabilities
+                    | RouterReadTool::StartOptions
+                    | RouterReadTool::FilesFind,
                 ..
             } => PageKind::Inspect,
         };

@@ -131,9 +131,15 @@ fn queue_request(
         .waiting_prompts()
         .iter()
         .find(|e| e.entry_id == id)
-        .ok_or_else(|| conflict("UnknownEntry"))?;
+        .ok_or_else(|| {
+            conflict(&agstui_projection::router_reason_words::refusal(
+                "unknownEntry",
+            ))
+        })?;
     if entry.version.get() != version {
-        return Err(conflict("VersionMismatch"));
+        return Err(conflict(&agstui_projection::router_reason_words::refusal(
+            "versionMismatch",
+        )));
     }
     let kind = match action {
         QueueAction::Delete => "deleteQueued",
@@ -285,11 +291,11 @@ impl SwitchboardTransport {
             let text=SanitizedText::sanitize(&entry.preview);
             json!({"id":format!("{}:{}",entry.entry_id,entry.version),"sessionID":id,"type":"user",
                 "time":{"created":created},"payload":{"text":text.as_str()},"delivery":"queue",
-                "entry_id":entry.entry_id,"version":entry.version,"state":entry.state,"order":entry.order,"preview":text.as_str()})
+                "entry_id":entry.entry_id,"version":entry.version,"state":entry.state,"order":entry.order,"preview":text.as_str(),"reason":entry.reason})
         }).collect();
         Ok(json_response(
             200,
-            json!({"data":rows,"paused":a.projection.queue_paused()}),
+            json!({"data":rows,"paused":a.projection.queue_paused(),"unreadableWaiting":a.projection.unreadable_waiting}),
         ))
     }
 
@@ -347,9 +353,37 @@ impl SwitchboardTransport {
             .map_err(|error| match (route, error.status) {
                 (ActionRoute::Fork, 403) => error,
                 (ActionRoute::Fork, 409) => action_refusal(route, "command rejected"),
-                (ActionRoute::Fork, _) => action_refusal(route, "command outcome unknown"),
+                (ActionRoute::Fork, _) => action_refusal(
+                    route,
+                    agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
+                ),
                 _ => error,
             })?;
+        if let SessionCommandOutcome::NotTaken {
+            reason:
+                agentstudio_gateway_contract::session_command_wire::CommandNotTakenReason::OlderRouter,
+        } = &result.outcome
+        {
+            let label = self
+                .listed(id)
+                .ok()
+                .and_then(|(_, entry)| entry.machine_label);
+            let message = agstui_projection::router_reason_words::older(
+                label.as_deref().unwrap_or("this Mac"),
+            );
+            return Err(action_refusal(route, &message));
+        }
+        if matches!(
+            result.outcome,
+            SessionCommandOutcome::Unknown { .. }
+                | SessionCommandOutcome::CannotTellYet
+                | SessionCommandOutcome::Unreachable
+        ) {
+            return Err(action_refusal(
+                route,
+                agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
+            ));
+        }
         if !matches!(result.outcome, SessionCommandOutcome::OnRecord { .. }) {
             return Err(unconfirmed());
         }
@@ -380,7 +414,7 @@ impl SwitchboardTransport {
         match ending.get("kind").and_then(Value::as_str) {
             Some("mayHaveHappened") => Err(action_refusal(
                 route,
-                "Command outcome unknown. Check status before retrying.",
+                agstui_projection::router_reason_words::UNKNOWN_OUTCOME,
             )),
             Some("compactionStarted") if matches!(expected, Expected::Compacted(_)) => {
                 let Expected::Compacted(proposed) = expected else {
@@ -438,19 +472,21 @@ impl SwitchboardTransport {
             }
             Some("refused") => Err(action_refusal(
                 route,
-                match ending.get("reason").and_then(Value::as_str) {
-                    Some("forkUnsupported") => "ForkUnsupported",
-                    Some("compactUnsupported") => "CompactUnsupported",
-                    Some("turnRunning") => "TurnRunning",
-                    Some("stopNotSettled") => "StopNotSettled",
-                    Some("sideChatUnsupported") => "SideChatUnsupported",
-                    Some("rewindUnsupported") => "RewindUnsupported",
-                    Some(other) => other,
-                    None => "Refused",
-                },
+                &agstui_projection::router_reason_words::refusal(
+                    ending
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                ),
             )),
-            Some("beingDelivered") => Err(action_refusal(route, "BeingDelivered")),
-            Some("alreadyPlaced") => Err(action_refusal(route, "AlreadyPlaced")),
+            Some("beingDelivered") => Err(action_refusal(
+                route,
+                &agstui_projection::router_reason_words::unknown("beingDelivered"),
+            )),
+            Some("alreadyPlaced") => Err(action_refusal(
+                route,
+                &agstui_projection::router_reason_words::unknown("alreadyPlaced"),
+            )),
             Some("renamed") if matches!(expected, Expected::Renamed) => {
                 let title = ending
                     .get("title")

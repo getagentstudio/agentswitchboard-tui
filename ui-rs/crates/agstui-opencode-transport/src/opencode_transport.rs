@@ -250,6 +250,9 @@ impl SwitchboardTransport {
         self.notify_change();
         result
     }
+    pub fn lost_at_ms(&self) -> Option<u64> {
+        self.lock().attachment.as_ref()?.lost_at_ms
+    }
     pub fn monotonic_ms(&self) -> u64 {
         self.clock.now().as_millis()
     }

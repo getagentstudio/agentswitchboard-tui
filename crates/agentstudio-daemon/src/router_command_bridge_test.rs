@@ -258,7 +258,7 @@ async fn an_admitted_submit_reaches_the_router_once_and_its_reply_comes_back_as_
                 "sessionId": "session-1",
                 "attachmentGeneration": 4,
             },
-            "readVersion": 1,
+            "readVersion": 2,
         })
     );
     assert!(router.seen.try_recv().is_err(), "sent once");
@@ -553,3 +553,35 @@ async fn a_call_in_flight_when_its_connection_closes_is_aborted_never_answered_o
 
 #[path = "router_structured_stage_test.rs"]
 mod structured_stage;
+
+#[tokio::test]
+async fn legacy_connection_keeps_read_one_and_refuses_upload_before_http() {
+    let mut router = stub_router(StubAnswer::Content("{}".into())).await;
+    let mut harness = harness(router.address);
+    harness
+        .bridge
+        .link_version(LINK, agentstudio_link_wire::WireVersion(1));
+    let upload = call(
+        CommandCallKind::StageBegin,
+        r#"{"verb":{"kind":"attachment"}}"#,
+    );
+    assert_eq!(
+        harness
+            .bridge
+            .call_command_on(key(1), &upload, Some(&ticket())),
+        refused(CommandRefusalReason::BadRequest)
+    );
+    assert_eq!(harness.started(), 0);
+    let status = call(CommandCallKind::Status, r#"{"requestId":"r-1"}"#);
+    assert_eq!(
+        harness
+            .bridge
+            .call_command_on(key(2), &status, Some(&ticket())),
+        CommandAnswer::Later
+    );
+    let _ = harness.next_answer().await;
+    let seen = router.seen.recv().await.unwrap();
+    assert_eq!(seen.body["params"]["name"], "session_command_status");
+    assert_eq!(seen.body["params"]["arguments"]["readVersion"], 1);
+    assert_eq!(harness.started(), 1);
+}

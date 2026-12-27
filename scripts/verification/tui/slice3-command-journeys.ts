@@ -294,7 +294,7 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     refusedFork = (await driver.observe("fork-notice", ({ raw }) => / x +\u2503/.test(raw))).all;
     const view = await driver.capture(
       "09-fork-refusal",
-      ({ all }) => !all.includes("Full session") && /fork ?unsupported|fork is not/i.test(all),
+      ({ all }) => !all.includes("Full session") && all.includes("This agent can't copy a session."),
     );
     assert(view.all.includes("Session compacted"), "parent transcript replaced");
     assert(!driver.log().slice(offset).includes("fixture-forked"), "refused fork made a child");

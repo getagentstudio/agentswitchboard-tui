@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 const UNAVAILABLE: &str = "Workspace operations are unavailable on this gateway";
 
-fn uuid_v7(id: &str) -> bool {
+pub(super) fn uuid_v7(id: &str) -> bool {
     uuid::Uuid::try_parse(id).is_ok_and(|value| {
         value.get_version_num() == 7
             && value.get_variant() == uuid::Variant::RFC4122
@@ -27,7 +27,7 @@ fn uuid_v7(id: &str) -> bool {
     })
 }
 
-fn setting(value: &str) -> bool {
+pub(super) fn setting(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 128 && !value.contains('\0')
 }
 
@@ -38,7 +38,7 @@ fn absolute_path(path: &str) -> bool {
         && !path.split('/').any(|segment| segment == "..")
 }
 
-fn relative_entry(path: &str) -> bool {
+pub(super) fn relative_entry(path: &str) -> bool {
     !path.contains(['\0', '\\'])
         && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
         && !path.split('/').next().is_some_and(|s| s.contains(':'))

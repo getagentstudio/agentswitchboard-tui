@@ -25,7 +25,8 @@ async fn opening_and_follow_use_authorized_queue_cuts_and_ignore_redacted_steps(
     let asked = link.page_asked().await;
     let mut page: Value = serde_json::from_str(&fixture("newest-page")).unwrap();
     let id = "01900000-0000-7000-8000-000000000001";
-    page["waitingPrompts"] = json!([{"requestId":id,"version":4,"order":1,"state":"paused","preview":{"text":"draft","cut":false}}]);
+    page["unreadableWaiting"] = json!(2);
+    page["waitingPrompts"] = json!([{"requestId":id,"version":4,"order":1,"state":"paused","reason":"restarted","preview":{"text":"draft","cut":false}}]);
     link.hand_on(GatewayOutput::PagePublished {
         request: asked.request_id,
         connection: ConnectionNumber(1),
@@ -43,9 +44,16 @@ async fn opening_and_follow_use_authorized_queue_cuts_and_ignore_redacted_steps(
     let Some(SessionObservation::Live { record, .. }) = stream.next().await else {
         panic!("missing initial queue")
     };
-    let TranscriptEvent::QueueSnapshot { entries, paused } = record.event else {
+    let TranscriptEvent::QueueSnapshot {
+        entries,
+        paused,
+        unreadable_waiting,
+    } = record.event
+    else {
         panic!("wrong queue event")
     };
+    assert_eq!(unreadable_waiting.unwrap().get(), 2);
+    assert_eq!(entries[0].reason.as_deref(), Some("restarted"));
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].entry_id, id);
     assert_eq!(entries[0].preview, "draft");
@@ -91,7 +99,7 @@ async fn opening_and_follow_use_authorized_queue_cuts_and_ignore_redacted_steps(
         panic!("missing refreshed queue")
     };
     assert!(
-        matches!(record.event,TranscriptEvent::QueueSnapshot{entries,paused:None} if entries.is_empty())
+        matches!(record.event,TranscriptEvent::QueueSnapshot{entries,paused:None,unreadable_waiting:None} if entries.is_empty())
     );
     assert!(
         !link

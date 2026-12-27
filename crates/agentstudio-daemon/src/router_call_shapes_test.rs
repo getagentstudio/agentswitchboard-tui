@@ -129,3 +129,49 @@ fn an_authorized_ending_is_answered_and_a_garbled_reply_is_a_bad_frame() {
         }
     );
 }
+
+#[test]
+fn client_reads_use_the_pinned_contract_and_only_session_reads_have_an_address() {
+    for (tool, name, args) in [
+        (
+            RouterReadTool::Capabilities,
+            "session_capabilities",
+            serde_json::json!({}),
+        ),
+        (
+            RouterReadTool::StartOptions,
+            "session_start_options",
+            serde_json::json!({"workspaceId":MACHINE}),
+        ),
+        (
+            RouterReadTool::FilesFind,
+            "session_files_find",
+            serde_json::json!({"query":"abc","kind":"any","limit":100}),
+        ),
+    ] {
+        let body =
+            router_request(tool, &arguments(&args.to_string()), MACHINE, &session()).unwrap();
+        assert_eq!(body["readVersion"], 2);
+        assert_eq!(http_tool(tool).name(), name);
+        assert_eq!(
+            body.get("address").is_some(),
+            tool != RouterReadTool::StartOptions
+        );
+        assert_eq!(
+            router_request(tool, &arguments(r#"{"address":{}}"#), MACHINE, &session()),
+            Err(CallRefusal::OwnedField)
+        );
+    }
+    for limit in [0, 101] {
+        let args = serde_json::json!({"query":"","kind":"any","limit":limit});
+        assert_eq!(
+            router_request(
+                RouterReadTool::FilesFind,
+                &arguments(&args.to_string()),
+                MACHINE,
+                &session()
+            ),
+            Err(CallRefusal::NotTheRoutersRequest)
+        );
+    }
+}

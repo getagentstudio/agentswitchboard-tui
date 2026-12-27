@@ -126,7 +126,13 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
             raw_request_bytes,
         } = call;
         let bytes = raw_request_bytes.max(raw_arguments.get().len());
-        if bytes > COMMAND_REQUEST_BYTES || bytes > REQUEST_BYTES && tool_name != SUBMIT_TOOL {
+        if bytes > COMMAND_REQUEST_BYTES
+            || bytes > REQUEST_BYTES
+                && tool_name != SUBMIT_TOOL
+                && (tool_name
+                    != agentstudio_gateway_contract::session_commands_ext_wire::ATTACHMENT_APPEND
+                    || bytes > REQUEST_BYTES + 4096)
+        {
             return refusal(EnvelopeCode::FrameTooLarge);
         }
         let context = DispatchContext {
@@ -209,6 +215,34 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
             }
             "session_search" => {
                 answer_search(raw_arguments.get(), scope, pages, context, cancellation).await
+            }
+            tool @ ("session_start_options"
+            | "session_settings_change"
+            | "session_files_find"
+            | "session_attachment_begin"
+            | "session_attachment_append"
+            | "session_attachment_cancel"
+            | "session_attachment_finalize") => {
+                super::client_dispatch::dispatch(
+                    source,
+                    scope,
+                    id,
+                    tool,
+                    raw_arguments.get(),
+                    cancellation,
+                )
+                .await
+            }
+            "session_capabilities" if source.client_tools_available() => {
+                super::client_dispatch::dispatch(
+                    source,
+                    scope,
+                    id,
+                    "session_capabilities",
+                    raw_arguments.get(),
+                    cancellation,
+                )
+                .await
             }
             tool @ ("session_create" | "session_capabilities" | "session_fs_find") => {
                 answer_workspace_tool(

@@ -1,0 +1,202 @@
+//! Session tools follow the same address lookup, cancellation and ticket checks as other calls.
+use super::super::link_command_owner::DirectCall;
+use super::{
+    CancellationToken, LinkSessionRef, LinkSessionSource, PageAnswer, PageEnd, PageQuery,
+    SessionSourceError, TaskSpawner,
+};
+use SessionSourceError::{Denied, Unavailable};
+use agentstudio_gateway_contract::session_commands_ext_wire::ClientTool as Tool;
+use agentstudio_link_wire::{
+    CommandArguments, CommandCallKind as Kind, RouterCallArguments, RouterReadTool as Read,
+    StagePieceBytes, WireVersion, wire_limits::STAGE_PIECE_MAX_BYTES,
+};
+use serde_json::{Value, json};
+use switchboard_session_calls::{CommandResponse, StageResponse, session_client as client};
+
+fn checked<T: serde::de::DeserializeOwned + serde::Serialize>(
+    bytes: &[u8],
+) -> Result<Value, SessionSourceError> {
+    let result = serde_json::from_slice::<T>(bytes).map_err(|_| Unavailable)?;
+    serde_json::to_value(result).map_err(|_| Unavailable)
+}
+impl<S: TaskSpawner> LinkSessionSource<S> {
+    #[must_use]
+    pub fn with_wire_version(mut self, version: WireVersion) -> Self {
+        self.version = version;
+        self
+    }
+    async fn client_read<T: serde::de::DeserializeOwned + serde::Serialize>(
+        &self,
+        session: LinkSessionRef,
+        tool: Read,
+        params: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Value, SessionSourceError> {
+        let arguments =
+            RouterCallArguments::new(params.to_string().into_bytes()).ok_or(Unavailable)?;
+        let query = PageQuery::RouterCall { tool, arguments };
+        match self
+            .pages
+            .ask_page(session, query, cancel)
+            .await
+            .map_err(super::source_error)?
+        {
+            PageAnswer::Published(page) if page.items.is_empty() => match page.end {
+                PageEnd::Answered {
+                    item_count: 0,
+                    reply,
+                } => checked::<T>(reply.as_bytes()),
+                _ => Err(Unavailable),
+            },
+            PageAnswer::Ended(end) => Err(super::source_error(super::page_ending(end))),
+            _ => Err(Unavailable),
+        }
+    }
+    pub(super) async fn forward_tool(
+        &self,
+        tool: Tool,
+        cancel: CancellationToken,
+    ) -> Result<Value, SessionSourceError> {
+        if self.version.0 != 2 {
+            return Err(Unavailable);
+        }
+        let session = match tool.target() {
+            Some(target) => self.addresses.link_session(target).ok_or(Denied)?,
+            None => {
+                self.addresses
+                    .readable_sessions()
+                    .into_iter()
+                    .next()
+                    .ok_or(Unavailable)?
+                    .1
+            }
+        };
+        let (kind, params) = match tool {
+            Tool::SessionCapabilities { .. } => {
+                return self
+                    .client_read::<client::CapabilitiesResponse>(
+                        session,
+                        Read::Capabilities,
+                        json!({}),
+                        &cancel,
+                    )
+                    .await;
+            }
+            Tool::SessionStartOptions { workspace_id, .. } => {
+                return self
+                    .client_read::<client::StartOptionsResponse>(
+                        session,
+                        Read::StartOptions,
+                        json!({"workspaceId":workspace_id}),
+                        &cancel,
+                    )
+                    .await;
+            }
+            Tool::SessionFilesFind {
+                query, kind, limit, ..
+            } => {
+                return self
+                    .client_read::<client::FilesFindResponse>(
+                        session,
+                        Read::FilesFind,
+                        json!({"query":query,"kind":kind,"limit":limit}),
+                        &cancel,
+                    )
+                    .await;
+            }
+            Tool::SessionSettingsChange {
+                model,
+                effort,
+                mode,
+                ..
+            } => {
+                let mut params = json!({});
+                for (name, value) in [("model", model), ("effort", effort), ("mode", mode)] {
+                    if let Some(value) = value {
+                        params
+                            .as_object_mut()
+                            .ok_or(Unavailable)?
+                            .insert(name.into(), value.into());
+                    }
+                }
+                (Kind::SettingsChange, params)
+            }
+            Tool::SessionAttachmentBegin {
+                request_id,
+                expires_at_ms,
+                encoded_len,
+                sha256_hex,
+                media_type,
+                name,
+                ..
+            } => (
+                Kind::StageBegin,
+                json!({"requestId":request_id,"expiresAtMs":expires_at_ms,"verb":{"kind":"attachment"},"settings":{},"encodedLen":encoded_len,"sha256Hex":sha256_hex,"mediaType":media_type,"name":name,"isText":false}),
+            ),
+            Tool::SessionAttachmentCancel { stage_id, .. } => {
+                (Kind::StageCancel, json!({"stageId":stage_id}))
+            }
+            Tool::SessionAttachmentFinalize { stage_id, .. } => {
+                (Kind::StageFinalize, json!({"stageId":stage_id}))
+            }
+            Tool::SessionAttachmentAppend {
+                stage_id,
+                offset,
+                piece,
+                ..
+            } => {
+                return self
+                    .append_attachment(session, stage_id, offset, &piece, &cancel)
+                    .await;
+            }
+        };
+        let args = CommandArguments::new(params.to_string().into_bytes()).ok_or(Unavailable)?;
+        let bytes = self
+            .driving
+            .get()
+            .ok_or(Unavailable)?
+            .direct(session, DirectCall::Call(kind, args), &cancel)
+            .await?;
+        match kind {
+            Kind::SettingsChange => checked::<client::SettingsChangeResponse>(&bytes),
+            Kind::StageFinalize => checked::<CommandResponse>(&bytes),
+            Kind::StageBegin | Kind::StageCancel => checked::<StageResponse>(&bytes),
+            _ => Err(Unavailable),
+        }
+    }
+    async fn append_attachment(
+        &self,
+        session: LinkSessionRef,
+        stage_id: String,
+        mut offset: u64,
+        piece: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Value, SessionSourceError> {
+        let owner = self.driving.get().ok_or(Unavailable)?;
+        let mut last = None;
+        for bytes in piece.as_bytes().chunks(STAGE_PIECE_MAX_BYTES) {
+            let stage_seq =
+                u32::try_from(offset / STAGE_PIECE_MAX_BYTES as u64).map_err(|_| Denied)?;
+            let payload = StagePieceBytes::new(bytes.to_vec()).ok_or(Denied)?;
+            let call = DirectCall::Piece {
+                stage_id: stage_id.clone(),
+                stage_seq,
+                payload,
+            };
+            let response = owner.direct(session.clone(), call, cancel).await?;
+            let answer =
+                serde_json::from_slice::<StageResponse>(&response).map_err(|_| Unavailable)?;
+            offset = offset.checked_add(bytes.len() as u64).ok_or(Denied)?;
+            match &answer {
+                StageResponse::Staging {
+                    stage_id: id,
+                    received_bytes,
+                    ..
+                } if id.as_str() == stage_id && *received_bytes == offset => last = Some(answer),
+                StageResponse::Staging { .. } => return Err(Unavailable),
+                _ => return serde_json::to_value(answer).map_err(|_| Unavailable),
+            }
+        }
+        serde_json::to_value(last.ok_or(Denied)?).map_err(|_| Unavailable)
+    }
+}

@@ -83,12 +83,17 @@ fn router_selector(selector: &SourcePageSelector) -> Result<router::PageSelector
 
 /// The gateway's outcome for a page the link handed on whole.
 pub fn page_outcome(page: CheckedPage) -> Result<SourcePageOutcome, SourceReadError> {
-    page_with_queue(page, &mut Vec::new())
+    page_with_queue(page, &mut QueueCut::default())
 }
 
+#[derive(Default)]
+pub(super) struct QueueCut {
+    pub entries: Vec<router::WaitingPromptSummary>,
+    pub unreadable: Option<std::num::NonZeroU32>,
+}
 pub(super) fn page_with_queue(
     page: CheckedPage,
-    queue: &mut Vec<router::WaitingPromptSummary>,
+    queue: &mut QueueCut,
 ) -> Result<SourcePageOutcome, SourceReadError> {
     let CheckedPage { items, end } = page;
     match end {
@@ -134,7 +139,7 @@ fn unavailable() -> SourceReadError {
 fn answered_page(
     items: &[RouterFrame],
     reply: &[u8],
-    queue: &mut Vec<router::WaitingPromptSummary>,
+    queue: &mut QueueCut,
 ) -> Result<SourcePageOutcome, SourceReadError> {
     let raw_items = items
         .iter()
@@ -151,9 +156,13 @@ fn answered_page(
         router::SessionCallResponse::Ok {
             body,
             waiting_prompts,
+            unreadable_waiting,
             ..
         } => {
-            *queue = waiting_prompts;
+            *queue = QueueCut {
+                entries: waiting_prompts,
+                unreadable: unreadable_waiting,
+            };
             Ok(SourcePageOutcome::Page(SourcePage {
                 pin_id: body.pin_id.to_string(),
                 // A page is always read in a saved history: the Router names it.

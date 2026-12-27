@@ -61,6 +61,10 @@ impl Fd3GatewayBackend {
         if wire.len()
             > if name == "session_command_submit" {
                 COMMAND_REQUEST_BYTES
+            } else if name
+                == agentstudio_gateway_contract::session_commands_ext_wire::ATTACHMENT_APPEND
+            {
+                REQUEST_BYTES + 4096
             } else {
                 REQUEST_BYTES
             }

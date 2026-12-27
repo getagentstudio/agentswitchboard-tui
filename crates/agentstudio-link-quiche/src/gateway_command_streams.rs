@@ -122,7 +122,11 @@ impl GatewayLink {
         send: UpwardSend,
     ) {
         let request = send.request();
-        if connection != number || !self.reads_admitted(number) {
+        if connection != number
+            || !self.reads_admitted(number)
+            || (self.version.0 == 1
+                && matches!(&send,UpwardSend::Call(call) if call.kind==agentstudio_link_wire::CommandCallKind::SettingsChange))
+        {
             self.command_failed(connection, request, CommandStreamFailure::NotSent);
             return;
         }

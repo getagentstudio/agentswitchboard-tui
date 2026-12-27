@@ -1,3 +1,4 @@
+import { checkInterfaceWords } from "./interface-words.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -5,7 +6,7 @@ import { join } from "node:path";
 import { ChromeDevtools, protocolObject, protocolString } from "./chrome-devtools.ts";
 import {
   createTerminalCore,
-  ghosttyWasmBytes,
+  ghosttyWasmBytes,gridLines,
   installedWtermVersions,
   replayTerminal,
   snapshotGrid,
@@ -142,6 +143,7 @@ export async function renderOriginal(options: OriginalCapture): Promise<unknown>
   try {
     replayTerminal(core, options.bytes, resizes);
     grid = snapshotGrid(core);
+    checkInterfaceWords(gridLines(grid),checkpoint);
     assert.equal(grid.columns, columns, "final column count differs from replay");
     assert.equal(grid.rows, rows, "final row count differs from replay");
     if (options.grid)

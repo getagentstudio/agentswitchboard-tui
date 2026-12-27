@@ -6,7 +6,7 @@ use agentstudio_gateway_contract::session_command_wire::{
 use agstui_driving_core::{CommandKind, CommandLifecycle as Life, TrackedCommand};
 use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
-    Action, Click, Command, ComposerEdit, Host, Node, Placement, Render, Setup, Span,
+    Action, Click, Command, ComposerEdit, Host, Node, Placement, Render, Route, Setup, Span,
     interact::Handled,
     v2::{self, Place, Surface},
 };
@@ -89,26 +89,6 @@ fn command_label(command: &TrackedCommand, running: bool, compact: bool) -> Stri
             .as_ref()
             .and_then(|value| value.get("ending"));
         let kind = ending.and_then(|value| value.get("kind")?.as_str());
-        if kind == Some("refused") {
-            let reason = ending
-                .and_then(|value| value.get("reason")?.as_str())
-                .unwrap_or_default();
-            let reason = SanitizedText::sanitize(reason);
-            let reason = reason
-                .as_str()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            return if reason.is_empty() {
-                "Refused".into()
-            } else {
-                let limit = if compact { 24 } else { 40 };
-                format!(
-                    "Refused: {}",
-                    reason.chars().take(limit).collect::<String>()
-                )
-            };
-        }
         if running {
             return "Running".into();
         }
@@ -443,6 +423,25 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             return Render::Hide;
         }
         Controls::read(&active, source.state()).actions()
+    });
+    let banner = handle.clone();
+    setup.slot(Placement::append("app"), move |host, _, _| {
+        let Route::Session { id } = host.route() else {
+            return Render::Hide;
+        };
+        let Some(ms) = banner
+            .state()
+            .snapshot()
+            .active
+            .filter(|a| a.target.session_id == id)
+            .and_then(|a| a.lost_at_ms)
+        else {
+            return Render::Hide;
+        };
+        Render::Show(Node::text([Span::new(
+            agstui_projection::router_reason_words::lost(ms),
+        )
+        .bold()]))
     });
     for (name, title) in COMMANDS {
         let handler = handle.clone();

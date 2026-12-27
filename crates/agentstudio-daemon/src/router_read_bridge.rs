@@ -74,6 +74,7 @@ pub struct RouterReadBridge {
     daemon: DaemonSlot,
     reads: HashMap<ReadKey, AbortHandle>,
     follows: HashMap<FollowKey, tokio::task::JoinHandle<FollowEnd>>,
+    legacy_links: std::collections::HashSet<LinkSerial>,
     places: Places,
     pin_readers: RouterPinReaders,
     pub(crate) commands: CommandCalls,
@@ -97,6 +98,7 @@ impl RouterReadBridge {
             daemon,
             reads: HashMap::new(),
             follows: HashMap::new(),
+            legacy_links: Default::default(),
             places: Arc::default(),
             pin_readers: RouterPinReaders::default(),
             counters: Arc::default(),
@@ -135,9 +137,11 @@ impl RouterReadBridge {
         let PageQuery::RouterCall { tool, arguments } = &request.query else {
             return refused(PageRefusalReason::BadRequest);
         };
-        let Ok(body) = router_request(*tool, arguments, &self.machine_id, &request.session) else {
+        let Ok(mut body) = router_request(*tool, arguments, &self.machine_id, &request.session)
+        else {
             return refused(PageRefusalReason::BadRequest);
         };
+        self.apply_version(read.link, &mut body);
         let (Some(credential), Some(reader)) = (
             ticket.and_then(|ticket| RouterCredential::from_ticket_bytes(ticket.as_bytes())),
             Self::reader(read.link),
@@ -193,7 +197,24 @@ impl RouterReadBridge {
                     if baseline {
                         remember_page_history(&places, read.link, &session, reply.as_str());
                     }
-                    link_answer(reply.as_str())
+                    if matches!(
+                        tool,
+                        RouterReadTool::Capabilities
+                            | RouterReadTool::StartOptions
+                            | RouterReadTool::FilesFind
+                    ) {
+                        match agentstudio_link_wire::RouterReply::new(
+                            reply.as_str().as_bytes().to_vec(),
+                        ) {
+                            Some(reply) => SourcePage::ending(PageEnd::Answered {
+                                item_count: 0,
+                                reply: Box::new(reply),
+                            }),
+                            None => failed(PageFailureReason::BadFrame),
+                        }
+                    } else {
+                        link_answer(reply.as_str())
+                    }
                 }
                 Err(RouterCallError::Unreachable(_) | RouterCallError::HttpStatus(_)) => {
                     failed(PageFailureReason::RouterUnreachable)
@@ -240,7 +261,8 @@ impl RouterReadBridge {
         };
         self.forget_finished();
         self.counters.follows_started.fetch_add(1, Ordering::SeqCst);
-        let body = follow_request(&self.machine_id, &follow.session, start);
+        let mut body = follow_request(&self.machine_id, &follow.session, start);
+        self.apply_version(follow.link, &mut body);
         let client = self.client.clone();
         let daemon = self.daemon.clone();
         let places = self.places.clone();
@@ -371,7 +393,21 @@ fn failed(reason: PageFailureReason) -> SourcePage {
     SourcePage::ending(PageEnd::Failed { reason })
 }
 
+impl RouterReadBridge {
+    fn apply_version(&self, link: LinkSerial, body: &mut serde_json::Value) {
+        if self.legacy_links.contains(&link)
+            && let Some(version) = body.get_mut("readVersion")
+        {
+            *version = 1.into();
+        }
+    }
+}
 impl ScriptedSource for RouterReadBridge {
+    fn link_version(&mut self, link: LinkSerial, version: agentstudio_link_wire::WireVersion) {
+        if version.0 == 1 {
+            self.legacy_links.insert(link);
+        }
+    }
     fn read_page(&mut self, _request: &PageRequest) -> SourcePage {
         // Only admitted router calls are read; see `read_page_on`.
         refused(PageRefusalReason::BadRequest)
@@ -449,6 +485,7 @@ impl ScriptedSource for RouterReadBridge {
     /// command calls still in flight are aborted, never resent, and its
     /// stages' cursors go.
     fn connection_closed_on(&mut self, link: LinkSerial) {
+        self.legacy_links.remove(&link);
         lock(&self.places).retain(|(place_link, _), _| *place_link != link);
         self.pin_readers.close_link(link);
         self.close_commands_on(link);

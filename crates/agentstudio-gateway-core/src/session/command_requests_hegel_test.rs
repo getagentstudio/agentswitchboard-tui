@@ -1,7 +1,6 @@
 //! R50. The encoded request chooses delivery, the actual staged bytes determine its digest.
 use super::{
-    CommandNotTakenReason, DrivingKind, PromptDelivery, StagedPromptBody, read_command_request,
-    stage_manifest,
+    CommandNotTakenReason, DrivingKind, PromptDelivery, read_command_request, stage_manifest,
 };
 use agentstudio_link_core::StagePiecePlan;
 use agentstudio_test_support::ReachTracker;
@@ -33,11 +32,9 @@ fn the_request_size_and_structured_permission_decide_delivery() {
         let enabled = case.draw(gs::booleans());
         let mut parts = vec![json!({"kind":"text","text":text})];
         if structured {
-            parts.push(match case.draw(gs::integers::<u8>().max_value(2)) {
-                0 => json!({"kind":"skill","name":"code-review"}),
-                1 => json!({"kind":"fileRef","path":"src/main.rs"}),
-                _ => json!({"kind":"inlineAttachment","mediaType":"image/png","data":"YQ=="}),
-            });
+            parts.push(
+                json!({"kind":"attachment","attachmentId":"01938a3e-7c2d-7a11-8b22-334455667743"}),
+            );
         }
         let mut input = json!({"requestId":"01938a3e-7c2d-7a11-8b22-334455667742","action":{"kind":verb,"parts":parts}});
         let base = input.to_string().len();
@@ -70,10 +67,7 @@ fn the_request_size_and_structured_permission_decide_delivery() {
             assert_eq!(delivery, Ok(PromptDelivery::Staged));
             reach.mark("staged");
         }
-        assert_eq!(
-            matches!(prompt.staged_body, StagedPromptBody::StructuredParts(_)),
-            structured
-        );
+        assert_eq!(!prompt.attachments.is_empty(), structured);
         reach.mark(if structured { "structured" } else { "plain" });
         if size == INLINE {
             reach.mark("limit");
@@ -94,7 +88,9 @@ fn manifest_identifies_the_exact_ordered_body_across_utf8_cuts() {
         let mut parts = vec![json!({"kind":"text","text":prefix})];
         let structured = case.draw(gs::booleans());
         if structured {
-            parts.push(json!({"kind":"fileRef","path":case.draw(gs::text())}));
+            parts.push(
+                json!({"kind":"attachment","attachmentId":"01938a3e-7c2d-7a11-8b22-334455667743"}),
+            );
         }
         let tail = "界🙂".repeat(case.draw(gs::integers::<usize>().max_value(6000)));
         parts.push(json!({"kind":"text","text":tail}));
@@ -104,23 +100,21 @@ fn manifest_identifies_the_exact_ordered_body_across_utf8_cuts() {
             panic!("prompt")
         };
         let manifest: Value = serde_json::from_slice(&stage_manifest(raw, &prompt)).unwrap();
-        let body = prompt.staged_body.content();
+        let body = prompt.text.as_deref().unwrap();
         let text = format!("{prefix}{tail}");
         assert_eq!(prompt.text.as_deref(), Some(text.as_str()));
+        assert_eq!(body, text);
         if structured {
-            assert_eq!(serde_json::from_str::<Vec<Value>>(body).unwrap(), parts);
-            assert_eq!(body, request["action"]["parts"].to_string());
             assert_eq!(
-                manifest["mediaType"],
-                "application/vnd.switchboard.prompt+json"
+                manifest["attachments"],
+                json!(["01938a3e-7c2d-7a11-8b22-334455667743"])
             );
-            assert_eq!(manifest["name"], "prompt-parts.json");
         } else {
-            assert_eq!(body, text);
-            assert_eq!(manifest["mediaType"], "text/plain");
-            assert_eq!(manifest["name"], "prompt.txt");
+            assert!(manifest.get("attachments").is_none());
         }
-        assert_eq!(manifest["isText"], !structured);
+        assert_eq!(manifest["mediaType"], "text/plain");
+        assert_eq!(manifest["name"], "prompt.txt");
+        assert_eq!(manifest["isText"], true);
         let plan = StagePiecePlan::for_text(body);
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();

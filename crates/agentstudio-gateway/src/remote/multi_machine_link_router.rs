@@ -168,6 +168,17 @@ impl<S: SessionSource> SessionSource for MultiMachineLinkRouter<S> {
                 .all(|link| link.supports_structured_staging())
     }
 
+    fn client_tools_available(&self) -> bool {
+        true
+    }
+    async fn client_tool(
+        &self,
+        tool: agentstudio_gateway_contract::session_commands_ext_wire::ClientTool,
+        cancel: CancellationToken,
+    ) -> Result<serde_json::Value, SessionSourceError> {
+        let link=match &tool{agentstudio_gateway_contract::session_commands_ext_wire::ClientTool::SessionStartOptions{endpoint,..}=>self.link_of_machine(&self.scope.machine_for_endpoint(endpoint).ok_or(SessionSourceError::Denied)?)?,_=>self.link_of_session(tool.target().ok_or(SessionSourceError::Denied)?)?};
+        link.client_tool(tool, cancel).await
+    }
     async fn drive(&self, call: DrivingCall) -> Result<SessionCommandResult, SessionSourceError> {
         self.link_of_session(call.target())?.drive(call).await
     }

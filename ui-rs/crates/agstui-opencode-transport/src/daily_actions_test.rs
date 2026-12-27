@@ -1,0 +1,178 @@
+use super::*;
+#[tokio::test]
+async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
+    for (kind, method, path, body, wire, ending, response) in [
+        (
+            "closeSession",
+            "POST",
+            "/close",
+            json!({}),
+            json!({"kind":"closeSession"}),
+            json!({"kind":"closed"}),
+            json!({"closed":true}),
+        ),
+        (
+            "archiveSession",
+            "POST",
+            "/archive",
+            json!({}),
+            json!({"kind":"archiveSession"}),
+            json!({"kind":"archived"}),
+            json!({"archived":true}),
+        ),
+        (
+            "sideChat",
+            "POST",
+            "/side-chat",
+            json!({"question":"next?","sideChatId":"thread"}),
+            json!({"kind":"sideChat","question":"next?","sideChatId":"thread"}),
+            json!({"kind":"sideChatAnswered","sideChatId":"thread","answerMarkdown":"**two**"}),
+            json!({"sideChatId":"thread","answer":"**two**"}),
+        ),
+        (
+            "closeSideChat",
+            "DELETE",
+            "/side-chat/thread",
+            Value::Null,
+            json!({"kind":"closeSideChat","sideChatId":"thread"}),
+            json!({"kind":"sideChatClosed"}),
+            json!({"closed":true}),
+        ),
+    ] {
+        let (t, b) = ready(kind, ending).await;
+        assert_eq!(
+            action(&t, method, path, body.clone()).await,
+            (200, json!({"data":response}))
+        );
+        assert_eq!(b.commands.lock().unwrap()[0].request["action"], wire);
+        if kind == "archiveSession" {
+            assert_eq!(
+                action(&t, "POST", "/prompt", json!({"text":"no write"}))
+                    .await
+                    .0,
+                409
+            );
+            assert_eq!(action(&t, "POST", "/compact", json!({})).await.0, 409);
+            assert_eq!(b.commands.lock().unwrap().len(), 1);
+            assert!(get(&t, "session/ses_demo/message").await["data"].is_array());
+        }
+        let (t, _) = ready(kind, json!({"kind":"mayHaveHappened"})).await;
+        let (status, unknown) = action(&t, method, path, body.clone()).await;
+        assert_eq!(status, 409);
+        assert_eq!(
+            unknown["message"],
+            "It may have been sent. Look at the session before you send it again."
+        );
+        let (t, _) = ready(kind, json!({"kind":"received"})).await;
+        assert_eq!(action(&t, method, path, body).await.0, 409);
+    }
+    let (t, _) = ready(
+        "compactSession",
+        json!({"kind":"compactionStarted","turnId":"turn"}),
+    )
+    .await;
+    let (status, body) = action(&t, "POST", "/compact", json!({"id":"msg_one"})).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["data"]["compacted"], true);
+    assert_eq!(body["data"]["turnId"], "turn");
+    let compact: adapter_api::generated::SessionCompactOutput =
+        serde_json::from_value(body["data"].clone()).unwrap();
+    assert_eq!(compact.id.as_str(), "msg_one");
+    assert_eq!(compact.session_id.as_str(), "ses_demo");
+    let (t, _) = ready("compactSession", json!({"kind":"mayHaveHappened"})).await;
+    let (status, unknown) = action(&t, "POST", "/compact", json!({})).await;
+    assert_eq!(status, 409);
+    assert_eq!(
+        unknown["message"],
+        "It may have been sent. Look at the session before you send it again."
+    );
+}
+
+#[tokio::test]
+async fn side_chat_rejects_malformed_input_before_dispatch_and_preserves_refusals() {
+    let (t, b) = ready(
+        "sideChat",
+        json!({"kind":"refused","reason":"sideChatUnsupported"}),
+    )
+    .await;
+    for body in [
+        json!({"question":"a","extra":0}),
+        json!({"question":"a","sideChatId":null}),
+        json!({"question":" "}),
+        json!(["hi"]),
+    ] {
+        assert_eq!(action(&t, "POST", "/side-chat", body).await.0, 400);
+    }
+    assert!(b.commands.lock().unwrap().is_empty());
+    let (status, reply) = action(&t, "POST", "/side-chat", json!({"question":"hi"})).await;
+    assert_eq!(status, 409);
+    assert_eq!(
+        reply["error"],
+        "The Router refused this for a reason this version doesn't know (sideChatUnsupported)."
+    );
+    for (reason, display) in [
+        ("compactUnsupported", "This agent can't compact."),
+        (
+            "turnRunning",
+            "A turn is running. Stop it or wait, then try again.",
+        ),
+        (
+            "stopNotSettled",
+            "The stop isn't finished yet. Wait a moment.",
+        ),
+    ] {
+        let (t, _) = ready("compactSession", json!({"kind":"refused","reason":reason})).await;
+        let (status, reply) = action(&t, "POST", "/compact", json!({})).await;
+        assert_eq!(status, 409);
+        assert_eq!(reply["error"], display);
+    }
+}
+
+#[tokio::test]
+async fn disconnected_or_unsupported_image_keeps_the_draft_out_of_the_gateway() {
+    use agentstudio_gateway_contract::observation_records::EndReason;
+    let (transport, backend) = setup();
+    open(&transport).await;
+    let path = "session/ses_demo/prompt";
+    let image=send(&transport,path,Some(json!({"text":"describe","files":[{"name":"one-pixel.png","uri":"data:image/png;base64,AAAA"}]}))).await;
+    assert_eq!(image.status, 400);
+    let notice: Value = serde_json::from_slice(&image.bytes().await.unwrap()).unwrap();
+    assert!(
+        notice["message"]
+            .as_str()
+            .unwrap()
+            .contains("one-pixel.png")
+    );
+    let generation = transport.lock().generation;
+    transport
+        .apply_event(generation, SessionObservation::Ended(EndReason::Lost))
+        .unwrap();
+    assert!(transport.lost_at_ms().is_some());
+    let prompt = send(&transport, path, Some(json!({"text":"draft"}))).await;
+    assert_eq!(prompt.status, 409);
+    let notice: Value = serde_json::from_slice(&prompt.bytes().await.unwrap()).unwrap();
+    assert_eq!(notice["message"], "Not connected. Your text is still here.");
+    assert!(backend.commands.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn compact_on_a_legacy_mac_explains_the_required_update() {
+    use agentstudio_gateway_contract::session_command_wire::CommandNotTakenReason;
+    let (t, _) = setup_with_backend(Backend {
+        expected_action: Some("compactSession"),
+        command_reply: Some((
+            SessionCommandOutcome::NotTaken {
+                reason: CommandNotTakenReason::OlderRouter,
+            },
+            None,
+        )),
+        ..Default::default()
+    });
+    open(&t).await;
+    let (status, body) = action(&t, "POST", "/compact", json!({})).await;
+    assert_eq!(status, 409);
+    assert_eq!(
+        body["message"],
+        "The Router on this Mac is older. Update it to use this."
+    );
+}

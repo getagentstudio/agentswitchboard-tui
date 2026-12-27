@@ -65,16 +65,14 @@ fn side_chat_commands_never_replace_or_inflate_the_main_turn_status() {
 }
 
 #[test]
-fn compact_status_keeps_the_recorded_refusal_ahead_of_running_state() {
-    for (reason, expected) in [
-        ("forkUnsupported", "Refused: forkUnsupported"),
-        ("turnRunning", "Refused: turnRunning"),
-        ("\x1b[31m   ", "Refused"),
-        (
-            "abcdefghijklmnopqrstuvwxyz",
-            "Refused: abcdefghijklmnopqrstuvwx",
-        ),
+fn status_shows_running_state_while_the_notice_owns_the_reason() {
+    for reason in [
+        "forkUnsupported",
+        "turnRunning",
+        "\x1b[31m   ",
+        "abcdefghijklmnopqrstuvwxyz",
     ] {
+        let expected = "Running";
         let mut last = command(Life::Wire(Outcome::OnRecord { receipt: 3 }));
         last.router_reply = Some(json!({"ending":{"kind":"refused","reason":reason}}));
         let mut session = active();
@@ -341,11 +339,7 @@ fn prompt_restore_sets_only_terminal_safe_text() {
 #[test]
 fn recorded_state_distinguishes_refusal_queue_running_and_only_counts_pending() {
     for (ending, running, expected) in [
-        (
-            json!({"kind":"refused","reason":"busy"}),
-            true,
-            "Refused: busy",
-        ),
+        (json!({"kind":"refused","reason":"busy"}), true, "Running"),
         (json!({"kind":"queued"}), true, "Running"),
         (json!({"kind":"queued"}), false, "Queued"),
         (json!({"kind":"started"}), false, "Ready"),

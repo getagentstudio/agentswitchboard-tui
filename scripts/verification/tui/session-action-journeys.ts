@@ -25,7 +25,7 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
     await observe(
       label,
       (screen) =>
-        screen.includes("Queued prompts") &&
+        screen.includes("1 waiting") &&
         screen.includes(label) &&
         log().slice(offset).includes("action=queuePrompt"),
     );
@@ -36,7 +36,7 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
     return observe(
       action,
       (screen) =>
-        !screen.includes("Queued prompts") &&
+        !screen.includes("1 waiting") &&
         log()
           .slice(offset)
           .includes("action=" + action),
@@ -50,11 +50,11 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
   }
   await enqueue("parked");
   advance();
-  await visible("paused", "Paused (Restart)");
+  await visible("paused", "1 waiting · held: the Router was restarted");
   await palette("resume", "Resume queue");
   await observe(
     "resumed",
-    (s) => s.includes("Queued prompts") && log().includes("action=resumeQueue"),
+    (s) => s.includes("1 waiting") && log().includes("action=resumeQueue"),
   );
   await change("Send queued prompt now", "sendQueuedNow");
   await enqueue("discard");
@@ -117,12 +117,12 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
   await palette("fork", "Fork Switchboard session");
   await observe(
     "fork-refusal",
-    (s) => s.includes("ForkUnsupported") && log().includes("action=forkSession"),
+    (s) => s.includes("This agent can't copy a session.") && log().includes("action=forkSession"),
   );
   send("C-x", "u");
   await observe(
     "rewind-refusal",
-    (s) => s.includes("RewindUnsupported") && log().includes("action=rewindSession"),
+    (s) => s.includes("Undo isn't available for this agent yet.") && log().includes("action=rewindSession"),
   );
   completed.push("Live title, fork and rewind refusal");
 }

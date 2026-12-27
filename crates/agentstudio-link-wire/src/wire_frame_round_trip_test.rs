@@ -77,6 +77,9 @@ const CODEC_REACH: &[&str] = &[
     "page end: answered with a reply at the 512 KiB limit",
     "message: follow piece",
     "page request: router call",
+    "read capabilities",
+    "read start options",
+    "find files",
     "router call arguments of varied bytes at the 16 KiB limit",
     "router frame of varied bytes at the 512 KiB limit",
     "session id of varied characters at its byte limit",
@@ -153,13 +156,18 @@ fn router_frames(tc: &TestCase) -> RouterFrame {
     varied_frame(tc, drawn_length(tc, MAX_ROUTER_FRAME_BYTES))
 }
 
-/// Every named page ending drawn from one flat choice, so no reason hides
-/// behind a nested draw and each is as likely as each other.
+/// Every ending can be drawn directly, including a full-size answered page.
 #[hegel::composite]
 fn page_ends(tc: &TestCase) -> PageEnd {
     let refused = |reason| PageEnd::Refused { reason };
     let failed = |reason| PageEnd::Failed { reason };
-    match tc.draw(gs::integers::<u8>().max_value(12)) {
+    match tc.draw(gs::integers::<u8>().max_value(13)) {
+        13 => PageEnd::Answered {
+            item_count: tc.draw(gs::integers::<u32>()),
+            reply: Box::new(
+                RouterReply::new(varied_frame(tc, MAX_ROUTER_FRAME_BYTES).into_bytes()).unwrap(),
+            ),
+        },
         12 => PageEnd::Answered {
             item_count: tc.draw(gs::integers::<u32>()),
             reply: Box::new(
@@ -237,6 +245,9 @@ fn page_queries(tc: &TestCase) -> PageQuery {
                 RouterReadTool::Search,
                 RouterReadTool::Inspect,
                 RouterReadTool::WaitingApprovals,
+                RouterReadTool::Capabilities,
+                RouterReadTool::StartOptions,
+                RouterReadTool::FilesFind,
             ])),
             arguments: tc.draw(router_call_arguments()),
         },
@@ -328,10 +339,20 @@ fn link_messages(tc: &TestCase) -> LinkMessage {
 
 #[hegel::composite]
 fn link_frames(tc: &TestCase) -> LinkFrame {
+    let mut version = WireVersion(tc.draw(gs::integers::<u16>()));
+    let connection = ConnectionNumber(tc.draw(gs::integers::<u64>()));
+    let message = tc.draw(link_messages());
+    // Only messages valid for their declared version enter the round-trip stream.
+    if version.0 == 1
+        && (matches!(&message,LinkMessage::CommandCall(call) if call.kind==crate::CommandCallKind::SettingsChange)
+            || matches!(&message,LinkMessage::PageRequest(request) if request.query.requires_v2()))
+    {
+        version = WireVersion(2);
+    }
     LinkFrame {
-        version: WireVersion(tc.draw(gs::integers::<u16>())),
-        connection: ConnectionNumber(tc.draw(gs::integers::<u64>())),
-        message: tc.draw(link_messages()),
+        version,
+        connection,
+        message,
     }
 }
 
@@ -416,7 +437,13 @@ fn frame_labels(frame: &LinkFrame) -> Vec<&'static str> {
                     "search text of varied characters at its byte limit",
                 ));
             }
-            if let PageQuery::RouterCall { arguments, .. } = &request.query {
+            if let PageQuery::RouterCall { arguments, tool } = &request.query {
+                match tool {
+                    RouterReadTool::Capabilities => labels.push("read capabilities"),
+                    RouterReadTool::StartOptions => labels.push("read start options"),
+                    RouterReadTool::FilesFind => labels.push("find files"),
+                    _ => {}
+                }
                 labels.push("page request: router call");
                 if arguments.as_bytes().len() == MAX_ROUTER_CALL_ARGUMENTS_BYTES
                     && is_varied(arguments.as_bytes())
@@ -512,7 +539,7 @@ fn frames_round_trip_across_any_split_of_the_stream() {
         .collect();
     let mut reach = ReachTracker::new(&required);
     hegel::Hegel::new(|tc| frames_round_trip(&tc, &mut reach))
-        .settings(campaign_settings("wire codec round trip", 1000))
+        .settings(campaign_settings("wire codec round trip", 3000))
         .run();
     println!("wire codec round-trip reach: {reach:?}");
     reach.assert_all_reached();

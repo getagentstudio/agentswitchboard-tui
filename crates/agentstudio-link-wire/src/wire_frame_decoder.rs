@@ -338,6 +338,19 @@ pub fn decode_link_body(body: &[u8]) -> Result<LinkFrame, FramingError> {
     let connection = ConnectionNumber(envelope.u64()?);
     let tag = envelope.u8()?;
     let message = decode_message(tag, &mut envelope, router_bytes)?;
+    if version.0 == 1 {
+        match &message {
+            LinkMessage::CommandCall(call)
+                if call.kind == crate::CommandCallKind::SettingsChange =>
+            {
+                return Err(FramingError::MalformedEnvelope("unknown command kind"));
+            }
+            LinkMessage::PageRequest(request) if request.query.requires_v2() => {
+                return Err(FramingError::MalformedEnvelope("unknown Router read tool"));
+            }
+            _ => {}
+        }
+    }
     if !envelope.bytes.is_empty() {
         return Err(FramingError::MalformedEnvelope("trailing envelope bytes"));
     }

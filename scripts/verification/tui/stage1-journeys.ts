@@ -277,7 +277,7 @@ export const lostGateway: Scenario = {
     const before = messageNumbers(screen.raw());
     await cases.check("V11.lost-gateway", async () => {
       await rig.loseGateway();
-      const raw = await screen.visible("lost", linkBanner);
+      const raw = await screen.visible("lost", linkBanner,"Connection lost at","Trying again …");
       const after = messageNumbers(raw);
       assertUnbroken(after, "after the loss");
       adopted(after.at(-1) === before.at(-1), `rows changed to ${after.join(", ")}`);
@@ -302,10 +302,10 @@ export const refusedActions: Scenario = {
       const offset = rig.gatewayLog().length;
       await ask();
       await rig.logged(action, offset, new RegExp(`fixture-refused reason=${action}Unsupported`));
-      await screen.visible(action, `Refused: ${action}Unsupported`, "Message #20 ");
+      await screen.visible(action, action === "fork" ? "This agent can't copy a session." : "Undo isn't available for this agent yet.", "Message #20 ");
     };
     await cases.check("V11.fork-refused", () =>
-      refused("fork", () => screen.command("Fork Switchboard session")),
+      refused("fork", () => screen.command("Fork Switchboard session")).then(() => rig.capture(screen, "fork-refused")),
     );
     await cases.check("V11.rewind-refused", () => refused("rewind", () => screen.send("C-x", "u")));
     await rig.capture(screen, "refused-actions");

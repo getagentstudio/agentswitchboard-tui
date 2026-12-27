@@ -1,4 +1,5 @@
 mod approval_dispatch;
+mod client_dispatch;
 mod driving_dispatch;
 pub mod gateway_service;
 mod gateway_service_typed;

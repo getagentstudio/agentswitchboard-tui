@@ -1606,8 +1606,8 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "switchboard-session-calls"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.257"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e#dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e"
 dependencies = [
  "schemars",
  "serde",
@@ -1618,8 +1618,8 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-payloads"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.257"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e#dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e"
 dependencies = [
  "schemars",
  "serde",
@@ -2510,8 +2510,8 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "workspace-capability-ticket"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.257"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e#dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e"
 dependencies = [
  "base64 0.22.1",
  "thiserror",
@@ -2520,8 +2520,8 @@ dependencies = [
 
 [[package]]
 name = "workspace-ids"
-version = "0.1.233"
-source = "git+https://github.com/agent-collaboration/agent-collaboration?rev=9f6111c1c085bd87b8afd4535fe37011008f3d9c#9f6111c1c085bd87b8afd4535fe37011008f3d9c"
+version = "0.1.257"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e#dedaadf84214c7f9fa9f0d4a4ba59a976a6afd1e"
 dependencies = [
  "schemars",
  "serde",

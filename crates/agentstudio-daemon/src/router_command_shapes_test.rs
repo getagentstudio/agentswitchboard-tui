@@ -92,6 +92,7 @@ fn every_call_kind_goes_to_its_router_tool() {
             "session_command_stage_finalize",
         ),
         (CommandCallKind::StageCancel, "session_command_stage_cancel"),
+        (CommandCallKind::SettingsChange, "session_settings_change"),
         (CommandCallKind::BodyRange, "session_command_body_range"),
     ];
 

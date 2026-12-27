@@ -73,6 +73,7 @@ fn interrupt_and_status_travel_in_rank_one_ahead_of_commands_and_pieces() {
         CommandKind::StageFinalize,
         CommandKind::StageCancel,
         CommandKind::BodyRange,
+        CommandKind::SettingsChange,
     ];
     for kind in urgent {
         assert_eq!(kind.priority(), CommandPriority::Urgent, "{kind:?}");
@@ -92,7 +93,10 @@ fn interrupt_and_status_travel_in_rank_one_ahead_of_commands_and_pieces() {
 fn every_call_kind_maps_to_its_command_kind_and_round_trips() {
     for kind in COMMAND_CALL_KINDS {
         assert_ne!(CommandKind::from(kind), CommandKind::StagePiece);
-        let sent = call(kind, 3);
+        let mut sent = call(kind, 3);
+        if kind == CommandCallKind::SettingsChange {
+            sent.version = WireVersion(2);
+        }
         assert_eq!(
             decode_all(&encode_link_frame(&sent).unwrap()).unwrap(),
             vec![sent]
@@ -149,7 +153,7 @@ fn a_piece_one_byte_over_16_kib_is_refused_at_the_frame_boundary() {
 fn a_command_kind_code_the_wire_does_not_name_is_refused() {
     let encoded = encode_link_frame(&call(CommandCallKind::Status, 2)).unwrap();
     assert_eq!(encoded[CALL_KIND_OFFSET], 3, "the status kind byte");
-    for unnamed in [0u8, 8, 0xFF] {
+    for unnamed in [0u8, 8, 9, 0xFF] {
         let mut tampered = encoded.clone();
         tampered[CALL_KIND_OFFSET] = unnamed;
         assert_eq!(

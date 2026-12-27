@@ -110,6 +110,15 @@ impl FixtureSessionSource {
             .map(|(i, (id, p))| {
                 Ok(WaitingPromptSummary {
                     entry_id: id.clone(),
+                    reason: match paused {
+                        Some(QueuePauseReason::Restart) => Some("restarted".into()),
+                        Some(QueuePauseReason::UserInterrupt) => Some("stopped".into()),
+                        Some(QueuePauseReason::AuthorityUnavailable) => {
+                            Some("centralUnavailable".into())
+                        }
+                        Some(QueuePauseReason::Unspecified) => None,
+                        None => Some("turnRunning".into()),
+                    },
                     version: NonZeroU32::new(p.version).ok_or(SessionSourceError::Unavailable)?,
                     order: NonZeroU32::try_from(
                         u32::try_from(i + 1).map_err(|_| SessionSourceError::Unavailable)?,
@@ -124,7 +133,14 @@ impl FixtureSessionSource {
                 })
             })
             .collect::<Result<Vec<_>, SessionSourceError>>()?;
-        self.append_event(1, TranscriptEvent::QueueSnapshot { entries, paused })
+        self.append_event(
+            1,
+            TranscriptEvent::QueueSnapshot {
+                entries,
+                paused,
+                unreadable_waiting: None,
+            },
+        )
     }
 
     pub(super) fn start_daily_turn(&self, id: &str) -> Result<(), SessionSourceError> {

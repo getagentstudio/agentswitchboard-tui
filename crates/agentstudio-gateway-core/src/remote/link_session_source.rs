@@ -145,6 +145,7 @@ fn unavailable() -> SourceReadError {
 
 /// The source behind the gateway when its sessions live on another Mac.
 pub struct LinkSessionSource<S: TaskSpawner> {
+    pub(super) version: agentstudio_link_wire::WireVersion,
     pub(super) spawner: S,
     pub(super) commands: LinkCommands,
     pub(super) addresses: Arc<dyn LinkSessionAddresses>,
@@ -184,6 +185,7 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
             Arc::clone(&driving),
         )));
         Self {
+            version: agentstudio_link_wire::CURRENT_WIRE_VERSION,
             pages: PageClient::new(commands.clone(), routes.clone()),
             commands,
             addresses,
@@ -202,6 +204,7 @@ impl<S: TaskSpawner> LinkSessionSource<S> {
         self
     }
 }
+mod client_tools;
 mod queue_refresh;
 use queue_refresh::PageClient;
 /// Reads the link's outputs until the link is gone, handing each on.
@@ -317,6 +320,16 @@ fn newest_page_items(max_events: usize) -> u32 {
 }
 
 impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
+    fn client_tools_available(&self) -> bool {
+        true
+    }
+    async fn client_tool(
+        &self,
+        tool: agentstudio_gateway_contract::session_commands_ext_wire::ClientTool,
+        cancel: CancellationToken,
+    ) -> Result<serde_json::Value, SessionSourceError> {
+        self.forward_tool(tool, cancel).await
+    }
     /// One Router inspect call on the link for the target's session.
     async fn inspect(
         &self,
@@ -353,7 +366,7 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
             item_limit: newest_page_items(request.max_events),
             max_bytes: u32::try_from(request.max_bytes).unwrap_or(u32::MAX),
         };
-        let mut queue = Vec::new();
+        let mut queue = super::link_page_calls::QueueCut::default();
         let outcome = self
             .pages
             .newest(session.clone(), &newest, &cancellation, &mut queue)
@@ -374,8 +387,11 @@ impl<S: TaskSpawner> SessionSource for LinkSessionSource<S> {
         };
         let after = EventNumber(page.as_of.event().0);
         let mut history = history_observations(page.items, &mut cursor);
-        if !queue.is_empty() {
-            history.push(cursor.live(super::link_follow_observations::queue_event(queue)));
+        if !queue.entries.is_empty() || queue.unreadable.is_some() {
+            history.push(cursor.live(super::link_follow_observations::queue_event(
+                queue.entries,
+                queue.unreadable,
+            )));
         }
         let (sink, outputs) = follow_queue(self.follow_limits);
         let id = self.next_follow.fetch_add(1, Ordering::SeqCst);

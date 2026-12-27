@@ -37,6 +37,8 @@ impl Drop for OwnedTask {
 /// Why a machine's link did not open.
 #[derive(Debug, thiserror::Error)]
 pub enum MachineLinkRefusal {
+    #[error("daemon requires version 1")]
+    Legacy,
     #[error("the machine id is not one a ticket names")]
     MachineId,
     #[error("Central issued no workspace ticket: {0}")]
@@ -51,6 +53,7 @@ pub enum MachineLinkRefusal {
 
 /// The daemon's first answer to the presented ticket.
 enum TicketAnswer {
+    Legacy,
     Accepted,
     Refused(String),
 }
@@ -92,7 +95,35 @@ pub(crate) async fn open_machine_link(
     directory: QuichePeerDirectoryAdapter,
     clock: Arc<dyn LinkClock>,
 ) -> Result<OpenedMachineLink, MachineLinkRefusal> {
+    let result = open_version(
+        machine_id,
+        ticket.clone(),
+        directory.clone(),
+        clock.clone(),
+        agentstudio_link_wire::CURRENT_WIRE_VERSION,
+    )
+    .await;
+    if matches!(result, Err(MachineLinkRefusal::Legacy)) {
+        return open_version(
+            machine_id,
+            ticket,
+            directory,
+            clock,
+            agentstudio_link_wire::WireVersion(1),
+        )
+        .await;
+    }
+    result
+}
+async fn open_version(
+    machine_id: MachineId,
+    ticket: WorkspaceTicketBytes,
+    directory: QuichePeerDirectoryAdapter,
+    clock: Arc<dyn LinkClock>,
+    version: agentstudio_link_wire::WireVersion,
+) -> Result<OpenedMachineLink, MachineLinkRefusal> {
     let (gateway, link_outputs) = GatewayHandle::new(clock.clone(), NegativeControls::none());
+    gateway.set_wire_version(version);
     let open_connection = OpenConnection(gateway.clone());
     let (first_answer, answered) = oneshot::channel();
     let (to_source, outputs) = mpsc::channel(HANDOFF_QUEUE_CAPACITY);
@@ -120,6 +151,7 @@ pub(crate) async fn open_machine_link(
         () = limit => None,
     };
     match answer {
+        Some(TicketAnswer::Legacy) => return Err(MachineLinkRefusal::Legacy),
         Some(TicketAnswer::Accepted) => {}
         Some(TicketAnswer::Refused(reason)) => {
             eprintln!("gateway-link-refused stage=ticket reason={reason}");
@@ -199,11 +231,13 @@ pub(crate) fn link_session_source(
     addresses: Arc<dyn LinkSessionAddresses>,
     clock: Arc<dyn LinkClock>,
 ) -> LinkSessionSource {
+    let version = gateway.wire_version();
     LinkSessionSource::new(
         Arc::new(move |command| gateway.send(command)),
         outputs,
         addresses,
     )
+    .with_wire_version(version)
     .with_command_driving(clock, Some(connection))
 }
 
@@ -233,6 +267,12 @@ async fn hand_on_outputs(
             _ => None,
         };
         let answer = match &output {
+            GatewayOutput::ControlRefused(
+                agentstudio_link_wire::ControlRefusal::UnsupportedVersion {
+                    offered: 2,
+                    served: 1,
+                },
+            ) => Some(TicketAnswer::Legacy),
             GatewayOutput::WorkspaceTicketAccepted {
                 grant_generation, ..
             } => {
