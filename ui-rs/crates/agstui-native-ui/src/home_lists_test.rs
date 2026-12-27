@@ -17,12 +17,15 @@ use std::sync::Mutex;
 use tokio::sync::watch;
 
 const WORKSPACE: &str = "01938a3e-7c2d-7a11-8b22-334455667755";
+const OTHER: &str = "01938a3e-7c2d-7a11-8b22-334455667766";
 const TEXT: &str = "[Image 1] describe";
 const AGENTS: u8 = 1;
 const MODELS: u8 = 2;
 const BOTH: u8 = AGENTS | MODELS;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Order {
+    OtherMac,
+    OtherWorkspace,
     Agents,
     Models,
     Late,
@@ -51,7 +54,15 @@ impl StartPeer {
         let address = json!({"machineId":WORKSPACE,"sessionId":SECOND,"attachmentGeneration":1});
         Some(match name {
             "session_list" => {
-                json!({"sessions":([FIRST,SECOND].map(|id|json!({"sessionId":id,"machineId":WORKSPACE,"workspaceId":WORKSPACE,"title":id,"endpoint":endpoint})))})
+                let mut sessions=[FIRST,SECOND].map(|id|json!({"sessionId":id,"machineId":WORKSPACE,"workspaceId":WORKSPACE,"title":id,"endpoint":endpoint}));
+                if self.order == Order::OtherMac {
+                    sessions[1]["machineId"] = OTHER.into();
+                    sessions[1]["machineLabel"] = "Studio".into();
+                }
+                if self.order == Order::OtherWorkspace {
+                    sessions[1]["workspaceId"] = OTHER.into();
+                }
+                json!({"sessions":sessions})
             }
             "session_capabilities" => {
                 let first = args["target"]["sessionId"] == FIRST;
@@ -462,3 +473,6 @@ mod session_lists;
 
 #[path = "start_retry_test.rs"]
 mod start_retry;
+
+#[path = "held_prompt_test.rs"]
+mod held_prompt;

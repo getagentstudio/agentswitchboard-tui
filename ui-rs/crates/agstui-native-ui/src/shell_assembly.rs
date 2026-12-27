@@ -257,9 +257,11 @@ fn run_with_adapter(
     let resume = Rc::new(resume);
     with_bound_state(handle.clone(), || {
         let home = route == Route::Home;
-        let upload_editor = crate::attachment_editor::install(app, transport.clone());
+        let upload_editor =
+            crate::attachment_editor::install(app, transport.clone(), handle.clone());
         let form_exit = install_form_exit(app);
         let tui = mount_with_transport(app, adapter, route)?;
+        crate::host_commands::expose_guarded_commands(&tui);
         let _upload_commands = upload_editor.bind(&tui, transport.clone());
         let _ = form_exit.set(tui.weak());
         if home {
@@ -269,19 +271,34 @@ fn run_with_adapter(
         resume.sync(app, &tui.route());
         let owner = tui.weak();
         let ids = transport.clone();
+        let session = tui.weak();
+        let copy = opentui::keymap::Command::new("session.copy.id", move |_| {
+            let Some(tui) = owner.upgrade() else {
+                return false;
+            };
+            let Route::Session { id } = &*tui.route() else {
+                return false;
+            };
+            match ids.real_id(id.as_str()) {
+                Some(real) if real == id.as_str() => return false,
+                Some(real) if tui.app.copy_to_clipboard(&real) => {}
+                _ => tui.toasts.error("Failed to copy session ID"),
+            }
+            tui.dialogs.clear();
+            true
+        })
+        .title("Copy session ID")
+        .category("Session")
+        .namespace("palette");
         let _copy = tui.keymap.keymap().register_layer(
-            Layer::new().priority(2).command(
-                opentui::keymap::Command::new("session.copy.id", move |_| {
-                    if let Some(tui) = owner.upgrade()
-                        && let Route::Session { id } = &*tui.route()
-                        && let Some(real) = ids.real_id(id.as_str())
-                    {
-                        tui.app.copy_to_clipboard(&real);
-                        tui.dialogs.clear();
-                    }
-                })
-                .title("Copy session ID"),
-            ),
+            Layer::new()
+                .priority(2)
+                .enabled(Condition::when(move || {
+                    session
+                        .upgrade()
+                        .is_some_and(|ui| matches!(&*ui.route(), Route::Session { .. }))
+                }))
+                .command(crate::host_commands::replace(&tui, copy)),
         );
         let unavailable = transport.clone();
         let _explain_missing_catalog = crate::prompt_delivery::bind(
@@ -308,7 +325,7 @@ fn run_with_adapter(
         );
         let _form_navigation = bind_form_navigation(&tui);
         let _bare_side_chat = bind_bare_side_chat(&tui);
-        let _home_submit = crate::home_submit::install(&tui, transport.clone());
+        let _home_submit = crate::home_submit::install(&tui, transport.clone(), handle.clone());
         let _home_pickers = crate::catalog_loading::home_pickers(&tui, transport.clone());
         let _effort = crate::selection_recovery::keep_effort(&tui, transport.clone());
         let _route = desktop_actions::watch_session_route(
@@ -318,7 +335,7 @@ fn run_with_adapter(
             resume.clone(),
         );
         if !home {
-            crate::catalog_loading::load(&tui, transport.clone());
+            crate::catalog_loading::load(&tui, transport.clone(), handle.clone());
         }
         desktop_actions::install(&tui, transport, clock, handle, resume);
         if home {

@@ -9,18 +9,18 @@ use std::{
 };
 
 struct Pending {
-    text: String,
+    wait: Rc<crate::prompt_wait::PromptWait>,
     target: Option<HomeTarget>,
 }
-#[derive(Default)]
 struct HomeSend {
+    handle: agstui_switchboard_plugin::PluginHandle,
     pending: RefCell<Option<Rc<Pending>>>,
     replaying: Cell<bool>,
 }
 type Hold = Rc<HomeSend>;
 
 fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
-    if !matches!(&*ui.route(), Route::Home) || hold.pending.borrow().is_some() {
+    if !matches!(&*ui.route(), Route::Home) {
         return;
     }
     let Some(text) = ui.textarea.borrow().as_ref().map(|area| area.text()) else {
@@ -30,9 +30,18 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
     if text.trim().is_empty() {
         return;
     }
+    let target = source.home_target();
+    if hold
+        .pending
+        .borrow()
+        .as_ref()
+        .is_some_and(|held| held.wait.active() && held.wait.text == text && held.target == target)
+    {
+        return;
+    }
     let pending = Rc::new(Pending {
-        text,
-        target: source.home_target(),
+        wait: crate::prompt_wait::PromptWait::begin(ui, source, &hold.handle, text),
+        target,
     });
     hold.pending.replace(Some(pending.clone()));
     let mut at = location::active(ui);
@@ -63,6 +72,9 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
             return;
         }
         hold.pending.take();
+        if !pending.wait.finish() {
+            return;
+        }
         let Some(ui) = window.upgrade() else { return };
         if !matches!(&*ui.route(), Route::Home) || ui.dialogs.is_open() {
             return;
@@ -71,7 +83,7 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
             ui.toasts.error(READ_FAILED);
             return;
         };
-        if text != pending.text {
+        if text != pending.wait.text {
             return;
         }
         if pending
@@ -120,8 +132,13 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
 pub(super) fn install(
     tui: &Tui,
     transport: Arc<SwitchboardTransport>,
+    handle: agstui_switchboard_plugin::PluginHandle,
 ) -> (Disposer, [Disposer; 2], Disposer) {
-    let hold = Hold::default();
+    let hold = Rc::new(HomeSend {
+        handle,
+        pending: Default::default(),
+        replaying: Default::default(),
+    });
     let window = tui.weak();
     let cancel = hold.clone();
     let leave = tui.keymap.keymap().on_state(move || {
@@ -174,14 +191,12 @@ pub(super) fn install(
     // Home. Keep its navigation and tab policy without copying that choice.
     for (command, close) in [("session.new", false), ("session.clear", true)] {
         let window = tui.weak();
-        commands = commands.command(Command::new(command, move |_| {
-            let Some(ui) = window.upgrade() else { return };
-            if close {
-                opencode_tui::tabs::close(&ui, None);
+        let action = Command::new(command, move |_| {
+            if let Some(ui) = window.upgrade() {
+                crate::host_commands::new_session(&ui, close);
             }
-            opencode_tui::features::clear::navigate_new(&ui);
-            ui.dialogs.clear();
-        }));
+        });
+        commands = commands.command(crate::host_commands::replace(tui, action));
     }
     (leave, gate, tui.keymap.keymap().register_layer(commands))
 }

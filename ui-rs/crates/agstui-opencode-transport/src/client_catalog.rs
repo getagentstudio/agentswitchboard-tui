@@ -85,6 +85,35 @@ impl SwitchboardTransport {
             cache.result.get()?.as_ref().ok()?.folders.first().cloned()
         })
     }
+    pub fn prompt_machine(&self, session: Option<&str>) -> String {
+        let home = self.home_context();
+        let row = session
+            .and_then(|id| self.listed(id).ok())
+            .map(|(_, row)| row);
+        let machine = row
+            .as_ref()
+            .map(|row| &row.machine_id)
+            .or_else(|| home.as_ref().map(|home| &home.machine));
+        if self
+            .lock()
+            .selection
+            .machines
+            .as_ref()
+            .is_some_and(|machines| {
+                machines
+                    .iter()
+                    .any(|m| m.this_mac && Some(&m.machine_id) == machine)
+            })
+        {
+            return "this Mac".into();
+        }
+        row.and_then(|row| {
+            row.machine_label
+                .filter(|s| !s.trim().is_empty() && s != &row.machine_id)
+        })
+        .or_else(|| home.map(|home| home.label))
+        .unwrap_or_else(|| "this Mac".into())
+    }
     pub fn start_location(&self) -> String {
         let Some(home) = self.home_context() else {
             return "Choose a folder (F5)".into();

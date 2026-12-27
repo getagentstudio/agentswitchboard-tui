@@ -35,8 +35,9 @@ const LINK: LinkSerial = LinkSerial(3);
 const TICKET: &[u8] = b"swt1.ticket-token";
 
 /// How the stub Router answers every call.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum StubAnswer {
+    Controlled(mpsc::UnboundedSender<tokio::sync::oneshot::Sender<StubAnswer>>),
     /// A tool result with this structured content.
     Content(String),
     /// An HTTP error status.
@@ -72,6 +73,7 @@ fn header(request: &Request<Incoming>, name: &str) -> Option<String> {
 
 fn stub_response(answer: &StubAnswer) -> Response<StubBody> {
     match answer {
+        StubAnswer::Controlled(_) => panic!("the controlled peer must supply a concrete HTTP response"),
         StubAnswer::Content(content) => Response::new(
             Full::new(Bytes::from(format!(
                 r#"{{"jsonrpc":"2.0","id":1,"result":{{"content":[],"structuredContent":{content}}}}}"#
@@ -124,6 +126,13 @@ async fn stub_router(answer: StubAnswer) -> StubRouter {
                             reader,
                             body: serde_json::from_slice(&bytes).unwrap(),
                         });
+                        let answer = if let StubAnswer::Controlled(tx) = answer {
+                            let (reply, ready) = tokio::sync::oneshot::channel();
+                            tx.send(reply).unwrap();
+                            ready.await.unwrap()
+                        } else {
+                            answer
+                        };
                         Ok::<_, Infallible>(stub_response(&answer))
                     }
                 });
@@ -353,6 +362,8 @@ async fn bad_arguments_or_no_usable_ticket_are_refused_before_any_router_call() 
 mod stage_cursor;
 #[path = "router_structured_stage_test.rs"]
 mod structured_stage;
+#[path = "upload_history_test.rs"]
+mod upload_history;
 
 #[tokio::test]
 async fn legacy_connection_keeps_read_one_and_refuses_upload_before_http() {

@@ -19,7 +19,7 @@ use agentstudio_link_wire::{
     CommandCall, CommandCallKind, CommandPiece, CommandRefusalReason, CommandWireOutcome,
     WorkspaceTicketBytes,
 };
-use tokio::task::AbortHandle;
+use tokio::{sync::watch, task::AbortHandle};
 
 use super::{DaemonSlot, RouterReadBridge};
 use crate::router_command_shapes::{
@@ -80,62 +80,105 @@ impl CommandCalls {
 }
 #[derive(Default)]
 struct StageProgress {
+    issued: u64,
     cursors: HashMap<StageKey, StageCursor>,
     pending: HashMap<CommandKey, PendingStage>,
 }
 enum PendingStage {
-    Begin,
-    Piece(StageKey, StageCursor),
+    Begin(u64),
+    Piece {
+        stage: StageKey,
+        next: StageCursor,
+        issued: u64,
+        cancel: watch::Sender<()>,
+    },
 }
 impl StageProgress {
+    fn issue(&mut self) -> u64 {
+        self.issued = self.issued.wrapping_add(1);
+        self.issued
+    }
     fn close_stage(&mut self, key: &StageKey) {
         self.cursors.remove(key);
         self.pending
-            .retain(|_, pending| !matches!(pending,PendingStage::Piece(stage,_) if stage==key));
+            .retain(|_, pending| !matches!(pending,PendingStage::Piece {stage,..} if stage==key));
     }
-    fn complete(&mut self, command: CommandKey, reply: Option<&serde_json::Value>) {
-        let Some(pending) = self.pending.remove(&command) else {
-            return;
-        };
-        let Some(value) = reply else { return };
+    // A begin does not identify its stage until the Router answers. Only an
+    // append issued before that begin belongs to the attempt being replaced.
+    fn complete(
+        &mut self,
+        command: CommandKey,
+        reply: Option<&serde_json::Value>,
+    ) -> Option<watch::Sender<()>> {
+        let pending = self.pending.remove(&command)?;
+        let value = reply?;
         let kind = value.get("kind").and_then(serde_json::Value::as_str);
         let stage = value.get("stageId").and_then(serde_json::Value::as_str);
         let bytes = value
             .get("receivedBytes")
             .and_then(serde_json::Value::as_u64);
         match pending {
-            PendingStage::Begin => {
-                if let (Some("staging"), Some(id), Some(next_offset)) = (kind, stage, bytes)
-                    && !id.is_empty()
-                    && id.len() <= 128
-                    && let Ok(next_seq) = u32::try_from(
-                        next_offset
-                            / agentstudio_link_wire::wire_limits::STAGE_PIECE_MAX_BYTES as u64,
-                    )
+            PendingStage::Begin(issued) => {
+                let (Some("staging"), Some(id), Some(next_offset)) = (kind, stage, bytes) else {
+                    return None;
+                };
+                if id.is_empty() || id.len() > 128 {
+                    return None;
+                }
+                let next_seq = u32::try_from(
+                    next_offset / agentstudio_link_wire::wire_limits::STAGE_PIECE_MAX_BYTES as u64,
+                )
+                .ok()?;
+                let key = (command.link, id.to_owned());
+                let prior = self.cursors.get(&key);
+                if prior.is_none() && self.cursors.len() >= MAX_STAGE_CURSORS
+                    || prior.is_some_and(|at| at.next_offset > next_offset)
                 {
-                    let key = (command.link, id.to_owned());
-                    if self.cursors.contains_key(&key) || self.cursors.len() < MAX_STAGE_CURSORS {
-                        self.close_stage(&key);
-                        self.cursors.insert(
-                            key,
-                            StageCursor {
-                                next_seq,
-                                next_offset,
-                            },
-                        );
-                    }
+                    return None;
+                }
+                let piece = self.pending.values().find_map(|entry| match entry {
+                    PendingStage::Piece {
+                        stage,
+                        issued,
+                        cancel,
+                        ..
+                    } if stage == &key => Some((*issued, cancel)),
+                    _ => None,
+                });
+                if piece.is_some_and(|(order, _)| order > issued) {
+                    return None;
+                }
+                if prior.is_none_or(|at| at.next_offset < next_offset) {
+                    self.cursors.insert(
+                        key,
+                        StageCursor {
+                            next_seq,
+                            next_offset,
+                        },
+                    );
+                }
+                if let Some((_, cancel)) = piece {
+                    cancel.send_replace(());
+                    return Some(cancel.clone());
                 }
             }
-            PendingStage::Piece(key, next) => {
-                if kind == Some("pieceTaken")
+            PendingStage::Piece {
+                stage: key, next, ..
+            } => {
+                if (kind == Some("pieceTaken")
                     || (kind == Some("staging")
                         && stage == Some(key.1.as_str())
-                        && bytes == Some(next.next_offset))
+                        && bytes == Some(next.next_offset)))
+                    && self
+                        .cursors
+                        .get(&key)
+                        .is_some_and(|at| at.next_offset < next.next_offset)
                 {
                     self.cursors.insert(key, next);
                 }
             }
         }
+        None
     }
     /// The offset `piece` goes at and the cursor after it, or why it cannot
     /// go: a piece out of order, or a new stage with no room left.
@@ -147,7 +190,7 @@ impl StageProgress {
         if self
             .pending
             .values()
-            .any(|pending| matches!(pending,PendingStage::Piece(key,_) if key==stage))
+            .any(|pending| matches!(pending,PendingStage::Piece {stage:key,..} if key==stage))
         {
             return Err(CommandRefusalReason::BadRequest);
         }
@@ -249,14 +292,24 @@ impl RouterReadBridge {
                 .and_then(serde_json::Value::as_str)
                 == Some("attachment")
         {
-            self.commands
+            let mut progress = self
+                .commands
                 .progress
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let issued = progress.issue();
+            progress
                 .pending
-                .insert(command, PendingStage::Begin);
+                .insert(command, PendingStage::Begin(issued));
         }
-        self.dispatch_command(command, command_tool(call.kind), body, credential, reader)
+        self.dispatch_command(
+            command,
+            command_tool(call.kind),
+            body,
+            credential,
+            reader,
+            None,
+        )
     }
 
     /// Starts one admitted stage piece at its exact offset; it is answered
@@ -294,9 +347,17 @@ impl RouterReadBridge {
                 next_seq: 0,
                 next_offset: 0,
             });
-        progress
-            .pending
-            .insert(command, PendingStage::Piece(stage, next));
+        let issued = progress.issue();
+        let (cancel, stopped) = watch::channel(());
+        progress.pending.insert(
+            command,
+            PendingStage::Piece {
+                stage,
+                next,
+                issued,
+                cancel,
+            },
+        );
         drop(progress);
         self.dispatch_command(
             command,
@@ -304,6 +365,7 @@ impl RouterReadBridge {
             body,
             credential,
             reader,
+            Some(stopped),
         )
     }
 
@@ -316,6 +378,7 @@ impl RouterReadBridge {
         body: serde_json::Value,
         credential: RouterCredential,
         reader: ReaderSessionId,
+        mut stopped: Option<watch::Receiver<()>>,
     ) -> CommandAnswer {
         self.forget_finished();
         self.counters
@@ -325,7 +388,21 @@ impl RouterReadBridge {
         let answers = self.commands.answers.clone();
         let progress = self.commands.progress.clone();
         let task = self.runtime.spawn(async move {
-            let reply = client.call_command(tool, &body, &credential, &reader).await;
+            // Drop the HTTP future (and its connection driver) before releasing
+            // the piece reservation. Keep the receiver until that release.
+            let request = client.call_command(tool, &body, &credential, &reader);
+            let reply = if let Some(stop) = &mut stopped {
+                tokio::select! {
+                    biased;
+                    _ = stop.changed() => {
+                        progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending.remove(&command);
+                        return;
+                    }
+                    result = request => result,
+                }
+            } else {
+                request.await
+            };
             if matches!(
                 tool,
                 RouterCommandTool::StageAppend | RouterCommandTool::StageBegin
@@ -334,10 +411,13 @@ impl RouterReadBridge {
                     .as_ref()
                     .ok()
                     .and_then(|raw| serde_json::from_str(raw.as_str()).ok());
-                progress
+                let cancelled = progress
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .complete(command, value.as_ref());
+                if let Some(cancelled) = cancelled {
+                    cancelled.closed().await;
+                }
             }
             let outcome = command_outcome(reply);
             answers(DaemonCommand::AnswerCommand { command, outcome });

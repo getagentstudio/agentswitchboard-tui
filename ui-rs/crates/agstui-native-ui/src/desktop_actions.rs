@@ -128,8 +128,7 @@ pub(crate) fn watch_session_route(
             {
                 notice.title = Some("Not changed".into());
                 notice.message = reason;
-            } else if failed_prompt && notice.message == agstui_opencode_transport::UPLOAD_CANCELLED
-            {
+            } else if notice.message == agstui_opencode_transport::UPLOAD_CANCELLED {
                 notice.variant = Default::default();
                 notice.title = Some("Cancelled".into());
             } else if file_refused {
@@ -468,7 +467,7 @@ fn focus(
                 tui.show_session(session.clone());
             }
             let read = tui.data.message_sync(&session);
-            crate::catalog_loading::load(&tui, next.clone());
+            crate::catalog_loading::load(&tui, next.clone(), handle.clone());
             let weak = tui.weak();
             tui.app.spawn(
                 async move {

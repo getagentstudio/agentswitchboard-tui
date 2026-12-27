@@ -9,10 +9,10 @@ pub(super) fn restore_refused(
     transport: &SwitchboardTransport,
     message: &str,
 ) -> Option<String> {
+    let message = message.strip_prefix("Transport: ").unwrap_or(message);
     let reason = message
-        .strip_prefix("Transport: ")
-        .unwrap_or(message)
-        .strip_prefix("Failed to switch model: ")?;
+        .strip_prefix("Failed to switch model: ")
+        .or_else(|| message.strip_prefix("Failed to switch agent: "))?;
     if let Route::Session { id } = &*tui.route()
         && let Some(info) = transport.focused_info(id.as_str())
     {

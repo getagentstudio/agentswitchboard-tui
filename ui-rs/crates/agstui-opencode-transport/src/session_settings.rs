@@ -85,15 +85,18 @@ impl SwitchboardTransport {
                 });
             };
             if agent {
-                let requested =
-                    serde_json::from_slice::<Mode>(body).map_err(|_| denied("Choose an agent."))?;
+                let requested = serde_json::from_slice::<Mode>(body)
+                    .map_err(|_| denied("Failed to switch agent: Choose an agent."))?;
                 let mode = mode_id(
                     &requested.agent,
                     caps.agent_program,
                     &caps.modes,
                     caps.current.mode.as_deref(),
                 )
-                .ok_or_else(|| denied("Choose this session's agent."))?;
+                .ok_or_else(|| {
+                    let reason = words::setting(SettingReason::NotOffered, "");
+                    denied(&format!("Failed to switch agent: {reason}"))
+                })?;
                 screen.selection.mode = Some((target, mode.to_owned()));
                 return Ok(unchanged());
             }

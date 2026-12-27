@@ -31,22 +31,24 @@ impl Delivery {
     }
 }
 
-pub(super) fn commands<T>(
+pub(super) fn commands(
+    ui: &Tui,
     handler: impl Fn(Delivery, Option<&KeyEvent>) -> bool + 'static,
-) -> [Command<T>; 2] {
+) -> [Command<u32>; 2] {
     let run = Rc::new(handler);
     [Delivery::Submit, Delivery::Queue].map(|delivery| {
         let run = run.clone();
         let command = Command::new(delivery.name(), move |ctx| {
             run(delivery, ctx.event.as_ref())
         });
-        match delivery {
+        let action = match delivery {
             Delivery::Submit => command,
             Delivery::Queue => command
                 .title("Queue prompt")
                 .category("Prompt")
                 .namespace("palette"),
-        }
+        };
+        crate::host_commands::replace(ui, action)
     })
 }
 
@@ -77,8 +79,9 @@ pub(super) fn bind(
             }))
     };
     let window = ui.weak();
-    let [submit, queue] =
-        commands(move |delivery, _| window.upgrade().is_some_and(|ui| send(&ui, delivery)));
+    let [submit, queue] = commands(ui, move |delivery, _| {
+        window.upgrade().is_some_and(|ui| send(&ui, delivery))
+    });
     let base = layer("base")
         .binding(Binding::new("enter").cmd("prompt.submit"))
         .commands([submit, queue.clone()]);

@@ -175,8 +175,15 @@ pub(crate) enum SearchState {
     Error(String),
 }
 
+struct WaitingPrompt {
+    ticket: Arc<()>,
+    session: Option<String>,
+    mac: String,
+}
+
 #[derive(Default)]
 pub(crate) struct Interaction {
+    waiting: Option<WaitingPrompt>,
     pub(crate) restored_pull_backs: std::collections::BTreeSet<String>,
     pub query: String,
     pub search: SearchState,
@@ -237,6 +244,47 @@ impl SwitchboardPluginState {
         if let Some(hook) = &self.before_action {
             hook();
         }
+    }
+    pub fn show_prompt_wait(&self, session: Option<String>, mac: String) -> Arc<()> {
+        let ticket = Arc::new(());
+        self.interaction().waiting = Some(WaitingPrompt {
+            ticket: ticket.clone(),
+            session,
+            mac,
+        });
+        self.refresh();
+        ticket
+    }
+    pub fn waiting_for_prompt(&self, ticket: &Arc<()>) -> bool {
+        self.interaction()
+            .waiting
+            .as_ref()
+            .is_some_and(|wait| Arc::ptr_eq(ticket, &wait.ticket))
+    }
+    pub fn end_prompt_wait(&self, ticket: Option<&Arc<()>>) -> bool {
+        let ended = self
+            .interaction()
+            .waiting
+            .take_if(|wait| ticket.is_none_or(|ticket| Arc::ptr_eq(ticket, &wait.ticket)))
+            .is_some();
+        if ended {
+            self.refresh();
+        }
+        ended
+    }
+    pub(crate) fn prompt_wait_line(&self, session: Option<&str>, width: u16) -> Option<String> {
+        let interaction = self.interaction();
+        let waiting = interaction
+            .waiting
+            .as_ref()
+            .filter(|wait| wait.session.as_deref() == session)?;
+        let mac = agstui_projection::SanitizedText::sanitize(&waiting.mac);
+        let name = mac.as_str();
+        Some(if width <= 48 {
+            format!("Waiting for {name} …")
+        } else {
+            format!("Waiting for {name}. Your prompt goes out then.")
+        })
     }
     pub fn reset_interrupt(&self) -> bool {
         self.interaction().armed.take().is_some()

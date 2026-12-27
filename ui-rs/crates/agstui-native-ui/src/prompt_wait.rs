@@ -1,0 +1,99 @@
+//! One displayed hold belongs to exactly one async send. Superseded reads
+//! cannot clear a newer hold or submit after an edit or Escape.
+use agstui_opencode_transport::SwitchboardTransport;
+use agstui_switchboard_plugin::PluginHandle;
+use opencode_tui::{Route, Tui};
+use opentui::{app::HandlerId, keymap::Disposer};
+use std::{
+    rc::{Rc, Weak},
+    sync::Arc,
+};
+
+pub(super) struct PromptWait {
+    pub text: String,
+    ticket: Arc<()>,
+    handle: PluginHandle,
+    window: Weak<Tui>,
+    handlers: [HandlerId; 2],
+    _route: Disposer,
+}
+
+impl PromptWait {
+    pub fn begin(
+        ui: &Tui,
+        source: &SwitchboardTransport,
+        handle: &PluginHandle,
+        text: String,
+    ) -> Rc<Self> {
+        let session = match &*ui.route() {
+            Route::Session { id } => Some(id.as_str().to_owned()),
+            _ => None,
+        };
+        let mac = source.prompt_machine(session.as_deref());
+        let ticket = handle.state().show_prompt_wait(session, mac);
+        Rc::new_cyclic(|weak: &Weak<Self>| {
+            let key = weak.clone();
+            let paste = weak.clone();
+            let handlers = [
+                ui.app.on_key_capture(move |cx, _| {
+                    let current = key.clone();
+                    cx.app().defer(move |_| Self::check(&current));
+                }),
+                ui.app.on_paste(move |cx, _| {
+                    let current = paste.clone();
+                    cx.app().defer(move |_| Self::check(&current));
+                }),
+            ];
+            let route = ui.route();
+            let window = ui.weak();
+            let pending = weak.clone();
+            let leave = ui.keymap.keymap().on_state(move || {
+                if window.upgrade().is_none_or(|ui| {
+                    // Resolving Home's first folder remounts the same draft.
+                    let current = ui.route();
+                    !Rc::ptr_eq(&route, &current)
+                        && !matches!((&*route, &*current), (Route::Home, Route::Home))
+                }) && let Some(hold) = pending.upgrade()
+                {
+                    hold.finish();
+                }
+            });
+            Self {
+                text,
+                ticket,
+                window: ui.weak(),
+                handle: handle.clone(),
+                handlers,
+                _route: leave,
+            }
+        })
+    }
+    fn check(weak: &Weak<Self>) {
+        if let Some(hold) = weak.upgrade()
+            && let Some(ui) = hold.window.upgrade()
+            && !ui
+                .textarea
+                .borrow()
+                .as_ref()
+                .is_some_and(|a| a.text() == hold.text)
+        {
+            hold.finish();
+        }
+    }
+    pub fn active(&self) -> bool {
+        self.handle.state().waiting_for_prompt(&self.ticket)
+    }
+    pub fn finish(&self) -> bool {
+        self.handle.state().end_prompt_wait(Some(&self.ticket))
+    }
+}
+impl Drop for PromptWait {
+    fn drop(&mut self) {
+        self.finish();
+        if let Some(ui) = self.window.upgrade() {
+            for handler in self.handlers {
+                ui.app.remove_handler(handler);
+            }
+        }
+    }
+}

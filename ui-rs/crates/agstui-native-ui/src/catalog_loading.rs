@@ -18,7 +18,7 @@ pub(super) fn home_pickers(tui: &Tui, transport: Arc<SwitchboardTransport>) -> D
     for name in PICKERS {
         let window = tui.weak();
         let source = transport.clone();
-        layer = layer.command(Command::new(name, move |_| {
+        let action = Command::new(name, move |_| {
             let Some(ui) = window.upgrade() else { return };
             let location = opencode_tui::features::location::active(&ui);
             let reads = opencode_tui::prompt::metadata::sync(&ui.data, &location);
@@ -46,12 +46,17 @@ pub(super) fn home_pickers(tui: &Tui, transport: Arc<SwitchboardTransport>) -> D
                     }
                 },
             );
-        }));
+        });
+        layer = layer.command(crate::host_commands::replace(tui, action));
     }
     tui.keymap.keymap().register_layer(layer)
 }
 
-pub(super) fn load(tui: &Tui, transport: Arc<SwitchboardTransport>) {
+pub(super) fn load(
+    tui: &Tui,
+    transport: Arc<SwitchboardTransport>,
+    handle: agstui_switchboard_plugin::PluginHandle,
+) {
     let route = tui.route();
     let Route::Session { id } = &*route else {
         return;
@@ -68,12 +73,14 @@ pub(super) fn load(tui: &Tui, transport: Arc<SwitchboardTransport>) {
     }));
     for name in PICKERS {
         let pending = requested.clone();
-        layer = layer.command(Command::new(name, move |_| pending.set(Some(name))));
+        let action = Command::new(name, move |_| pending.set(Some(name)));
+        layer = layer.command(crate::host_commands::replace(tui, action));
     }
     let pickers = tui.keymap.keymap().register_layer(layer);
     let draft = Rc::new(RefCell::new(None));
     let pending = draft.clone();
     let picker = requested.clone();
+    let source = transport.clone();
     let gate = crate::prompt_delivery::bind(
         tui,
         5,
@@ -81,7 +88,10 @@ pub(super) fn load(tui: &Tui, transport: Arc<SwitchboardTransport>) {
         move |ui, delivery| {
             if let Some(area) = ui.textarea.borrow().as_ref() {
                 picker.take();
-                pending.replace(Some((delivery, area.text())));
+                pending.replace(Some((
+                    delivery,
+                    crate::prompt_wait::PromptWait::begin(ui, &source, &handle, area.text()),
+                )));
             }
             true
         },
@@ -125,7 +135,7 @@ pub(super) fn load(tui: &Tui, transport: Arc<SwitchboardTransport>) {
                         ui.keymap.dispatch(name, None);
                         return;
                     }
-                    let Some((delivery, text)) = draft.take() else {
+                    let Some((delivery, wait)) = draft.take() else {
                         return;
                     };
                     let Some(ui) = window
@@ -134,11 +144,12 @@ pub(super) fn load(tui: &Tui, transport: Arc<SwitchboardTransport>) {
                     else {
                         return;
                     };
-                    if !ui
-                        .textarea
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|area| area.text() == text)
+                    if !wait.finish()
+                        || !ui
+                            .textarea
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|area| area.text() == wait.text)
                         || ui.dialogs.is_open()
                     {
                         return;

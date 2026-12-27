@@ -461,7 +461,13 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let files = handle.clone();
     setup.slot(
         Placement::append("session.composer.top"),
-        move |_, input, _| {
+        move |read, input, _| {
+            if let Some(line) = files
+                .state()
+                .prompt_wait_line(input.session_id.as_deref(), read.info().size.0)
+            {
+                return Render::Show(Node::text([Span::new(line).bold()]));
+            }
             let screen = files.state().snapshot();
             if let Some(line) = screen.file_line
                 && screen.active.is_some_and(|a| {
@@ -480,10 +486,12 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         },
     );
     let home = handle.clone();
-    setup.slot(Placement::append("home.footer"), move |_, _, _| {
+    setup.slot(Placement::append("home.footer"), move |read, _, _| {
         let screen = home.state().snapshot();
         if let Some(at) = screen.closed_relay_at_ms {
             Render::Show(Node::column(loss_rows(at, true)))
+        } else if let Some(line) = home.state().prompt_wait_line(None, read.info().size.0) {
+            Render::Show(Node::text([Span::new(line).bold()]))
         } else if let Some(label) = screen.start_location {
             Render::Show(Node::text([Span::new(label)]))
         } else {

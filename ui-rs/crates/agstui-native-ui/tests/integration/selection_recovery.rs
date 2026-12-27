@@ -12,6 +12,7 @@ use std::{cell::Cell, os::unix::net::UnixStream, rc::Rc, sync::Arc, time::Durati
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Choice {
     Mode,
+    AmbiguousAgent,
     Model,
     Effort,
     Default,
@@ -28,6 +29,15 @@ impl relay_server::Script for Peer {
     }
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
         let current = json!({"model":"sonnet-id","mode":"code","effort":"high"});
+        // Two distinct mode IDs have the same displayed name. The agent
+        // switch must refuse before the model step can contact the Router.
+        let mut modes = vec![
+            json!({"id":"code","name":"Code"}),
+            json!({"id":"plan","name":"Plan"}),
+        ];
+        if self.choice == Choice::AmbiguousAgent {
+            modes.push(json!({"id":"other","name":"Plan"}));
+        }
         match name {
             "session_approvals_list" => Some(json!({"status":"ready","items":[]})),
             "session_capabilities" if self.choice == Choice::Legacy => Some(
@@ -36,7 +46,7 @@ impl relay_server::Script for Peer {
             "session_capabilities" => Some(
                 json!({"agentProgram":"claude","state":"loaded","workingDirectory":"/demo","current":current,
                 "models":[{"id":"sonnet-id","name":"Sonnet 4","efforts":["high","low"]},{"id":"opus-id","name":"Opus","efforts":["high","low"]}],
-                "modes":[{"id":"code","name":"Code"},{"id":"plan","name":"Plan"}],"skills":[],"commands":[],
+                "modes":modes,"skills":[],"commands":[],
                 "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
                 "can":{"changeSettings":{"yes":true},"attach":{"yes":true},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}}),
             ),
@@ -116,7 +126,9 @@ fn exercise(choice: Choice) {
                     1 if ready => {
                         phase += 1;
                         cx.app().defer(move |_| match choice {
-                            Choice::Mode => tui.local.set_agent("Claude · Plan"),
+                            Choice::Mode | Choice::AmbiguousAgent => {
+                                tui.local.set_agent("Claude · Plan")
+                            }
                             Choice::Effort => tui.local.set_variant(Some("low")),
                             Choice::Model => {
                                 let mut model = tui.local.current().unwrap();
@@ -132,7 +144,7 @@ fn exercise(choice: Choice) {
                         return;
                     }
                     2 if screen.contains(match choice {
-                        Choice::Mode => "Claude · Plan",
+                        Choice::Mode | Choice::AmbiguousAgent => "Claude · Plan",
                         Choice::Model => "Opus",
                         Choice::Effort => "low",
                         Choice::Default => "high",
@@ -144,15 +156,22 @@ fn exercise(choice: Choice) {
                     3 if choice == Choice::Default && screen.contains("Ready") => &[],
                     3 if ready && screen.contains("Not changed") && screen.contains("go") => {
                         let message = tui.toasts.current().unwrap().message;
-                        let kept = match choice {
-                            Choice::Mode => "Code",
-                            Choice::Model => "Sonnet 4",
-                            _ => "high",
-                        };
-                        assert_eq!(
-                            message,
-                            format!(r#"The agent refused the change. It keeps "{kept}"."#)
-                        );
+                        if choice == Choice::AmbiguousAgent {
+                            assert_eq!(
+                                message,
+                                "This agent no longer offers that. The list is up to date now."
+                            );
+                        } else {
+                            let kept = match choice {
+                                Choice::Mode => "Code",
+                                Choice::Model => "Sonnet 4",
+                                _ => "high",
+                            };
+                            assert_eq!(
+                                message,
+                                format!(r#"The agent refused the change. It keeps "{kept}"."#)
+                            );
+                        }
                         &["enter"]
                     }
                     4 if !screen.contains("Not changed") && screen.contains("Ready") => &[],
@@ -190,11 +209,18 @@ fn exercise(choice: Choice) {
     );
     assert_eq!(
         peer.settings,
-        usize::from(!matches!(choice, Choice::Default | Choice::Legacy))
+        usize::from(!matches!(
+            choice,
+            Choice::Default | Choice::Legacy | Choice::AmbiguousAgent
+        ))
     );
     assert_eq!(peer.prompts, usize::from(choice != Choice::Legacy));
 }
 
+#[test]
+fn ambiguous_agent_reverts_before_retry() {
+    exercise(Choice::AmbiguousAgent);
+}
 #[test]
 fn mode_reverts_before_retry() {
     exercise(Choice::Mode);

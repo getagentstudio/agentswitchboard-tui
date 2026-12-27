@@ -51,7 +51,7 @@ impl Editor {
             })
         }));
         let window = ui.weak();
-        let sends = crate::prompt_delivery::commands(move |_, key| {
+        let sends = crate::prompt_delivery::commands(ui, move |_, key| {
             if key.is_none()
                 && let Some(ui) = window.upgrade()
             {
@@ -124,7 +124,11 @@ fn retain_upload(ui: &Tui, sender: &SwitchboardTransport, held: &Saved) {
         }
     });
 }
-pub(super) fn install(app: &App, transport: Arc<SwitchboardTransport>) -> Editor {
+pub(super) fn install(
+    app: &App,
+    transport: Arc<SwitchboardTransport>,
+    handle: agstui_switchboard_plugin::PluginHandle,
+) -> Editor {
     let owner = Rc::new(OnceCell::<Weak<Tui>>::new());
     let window = owner.clone();
     let saved = Rc::new(RefCell::new(None::<(String, String)>));
@@ -137,6 +141,16 @@ pub(super) fn install(app: &App, transport: Arc<SwitchboardTransport>) -> Editor
         let Some(ui) = window.get().and_then(Weak::upgrade) else {
             return;
         };
+        if key.matches("escape") && handle.state().end_prompt_wait(None) {
+            if draft(&ui).is_some_and(|text| text.contains("[Image ") || text.contains("[PDF "))
+                || sender.file_line().is_some()
+            {
+                ui.toasts.error(agstui_opencode_transport::UPLOAD_CANCELLED);
+            }
+            cx.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if (key.matches("escape") || key.matches("ctrl+c")) && sender.cancel_upload() {
             cx.prevent_default();
             cx.stop_propagation();
