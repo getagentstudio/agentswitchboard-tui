@@ -288,16 +288,20 @@ async fn a_hint_waits_for_the_list_budget_then_retries_failures_until_a_change()
     assert_eq!(reads(2000), 4);
     assert_eq!(reads(4000), 5);
     assert!(matches!(state(),ApprovalListState::Ready{items,..} if items.len()==2));
-    assert_eq!(reads(60000), 5);
+    // The hint overlapped the initial read, so even a changed answer
+    // cannot stop its last two scheduled reads.
+    assert_eq!(reads(8000), 6);
+    assert_eq!(reads(15000), 7);
+    assert_eq!(reads(60000), 7);
     feed.send(hint(2)).unwrap();
-    assert_eq!(reads(0), 6);
+    assert_eq!(reads(0), 8);
     backend
         .approval_replies
         .lock()
         .unwrap()
         .push_back(Some(SessionApprovalsReply::Ready { items: vec![] }));
     transport.refresh_approvals().await;
-    assert_eq!(reads(1000), 7, "manual refresh already changed the list");
+    assert_eq!(reads(1000), 9, "manual refresh already changed the list");
 }
 
 #[tokio::test]
@@ -315,7 +319,8 @@ async fn manual_review_joins_an_initial_read_and_timeout_is_not_an_empty_list() 
     let target = transport.lock().focused.clone().unwrap();
     let mut initial = std::pin::pin!(transport.refresh_approvals());
     assert!(futures_util::poll!(&mut initial).is_pending());
-    let mut manual = std::pin::pin!(transport.refresh_visible_approvals(&target, 1));
+    // The first read is in flight. The dialog has seen no answer yet.
+    let mut manual = std::pin::pin!(transport.refresh_visible_approvals(&target, 0));
     assert!(futures_util::poll!(&mut manual).is_pending());
     assert_eq!(backend.approval_calls.load(Ordering::SeqCst), 1);
     clock.advance(Duration::from_secs(65));
@@ -340,3 +345,6 @@ async fn manual_review_joins_an_initial_read_and_timeout_is_not_an_empty_list() 
         2
     );
 }
+
+#[path = "approval_overlap_test.rs"]
+mod approval_overlap;

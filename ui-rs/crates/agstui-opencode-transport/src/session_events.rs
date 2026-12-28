@@ -1,5 +1,6 @@
 use crate::{
     SwitchboardTransport,
+    approval_reads::{ApprovalBaseline, ApprovalTrigger},
     assistant_content::{LivePart, live_part},
     execution_record::ExecutionSignal,
     transcript_rows::message_row,
@@ -236,10 +237,10 @@ impl SwitchboardTransport {
                     if state.generation == generation
                         && let Some(a) = state.attachment.as_mut()
                     {
-                        a.before_approval_hint = None;
+                        a.pending_approval_read = None;
                         a.approval_wake = Some(wake.clone());
                         if !a.projection.approvals_fenced() {
-                            wake.notify_one();
+                            a.queue_approval_refresh();
                         }
                     }
                 }
@@ -269,13 +270,13 @@ impl SwitchboardTransport {
         }
         let first_page_change = a.change_first_page(&observation);
         let was_stale = a.projection.needs_fresh_cut();
-        let projection = &mut a.projection;
         let fallback_ms = a.opened_at_ms;
         let live = matches!(observation, Event::Live { .. });
         let baseline = matches!(&observation, Event::Live { record,.. } if matches!(record.event, TranscriptEvent::TurnBaseline {..}));
-        if baseline && let Some(wake) = &a.approval_wake {
-            wake.notify_one();
+        if baseline {
+            a.queue_approval_refresh();
         }
+        let projection = &mut a.projection;
         let prior_row = prior_message_row(projection.messages(), &observation, fallback_ms);
         let prior_parts = if matches!(observation, Event::LivePiece { .. }) {
             projection
@@ -367,14 +368,12 @@ impl SwitchboardTransport {
             ObservationDelta::QueueChanged => {}
             ObservationDelta::ApprovalsChanged => {
                 if live && let Some(wake) = &a.approval_wake {
-                    a.before_approval_hint = Some(
-                        match screen.core.approvals(&a.target).map(|slot| &slot.state) {
-                            Some(agstui_driving_core::ApprovalListState::Ready {
-                                items, ..
-                            }) => items.clone(),
-                            _ => Default::default(),
-                        },
-                    );
+                    // The mutex also covers manual and form reads. Never wait for
+                    // it here: a reply that lands after this hint is ambiguous.
+                    let idle = a.pending_approval_read.is_none()
+                        && self.approval_refresh.try_lock().is_ok();
+                    let before = ApprovalBaseline::at_hint(screen.core.approvals(&a.target), idle);
+                    a.pending_approval_read = Some(ApprovalTrigger::Hint(before));
                     wake.notify_one();
                 }
             }

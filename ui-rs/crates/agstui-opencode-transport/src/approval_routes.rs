@@ -1,6 +1,7 @@
 use crate::{
     SwitchboardTransport, UNREPORTED_FOLDER,
     approval_forms::{form_answer, question_form},
+    approval_reads::{ApprovalBaseline, ApprovalRead, ApprovalTrigger},
     command_routes::PendingEffect,
     opencode_route_table::{json_response, refusal},
     opencode_transport::{Reply, Screen},
@@ -8,6 +9,7 @@ use crate::{
 use adapter_api::generated::{FormCancelledData, FormRepliedData};
 use agentstudio_gateway_contract::local_approval_wire::{
     ApprovalDecideReply, GatewayApprovalAnswer, GatewayQuestionAnswer, GatewayWaitingApproval,
+    SessionApprovalsArguments,
 };
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use agstui_driving_core::{
@@ -16,13 +18,31 @@ use agstui_driving_core::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-fn approval_list_changed(state: &Screen, before: &[GatewayWaitingApproval]) -> bool {
-    state
+fn reserve_read(
+    state: &mut Screen,
+    target: SessionRef,
+) -> Result<(SessionApprovalsArguments, std::time::Duration, u64), adapter_api::transport::Response>
+{
+    let Some(DriveEffect::ListApprovals {
+        arguments,
+        budget,
+        generation,
+    }) = state
+        .core
+        .apply(DriveEvent::RefreshApprovals { target })
+        .pop()
+    else {
+        return Err(refusal(409, "refresh rejected"));
+    };
+    Ok((arguments, budget, generation))
+}
+
+fn approval_list_changed(state: &Screen, baseline: &ApprovalBaseline) -> bool {
+    let slot = state
         .focused
         .as_ref()
-        .and_then(|target| state.core.approvals(target))
-        .and_then(ApprovalSlot::fresh_items)
-        .is_some_and(|now| now != before)
+        .and_then(|target| state.core.approvals(target));
+    baseline.changed(slot)
 }
 
 fn approvals_visible(
@@ -116,7 +136,7 @@ impl SwitchboardTransport {
         use futures_util::FutureExt;
         use std::time::Duration;
         const PAUSES: [u64; 5] = [1, 2, 4, 8, 15];
-        let mut retry: Option<(Arc<Vec<GatewayWaitingApproval>>, usize)> = None;
+        let mut retry: Option<(ApprovalBaseline, usize)> = None;
         loop {
             let timer = if let Some((_, index)) = &retry
                 && let Some(seconds) = PAUSES.get(*index)
@@ -124,8 +144,8 @@ impl SwitchboardTransport {
                 let deadline = self.clock.now().after(Duration::from_secs(*seconds));
                 tokio::select! {
                     biased;
-                    ()=wake.notified()=>false,
-                    ()=self.clock.sleep_until(deadline)=>true,
+                    () = wake.notified() => false,
+                    () = self.clock.sleep_until(deadline) => true,
                 }
             } else {
                 retry = None;
@@ -144,8 +164,14 @@ impl SwitchboardTransport {
                     return;
                 };
                 let _ = wake.notified().now_or_never();
-                if let Some(before) = active.before_approval_hint.take() {
-                    retry = Some((before, 0));
+                if let Some(ApprovalTrigger::Hint(before)) = active.pending_approval_read.take() {
+                    // During a repeat, either request could explain the next change.
+                    let baseline = if retry.is_some() {
+                        ApprovalBaseline::NotKnown
+                    } else {
+                        before
+                    };
+                    retry = Some((baseline, 0));
                 } else if let Some((before, index)) = &mut retry {
                     if approval_list_changed(&state, before) {
                         retry = None;
@@ -158,7 +184,12 @@ impl SwitchboardTransport {
                 }
                 state.focus_revision.clone()
             };
-            let _ = self.read_approvals(false, revision).await;
+            let kind = if retry.is_some() {
+                ApprovalRead::Hint
+            } else {
+                ApprovalRead::List
+            };
+            let _ = self.read_approvals(kind, revision).await;
             if let Some((before, _)) = &retry
                 && approval_list_changed(&self.lock(), before)
             {
@@ -177,28 +208,20 @@ impl SwitchboardTransport {
         };
         // A read that began between opening the dialog and dispatching
         // this action also answers the person who pressed F7.
-        let _refresh = match self.approval_refresh.try_lock() {
-            Ok(guard) => guard,
-            Err(_) => {
-                let guard = self.approval_refresh.lock().await;
-                if self.lock().core.approvals(target).is_some_and(|slot| {
-                    slot.latest_generation >= seen
-                        && !matches!(slot.state, ApprovalListState::Unknown)
-                }) {
-                    return;
-                }
-                guard
-            }
-        };
+        let _refresh = self.approval_refresh.lock().await;
         if self
             .lock()
             .core
             .approvals(target)
-            .is_some_and(|slot| slot.latest_generation != seen)
+            .is_some_and(|slot| match &slot.state {
+                ApprovalListState::Ready { generation, .. }
+                | ApprovalListState::Unavailable { generation, .. } => *generation > seen,
+                ApprovalListState::Unknown => false,
+            })
         {
             return;
         }
-        let _ = self.read_approvals(false, revision).await;
+        let _ = self.read_approvals(ApprovalRead::List, revision).await;
     }
 
     /// Reads the waiting requests again for the approval dialog, and with `form` also gives OpenCode the
@@ -207,10 +230,18 @@ impl SwitchboardTransport {
         // A queued read belongs to the original focus, even across a detach and reopen.
         let revision = self.lock().focus_revision.clone();
         let _refresh = self.approval_refresh.lock().await;
-        self.read_approvals(form, revision).await
+        self.read_approvals(
+            if form {
+                ApprovalRead::Forms
+            } else {
+                ApprovalRead::List
+            },
+            revision,
+        )
+        .await
     }
 
-    async fn read_approvals(&self, form: bool, revision: Arc<()>) -> Reply {
+    async fn read_approvals(&self, kind: ApprovalRead, revision: Arc<()>) -> Reply {
         let mut data = Vec::new();
         let refresh = {
             let mut state = self.lock();
@@ -218,24 +249,30 @@ impl SwitchboardTransport {
                 return Err(refusal(409, "session changed"));
             }
             match state.focused.clone() {
-                Some(target) if approvals_visible(&state, &target)? => Some(
-                    state
-                        .core
-                        .apply(DriveEvent::RefreshApprovals { target })
-                        .pop(),
-                ),
+                Some(target) if approvals_visible(&state, &target)? => {
+                    // While polling, keep a confirmed offer usable. The shared read
+                    // lock serializes lists. Central still decides against the request ID.
+                    if matches!(kind, ApprovalRead::Hint)
+                        && state
+                            .core
+                            .approvals(&target)
+                            .and_then(ApprovalSlot::fresh_items)
+                            .is_some_and(|items| !items.is_empty())
+                    {
+                        Some((
+                            SessionApprovalsArguments { target },
+                            agstui_driving_core::APPROVAL_CALL_BUDGET,
+                            None,
+                        ))
+                    } else {
+                        let (arguments, budget, generation) = reserve_read(&mut state, target)?;
+                        Some((arguments, budget, Some(generation)))
+                    }
+                }
                 _ => None,
             }
         };
-        if let Some(effect) = refresh {
-            let Some(DriveEffect::ListApprovals {
-                arguments,
-                budget,
-                generation,
-            }) = effect
-            else {
-                return Err(refusal(409, "refresh rejected"));
-            };
+        if let Some((arguments, budget, generation)) = refresh {
             let target = arguments.target.clone();
             // Wake an already visible screen before awaiting the replacement list.
             if self
@@ -252,18 +289,6 @@ impl SwitchboardTransport {
                 self.backend.list_approvals(arguments),
             )
             .await;
-            let event = match response {
-                Ok(reply) => DriveEvent::ApprovalsAnswered {
-                    target: target.clone(),
-                    generation,
-                    reply,
-                },
-                Err(err) => DriveEvent::ApprovalsCallFailed {
-                    target: target.clone(),
-                    generation,
-                    cause: err.to_string(),
-                },
-            };
             self.update_screen(|state| {
                 if !Arc::ptr_eq(&revision, &state.focus_revision)
                     || state.focused.as_ref() != Some(&target)
@@ -273,6 +298,24 @@ impl SwitchboardTransport {
                 if !approvals_visible(state, &target)? {
                     return Ok(());
                 }
+                // A background read publishes its generation and result together,
+                // only after rechecking the original focus and transcript fences.
+                let generation = match generation {
+                    Some(generation) => generation,
+                    None => reserve_read(state, target.clone())?.2,
+                };
+                let event = match response {
+                    Ok(reply) => DriveEvent::ApprovalsAnswered {
+                        target: target.clone(),
+                        generation,
+                        reply,
+                    },
+                    Err(err) => DriveEvent::ApprovalsCallFailed {
+                        target: target.clone(),
+                        generation,
+                        cause: err.to_string(),
+                    },
+                };
                 state.core.apply(event);
                 let Some(ApprovalListState::Ready {
                     items,
@@ -284,7 +327,7 @@ impl SwitchboardTransport {
                 if *current != generation {
                     return Err(refusal(409, "superseded refresh"));
                 }
-                if form {
+                if matches!(kind, ApprovalRead::Forms) {
                     for row in items
                         .iter()
                         .filter_map(|item| question_form(&target.session_id, item))

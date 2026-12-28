@@ -40,6 +40,7 @@ pub struct Backend {
     pub page_calls: AtomicUsize,
     pub first_approval_release: Option<tokio::sync::Notify>,
     pub approval_calls: AtomicUsize,
+    pub hold_next_list: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
     pub approval_replies: Mutex<std::collections::VecDeque<Option<SessionApprovalsReply>>>,
     pub settings_reply: Mutex<Option<serde_json::Value>>,
     pub catalog_reads: AtomicUsize,
@@ -303,6 +304,10 @@ impl GatewayBackendPort for Backend {
                 && let Some(release) = &self.first_approval_release
             {
                 release.notified().await;
+            }
+            let held = self.hold_next_list.lock().unwrap().take();
+            if let Some(hold) = held {
+                hold.notified().await;
             }
             if let Some(reply) = self.approval_replies.lock().unwrap().pop_front() {
                 return reply.ok_or_else(offline);

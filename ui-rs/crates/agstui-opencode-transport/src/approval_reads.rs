@@ -1,0 +1,43 @@
+//! Approval list reads and the evidence required to stop polling early.
+use agentstudio_gateway_contract::local_approval_wire::GatewayWaitingApproval;
+use agstui_driving_core::{ApprovalListState, ApprovalSlot};
+use std::sync::Arc;
+
+pub(crate) enum ApprovalRead {
+    List,
+    Forms,
+    Hint,
+}
+
+pub(crate) enum ApprovalTrigger {
+    Refresh,
+    Hint(ApprovalBaseline),
+}
+
+pub(crate) enum ApprovalBaseline {
+    KnownBefore(Arc<Vec<GatewayWaitingApproval>>),
+    NotKnown,
+}
+
+impl ApprovalBaseline {
+    pub(crate) fn at_hint(slot: Option<&ApprovalSlot>, idle: bool) -> Self {
+        if idle
+            && let Some(slot) = slot
+            && !slot.is_refreshing()
+            && let ApprovalListState::Ready { items, .. } = &slot.state
+        {
+            Self::KnownBefore(items.clone())
+        } else {
+            Self::NotKnown
+        }
+    }
+
+    pub(crate) fn changed(&self, slot: Option<&ApprovalSlot>) -> bool {
+        match self {
+            Self::KnownBefore(before) => slot
+                .and_then(ApprovalSlot::fresh_items)
+                .is_some_and(|now| now != before.as_slice()),
+            Self::NotKnown => false,
+        }
+    }
+}

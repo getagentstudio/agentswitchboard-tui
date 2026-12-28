@@ -246,11 +246,8 @@ impl Attachment {
             .map_err(|_| PageRefusal::Invalid)?;
         match delta {
             WindowDelta::Replaced { .. } | WindowDelta::PrependedOlder { .. } => {
-                if fenced
-                    && !self.projection.approvals_fenced()
-                    && let Some(wake) = &self.approval_wake
-                {
-                    wake.notify_one();
+                if fenced && !self.projection.approvals_fenced() {
+                    self.queue_approval_refresh();
                 }
                 self.record_older_edge(ticket);
                 Ok(())

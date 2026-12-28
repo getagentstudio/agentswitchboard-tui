@@ -1,6 +1,7 @@
 //! The session on screen: its live window, its first page, and the one page read on its way.
 use crate::{
     answer_labels::AnswerLabels,
+    approval_reads::ApprovalTrigger,
     execution_record::ReplayedEnd,
     first_window::{FirstPageWalk, FirstWindow},
     opencode_route_table::json_response,
@@ -34,17 +35,20 @@ pub(crate) struct Attachment {
     pub lost_at_ms: Option<u64>,
     /// One queued wake behind any in-flight read. Installed at the follow cut.
     pub approval_wake: Option<std::sync::Arc<tokio::sync::Notify>>,
-    /// The visible list at the latest hint, even when a read was already in flight.
-    pub before_approval_hint: Option<
-        std::sync::Arc<
-            Vec<agentstudio_gateway_contract::local_approval_wire::GatewayWaitingApproval>,
-        >,
-    >,
+    pub pending_approval_read: Option<ApprovalTrigger>,
     /// How the newest turn replayed before the snapshot ended, if one ended there.
     pub replayed_end: Option<ReplayedEnd>,
 }
 
 impl Attachment {
+    pub(crate) fn queue_approval_refresh(&mut self) {
+        if let Some(wake) = &self.approval_wake {
+            self.pending_approval_read
+                .get_or_insert(ApprovalTrigger::Refresh);
+            wake.notify_one();
+        }
+    }
+
     pub(crate) fn new(
         target: SessionRef,
         projection: SessionProjection,
@@ -67,7 +71,7 @@ impl Attachment {
             opened_at_ms,
             lost_at_ms: None,
             approval_wake: None,
-            before_approval_hint: None,
+            pending_approval_read: None,
             replayed_end: None,
         }
     }

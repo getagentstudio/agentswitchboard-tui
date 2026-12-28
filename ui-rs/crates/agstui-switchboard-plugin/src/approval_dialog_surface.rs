@@ -421,10 +421,16 @@ pub(super) fn open_approvals(host: &dyn opencode_plugin_abi::Host, handle: &Plug
         && state.interaction().checking_approvals.as_ref() != Some(&active.target)
     {
         state.interaction().checking_approvals = Some(active.target.clone());
-        state.send(PluginAction::RefreshApprovals(
-            active.target,
-            active.approvals.map_or(0, |s| s.latest_generation),
-        ));
+        // An initial read can already have a generation without ever
+        // having shown the person an answer.
+        let seen = match active.approvals.map(|slot| slot.state) {
+            Some(
+                ApprovalListState::Ready { generation, .. }
+                | ApprovalListState::Unavailable { generation, .. },
+            ) => generation,
+            Some(ApprovalListState::Unknown) | None => 0,
+        };
+        state.send(PluginAction::RefreshApprovals(active.target, seen));
     }
     open(host, NAME);
 }

@@ -25,6 +25,8 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Arrival {
     Current,
+    Decision,
+    Pair,
     Delayed,
     FailedOnce,
     Joining,
@@ -32,7 +34,8 @@ enum Arrival {
     Unavailable,
 }
 
-struct Published;
+struct RetrySleep(Duration);
+struct Decided;
 struct TestClock {
     clock: ManualLinkClock,
     proxy: AppProxy,
@@ -46,10 +49,9 @@ impl LinkClock for TestClock {
         self.clock.now_unix_ms()
     }
     fn sleep_until(&self, deadline: LinkInstant) -> LinkSleep {
-        if self.hinted.load(Ordering::SeqCst)
-            && deadline == self.now().after(Duration::from_secs(1))
-        {
-            let _ = self.proxy.send(Published);
+        let delay = Duration::from_millis(deadline.as_millis().saturating_sub(self.now_unix_ms()));
+        if self.hinted.load(Ordering::SeqCst) && matches!(delay.as_millis(), 1000 | 2000) {
+            let _ = self.proxy.send(RetrySleep(delay));
         }
         self.clock.sleep_until(deadline)
     }
@@ -113,6 +115,14 @@ impl relay_server::Script for Peer {
                 assert!(self.clock.proxy.send(Sent(self.prompts)).is_ok());
                 json!({"commandId":args["request"]["requestId"],"outcome":{"kind":"onRecord","receipt":self.prompts}})
             }
+            "approval_decide" if self.arrival == Arrival::Decision => {
+                assert_eq!(args["target"]["sessionId"], active);
+                assert_eq!(args["requestId"], "r");
+                assert_eq!(args["answer"], json!({"kind":"approval","optionId":1}));
+                assert_eq!(self.after, 3);
+                assert!(self.clock.proxy.send(Decided).is_ok());
+                json!({"kind":"savedDecision"})
+            }
             "session_approvals_list" => {
                 if self.child != self.created {
                     return Some(json!({"status":"ready","items":[]}));
@@ -131,18 +141,33 @@ impl relay_server::Script for Peer {
                 // Central stops answering once the known request is cached.
                 self.hold = hinted
                     && ((self.arrival == Arrival::Joining && self.after == 1)
-                        || (self.arrival == Arrival::Current && self.after > 1));
+                        || (self.arrival == Arrival::Current && self.after > 1)
+                        || (self.arrival == Arrival::Decision && self.after == 3));
                 let _ = self.clock.proxy.send(Listed(self.hold));
                 if hinted
                     && (self.arrival == Arrival::Unavailable
                         || self.arrival == Arrival::FailedOnce && self.after == 1)
                 {
                     json!({"status":"unavailable","reason":"Central away"})
+                } else if hinted && self.arrival == Arrival::Pair {
+                    let mut items = Vec::new();
+                    for (at, id, title) in [(100, "one", "Read guide"), (3100, "two", "Read plan")]
+                    {
+                        if self.clock.now_unix_ms() >= at {
+                            items.push(json!({"kind":"providerApproval","requestId":id,"title":title,"options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]}));
+                        }
+                    }
+                    json!({"status":"ready","items":items})
                 } else if hinted
                     && (!matches!(self.arrival, Arrival::Delayed | Arrival::FailedOnce)
                         || self.clock.now_unix_ms() >= 1000)
                 {
-                    json!({"status":"ready","items":[{"kind":"providerApproval","requestId":"r","title":"Read guide","options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]}]})
+                    let subject = (self.arrival == Arrival::Decision).then(|| {
+                        (1..=60)
+                            .map(|n| format!("guide row {n}\n"))
+                            .collect::<String>()
+                    });
+                    json!({"status":"ready","items":[{"kind":"providerApproval","requestId":"r","title":"Read guide","subject":subject,"options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]}]})
                 } else {
                     json!({"status":"ready","items":[]})
                 }
@@ -203,11 +228,26 @@ fn exercise(child: bool, arrival: Arrival) {
         cx.app().request_redraw();
     });
     let advance = clock.clone();
-    app.on_message(move |_, _: &Published| {
-        advance.clock.advance(Duration::from_secs(1));
+    let signals = subscribed.clone();
+    app.on_message(move |_, sleep: &RetrySleep| {
+        if arrival == Arrival::Pair && advance.now_unix_ms() == 0 {
+            advance.clock.advance(Duration::from_millis(100));
+            signals
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .send(json!({"kind":"approvalsChanged"}));
+        } else if arrival == Arrival::Pair || sleep.0 == Duration::from_secs(1) {
+            advance.clock.advance(sleep.0);
+        }
     });
     let done = Rc::new(Cell::new(false));
     let seen = done.clone();
+    let answered = done.clone();
+    app.on_message(move |cx, _: &Decided| {
+        answered.set(true);
+        cx.quit();
+    });
     let result = run_with_stream(
         app,
         ui,
@@ -221,6 +261,7 @@ fn exercise(child: bool, arrival: Arrival) {
         |tui| {
             let weak = tui.weak();
             let mut phase = 0;
+            let mut page = Vec::new();
             let expected = if arrival == Arrival::Unavailable {
                 "Approvals unavailable"
             } else {
@@ -286,7 +327,38 @@ fn exercise(child: bool, arrival: Arrival) {
                         &[]
                     }
                     9 if raw.contains("F7 Review requests") => &["f7"],
-                    10 | 11 if raw.contains(expected) => {
+                    10 if arrival == Arrival::Pair && raw.contains("Approval 1/2") => {
+                        assert!(raw.contains("Read guide"), "{raw}");
+                        assert_eq!(clock.now_unix_ms(), 3100);
+                        println!("First request {raw}");
+                        &["right"]
+                    }
+                    11 if arrival == Arrival::Pair && raw.contains("Approval 2/2") => {
+                        assert!(raw.contains("Read plan"), "{raw}");
+                        println!("Second request {raw}");
+                        seen.set(true);
+                        cx.quit();
+                        return;
+                    }
+                    10 if arrival == Arrival::Decision && raw.contains(expected) => {
+                        assert!(!raw.contains("guide row 60"));
+                        &["end"]
+                    }
+                    11 if arrival == Arrival::Decision && raw.contains("guide row 60") => {
+                        page = raw.lines().filter(|row| row.contains("guide row"))
+                            .map(str::to_owned).collect();
+                        stream.as_mut().unwrap().send(json!({"kind":"approvalsChanged"}));
+                        &[]
+                    }
+                    12 if arrival == Arrival::Decision && stalled.get() => {
+                        let during: Vec<_> = raw.lines().filter(|row| row.contains("guide row")).collect();
+                        assert_eq!(during, page);
+                        assert_eq!(clock.now_unix_ms(), 1000);
+                        println!("Held repeat at decision {raw}");
+                        &["a"]
+                    }
+                    10 | 11 if !matches!(arrival, Arrival::Pair | Arrival::Decision)
+                        && raw.contains(expected) => {
                         println!("{arrival:?} child={child} {raw}");
                         seen.set(true);
                         cx.quit();
@@ -296,12 +368,12 @@ fn exercise(child: bool, arrival: Arrival) {
                 };
                 eprintln!("phase {phase}");
                 phase += 1;
-            cx.app().defer(move |cx| {
+                cx.app().defer(move |cx| {
                     for key in keys {
                         cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
                     }
                 });
-        });
+            });
             let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| {
                 let frame = cx.app().capture().unwrap();
                 for y in 0..frame.height {
@@ -324,6 +396,8 @@ fn exercise(child: bool, arrival: Arrival) {
     assert_eq!(
         peer.after,
         match arrival {
+            Arrival::Pair => 4,
+            Arrival::Decision => 3,
             Arrival::Delayed | Arrival::FailedOnce | Arrival::Joining => 2,
             Arrival::Current | Arrival::Manual | Arrival::Unavailable => 1,
         }
@@ -357,4 +431,14 @@ fn manual_f7_does_not_call_an_unavailable_list_empty() {
 #[test]
 fn f7_joins_the_stalled_hint_and_the_dialog_recovers_on_retry() {
     exercise(true, Arrival::Joining);
+}
+
+#[test]
+fn decision_at_the_end_of_a_long_request_reaches_central_during_a_repeat() {
+    exercise(true, Arrival::Decision);
+}
+
+#[test]
+fn both_requests_are_readable_after_two_hints_a_hundred_ms_apart() {
+    exercise(true, Arrival::Pair);
 }

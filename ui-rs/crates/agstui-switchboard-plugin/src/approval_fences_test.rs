@@ -346,3 +346,39 @@ fn refresh_reorder_and_withdrawal_keep_the_open_document_until_navigation() {
     fixture.key(NAME, "left");
     assert!(frame().contains("Replacement"));
 }
+
+#[test]
+fn f7_names_the_last_answer_not_the_first_unanswered_generation() {
+    for (state, seen) in [
+        (ApprovalListState::Unknown, 0),
+        (
+            ApprovalListState::Unavailable {
+                generation: 1,
+                reason: "offline".into(),
+            },
+            1,
+        ),
+        (
+            ApprovalListState::Ready {
+                generation: 1,
+                items: Default::default(),
+            },
+            1,
+        ),
+    ] {
+        let fixture = fixture_for(approval(true));
+        {
+            let mut screen = fixture.screen.lock().unwrap();
+            let slot = screen.active.as_mut().unwrap().approvals.as_mut().unwrap();
+            slot.latest_generation = 1;
+            slot.state = state;
+        }
+        fixture.command(NAME);
+        let crate::PluginAction::RefreshApprovals(_, generation) =
+            fixture.actions.try_recv().unwrap()
+        else {
+            panic!("expected list read")
+        };
+        assert_eq!(generation, seen);
+    }
+}
