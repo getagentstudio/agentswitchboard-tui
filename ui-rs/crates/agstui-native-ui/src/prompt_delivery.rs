@@ -165,9 +165,10 @@ pub(super) fn carry_typing(
     ui: &Tui,
     source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
     id: &str,
+    first: String,
     text: String,
 ) {
-    source.defer_chat_typing(id, text);
+    source.defer_chat_typing(id, first, text);
     let owner = ui.weak();
     ui.app.defer(move |_| {
         if let Some(ui) = owner.upgrade() {

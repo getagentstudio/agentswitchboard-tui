@@ -253,7 +253,7 @@ impl SwitchboardTransport {
             .map(|(target, _)| Destination::Chat(target))
     }
 
-    pub fn defer_chat_typing(&self, id: &str, text: String) {
+    pub fn defer_chat_typing(&self, id: &str, first: String, text: String) {
         let mut state = self.lock();
         let destination = state
             .selection
@@ -265,10 +265,18 @@ impl SwitchboardTransport {
             .or_else(|| state.focused.clone().filter(|t| t.session_id == id))
             .or_else(|| self.listed_on(&state, id).ok().map(|(t, _)| t))
             .map_or_else(|| Destination::Provisional(id.into()), Destination::Chat);
-        state
-            .core
-            .writing_mut()
-            .queue_continuation(destination, text);
+        let starting = state.selection.pending_start() == Some(id);
+        let failed = matches!(&state.selection.provisional,Some(crate::client_selection::ProvisionalTab::Failed(alias)) if alias==id);
+        let destination = if starting || failed {
+            Destination::Provisional(id.into())
+        } else {
+            destination
+        };
+        let book = state.core.writing_mut();
+        book.queue_continuation(destination, first, text);
+        if failed {
+            book.resolve_provisional(id, None);
+        }
         drop(state);
         self.notify_change();
     }

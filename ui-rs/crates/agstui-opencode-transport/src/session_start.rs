@@ -182,6 +182,23 @@ impl SwitchboardTransport {
         let mut result = self.begin_start(&input).await;
         let returned = {
             let mut state = self.lock();
+            let destination = state
+                .selection
+                .alias
+                .as_ref()
+                .filter(|(alias, _)| {
+                    alias == &input.id
+                        && result.is_ok()
+                        && matches!(
+                            state.selection.provisional,
+                            Some(ProvisionalTab::Starting(_))
+                        )
+                })
+                .map(|(_, target)| target.clone());
+            state
+                .core
+                .writing_mut()
+                .resolve_provisional(&input.id, destination.as_ref());
             let selection = &mut state.selection;
             match selection.provisional.take() {
                 Some(ProvisionalTab::Returning(_)) => selection
@@ -267,10 +284,6 @@ impl SwitchboardTransport {
         };
         {
             let mut state = self.lock();
-            state
-                .core
-                .writing_mut()
-                .resolve_provisional(&input.id, &target);
             state.selection.alias = Some((input.id.clone(), target.clone()));
         }
         let id = &target.session_id;

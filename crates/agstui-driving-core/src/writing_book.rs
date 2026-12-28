@@ -1,4 +1,4 @@
-//! A transfer stays pending until the destination editor reads back its exact revision.
+//! Each editor claims a returned revision once before applying the edit.
 use agentstudio_gateway_contract::session_contract::SessionRef;
 use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
@@ -132,10 +132,11 @@ pub struct Writing {
     pub editor: Option<EditorDraft>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Insertion {
     EmptyEditor,
     BeforeTyping,
+    AfterPrompt(String),
 }
 
 /// Opaque fields belong to the renderer (including paste ranges, files, and cursor).
@@ -181,6 +182,7 @@ impl WritingBook {
         row.phase = next;
         if next == S::Restored {
             row.editor = None;
+            row.insertion = Insertion::EmptyEditor;
         }
         if matches!(next, S::Accepted | S::Restored) {
             row.text = String::new();
@@ -199,18 +201,28 @@ impl WritingBook {
         self.change(revision, E::Return).then_some(revision)
     }
 
-    pub fn queue_continuation(&mut self, destination: Destination, text: String) {
+    pub fn queue_continuation(&mut self, destination: Destination, first: String, text: String) {
+        let provisional = matches!(destination, Destination::Provisional(_));
         let revision = self.begin(destination, text);
         if let Some(row) = self.records.get_mut(&revision) {
-            row.insertion = Insertion::BeforeTyping;
+            row.insertion = if provisional {
+                Insertion::AfterPrompt(first)
+            } else {
+                Insertion::BeforeTyping
+            };
         }
         self.change(revision, E::Return);
     }
 
-    pub fn resolve_provisional(&mut self, id: &str, target: &SessionRef) {
+    pub fn resolve_provisional(&mut self, id: &str, target: Option<&SessionRef>) {
         for row in self.records.values_mut() {
             if matches!(&row.destination,Destination::Provisional(alias) if alias==id) {
-                row.destination = Destination::Chat(target.clone());
+                if let Some(target) = target {
+                    row.destination = Destination::Chat(target.clone());
+                    row.insertion = Insertion::BeforeTyping;
+                } else {
+                    row.destination = Destination::Home;
+                }
             }
         }
     }

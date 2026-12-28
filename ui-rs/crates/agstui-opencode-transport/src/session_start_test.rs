@@ -121,3 +121,17 @@ async fn queued_admission_resolves_after_the_tab_changes_id() {
             .all(|command| command.target.session_id == "ses_1")
     );
 }
+
+#[tokio::test]
+async fn recovery_unknown_start_returns_continuation() {
+    use crate::opencode_transport::tests::{open, send, setup_with_backend};
+    let (t, peer) = setup_with_backend(crate::session_settings::tests::driver());
+    open(&t).await;
+    t.show_home();
+    t.defer_chat_typing("local", "first".into(), " second".into());
+    let body =
+        json!({"id":"local","agent":"Claude · Code","model":{"providerID":"claude","id":"a"}});
+    assert_eq!(send(&t, "session", Some(body)).await.status, 400);
+    assert_eq!(peer.starts.lock().unwrap().len(), 1);
+    assert_eq!(t.waiting_writing(None).unwrap().text, " second");
+}

@@ -51,6 +51,10 @@ pub(super) fn park_previous(ui: &Tui, client: &SwitchboardTransport, prior: &Rou
     }
 }
 
+fn editor_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
 pub(super) fn restore_available(ui: &Tui, client: &SwitchboardTransport) {
     if ui.dialogs.is_open() {
         return;
@@ -70,59 +74,66 @@ pub(super) fn restore_available(ui: &Tui, client: &SwitchboardTransport) {
     let Some(item) = client.waiting_writing(session.map(|id| id.as_str())) else {
         return;
     };
-    let current = field.text();
-    if item.insertion == agstui_driving_core::writing_book::Insertion::BeforeTyping {
-        field.set_cursor_offset(0);
-        field.insert(&item.text);
-        field.set_cursor_offset(opencode_tui_ui::prompt_input::end(&field));
-        let actual = field.text();
-        if let Some(prefix) = actual.strip_suffix(&current) {
-            client.confirm_writing(&item, prefix);
+    use agstui_driving_core::writing_book::Insertion;
+    use opencode_tui_ui::prompt_input::{end, index_at, offset_at};
+    let current = editor_text(&field.text());
+    let text = editor_text(&item.text);
+    match &item.insertion {
+        Insertion::AfterPrompt(first) if current != editor_text(first) => return,
+        Insertion::EmptyEditor
+            if !current.is_empty() && (item.reason.is_none() || current != text) =>
+        {
+            return;
         }
-        return;
+        _ => {}
     }
-    // An identical pull-back is still a different piece of writing. Only a
-    // late refusal can already be visible from the host's failure callback.
-    if !current.is_empty() && (item.reason.is_none() || current != item.text) {
-        return;
-    }
-    if current.is_empty() {
-        if let Some(draft) = item.editor.as_ref() {
-            // Restore through the host so cursor, file and paste ranges stay aligned.
-            if let Some(existing) = ui.prompt.drafts.take(session) {
-                ui.prompt.drafts.save(session, existing);
-                return;
-            }
-            ui.prompt.drafts.save(
-                session,
-                Draft {
-                    prompt: draft.prompt.clone(),
-                    cursor: draft.cursor,
-                },
-            );
-            ui.navigate((*route).clone());
-        } else {
-            field.set_text(&item.text);
-        }
-    }
-    if *route != *ui.route() {
-        return;
-    }
-    let Some(actual) = ui
-        .textarea
-        .borrow()
-        .as_ref()
-        .filter(|area| area.is_shown())
-        .map(|area| area.text())
-    else {
-        return;
-    };
-    if client.confirm_writing(&item, &actual)
+    if item.editor.is_some()
         && current.is_empty()
-        && let Some(reason) = item.reason
+        && let Some(existing) = ui.prompt.drafts.take(session)
     {
-        ui.toasts
-            .error(format!("{reason} It's back in the composer."));
+        ui.prompt.drafts.save(session, existing);
+        return;
+    }
+    // Claim before calling the editor. Change handlers may reenter recovery.
+    if !client.confirm_writing(&item, &item.text) {
+        return;
+    }
+    match item.insertion {
+        Insertion::BeforeTyping => {
+            let caret = index_at(&field, field.cursor_offset());
+            let _ = field.view().clear_selection();
+            field.set_cursor_offset(0);
+            field.insert(&text);
+            let inserted = field.text().len().saturating_sub(current.len());
+            field.set_cursor_offset(offset_at(&field, caret.saturating_add(inserted)));
+        }
+        Insertion::AfterPrompt(_) => {
+            let _ = field.view().clear_selection();
+            field.set_cursor_offset(end(&field));
+            field.insert(&text);
+        }
+        Insertion::EmptyEditor if current.is_empty() => {
+            if let Some(mut draft) = item.editor {
+                if let Some(content) = draft.prompt.get_mut("text") {
+                    *content = text.into();
+                }
+                ui.prompt.drafts.save(
+                    session,
+                    Draft {
+                        prompt: draft.prompt,
+                        cursor: draft.cursor,
+                    },
+                );
+                ui.navigate((*route).clone());
+            } else {
+                field.set_text(text);
+            }
+            if let Some(reason) = item.reason {
+                ui.toasts
+                    .error(format!("{reason} It's back in the composer."));
+            }
+        }
+        Insertion::EmptyEditor => {}
     }
 }
 
