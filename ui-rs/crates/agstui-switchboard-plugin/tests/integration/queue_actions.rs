@@ -462,12 +462,11 @@ fn pull_back_fetch_and_wake_share_one_insertion_in_either_order() {
 #[test]
 fn manual_restore_before_wake_claims_and_inserts_the_pull_back_once() {
     let mut pull = PendingPullBack::submit();
-    pull.host.composer.replace(Some("typing".into()));
     pull.confirm(Origin::Submit);
     pull.refresh_status_before_wake();
     assert_eq!(pull.host.command(&pull.registry, RESTORE), Handled::Consume);
     assert_eq!(*pull.host.edits.borrow(), ["full draft"]);
-    assert_eq!(pull.host.composer.borrow().as_deref(), Some("typing"));
+    assert_eq!(pull.host.composer.borrow().as_deref(), Some("full draft"));
     assert!(!pull.host.command_enabled(RESTORE));
     assert_eq!(pull.invoke_restore(), Handled::Pass);
     pull.wake();
@@ -557,3 +556,6 @@ fn queue_controls_cannot_appear_before_their_commands_are_enabled() {
         "after wake"
     );
 }
+
+#[path = "queue_recovery_test.rs"]
+mod queue_recovery;

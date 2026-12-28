@@ -80,6 +80,7 @@ pub struct ActiveSession {
 
 #[derive(Clone)]
 pub struct ScreenSnapshot {
+    pub confirmed_returns: std::collections::BTreeSet<String>,
     pub background: std::collections::HashMap<SessionRef, agstui_driving_core::TabMark>,
     pub fork_parent: Option<ListedSession>,
     pub send_block: Option<&'static str>,
@@ -100,6 +101,7 @@ pub struct ScreenSnapshot {
 impl Default for ScreenSnapshot {
     fn default() -> Self {
         Self {
+            confirmed_returns: Default::default(),
             background: Default::default(),
             fork_parent: None,
             send_block: None,
@@ -168,6 +170,9 @@ impl ScreenSnapshot {
         machine_filter: Option<String>,
         accepted: Option<&SessionRef>,
     ) -> Self {
+        let confirmed_returns = accepted
+            .map(|t| core.writing().confirmed_operations(t))
+            .unwrap_or_default();
         let active = accepted.map(|target| ActiveSession {
             target: target.clone(),
             approvals: core.approvals(target).cloned(),
@@ -188,7 +193,13 @@ impl ScreenSnapshot {
                 .commands()
                 .values()
                 .filter(|c| c.target == *target)
-                .cloned()
+                .map(|command| {
+                    let mut projected = command.clone();
+                    if confirmed_returns.contains(&command.command_id) {
+                        projected.returned_text = None;
+                    }
+                    projected
+                })
                 .collect(),
             catalog_notice: None,
 
@@ -201,6 +212,7 @@ impl ScreenSnapshot {
             newest_too_large: false,
         });
         Self {
+            confirmed_returns,
             background: Default::default(),
             fork_parent: None,
             send_block: None,
@@ -278,7 +290,9 @@ pub(crate) struct Interaction {
     refusals: std::collections::BTreeMap<DecisionKey, String>,
 }
 
+type ReturnWriting = dyn Fn(&SessionRef, &str, String) + Send + Sync;
 pub struct SwitchboardPluginState {
+    pub(crate) return_writing: Option<Box<ReturnWriting>>,
     before_action: Option<Box<dyn Fn() + Send + Sync>>,
     pub(crate) clock: Option<Box<dyn Fn() -> u64 + Send + Sync>>,
     snapshot: Box<dyn Fn() -> ScreenSnapshot + Send + Sync>,
@@ -293,6 +307,7 @@ impl SwitchboardPluginState {
     ) -> Self {
         Self {
             before_action: None,
+            return_writing: None,
             clock: None,
             snapshot: Box::new(snapshot),
             dispatch: Box::new(dispatch),
@@ -313,6 +328,15 @@ impl SwitchboardPluginState {
             move |action| dispatch(&transport, action),
         )
     }
+    #[must_use]
+    pub fn with_return_writer(
+        mut self,
+        writer: impl Fn(&SessionRef, &str, String) + Send + Sync + 'static,
+    ) -> Self {
+        self.return_writing = Some(Box::new(writer));
+        self
+    }
+
     #[must_use]
     pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         self.clock = Some(Box::new(now));

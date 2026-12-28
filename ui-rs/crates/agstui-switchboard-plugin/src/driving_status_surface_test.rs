@@ -287,6 +287,13 @@ use opencode_plugin_abi::{
 struct RestoreHost(std::cell::RefCell<Option<ComposerEdit>>);
 
 impl Read for RestoreHost {
+    fn composer(&self) -> Option<opencode_plugin_abi::Composer> {
+        let text = match self.0.borrow().as_ref() {
+            Some(ComposerEdit::Set { text }) => text.clone(),
+            _ => String::new(),
+        };
+        Some(serde_json::from_value(json!({"text":text,"cursor":0,"focused":true})).unwrap())
+    }
     fn theme_mode(&self) -> ThemeMode {
         ThemeMode::Dark
     }

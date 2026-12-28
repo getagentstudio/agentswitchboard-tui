@@ -3,7 +3,12 @@ use super::*;
 
 #[test]
 fn take_back_shows_files_until_the_deadline_and_f4_keeps_the_text() {
-    take_back(Case::TakeBack, Default::default());
+    take_back(Case::TakeBack, Default::default(), false);
+}
+
+#[test]
+fn search_covers_a_confirmed_pull_until_the_editor_returns() {
+    take_back(Case::TakeBack, Default::default(), true);
 }
 
 #[test]
@@ -15,10 +20,11 @@ fn expired_file_shows_the_removal_key_at_48_columns_without_advancing_time() {
             height: 24,
             ..Default::default()
         },
+        false,
     );
 }
 
-fn take_back(case: Case, options: opentui::app::HeadlessOptions) {
+fn take_back(case: Case, options: opentui::app::HeadlessOptions, cover: bool) {
     crate::shell_schedule::one_worker!();
     let app = App::headless(options).unwrap();
     crate::shell_schedule::schedule_ui(&app);
@@ -44,6 +50,7 @@ fn take_back(case: Case, options: opentui::app::HeadlessOptions) {
         |tui| {
             let weak = tui.weak();
             let mut phase = 0;
+            let mut closed_search = false;
             tui.app.on_headless_frame(move |cx, frame| {
                 let tui = weak.upgrade().unwrap();
                 let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
@@ -58,14 +65,35 @@ fn take_back(case: Case, options: opentui::app::HeadlessOptions) {
                         cx.app()
                             .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()))
                     }),
-                    1 if screen.contains("1 waiting") => cx.app().defer(move |_| {
+                    1 if screen.contains("1 waiting") => cx.app().defer(move |cx| {
                         assert_eq!(
                             tui.keymap.dispatch("switchboard.queue_pull_back", None),
                             opentui::keymap::RunResult::Ok,
                             "visible queue must accept pull-back immediately"
                         );
+                        if cover {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("ctrl+f").unwrap()));
+                        }
                     }),
-                    2 if case == Case::TakeBack
+                    2 if cover && tui.dialogs.is_open() && screen.contains("1 file: one.png") => {
+                        assert!(screen.contains("Search sessions"), "{screen}");
+                        assert_eq!(draft, "", "the search must not receive a pull-back");
+                        cx.app().defer(|cx| {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("escape").unwrap()))
+                        });
+                        phase = 20;
+                        return;
+                    }
+                    20 if !tui.dialogs.is_open() && draft == "recovered text" => {
+                        phase = 2;
+                        closed_search = true;
+                        cx.app().request_redraw();
+                        return;
+                    }
+                    2 if (!cover || closed_search)
+                        && case == Case::TakeBack
                         && screen.contains("1 file: one.png")
                         && draft == "recovered text" =>
                     {

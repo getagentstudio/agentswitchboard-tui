@@ -6,6 +6,92 @@ use agentstudio_gateway_contract::{
     session_command_wire::SessionCommandOutcome,
 };
 
+#[tokio::test]
+async fn uncertain_prompt_repeated_enter_keeps_one_operation_until_refusal() {
+    use agentstudio_gateway_contract::session_command_wire::{
+        SessionCommandResult, SessionCommandStatusArguments,
+    };
+    let (transport, backend) = setup_with_backend(Backend {
+        command_reply: Some((SessionCommandOutcome::CannotTellYet, None)),
+        ..Default::default()
+    });
+    open(&transport).await;
+    for id in ["msg_first", "msg_next"] {
+        let response = send(
+            &transport,
+            "session/ses_demo/prompt",
+            Some(json!({"text":"same draft","id":id})),
+        )
+        .await;
+        assert_eq!(response.status, 409);
+        assert_eq!(
+            backend.commands.lock().unwrap().len(),
+            1,
+            "no second submission while delivery is unknown"
+        );
+    }
+    let first = backend.commands.lock().unwrap()[0].clone();
+    let command_id = first.request["requestId"].as_str().unwrap().to_owned();
+    *backend.status_reply.lock().unwrap() = Some(SessionCommandResult {
+        command_id: command_id.clone(),
+        outcome: SessionCommandOutcome::NotAdmitted,
+        returned_text: None,
+        router_reply: None,
+    });
+    transport
+        .check_status(SessionCommandStatusArguments {
+            command_id,
+            target: first.target,
+        })
+        .await;
+    assert_eq!(
+        transport.take_undelivered("ses_demo").unwrap().0,
+        "same draft"
+    );
+    assert!(transport.take_undelivered("ses_demo").is_none());
+    assert_eq!(
+        send(
+            &transport,
+            "session/ses_demo/prompt",
+            Some(json!({"text":"same draft"}))
+        )
+        .await
+        .status,
+        409
+    );
+    assert_eq!(backend.commands.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn archive_and_another_session_cannot_consume_a_return() {
+    let (t, _) = setup_with_backend(Backend {
+        extra_sessions: 1,
+        ..Default::default()
+    });
+    open(&t).await;
+    let target = t.lock().focused.clone().unwrap();
+    t.offer_return(&target, "return-1", "private".into());
+    let item = t.waiting_writing(Some("ses_demo")).unwrap();
+    let previous = t.lock().chats.get(&target).cloned().unwrap_or_default();
+    assert!(
+        t.lock()
+            .change_availability(&target, agstui_projection::AvailabilityEvent::Archived)
+    );
+    assert!(t.waiting_writing(Some("ses_demo")).is_none());
+    assert!(!t.confirm_writing(&item, "private"));
+    assert!(t.open_session("ses_1").await);
+    assert!(t.waiting_writing(Some("ses_1")).is_none());
+    assert!(!t.confirm_writing(&item, "private"));
+    // Archive is terminal. Simulate a new accessible projection of the same chat.
+    t.lock().chats.insert(target.clone(), previous);
+    assert!(t.open_session("ses_demo").await);
+    get(&t, "session/ses_demo/message").await;
+    let same = t.waiting_writing(Some("ses_demo")).unwrap();
+    assert_eq!(item.revision, same.revision);
+    assert!(t.confirm_writing(&same, "private"));
+    assert!(t.waiting_writing(Some("ses_demo")).is_none());
+}
+
 #[path = "fork_errors_test.rs"]
 mod fork_errors;
 

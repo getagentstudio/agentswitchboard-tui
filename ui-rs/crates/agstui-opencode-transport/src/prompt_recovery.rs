@@ -1,14 +1,12 @@
 //! A status read may return a draft. It may never submit one.
-use crate::{
-    SwitchboardTransport,
-    opencode_transport::{ReturnedPrompt, Screen},
-};
+use crate::{SwitchboardTransport, opencode_transport::Screen};
 use agentstudio_gateway_contract::{
     session_command_wire::{
         SessionCommandOutcome as Outcome, SessionCommandStatusArguments as Status,
     },
     session_contract::SessionRef,
 };
+use agstui_driving_core::writing_book::{Delivery, Destination, EditorDraft, Writing};
 use agstui_driving_core::{CommandKind, CommandLifecycle as Life, TrackedCommand};
 use agstui_projection::router_reason_words as words;
 use std::time::Duration;
@@ -100,21 +98,41 @@ impl StatusCheck {
 }
 impl SwitchboardTransport {
     pub(crate) fn after_status(&self, args: Status) {
-        let mut screen = self.lock();
-        if let Some(cmd) = screen.core.commands().get(&args.command_id)
-            && cmd.kind == CommandKind::Prompt
-            && cmd.target == args.target
-            && let Some(reason) = rejection(cmd)
-            && let Some(text) = cmd.returned_text.clone()
-            && screen.recovery.returned.insert(args.command_id.clone())
+        self.reconcile_writing(&args.target, &args.command_id, true);
+    }
+
+    pub(crate) fn reconcile_writing(&self, target: &SessionRef, id: &str, status: bool) {
+        let mut state = self.lock();
+        let Some(cmd) = state
+            .core
+            .commands()
+            .get(id)
+            .filter(|c| &c.target == target && c.kind == CommandKind::Prompt)
+        else {
+            return;
+        };
+        let refused = rejection(cmd);
+        let result = if uncertain(cmd) || matches!(cmd.lifecycle, Life::Submitting) {
+            Delivery::Uncertain
+        } else if refused.is_some() || matches!(cmd.lifecycle, Life::Wire(Outcome::NotTaken { .. }))
         {
-            screen.recovery.drafts.push_back(ReturnedPrompt {
-                target: args.target,
+            Delivery::Refused
+        } else {
+            Delivery::Accepted
+        };
+        let text = cmd.returned_text.clone();
+        let book = state.core.writing_mut();
+        book.settle(target, id, result);
+        if status && let (Some(reason), Some(text)) = (refused, text) {
+            book.offer(
+                Destination::Chat(target.clone()),
+                id.to_owned(),
                 text,
-                reason: Some(reason),
-            });
+                Some(reason),
+            );
         }
     }
+
     pub(crate) fn schedule_status(&self, target: SessionRef, command_id: String) {
         let args = Status { target, command_id };
         let mut screen = self.lock();
@@ -206,35 +224,109 @@ impl SwitchboardTransport {
     }
     pub(crate) fn keep_question(&self, target: SessionRef, text: String) {
         self.update_screen(|screen| {
-            screen.recovery.drafts.push_back(ReturnedPrompt {
-                target,
-                text,
-                reason: None,
-            })
+            screen
+                .core
+                .writing_mut()
+                .queue_text(Destination::Chat(target), text)
         });
     }
-    pub fn take_undelivered(&self, id: &str) -> Option<(String, Option<String>)> {
-        let mut state = self.lock();
-        let target = state
+
+    pub fn editor_destination(&self, id: &str) -> Option<Destination> {
+        let screen = self.lock();
+        if let Some((_, target)) = screen
+            .selection
+            .alias
+            .as_ref()
+            .filter(|(alias, _)| alias == id)
+        {
+            return Some(Destination::Chat(target.clone()));
+        }
+        if let Some(target) = screen
             .focused
             .as_ref()
-            .filter(|t| t.session_id == id && !state.is_archived(t))?;
-        if state
-            .attachment
-            .as_ref()
-            .is_none_or(|a| a.projection.revoked() || a.target != *target)
+            .filter(|target| target.session_id == id)
         {
-            return None;
+            return Some(Destination::Chat(target.clone()));
         }
-        let position = state
-            .recovery
-            .drafts
-            .iter()
-            .position(|item| &item.target == target)?;
-        state
-            .recovery
-            .drafts
-            .remove(position)
-            .map(|item| (item.text, item.reason))
+        self.listed_on(&screen, id)
+            .ok()
+            .map(|(target, _)| Destination::Chat(target))
+    }
+
+    pub fn defer_home_text(&self, text: String) {
+        self.lock()
+            .core
+            .writing_mut()
+            .queue_text(Destination::Home, text);
+    }
+    pub fn park_editor(&self, destination: Destination, editor: EditorDraft) {
+        self.lock().core.writing_mut().park(destination, editor);
+    }
+
+    pub fn offer_return(&self, target: &SessionRef, operation: &str, text: String) {
+        let mut screen = self.lock();
+        let book = screen.core.writing_mut();
+        let dest = Destination::Chat(target.clone());
+        if book.offer(dest, operation.into(), text, None).is_some() {
+            drop(screen);
+            self.notify_change();
+        }
+    }
+
+    pub fn waiting_writing(&self, id: Option<&str>) -> Option<Writing> {
+        let state = self.lock();
+        let dest = match id {
+            Some(id) => {
+                let target = state
+                    .focused
+                    .as_ref()
+                    .filter(|t| t.session_id == id && !state.is_archived(t))?;
+                if state
+                    .attachment
+                    .as_ref()
+                    .is_none_or(|a| a.projection.revoked() || a.target != *target)
+                {
+                    return None;
+                }
+                Destination::Chat(target.clone())
+            }
+            None if state.focused.is_none() => Destination::Home,
+            None => return None,
+        };
+        state.core.writing().waiting(&dest).cloned()
+    }
+
+    pub fn confirm_writing(&self, item: &Writing, observed: &str) -> bool {
+        let mut state = self.lock();
+        let current = match &item.destination {
+            Destination::Home => state.focused.is_none(),
+            Destination::Chat(target) => {
+                state.focused.as_ref() == Some(target)
+                    && !state.is_archived(target)
+                    && state
+                        .attachment
+                        .as_ref()
+                        .is_some_and(|a| a.target == *target && !a.projection.revoked())
+            }
+            Destination::Provisional(_) => false,
+        };
+        if !current
+            || !state
+                .core
+                .writing_mut()
+                .confirm(&item.destination, item.revision, observed)
+        {
+            return false;
+        }
+        drop(state);
+        self.notify_change();
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_undelivered(&self, id: &str) -> Option<(String, Option<String>)> {
+        let item = self.waiting_writing(Some(id))?;
+        self.confirm_writing(&item, &item.text)
+            .then_some((item.text, item.reason))
     }
 }

@@ -22,14 +22,55 @@ pub(super) fn install(tui: &Tui, transport: Arc<SwitchboardTransport>) {
     // failure saves its draft. In that order Home is already mounted.
     let files = transport;
     let home = tui.weak();
+    let mut first_prompt = None;
     tui.app.on_layout_changed(move |cx, _, _| {
         let Some(tui) = home.upgrade() else { return };
+        if let Route::Session { id } = &*tui.route() {
+            if files.is_starting(id.as_str()) || tui.data.read(|s| s.is_creating(id)) {
+                if first_prompt.is_none() {
+                    first_prompt =
+                        tui.prompt
+                            .history
+                            .step(&Default::default(), -1, "", Default::default);
+                }
+            } else if !files.failed_start(id.as_str())
+                && !crate::attachment_editor::returning_draft(&tui)
+            {
+                first_prompt = None;
+            }
+        }
         let Some(mut notice) = tui.toasts.current() else {
             return;
         };
         let creation_failed = notice.title.as_deref() == Some("Creating a session failed");
         let failed_start =
             creation_failed || notice.title.as_deref() == Some("Failed to set up session");
+        if failed_start && let Some(prompt) = first_prompt.take() {
+            let home_draft = tui.prompt.drafts.take(None);
+            let current = home_draft
+                .as_ref()
+                .and_then(|d| d.prompt.get("text")?.as_str())
+                .map(str::to_owned)
+                .or_else(|| {
+                    matches!(&*tui.route(), Route::Home)
+                        .then(|| tui.textarea.borrow().as_ref().map(|a| a.text()))
+                        .flatten()
+                });
+            if let Some(draft) = home_draft {
+                tui.prompt.drafts.save(None, draft);
+            }
+            if current.is_some_and(|text| {
+                !text.is_empty() && prompt.get("text").and_then(|v| v.as_str()) != Some(&text)
+            }) {
+                files.park_editor(
+                    agstui_driving_core::writing_book::Destination::Home,
+                    agstui_driving_core::writing_book::EditorDraft {
+                        prompt,
+                        cursor: u32::MAX,
+                    },
+                );
+            }
+        }
         let send_failed = notice.title.as_deref() == Some("Failed to send prompt");
         let failed_prompt = failed_start || send_failed;
         let file_refused = failed_prompt && crate::attachment_editor::file_refused(&tui, &files);

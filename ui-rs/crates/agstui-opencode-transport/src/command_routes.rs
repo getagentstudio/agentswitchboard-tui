@@ -182,6 +182,12 @@ impl SwitchboardTransport {
                     .map(|(_, caps)| caps),
             )
             .map_err(crate::client_catalog::denied)?;
+            if state.core.writing().pending(target, &prompt.text) {
+                return Err(json_response(
+                    409,
+                    json!({"message":words::UNKNOWN_OUTCOME,"error":words::UNKNOWN_OUTCOME}),
+                ));
+            }
             if prompt.text.trim().is_empty() || !prompt.agents.is_empty() {
                 return Err(refusal(400, "expected text prompt"));
             }
@@ -236,6 +242,12 @@ impl SwitchboardTransport {
                 return Err(refusal(403, "attachment revoked"));
             }
             let (event, success) = if let Some(prompt) = input {
+                if state.core.writing().pending(&target, &prompt.text) {
+                    return Err(json_response(
+                        409,
+                        json!({"message":words::UNKNOWN_OUTCOME,"error":words::UNKNOWN_OUTCOME}),
+                    ));
+                }
                 if let Some(batch) = &batch {
                     batch.commit(&mut state)?;
                 }
@@ -272,6 +284,13 @@ impl SwitchboardTransport {
                     serde_json::from_value(request).map_err(|_| refusal(400, "invalid command"))?,
                 )
                 .map_err(|_| refusal(400, "invalid prompt"))?;
+                if !state.core.writing_mut().submit(
+                    target.clone(),
+                    command_id.clone(),
+                    prompt.text.clone(),
+                ) {
+                    return Err(refusal(409, words::UNKNOWN_OUTCOME));
+                }
                 let success = json!({"data":{
                     "type":"user","sessionID":id,"time":{"created":now},
                     "payload":{"text":prompt.text},"delivery":delivery,"id":alias
@@ -321,6 +340,7 @@ impl SwitchboardTransport {
             .submit_effect(target.clone(), command_id.clone(), effect)
             .await;
         if body.is_some() {
+            self.reconcile_writing(&target, &command_id, false);
             self.schedule_status(target, command_id);
         }
         let result = response?;

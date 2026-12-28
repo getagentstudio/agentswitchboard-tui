@@ -1,5 +1,5 @@
 use super::{Arc, Attachment, DrivingCore, HashMap, SessionRef};
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 
 use agentstudio_gateway_contract::session_command_wire::SessionCommandStatusArguments as Status;
 use agentstudio_link_core::LinkInstant;
@@ -23,15 +23,8 @@ pub(crate) struct StatusCheck {
     pub attempt: usize,
 }
 
-pub(crate) struct ReturnedPrompt {
-    pub target: SessionRef,
-    pub text: String,
-    pub reason: Option<String>,
-}
 #[derive(Default)]
 pub(crate) struct PromptRecovery {
-    pub drafts: VecDeque<ReturnedPrompt>,
-    pub returned: HashSet<String>,
     pub recent: VecDeque<StatusCheck>,
     pub worker: bool,
     pub changed: Arc<tokio::sync::Notify>,

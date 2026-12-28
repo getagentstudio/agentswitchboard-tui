@@ -31,68 +31,58 @@ const COMMANDS: [(&str, &str); 5] = [
 #[path = "command_status.rs"]
 mod command_status;
 use command_status::{command_label, pending, pollable};
-fn recorded_pull_back(command: &TrackedCommand) -> Option<&str> {
-    if command.kind != CommandKind::PullBack
-        || !matches!(command.lifecycle, Life::Wire(Outcome::OnRecord { .. }))
-    {
-        return None;
-    }
-    // A recorded refusal is also OnRecord.
-    if let Some(reply) = &command.router_reply {
-        let ending = reply.get("ending")?;
-        if ending.get("kind")?.as_str()? != "queueChanged"
-            || ending.pointer("/change/kind")?.as_str()? != "pulledBack"
-        {
-            return None;
-        }
-    }
-    Some(&command.command_id)
-}
-
-pub(crate) fn confirmed_pulled_back(command: &TrackedCommand) -> Option<(&str, &str)> {
-    let text = command.returned_text.as_deref()?;
-    command.router_reply.as_ref()?;
-    Some((recorded_pull_back(command)?, text))
-}
-
-pub(crate) fn confirmed_pulled_back_without_text(command: &TrackedCommand) -> Option<&str> {
-    if command.kind != CommandKind::PullBack
-        || !matches!(command.lifecycle, Life::Wire(Outcome::OnRecord { .. }))
-        || command.returned_text.is_some()
-    {
-        return None;
-    }
-    let reply = command.router_reply.as_ref()?;
-    let pulled_back_submit = reply.pointer("/ending/kind").and_then(|v| v.as_str())
-        == Some("queueChanged")
-        && reply
-            .pointer("/ending/change/kind")
-            .and_then(|v| v.as_str())
-            == Some("pulledBack");
-    let ended_status = reply.get("kind").and_then(|v| v.as_str()) == Some("answered")
-        && reply.pointer("/outcome/kind").and_then(|v| v.as_str()) == Some("onRecord")
-        && reply.pointer("/outcome/standing").and_then(|v| v.as_str()) == Some("ended");
-    (pulled_back_submit || ended_status).then_some(command.command_id.as_str())
-}
-
-// Fetch, wake and manual restore compete for one claim. Drop the lock before calling the host.
-pub(crate) fn claim_pull_back(state: &SwitchboardPluginState, command_id: &str) -> bool {
-    state
-        .interaction()
-        .restored_pull_backs
-        .insert(command_id.to_owned())
-}
+#[path = "pull_back_receipts.rs"]
+mod pull_back_receipts;
+pub(crate) use pull_back_receipts::{
+    claim_pull_back, confirmed_pulled_back, confirmed_pulled_back_without_text,
+};
 
 pub(crate) fn insert_pull_back(
     host: &dyn Host,
     state: &SwitchboardPluginState,
+    active: &ActiveSession,
     id: &str,
     text: &str,
 ) {
-    if claim_pull_back(state, id) {
-        host.edit_composer(ComposerEdit::Insert {
-            text: SanitizedText::sanitize(text).as_str().into(),
-        });
+    return_writing(host, state, active, id, text, true);
+}
+
+fn return_writing(
+    host: &dyn Host,
+    state: &SwitchboardPluginState,
+    active: &ActiveSession,
+    id: &str,
+    text: &str,
+    pulled: bool,
+) {
+    if active.archived || state.interaction().restored_pull_backs.contains(id) {
+        return;
+    }
+    let text = SanitizedText::sanitize(text).as_str().to_owned();
+    if let Some(writer) = &state.return_writing {
+        writer(&active.target, id, text);
+        return;
+    }
+    let Some(editor) = host.composer() else {
+        return;
+    };
+    let same_session = || {
+        state
+            .snapshot()
+            .active
+            .is_some_and(|a| a.target == active.target)
+    };
+    if !editor.focused || !editor.text.is_empty() || !same_session() {
+        return;
+    }
+    let edit = if pulled {
+        ComposerEdit::Insert { text: text.clone() }
+    } else {
+        ComposerEdit::Set { text: text.clone() }
+    };
+    host.edit_composer(edit);
+    if host.composer().is_some_and(|editor| editor.text == text) && same_session() {
+        claim_pull_back(state, id);
         update_commands(host, state);
     }
 }
@@ -104,7 +94,7 @@ fn recoverable<'a>(
     if let Some((id, text)) = confirmed_pulled_back(command) {
         return (!claimed_pull_backs.contains(id)).then_some(text);
     }
-    if command.kind != CommandKind::Prompt {
+    if command.kind != CommandKind::Prompt || claimed_pull_backs.contains(&command.command_id) {
         return None;
     }
     let failed = match &command.lifecycle {
@@ -304,13 +294,11 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
         }
         RESTORE => match controls.restore {
             Some((CommandKind::PullBack, id, text)) => {
-                insert_pull_back(host, state, id, text);
+                insert_pull_back(host, state, &active, id, text);
                 return Handled::Consume;
             }
-            Some((CommandKind::Prompt, _, text)) => {
-                host.edit_composer(ComposerEdit::Set {
-                    text: SanitizedText::sanitize(text).as_str().into(),
-                });
+            Some((CommandKind::Prompt, id, text)) => {
+                return_writing(host, state, &active, id, text, false);
             }
             _ => return Handled::Pass,
         },

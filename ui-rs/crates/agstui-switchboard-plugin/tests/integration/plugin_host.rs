@@ -17,6 +17,8 @@ pub struct Desktop {
     pub dispatched: RefCell<Vec<String>>,
     pub opened: RefCell<Option<String>>,
     pub composer: RefCell<Option<String>>,
+    pub editor_hidden: std::cell::Cell<bool>,
+    pub discard_edit: std::cell::Cell<bool>,
     pub notices: RefCell<Vec<String>>,
     pub fetches: RefCell<Option<Vec<Fetch>>>,
     pub edits: RefCell<Vec<String>>,
@@ -28,6 +30,18 @@ pub struct Desktop {
 impl Read for Desktop {
     fn route(&self) -> Route {
         self.route.clone()
+    }
+    fn composer(&self) -> Option<opencode_plugin_abi::Composer> {
+        if self.editor_hidden.get() {
+            return None;
+        }
+        Some(
+            serde_json::from_value(json!({
+                "text": self.composer.borrow().as_deref().unwrap_or_default(),
+                "cursor": 0, "focused": self.opened.borrow().is_none()
+            }))
+            .unwrap(),
+        )
     }
     fn theme_mode(&self) -> ThemeMode {
         ThemeMode::Dark
@@ -105,9 +119,16 @@ impl Host for Desktop {
         }
     }
     fn edit_composer(&self, edit: ComposerEdit) {
+        if self.editor_hidden.get() || self.discard_edit.get() {
+            return;
+        }
         if let ComposerEdit::Insert { text } = &edit
             && self.fetches.borrow().is_some()
         {
+            self.composer
+                .borrow_mut()
+                .get_or_insert_with(String::new)
+                .push_str(text);
             self.edits.borrow_mut().push(text.clone());
             return;
         }

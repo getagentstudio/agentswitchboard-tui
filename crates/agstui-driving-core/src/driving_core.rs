@@ -21,6 +21,7 @@ use agentstudio_gateway_contract::{
 #[derive(Default)]
 pub struct DrivingCore {
     commands: CommandBook,
+    writing: crate::writing_book::WritingBook,
     approvals: Approvals,
     sessions: Sessions,
 }
@@ -30,6 +31,12 @@ impl DrivingCore {
         Self::default()
     }
 
+    pub fn writing(&self) -> &crate::writing_book::WritingBook {
+        &self.writing
+    }
+    pub fn writing_mut(&mut self) -> &mut crate::writing_book::WritingBook {
+        &mut self.writing
+    }
     pub fn commands(&self) -> &BTreeMap<String, TrackedCommand> {
         &self.commands.commands
     }
