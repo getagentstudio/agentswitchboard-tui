@@ -34,6 +34,12 @@ pub(crate) struct Attachment {
     pub lost_at_ms: Option<u64>,
     /// One queued wake behind any in-flight read. Installed at the follow cut.
     pub approval_wake: Option<std::sync::Arc<tokio::sync::Notify>>,
+    /// The visible list at the latest hint, even when a read was already in flight.
+    pub before_approval_hint: Option<
+        std::sync::Arc<
+            Vec<agentstudio_gateway_contract::local_approval_wire::GatewayWaitingApproval>,
+        >,
+    >,
     /// How the newest turn replayed before the snapshot ended, if one ended there.
     pub replayed_end: Option<ReplayedEnd>,
 }
@@ -61,6 +67,7 @@ impl Attachment {
             opened_at_ms,
             lost_at_ms: None,
             approval_wake: None,
+            before_approval_hint: None,
             replayed_end: None,
         }
     }

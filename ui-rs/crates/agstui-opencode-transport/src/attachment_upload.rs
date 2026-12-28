@@ -1,6 +1,7 @@
 //! One prompt owns its pieces until all their handles can be submitted together.
 use crate::{
     SwitchboardTransport,
+    attachment_validation::{refused_by_type, validate},
     client_catalog::denied,
     client_selection::{CatalogNotice, program},
     prompt_files::{ActiveUpload, ReturnedFiles, UploadFile, basename, encoded_bytes},
@@ -9,7 +10,6 @@ use adapter_api::{generated::PromptInputFileAttachment, transport::Response};
 use agentstudio_gateway_contract::{
     session_commands_ext_wire::{
         ATTACHMENT_PIECE_BYTES, ClientTool, CommandResponse, Routed, StageResponse,
-        client::{ActionAvailability, ActionReason, SessionCapabilities},
     },
     session_contract::SessionRef,
 };
@@ -28,52 +28,6 @@ pub const UPLOAD_CANCELLED: &str = "Upload cancelled. Your text is still here.";
 fn cut_off() -> String {
     words::refusal("stageRetired")
 }
-fn mb(bytes: u64) -> String {
-    let tenths = bytes.saturating_add(50_000) / 100_000;
-    if tenths.is_multiple_of(10) {
-        format!("{} MB", tenths / 10)
-    } else {
-        format!("{}.{} MB", tenths / 10, tenths % 10)
-    }
-}
-fn refused_by_type(media: &str, caps: &SessionCapabilities) -> bool {
-    matches!(
-        caps.can.attach,
-        ActionAvailability::Yes(_) | ActionAvailability::No(ActionReason::NotLoaded)
-    ) && !caps.attachments.media_types.iter().any(|m| m == media)
-}
-
-fn validate(name: &str, media: &str, bytes: u64, caps: &SessionCapabilities) -> Result<(), String> {
-    let agent = program(caps.agent_program).1;
-    let shown = words::file_name(name);
-    if let ActionAvailability::No(reason) = caps.can.attach
-        && reason != ActionReason::NotLoaded
-    {
-        if reason == ActionReason::AgentCannot {
-            return Err(format!(r#"{agent} can't take "{shown}"."#));
-        }
-        return Err(words::file_notice(name, &words::action(reason, agent)));
-    }
-    if !matches!(
-        media,
-        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "application/pdf"
-    ) {
-        return Err(words::file_notice(name, words::FILE_TYPE));
-    }
-    if refused_by_type(media, caps) {
-        return Err(words::unsupported_attachment(agent, media));
-    }
-    if bytes > caps.attachments.max_bytes {
-        return Err(words::file_size_notice(
-            name,
-            &mb(bytes),
-            agent,
-            &mb(caps.attachments.max_bytes),
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) struct Batch<'a> {
     transport: &'a SwitchboardTransport,
     target: SessionRef,

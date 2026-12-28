@@ -1,7 +1,7 @@
 use crate::tool_request_lines::{category, document};
 use crate::{
     ActiveSession, PluginAction, PluginHandle,
-    dialog_layout::{Cursor, Grid, NAVIGATION, key_name, layer, register_dialog},
+    dialog_layout::{Cursor, Grid, NAVIGATION, key_name, layer, open},
     question_fields::QuestionForm,
 };
 use agentstudio_gateway_contract::local_approval_wire::{
@@ -137,7 +137,7 @@ impl ApprovalDialog {
         if !paused
             && let (Some((key, _)), Some(session), Some(slot)) = (&self.shown, active, slot)
             && key.target == session.target
-            && matches!(slot.state, ApprovalListState::Ready { .. })
+            && !matches!(slot.state, ApprovalListState::Unknown)
             && !slot.terminally_decided.contains(&key.request_id)
         {
             let items = slot.fresh_items();
@@ -147,21 +147,32 @@ impl ApprovalDialog {
                     .position(|item| item.request_id() == key.request_id)
             }) {
                 self.index = index;
-            } else if refreshing || items.is_some() {
+            } else {
                 let status = if refreshing {
                     "Refreshing approvals..."
+                } else if matches!(slot.state, ApprovalListState::Unavailable { .. }) {
+                    "Approvals unavailable:"
                 } else if items.is_some_and(<[_]>::is_empty) {
                     "No waiting requests"
                 } else {
                     "Offer changed · refresh"
                 };
                 let mut rows = vec![grid.row("heading", status, true)];
+                if let ApprovalListState::Unavailable { reason, .. } = &slot.state {
+                    if refreshing {
+                        rows.push(grid.row("unavailable", "Approvals unavailable:", true));
+                    }
+                    for (index, line) in grid.wrap_literal(reason).iter().enumerate() {
+                        rows.push(grid.row(format!("reason-{index}"), line, false));
+                    }
+                }
+                let remaining = grid.rows.saturating_sub(rows.len() + 1);
                 for (index, line) in self
                     .wrapped
                     .iter()
                     .enumerate()
                     .skip(self.scroll.position)
-                    .take(grid.rows.saturating_sub(2))
+                    .take(remaining)
                 {
                     rows.push(grid.row(format!("line-{index}"), line, false));
                 }
@@ -189,6 +200,12 @@ impl ApprovalDialog {
                         lines.extend(grid.wrap_literal(reason));
                     }
                 }
+            }
+            (Some(session), _)
+                if state_handle.interaction().checking_approvals.as_ref()
+                    == Some(&session.target) =>
+            {
+                lines.push("Loading approvals...".into())
             }
             (Some(session), Some(items)) if !items.is_empty() => {
                 self.index = self.index.min(items.len() - 1);
@@ -394,8 +411,33 @@ impl ApprovalDialog {
     }
 }
 
+pub(super) fn open_approvals(host: &dyn opencode_plugin_abi::Host, handle: &PluginHandle) {
+    let state = handle.state();
+    if let Some(active) = state.snapshot().active
+        && !approval_input_paused(&active, state)
+        && !active
+            .approvals
+            .as_ref()
+            .is_some_and(|slot| slot.is_refreshing())
+        && state.interaction().checking_approvals.as_ref() != Some(&active.target)
+    {
+        state.interaction().checking_approvals = Some(active.target.clone());
+        state.send(PluginAction::RefreshApprovals(
+            active.target,
+            active.approvals.map_or(0, |s| s.latest_generation),
+        ));
+    }
+    open(host, NAME);
+}
+
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
-    register_dialog(setup, NAME, "Review approvals and questions");
+    let opener = handle.clone();
+    setup.command(
+        opencode_plugin_abi::Command::new(NAME)
+            .title("Review approvals and questions")
+            .palette(),
+        move |host, _| open_approvals(host, &opener),
+    );
     let dialog = Rc::new(RefCell::new(ApprovalDialog::default()));
     let renderer = dialog.clone();
     let source = handle.clone();
@@ -422,10 +464,12 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             if !matches!(event, Event::Closed { .. })
                 && active.as_ref().is_none_or(|session| {
                     approval_input_paused(session, handle.state())
-                        || session
-                            .approvals
-                            .as_ref()
-                            .is_some_and(|slot| slot.is_refreshing())
+                        || handle.state().interaction().checking_approvals.as_ref()
+                            == Some(&session.target)
+                        || session.approvals.as_ref().is_some_and(|slot| {
+                            slot.is_refreshing()
+                                || matches!(slot.state, ApprovalListState::Unavailable { .. })
+                        })
                 })
             {
                 return if matches!(event, Event::Change { .. } | Event::Submit { .. })

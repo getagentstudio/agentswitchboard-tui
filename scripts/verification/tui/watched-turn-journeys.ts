@@ -1,6 +1,6 @@
 // The UI stays focused while an independent fixture publisher changes the session.
 import { fixtureOf, numberedHistory } from "./closure-fixtures.ts";
-import { callGatewayTool, primarySession } from "./gateway-tool-client.ts";
+import { callGatewayTool, fixtureSession, primarySession } from "./gateway-tool-client.ts";
 import { adopted, type Scenario } from "./journey-case-recorder.ts";
 import { primaryTitle, twoSessions } from "./stage1-journeys.ts";
 
@@ -22,12 +22,18 @@ const running = { kind: "turnChanged", state: "running", turnId: "external" };
 const ended = { ...running, state: "ended" };
 const scripts = {
   "approval-while-watching": [[{ kind: "raiseApproval", request }]],
+  "approval-after-new": [
+    [{ kind: "finishPrompt", createdSession: true }],
+    [{ kind: "finishPrompt", createdSession: true }],
+    [{ kind: "raiseApproval", request, createdSession: true, failFirst: true }],
+  ],
   "turn-from-outside": [[running], [ended]],
   "reconnect-during-turn": [[running], [{ kind: "disconnectFollow" }], [ended]],
   "compact-after-end": [[{ kind: "finishPrompt" }]],
 };
 const outcomes = {
   "approval-while-watching": "F7 appears without input and disappears after another client answers",
+  "approval-after-new": "The third prompt after /new shows F7 even when the first approval read fails",
   "turn-from-outside": "An outside turn offers interrupt only while it runs",
   "reconnect-during-turn": "A fresh follow restores the running turn and receives its end",
   "compact-after-end": "Compact succeeds immediately after Ready",
@@ -48,12 +54,39 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
       await rig.logged("follow subscribed", 0, /fixture-observe-open/);
       await cases.check(name, async () => {
         adopted(!/Running|Interrupt turn|F7 Review requests/.test(screen.flat()), "unexpected initial activity");
-        if (kind === "approval-while-watching") {
+        if (kind === "approval-while-watching" || kind === "approval-after-new") {
+          const created = kind === "approval-after-new";
+          if (created) {
+            await screen.type("/new");
+            screen.send("Enter");
+            await screen.gone("home", "Message #2");
+            await screen.visible("home-agent", "Claude · Code", "on another Mac");
+            for (const turn of [1, 2, 3]) {
+              const offset = rig.gatewayLog().length;
+              await screen.type("Prompt " + turn);
+              screen.send("Enter");
+              await rig.logged("prompt-" + turn, offset, /action=autoPrompt/);
+              if (turn === 1) await rig.logged("child subscribed", offset, /fixture-observe-open/);
+              await screen.visible("running-" + turn, "Running", "Interrupt turn");
+              if (turn < 3) {
+                await rig.publish();
+                await screen.visible("ended-" + turn, "Ready");
+              }
+            }
+          }
+          const offset = rig.gatewayLog().length;
           await rig.publish();
+          const hint = await rig.logged("approval hint", offset, /fixture-approval-hint session=(\S+)/);
+          const session = hint[1] ?? "";
+          adopted(created ? /^ses_daily_[a-f0-9-]+$/.test(session) : session === primarySession.sessionId,
+            "hint belongs to another session");
+          const target = fixtureSession(session);
+          await rig.logged("early read", offset, created ? /fixture-approval-early .*failed=true/ : /fixture-approval-early .*failed=false/);
+          await rig.logged("request visible", offset, /fixture-approval-visible/);
           await screen.visible("arrived", "F7 Review requests");
           await rig.capture(screen, name + "-waiting", true);
           const { body } = await callGatewayTool(rig.socket, "approval_decide", {
-            target: primarySession, requestId, operationId: Bun.randomUUIDv7(),
+            target, requestId, operationId: Bun.randomUUIDv7(),
             answer: { kind: "approval", optionId: 1 },
           });
           adopted(body.includes("savedDecision"), "second client did not save the decision");

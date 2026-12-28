@@ -12,6 +12,7 @@ mod approval_routes;
 mod assistant_content;
 mod attached_session;
 mod attachment_upload;
+mod attachment_validation;
 mod client_catalog;
 mod client_dispatch;
 mod client_selection;

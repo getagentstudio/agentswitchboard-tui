@@ -278,9 +278,7 @@ impl<'a> Controls<'a> {
             {
                 Some("F7 Requests not readable")
             }
-            ApprovalListState::Ready { .. }
-                if slot.fresh_items().is_some_and(|items| !items.is_empty()) =>
-            {
+            ApprovalListState::Ready { items, .. } if !items.is_empty() => {
                 Some("F7 Review requests")
             }
             ApprovalListState::Unknown

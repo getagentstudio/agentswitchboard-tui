@@ -242,6 +242,17 @@ mod native_controls {
             200
         );
         host.open(&registry, "f7", APPROVALS);
+        let PluginAction::RefreshApprovals(target, generation) = rx.try_recv().unwrap() else {
+            panic!("F7 did not request the latest list")
+        };
+        assert_eq!(target.session_id, "ses_demo");
+        assert!(
+            view_text(&host.render(&registry, APPROVALS, (48, 12))).contains("Loading approvals")
+        );
+        transport
+            .refresh_visible_approvals(&target, generation)
+            .await;
+        handle.state().finish_approval_check(&target);
         check_scroll(&host, &registry);
         host.key(&registry, APPROVALS, "w");
         assert!(rx.try_recv().is_err());

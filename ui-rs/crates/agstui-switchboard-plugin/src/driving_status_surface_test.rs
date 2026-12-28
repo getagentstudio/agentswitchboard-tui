@@ -492,6 +492,26 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
         false,
     );
     assert_eq!(labels(), ["F7 Review requests"]);
+    let generation = |next| {
+        fixture
+            .screen
+            .lock()
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap()
+            .approvals
+            .as_mut()
+            .unwrap()
+            .latest_generation = next
+    };
+    generation(2);
+    assert_eq!(
+        labels(),
+        ["F7 Review requests"],
+        "a refresh must not hide the waiting request"
+    );
+    generation(1);
     loss(Some(0));
     let rows = labels();
     assert!(rows[0].starts_with("Connection lost"));

@@ -168,3 +168,175 @@ async fn the_follow_precedes_the_first_list_and_collapses_hints_during_a_read() 
     transport.detach();
     assert_eq!(reads(), 5);
 }
+
+fn hint(sequence: u64) -> Event {
+    Event::Live {
+        cursor: Cursor { epoch: 9, sequence },
+        record: agentstudio_gateway_contract::observation_records::OrderedRecord {
+            sequence,
+            event: TranscriptEvent::ApprovalsChanged,
+        },
+    }
+}
+
+#[tokio::test]
+async fn only_a_hint_starts_retries_each_hint_restarts_and_detach_stops_them() {
+    use std::sync::atomic::Ordering;
+    let (mut transport, backend) = setup();
+    let clock = Arc::new(ManualLinkClock::new());
+    transport.clock = clock.clone();
+    open(&transport).await;
+    let (feed, rx) = tokio::sync::mpsc::unbounded_channel();
+    *backend.observation.lock().unwrap() = Some(
+        stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|frame| (Ok(frame), rx))
+        })
+        .boxed(),
+    );
+    let mut updates = transport.attached.subscribe();
+    updates.mark_changed();
+    let mut following = std::pin::pin!(transport.follow_sessions(updates));
+    let mut reads = |ms| {
+        clock.advance(Duration::from_millis(ms));
+        assert!(futures_util::FutureExt::now_or_never(following.as_mut()).is_none());
+        backend.approval_calls.load(Ordering::SeqCst)
+    };
+    feed.send(Event::SnapshotEnd(Cursor {
+        epoch: 9,
+        sequence: 0,
+    }))
+    .unwrap();
+    assert_eq!(reads(0), 1);
+    assert_eq!(reads(60000), 1);
+    feed.send(hint(1)).unwrap();
+    assert_eq!(reads(0), 2);
+    assert_eq!(reads(1000), 3);
+    assert_eq!(reads(500), 3);
+    feed.send(hint(2)).unwrap();
+    assert_eq!(reads(0), 4);
+    let mut count = 4;
+    for delay in [1, 2, 4, 8, 15] {
+        assert_eq!(reads(delay * 1000 - 1), count);
+        count += 1;
+        assert_eq!(reads(1), count);
+    }
+    assert_eq!(reads(120000), count);
+    feed.send(hint(3)).unwrap();
+    assert_eq!(reads(0), count + 1);
+    transport.detach();
+    assert_eq!(reads(1000), count + 1);
+}
+
+#[tokio::test]
+async fn a_hint_waits_for_the_list_budget_then_retries_failures_until_a_change() {
+    use crate::{opencode_transport::tests::setup_with_backend, route_backend::Backend};
+    use agentstudio_gateway_contract::local_approval_wire::SessionApprovalsReply;
+    use agstui_driving_core::ApprovalListState;
+    use std::sync::atomic::Ordering;
+    let (mut transport, backend) = setup_with_backend(Backend {
+        first_approval_release: Some(Default::default()),
+        ..Default::default()
+    });
+    let clock = Arc::new(ManualLinkClock::new());
+    transport.clock = clock.clone();
+    open(&transport).await;
+    let target = transport.lock().focused.clone().unwrap();
+    let (feed, rx) = tokio::sync::mpsc::unbounded_channel();
+    *backend.observation.lock().unwrap() = Some(
+        stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|frame| (Ok(frame), rx))
+        })
+        .boxed(),
+    );
+    let mut updates = transport.attached.subscribe();
+    updates.mark_changed();
+    let mut following = std::pin::pin!(transport.follow_sessions(updates));
+    let mut reads = |ms| {
+        clock.advance(Duration::from_millis(ms));
+        assert!(futures_util::FutureExt::now_or_never(following.as_mut()).is_none());
+        backend.approval_calls.load(Ordering::SeqCst)
+    };
+    feed.send(Event::SnapshotEnd(Cursor {
+        epoch: 9,
+        sequence: 0,
+    }))
+    .unwrap();
+    assert_eq!(reads(0), 1);
+    feed.send(hint(1)).unwrap();
+    assert_eq!(reads(0), 1);
+    assert_eq!(reads(64999), 1);
+    backend.approval_replies.lock().unwrap().extend([
+        None,
+        Some(SessionApprovalsReply::Unavailable {
+            reason: "Central away".into(),
+        }),
+        Some(SessionApprovalsReply::Ready { items: vec![] }),
+    ]);
+    assert_eq!(reads(1), 2);
+    let state = || {
+        transport
+            .lock()
+            .core
+            .approvals(&target)
+            .unwrap()
+            .state
+            .clone()
+    };
+    assert!(matches!(state(), ApprovalListState::Unavailable { .. }));
+    assert_eq!(reads(1000), 3);
+    assert!(matches!(state(), ApprovalListState::Unavailable { .. }));
+    assert_eq!(reads(2000), 4);
+    assert_eq!(reads(4000), 5);
+    assert!(matches!(state(),ApprovalListState::Ready{items,..} if items.len()==2));
+    assert_eq!(reads(60000), 5);
+    feed.send(hint(2)).unwrap();
+    assert_eq!(reads(0), 6);
+    backend
+        .approval_replies
+        .lock()
+        .unwrap()
+        .push_back(Some(SessionApprovalsReply::Ready { items: vec![] }));
+    transport.refresh_approvals().await;
+    assert_eq!(reads(1000), 7, "manual refresh already changed the list");
+}
+
+#[tokio::test]
+async fn manual_review_joins_an_initial_read_and_timeout_is_not_an_empty_list() {
+    use crate::{opencode_transport::tests::setup_with_backend, route_backend::Backend};
+    use agstui_driving_core::ApprovalListState;
+    use std::sync::atomic::Ordering;
+    let (mut transport, backend) = setup_with_backend(Backend {
+        first_approval_release: Some(Default::default()),
+        ..Default::default()
+    });
+    let clock = Arc::new(ManualLinkClock::new());
+    transport.clock = clock.clone();
+    open(&transport).await;
+    let target = transport.lock().focused.clone().unwrap();
+    let mut initial = std::pin::pin!(transport.refresh_approvals());
+    assert!(futures_util::poll!(&mut initial).is_pending());
+    let mut manual = std::pin::pin!(transport.refresh_visible_approvals(&target, 1));
+    assert!(futures_util::poll!(&mut manual).is_pending());
+    assert_eq!(backend.approval_calls.load(Ordering::SeqCst), 1);
+    clock.advance(Duration::from_secs(65));
+    initial.await;
+    manual.await;
+    assert_eq!(backend.approval_calls.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        transport.lock().core.approvals(&target).unwrap().state,
+        ApprovalListState::Unavailable { .. }
+    ));
+    transport.refresh_visible_approvals(&target, 1).await;
+    assert_eq!(backend.approval_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        transport
+            .lock()
+            .core
+            .approvals(&target)
+            .unwrap()
+            .fresh_items()
+            .unwrap()
+            .len(),
+        2
+    );
+}

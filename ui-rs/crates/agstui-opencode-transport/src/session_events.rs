@@ -203,12 +203,7 @@ impl SwitchboardTransport {
         // The subscription owns this reader. Switching sessions or losing
         // the stream drops its in-flight request along with the follow.
         let wake = std::sync::Arc::new(tokio::sync::Notify::new());
-        let reader = async {
-            loop {
-                wake.notified().await;
-                self.refresh_follow_approvals(generation, &wake).await;
-            }
-        };
+        let reader = self.follow_approvals(generation, &wake);
         tokio::pin!(reader);
         while let Some(item) = tokio::select! {
             biased;
@@ -241,6 +236,7 @@ impl SwitchboardTransport {
                     if state.generation == generation
                         && let Some(a) = state.attachment.as_mut()
                     {
+                        a.before_approval_hint = None;
                         a.approval_wake = Some(wake.clone());
                         if !a.projection.approvals_fenced() {
                             wake.notify_one();
@@ -371,6 +367,14 @@ impl SwitchboardTransport {
             ObservationDelta::QueueChanged => {}
             ObservationDelta::ApprovalsChanged => {
                 if live && let Some(wake) = &a.approval_wake {
+                    a.before_approval_hint = Some(
+                        match screen.core.approvals(&a.target).map(|slot| &slot.state) {
+                            Some(agstui_driving_core::ApprovalListState::Ready {
+                                items, ..
+                            }) => items.clone(),
+                            _ => Default::default(),
+                        },
+                    );
                     wake.notify_one();
                 }
             }

@@ -98,7 +98,6 @@ impl FixtureSessionSource {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    #[cfg(any(test, feature = "fixture-gateway"))]
     pub(in crate::fixture) fn fork_ids(&self) -> Vec<String> {
         self.driving
             .children
@@ -225,6 +224,9 @@ impl FixtureSessionSource {
         let mut child =
             Self::from_records(1, Vec::new()).with_timing(super::ReadTiming::default(), clock);
         child.session_id = id.to_owned();
+        if id.starts_with("ses_daily_") {
+            child.enable_daily_driving();
+        }
         if let Some(message) = assistant {
             child.append_message(TranscriptItemKind::AgentMessage, message)?;
         }

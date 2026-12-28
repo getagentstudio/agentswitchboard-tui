@@ -16,6 +16,15 @@ use agstui_driving_core::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+fn approval_list_changed(state: &Screen, before: &[GatewayWaitingApproval]) -> bool {
+    state
+        .focused
+        .as_ref()
+        .and_then(|target| state.core.approvals(target))
+        .and_then(ApprovalSlot::fresh_items)
+        .is_some_and(|now| now != before)
+}
+
 fn approvals_visible(
     state: &Screen,
     target: &SessionRef,
@@ -101,23 +110,94 @@ fn settled_form_event(
 }
 
 impl SwitchboardTransport {
-    pub(crate) async fn refresh_follow_approvals(
-        &self,
-        generation: u64,
-        wake: &tokio::sync::Notify,
-    ) {
+    // A follow owns this loop. Losing the follow drops the sleep or the
+    // in-flight read. Only an approvalsChanged record supplies a retry baseline.
+    pub(crate) async fn follow_approvals(&self, generation: u64, wake: &tokio::sync::Notify) {
         use futures_util::FutureExt;
-        let _refresh = self.approval_refresh.lock().await;
+        use std::time::Duration;
+        const PAUSES: [u64; 5] = [1, 2, 4, 8, 15];
+        let mut retry: Option<(Arc<Vec<GatewayWaitingApproval>>, usize)> = None;
+        loop {
+            let timer = if let Some((_, index)) = &retry
+                && let Some(seconds) = PAUSES.get(*index)
+            {
+                let deadline = self.clock.now().after(Duration::from_secs(*seconds));
+                tokio::select! {
+                    biased;
+                    ()=wake.notified()=>false,
+                    ()=self.clock.sleep_until(deadline)=>true,
+                }
+            } else {
+                retry = None;
+                wake.notified().await;
+                false
+            };
+            // Never sleep holding the manual refresh lock. Collect all hints
+            // queued behind that lock, leaving arrivals during this read pending.
+            let _refresh = self.approval_refresh.lock().await;
+            let revision = {
+                let mut state = self.lock();
+                if state.generation != generation {
+                    return;
+                }
+                let Some(active) = state.attachment.as_mut() else {
+                    return;
+                };
+                let _ = wake.notified().now_or_never();
+                if let Some(before) = active.before_approval_hint.take() {
+                    retry = Some((before, 0));
+                } else if let Some((before, index)) = &mut retry {
+                    if approval_list_changed(&state, before) {
+                        retry = None;
+                        if timer {
+                            continue;
+                        }
+                    } else if timer {
+                        *index += 1;
+                    }
+                }
+                state.focus_revision.clone()
+            };
+            let _ = self.read_approvals(false, revision).await;
+            if let Some((before, _)) = &retry
+                && approval_list_changed(&self.lock(), before)
+            {
+                retry = None;
+            }
+        }
+    }
+
+    pub async fn refresh_visible_approvals(&self, target: &SessionRef, seen: u64) {
         let revision = {
             let state = self.lock();
-            if state.generation != generation {
+            if state.focused.as_ref() != Some(target) {
                 return;
             }
             state.focus_revision.clone()
         };
-        // Hints queued behind a manual refresh belong to this read. Any
-        // arriving while it runs retain one permit for the next one.
-        let _ = wake.notified().now_or_never();
+        // A read that began between opening the dialog and dispatching
+        // this action also answers the person who pressed F7.
+        let _refresh = match self.approval_refresh.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                let guard = self.approval_refresh.lock().await;
+                if self.lock().core.approvals(target).is_some_and(|slot| {
+                    slot.latest_generation >= seen
+                        && !matches!(slot.state, ApprovalListState::Unknown)
+                }) {
+                    return;
+                }
+                guard
+            }
+        };
+        if self
+            .lock()
+            .core
+            .approvals(target)
+            .is_some_and(|slot| slot.latest_generation != seen)
+        {
+            return;
+        }
         let _ = self.read_approvals(false, revision).await;
     }
 

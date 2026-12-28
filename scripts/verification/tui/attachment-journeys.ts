@@ -14,11 +14,12 @@ const captions = {
   "file-png": "Paste a PNG path and send a prompt.",
   "file-clipboard": "Exercise Ctrl+V with the pasteboard isolated, then supply a picture by terminal paste.",
   "file-pdf": "Send a PDF with text to Antigravity.",
-  "file-pdf-refused": "On another Mac, Claude explains how to reference the PDF. Keep the PDF and draft without inserting a local path.",
+  "file-pdf-refused": "On another Mac, Claude explains how to reference the PDF. Keep the draft without a chip or a local path.",
   "file-pair": "Send text with an image and a PDF to Antigravity in one command.",
+  "file-home-large": "Refuse an oversized path on Home and send the unchanged first prompt.",
   "file-large": "Reject a picture larger than the agent's advertised limit.",
   "file-type": "Reject an unsupported AVIF before upload.",
-  "file-refused": "The agent cannot take an image. The draft and chip remain.",
+  "file-refused": "The agent refuses the image on paste. Enter still sends the text.",
   "file-older": "The session runs on an older Router. Explain how to update.",
   "file-load": "An agent not yet loaded still receives the upload.",
   "file-retry": "Lose the finalize reply. Recover the same file without a second append.",
@@ -61,7 +62,7 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
       const title = state === "file-older" ? "Claude · The agent's own choice"
         : scripts.get(state) === "antigravity" ? "Antigravity · Code" : "Claude · Code";
       await screen.visible("attached","Message #20",title);
-      const home = state === "file-home" || state === "file-home-refused";
+      const home = state === "file-home" || state === "file-home-refused" || state === "file-home-large";
       if (home) {
         screen.send("C-x","n");
         await screen.gone("home","Message #20");
@@ -79,34 +80,47 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
           screen.send("C-v");
           await screen.settle("isolated-clipboard");
         }
-        const chips: string[] = [];
-        const pdfOnly = state === "file-pdf" || state === "file-pdf-refused";
-        let sizeNotice: string[] | undefined;
-        if (!pdfOnly) {
-          let bytes = png;
-          if (state === "file-large") {
+        if (["file-large", "file-home-large", "file-pdf-refused", "file-type", "file-refused"].includes(state)) {
+          await screen.type("describe");
+          await screen.visible("draft", "describe");
+          const offset = rig.gatewayLog().length;
+          const reasons: string[] = [];
+          if (state === "file-large" || state === "file-home-large") {
             const { content } = await callGatewayTool(rig.socket, "session_capabilities", {target: primarySession});
             const limit = jsonObject(content?.attachments, "attachment limits").maxBytes;
-            if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit !== 10 * 1024 * 1024) {
-              throw new Error("Expected the fixture to offer 10 MiB");
-            }
-            bytes = Buffer.alloc(limit + 1_000_000);
+            if (limit !== 10 * 1024 * 1024) throw new Error("Expected the fixture to offer 10 MiB");
+            const bytes = Buffer.alloc(limit + 1_000_000);
             bytes.set(png);
-            sizeNotice = [megabytes(bytes.length), megabytes(limit)];
+            reasons.push(megabytes(bytes.length), megabytes(limit));
+            file("sample.png", bytes);
+          } else {
+            const reason = failures.get(state);
+            if (!reason) throw new Error("Missing paste refusal");
+            reasons.push(reason);
+            if (state === "file-pdf-refused") file("paper.pdf", Buffer.from("%PDF-1.4\n%%EOF\n"));
+            else file(state === "file-type" ? "sample.avif" : "sample.png", png);
           }
-          file(state === "file-type" ? "sample.avif" : "sample.png",bytes);
+          const refusal = await screen.visible("refused-paste", "describe", ...reasons);
+          adopted(!/\[(PDF|Image) 1\]|paper\.pdf/.test(refusal), "refusal changed the draft");
+          await rig.capture(screen, state, true);
+          screen.send("Enter");
+          await rig.logged("text submitted", offset, /action=autoPrompt/);
+          const calls = rig.gatewayLog().slice(offset);
+          adopted(!calls.includes("session_attachment_begin"), "preflight uploaded a refused file");
+          adopted((calls.match(/action=autoPrompt/g) ?? []).length === 1, "expected one text prompt");
+          return;
+        }
+        const chips: string[] = [];
+        const pdfOnly = state === "file-pdf";
+        if (!pdfOnly) {
+          file("sample.png", png);
           chips.push("[Image 1]");
           await screen.visible("image",...chips);
         }
         if (pdfOnly || state === "file-pair") {
           file("paper.pdf",Buffer.from("%PDF-1.4\n%%EOF\n"));
           chips.push("[PDF 1]");
-          if (state === "file-pdf-refused") {
-            const added = await screen.visible("document", pdfAdvice, ...chips);
-            adopted(!added.includes("paper.pdf"), "remote draft contains the local PDF path");
-          } else {
-            await screen.visible("document", ...chips);
-          }
+          await screen.visible("document", ...chips);
         }
         await screen.type("describe");
         await screen.visible("draft","describe",...chips);
@@ -116,12 +130,9 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
         if (queued) screen.send("C-x","Enter");
         else screen.send("Enter");
         const failure = failures.get(state);
-        const reasons = sizeNotice ?? (failure ? [failure] : undefined);
+        const reasons = failure ? [failure] : undefined;
         if (reasons) {
-          const refusal = await screen.visible("refusal", "Not sent", ...reasons, "describe", ...chips);
-          if (state === "file-pdf-refused") {
-            adopted(!refusal.includes("paper.pdf"), "PDF path appeared on the other Mac after refusal");
-          }
+          await screen.visible("refusal", "Not sent", ...reasons, "describe", ...chips);
           if (home) {
             await screen.visible("home-draft",title,"on another Mac","describe",...chips);
             const retry = rig.gatewayLog().length;

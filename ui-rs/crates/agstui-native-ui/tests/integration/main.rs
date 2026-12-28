@@ -24,6 +24,7 @@ mod scripted_gateway;
 mod selection_recovery;
 mod selection_relay;
 mod turn_footer;
+mod watched_approvals;
 mod watched_turn;
 mod native_shell {
     use super::relay_server;

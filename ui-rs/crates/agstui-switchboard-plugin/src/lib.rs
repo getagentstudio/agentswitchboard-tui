@@ -55,7 +55,8 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
                         ));
                         return Handled::Consume;
                     }
-                    approval_dialog_surface::NAME
+                    approval_dialog_surface::open_approvals(host, &approvals);
+                    return Handled::Consume;
                 }
                 Some("f8") => {
                     host.dispatch(side_chat_panel_surface::COMMAND, None);

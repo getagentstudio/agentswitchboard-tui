@@ -258,6 +258,17 @@ pub(crate) fn install(
                 Some(SearchJump::NewestThroughHit(hit)),
             ),
             PluginAction::JumpLatest(target) => jump(&tui, transport, handle, target, None),
+            PluginAction::RefreshApprovals(target, generation) => {
+                tui.app.spawn(
+                    async move {
+                        transport
+                            .refresh_visible_approvals(&target, generation)
+                            .await;
+                        target
+                    },
+                    move |_, target| handle.state().finish_approval_check(&target),
+                );
+            }
             PluginAction::RefreshChoices(target) => {
                 tui.app.spawn(
                     async move { transport.refresh_picker(target).await },

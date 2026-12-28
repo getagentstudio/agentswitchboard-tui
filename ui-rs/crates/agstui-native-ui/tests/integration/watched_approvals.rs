@@ -1,0 +1,355 @@
+//! The actual picker, /new, follow and F7 over a scripted FD 3 gateway.
+use super::{
+    relay_server::{self, SESSION, WORKSPACE},
+    watched_turn::Follow,
+};
+use agentstudio_link_core::{LinkClock, LinkInstant, LinkSleep};
+use agentstudio_test_support::ManualLinkClock;
+use agstui_native_ui::{CliOptions, run_with_stream};
+use opentui::{
+    app::{App, AppProxy},
+    input::{Event, KeyEvent},
+};
+use serde_json::{Value, json};
+use std::{
+    cell::{Cell, RefCell},
+    os::unix::net::UnixStream,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Arrival {
+    Current,
+    Delayed,
+    FailedOnce,
+    Joining,
+    Manual,
+    Unavailable,
+}
+
+struct Published;
+struct TestClock {
+    clock: ManualLinkClock,
+    proxy: AppProxy,
+    hinted: AtomicBool,
+}
+impl LinkClock for TestClock {
+    fn now(&self) -> LinkInstant {
+        self.clock.now()
+    }
+    fn now_unix_ms(&self) -> u64 {
+        self.clock.now_unix_ms()
+    }
+    fn sleep_until(&self, deadline: LinkInstant) -> LinkSleep {
+        if self.hinted.load(Ordering::SeqCst)
+            && deadline == self.now().after(Duration::from_secs(1))
+        {
+            let _ = self.proxy.send(Published);
+        }
+        self.clock.sleep_until(deadline)
+    }
+}
+struct Sent(usize);
+struct Listed(bool);
+struct Peer {
+    clock: Arc<TestClock>,
+    arrival: Arrival,
+    child: bool,
+    created: bool,
+    prompts: usize,
+    reads: usize,
+    after: usize,
+    hold: bool,
+}
+const CHILD: &str = "ses_child";
+impl relay_server::Script for Peer {
+    fn take_hold(&mut self) -> bool {
+        std::mem::take(&mut self.hold)
+    }
+    fn watch_opened(&mut self, id: u32, relay: &UnixStream) {
+        if self.child == self.created {
+            assert!(
+                self.clock
+                    .proxy
+                    .send(Follow {
+                        id,
+                        relay: relay.try_clone().unwrap(),
+                        sequence: 1
+                    })
+                    .is_ok()
+            );
+        }
+    }
+    fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
+        let endpoint =
+            json!({"endpointId":"claude-local","serviceId":"00000000-0000-0000-0000-000000000001"});
+        let active = if self.created { CHILD } else { SESSION };
+        Some(match name {
+            "session_list" => {
+                json!({"sessions":[{"sessionId":active,"machineId":"desktop","title":"Claude test","workspaceId":WORKSPACE,"endpoint":endpoint}]})
+            }
+            "session_start_options" => {
+                json!({"agents":[{"agentProgram":"claude","endpoint":endpoint,"modes":[],"models":[],"catalogue":"none"}],"folders":["/demo"],"foldersTruncated":false})
+            }
+            "session_create" => {
+                self.created = true;
+                json!({"status":"created","target":{"endpoint":endpoint,"sessionId":CHILD},"centralSessionId":args["operationId"],"providerEndpoint":endpoint})
+            }
+            "session_capabilities" => {
+                json!({"agentProgram":"claude","state":"loaded","workingDirectory":"/demo","current":{"mode":"auto","model":"default"},"models":[],"modes":[],"skills":[],"commands":[],"attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},"can":{"changeSettings":{"yes":true},"attach":{"no":"agentCannot"},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}})
+            }
+            "session_command_submit" => {
+                self.prompts += 1;
+                assert_eq!(args["target"]["sessionId"], active);
+                assert_eq!(
+                    args["request"]["action"]["parts"][0]["text"],
+                    self.prompts.to_string()
+                );
+                assert!(self.clock.proxy.send(Sent(self.prompts)).is_ok());
+                json!({"commandId":args["request"]["requestId"],"outcome":{"kind":"onRecord","receipt":self.prompts}})
+            }
+            "session_approvals_list" => {
+                if self.child != self.created {
+                    return Some(json!({"status":"ready","items":[]}));
+                }
+                assert_eq!(args["target"]["sessionId"], active);
+                self.reads += 1;
+                let hinted = self.clock.hinted.load(Ordering::SeqCst);
+                if hinted {
+                    self.after += 1;
+                }
+                eprintln!(
+                    "list {active} after hint={} at {}",
+                    self.after,
+                    self.clock.now_unix_ms()
+                );
+                self.hold = hinted && self.arrival == Arrival::Joining && self.after == 1;
+                let _ = self.clock.proxy.send(Listed(self.hold));
+                if hinted
+                    && (self.arrival == Arrival::Unavailable
+                        || self.arrival == Arrival::FailedOnce && self.after == 1)
+                {
+                    json!({"status":"unavailable","reason":"Central away"})
+                } else if hinted
+                    && (!matches!(self.arrival, Arrival::Delayed | Arrival::FailedOnce)
+                        || self.clock.now_unix_ms() >= 1000)
+                {
+                    json!({"status":"ready","items":[{"kind":"providerApproval","requestId":"r","title":"Read guide","options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]}]})
+                } else {
+                    json!({"status":"ready","items":[]})
+                }
+            }
+            _ => return None,
+        })
+    }
+}
+fn send_turn(follow: &mut Follow, turn: &str, activity: &str) {
+    follow.send(json!({"kind":"turnActivity","activity":activity,"turnId":turn}));
+}
+
+fn exercise(child: bool, arrival: Arrival) {
+    let app = App::headless(Default::default()).unwrap();
+    let clock = Arc::new(TestClock {
+        clock: ManualLinkClock::new(),
+        proxy: app.proxy(),
+        hinted: AtomicBool::new(false),
+    });
+    let (ui, relay) = UnixStream::pair().unwrap();
+    let mut peer = Peer {
+        clock: clock.clone(),
+        arrival,
+        child,
+        created: false,
+        prompts: 0,
+        reads: 0,
+        after: 0,
+        hold: false,
+    };
+    let server = std::thread::spawn(move || {
+        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+        peer
+    });
+    let subscribed = Rc::new(RefCell::new(None));
+    let stream = subscribed.clone();
+    app.on_message(move |cx, follow: &Follow| {
+        stream.replace(Some(Follow {
+            id: follow.id,
+            relay: follow.relay.try_clone().unwrap(),
+            sequence: 1,
+        }));
+        cx.app().request_redraw();
+    });
+    let sent = Rc::new(Cell::new(0));
+    let count = sent.clone();
+    app.on_message(move |cx, prompts: &Sent| {
+        count.set(prompts.0);
+        cx.app().request_redraw();
+    });
+    let listed = Rc::new(Cell::new(false));
+    let ready = listed.clone();
+    let stalled = Rc::new(Cell::new(false));
+    let held = stalled.clone();
+    app.on_message(move |cx, status: &Listed| {
+        held.set(status.0);
+        ready.set(true);
+        cx.app().request_redraw();
+    });
+    let advance = clock.clone();
+    app.on_message(move |_, _: &Published| {
+        advance.clock.advance(Duration::from_secs(1));
+    });
+    let done = Rc::new(Cell::new(false));
+    let seen = done.clone();
+    let result = run_with_stream(
+        app,
+        ui,
+        CliOptions {
+            machine: None,
+            session: None,
+            workspace: Some(WORKSPACE.parse().unwrap()),
+        },
+        clock.clone(),
+        None,
+        |tui| {
+            let weak = tui.weak();
+            let mut phase = 0;
+            let expected = if arrival == Arrival::Unavailable {
+                "Approvals unavailable"
+            } else {
+                "Read guide"
+            };
+            tui.app.on_headless_frame(move |cx, frame| {
+                let tui = weak.upgrade().unwrap();
+                let raw = (0..frame.height).map(|y| frame.row(y)).collect::<Vec<_>>().join("\n");
+                let mut stream = subscribed.borrow_mut();
+                let ready = raw.contains("Ready");
+                let opened = raw.contains("Native transcript");
+                let running = raw.contains("Running");
+                let home = matches!(&*tui.route(), opencode_tui::Route::Home);
+                if phase >= 10 {
+                    assert!(!raw.contains("No waiting requests"), "{raw}");
+                }
+                let keys: &[&str] = match phase {
+                    0 if raw.contains("Claude test") => &["enter"],
+                    1 if child && opened && raw.contains("Claude") => &["/", "n", "e", "w", "enter"],
+                    1 if !child && opened && listed.get() => {
+                        phase = 2;
+                        &["1", "enter"]
+                    }
+                    2 if home && raw.contains("Claude · Auto") => &["1", "enter"],
+                    3 if sent.get() == 1 && listed.get() && opened && ready && stream.is_some() => {
+                        if child {
+                            assert!(matches!(&*tui.route(), opencode_tui::Route::Session { id } if id.as_str() == CHILD));
+                        }
+                        &["2", "enter"]
+                    }
+                    4 if sent.get() == 2 && ready => {
+                        send_turn(stream.as_mut().unwrap(), "two", "running");
+                        &[]
+                    }
+                    5 if running => {
+                        send_turn(stream.as_mut().unwrap(), "two", "ended");
+                        &[]
+                    }
+                    6 if ready => &["3", "enter"],
+                    7 if sent.get() == 3 => {
+                        send_turn(stream.as_mut().unwrap(), "three", "running");
+                        &[]
+                    }
+                    8 if running => {
+                        assert!(!raw.contains("F7 Review requests"));
+                        clock.hinted.store(true, Ordering::SeqCst);
+                        if matches!(arrival, Arrival::Manual | Arrival::Unavailable) {
+                            phase = 9;
+                            &["f7"]
+                        } else {
+                            let hint = json!({"kind":"approvalsChanged"});
+                            stream.as_mut().unwrap().send(hint);
+                            &[]
+                        }
+                    }
+                    9 if arrival == Arrival::Joining && stalled.get() => &["f7"],
+                    10 if arrival == Arrival::Joining && raw.contains("Refreshing approvals") => {
+                        assert_eq!(clock.now_unix_ms(), 0);
+                        clock.clock.advance(Duration::from_secs(65));
+                        &[]
+                    }
+                    9 if raw.contains("F7 Review requests") => &["f7"],
+                    10 | 11 if raw.contains(expected) => {
+                        println!("{arrival:?} child={child} {raw}");
+                        seen.set(true);
+                        cx.quit();
+                        return;
+                    }
+                    _ => return,
+                };
+                eprintln!("phase {phase}");
+                phase += 1;
+            cx.app().defer(move |cx| {
+                    for key in keys {
+                        cx.app().dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                    }
+                });
+        });
+            let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| {
+                let frame = cx.app().capture().unwrap();
+                for y in 0..frame.height {
+                    eprintln!("{}", frame.row(y));
+                }
+                cx.quit();
+            });
+        },
+    );
+    assert_eq!(result, Ok(()));
+    let peer = server.join().unwrap();
+    assert!(
+        done.get(),
+        "{arrival:?} child={child} reads={} after={} prompts={}",
+        peer.reads,
+        peer.after,
+        peer.prompts
+    );
+    assert_eq!(peer.prompts, 3);
+    assert_eq!(
+        peer.after,
+        match arrival {
+            Arrival::Delayed | Arrival::FailedOnce => 3,
+            Arrival::Current | Arrival::Joining => 2,
+            Arrival::Manual | Arrival::Unavailable => 1,
+        }
+    );
+}
+#[test]
+fn new_session_receives_a_hint_after_another_turn() {
+    exercise(true, Arrival::Current);
+}
+#[test]
+fn opened_session_receives_the_delayed_request() {
+    exercise(false, Arrival::Delayed);
+}
+#[test]
+fn new_session_receives_the_delayed_request() {
+    exercise(true, Arrival::Delayed);
+}
+#[test]
+fn failed_first_read_gets_the_delayed_request() {
+    exercise(true, Arrival::FailedOnce);
+}
+#[test]
+fn manual_f7_reads_the_new_session() {
+    exercise(true, Arrival::Manual);
+}
+#[test]
+fn manual_f7_does_not_call_an_unavailable_list_empty() {
+    exercise(true, Arrival::Unavailable);
+}
+
+#[test]
+fn f7_joins_the_stalled_hint_and_the_dialog_recovers_on_retry() {
+    exercise(true, Arrival::Joining);
+}

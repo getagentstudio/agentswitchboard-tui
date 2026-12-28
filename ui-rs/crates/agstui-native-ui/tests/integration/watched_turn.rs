@@ -26,14 +26,14 @@ fn recording() -> Value {
     .unwrap()
 }
 
-struct Follow {
-    id: u32,
-    relay: UnixStream,
-    sequence: u64,
+pub(super) struct Follow {
+    pub(super) id: u32,
+    pub(super) relay: UnixStream,
+    pub(super) sequence: u64,
 }
 
 impl Follow {
-    fn send(&mut self, event: Value) {
+    pub(super) fn send(&mut self, event: Value) {
         self.sequence += 1;
         let record = json!({"phase":"live","cursor":{"epoch":"9","sequence":self.sequence.to_string()},"record":{"sequence":self.sequence,"event":event}});
         let event = format!("event: item\ndata: {record}\n\n");

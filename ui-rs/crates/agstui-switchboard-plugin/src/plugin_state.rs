@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// before passing the hit to ProjectionStoreBridge::jump.
 pub enum PluginAction {
     RefreshSessions,
+    RefreshApprovals(SessionRef, u64),
     RefreshChoices(Option<SessionRef>),
     Focus(ListedSession),
     Decide {
@@ -194,6 +195,7 @@ pub(crate) struct Interaction {
     pub armed: Option<crate::interrupt_gesture::FirstPress>,
     pub interrupted: Option<(SessionRef, String)>,
     pub reconnect: Option<SessionRef>,
+    pub checking_approvals: Option<SessionRef>,
     pub waker: Option<Waker>,
     refusals: std::collections::BTreeMap<DecisionKey, String>,
 }
@@ -359,6 +361,12 @@ impl SwitchboardPluginState {
             drop(ui);
             self.refresh();
         }
+    }
+    pub fn finish_approval_check(&self, target: &SessionRef) {
+        self.interaction()
+            .checking_approvals
+            .take_if(|current| current == target);
+        self.refresh();
     }
     pub fn finish_reconnect(&self, target: &SessionRef) {
         let mut ui = self.interaction();

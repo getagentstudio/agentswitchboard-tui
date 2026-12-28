@@ -270,63 +270,65 @@ fn replace_pdf_chips(
     }
 }
 
-// The host removes local paths when it builds the server request. For a
-// single refused PDF on this Mac, insert text before a chip is created.
+// A refusal must consume the paste before OpenCode adds an atomic chip.
 pub(super) fn paste_attachment(
     source: &SwitchboardTransport,
     host: &dyn opencode_plugin::abi::Host,
     text: &str,
 ) -> opencode_plugin::abi::interact::Handled {
-    use opencode_plugin::abi::{ComposerEdit, Toast, Variant, interact::Handled};
-    use opencode_tui::prompt::attach;
-    let opencode_plugin::abi::Route::Session { id } = host.route() else {
-        return Handled::Pass;
+    use opencode_plugin::abi::{Route as HostRoute, Toast, Variant, interact::Handled};
+    let route = host.route();
+    let session = match &route {
+        HostRoute::Session { id } => Some(id.as_str()),
+        HostRoute::Home => None,
+        HostRoute::Plugin { .. } => return Handled::Pass,
     };
-    let path = attach::normalize_pasted_filepath(text.trim(), cfg!(windows));
-    let path = std::path::Path::new(&path);
-    if let Some(message) = source.send_block(&id) {
-        if text.starts_with("data:image/")
-            || text.starts_with("data:application/pdf;")
-            || (path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| {
-                    matches!(
-                        ext.to_ascii_lowercase().as_str(),
-                        "png" | "jpg" | "jpeg" | "gif" | "webp" | "pdf"
-                    )
-                })
-                && path.is_file())
-        {
-            host.toast(Toast::new(Variant::Info, message));
-            return Handled::Consume;
+    let model = host.model();
+    let provider = model.as_ref().map(|m| m.provider_id.as_str());
+    let text = text.trim();
+    let refusal = if let Some(data) = text.strip_prefix("data:") {
+        let Some((media, encoded)) = data.split_once(";base64,") else {
+            return Handled::Pass;
+        };
+        if !media.starts_with("image/") && media != "application/pdf" {
+            return Handled::Pass;
         }
-        return Handled::Pass;
-    }
-    let Some(refusal) = source.pdf_refusal(&id) else {
-        return Handled::Pass;
+        source.pasted_data_refusal(session, provider, media, encoded)
+    } else {
+        let path = opencode_tui::prompt::attach::normalize_pasted_filepath(text, cfg!(windows));
+        let path = std::path::Path::new(&path);
+        let Some(extension) = path.extension().and_then(|s| s.to_str()) else {
+            return Handled::Pass;
+        };
+        let media = match extension.to_ascii_lowercase().as_str() {
+            "pdf" => "application/pdf",
+            "jpg" | "jpeg" => "image/jpeg",
+            "png" => "image/png",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "avif" => "image/avif",
+            _ => return Handled::Pass,
+        };
+        let Some(size) = path
+            .metadata()
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+        else {
+            return Handled::Pass;
+        };
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("attachment");
+        source.pasted_file_refusal(session, provider, name, media, size)
     };
-    if !path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-        || !path.is_file()
-    {
-        return Handled::Pass;
+    if let Some(message) = refusal {
+        host.toast(Toast::new(Variant::Info, message));
+        Handled::Consume
+    } else {
+        Handled::Pass
     }
-    host.toast(Toast::new(Variant::Info, refusal.message));
-    if !refusal.local {
-        return Handled::Pass;
-    }
-    let Ok(path) = std::path::absolute(path) else {
-        return Handled::Pass;
-    };
-    let Some(path) = path.to_str() else {
-        return Handled::Pass;
-    };
-    host.edit_composer(ComposerEdit::Insert {
-        text: format!("{path} "),
-    });
-    Handled::Consume
 }
 
 pub(super) fn file_refused(ui: &Tui, source: &SwitchboardTransport) -> bool {

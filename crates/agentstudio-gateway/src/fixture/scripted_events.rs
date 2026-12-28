@@ -10,6 +10,10 @@ use serde_json::value::RawValue;
 #[derive(Deserialize)]
 struct Header<'a> {
     kind: Option<&'a str>,
+    #[serde(default, rename = "createdSession")]
+    created_session: bool,
+    #[serde(default, rename = "failFirst")]
+    fail_first: bool,
     #[serde(borrow)]
     request: Option<&'a RawValue>,
 }
@@ -28,6 +32,19 @@ impl FixtureSessionSource {
     fn publish_record(&self, raw: Box<RawValue>) -> Result<(), SessionSourceError> {
         let header: Header<'_> =
             serde_json::from_str(raw.get()).map_err(|_| SessionSourceError::Unavailable)?;
+        let target = if header.created_session {
+            let mut created = self
+                .fork_ids()
+                .into_iter()
+                .filter(|id| id.starts_with("ses_daily_"));
+            let id = created.next().ok_or(SessionSourceError::Unavailable)?;
+            if created.next().is_some() {
+                return Err(SessionSourceError::Unavailable);
+            }
+            super::fixture_session(&id)
+        } else {
+            fixture_target()
+        };
         match header.kind {
             None => {
                 self.append_session_item(1, raw)?;
@@ -36,10 +53,17 @@ impl FixtureSessionSource {
                 let request = header.request.ok_or(SessionSourceError::Unavailable)?;
                 let request = serde_json::from_str(request.get())
                     .map_err(|_| SessionSourceError::Unavailable)?;
+                let clock = self
+                    .holds
+                    .as_ref()
+                    .ok_or(SessionSourceError::Unavailable)?
+                    .clock
+                    .clone();
                 self.scripted_approvals
-                    .raise(&fixture_target(), request)
+                    .delay_until_after_hint(&target, request, clock, header.fail_first)
                     .ok_or(SessionSourceError::Unavailable)?;
-                self.approvals_changed(&fixture_target())?;
+                self.approvals_changed(&target)?;
+                eprintln!("fixture-approval-hint session={}", target.session_id);
             }
             Some("disconnectFollow") => {
                 self.live
@@ -47,7 +71,7 @@ impl FixtureSessionSource {
                     .map_err(|_| SessionSourceError::Unavailable)?;
                 eprintln!("fixture-published follow lost");
             }
-            Some("finishPrompt") => self.finish_scripted_prompt()?,
+            Some("finishPrompt") => self.session_named(&target)?.finish_scripted_prompt()?,
             Some("turnChanged" | "approvalsChanged") => {
                 let payload =
                     serde_json::from_str(raw.get()).map_err(|_| SessionSourceError::Unavailable)?;

@@ -326,6 +326,17 @@ fn refresh_reorder_and_withdrawal_keep_the_open_document_until_navigation() {
     };
     update(None);
     assert!(frame().contains("Read") && frame().contains("Refreshing approvals"));
+    {
+        let mut screen = fixture.screen.lock().unwrap();
+        let slot = screen.active.as_mut().unwrap().approvals.as_mut().unwrap();
+        slot.state = ApprovalListState::Unavailable {
+            generation: slot.latest_generation,
+            reason: "Central away".into(),
+        };
+    }
+    assert!(frame().contains("Approvals unavailable") && frame().contains("Read"));
+    fixture.key(NAME, "a");
+    assert!(fixture.actions.try_recv().is_err());
     update(Some(vec![other.clone(), initial]));
     assert!(frame().contains("Read") && !frame().contains("Replacement"));
     update(Some(vec![other]));
