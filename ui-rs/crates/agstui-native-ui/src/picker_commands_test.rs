@@ -1,8 +1,12 @@
 use super::*;
+#[path = "project_choice_test.rs"]
+pub(super) mod project_choice;
 
 pub(super) fn list(order: Order, endpoint: Value) -> Value {
-    let Order::Picker(count) = order else {
-        panic!("expected picker")
+    let count = match order {
+        Order::Picker(count) => count,
+        Order::Projects(_) => 1,
+        _ => panic!("expected picker"),
     };
     let rows = (0..count)
         .map(|i| {

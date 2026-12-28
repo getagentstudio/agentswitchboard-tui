@@ -176,7 +176,7 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
             return;
         }
         if at != location::active(&ui) {
-            location::navigate_home(&ui, Some(at));
+            location::navigate_home(&ui, Some(source.record_home(at)));
         }
         apply_home_agent(&ui, &source, &hold);
         if ui.local.catalog_ready() && ui.local.agent().is_some() && ui.local.selection().is_some()
@@ -348,8 +348,7 @@ pub(super) fn install(
         let action = Command::new(command, move |_| {
             if let Some(ui) = window.upgrade() {
                 carry.agent.take();
-                if let Some(id) = crate::host_commands::new_session(&ui, close, home.start_folder())
-                {
+                if let Some(id) = crate::host_commands::new_session(&ui, close, &home) {
                     carry.agent.replace(Some(CarriedAgent {
                         id,
                         target: home.home_target(),

@@ -140,20 +140,8 @@ impl SwitchboardTransport {
                 return Err(denied("Choose a workspace."));
             }
             if let Some(folder) = input.folder {
-                if !folder.starts_with('/')
-                    || folder.chars().any(char::is_control)
-                    || folder.split('/').any(|part| part == "..")
-                {
-                    return Err(denied("Choose an absolute folder path."));
-                }
-                let mut state = self.lock();
-                state.selection.workspace = Some(input.workspace);
-                state.selection.folder = Some(folder);
-                state.selection.home = None;
-                state.selection.catalog_notice = None;
-                drop(state);
-                self.invalidate_lists();
-                self.notify_change();
+                self.choose_folder(input.workspace, folder)
+                    .map_err(denied)?;
                 return Ok(json_response(200, json!({"saved":true})));
             }
             Some(input.workspace)

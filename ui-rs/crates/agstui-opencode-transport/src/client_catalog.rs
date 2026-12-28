@@ -144,7 +144,12 @@ impl SwitchboardTransport {
             .is_some_and(|home| home.workspace.is_none() && home.workspaces.len() > 1)
     }
     pub(crate) fn home_context(&self) -> Option<Home> {
-        let screen = self.lock();
+        self.home_context_on(&self.lock())
+    }
+    pub(crate) fn home_context_on(
+        &self,
+        screen: &crate::opencode_transport::Screen,
+    ) -> Option<Home> {
         let SessionListViewState::Loaded { sessions, .. } = screen.core.session_list() else {
             return None;
         };

@@ -93,6 +93,9 @@ pub(crate) struct ClientSelection {
     pub last: Option<ListedSession>,
     pub workspace: Option<String>,
     pub folder: Option<String>,
+    pub last_home_directory: Option<String>,
+    pub project_read: u64,
+    pub projects: Option<crate::session_folder::ProjectList>,
     /// Cached choices can still be displayed after a failed read. Only a successful
     /// complete catalog can rule out a typed name.
     pub slash_complete: bool,

@@ -25,6 +25,7 @@ const BOTH: u8 = AGENTS | MODELS;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Order {
     Picker(usize),
+    Projects(usize),
     LateEvents,
     LateRetry,
     CarryAgent,
@@ -63,7 +64,7 @@ impl StartPeer {
             json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"});
         let address = json!({"machineId":WORKSPACE,"sessionId":SECOND,"attachmentGeneration":1});
         Some(match name {
-            "session_list" if matches!(self.order, Order::Picker(_)) => {
+            "session_list" if matches!(self.order, Order::Picker(_) | Order::Projects(_)) => {
                 picker_commands::list(self.order, endpoint)
             }
             "session_list" if self.order == Order::Gone => {
@@ -144,7 +145,7 @@ impl StartPeer {
                 if self.order == Order::Mismatch {
                     agents.push(json!({"agentProgram":"cursor","endpoint":endpoint,"modes":[],"models":[{"id":"cursor-pick","name":"Cursor pick","efforts":[]}],"catalogue":"lastSeen"}));
                 }
-                json!({"agents":agents,"folders":["/demo"],"foldersTruncated":false})
+                picker_commands::project_choice::start_options(self.order, agents)
             }
             "session_create" => {
                 self.creates.push(args.clone());

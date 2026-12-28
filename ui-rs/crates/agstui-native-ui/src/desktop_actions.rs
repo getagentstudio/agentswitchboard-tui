@@ -165,7 +165,9 @@ pub(crate) fn watch_session_route(
         {
             tui.toasts.error("Interrupt cancelled");
         }
-        if *previous.borrow() == route {
+        if *previous.borrow() == route
+            && (!matches!(&*route, Route::Home) || Rc::ptr_eq(&previous.borrow(), &route))
+        {
             return;
         }
         if matches!(&**previous.borrow(), Route::Session { .. }) {
@@ -176,13 +178,14 @@ pub(crate) fn watch_session_route(
         resume.sync(&tui.app, &route);
         let Route::Session { id } = &*route else {
             if matches!(&*route, Route::Home) {
-                transport.show_home();
+                if prior != route {
+                    transport.show_home();
+                }
                 let home = transport.clone();
                 let window = tui.weak();
                 tui.app.defer(move |_| {
                     if let Some(ui) = window.upgrade()
                         && Rc::ptr_eq(&route, &ui.route())
-                        && home.home_is_current()
                     {
                         // The folder cache may still belong to the session we just left.
                         // Refresh after detaching, even when Home uses that same folder.
@@ -255,9 +258,7 @@ pub(crate) fn install(
         // A settled focus can name the Mac the session lives on.
         if let Some(tui) = weak.upgrade() {
             crate::chat_recovery::refresh(&tui, &home);
-            if !tui.dialogs.is_open() && home.start_folder().is_some() {
-                crate::shell_assembly::home_location(&tui, &home);
-            }
+            crate::shell_assembly::refresh_home(&tui, &home);
             resume.sync(&tui.app, &tui.route());
         }
         listener.state().refresh();

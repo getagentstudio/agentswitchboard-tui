@@ -5,6 +5,7 @@ use futures_util::stream;
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 
+const UNKNOWN_SELECTION: &str = "not known yet";
 const SWITCHBOARD_ID: &str = "switchboard";
 const GATEWAY_MODEL_ID: &str = "gateway";
 
@@ -13,7 +14,7 @@ const GATEWAY_MODEL_ID: &str = "gateway";
 pub(crate) fn gateway_model() -> Value {
     json!({
         "id": GATEWAY_MODEL_ID, "modelID": GATEWAY_MODEL_ID, "providerID": SWITCHBOARD_ID,
-        "name": "Gateway", "status": "active", "enabled": true,
+        "name": UNKNOWN_SELECTION, "status": "active", "enabled": true,
         "capabilities": {"tools": false, "input": ["text"], "output": ["text"]},
         "limit": {"context": 0, "output": 0},
         "variants": [], "time": {"released": 0}, "cost": []
@@ -91,10 +92,10 @@ impl Capability {
             | C::Requests
             | C::FolderSelection
             | C::Editor
+            | C::Projects
             | C::PluginList => Answer::Served(self),
             C::Pairing | C::Web | C::Reload => Answer::NotServed(self), // Permanently removed by owner, D229/D231.
-            C::Projects
-            | C::ToolServers
+            C::ToolServers
             | C::ToolResources
             | C::References
             | C::Integrations
@@ -136,6 +137,7 @@ impl Capability {
 }
 
 pub(crate) enum Route<'a> {
+    Projects,
     FindFiles,
     StartSession,
     Folders,
@@ -193,7 +195,7 @@ struct RequestedModel {
 
 pub(crate) fn switch_agent(body: &[u8]) -> Response {
     match serde_json::from_slice(body) {
-        Ok(SelectionRequest::Agent(agent)) if agent == SWITCHBOARD_ID => {
+        Ok(SelectionRequest::Agent(agent)) if agent == UNKNOWN_SELECTION => {
             json_response(204, Value::Null)
         }
         _ => refusal(501, "agent selection unavailable"),
@@ -302,7 +304,7 @@ fn declaration<'a>(method: &str, path: &'a str) -> Answer<Route<'a>> {
         ("GET", ["", "api", "permission", "request"]) => Served(Route::Approvals { form: false }),
         ("GET", ["", "api", "info"]) => reply(
             "In-process adapter with no listening server or persistent PTY",
-            json!({"version":"switchboard","pid":0,"urls":[],"paths":{"tmp":""},"capabilities":{"persistentPty":false}}),
+            json!({"version":env!("CARGO_PKG_VERSION"),"pid":std::process::id(),"urls":[],"paths":{"tmp":""},"capabilities":{"persistentPty":false}}),
         ),
         ("GET", ["", "api", "location"]) => reply(
             "Unreported launch location and local editor root",
@@ -311,18 +313,18 @@ fn declaration<'a>(method: &str, path: &'a str) -> Answer<Route<'a>> {
         ("GET", ["", "api", "config"]) => {
             reply("Configuration is supplied by the native client", json!([]))
         }
-        ("GET", ["", "api", "project"]) => NotServed(C::Projects),
+        ("GET", ["", "api", "project"]) => Served(Route::Projects),
         ("GET", ["", "api", "vcs"]) => {
             catalog("The gateway makes no branch claim", json!({"branch":{}}))
         }
         ("GET", ["", "api", "mcp", "resource"]) => NotServed(C::ToolResources),
         ("GET", ["", "api", "agent"]) => agent_catalog(json!([{
-            "id": SWITCHBOARD_ID, "name": "Switchboard", "mode": "primary", "hidden": false,
+            "id": UNKNOWN_SELECTION, "name": UNKNOWN_SELECTION, "mode": "primary", "hidden": false,
             "model": {"providerID": SWITCHBOARD_ID, "id": GATEWAY_MODEL_ID},
             "request": {"settings": {}, "headers": {}, "body": {}}, "permissions": []
         }])),
         ("GET", ["", "api", "provider"]) => agent_catalog(json!([{
-            "id": SWITCHBOARD_ID, "name": "Switchboard", "activation": "auto",
+            "id": SWITCHBOARD_ID, "name": UNKNOWN_SELECTION, "activation": "auto",
             "package": "agstui-opencode-transport"
         }])),
         ("GET", ["", "api", "model"]) => agent_catalog(json!([gateway_model()])),

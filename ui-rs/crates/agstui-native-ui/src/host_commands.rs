@@ -72,7 +72,11 @@ fn navigation(ui: &Tui) -> opentui::keymap::Disposer {
 
 // OpenCode's clear::new_location is private. Resolve its location before
 // closing the tab, then restore the agent without copying the old model.
-pub(super) fn new_session(ui: &Tui, close: bool, folder: Option<String>) -> Option<String> {
+pub(super) fn new_session(
+    ui: &Tui,
+    close: bool,
+    home: &agstui_opencode_transport::SwitchboardTransport,
+) -> Option<String> {
     let agent = ui.local.agent();
     let mut launch = ui.data.read(|state| state.default_location().clone());
     launch.workspace_id = None;
@@ -93,14 +97,14 @@ pub(super) fn new_session(ui: &Tui, close: bool, folder: Option<String>) -> Opti
     // request. Otherwise the two lists can arrive under a different key
     // while the composer is still mounted at the launch placeholder.
     if at.directory == agstui_opencode_transport::UNREPORTED_FOLDER
-        && let Some(folder) = folder
+        && let Some(folder) = home.start_folder()
     {
         at.directory = folder;
     }
     if close {
         opencode_tui::tabs::close(ui, None);
     }
-    location::navigate_home(ui, Some(at));
+    location::navigate_home(ui, Some(home.record_home(at)));
     ui.dialogs.clear();
     agent.map(|agent| agent.id.0)
 }
@@ -142,7 +146,9 @@ pub(super) fn expose_guarded_commands(
         // The session view mounts its own commands lazily after Home.
         drop(initial.take());
         let navigation_layer = navigation(&ui);
-        let mut layer = Layer::new().priority(2);
+        let mut layer = Layer::new()
+            .priority(2)
+            .command(project_menu(&ui, source.clone()));
         for name in [
             "model.list",
             "agent.list",
@@ -170,4 +176,56 @@ pub(super) fn expose_guarded_commands(
             ],
         ));
     });
+}
+
+// The store reads projects on connection and has no project-only invalidation.
+// Refresh through the public client before exposing the cached rows.
+fn project_menu(
+    ui: &Tui,
+    source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
+) -> Command<u32> {
+    let owner = ui.weak();
+    replace(
+        ui,
+        Command::new("open.menu", move |_| {
+            let Some(ui) = owner.upgrade() else {
+                return;
+            };
+            let route = ui.route();
+            let weak = ui.weak();
+            let source = source.clone();
+            let client = ui.data.client().clone();
+            let initial = ui.data.project_sync();
+            ui.app.spawn(
+                async move {
+                    let _ = initial.await;
+                    client.project_list(&Default::default()).await
+                },
+                move |_, result| {
+                    let Some(ui) = weak.upgrade() else {
+                        return;
+                    };
+                    if !std::rc::Rc::ptr_eq(&route, &ui.route()) || ui.dialogs.is_open() {
+                        return;
+                    }
+                    match result
+                        .map_err(|_| "Could not read projects. Check the Mac and workspace.")
+                        .and_then(|rows| source.publish_projects(&ui.data, rows))
+                    {
+                        Ok(truncated) => {
+                            opencode_tui::dialogs::open::show(&ui);
+                            if truncated {
+                                use opencode_tui_ui::toast::{ToastOptions, Variant};
+                                ui.toasts.show(ToastOptions::new(
+                                    Variant::Warning,
+                                    "Only some folders are listed. Use /folder for another path.",
+                                ));
+                            }
+                        }
+                        Err(reason) => ui.toasts.error(reason),
+                    }
+                },
+            );
+        }),
+    )
 }
