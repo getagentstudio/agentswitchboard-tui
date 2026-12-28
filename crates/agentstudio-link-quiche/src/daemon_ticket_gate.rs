@@ -74,6 +74,14 @@ pub(crate) struct ConnectionTicketGate {
     close_code: Option<u64>,
 }
 
+fn refusal_ending(opened: u64, current: u64, release: Result<(), ReleaseCutReason>) -> FollowEnd {
+    match release {
+        Err(ReleaseCutReason::AuthorityRevoked) => FollowEnd::NotAdmitted,
+        Ok(()) if opened == current => FollowEnd::NotAdmitted,
+        _ => FollowEnd::Stop,
+    }
+}
+
 impl ConnectionTicketGate {
     pub(crate) fn new(authority: DaemonAuthority, serving_generation: u64) -> Self {
         Self {
@@ -146,8 +154,7 @@ impl DaemonLink {
     pub(super) fn admit_read(
         &mut self,
         stream_id: u64,
-        session: &SessionRef,
-        source: &dyn ScriptedSource,
+        workspace: Option<workspace_capability_ticket::WorkspaceId>,
     ) -> Result<(), PageEnd> {
         let trusting = self.controls.trust_gateway_claimed_identity;
         let Some(gate) = self.ticket_gate.as_mut() else {
@@ -158,7 +165,7 @@ impl DaemonLink {
         }
         let fence = gate.authority.fence();
         let now = gate.authority.now_unix_ms();
-        let admitted = match source.session_workspace(session) {
+        let admitted = match workspace {
             Some(workspace) => admit_read(gate.grant.as_ref(), &workspace, &fence, now),
             None if gate.grant.is_none() => Err(ReadAdmissionRefusal::TicketRequired),
             None => Err(ReadAdmissionRefusal::NotAdmitted),
@@ -255,6 +262,25 @@ impl DaemonLink {
                 Err(admission_refusal(refusal))
             }
         }
+    }
+
+    /// Both a pre-target refusal and a streaming refusal arrive here with
+    /// the original stream id. Never substitute the refreshed grant for it.
+    pub(super) fn follow_ending(&self, stream_id: u64, end: FollowEnd) -> FollowEnd {
+        if end != FollowEnd::NotAdmitted {
+            return end;
+        }
+        let Some(gate) = &self.ticket_gate else {
+            return end;
+        };
+        let Some(AdmittedFence::Read(read)) = gate.fences.get(&stream_id) else {
+            return end;
+        };
+        refusal_ending(
+            read.grant_generation(),
+            gate.grants_installed,
+            try_release(read, &gate.authority.fence(), gate.authority.now_unix_ms()),
+        )
     }
 
     /// True while the read on `stream_id` may release more: always, for a

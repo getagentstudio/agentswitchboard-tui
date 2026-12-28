@@ -32,6 +32,7 @@ pub(crate) struct Attachment {
     pub replace_history: bool,
     pub live_during_page: bool,
     pub started_live_messages: std::collections::HashSet<String>,
+    pub removed_from_directory: bool,
     pub unavailable_reason: Option<String>,
     /// When this attachment opened: the time shown for saved rows that report none.
     pub opened_at_ms: u64,
@@ -86,6 +87,7 @@ impl Attachment {
             replace_history: false,
             live_during_page: false,
             started_live_messages: Default::default(),
+            removed_from_directory: false,
             unavailable_reason: None,
             opened_at_ms,
             approval_slow: false,

@@ -124,6 +124,7 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                     .as_deref()
                     .and_then(|id| transport.workspace_name(id));
                 if screen.active.is_none() {
+                    screen.admission_notice = transport.admission_notice();
                     screen.home_notice = transport.catalog_notice();
                     screen.start_location = Some(transport.start_location());
                     screen.empty_home_catalogs = transport.empty_home_catalogs();

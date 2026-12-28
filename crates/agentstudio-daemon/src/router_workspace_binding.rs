@@ -1,5 +1,5 @@
 use crate::session_workspace_directory::SessionWorkspaceDirectory;
-use agentstudio_link_quiche::LinkClock;
+use agentstudio_link_quiche::{LinkClock, daemon_source::WorkspaceBinding};
 use agentstudio_link_wire::SessionRef;
 use agentstudio_router_broker::{
     MAX_BINDINGS, MAX_BINDINGS_PER_CHUNK,
@@ -130,9 +130,17 @@ impl Default for RouterWorkspaceBindingClient {
 }
 impl SessionWorkspaceDirectory for RouterWorkspaceBindingClient {
     fn workspace_of(&self, session: &SessionRef) -> Option<WorkspaceId> {
-        let table = self.table.read().ok()?;
+        match self.follow_binding(session) {
+            WorkspaceBinding::Ready(workspace) => workspace,
+            WorkspaceBinding::Unavailable => None,
+        }
+    }
+    fn follow_binding(&self, session: &SessionRef) -> WorkspaceBinding {
+        let Ok(table) = self.table.read() else {
+            return WorkspaceBinding::Unavailable;
+        };
         if !table.ready {
-            return None;
+            return WorkspaceBinding::Unavailable;
         }
         // Link v1 carries the attachment generation but no endpoint. Never pick an
         // arbitrary provider when multiple bindings could match that address.
@@ -144,8 +152,8 @@ impl SessionWorkspaceDirectory for RouterWorkspaceBindingClient {
             .filter_map(|(_, (history, workspace))| {
                 (*history == session.history).then_some(*workspace)
             });
-        let only = matches.next()?;
-        matches.next().is_none().then_some(only)
+        let first = matches.next();
+        WorkspaceBinding::Ready(first.filter(|_| matches.next().is_none()))
     }
     fn subscribe_changes(&self) -> Option<watch::Receiver<u64>> {
         Some(self.wake.subscribe())
@@ -191,11 +199,11 @@ impl RouterWorkspaceBindingClient {
         ()=clock.sleep_until(clock.now().after(Duration::from_secs(5)))=>return Err(io::ErrorKind::TimedOut.into())
         };
         *self.table.write().map_err(|_| invalid())? = pending;
-        self.wake.send_modify(|v| *v = v.wrapping_add(1));
+        self.wake.send_modify(|_| {});
         loop {
             let event = read_feed(&mut socket).await?;
             self.table.write().map_err(|_| invalid())?.apply(event)?;
-            self.wake.send_modify(|v| *v = v.wrapping_add(1));
+            self.wake.send_modify(|_| {});
         }
     }
     pub async fn run(&self, endpoint: &BrokerEndpoint, machine_id: Uuid, clock: &dyn LinkClock) {

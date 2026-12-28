@@ -104,6 +104,15 @@ pub(crate) fn stop_reason(command: &TrackedCommand) -> &'static str {
 }
 
 use super::{COMMANDS, Controls, Host, SwitchboardPluginState};
+impl SwitchboardPluginState {
+    pub fn reconnect_available(&self, session: &str) -> bool {
+        self.snapshot().active.is_some_and(|active| {
+            active.target.session_id == session
+                && Controls::read(&active, self).enabled(super::RECONNECT)
+        })
+    }
+}
+
 pub(super) fn update_commands(host: &dyn Host, state: &SwitchboardPluginState) {
     let screen = state.snapshot();
     let controls = screen

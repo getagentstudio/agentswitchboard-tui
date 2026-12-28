@@ -127,7 +127,9 @@ pub(super) fn block_disconnected(
                 return false;
             };
             ui.dialogs.clear();
-            crate::prompt_reason::refuse(&ui, message);
+            if source.connection().live() {
+                crate::prompt_reason::refuse(&ui, message);
+            }
             true
         });
         commands = commands.command(if matches!(name, "prompt.submit" | "prompt.queue") {

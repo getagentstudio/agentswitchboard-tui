@@ -51,7 +51,12 @@ pub(super) async fn serve_tabs(
                     json!({"kind":"ok","target":rpc["params"]["arguments"]["target"],"page":{"asOf":{"kind":"savedHistory","historyId":"book","event":"3"},"pinId":"pin","messages":rows,"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"}}}),
                 )
             } else {
-                let reply = tab_response(&rpc, &mut calls);
+                let reply = if calls.renewal.running {
+                    super::renewal_shell::running_reply(&rpc, &mut calls)
+                        .unwrap_or_else(|| tab_response(&rpc, &mut calls))
+                } else {
+                    tab_response(&rpc, &mut calls)
+                };
                 let request = &rpc["params"]["arguments"]["request"];
                 if calls.fork_history == Some(ForkAnswer::Refused)
                     && request["action"]["kind"] == "forkSession"
@@ -117,32 +122,39 @@ pub(super) async fn serve_tabs(
         }
         let update = {
             let mut peer = calls.lock().unwrap();
-            if peer.closed {
-                follow.take().map(|id| (id, true))
+            if follow.is_some()
+                && let Some(reason) = peer.renewal.end.take()
+            {
+                if std::mem::take(&mut peer.renewal.refuse_next) {
+                    peer.renewal.end = Some(reason);
+                }
+                follow.take().map(|id| (id, Some(reason)))
+            } else if peer.closed {
+                follow.take().map(|id| (id, Some("closed")))
             } else if peer.answer_due && follow.is_some() {
                 peer.answer_due = false;
-                follow.map(|id| (id, false))
+                follow.map(|id| (id, None))
             } else {
                 None
             }
         };
         if let Some((stream, closing)) = update {
-            let event = if closing {
-                "event: ended\ndata: {\"reason\":\"closed\"}\n\n".into()
+            let event = if let Some(reason) = closing {
+                format!("event: ended\ndata: {{\"reason\":\"{reason}\"}}\n\n")
             } else {
                 let item = json!({"id":"a2","order":"2","firstSeenAtMs":20,"body":{"kind":"assistant","group":{"id":"g2","order":"2"},"body":{"kind":"message","text":{"text":"Answer after reopen","cut":false}}}});
                 let live = json!({"phase":"live","cursor":{"epoch":"9","sequence":"2"},"record":{"sequence":2,"event":{"kind":"sessionItem","item":item}}});
                 format!("event: item\ndata: {live}\n\n")
             };
             let mut chunk = format!("{:x}\r\n{event}\r\n", event.len());
-            if closing {
+            if closing.is_some() {
                 chunk.push_str("0\r\n\r\n");
             }
             frame.extend(stream.to_le_bytes());
             frame.push(2);
             frame.extend(u32::try_from(chunk.len()).unwrap().to_le_bytes());
             frame.extend(chunk.as_bytes());
-            if closing {
+            if closing.is_some() {
                 frame.extend(stream.to_le_bytes());
                 frame.extend([3, 0, 0, 0, 0]);
             }

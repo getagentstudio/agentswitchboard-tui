@@ -154,6 +154,7 @@ impl HomeSend {
     fn end(&self, ui: Option<&Tui>, end: HomeEnd) {
         if let Some(send) = self.pending.take() {
             let active = send.wait.finish();
+            let home = ui.filter(|ui| matches!(*ui.route(), Route::Home) && !ui.dialogs.is_open());
             if active
                 && let HomeEnd::Refused(message) = &end
                 && self.source.prompt_loss_reason(None).is_none()
@@ -167,8 +168,22 @@ impl HomeSend {
                     message,
                 );
             }
+            // The footer owns relay loss. A toast can race the cached wait.
+            if self.source.relay_is_closed()
+                && matches!(&end, HomeEnd::Refused(reason) if reason == agstui_opencode_transport::DISCONNECTED)
+                && home.is_some_and(|ui| {
+                    ui.textarea
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|area| !area.text().is_empty())
+                })
+            {
+                end.report(None);
+                return;
+            }
             if let HomeEnd::Refused(reason) = &end
-                && ui.is_some_and(|ui| ui.dialogs.is_open() || !matches!(*ui.route(), Route::Home))
+                && ui.is_some()
+                && home.is_none()
             {
                 self.notice.replace(Some(reason.clone()));
                 end.report(None);

@@ -14,6 +14,96 @@ use crate::v15_harness::{TICKET_TTL_MS, workspace};
 use crate::v15_scene::{IntroducedDaemon, Scene, router};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn router_refusal_distinguishes_current_and_superseded_tickets() {
+    use crate::v15_scene::{screen, session};
+    use agentstudio_link_quiche::DaemonCommand;
+    use agentstudio_link_wire::EventNumber;
+    enum Order {
+        Current,
+        RouterFirst,
+        DaemonFirst,
+        Together,
+    }
+    for order in [
+        Order::Current,
+        Order::RouterFirst,
+        Order::DaemonFirst,
+        Order::Together,
+    ] {
+        let refresh = !matches!(order, Order::Current);
+        let mut scene = Scene::start(router(), NegativeControls::none()).await;
+        scene.connected().await;
+        scene.following().await;
+        scene.advance(100_000);
+        if refresh {
+            scene
+                .gateway
+                .handle
+                .send(GatewayCommand::RefreshWorkspaceTicket(
+                    scene.ticket(&[workspace(0)]),
+                ));
+            assert_eq!(scene.gateway.ticket_accepted().await, 2);
+        }
+        if matches!(order, Order::DaemonFirst | Order::Together) {
+            scene.advance(TICKET_TTL_MS - 100_000);
+        }
+        if matches!(order, Order::DaemonFirst) {
+            scene
+                .gateway
+                .wait_until("daemon cut", || {
+                    scene.daemon.handle.stats().reads_cut_at_release == 1
+                })
+                .await;
+        }
+        scene.daemon.handle.send(DaemonCommand::EndFollow {
+            session: session("s-granted"),
+            end: FollowEnd::NotAdmitted,
+        });
+        let end = scene
+            .gateway
+            .expect("refusal", |out| match out {
+                GatewayOutput::FollowEnded(end) => Some(*end),
+                _ => None,
+            })
+            .await;
+        assert_eq!(
+            end,
+            if refresh {
+                FollowEnd::Stop
+            } else {
+                FollowEnd::NotAdmitted
+            }
+        );
+        if refresh {
+            scene.gateway.handle.send(GatewayCommand::OpenFollow {
+                session: session("s-granted"),
+                after: EventNumber(1),
+                focus: screen("s-granted"),
+            });
+            scene
+                .gateway
+                .wait_until("one replacement", || {
+                    scene.daemon.router.lock().unwrap().follow_reads == 2
+                })
+                .await;
+            scene.daemon.live("s-granted", 2, 8);
+            scene.daemon.live("s-granted", 3, 8);
+            for expected in [2, 3] {
+                let next = scene
+                    .gateway
+                    .expect("next live event", |out| match out {
+                        GatewayOutput::LiveEvent { event, .. } => Some(*event),
+                        _ => None,
+                    })
+                    .await;
+                assert_eq!(next, EventNumber(expected));
+            }
+            assert_eq!(scene.daemon.router.lock().unwrap().follow_reads, 2);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v15_a_live_replacement_cuts_the_follow_at_release_and_the_next_dial_reaches_it() {
     let mut scene = Scene::start(router(), NegativeControls::none()).await;
     let replacement = IntroducedDaemon::start(

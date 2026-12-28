@@ -168,7 +168,6 @@ fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
         assert_eq!(label(&life, false), wide);
         assert_eq!(label(&life, true), narrow);
         let mut session = active();
-        let notified = matches!(life, Life::Wire(Outcome::Refused { .. }));
         session.commands.push(command(life));
         let fixture = Fixture::new(ScreenSnapshot {
             active: Some(session),
@@ -178,13 +177,7 @@ fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
             let view = fixture.view("switchboard.status", grid);
             assert_eq!(
                 crate::fixture::text(&view),
-                if notified {
-                    ""
-                } else if grid.0 <= 48 {
-                    narrow
-                } else {
-                    wide
-                }
+                if grid.0 <= 48 { narrow } else { wide }
             );
         }
         fixture.command(CHECK);

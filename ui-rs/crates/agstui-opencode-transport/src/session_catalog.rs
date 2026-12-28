@@ -30,6 +30,17 @@ impl Screen {
     }
 
     pub(crate) fn action_block(&self, target: &SessionRef) -> Option<&'static str> {
+        if let Some(a) = self
+            .attachment
+            .as_ref()
+            .filter(|a| a.target == *target && a.projection.revoked())
+        {
+            return Some(if a.removed_from_directory {
+                "This chat isn't available to you any more."
+            } else {
+                "This chat can't be read right now. Trying again."
+            });
+        }
         if self.is_archived(target) {
             return Some("This session is archived.");
         }
@@ -227,13 +238,22 @@ impl SwitchboardTransport {
     }
 
     // Home depends on the directory. An accepted chat depends on its attachment.
+    pub fn admission_notice(&self) -> Option<(String, &'static str)> {
+        let screen = self.lock();
+        let a = screen
+            .attachment
+            .as_ref()
+            .filter(|a| a.projection.revoked())?;
+        Some((a.target.session_id.clone(), screen.action_block(&a.target)?))
+    }
+
     pub fn prompt_loss_reason(&self, session: Option<&str>) -> Option<String> {
+        if let Some(reason) = session.and_then(|id| self.send_block(id)) {
+            return Some(reason.into());
+        }
         let connection = self.connection();
         if connection.relay_closed() || (session.is_some() && !connection.live()) {
             return Some(crate::DISCONNECTED.into());
-        }
-        if let Some(reason) = session.and_then(|id| self.send_block(id)) {
-            return Some(reason.into());
         }
         let missing = {
             let state = self.lock();

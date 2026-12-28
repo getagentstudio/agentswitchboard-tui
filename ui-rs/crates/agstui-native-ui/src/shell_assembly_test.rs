@@ -223,6 +223,7 @@ type ReplyGate = (
 
 #[derive(Default, Debug)]
 struct TabCalls {
+    renewal: renewal_shell::Script,
     archived_first: bool,
     central_down: bool,
     fork_history: Option<tab_relay::ForkAnswer>,
@@ -292,6 +293,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             assert_eq!(args["targets"][0]["sessionId"], FIRST);
             json!({"rows":[{"target":args["targets"][0],"activity":state}]})
         }
+        "session_list" if calls.renewal.removed => json!({"partial":false,"sessions":[]}),
         "session_list" => archived_chat::session_list(calls),
         "session_command_status" if calls.lost_question.is_some() => {
             assert_eq!(session(), SECOND);
@@ -416,6 +418,8 @@ fn tab_json(rpc: &serde_json::Value, result: serde_json::Value) -> String {
     )
 }
 
+#[path = "renewal_shell_test.rs"]
+mod renewal_shell;
 #[path = "tab_relay_test.rs"]
 mod tab_relay;
 use tab_relay::serve_tabs;
