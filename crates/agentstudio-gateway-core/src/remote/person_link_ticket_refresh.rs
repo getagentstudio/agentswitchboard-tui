@@ -56,8 +56,63 @@ pub struct TicketScope {
     pub workspace_ids: Option<Vec<workspace_ids::WorkspaceId>>,
 }
 
-/// Runs for the life of the gateway: asks Central for a fresh ticket when the current one's
-/// refresh is due, or when `refresh_now` rings, and hands each to `present`.
+/// Only answers on a previously admitted connection belong to renewal.
+/// The first ticket on a dial belongs to the launcher or reconnector.
+pub enum RenewalEvent {
+    Offline,
+    Online,
+    Answer(Result<(), agentstudio_link_wire::TicketRefusalReason>),
+}
+
+pub struct RenewalLink {
+    pub present: Box<dyn Fn(WorkspaceTicketBytes) + Send>,
+    pub events: mpsc::UnboundedReceiver<RenewalEvent>,
+}
+
+struct Renewal {
+    due: u64,
+    issued: Option<super::central_person_link::IssuedWorkspaceTicket>,
+    backoff: u64,
+    online: bool,
+    outstanding: usize,
+}
+
+impl Renewal {
+    fn answer(&mut self, event: RenewalEvent, now: u64) {
+        match event {
+            RenewalEvent::Offline | RenewalEvent::Online => {
+                self.online = matches!(event, RenewalEvent::Online);
+                self.outstanding = 0;
+            }
+            RenewalEvent::Answer(result) => {
+                // Control replies are ordered. A forced renewal can overtake
+                // an unanswered presentation. Only the latest decides its retry.
+                if self.outstanding == 0 {
+                    return;
+                }
+                self.outstanding -= 1;
+                if self.outstanding != 0 {
+                    return;
+                }
+                if matches!(
+                    result,
+                    Err(agentstudio_link_wire::TicketRefusalReason::AuthorityUnavailable)
+                ) {
+                    self.due = now.saturating_add(self.backoff * 1000);
+                    self.backoff = (self.backoff * 2).min(15);
+                    return;
+                }
+                if let Some(ticket) = &self.issued {
+                    self.due = next_refresh_due_unix_ms(now, ticket.expires_at_ms);
+                }
+            }
+        }
+        self.backoff = 1;
+        self.issued = None;
+    }
+}
+
+/// SIGHUP always asks Central. Only a transient refusal can reuse a ticket.
 pub async fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpointTarget>(
     client: Arc<CentralPersonLinkClient<T>>,
     diagnostics: Arc<dyn crate::ports::diagnostic_sink::DiagnosticSink>,
@@ -65,40 +120,72 @@ pub async fn keep_ticket_fresh<T: crate::ports::central_endpoint::CentralEndpoin
     scope: TicketScope,
     first_expires_at_ms: u64,
     mut refresh_now: mpsc::Receiver<()>,
-    present: impl Fn(WorkspaceTicketBytes) + Send + 'static,
+    mut link: RenewalLink,
 ) {
-    let mut due_unix_ms = refresh_due_unix_ms(clock.now_unix_ms(), first_expires_at_ms);
+    use crate::ports::diagnostic_sink::GatewayDiagnostic;
+    let mut renewal = Renewal {
+        due: refresh_due_unix_ms(clock.now_unix_ms(), first_expires_at_ms),
+        issued: None,
+        backoff: 1,
+        online: true,
+        outstanding: 0,
+    };
     let mut asked_for = true;
     loop {
-        let due = clock.sleep_until(instant_at_unix_ms(clock.as_ref(), due_unix_ms));
-        tokio::select! {
-            () = due => {}
-            rang = refresh_now.recv(), if asked_for => {
-                if rang.is_none() {
-                    // Nobody can ask any more; the clock alone drives refreshes from here.
-                    asked_for = false;
+        let due = clock.sleep_until(instant_at_unix_ms(clock.as_ref(), renewal.due));
+        let forced = tokio::select! {
+            biased;
+            event=link.events.recv()=>{
+                let Some(event)=event else{return};
+                if let RenewalEvent::Answer(Err(reason)) = &event {
+                    diagnostics.emit(GatewayDiagnostic::RefreshRefused(format!("{reason:?}")));
+                }
+                renewal.answer(event,clock.now_unix_ms());
+                continue;
+            }
+            rang=refresh_now.recv(),if asked_for && renewal.online=>{
+                if rang.is_none(){asked_for=false;continue;}
+                true
+            }
+            ()=due,if renewal.online=>false,
+        };
+        let now = clock.now_unix_ms();
+        if forced
+            || renewal.outstanding > 0
+            || renewal
+                .issued
+                .as_ref()
+                .is_none_or(|t| now >= t.expires_at_ms)
+        {
+            renewal.issued = None;
+            match client
+                .issue_machine_capability_ticket(
+                    scope.machine_id.clone(),
+                    scope.workspace_ids.clone(),
+                )
+                .await
+            {
+                Ok(ticket) if ticket.expires_at_ms > clock.now_unix_ms() => {
+                    renewal.issued = Some(ticket)
+                }
+                result => {
+                    let reason = result.err().map_or_else(
+                        || "ticket already expired".to_owned(),
+                        |err| err.to_string(),
+                    );
+                    renewal.due = clock.now_unix_ms().saturating_add(millis(RETRY_AFTER));
+                    diagnostics.emit(GatewayDiagnostic::RefreshRefused(reason));
                     continue;
                 }
             }
         }
-        match client
-            .issue_machine_capability_ticket(scope.machine_id.clone(), scope.workspace_ids.clone())
-            .await
-        {
-            Ok(issued) => {
-                // Printed before the send, so the daemon's answer never precedes it.
-                diagnostics.emit(crate::ports::diagnostic_sink::GatewayDiagnostic::RefreshSent);
-                present(issued.ticket);
-                due_unix_ms = next_refresh_due_unix_ms(clock.now_unix_ms(), issued.expires_at_ms);
-            }
-            Err(error) => {
-                diagnostics.emit(
-                    crate::ports::diagnostic_sink::GatewayDiagnostic::RefreshRefused(
-                        error.to_string(),
-                    ),
-                );
-                due_unix_ms = clock.now_unix_ms().saturating_add(millis(RETRY_AFTER));
-            }
-        }
+        let Some(ticket) = &renewal.issued else {
+            continue;
+        };
+        // A missing answer cannot suppress the next ordinary renewal.
+        renewal.due = next_refresh_due_unix_ms(clock.now_unix_ms(), ticket.expires_at_ms);
+        renewal.outstanding = renewal.outstanding.saturating_add(1);
+        diagnostics.emit(GatewayDiagnostic::RefreshSent);
+        (link.present)(ticket.ticket.clone());
     }
 }

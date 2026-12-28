@@ -42,6 +42,12 @@ pub(super) fn install(tui: &Tui, transport: Arc<SwitchboardTransport>) {
         let Some(mut notice) = tui.toasts.current() else {
             return;
         };
+        if notice.message == "Native platform clipboard operation failed" {
+            notice.message =
+                "Couldn’t read the clipboard. Copy the text or image and try again.".into();
+            tui.toasts.show(notice);
+            return;
+        }
         let creation_failed = notice.title.as_deref() == Some("Creating a session failed");
         let failed_start =
             creation_failed || notice.title.as_deref() == Some("Failed to set up session");
@@ -88,7 +94,14 @@ pub(super) fn install(tui: &Tui, transport: Arc<SwitchboardTransport>) {
             if let Some(reason) =
                 crate::selection_recovery::restore_refused(&tui, &files, &notice.message)
             {
-                notice.title = Some("Not changed".into());
+                notice.title = Some(
+                    if reason == "Stopped waiting. Your prompt was not sent." {
+                        "Not sent"
+                    } else {
+                        "Not changed"
+                    }
+                    .into(),
+                );
                 notice.message = reason;
             } else if notice.message == agstui_opencode_transport::UPLOAD_CANCELLED {
                 notice.variant = Default::default();

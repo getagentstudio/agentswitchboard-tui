@@ -3,6 +3,7 @@
 pub enum LossCause {
     Link,
     Router,
+    Central,
     Relay,
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

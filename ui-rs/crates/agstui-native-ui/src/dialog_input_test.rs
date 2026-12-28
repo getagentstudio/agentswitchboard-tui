@@ -485,3 +485,112 @@ fn plugin_manager_cannot_disable_the_switchboard_client() {
         },
     );
 }
+
+#[test]
+fn one_question_takes_one_enter() {
+    shell(
+        TabCalls {
+            question_reads: Some(0),
+            ..Default::default()
+        },
+        |ui, _, calls, clock| {
+            let mut opened = false;
+            let mut enters = 0;
+            ui.app.on_headless_frame(move |cx, frame| {
+                let shown = frame.text();
+                assert!(!shown.contains("Review answers"));
+                if !opened && shown.contains("Review requests") {
+                    opened = true;
+                    cx.app()
+                        .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "Review requests"));
+                } else if shown.contains("Question 1 of 1") && enters == 0 {
+                    clock.advance(std::time::Duration::from_millis(700));
+                    enters += 1;
+                    cx.app().defer(|cx| {
+                        type_text(cx.app(), "Maple");
+                        key(cx.app(), "enter");
+                    });
+                } else if !calls.lock().unwrap().answers.is_empty() {
+                    let peer = calls.lock().unwrap();
+                    assert_eq!(enters, 1);
+                    assert_eq!(peer.answers.len(), 1);
+                    assert!(peer.answers[0].to_string().contains("Maple"));
+                    cx.quit();
+                }
+            });
+        },
+    );
+}
+
+#[test]
+fn clipboard_failure_is_plain_and_keeps_the_draft() {
+    let capture = opencode_tui::features::links::testing::capture();
+    capture
+        .0
+        .clipboard
+        .borrow_mut()
+        .push_back(opentui::native::ClipboardOutcome::Failed {
+            code: 1,
+            message: "Native platform clipboard operation failed".into(),
+        });
+    shell(
+        TabCalls {
+            no_approvals: true,
+            ..Default::default()
+        },
+        |ui, _, _, _| {
+            let mut pasted = false;
+            let owner = ui.weak();
+            ui.app.on_headless_frame(move |cx, frame| {
+                let ui = owner.upgrade().unwrap();
+                if !pasted
+                    && frame.text().contains("Transcript ses_one")
+                    && ui.local.catalog_ready()
+                {
+                    pasted = true;
+                    cx.app().defer(move |cx| {
+                        type_text(cx.app(), "keep");
+                        ui.keymap.dispatch("prompt.paste", None);
+                    });
+                } else if pasted && frame.text().contains("clipboard") {
+                    assert!(
+                        frame.text().contains("Couldn’t read the clipboard"),
+                        "{}",
+                        frame.text()
+                    );
+                    assert_eq!(draft(&ui), "keep");
+                    cx.quit();
+                }
+            });
+        },
+    );
+}
+
+#[path = "fork_choices_test.rs"]
+mod fork_choices;
+
+#[test]
+fn known_central_loss_names_the_service() {
+    shell(
+        TabCalls {
+            central_down: true,
+            no_approvals: true,
+            ..Default::default()
+        },
+        |ui, _, _, _| {
+            ui.app.on_headless_frame(move |cx, frame| {
+                let shown = frame.text();
+                if shown.contains("Transcript ses_one")
+                    && (shown.contains("Connection lost")
+                        || shown.contains("Central can't be reached"))
+                {
+                    assert!(
+                        shown.contains("Central can't be reached. This chat comes back by itself."),
+                        "{shown}"
+                    );
+                    cx.quit();
+                }
+            });
+        },
+    );
+}

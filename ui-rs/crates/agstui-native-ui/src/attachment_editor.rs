@@ -163,7 +163,7 @@ pub(super) fn install(
         }
         if key.matches("escape")
             && let Route::Session { id } = &*ui.route()
-            && sender.send_with_previous_mode(id.as_str())
+            && sender.stop_mode_wait(id.as_str())
         {
             cx.prevent_default();
             cx.stop_propagation();

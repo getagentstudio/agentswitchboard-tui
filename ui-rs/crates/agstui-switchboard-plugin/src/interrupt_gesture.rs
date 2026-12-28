@@ -75,7 +75,6 @@ fn press(host: &dyn Host, state: &SwitchboardPluginState, session: &str, now: u6
                 target: first.target,
                 turn_id: first.turn,
             });
-            host.toast(Toast::new(Variant::Info, "stopping…"));
         }
     } else {
         ui.armed = Some(FirstPress {

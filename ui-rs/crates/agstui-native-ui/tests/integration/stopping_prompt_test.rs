@@ -37,6 +37,13 @@ impl relay_server::Script for StoppingPeer {
 }
 #[test]
 fn enter_while_stopping_reaches_the_relay_once() {
+    exercise(false);
+}
+#[test]
+fn second_escape_leaves_only_the_live_stopping_status() {
+    exercise(true);
+}
+fn exercise(escape: bool) {
     crate::shell_schedule::one_worker!();
     let app = crate::shell_schedule::default_app();
     let (ui, relay) = UnixStream::pair().unwrap();
@@ -65,6 +72,7 @@ fn enter_while_stopping_reaches_the_relay_once() {
         Arc::new(ManualLinkClock::new()),
         None,
         |ui| {
+            let weak = ui.weak();
             let mut phase = 0;
             ui.app.on_headless_frame(move |cx, frame| {
                 let screen = frame.text();
@@ -73,11 +81,27 @@ fn enter_while_stopping_reaches_the_relay_once() {
                         && screen.contains("Native transcript") =>
                     {
                         phase = 1;
-                        cx.app().defer(|cx| {
-                            crate::shell_schedule::tap_word(cx.app(), "Interrupt turn")
+                        cx.app().defer(move |cx| {
+                            if escape {
+                                for _ in 0..2 {
+                                    cx.app().dispatch(Event::Key(
+                                        KeyEvent::from_shortcut("escape").unwrap(),
+                                    ));
+                                }
+                            } else {
+                                crate::shell_schedule::tap_word(cx.app(), "Interrupt turn")
+                            }
                         });
                     }
                     1 if screen.contains("stopping…") => {
+                        assert!(
+                            !weak
+                                .upgrade()
+                                .unwrap()
+                                .toasts
+                                .current()
+                                .is_some_and(|t| t.message == "stopping…")
+                        );
                         phase = 2;
                         eprintln!("Enter during stopping…");
                         cx.app().defer(|cx| {

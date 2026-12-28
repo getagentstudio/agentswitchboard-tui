@@ -35,6 +35,13 @@ struct Content {
     text: String,
 }
 
+pub(crate) const CENTRAL_UNREACHABLE: &str = "Central could not be reached";
+fn central_unavailable(value: &Value) -> bool {
+    matches!(
+        value.get("message").and_then(Value::as_str),
+        Some(CENTRAL_UNREACHABLE | "Central unavailable" | "Central unreachable")
+    ) || value.get("reason").and_then(Value::as_str) == Some("centralUnavailable")
+}
 pub(crate) const ROUTER_UNREACHABLE: &str = "Router unreachable";
 
 pub(crate) fn decode_result<R: DeserializeOwned>(wire: &[u8], id: &str) -> Result<R, BackendError> {
@@ -50,6 +57,7 @@ pub(crate) fn decode_result<R: DeserializeOwned>(wire: &[u8], id: &str) -> Resul
                 {
                     ROUTER_UNREACHABLE
                 }
+                Some("unavailable") if central_unavailable(&failure) => CENTRAL_UNREACHABLE,
                 Some("unavailable") => "session unavailable",
                 _ => "gateway refused the request",
             },
@@ -76,6 +84,9 @@ pub(crate) fn capability_reply(
                 if value.get("message").and_then(Value::as_str) == Some(ROUTER_UNREACHABLE) =>
             {
                 return Err(transport(ROUTER_UNREACHABLE));
+            }
+            Some("unavailable") if central_unavailable(&value) => {
+                return Err(transport(CENTRAL_UNREACHABLE));
             }
             Some("unavailable") => return Ok(Err("unavailable".into())),
             _ => {}

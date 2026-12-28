@@ -93,10 +93,7 @@ impl SwitchboardTransport {
                 .as_ref()
                 .is_some_and(|t| t.session_id == screen.selection.resolve(id))
             {
-                screen.selection.restore_selection = screen
-                    .focused
-                    .clone()
-                    .map(crate::mode_change::SelectionRecovery::Refusal);
+                screen.selection.restore_selection = screen.focused.clone();
                 screen.selection.effort = Default::default();
                 screen.selection.model = Default::default();
             }
@@ -116,7 +113,7 @@ impl SwitchboardTransport {
             screen
                 .selection
                 .restore_selection
-                .take_if(|selection| selection.target().session_id == real);
+                .take_if(|selection| selection.session_id == real);
             if let Some(reason) = screen
                 .focused
                 .as_ref()
@@ -158,10 +155,6 @@ impl SwitchboardTransport {
                 });
             };
             if agent {
-                screen
-                    .selection
-                    .previous_mode
-                    .take_if(|(session, _)| *session == target);
                 screen.selection.mode = None;
                 let requested = serde_json::from_slice::<Mode>(body)
                     .map_err(|_| denied("Failed to switch agent: Choose an agent."))?;
@@ -225,34 +218,12 @@ impl SwitchboardTransport {
             effort,
             mode,
         };
-        use crate::mode_change::ChangeResult;
-        let result = if changing_mode {
+        let reply: SettingsChange = if changing_mode {
             self.change_mode(&target, call).await
         } else {
-            self.router_tool(call, &self.session_mac(&target))
-                .await
-                .map(ChangeResult::Reply)
-        };
-        let reply: SettingsChange = match result {
-            Ok(ChangeResult::SendPrevious) => {
-                let Some(previous) = caps.current.mode else {
-                    return Err(denied(
-                        "The previous mode isn't known. Your prompt is still here.",
-                    ));
-                };
-                let mut screen = self.lock();
-                screen.selection.previous_mode = Some((target.clone(), previous));
-                screen.selection.restore_selection =
-                    Some(crate::mode_change::SelectionRecovery::Escape(target));
-                drop(screen);
-                self.notify_change();
-                return Ok(unchanged());
-            }
-            Ok(ChangeResult::Reply(reply)) => reply,
-            Err(reason) => {
-                return Err(denied(&reason));
-            }
-        };
+            self.router_tool(call, &self.session_mac(&target)).await
+        }
+        .map_err(|reason| denied(&reason))?;
         let mut updated = caps;
         updated.current = reply.current;
         {

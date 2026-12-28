@@ -19,6 +19,19 @@ pub(super) struct Lists {
     pub(super) commands: Vec<Value>,
 }
 impl Lists {
+    // These labels describe the last report. No old mode or model IDs
+    // are reintroduced as settings the Router would accept now.
+    pub(super) fn last_report(&mut self, agent: AgentProgram, label: &str) {
+        self.add(agent, &[], &[], &SessionChoices::default());
+        if let Some(name) = self.models.first_mut().and_then(|row| row.get_mut("name")) {
+            *name = label.into();
+        }
+        if let Some(row) = self.agents.first_mut().and_then(Value::as_object_mut) {
+            let name = program(agent).1;
+            row.insert("id".into(), name.into());
+            row.insert("name".into(), name.into());
+        }
+    }
     pub(super) fn add_home(
         &mut self,
         agent: AgentProgram,

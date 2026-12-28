@@ -90,12 +90,11 @@ impl SwitchboardTransport {
         screen.selection.choices_read = Default::default();
         screen.selection.slash_complete = false;
         if !returning
-            && reply
-                .as_ref()
-                .is_err_and(crate::follow_recovery::router_down)
+            && let Err(error) = &reply
+            && let Some(cause) = crate::follow_recovery::loss_cause(error)
         {
             drop(screen);
-            self.mark_router_down(&target);
+            self.restart_after_loss(&target, cause);
             return None;
         }
         let codex = !screen.connection.relay_closed() && screen.selection.reachable_codex(&target);

@@ -144,6 +144,7 @@ fn receipt_of(machine: usize) -> u64 {
 pub(super) struct LoopbackMac {
     pub(super) router: Arc<Mutex<ScriptedRouter>>,
     pub(super) daemon: DaemonHandle,
+    pub(super) authority: agentstudio_link_quiche::DaemonAuthority,
     pub(super) desk: TicketDesk,
     machine: usize,
     identity: MlDsa65DaemonIdentity,
@@ -161,8 +162,10 @@ impl LoopbackMac {
             calls: Vec::new(),
             hold_pages: None,
         }));
+        let authority = signer.authority(Arc::new(clock.clone()));
         let mut mac = Self {
-            daemon: Self::daemon_over(&router, &signer, clock),
+            daemon: Self::daemon_over(&router, authority.clone()),
+            authority,
             router,
             desk: TicketDesk {
                 signer,
@@ -182,15 +185,9 @@ impl LoopbackMac {
 
     fn daemon_over(
         router: &Arc<Mutex<ScriptedRouter>>,
-        signer: &TicketSigner,
-        clock: &ManualLinkClock,
+        authority: agentstudio_link_quiche::DaemonAuthority,
     ) -> DaemonHandle {
-        DaemonHandle::new_with_authority(
-            router.clone(),
-            NegativeControls::none(),
-            signer.authority(Arc::new(clock.clone())),
-            1,
-        )
+        DaemonHandle::new_with_authority(router.clone(), NegativeControls::none(), authority, 1)
     }
 
     async fn listen(&mut self) {
@@ -214,7 +211,11 @@ impl LoopbackMac {
 
     /// A new daemon process at the same address, with the same identity.
     pub(super) async fn restart_daemon(&mut self) {
-        self.daemon = Self::daemon_over(&self.router, &self.desk.signer, &self.desk.clock);
+        self.authority = self
+            .desk
+            .signer
+            .authority(Arc::new(self.desk.clock.clone()));
+        self.daemon = Self::daemon_over(&self.router, self.authority.clone());
         self.listen().await;
     }
 

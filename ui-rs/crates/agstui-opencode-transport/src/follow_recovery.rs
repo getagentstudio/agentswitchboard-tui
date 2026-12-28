@@ -17,6 +17,17 @@ use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
+pub(crate) fn loss_cause(error: &BackendError) -> Option<LossCause> {
+    match error {
+        BackendError::Transport { message }
+            if message == crate::gateway_envelope::CENTRAL_UNREACHABLE =>
+        {
+            Some(LossCause::Central)
+        }
+        _ if router_down(error) => Some(LossCause::Router),
+        _ => None,
+    }
+}
 pub(crate) fn router_down(error: &BackendError) -> bool {
     matches!(error,BackendError::Transport{message} if message==ROUTER_UNREACHABLE)
 }
@@ -61,7 +72,7 @@ impl SwitchboardTransport {
     pub(crate) fn mark_link_down(&self, target: &SessionRef) {
         self.restart_after_loss(target, LossCause::Link);
     }
-    fn restart_after_loss(&self, target: &SessionRef, cause: LossCause) {
+    pub(crate) fn restart_after_loss(&self, target: &SessionRef, cause: LossCause) {
         let mut state = self.lock();
         if !state.connection.live()
             || state
@@ -77,14 +88,15 @@ impl SwitchboardTransport {
         let _ = self.apply_event(generation, Event::Ended(EndReason::Lost));
         self.retry_lost(target);
     }
-    pub(crate) fn note_router_loss(&self, generation: u64) {
+    pub(crate) fn note_follow_failure(&self, generation: u64, error: &BackendError) {
+        let Some(cause) = loss_cause(error) else {
+            return;
+        };
         let mut state = self.lock();
         if state.generation != generation || state.connection.relay_closed() {
             return;
         }
-        state
-            .connection
-            .lose(self.clock.now_unix_ms(), LossCause::Router);
+        state.connection.lose(self.clock.now_unix_ms(), cause);
         drop(state);
         let _ = self.apply_event(generation, Event::Ended(EndReason::Lost));
     }
@@ -343,9 +355,7 @@ impl ReturnEvents<'_> {
         }
     }
     fn failure(&self, e: BackendError) -> String {
-        if router_down(&e) {
-            self.source.note_router_loss(self.generation);
-        }
+        self.source.note_follow_failure(self.generation, &e);
         e.to_string()
     }
     async fn during<T>(

@@ -208,7 +208,12 @@ impl<'a> Controls<'a> {
         if let agstui_driving_core::ChatConnection::Lost { since: ms, cause } =
             self.active.connection
         {
-            rows.extend(if cause == agstui_driving_core::LossCause::Router {
+            rows.extend(if cause == agstui_driving_core::LossCause::Central {
+                vec![Node::text([Span::new(
+                    "Central can't be reached. This chat comes back by itself.",
+                )
+                .bold()])]
+            } else if cause == agstui_driving_core::LossCause::Router {
                 router_rows(
                     ms,
                     self.active

@@ -474,6 +474,10 @@ async fn an_empty_report_shows_the_last_known_mode_and_model_without_offering_st
         notice.contains("Last known") && notice.contains("Code") && notice.contains("A"),
         "{notice}"
     );
+    let models = get(&t, "model").await;
+    let agents = get(&t, "agent").await;
+    assert!(models.to_string().contains(&notice), "{models}");
+    assert!(!agents.to_string().contains("Current mode"), "{agents}");
     assert!(
         t.lock()
             .selection

@@ -427,7 +427,13 @@ impl SwitchboardTransport {
                     }
                     return lists.response(path, directory);
                 };
-                lists.add(caps.agent_program, &caps.modes, &caps.models, &caps.current);
+                if screen.selection.stale_choices.as_ref() == Some(target)
+                    && let Some(label) = screen.selection.last_known.get(target)
+                {
+                    lists.last_report(caps.agent_program, label);
+                } else {
+                    lists.add(caps.agent_program, &caps.modes, &caps.models, &caps.current);
+                }
                 if path == "model" {
                     lists.add_history(caps.agent_program, labels);
                 }

@@ -152,6 +152,16 @@ fn live_text_pieces_are_the_routers_frames_and_move_no_cursor() {
 #[test]
 fn every_way_a_follow_ends_reaches_the_screen_as_its_own_ending() {
     let connection = ConnectionNumber(3);
+    assert!(matches!(
+        follow_step(
+            GatewayOutput::WorkspaceTicketRefused {
+                connection,
+                reason: TicketRefusalReason::AuthorityUnavailable
+            },
+            &mut ObservationCursor::new(2)
+        ),
+        FollowStep::Nothing
+    ));
 
     let endings = [
         ending(GatewayOutput::FollowEnded(FollowEnd::Continue)),

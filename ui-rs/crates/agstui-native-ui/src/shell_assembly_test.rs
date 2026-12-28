@@ -221,6 +221,8 @@ type ReplyGate = (
 
 #[derive(Default, Debug)]
 struct TabCalls {
+    central_down: bool,
+    fork_history: Option<tab_relay::ForkAnswer>,
     outage: Option<central_outage::Peer>,
     oversized_newest: bool,
     question_reads: Option<usize>,

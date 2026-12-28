@@ -145,7 +145,7 @@ impl MultiMachineLinkPool {
         // Nothing asks for a ticket early: the clock alone drives this one.
         let (_, refresh_now) = mpsc::channel(1);
         let refresher = keep_link_ticket_fresh(
-            link.gateway,
+            link.renewal,
             client,
             self.diagnostics.clone(),
             self.clock.clone(),

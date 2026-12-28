@@ -156,31 +156,14 @@ impl Drop for Wait<'_> {
     }
 }
 
-pub(crate) enum SelectionRecovery {
-    Escape(SessionRef),
-    Refusal(SessionRef),
-}
-impl SelectionRecovery {
-    pub fn target(&self) -> &SessionRef {
-        match self {
-            Self::Escape(target) | Self::Refusal(target) => target,
-        }
-    }
-}
-
-pub(crate) enum ChangeResult {
-    Reply(SettingsChange),
-    SendPrevious,
-}
-
 impl SwitchboardTransport {
     pub fn mode_wait_line(&self) -> Option<&'static str> {
         let screen = self.lock();
         let change = screen.selection.change.as_ref()?;
         (screen.focused.as_ref() == Some(&change.target) && change.phase == Phase::Waiting)
-            .then_some("Waiting for the mode change · Esc sends with the mode before")
+            .then_some("Waiting for the mode change · Esc to stop waiting")
     }
-    pub fn send_with_previous_mode(&self, id: &str) -> bool {
+    pub fn stop_mode_wait(&self, id: &str) -> bool {
         let mut screen = self.lock();
         let current = screen.focused.clone();
         screen
@@ -195,20 +178,13 @@ impl SwitchboardTransport {
             .and_then(|c| c.escape.take())
             .is_some_and(|send| send.send(()).is_ok())
     }
-    pub fn sending_previous_mode(&self, id: &str) -> bool {
-        self.lock()
-            .selection
-            .restore_selection
-            .as_ref()
-            .is_some_and(|selection|matches!(selection,SelectionRecovery::Escape(target) if target.session_id==id))
-    }
     pub fn take_selection_refusal(&self, id: &str) -> bool {
         let mut screen = self.lock();
         let target = screen.focused.clone();
         screen
             .selection
             .restore_selection
-            .take_if(|t| Some(t.target()) == target.as_ref() && t.target().session_id == id)
+            .take_if(|t| target.as_ref() == Some(t) && t.session_id == id)
             .is_some()
     }
     pub fn mode_requires_approval(&self, label: &str) -> bool {
@@ -243,7 +219,7 @@ impl SwitchboardTransport {
         &self,
         target: &SessionRef,
         tool: ClientTool,
-    ) -> Result<ChangeResult, String> {
+    ) -> Result<SettingsChange, String> {
         let ticket = Arc::new(());
         let (escape, mut escaped) = oneshot::channel();
         let wait = Wait {
@@ -260,14 +236,42 @@ impl SwitchboardTransport {
         let mut slow = self.clock.sleep_until(start.after(Duration::from_secs(2)));
         let mut deadline = self.clock.sleep_until(start.after(Duration::from_secs(15)));
         let mac = self.session_mac(target);
-        let mut response = std::pin::pin!(self.router_tool::<SettingsChange>(tool, &mac));
+        let owner = self.clone();
+        let gate = self.lock().selection.choices_read.clone();
+        let mut response =
+            Box::pin(async move { owner.router_tool::<SettingsChange>(tool, &mac).await });
         let mut phase = Phase::Asked;
         loop {
             tokio::select! {
                 biased;
                 _ = &mut escaped => {
                     wait.advance(Event::Escape)?;
-                    return Ok(ChangeResult::SendPrevious);
+                    drop(wait);
+                    // The Router may already be applying the setting. Only the
+                    // original submit is cancelled. Observe the answer until
+                    // the same deadline, unless a newer report supersedes it.
+                    let owner=self.clone();
+                    let target=target.clone();
+                    tokio::spawn(async move {
+                        let reply=tokio::select!{
+                            biased;
+                            _=deadline=>return,
+                            reply=response=>reply,
+                        };
+                        let Ok(reply)=reply else{return};
+                        let mut screen=owner.lock();
+                        if screen.focused.as_ref()!=Some(&target)
+                            || !Arc::ptr_eq(&gate,&screen.selection.choices_read)
+                            || screen.selection.change.is_some(){return;}
+                        let Some((_,mut caps))=screen.selection.current.clone().filter(|(t,_)|t==&target) else{return};
+                        caps.current=reply.current;
+                        screen.selection.choices_read=Default::default();
+                        owner.install_choices(&mut screen,&target,caps,false);
+                        drop(screen);
+                        owner.invalidate_lists();
+                        owner.notify_change();
+                    });
+                    return Err("Stopped waiting. Your prompt was not sent.".into());
                 }
                 _ = &mut deadline => {
                     wait.advance(Event::Expired)?;
@@ -276,7 +280,7 @@ impl SwitchboardTransport {
                 result = &mut response => {
                     let event=if result.as_ref().is_ok_and(|reply|reply.refused.is_none()){Event::Applied}else{Event::Rejected};
                     wait.advance(event)?;
-                    return result.map(ChangeResult::Reply);
+                    return result;
                 }
                 _ = &mut slow, if phase==Phase::Asked => {
                     phase=wait.advance(Event::Slow)?;

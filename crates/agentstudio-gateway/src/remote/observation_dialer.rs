@@ -67,7 +67,7 @@ impl<T: CentralEndpointTarget> ObservationDialer<T> {
             (ReconnectTicketSource::Central { client, scope }, Some(expires)) => {
                 let (_, updates) = mpsc::channel(1);
                 keep_link_ticket_fresh(
-                    gateway.clone(),
+                    link.renewal,
                     client.clone(),
                     self.diagnostics.clone(),
                     self.clock.clone(),

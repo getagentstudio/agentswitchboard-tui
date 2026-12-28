@@ -143,6 +143,17 @@ pub(super) fn expose_guarded_commands(
         drop(initial.take());
         let navigation_layer = navigation(&ui);
         let mut layer = Layer::new().priority(2);
+        if matches!(&*route, Route::Session { .. }) {
+            let window = ui.weak();
+            layer = layer.command(replace(
+                &ui,
+                Command::new("session.fork", move |_| {
+                    if let Some(ui) = window.upgrade() {
+                        fork_dialog::show(&ui);
+                    }
+                }),
+            ));
+        }
         for name in [
             "model.list",
             "agent.list",
@@ -171,3 +182,6 @@ pub(super) fn expose_guarded_commands(
         ));
     });
 }
+
+#[path = "fork_dialog.rs"]
+mod fork_dialog;

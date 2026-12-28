@@ -276,7 +276,7 @@ impl PageJob {
             let reply = match answer {
                 Ok(reply) => reply,
                 Err(err) => {
-                    let router = crate::follow_recovery::router_down(&err);
+                    let cause = crate::follow_recovery::loss_cause(&err);
                     let error = err.to_string();
                     let failed = a.projection.fail_in_flight(pending.ticket.clone(), error);
                     if matches!(failed, WindowDelta::IgnoredStale) {
@@ -303,8 +303,11 @@ impl PageJob {
                             .send_replace(Some((open_id, target.clone())));
                     }
                     drop(state);
-                    if !lost && !codex_disconnected && router {
-                        transport.mark_router_down(&target);
+                    if !lost
+                        && !codex_disconnected
+                        && let Some(cause) = cause
+                    {
+                        transport.restart_after_loss(&target, cause);
                     } else if !lost && !codex_disconnected {
                         transport.mark_link_down(&target);
                     }

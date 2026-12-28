@@ -75,7 +75,7 @@ async fn owner_only_mode_never_reaches_the_router() {
 }
 
 #[tokio::test]
-async fn escape_pins_previous_mode_to_the_submitted_prompt() {
+async fn escape_returns_the_draft_but_still_observes_the_mode_reply() {
     let mut peer = driver();
     peer.settings_gate = Some(tokio::sync::Notify::new());
     let (mut transport, backend) = setup_with_backend(peer);
@@ -105,31 +105,30 @@ async fn escape_pins_previous_mode_to_the_submitted_prompt() {
     assert!(futures_util::poll!(&mut change).is_pending());
     assert_eq!(
         transport.mode_wait_line(),
-        Some("Waiting for the mode change · Esc sends with the mode before")
+        Some("Waiting for the mode change · Esc to stop waiting")
     );
-    assert!(!transport.send_with_previous_mode("other"));
-    assert!(transport.send_with_previous_mode("ses_demo"));
-    assert_eq!(change.await.status, 204);
+    assert!(!transport.stop_mode_wait("other"));
+    assert!(transport.stop_mode_wait("ses_demo"));
+    assert_eq!(change.await.status, 400);
     assert_eq!(transport.mode_wait_line(), None);
-    let _reply = send(
-        &transport,
-        "session/ses_demo/prompt",
-        Some(json!({"text":"keep me"})),
-    )
-    .await;
-    assert!(
-        transport.sending_previous_mode("ses_demo"),
-        "the prompt reached the peer before the UI restored the mode"
-    );
+    assert!(backend.commands.lock().unwrap().is_empty());
     assert!(transport.take_selection_refusal("ses_demo"));
-    assert!(!transport.sending_previous_mode("ses_demo"));
-    let calls = backend.commands.lock().unwrap();
-    assert_eq!(calls.len(), 1);
+    backend.settings_gate.as_ref().unwrap().notify_one();
+    tokio::task::yield_now().await;
     assert_eq!(
-        calls[0].request["action"]["settings"],
-        json!({"mode":"code"})
+        transport
+            .lock()
+            .selection
+            .current
+            .as_ref()
+            .unwrap()
+            .1
+            .current
+            .mode
+            .as_deref(),
+        Some("plan")
     );
-    assert_eq!(calls[0].request["action"]["parts"][0]["text"], "keep me");
+    assert!(backend.commands.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

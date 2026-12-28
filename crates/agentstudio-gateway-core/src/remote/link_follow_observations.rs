@@ -154,6 +154,10 @@ pub fn follow_step(output: GatewayOutput, cursor: &mut ObservationCursor) -> Fol
         GatewayOutput::Follow(FollowEffect::Ended(FollowTerminal::OpeningFailed))
         | GatewayOutput::ConnectionLost { .. }
         | GatewayOutput::PeerIdentityNotCurrent { .. } => FollowStep::End(EndReason::Lost),
+        GatewayOutput::WorkspaceTicketRefused {
+            reason: agentstudio_link_wire::TicketRefusalReason::AuthorityUnavailable,
+            ..
+        } => FollowStep::Nothing,
         GatewayOutput::WorkspaceTicketRefused { .. } => FollowStep::End(EndReason::NotAdmitted),
         GatewayOutput::HelloAccepted { .. }
         | GatewayOutput::ControlRefused(_)

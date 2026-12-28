@@ -1,4 +1,9 @@
 use super::{Arc, TabCalls, json, tab_response};
+#[derive(Debug, PartialEq)]
+pub(super) enum ForkAnswer {
+    Created,
+    Refused,
+}
 pub(super) async fn serve_tabs(
     mut relay: tokio::io::DuplexStream,
     calls: Arc<std::sync::Mutex<TabCalls>>,
@@ -19,7 +24,7 @@ pub(super) async fn serve_tabs(
         let Some(offset) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
             continue;
         };
-        let Ok(rpc) = serde_json::from_slice(&request[offset + 4..]) else {
+        let Ok(rpc) = serde_json::from_slice::<serde_json::Value>(&request[offset + 4..]) else {
             continue;
         };
         requests.remove(&id);
@@ -28,7 +33,38 @@ pub(super) async fn serve_tabs(
         }
         let (reply, paused) = {
             let mut calls = calls.lock().unwrap();
-            let reply = tab_response(&rpc, &mut calls);
+            let reply = if calls.central_down && rpc["params"]["name"] == "events_observe" {
+                let error = json!({"mcpResult":"error","kind":"unavailable","message":"Central could not be reached"});
+                let body=json!({"jsonrpc":"2.0","id":rpc["id"],"result":{"content":[{"type":"text","text":error.to_string()}],"structuredContent":error,"isError":true}}).to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+            } else if calls.fork_history.is_some()
+                && rpc["params"]["name"] == "session_read_page"
+                && rpc["params"]["arguments"]["target"]["sessionId"] == super::FIRST
+            {
+                calls.pages.push(super::FIRST.into());
+                let rows=["first own message","middle own message","last own message"].iter().enumerate().map(|(i,text)|json!({"items":[{"id":format!("original-{i}"),"order":(i+1).to_string(),"firstSeenAtMs":10,"body":{"kind":"user","body":{"kind":"message","sender":"reader","text":{"text":text,"cut":false}}}}]})).collect::<Vec<_>>();
+                super::tab_json(
+                    &rpc,
+                    json!({"kind":"ok","target":rpc["params"]["arguments"]["target"],"page":{"asOf":{"kind":"savedHistory","historyId":"book","event":"3"},"pinId":"pin","messages":rows,"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"}}}),
+                )
+            } else {
+                let reply = tab_response(&rpc, &mut calls);
+                let request = &rpc["params"]["arguments"]["request"];
+                if calls.fork_history == Some(ForkAnswer::Refused)
+                    && request["action"]["kind"] == "forkSession"
+                {
+                    super::tab_json(
+                        &rpc,
+                        json!({"commandId":request["requestId"],"outcome":{"kind":"onRecord","receipt":2},
+                    "routerReply":{"kind":"answered","ending":{"kind":"refused","reason":"forkUnsupported"}}}),
+                    )
+                } else {
+                    reply
+                }
+            };
             let paused = match rpc["params"]["name"].as_str() {
                 Some("session_command_submit")
                     if calls.actions.last().is_some_and(|a| {

@@ -29,12 +29,8 @@ impl Script for SilentMode {
             assert!(self.proxy.send(Asked).is_ok());
         }
         if name == "session_command_submit" {
-            let expected = if self.escape {
-                json!({"mode":"code"})
-            } else {
-                json!({})
-            };
-            assert_eq!(args["request"]["action"]["settings"], expected);
+            assert!(!self.escape, "Escape sent the prompt");
+            assert_eq!(args["request"]["action"]["settings"], json!({}));
         }
         let mut response = self.peer.reply(name, args)?;
         if name == "session_capabilities" {
@@ -105,7 +101,7 @@ fn exercise(escape: bool) {
                     }
                     2 if screen.contains("Claude · Plan") => &["g", "o", "enter"],
                     3 if screen.contains("Waiting for the mode change") => {
-                        assert!(screen.contains("Esc sends with the mode before"));
+                        assert!(screen.contains("Esc to stop waiting"));
                         assert_eq!(sent.get(), 0);
                         if escape {
                             &["escape"]
@@ -113,6 +109,19 @@ fn exercise(escape: bool) {
                             clock.advance(Duration::from_secs(13));
                             &[]
                         }
+                    }
+                    4 if escape
+                        && !screen.contains("Waiting for the mode change")
+                        && ui
+                            .textarea
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|a| a.text() == "go") =>
+                    {
+                        assert_eq!(sent.get(), 0);
+                        observed.set(true);
+                        cx.quit();
+                        return;
                     }
                     4 if !escape
                         && screen.contains("Not changed")
@@ -153,11 +162,11 @@ fn exercise(escape: bool) {
     );
     assert_eq!(result, Ok(()));
     let counts = server.join().unwrap();
-    assert_eq!(counts, (1, 1));
+    assert_eq!(counts, (1, usize::from(!escape)));
     assert!(done.get());
 }
 #[test]
-fn escape_sends_once_with_the_previous_mode() {
+fn escape_keeps_the_prompt_unsent() {
     exercise(true);
 }
 #[test]

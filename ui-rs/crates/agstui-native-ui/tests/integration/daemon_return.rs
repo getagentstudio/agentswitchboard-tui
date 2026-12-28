@@ -48,6 +48,7 @@ impl LinkClock for Outage {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Turn {
+    ColdCatalog,
     Idle,
     Running,
     Waiting,
@@ -93,6 +94,20 @@ impl relay_server::Script for Peer {
         if name == "events_observe" && self.timer.away.load(Ordering::SeqCst) {
             self.failed += 1;
             return Some(json!({"kind":"unavailable","mcpResult":"error","message":"daemon away"}));
+        }
+        if name == "session_capabilities" && self.turn == Turn::ColdCatalog {
+            let cold = self.timer.now_unix_ms() > 0;
+            let mut caps = json!({"agentProgram":"claude","state":"loaded","workingDirectory":"/demo",
+                "current":{"mode":"manual","model":"haiku"},"modes":[{"id":"manual","name":"Manual"}],
+                "models":[{"id":"haiku","name":"Haiku 5.5","efforts":[]}],"skills":[],"commands":[],
+                "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
+                "can":{"changeSettings":{"yes":true},"attach":{"no":"agentCannot"},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}});
+            if cold {
+                caps["current"] = json!({"mode":"default","model":"default"});
+                caps["modes"] = json!([]);
+                caps["models"] = json!([]);
+            }
+            return Some(caps);
         }
         if name == "session_approvals_list" {
             self.lists += 1;
@@ -219,6 +234,8 @@ fn exercise(turn: Turn, seconds: u64) {
                     1 if turn != Turn::OpenBox
                         && raw.contains("Native transcript")
                         && follow.borrow().is_some()
+                        && (turn != Turn::ColdCatalog
+                            || raw.contains("Manual") && raw.contains("Haiku 5.5"))
                         && if turn == Turn::Ended { busy } else { ready } =>
                     {
                         phase = 2;
@@ -262,6 +279,18 @@ fn exercise(turn: Turn, seconds: u64) {
                         && !returning
                         && raw.contains("Native transcript")
                         && match turn {
+                            Turn::ColdCatalog => {
+                                // The recovery notice occupies the status row in place of Ready.
+                                let label = "Last known · Manual · Haiku 5.5";
+                                (0..frame.height).any(|y| frame.row(y).trim() == label)
+                                    && (0..frame.height).any(|y| {
+                                        frame.row(y).contains(&format!("Claude · {label}"))
+                                    })
+                                    && raw.matches(label).count() == 2
+                                    && !busy
+                                    && !raw.contains("Current Mode")
+                                    && !raw.contains("agent's own choice")
+                            }
                             Turn::Running => busy && !waiting,
                             Turn::OpenBox => false,
                             Turn::Waiting => busy && waiting,
@@ -315,4 +344,9 @@ fn daemon_return_ended() {
 #[test]
 fn daemon_return_preserves_open_box_without_manual_reconnect() {
     exercise(Turn::OpenBox, 55);
+}
+
+#[test]
+fn cold_catalog_shows_the_same_last_report_in_both_places() {
+    exercise(Turn::ColdCatalog, 6);
 }

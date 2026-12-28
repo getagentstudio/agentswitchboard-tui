@@ -290,7 +290,7 @@ pub(crate) async fn serve_remote_link(
             )));
             let workspace_ids = reader.scope.workspace_ids.clone();
             let refreshing = keep_link_ticket_fresh(
-                gateway.clone(),
+                link.renewal,
                 reader.client,
                 diagnostics.clone(),
                 clock.clone(),

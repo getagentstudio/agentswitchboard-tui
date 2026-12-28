@@ -106,8 +106,7 @@ pub(crate) struct ClientSelection {
     pub stale_choices: Option<SessionRef>,
     pub stopped_request: Option<SessionRef>,
     pub change: Option<crate::mode_change::PendingChange>,
-    pub restore_selection: Option<crate::mode_change::SelectionRecovery>,
-    pub previous_mode: Option<(SessionRef, String)>,
+    pub restore_selection: Option<SessionRef>,
     pub attempt: Option<StartAttempt>,
     pub alias: Option<(String, SessionRef)>,
     /// OpenCode serializes submissions. A prompt already queued behind the
@@ -260,7 +259,14 @@ impl ClientSelection {
             .as_ref()
             .filter(|(session, _)| session == target)
         {
-            let (agent, model) = selection(caps);
+            let (agent, model) = if self.stale_choices.as_ref() == Some(target)
+                && self.last_known.contains_key(target)
+            {
+                let (provider, name) = program(caps.agent_program);
+                (name.into(), json!({"providerID":provider,"id":"default"}))
+            } else {
+                selection(caps)
+            };
             if let Some(fields) = info.as_object_mut() {
                 fields.insert("agent".into(), agent.into());
                 fields.insert("model".into(), model);

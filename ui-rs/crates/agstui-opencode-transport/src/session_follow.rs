@@ -75,9 +75,7 @@ impl SwitchboardTransport {
         )
         .await
         .map_err(|e| {
-            if crate::follow_recovery::router_down(&e) {
-                self.note_router_loss(generation);
-            }
+            self.note_follow_failure(generation, &e);
             e.to_string()
         })?;
 
@@ -97,9 +95,7 @@ impl SwitchboardTransport {
             item = stream.next() => item,
         } {
             match item.map_err(|e| {
-                if crate::follow_recovery::router_down(&e) {
-                    self.note_router_loss(generation);
-                }
+                self.note_follow_failure(generation, &e);
                 e.to_string()
             })? {
                 gap @ Event::Gap { .. } => return self.apply_event(generation, gap),

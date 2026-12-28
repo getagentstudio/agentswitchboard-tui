@@ -95,6 +95,10 @@ impl OutputRoutes {
                 return let_go;
             }
             GatewayOutput::PeerIdentityNotCurrent { .. } => self.stop_follow(FollowStop::Lost),
+            GatewayOutput::WorkspaceTicketRefused {
+                reason: agentstudio_link_wire::TicketRefusalReason::AuthorityUnavailable,
+                ..
+            } => {}
             GatewayOutput::WorkspaceTicketRefused { .. } => {
                 self.stop_follow(FollowStop::NotAdmitted)
             }
