@@ -290,6 +290,7 @@ impl FixtureWorkspaceExt {
                     _ => {}
                 }
                 if self.source.client_scenario == ClientScenario::Codex {
+                    caps.state = client::AgentLoadState::NotLoaded;
                     caps.attachments.media_types.clear();
                     caps.models.clear();
                     caps.modes.clear();

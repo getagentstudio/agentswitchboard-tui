@@ -248,12 +248,33 @@ impl FixtureSessionSource {
             .checked_add(1)
             .ok_or(SessionSourceError::Unavailable)?;
         let cursor = state.cursor;
-        let record = record(
-            cursor.sequence,
+        // Approval and turn signals advance the receipt but take no
+        // transcript place. Keep the next place for the scripted reply.
+        let order = if kind == TranscriptItemKind::UserMessage {
+            super::items_as_of(&state.retained, cursor.sequence)
+                .last()
+                .map_or(0, |saved| saved.view.order)
+                .checked_add(1)
+                .ok_or(SessionSourceError::Unavailable)?
+        } else {
+            cursor.sequence
+        };
+        let mut record = record(
+            order,
             &format!("msg_fixture_{}_{}", cursor.epoch, cursor.sequence),
             kind,
             text,
         );
+        if order != cursor.sequence {
+            let saved = super::items_as_of(std::slice::from_ref(&record), order)
+                .pop()
+                .ok_or(SessionSourceError::Unavailable)?;
+            record.event =
+                agentstudio_gateway_contract::observation_records::TranscriptEvent::SessionItem {
+                    item: saved.item,
+                };
+            record.sequence = cursor.sequence;
+        }
         state.retained.push(record.clone());
         let _ = self.live.send(FixtureUpdate::Item { cursor, record });
         eprintln!(

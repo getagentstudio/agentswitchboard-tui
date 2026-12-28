@@ -113,10 +113,22 @@ impl SwitchboardTransport {
             return Err(denied("Choose a model from this session's agent."));
         }
         let mode = requested_mode.filter(|m| m != caps.current.mode.as_deref().unwrap_or("auto"));
+        // Only a model that offers Default can turn OpenCode's empty
+        // variant into a settings change.
+        let default_effort = caps
+            .current
+            .effort
+            .as_deref()
+            .is_some_and(|old| old != "default")
+            && caps
+                .models
+                .iter()
+                .any(|m| m.id == request.id && m.efforts.iter().any(|e| e == "default"));
         let model = (request.id != "default" && caps.current.model.as_ref() != Some(&request.id))
             .then_some(request.id);
         let effort = request
             .variant
+            .or_else(|| default_effort.then(|| "default".to_owned()))
             .filter(|e| Some(e) != caps.current.effort.as_ref() || model.is_some());
         if model.is_none() && mode.is_none() && effort.is_none() {
             return Ok(unchanged());

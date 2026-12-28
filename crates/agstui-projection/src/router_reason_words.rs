@@ -16,6 +16,7 @@ pub const DISCONNECTED: &str = "Not connected. Your text is still here.";
 pub const FILE_TYPE: &str = "Only images and PDF can be sent. Mention a text file with @.";
 pub const TOO_MANY_FILES: &str = "A prompt takes up to 32 files.";
 pub const START_UNKNOWN: &str = "The session may have been started. Press Enter to ask again.";
+pub const CHOICES_REFUSED: &str = "This session's choices aren't available to you.";
 pub const CODEX_DISCONNECTED: &str =
     "The Router isn't connected to Codex yet. Open this chat in Codex.";
 pub const CODEX_START_NOTE: &str = "Codex: start it in Codex for now";

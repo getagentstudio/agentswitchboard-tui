@@ -87,9 +87,10 @@ async fn listed_codex_without_a_log_refuses_locally_and_recovers_on_real_choices
     use serde_json::json;
     use std::sync::atomic::Ordering;
     let reason = agstui_projection::router_reason_words::CODEX_DISCONNECTED;
-    for ending in ["refused", "offline", "unavailable"] {
+    for loadable in [true, false] {
         let (t, b) = setup_with_backend(Backend {
-            capability_ending: Some(ending),
+            capability_ending: Some("refused"),
+            directory: Some(codex_directory(true)),
             ..Default::default()
         });
         assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
@@ -126,11 +127,11 @@ async fn listed_codex_without_a_log_refuses_locally_and_recovers_on_real_choices
         assert!(b.tools.lock().unwrap().is_empty());
         let mut caps = crate::session_settings::tests::driver().catalog.unwrap();
         caps.agent_program = AgentProgram::Codex;
-        if ending == "offline" {
+        if loadable {
             caps.state=agentstudio_gateway_contract::session_commands_ext_wire::client::AgentLoadState::NotLoaded;
         }
         *b.catalog_override.lock().unwrap() = Some(caps);
-        if ending == "offline" {
+        if loadable {
             assert!(t.open_session("ses_demo").await);
         } else {
             t.refresh_picker(Some(target)).await;
@@ -169,6 +170,7 @@ async fn a_real_outage_is_never_the_missing_codex_log_notice() {
 
     let (t, _) = setup_with_backend(Backend {
         capability_ending: Some("refused"),
+        directory: Some(codex_directory(true)),
         ..Default::default()
     });
     assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
@@ -179,4 +181,44 @@ async fn a_real_outage_is_never_the_missing_codex_log_notice() {
         t.prompt_loss_reason(Some("ses_demo")).as_deref(),
         Some(crate::DISCONNECTED)
     );
+}
+
+fn codex_directory(
+    reachable: bool,
+) -> agentstudio_gateway_contract::session_list_wire::SessionListReply {
+    let endpoint =
+        json!({"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"});
+    serde_json::from_value(json!({
+        "sessions":[{"machineId":"test","title":"demo","sessionId":"ses_demo","endpoint":endpoint}],
+        "machines":[{"machineId":"test","endpoints":[endpoint],"thisMac":false,"reachable":reachable}]
+    })).unwrap()
+}
+
+#[tokio::test]
+async fn stale_reachability_does_not_hide_a_real_codex_outage() {
+    use std::sync::atomic::Ordering;
+    for ending in ["offline", "unavailable", "refused"] {
+        let (t, b) = setup_with_backend(Backend {
+            capability_ending: Some(ending),
+            directory: (ending != "refused").then(|| codex_directory(true)),
+            ..Default::default()
+        });
+        b.page_unavailable.store(true, Ordering::SeqCst);
+        assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
+        let page = get(&t, "session/ses_demo/message").await;
+        assert_eq!(page["data"][0]["description"], crate::READ_FAILED);
+        assert!(t.with_projection(|p| p.observation_lost()).unwrap());
+        assert!(t.attached.borrow().is_some());
+        assert_eq!(t.send_block("ses_demo"), None);
+        assert_eq!(
+            t.prompt_loss_reason(Some("ses_demo")).as_deref(),
+            Some(crate::DISCONNECTED)
+        );
+        if ending == "refused" {
+            assert_eq!(
+                t.catalog_notice().as_deref(),
+                Some(agstui_projection::router_reason_words::CHOICES_REFUSED)
+            );
+        }
+    }
 }

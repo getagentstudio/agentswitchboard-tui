@@ -352,13 +352,7 @@ impl SessionSource for FixtureSessionSource {
                 .state
                 .lock()
                 .map_err(|_| SessionSourceError::Unavailable)?;
-            let after = request.after_sequence;
-            let newest_first = state.retained.iter().rev();
-            let history: Vec<_> = newest_first
-                .filter(|record| after.is_none_or(|cut| record.sequence > cut))
-                .take(OBSERVE_HISTORY_LIMIT)
-                .cloned()
-                .collect();
+            let history = state.observation_cut(&request)?;
             (state.cursor, history, this.live.subscribe())
         };
         let id = this.next_subscription.fetch_add(1, Ordering::Relaxed);
@@ -372,38 +366,19 @@ impl SessionSource for FixtureSessionSource {
             deadline,
         };
         let stream = stream::unfold(
-            (
-                Some(subscription),
-                receiver,
-                retained.into_iter().rev(),
-                false,
-                cursor,
-            ),
-            move |(subscription, mut receiver, mut retained, marker_sent, mut cursor)| async move {
+            (Some(subscription), receiver, retained.into_iter(), cursor),
+            move |(subscription, mut receiver, mut retained, mut cursor)| async move {
                 let mut subscription = subscription?;
                 if subscription.cancellation.is_cancelled() {
                     return Some((
                         SessionObservation::Ended(EndReason::Cancelled),
-                        (None, receiver, retained, marker_sent, cursor),
+                        (None, receiver, retained, cursor),
                     ));
                 }
-                if let Some(record) = retained.next() {
-                    let position = Cursor {
-                        sequence: record.sequence,
-                        ..cursor
-                    };
+                if let Some((position, observation)) = retained.next() {
                     return Some((
-                        SessionObservation::History {
-                            cursor: position,
-                            record,
-                        },
-                        (Some(subscription), receiver, retained, false, cursor),
-                    ));
-                }
-                if !marker_sent {
-                    return Some((
-                        SessionObservation::SnapshotEnd(cursor),
-                        (Some(subscription), receiver, retained, true, cursor),
+                        observation,
+                        (Some(subscription), receiver, retained, position),
                     ));
                 }
                 let update = tokio::select! {
@@ -411,7 +386,12 @@ impl SessionSource for FixtureSessionSource {
                     () = &mut subscription.deadline => SessionObservation::Result { epoch: cursor.epoch, reason: ResultReason::DeadlineReached, records: Vec::new() },
                     received = receiver.recv() => match received {
                         Ok(FixtureUpdate::Item { cursor: next, mut record }) => {
-                            cursor = next;
+                            // The cut and optional current queue take their own observation
+                            // positions. Keep saved event numbers for converting legacy items.
+                            let Some(sequence)=cursor.sequence.checked_add(1) else {
+                                return Some((SessionObservation::Ended(EndReason::StartAgain),(None,receiver,retained,cursor)));
+                            };
+                            cursor=Cursor{epoch:next.epoch,sequence};
                             // A fixture prompt starts as a legacy record. Live readers consume
                             // the same Router item (including its stable ID and order) as paging.
                             if matches!(&record.event, TranscriptEvent::ItemStarted { item } if item.kind == TranscriptItemKind::UserMessage || item.kind == TranscriptItemKind::Notice)
@@ -419,7 +399,8 @@ impl SessionSource for FixtureSessionSource {
                             {
                                 record.event = TranscriptEvent::SessionItem { item: saved.item };
                             }
-                            SessionObservation::Live { cursor: next, record }
+                            record.sequence=sequence;
+                            SessionObservation::Live { cursor, record }
                         }
                         Ok(FixtureUpdate::LinkLost) => SessionObservation::Ended(EndReason::Lost),
                         Ok(FixtureUpdate::EpochReset) => SessionObservation::Gap { cursor, reason: GapReason::Epoch },
@@ -429,7 +410,7 @@ impl SessionSource for FixtureSessionSource {
                 };
                 let remaining =
                     matches!(update, SessionObservation::Live { .. }).then_some(subscription);
-                Some((update, (remaining, receiver, retained, true, cursor)))
+                Some((update, (remaining, receiver, retained, cursor)))
             },
         );
         Ok(Box::pin(stream))
@@ -589,3 +570,6 @@ mod tests;
 
 #[path = "scripted_events.rs"]
 mod scripted_events;
+
+#[path = "observation_cut.rs"]
+mod observation_cut;

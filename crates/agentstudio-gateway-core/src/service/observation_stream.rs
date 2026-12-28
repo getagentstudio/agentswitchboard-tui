@@ -34,6 +34,7 @@ use agentstudio_gateway_contract::{
 
 pub(crate) struct ObservationLimits {
     pub(crate) waiting_details: bool,
+    pub(crate) turn_events: bool,
     pub(crate) max_events: usize,
     pub(crate) max_bytes: usize,
 }
@@ -67,7 +68,16 @@ fn original_queue(record: &mut OrderedRecord) {
         });
     }
 }
+fn needs_turn_events(record: &OrderedRecord) -> bool {
+    use agentstudio_gateway_contract::observation_records::TranscriptEvent;
+    matches!(
+        record.event,
+        TranscriptEvent::TurnBaseline { .. } | TranscriptEvent::ApprovalsChanged
+    )
+}
+
 struct EmittedRecords {
+    turn_events: bool,
     waiting_details: bool,
     items: Vec<OrderedRecord>,
     size: usize,
@@ -125,6 +135,9 @@ impl EmittedRecords {
         }
         if records.is_empty() {
             records.clone_from(&self.items);
+        }
+        if !self.turn_events {
+            records.retain(|record| !needs_turn_events(record));
         }
         let visible = if self.waiting_details || !records.iter().any(is_queue) {
             None
@@ -195,6 +208,7 @@ pub(crate) fn encode_observation(
     };
     let emitted = EmittedRecords {
         waiting_details: limits.waiting_details,
+        turn_events: limits.turn_events,
         items: Vec::new(),
         size: 0,
         position: None,
@@ -237,7 +251,30 @@ pub(crate) fn encode_observation(
                     Ok((next_phase, effects)) => {
                         phase = next_phase;
                         match effects.as_slice() {
-                            [SourceEffect::Forward] => break arriving,
+                            [SourceEffect::Forward] => {
+                                // Validate and account for the original record even when the
+                                // reader's closed event union predates the new variants.
+                                match arriving {
+                                    SessionObservation::History { cursor, record }
+                                    | SessionObservation::Live { cursor, record }
+                                        if !limits.turn_events && needs_turn_events(&record) =>
+                                    {
+                                        if !emitted.append(cursor, record, limits) {
+                                            return Some((
+                                                emitted.terminal_result(
+                                                    id,
+                                                    target,
+                                                    cursor.epoch,
+                                                    ResultReason::ResultLimitReached,
+                                                    Vec::new(),
+                                                )?,
+                                                None,
+                                            ));
+                                        }
+                                    }
+                                    _ => break arriving,
+                                }
+                            }
                             [SourceEffect::DiscardReplay] => {}
                             _ => return None,
                         }
@@ -330,6 +367,20 @@ pub(crate) fn encode_observation(
                 }
                 SessionObservation::SnapshotEnd(cursor) => {
                     emitted.position = Some(cursor);
+                    // Older readers require the cut to equal their last visible item.
+                    let cursor = if limits.turn_events {
+                        cursor
+                    } else {
+                        Cursor {
+                            sequence: emitted
+                                .items
+                                .iter()
+                                .rev()
+                                .find(|r| !needs_turn_events(r))
+                                .map_or(0, |r| r.sequence),
+                            ..cursor
+                        }
+                    };
                     (
                         encode_frame(
                             "snapshotEnd",

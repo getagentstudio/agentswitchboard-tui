@@ -200,6 +200,7 @@ fn fixture_advertises_codex_disconnection_and_antigravity_pdf() {
         assert_eq!(caps["attachments"]["maxBytes"], 10 * 1024 * 1024);
         if scenario == ClientScenario::Codex {
             assert_eq!(caps["agentProgram"], "codex");
+            assert_eq!(caps["state"], "notLoaded");
             for key in ["changeSettings", "attach", "findFiles", "compact", "fork"] {
                 assert_eq!(caps["can"][key]["no"], "routerNotConnected");
             }

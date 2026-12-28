@@ -515,3 +515,38 @@ fn pull_back_status_without_text_notifies_once_unless_refused() {
         pull.registry.dispose(Some(&pull.host));
     }
 }
+
+#[test]
+fn queue_controls_cannot_appear_before_their_commands_are_enabled() {
+    let host = Desktop::default();
+    let screen = Arc::new(Mutex::new(ScreenSnapshot::default()));
+    let current = screen.clone();
+    let handle = PluginHandle::new(SwitchboardPluginState::new(
+        move || current.lock().unwrap().clone(),
+        |_| panic!("unexpected dispatch"),
+    ));
+    let mut registry = Registered::new(plugin().id, None);
+    with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
+    screen.lock().unwrap().active = Some(queued_session(Some(QueuePauseReason::Restart)));
+    // An unrelated redraw may run after the transport publishes its snapshot
+    // and before the queued plugin wake reaches the UI thread.
+    let visible = |registry: &mut Registered| {
+        registry.renders().any(|(_, _, render)| {
+            matches!(
+                render(&host,&Default::default(),&Default::default()),
+                Render::Show(node) if has_resume_button(&node)
+            )
+        })
+    };
+    let pull = "switchboard.queue_pull_back";
+    assert_eq!(
+        visible(&mut registry),
+        host.command_enabled(pull),
+        "before wake"
+    );
+    host.wake(&registry);
+    assert!(
+        visible(&mut registry) && host.command_enabled(pull),
+        "after wake"
+    );
+}

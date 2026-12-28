@@ -57,7 +57,11 @@ fn take_back(case: Case, options: opentui::app::HeadlessOptions) {
                             .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()))
                     }),
                     1 if screen.contains("1 waiting") => cx.app().defer(move |_| {
-                        tui.keymap.dispatch("switchboard.queue_pull_back", None);
+                        assert_eq!(
+                            tui.keymap.dispatch("switchboard.queue_pull_back", None),
+                            opentui::keymap::RunResult::Ok,
+                            "visible queue must accept pull-back immediately"
+                        );
                     }),
                     2 if case == Case::TakeBack
                         && screen.contains("1 file: one.png")

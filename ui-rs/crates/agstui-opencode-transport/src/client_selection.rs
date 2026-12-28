@@ -173,24 +173,30 @@ pub(crate) fn selection(caps: &SessionCapabilities) -> (String, Value) {
 }
 impl ClientSelection {
     pub(crate) fn send_block(&self, target: &SessionRef) -> Option<&'static str> {
-        (self.reachable_codex(target)
+        (self.listed_codex(target)
             && matches!(self.catalog_notice, Some(CatalogNotice::CodexDisconnected)))
         .then_some(agstui_projection::router_reason_words::CODEX_DISCONNECTED)
     }
 
     pub(crate) fn awaiting_codex(&self, target: &SessionRef) -> bool {
-        self.current.is_none() && self.catalog_notice.is_none() && self.reachable_codex(target)
+        self.current.is_none() && self.catalog_notice.is_none() && self.listed_codex(target)
     }
 
-    pub(crate) fn reachable_codex(&self, target: &SessionRef) -> bool {
+    pub(crate) fn listed_codex(&self, target: &SessionRef) -> bool {
         endpoint_program(&target.endpoint) == Some(AgentProgram::Codex)
             && self.last.as_ref().is_some_and(|row| {
                 row.session_id == target.session_id
                     && row.endpoint.as_ref() == Some(&target.endpoint)
-                    && self.machines.as_ref().is_none_or(|all| {
-                        all.iter()
-                            .any(|m| m.machine_id == row.machine_id && m.reachable)
-                    })
+            })
+    }
+
+    pub(crate) fn reachable_codex(&self, target: &SessionRef) -> bool {
+        self.listed_codex(target)
+            && self.last.as_ref().is_some_and(|row| {
+                self.machines.as_ref().is_some_and(|all| {
+                    all.iter()
+                        .any(|m| m.machine_id == row.machine_id && m.reachable)
+                })
             })
     }
 

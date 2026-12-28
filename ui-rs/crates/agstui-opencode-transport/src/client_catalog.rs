@@ -385,14 +385,14 @@ impl SwitchboardTransport {
                             && screen.selection.current.as_ref().is_none_or(|(_, caps)| {
                                 crate::client_selection::codex_disconnected(caps)
                             })
-                            && matches!(reason.as_str(), "refused" | "offline" | "unavailable") =>
+                            && reason == "refused" =>
                     {
                         screen.selection.current = None;
                         CatalogNotice::CodexDisconnected
                     }
-                    Ok(Err(reason)) if reason == "refused" => CatalogNotice::ChoicesUnavailable(
-                        words::action(client::ActionReason::NotOwner, ""),
-                    ),
+                    Ok(Err(reason)) if reason == "refused" => {
+                        CatalogNotice::ChoicesUnavailable(words::CHOICES_REFUSED.into())
+                    }
                     _ => CatalogNotice::ChoicesUnavailable(READ_FAILED.to_owned()),
                 };
                 screen.selection.catalog_notice = Some(message);
@@ -403,18 +403,20 @@ impl SwitchboardTransport {
                 return;
             }
         };
-        screen.selection.catalog_notice =
-            if codex && crate::client_selection::codex_disconnected(&capabilities) {
-                self.attached.send_replace(None);
-                Some(CatalogNotice::CodexDisconnected)
-            } else if capabilities.models.is_empty() && capabilities.modes.is_empty() {
-                Some(CatalogNotice::ChoicesUnavailable(words::action(
-                    client::ActionReason::NoCatalogue,
-                    program(capabilities.agent_program).1,
-                )))
-            } else {
-                None
-            };
+        screen.selection.catalog_notice = if screen.relay_lost.is_none()
+            && screen.selection.listed_codex(&target)
+            && crate::client_selection::codex_disconnected(&capabilities)
+        {
+            self.attached.send_replace(None);
+            Some(CatalogNotice::CodexDisconnected)
+        } else if capabilities.models.is_empty() && capabilities.modes.is_empty() {
+            Some(CatalogNotice::ChoicesUnavailable(words::action(
+                client::ActionReason::NoCatalogue,
+                program(capabilities.agent_program).1,
+            )))
+        } else {
+            None
+        };
         screen.selection.folder = capabilities.working_directory.clone();
         if let Some(attachment) = screen.attachment.as_mut().filter(|a| a.target == target) {
             attachment.labels.agent = program(capabilities.agent_program).1;

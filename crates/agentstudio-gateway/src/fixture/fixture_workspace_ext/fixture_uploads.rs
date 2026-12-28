@@ -2,6 +2,7 @@
 use super::{ClientTool as Tool, MACHINE, SessionRef, SessionSourceError};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use switchboard_session_payloads::session_client::MAX_ATTACHMENT_BYTES;
 #[derive(Default)]
 pub(super) struct Uploads(BTreeMap<String, Stage>);
 struct Stage {
@@ -53,7 +54,10 @@ impl Uploads {
                         .clone()
                         .unwrap_or_else(|| old.progress(&request_id)));
                 }
-                if self.0.len() >= 32 || encoded_len > 4_000_000 || expires_at_ms <= now {
+                if self.0.len() >= 32
+                    || encoded_len > MAX_ATTACHMENT_BYTES.div_ceil(3) * 4
+                    || expires_at_ms <= now
+                {
                     return Err(Denied);
                 }
                 let stage = Stage {
@@ -109,6 +113,9 @@ impl Uploads {
                         .take_while(|b| *b == b'=')
                         .take(2)
                         .count();
+                if bytes as u64 > MAX_ATTACHMENT_BYTES {
+                    return Err(Denied);
+                }
                 stage.expires = now.saturating_add(600000);
                 let reply = json!({"kind":"attachmentStored","attachmentId":stage_id,"bytes":bytes,"expiresAtMs":stage.expires});
                 stage.stored = Some(reply.clone());
@@ -132,3 +139,7 @@ impl Uploads {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "fixture_uploads_test.rs"]
+mod tests;

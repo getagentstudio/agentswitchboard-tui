@@ -13,6 +13,13 @@ impl relay_server::Script for MissingLog {
     }
     fn reply(&mut self, name: &str, _args: &Value) -> Option<Value> {
         match name {
+            "session_list" => {
+                let endpoint = endpoint();
+                Some(
+                    json!({"sessions":[{"sessionId":relay_server::SESSION,"machineId":"desktop","title":"Native test","workspaceId":WORKSPACE,"endpoint":endpoint}],
+                "machines":[{"machineId":"desktop","thisMac":false,"reachable":true,"endpoints":[endpoint]}]}),
+                )
+            }
             "session_capabilities" => {
                 self.probes += 1;
                 Some(match self.ending {
@@ -207,7 +214,7 @@ fn wide_codex() {
 fn missing_codex_log_at_each_width() {
     for (width, height, ending) in [
         (48, 24, "refused"),
-        (80, 30, "unavailable"),
+        (80, 30, "refused"),
         (120, 36, "notFound"),
         (80, 24, "refused"),
     ] {
@@ -417,4 +424,109 @@ fn home_explains_codex_without_offering_a_start_and_translates_host_errors() {
     assert_eq!(result, Ok(()));
     server.join().unwrap();
     assert!(done.get());
+}
+
+struct Retried;
+struct Unavailable {
+    base: MissingLog,
+    watches: usize,
+    proxy: AppProxy,
+}
+impl relay_server::Script for Unavailable {
+    fn take_hold(&mut self) -> bool {
+        false
+    }
+    fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
+        match name {
+            "events_observe" | "session_read_page" => {
+                if name == "events_observe" {
+                    self.watches += 1;
+                    if self.watches == 2 {
+                        assert!(self.proxy.send(Retried).is_ok());
+                    }
+                }
+                Some(json!({"mcpResult":"error","kind":"unavailable","message":"Unavailable"}))
+            }
+            "session_capabilities" if self.base.ending == "gateway" => {
+                Some(json!({"mcpResult":"error","kind":"unavailable","message":"Unavailable"}))
+            }
+            _ => relay_server::Script::reply(&mut self.base, name, args),
+        }
+    }
+}
+
+#[test]
+fn codex_outage_keeps_the_draft_and_retries_even_if_the_directory_said_reachable() {
+    for ending in ["unavailable", "gateway"] {
+        let app = App::headless(Default::default()).unwrap();
+        let (ui, relay) = UnixStream::pair().unwrap();
+        let proxy = app.proxy();
+        let server = std::thread::spawn(move || {
+            let mut peer = Unavailable {
+                base: MissingLog { ending, probes: 0 },
+                watches: 0,
+                proxy,
+            };
+            relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+            peer.watches
+        });
+        let retried = Rc::new(Cell::new(false));
+        let signal = retried.clone();
+        app.on_message(move |cx, _: &Retried| {
+            signal.set(true);
+            cx.app().request_redraw();
+        });
+        let clock = Arc::new(ManualLinkClock::new());
+        let done = Rc::new(Cell::new(false));
+        let seen = done.clone();
+        let result = run_with_stream(
+            app,
+            ui,
+            CliOptions {
+                session: Some(relay_server::SESSION.parse().unwrap()),
+                machine: None,
+                workspace: Some(WORKSPACE.parse().unwrap()),
+            },
+            clock.clone(),
+            None,
+            |tui| {
+                let mut phase = 0;
+                tui.app.on_headless_frame(move |cx, frame| {
+                    let text = frame.text();
+                    assert!(!text.contains("Open this chat in Codex."), "{text}");
+                    match phase {
+                        0 if text.contains("Trying again") && text.contains("Connection lost") => {
+                            cx.app().defer(|cx| {
+                                for key in ["d", "r", "a", "f", "t", "enter"] {
+                                    cx.app().dispatch(Event::Key(
+                                        KeyEvent::from_shortcut(key).unwrap(),
+                                    ));
+                                }
+                            });
+                        }
+                        1 if text.contains("draft") && text.contains("Your text is still here") => {
+                            clock.advance(Duration::from_secs(1));
+                        }
+                        2 if retried.get()
+                            && text.contains("draft")
+                            && text.contains("Trying again") =>
+                        {
+                            println!("Codex outage {ending}: {text}");
+                            seen.set(true);
+                            cx.quit();
+                        }
+                        _ => return,
+                    }
+                    phase += 1;
+                });
+                let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| {
+                    eprintln!("{}", cx.app().capture().unwrap().text());
+                    cx.quit();
+                });
+            },
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(server.join().unwrap(), 2);
+        assert!(done.get(), "{ending}");
+    }
 }

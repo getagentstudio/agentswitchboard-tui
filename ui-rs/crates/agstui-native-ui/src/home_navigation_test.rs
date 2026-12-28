@@ -222,7 +222,7 @@ fn exercise_navigation(case: Case) {
                         .expect("the failed hold needs a reason")
                         .message;
                     if case == Case::Refused {
-                        assert!(reason.contains("Only the owner"), "{reason}");
+                        assert_eq!(reason, "This session's choices aren't available to you.");
                     } else {
                         assert_eq!(reason, "Not connected. Your text is still here.");
                     }

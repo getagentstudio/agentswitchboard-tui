@@ -56,8 +56,18 @@ async fn one_cut_buffers_live_independently_for_two_subscriptions() {
         ));
         assert!(matches!(
             subscription.next().await,
+            Some(SessionObservation::History {
+                record: OrderedRecord {
+                    event: TranscriptEvent::TurnBaseline { open_turn_id: None },
+                    ..
+                },
+                ..
+            })
+        ));
+        assert!(matches!(
+            subscription.next().await,
             Some(SessionObservation::SnapshotEnd(Cursor {
-                sequence: 9_007_199_254_740_992,
+                sequence: 9_007_199_254_740_993,
                 ..
             }))
         ));
@@ -65,7 +75,7 @@ async fn one_cut_buffers_live_independently_for_two_subscriptions() {
             subscription.next().await,
             Some(SessionObservation::Live {
                 cursor: Cursor {
-                    sequence: 9_007_199_254_740_993,
+                    sequence: 9_007_199_254_740_994,
                     ..
                 },
                 ..
@@ -86,7 +96,7 @@ async fn one_cut_buffers_live_independently_for_two_subscriptions() {
         second.next().await,
         Some(SessionObservation::Live {
             cursor: Cursor {
-                sequence: 9_007_199_254_740_994,
+                sequence: 9_007_199_254_740_995,
                 ..
             },
             ..
@@ -156,10 +166,20 @@ async fn observation_replays_only_the_newest_page_but_all_520_records_remain_rea
             );
         }
         assert!(matches!(
+            stream.next().await,
+            Some(SessionObservation::History {
+                record: OrderedRecord {
+                    event: TranscriptEvent::TurnBaseline { open_turn_id: None },
+                    sequence: 521
+                },
+                ..
+            })
+        ));
+        assert!(matches!(
             stream.next().now_or_never(),
             Some(Some(SessionObservation::SnapshotEnd(Cursor {
                 epoch: 1,
-                sequence: 520,
+                sequence: 521,
             })))
         ));
     }
@@ -513,3 +533,6 @@ async fn an_outside_turn_and_a_wait_decided_elsewhere_publish_both_edges() {
         ]
     );
 }
+
+#[path = "observation_cut_test.rs"]
+mod cut_tests;

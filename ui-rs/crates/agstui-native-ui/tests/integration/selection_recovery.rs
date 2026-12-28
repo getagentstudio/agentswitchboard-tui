@@ -16,6 +16,7 @@ enum Choice {
     Model,
     Effort,
     Default,
+    OfferedDefault,
     ReportedDefault,
     Legacy,
 }
@@ -29,13 +30,20 @@ impl relay_server::Script for Peer {
         false
     }
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
-        let effort = if self.choice == Choice::ReportedDefault {
+        let effort = if self.choice == Choice::ReportedDefault
+            || (self.choice == Choice::OfferedDefault && self.settings > 0)
+        {
             "default"
         } else {
             "high"
         };
         let current = json!({"model":"sonnet-id","mode":"code","effort":effort});
-        let efforts = ["default", "low", "medium", "high", "xhigh", "max"];
+        let all = ["default", "low", "medium", "high", "xhigh", "max"];
+        let efforts = if self.choice == Choice::Default {
+            &all[1..]
+        } else {
+            &all[..]
+        };
         // Two distinct mode IDs have the same displayed name. The agent
         // switch must refuse before the model step can contact the Router.
         let mut modes = vec![
@@ -60,6 +68,13 @@ impl relay_server::Script for Peer {
             "session_settings_change" => {
                 self.settings += 1;
                 assert_eq!(self.settings, 1);
+                if self.choice == Choice::OfferedDefault {
+                    assert_eq!(args["effort"], "default");
+                    assert!(args["model"].is_null());
+                    return Some(
+                        json!({"current":{"model":"sonnet-id","mode":"code","effort":"default"},"applied":{"effort":"default"}}),
+                    );
+                }
                 let (field, value) = match self.choice {
                     Choice::Mode => ("mode", "plan"),
                     Choice::Model => ("model", "opus-id"),
@@ -179,9 +194,9 @@ fn open_window(choice: Choice, reopen: bool) {
                                 model.model_id = "opus-id".into();
                                 tui.local.set(&model, false);
                             }
-                            Choice::Default => {
-                                tui.local.set_variant(None);
+                            Choice::Default | Choice::OfferedDefault => {
                                 assert_eq!(tui.local.variant().as_deref(), Some("high"));
+                                tui.keymap.dispatch("variant.list", None);
                             }
                             Choice::ReportedDefault => {
                                 panic!("default effort unexpectedly shown as high")
@@ -190,17 +205,42 @@ fn open_window(choice: Choice, reopen: bool) {
                         });
                         return;
                     }
+                    2 if matches!(choice, Choice::Default | Choice::OfferedDefault)
+                        && screen.contains("Select variant")
+                        && screen.contains("Default") =>
+                    {
+                        &["up", "up", "up", "enter"]
+                    }
+                    3 if matches!(choice, Choice::Default | Choice::OfferedDefault)
+                        && !tui.dialogs.is_open() =>
+                    {
+                        assert_eq!(
+                            tui.local.variant().as_deref(),
+                            (choice == Choice::Default).then_some("high")
+                        );
+                        &["g", "o", "enter"]
+                    }
+                    4 if matches!(choice, Choice::Default | Choice::OfferedDefault)
+                        && screen.contains("Ready") =>
+                    {
+                        assert_eq!(
+                            screen.contains("high"),
+                            choice == Choice::Default,
+                            "{screen}"
+                        );
+                        println!("effort after picker: {screen}");
+                        &[]
+                    }
                     2 if screen.contains(match choice {
                         Choice::Mode | Choice::AmbiguousAgent => "Claude · Plan",
                         Choice::Model => "Opus",
                         Choice::Effort => "low",
-                        Choice::Default => "high",
+                        Choice::Default | Choice::OfferedDefault => return,
                         Choice::ReportedDefault | Choice::Legacy => return,
                     }) =>
                     {
                         &["g", "o", "enter"]
                     }
-                    3 if choice == Choice::Default && screen.contains("Ready") => &[],
                     3 if ready && screen.contains("Not changed") && screen.contains("go") => {
                         let message = tui.toasts.current().unwrap().message;
                         if choice == Choice::AmbiguousAgent {
@@ -299,4 +339,9 @@ fn reported_default_survives_switching_agent_model_and_effort() {
 #[test]
 fn reported_default_survives_reopening() {
     open_window(Choice::ReportedDefault, true);
+}
+
+#[test]
+fn high_to_offered_default_sends_one_change() {
+    exercise(Choice::OfferedDefault);
 }

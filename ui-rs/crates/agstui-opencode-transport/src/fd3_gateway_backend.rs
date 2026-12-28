@@ -77,6 +77,10 @@ impl Fd3GatewayBackend {
         ];
         if name == "events_observe" {
             headers.push((
+                agentstudio_gateway_contract::observation_records::TURN_EVENTS_HEADER,
+                "1",
+            ));
+            headers.push((
                 agentstudio_gateway_contract::observation_records::WAITING_HEADER,
                 "1",
             ));

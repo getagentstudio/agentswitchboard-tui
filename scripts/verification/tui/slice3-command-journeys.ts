@@ -1,6 +1,7 @@
 // The Slice 3 command journeys, in the one order the daily fixture allows: script batches come
 // before any "Session compacted" notice, and archiving the primary session comes last.
 import assert from "node:assert/strict";
+import { hasNewPromptReceipt } from "./prompt-receipt.ts";
 import { buildMultipageFixture, searchNeedle, trimLabel } from "./native-tui-harness.ts";
 import {
   clipboardWrites,
@@ -52,9 +53,9 @@ function count(text: string, part: string): number {
 export async function driveCommandJourneys(driver: CommandDriver): Promise<void> {
   const badge = driver.split ? "[split]" : "[full]";
   const command = async (text: string): Promise<number> => {
-    const offset = driver.log().length;
     await driver.type(text);
     await driver.visible("composed-" + text.replace(/\W+/g, "-"), text);
+    const offset = driver.log().length;
     driver.send("Enter");
     return offset;
   };
@@ -146,7 +147,8 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
       (view) => !view.all.includes("Search sessions") && view.all.includes("reply #520"),
     );
     const offset = await command(prompt);
-    await driver.logged("prompt receipt", offset, /action=autoPrompt receipt=521\b/);
+    await driver.logged("prompt receipt", offset, /action=autoPrompt receipt=\d+\s*\n/);
+    assert(hasNewPromptReceipt(driver.log(), offset), "the prompt receipt did not advance");
     await publish();
     const view = await driver.capture(
       "14-core-transcript",

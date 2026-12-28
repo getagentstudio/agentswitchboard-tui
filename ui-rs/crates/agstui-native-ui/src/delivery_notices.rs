@@ -6,7 +6,8 @@ use std::sync::Arc;
 fn unmapped_status(message: &str) -> bool {
     let message = message.trim();
     let code = message
-        .strip_prefix("UnexpectedStatus: ")
+        .rsplit_once("UnexpectedStatus: ")
+        .map(|(_, code)| code)
         .unwrap_or(message);
     matches!(code.parse::<u16>(), Ok(400..=599))
         || message

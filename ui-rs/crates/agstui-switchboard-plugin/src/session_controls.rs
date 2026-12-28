@@ -59,14 +59,18 @@ fn enabled(active: &ActiveSession, name: &str) -> bool {
     }
 }
 
-fn update(host: &dyn Host, handle: &PluginHandle) {
-    let screen = handle.state().snapshot();
-    for (name, _) in COMMANDS {
-        host.set_enabled(
-            name,
-            screen.active.as_ref().is_some_and(|a| enabled(a, name)),
-        );
+type CommandStates = [bool; COMMANDS.len()];
+
+fn command_states(active: Option<&ActiveSession>) -> CommandStates {
+    COMMANDS.map(|(name, _)| active.is_some_and(|session| enabled(session, name)))
+}
+
+fn update(host: &dyn Host, handle: &PluginHandle) -> CommandStates {
+    let states = command_states(handle.state().snapshot().active.as_ref());
+    for ((name, _), available) in COMMANDS.into_iter().zip(states) {
+        host.set_enabled(name, available);
     }
+    states
 }
 
 fn preview(entry: &WaitingPromptSummary) -> String {
@@ -332,6 +336,10 @@ async fn choose_waiting(cx: &Cx, active: &mut ActiveSession) -> Option<&'static 
     }
 }
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
+    // A transport update can arrive during an unrelated paint. Expose
+    // queue controls only after the wake that enables their host commands.
+    let published = std::rc::Rc::new(std::cell::Cell::new([false; COMMANDS.len()]));
+    let visible = published.clone();
     let source = handle.clone();
     setup.slot(
         Placement::append("session.composer.top"),
@@ -344,6 +352,9 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             }) else {
                 return Render::Hide;
             };
+            if visible.get() != command_states(Some(&active)) {
+                return Render::Hide;
+            }
             bar(
                 &active,
                 if input.width == 0 {
@@ -491,9 +502,9 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             Handled::Pass
         }
     });
-    update(setup.host(), &handle);
+    published.set(update(setup.host(), &handle));
     setup.on_wake(move |host| {
-        update(host, &handle);
+        published.set(update(host, &handle));
         restore_pending_pull_backs(host, &handle);
     });
 }

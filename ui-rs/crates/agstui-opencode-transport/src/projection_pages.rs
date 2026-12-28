@@ -271,7 +271,13 @@ impl PageJob {
                     }
                     let response = a.unavailable_page(reason);
                     let lost = a.projection.observation_lost();
-                    transport.attached.send_replace(None);
+                    if codex_disconnected {
+                        transport.attached.send_replace(None);
+                    } else if can_follow && transport.attached.borrow().is_none() {
+                        transport
+                            .attached
+                            .send_replace(Some((open_id, target.clone())));
+                    }
                     drop(state);
                     if !lost && !codex_disconnected {
                         transport.apply_event(open_id, agentstudio_gateway_contract::observation_records::SessionObservation::Ended(

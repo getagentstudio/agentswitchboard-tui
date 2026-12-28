@@ -30,6 +30,11 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+pub struct ObservationOptions {
+    pub waiting_details: bool,
+    pub turn_events: bool,
+}
+
 pub struct GatewayToolCall {
     pub id: RequestId,
     pub tool_name: String,
@@ -127,6 +132,25 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
         directory: bool,
         waiting_details: bool,
     ) -> GatewayCallOutcome {
+        self.dispatch_with_observation_options(
+            call,
+            cancellation,
+            directory,
+            ObservationOptions {
+                waiting_details,
+                turn_events: false,
+            },
+        )
+        .await
+    }
+
+    pub async fn dispatch_with_observation_options(
+        &self,
+        call: GatewayToolCall,
+        cancellation: CancellationToken,
+        directory: bool,
+        options: ObservationOptions,
+    ) -> GatewayCallOutcome {
         let cancel_on_drop = cancellation.clone().drop_guard();
         let GatewayToolCall {
             id,
@@ -178,7 +202,8 @@ impl<Source: SessionSource + 'static> GatewayService<Source> {
                     return encode_source_error(id, SessionSourceError::Unavailable);
                 };
                 let limits = ObservationLimits {
-                    waiting_details,
+                    waiting_details: options.waiting_details,
+                    turn_events: options.turn_events,
                     max_events: arguments.max_events,
                     max_bytes: arguments.max_bytes,
                 };

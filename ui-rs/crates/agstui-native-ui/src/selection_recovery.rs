@@ -28,8 +28,7 @@ pub(super) fn restore_refused(
     Some(reason.into())
 }
 
-// The Router has no operation for clearing an explicit effort. Retain the
-// reported value when the editor's default variant is picked for this model.
+// Restore an explicit effort only when the selected model cannot clear it.
 pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Disposer {
     let weak = tui.weak();
     tui.local.subscribe(move || {
@@ -42,7 +41,7 @@ pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Di
         let Some(selected) = tui.local.selection() else {
             return;
         };
-        if selected.variant.is_some() {
+        if selected.variant.is_some() || tui.local.variants().iter().any(|v|v=="default") {
             return;
         }
         if let Some(model) = transport

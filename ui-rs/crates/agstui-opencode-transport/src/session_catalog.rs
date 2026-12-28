@@ -74,7 +74,7 @@ impl SwitchboardTransport {
             };
             (
                 target.clone(),
-                (state.selection.current.is_none() && state.selection.reachable_codex(target))
+                (state.selection.current.is_none() && state.selection.listed_codex(target))
                     .then(|| state.selection.codex_probe.clone()),
             )
         };
@@ -89,7 +89,7 @@ impl SwitchboardTransport {
             let screen = self.lock();
             if let Some(a) = screen.attachment.as_ref()
                 && a.target.session_id == id
-                && screen.selection.reachable_codex(&a.target)
+                && screen.selection.listed_codex(&a.target)
                 && screen.selection.send_block(&a.target).is_none()
                 && screen.relay_lost.is_none()
                 && a.projection.as_of().is_some()

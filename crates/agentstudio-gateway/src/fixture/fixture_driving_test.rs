@@ -396,6 +396,16 @@ async fn live_submitted_user_item_matches_its_saved_page_before_the_running_sign
         .unwrap();
     assert!(matches!(
         stream.next().await,
+        Some(SessionObservation::History {
+            record: agentstudio_gateway_contract::observation_records::OrderedRecord {
+                event: TranscriptEvent::TurnBaseline { open_turn_id: None },
+                ..
+            },
+            ..
+        })
+    ));
+    assert!(matches!(
+        stream.next().await,
         Some(SessionObservation::SnapshotEnd(_))
     ));
     submit(
@@ -515,4 +525,48 @@ async fn expired_return_preserves_text_and_marks_only_the_attachment_expired() {
     assert_eq!(parts[0], json!({"kind":"text","text":"describe"}));
     assert_eq!(parts[1]["expiresAtMs"], 0);
     assert_eq!(parts[1]["attachmentId"], id);
+}
+
+#[tokio::test]
+async fn approval_hints_advance_the_receipt_but_do_not_overtake_the_scripted_reply() {
+    let source = Arc::new(FixtureSessionSource::from_records(
+        1,
+        vec![super::super::record(
+            520,
+            "previous",
+            agentstudio_gateway_contract::observation_records::TranscriptItemKind::UserMessage,
+            "previous",
+        )],
+    ));
+    for _ in 0..3 {
+        source.approvals_changed(&fixture_target()).unwrap();
+    }
+    let receipt = source
+        .drive(DrivingCall::Submit {
+            target: fixture_target(),
+            request: request(
+                1,
+                json!({"kind":"autoPrompt","parts":[{"kind":"text","text":"new prompt"}]}),
+            ),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        receipt.outcome,
+        agentstudio_gateway_contract::session_command_wire::SessionCommandOutcome::OnRecord {
+            receipt: 524
+        }
+    ));
+    let reply = json!({"id":"reply","order":"522","firstSeenAtMs":12,"body":{"kind":"assistant","group":{"id":"g","order":"522"},"body":{"kind":"message","text":{"text":"scripted","cut":false}}}});
+    source
+        .append_session_item(1, serde_json::value::to_raw_value(&reply).unwrap())
+        .unwrap();
+    let (cut, history) = source.snapshot().unwrap();
+    let page = super::super::items_as_of(&history, cut.sequence);
+    assert_eq!(
+        page.iter().map(|s| s.view.order).collect::<Vec<_>>(),
+        [520, 521, 522]
+    );
+    assert!(page[1].item.as_str().contains("new prompt"));
+    assert!(page[2].item.as_str().contains("scripted"));
 }

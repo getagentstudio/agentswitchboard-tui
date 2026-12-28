@@ -368,3 +368,80 @@ async fn waiting_details_are_opt_in_for_history_live_and_both_result_encodings()
         }
     }
 }
+
+#[tokio::test]
+async fn legacy_watch_keeps_its_last_item_cursor_and_never_decodes_new_kinds() {
+    use serde_json::{Value, json};
+    for (headers, extended) in [
+        ("", false),
+        ("agentstudio-waiting-details: 1\r\n", false),
+        ("agentstudio-turn-events: 1\r\n", true),
+    ] {
+        let at = |sequence| Cursor { epoch: 1, sequence };
+        let response = run_source_with_headers(
+            vec![
+                SessionObservation::History {
+                    cursor: at(1),
+                    record: record(1, "first".into()),
+                },
+                SessionObservation::History {
+                    cursor: at(2),
+                    record: OrderedRecord {
+                        sequence: 2,
+                        event: TranscriptEvent::TurnBaseline {
+                            open_turn_id: Some("external".into()),
+                        },
+                    },
+                },
+                SessionObservation::SnapshotEnd(at(2)),
+                SessionObservation::Live {
+                    cursor: at(3),
+                    record: OrderedRecord {
+                        sequence: 3,
+                        event: TranscriptEvent::ApprovalsChanged,
+                    },
+                },
+                SessionObservation::Live {
+                    cursor: at(4),
+                    record: record(4, "second".into()),
+                },
+                SessionObservation::Result {
+                    epoch: 1,
+                    reason: ResultReason::DeadlineReached,
+                    records: vec![],
+                },
+            ],
+            headers,
+        )
+        .await;
+        let data = response
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|text| serde_json::from_str::<Value>(text).unwrap())
+            .collect::<Vec<_>>();
+        let cut = if extended { 2 } else { 1 };
+        assert_eq!(data[cut]["cursor"]["sequence"], cut.to_string());
+        let last = data.last().unwrap();
+        let replay = &last["result"]["structuredContent"];
+        assert_eq!(
+            replay,
+            &serde_json::from_str::<Value>(last["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap()
+        );
+        let records = data
+            .iter()
+            .filter_map(|v| v.get("record"))
+            .collect::<Vec<_>>();
+        assert_eq!(replay["events"], json!(records));
+        assert_eq!(records.len(), if extended { 4 } else { 2 });
+        if extended {
+            assert_eq!(
+                records[1]["event"],
+                json!({"kind":"turnBaseline","openTurnId":"external"})
+            );
+            assert_eq!(records[2]["event"]["kind"], "approvalsChanged");
+        } else {
+            assert!(!response.contains("turnBaseline") && !response.contains("approvalsChanged"));
+        }
+    }
+}

@@ -2,6 +2,7 @@
 // Run the signed native UI through a fixture relay on one real PTY. All observations
 // come from current terminal cells, the private gateway log or the tracked processes.
 import assert from "node:assert/strict";
+import { hasNewPromptReceipt } from "./prompt-receipt.ts";
 import { chromePath, usage } from "./native-journey-options.ts";
 import { driveSessionActions } from "./session-action-journeys.ts";
 import {
@@ -245,15 +246,15 @@ class NativeJourney {
   }
 
   async submitPrompt(): Promise<void> {
-    const offset = this.gatewayLog().length;
     this.send("-l", prompt);
     await this.visible("composed", prompt);
+    const offset = this.gatewayLog().length;
     this.send("Enter");
     await this.observe(
       "submitted",
       (frame: string): boolean =>
         frame.includes(prompt) &&
-        /fixture-command .*action=autoPrompt receipt=521\b/.test(this.gatewayLog().slice(offset)),
+        hasNewPromptReceipt(this.gatewayLog(), offset),
     );
     // drive_fixture records only a user message. The assistant comes from the scripted batch.
     await this.publish(scripted, "scripted");

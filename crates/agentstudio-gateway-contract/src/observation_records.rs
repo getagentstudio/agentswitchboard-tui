@@ -7,6 +7,9 @@ use crate::closed_kind::deserialize_closed_kind;
 /// Opts an observation stream into extended waiting states and reasons.
 pub const WAITING_HEADER: &str = "agentstudio-waiting-details";
 
+/// Readers opting in understand turn baselines and approval hints.
+pub const TURN_EVENTS_HEADER: &str = "agentstudio-turn-events";
+
 #[derive(Debug)]
 pub struct RawRouterItem(Box<RawValue>);
 
