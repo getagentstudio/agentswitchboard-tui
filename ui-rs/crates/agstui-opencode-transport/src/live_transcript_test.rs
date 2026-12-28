@@ -310,6 +310,7 @@ fn system_rows_hide_only_startup_noise_and_describe_visible_text() {
     let row = |item| {
         crate::transcript_rows::message_row(
             &ProjectedMessage {
+                turn_id: None,
                 identity: MessageIdentity::Item {
                     scope: HistoryScope::SavedHistory("h".into()),
                     item_id: "i".into(),

@@ -13,6 +13,28 @@ const NOV_2023_MS: u64 = 1_700_000_000_001;
 
 #[test]
 fn a_live_answer_is_timed_from_its_saved_prompt() {
+    check_footer(None, "Claude · Claude Code · 7.0s");
+}
+
+#[test]
+fn only_the_watched_answer_names_the_model_at_its_start() {
+    let caps = serde_json::from_value(json!({
+        "agentProgram":"claude","state":"loaded","workingDirectory":"/demo",
+        "current":{"model":"haiku","effort":"default"},
+        "models":[{"id":"haiku","name":"Haiku 5.5","efforts":["default","low"]}],
+        "modes":[],"skills":[],"commands":[],
+        "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
+        "can":{"changeSettings":{"yes":true},"attach":{"no":"agentCannot"},
+               "findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}
+    }))
+    .unwrap();
+    check_footer(Some(Ok(caps)), "Claude · Haiku 5.5 · 7.0s");
+}
+
+fn check_footer(
+    capabilities: Option<agstui_driving_core::CapabilitiesResult>,
+    expected: &'static str,
+) {
     let clock = Arc::new(ManualLinkClock::new());
     clock.advance(Duration::from_millis(OPENED_MS));
     let release = Arc::new(tokio::sync::Notify::new());
@@ -24,7 +46,10 @@ fn a_live_answer_is_timed_from_its_saved_prompt() {
         turn_id: "t".into(),
         input_id: "m4".into(),
     };
+    let mut reply = answer(5, OPENED_MS + 7_000, "new answer");
+    reply["items"][0]["turn"] = "t".into();
     let gateway = ScriptedGateway {
+        capabilities,
         page: vec![
             prompt(1, NOV_2023_MS, "old question"),
             answer(2, NOV_2023_MS + 4_000, "old answer"),
@@ -34,7 +59,7 @@ fn a_live_answer_is_timed_from_its_saved_prompt() {
         ],
         live: vec![
             live(1, started),
-            live_item(2, &answer(5, OPENED_MS + 7_000, "new answer")),
+            live_item(2, &reply),
             live_item(3,&item(6, OPENED_MS+8_000, json!({"kind":"session","body":{"kind":"other","sourceKind":"usage","text":r#"{"used":26345,"size":1000000}"#}}))),
             live(
                 4,
@@ -55,13 +80,11 @@ fn a_live_answer_is_timed_from_its_saved_prompt() {
             stepped.advance(Duration::from_secs(7));
             release.notify_one();
         }
-        text.contains("new answer") && text.contains("Claude · ") && text.contains("7.0s")
+        text.contains("new answer") && text.contains(expected)
     });
     // The unreported prompt time shows when the attachment opened, so the answer took 7s.
     assert!(
-        screen
-            .lines()
-            .any(|line| line.contains("Claude ·") && line.contains("7.0s")),
+        screen.lines().any(|line| line.contains(expected)),
         "{screen}"
     );
     assert!(

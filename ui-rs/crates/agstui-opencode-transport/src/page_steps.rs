@@ -184,7 +184,7 @@ impl Attachment {
             .as_ref()
             .map_or(&self.projection, |first| &first.messages);
         let rows_of = |range: std::ops::Range<usize>| {
-            window_rows(window, self.agent_name, self.opened_at_ms, |index, _| {
+            window_rows(window, &self.labels, self.opened_at_ms, |index, _| {
                 range.contains(&index)
             })
         };

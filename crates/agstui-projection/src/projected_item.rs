@@ -41,6 +41,8 @@ pub enum MessageIdentity {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProjectedMessage {
     pub identity: MessageIdentity,
+    /// The reported turn, when the non-usage items agree.
+    pub turn_id: Option<String>,
     /// Stable display key formatted canonically from `identity` (e.g. `saved:<h>:item:<id>`
     /// or `saved:<h>:group:<id>`).
     pub stable_id: String,

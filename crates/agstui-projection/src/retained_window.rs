@@ -77,6 +77,7 @@ impl RetainedWindow {
             let mut message = ProjectedMessage {
                 identity,
                 stable_id,
+                turn_id: first.turn_id.clone(),
                 position,
                 estimated_bytes: 0,
                 seen_at_ms: None,
@@ -103,6 +104,9 @@ impl RetainedWindow {
                 }
                 message.estimated_bytes += decoded.place.bytes;
                 if !decoded.usage {
+                    if message.turn_id != decoded.turn_id {
+                        message.turn_id = None;
+                    }
                     SeenSpan::include(&mut message.seen_at_ms, decoded.first_seen_at_ms);
                 }
                 message.items.push(decoded.item);
@@ -231,6 +235,9 @@ impl RetainedWindow {
             if size > limits.max_retained_bytes() {
                 return Ok(LiveChange::TooLarge);
             }
+            if !decoded.usage && message.turn_id != decoded.turn_id {
+                message.turn_id = None;
+            }
             if let Some(old) = message.items.iter_mut().find(|i| i.item_id() == item_id) {
                 *old = decoded.item;
             } else {
@@ -262,6 +269,7 @@ impl RetainedWindow {
             self.messages.push(ProjectedMessage {
                 identity,
                 stable_id: stable_id.clone(),
+                turn_id: decoded.turn_id,
                 position,
                 estimated_bytes: decoded.place.bytes,
                 seen_at_ms: decoded_seen.map(|at| SeenSpan {

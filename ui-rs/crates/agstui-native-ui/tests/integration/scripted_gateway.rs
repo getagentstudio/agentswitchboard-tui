@@ -75,6 +75,7 @@ pub fn live(sequence: u64, event: TranscriptEvent) -> SessionObservation {
 
 pub struct ScriptedGateway {
     pub page: Vec<Value>,
+    pub capabilities: Option<agstui_driving_core::CapabilitiesResult>,
     /// Sent after the snapshot once `release` is notified.
     pub live: Mutex<Vec<SessionObservation>>,
     pub release: Arc<tokio::sync::Notify>,
@@ -188,7 +189,10 @@ impl GatewayBackendPort for ScriptedGateway {
         &self,
         _: SessionCapabilitiesArguments,
     ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
-        unavailable()
+        match self.capabilities.clone() {
+            Some(caps) => Box::pin(async move { Ok(caps) }),
+            None => unavailable(),
+        }
     }
 }
 
@@ -197,9 +201,18 @@ impl GatewayBackendPort for ScriptedGateway {
 pub fn run_headless(
     gateway: ScriptedGateway,
     clock: Arc<ManualLinkClock>,
+    step: impl FnMut(&str) -> bool + 'static,
+) -> String {
+    run_at_size(gateway, clock, Default::default(), step)
+}
+
+pub fn run_at_size(
+    gateway: ScriptedGateway,
+    clock: Arc<ManualLinkClock>,
+    options: opentui::app::HeadlessOptions,
     mut step: impl FnMut(&str) -> bool + 'static,
 ) -> String {
-    let app = App::headless(Default::default()).unwrap();
+    let app = App::headless(options).unwrap();
     let runtime = app.runtime();
     let transport = Arc::new(
         SwitchboardTransport::new(

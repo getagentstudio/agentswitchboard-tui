@@ -4,13 +4,7 @@ use crate::{
     execution_record::ExecutionSignal,
     transcript_rows::message_row,
 };
-use adapter_api::{
-    generated::{
-        SessionMessageAssistantFinish, SessionStepEndedData, SessionTextEndedData,
-        SessionTextStartedData, TokenUsageInfo,
-    },
-    transport::Response,
-};
+use adapter_api::transport::Response;
 use agentstudio_gateway_contract::{
     observation_records::{Cursor, EndReason, SessionObservation as Event, TranscriptEvent},
     session_contract::SessionRef,
@@ -238,7 +232,8 @@ impl SwitchboardTransport {
         if state.generation != generation {
             return Ok(());
         }
-        let Some(a) = state.attachment.as_mut() else {
+        let screen = &mut *state;
+        let Some(a) = screen.attachment.as_mut() else {
             return Ok(());
         };
         if matches!(observation, Event::Ended(EndReason::Lost)) {
@@ -306,6 +301,15 @@ impl SwitchboardTransport {
             && projection.running_turn_id().is_some()
             && previous_turn.as_deref() != projection.running_turn_id()
         {
+            if let Some(turn) = projection.running_turn_id() {
+                let caps = screen
+                    .selection
+                    .current
+                    .as_ref()
+                    .filter(|(target, _)| target == &a.target)
+                    .map(|(_, caps)| caps);
+                a.labels.observe_start(turn, caps);
+            }
             Some(a.target.clone())
         } else {
             None
@@ -326,7 +330,7 @@ impl SwitchboardTransport {
         {
             self.emit_message_change(
                 id,
-                a.agent_name,
+                &a.labels,
                 &change.message,
                 Some(&change.previous),
                 false,
@@ -369,7 +373,7 @@ impl SwitchboardTransport {
                     let streaming = a.started_live_messages.remove(&message_stable_id);
                     self.emit_message_change(
                         id,
-                        a.agent_name,
+                        &a.labels,
                         message,
                         previous,
                         streaming,
@@ -398,7 +402,7 @@ impl SwitchboardTransport {
                             if matches!(row.identity, MessageIdentity::AssistantGroup { .. })
                                 && a.started_live_messages.insert(message.clone())
                             {
-                                self.start_step(id, message, a.agent_name);
+                                self.start_step(id, row, &a.labels);
                                 if let LivePart::Text { ordinal } = place {
                                     self.start_text(id, message, ordinal);
                                 }
@@ -459,128 +463,6 @@ impl SwitchboardTransport {
             self.notify_change();
         }
         Ok(())
-    }
-
-    fn start_step(&self, session: &str, id: &str, agent: &str) {
-        self.emit(
-            "session.step.started",
-            json!({
-                "sessionID":session, "assistantMessageID":id,
-                "agent":agent,"model":crate::transcript_rows::unreported_model(),
-                "started":self.clock.now_unix_ms()
-            }),
-        );
-    }
-
-    fn start_text(&self, session: &str, id: &str, ordinal: i64) {
-        self.emit(
-            "session.text.started",
-            json!(SessionTextStartedData {
-                session_id: session.into(),
-                assistant_message_id: id.into(),
-                ordinal,
-            }),
-        );
-    }
-
-    /// OpenCode writes a finished text to the answer's last text part.
-    fn finish_last_text(&self, session: &str, id: &str, content: &[Value], started: bool) {
-        let texts = content
-            .iter()
-            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|part| part.get("text").and_then(Value::as_str));
-        let Some((ordinal, text)) = (0..).zip(texts).last() else {
-            return;
-        };
-        if !started {
-            self.start_text(session, id, ordinal);
-        }
-        self.emit(
-            "session.text.ended",
-            json!(SessionTextEndedData {
-                session_id: session.into(),
-                assistant_message_id: id.into(),
-                ordinal,
-                text: text.to_owned(),
-                native: None,
-            }),
-        );
-    }
-
-    fn finish_step(&self, session: &str, id: &str) {
-        self.emit(
-            "session.step.ended",
-            json!(SessionStepEndedData {
-                session_id: session.into(),
-                assistant_message_id: id.into(),
-                finish: SessionMessageAssistantFinish::Stop,
-                raw_finish: None,
-                native: None,
-                cost: 0.0,
-                tokens: TokenUsageInfo::default(),
-                snapshot: None,
-                files: None,
-            }),
-        );
-    }
-
-    pub(crate) fn emit_message_change(
-        &self,
-        session: &str,
-        agent: &str,
-        message: &ProjectedMessage,
-        previous: Option<&Value>,
-        streaming: bool,
-        fallback_ms: u64,
-    ) {
-        let Some(row) = message_row(message, fallback_ms) else {
-            return;
-        };
-        if !streaming && previous == Some(&row) {
-            return;
-        }
-        let id = &message.stable_id;
-        if let Some(content) = row.get("content").and_then(Value::as_array) {
-            if !streaming && previous.is_none() {
-                self.start_step(session, id, agent);
-            }
-            self.finish_last_text(session, id, content, streaming);
-            self.finish_step(session, id);
-            self.emit(
-                "session.message.content.updated",
-                json!({
-                    "sessionID":session,"messageID":id,"content":content
-                }),
-            );
-        } else if previous.is_none() && row.get("type").and_then(Value::as_str) == Some("system") {
-            // An inbox synthetic item can carry the saved notice ID across a reload.
-            self.emit("session.inbox.enqueued",json!({
-                "sessionID":session,"inboxID":id,
-                "item":{"type":"synthetic","delivery":"steer","payload":{"text":row.get("text"),"description":row.get("description")}}
-            }));
-            self.emit(
-                "session.inbox.delivered",
-                json!({"sessionID":session,"inboxID":id}),
-            );
-        } else if previous.is_none() && row.get("type").and_then(Value::as_str) == Some("user") {
-            // OpenCode moves a delivered prompt to the tail. Only new prompts belong there.
-            self.emit(
-                "session.inbox.enqueued",
-                json!({
-                    "sessionID":session, "inboxID":id,
-                    "item":{"type":"user","delivery":"steer","payload":{"text":row.get("text")}}
-                }),
-            );
-            self.emit(
-                "session.inbox.delivered",
-                json!({"sessionID":session,"inboxID":id}),
-            );
-        } else {
-            self.emit(
-                "switchboard.transcript.updated",
-                json!({"sessionID":session,"message":row}),
-            );
-        }
     }
 }
 

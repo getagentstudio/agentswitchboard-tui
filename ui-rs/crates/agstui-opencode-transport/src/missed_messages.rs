@@ -55,7 +55,7 @@ impl ShownMessages {
             let opened_at_ms = attachment.opened_at_ms;
             transport.emit_message_change(
                 session,
-                attachment.agent_name,
+                &attachment.labels,
                 message,
                 previous,
                 streaming,

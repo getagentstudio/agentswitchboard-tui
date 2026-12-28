@@ -14,20 +14,10 @@ pub(super) struct DailySession {
 
 #[cfg(any(test, feature = "fixture-gateway"))]
 impl DailySession {
-    pub(super) fn end_turn(
-        &mut self,
-        source: &FixtureSessionSource,
-    ) -> Result<(), SessionSourceError> {
-        if let Some(turn_id) = self.turn.take() {
-            source.append_event(
-                1,
-                TranscriptEvent::TurnActivity {
-                    turn_id,
-                    activity: TurnActivity::Ended,
-                },
-            )?;
-        }
-        Ok(())
+    // Closing the fixture changes its own command admission. The Router
+    // does not publish an ended prompt receipt to followers.
+    pub(super) fn end_turn(&mut self) {
+        self.turn = None;
     }
 }
 
@@ -181,14 +171,7 @@ impl FixtureSessionSource {
             .is_empty()
         {
             return Ok(false);
-        } else if let Some(turn_id) = session.turn.take() {
-            self.append_event(
-                1,
-                TranscriptEvent::TurnActivity {
-                    turn_id,
-                    activity: TurnActivity::Ended,
-                },
-            )?;
+        } else if session.turn.is_some() {
             let next = "01900000-0000-7000-8000-000000000099";
             session.turn = Some(next.into());
             self.append_event(
@@ -217,13 +200,7 @@ impl FixtureSessionSource {
             return self.refuse_fixture("turnChanged");
         }
         let turn_id = session.turn.take().ok_or(SessionSourceError::Unavailable)?;
-        let cursor = self.append_event(
-            1,
-            TranscriptEvent::TurnActivity {
-                turn_id: turn_id.clone(),
-                activity: TurnActivity::Ended,
-            },
-        )?;
+        let cursor = self.append_event(1, TranscriptEvent::ReceiptStep)?;
         session.pause = Some(QueuePauseReason::UserInterrupt);
         drop(daily);
         self.publish_queue()?;

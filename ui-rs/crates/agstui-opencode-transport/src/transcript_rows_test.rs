@@ -21,6 +21,7 @@ fn text(value: &str) -> ProjectedBoundedText {
 fn message(order: u64, seen: Option<(u64, u64)>, item: ProjectedItem) -> ProjectedMessage {
     let item_id = item.item_id().to_owned();
     ProjectedMessage {
+        turn_id: None,
         stable_id: format!("saved:h:item:{item_id}"),
         identity: MessageIdentity::Item {
             scope: HistoryScope::SavedHistory("h".into()),
@@ -98,7 +99,13 @@ fn every_saved_turn_ends_with_a_marker_before_the_next_prompt() {
         prompt(3, Some(0)),
         answer(4, Some((OPENED_MS + 3_000, OPENED_MS + 4_000))),
     ];
-    let running = transcript_rows(&window, OPENED_MS, false, |_, _| true);
+    let running = transcript_rows(
+        &window,
+        &crate::answer_labels::AnswerLabels::new("Claude"),
+        OPENED_MS,
+        false,
+        |_, _| true,
+    );
     assert_eq!(
         ids(&running),
         [
@@ -114,7 +121,13 @@ fn every_saved_turn_ends_with_a_marker_before_the_next_prompt() {
     assert_eq!(marker["time"]["created"], NOV_2023_MS + 20);
     // The live turn's prompt takes the attachment time, so its answer lasts seconds.
     assert_eq!(running[1]["time"]["created"], OPENED_MS);
-    let settled = transcript_rows(&window, OPENED_MS, true, |_, _| true);
+    let settled = transcript_rows(
+        &window,
+        &crate::answer_labels::AnswerLabels::new("Claude"),
+        OPENED_MS,
+        true,
+        |_, _| true,
+    );
     assert_eq!(ids(&settled)[0], "saved:h:item:a4:idle");
     let messages = decoded(settled);
     assert!(matches!(messages[2], SessionMessageInfo::Idle(_)));
@@ -129,12 +142,24 @@ fn a_marker_reaches_every_page_that_holds_either_side_of_its_turn_end() {
         prompt(3, Some(OPENED_MS)),
         answer(4, Some((OPENED_MS, OPENED_MS))),
     ];
-    let older = transcript_rows(&window, OPENED_MS, true, |_, m| m.position.0 < 3);
+    let older = transcript_rows(
+        &window,
+        &crate::answer_labels::AnswerLabels::new("Claude"),
+        OPENED_MS,
+        true,
+        |_, m| m.position.0 < 3,
+    );
     assert_eq!(
         ids(&older),
         ["saved:h:item:a2:idle", "saved:h:item:a2", "saved:h:item:u1"]
     );
-    let newer = transcript_rows(&window, OPENED_MS, true, |_, m| m.position.0 >= 3);
+    let newer = transcript_rows(
+        &window,
+        &crate::answer_labels::AnswerLabels::new("Claude"),
+        OPENED_MS,
+        true,
+        |_, m| m.position.0 >= 3,
+    );
     assert_eq!(
         ids(&newer),
         [

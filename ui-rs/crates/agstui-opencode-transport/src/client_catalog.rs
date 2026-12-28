@@ -397,7 +397,7 @@ impl SwitchboardTransport {
             };
         screen.selection.folder = capabilities.working_directory.clone();
         if let Some(attachment) = screen.attachment.as_mut().filter(|a| a.target == target) {
-            attachment.agent_name = program(capabilities.agent_program).1;
+            attachment.labels.agent = program(capabilities.agent_program).1;
         }
         screen.selection.current = Some((target, *capabilities));
         drop(screen);
@@ -419,6 +419,11 @@ impl SwitchboardTransport {
             let screen = self.lock();
             if let Some(target) = &screen.focused {
                 let mut lists = Lists::default();
+                let labels = screen
+                    .attachment
+                    .as_ref()
+                    .filter(|a| &a.target == target)
+                    .map(|a| &a.labels);
                 let Some((_, caps)) = screen
                     .selection
                     .current
@@ -435,9 +440,15 @@ impl SwitchboardTransport {
                     if let Some(provider) = lists.providers.first_mut() {
                         provider["name"] = "".into();
                     }
+                    if path == "model" {
+                        lists.add_history(agent, labels);
+                    }
                     return lists.response(path, directory);
                 };
                 lists.add(caps.agent_program, &caps.modes, &caps.models, &caps.current);
+                if path == "model" {
+                    lists.add_history(caps.agent_program, labels);
+                }
                 lists.skills=caps.skills.iter().map(|s|json!({"id":s.name,"name":s.name,"description":s.description,"path":format!("/{}",s.name),"content":""})).collect();
                 lists.commands = caps
                     .commands

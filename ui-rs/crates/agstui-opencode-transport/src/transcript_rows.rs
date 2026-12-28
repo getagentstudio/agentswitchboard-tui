@@ -27,17 +27,9 @@ fn shown_time(reported: Option<u64>, fallback_ms: u64) -> u64 {
     }
 }
 
-// ProjectedMessage has no per-turn model. OpenCode requires a reference,
-// so resolve this one to an empty label, never to today's model.
+// OpenCode resolves this disabled reference to the program name.
 pub(crate) fn unreported_model() -> Value {
     json!({"id":"unreported","providerID":"switchboard"})
-}
-pub(crate) fn label_answer(row: &mut Value, agent: &str) {
-    if row.get("type").and_then(Value::as_str) == Some("assistant")
-        && let Some(fields) = row.as_object_mut()
-    {
-        fields.insert("agent".into(), agent.into());
-    }
 }
 
 pub(crate) fn message_row(message: &ProjectedMessage, fallback_ms: u64) -> Option<Value> {
@@ -115,6 +107,7 @@ fn turn_end_marker(answer: &Value) -> Value {
 /// newest edge with no running turn.
 pub(crate) fn transcript_rows(
     window: &[ProjectedMessage],
+    labels: &crate::answer_labels::AnswerLabels,
     fallback_ms: u64,
     settled: bool,
     keep: impl Fn(usize, &ProjectedMessage) -> bool,
@@ -122,9 +115,10 @@ pub(crate) fn transcript_rows(
     let mut rows = Vec::new();
     let mut open_answer: Option<(Value, bool)> = None;
     for (index, message) in window.iter().enumerate() {
-        let Some(row) = message_row(message, fallback_ms) else {
+        let Some(mut row) = message_row(message, fallback_ms) else {
             continue;
         };
+        labels.label(&mut row, message);
         let kept = keep(index, message);
         match row.get("type").and_then(Value::as_str) {
             Some("user") => {

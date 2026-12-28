@@ -212,4 +212,4 @@ impl SwitchboardTransport {
 
 #[cfg(test)]
 #[path = "session_settings_test.rs"]
-mod tests;
+pub(crate) mod tests;

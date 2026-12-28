@@ -28,8 +28,8 @@ pub(crate) struct CallTime {
     pub completed: f64,
 }
 
-/// OpenCode's name for a tool it has no view for, when the agent's own name can't be used.
-const UNNAMED_TOOL: &str = "tool";
+/// Generic label when the agent gives no usable name.
+const UNNAMED_TOOL: &str = "Agent action";
 const NO_OUTPUT: &str = "no output reported";
 
 type Fields = Vec<(String, Value)>;
@@ -86,7 +86,26 @@ pub(crate) fn tool_parts(call: &ProjectedToolCall, time: CallTime) -> Vec<Part> 
                 .and_then(|title| cut_note("The title", title)),
         );
     }
-    let state = part_state(&call.state, drawn.input, drawn.metadata);
+    // The store fixes a tool's view on first sight. The typed execute
+    // call uses the shell's running line for its label until the command
+    // arrives. This is display input only, never a command submission.
+    let waiting_shell = matches!(call.state, State::Pending | State::Running { .. })
+        && matches!(call.action, Action::NotReported | Action::Other { .. })
+        && call.kind == agstui_projection::ToolKind::Execute
+        && call
+            .source_name
+            .as_ref()
+            .is_some_and(|name| name.text.as_str() == "Bash")
+        && drawn.input.is_empty();
+    let state = if waiting_shell {
+        let label = std::mem::replace(&mut drawn.name, "shell".into());
+        PartState::Running(SessionMessageToolStateRunning {
+            input: [field("command", label)].into_iter().collect(),
+            ..Default::default()
+        })
+    } else {
+        part_state(&call.state, drawn.input, drawn.metadata)
+    };
     let part = tool_part(&call.item_id, drawn.name, state, time);
     title
         .map(text_part)
@@ -103,7 +122,7 @@ fn title_line(call: &ProjectedToolCall, shown: &[String]) -> Option<String> {
     let repeated = shown
         .iter()
         .any(|words| !words.is_empty() && (bare.contains(words) || words.contains(&bare)));
-    (!bare.is_empty() && !repeated).then(|| title.to_owned())
+    (!bare.is_empty() && !bare.eq_ignore_ascii_case("tool") && !repeated).then(|| title.to_owned())
 }
 
 fn drawn_call(call: &ProjectedToolCall) -> Call {
@@ -230,7 +249,39 @@ fn named_call(call: &ProjectedToolCall, mut input: Fields) -> Call {
         .map(|name| name.text.as_str().split_whitespace().collect::<Vec<_>>())
         .map(|words| words.join(" "))
         .unwrap_or_default();
-    let mut drawn = if name.is_empty() {
+    let active = matches!(call.state, State::Pending | State::Running { .. });
+    let title = call
+        .title
+        .as_ref()
+        .map_or("", |title| title.text.as_str().trim());
+    let mut drawn = if active {
+        // Streaming parts expose only their name. Keep the call generic even
+        // when the source uses the name of an OpenCode built-in.
+        let mut label = if name.eq_ignore_ascii_case("tool") {
+            String::new()
+        } else {
+            name.clone()
+        };
+        if !title.is_empty() && title != label && !title.eq_ignore_ascii_case("tool") {
+            if !label.is_empty() {
+                label.push_str(" · ");
+            }
+            label.push_str(&title.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        if label.is_empty() {
+            label.push_str(UNNAMED_TOOL);
+        } else if ToolKind::of_ignore_ascii_case(&label) != ToolKind::Other {
+            label.insert_str(0, "Using ");
+        }
+        let mut drawn = Call::new(&label, input);
+        drawn.shown.push(title.replace('`', ""));
+        drawn.notes.extend(
+            call.title
+                .as_ref()
+                .and_then(|title| cut_note("The title", title)),
+        );
+        drawn
+    } else if name.is_empty() || name.eq_ignore_ascii_case("tool") {
         Call::new(UNNAMED_TOOL, input)
     } else if ToolKind::of_ignore_ascii_case(&name) == ToolKind::Other {
         Call::new(&name, input)
@@ -390,6 +441,7 @@ fn part_state(state: &State, input: Fields, mut metadata: Fields) -> PartState {
                     content.extend(exit.map(text_content));
                     message
                 }
+                None if !content.is_empty() && exit.is_none() => "Failed".into(),
                 None => exit.unwrap_or_else(|| "Failed; no reason reported".to_owned()),
             };
             refused("tool.execution", message, content, metadata)

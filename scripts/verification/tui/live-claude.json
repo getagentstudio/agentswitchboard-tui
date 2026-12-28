@@ -1,0 +1,484 @@
+{
+  "turns": [
+    {
+      "sequence": 25,
+      "item": {
+        "id": "item-25",
+        "turn": "turn-0",
+        "order": "25",
+        "firstSeenAtMs": 1798422971372,
+        "body": {
+          "kind": "user",
+          "body": {
+            "kind": "message",
+            "text": {
+              "text": "Run this exact bash command using the Bash tool.",
+              "cut": false
+            },
+            "sender": "reader",
+            "displayAlias": "Reader"
+          }
+        }
+      }
+    },
+    {
+      "sequence": 26,
+      "item": {
+        "id": "item-26",
+        "turn": "turn-0",
+        "order": "26",
+        "firstSeenAtMs": 1798422971924,
+        "body": {
+          "kind": "session",
+          "body": {
+            "kind": "other",
+            "sourceKind": "usage",
+            "text": "{\"used\":22035,\"size\":1000000}"
+          }
+        }
+      }
+    },
+    {
+      "sequence": 28,
+      "item": {
+        "id": "item-28",
+        "turn": "turn-0",
+        "order": "28",
+        "firstSeenAtMs": 1798422971931,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-27",
+            "order": "27"
+          },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": {
+                "text": "Bash",
+                "cut": false
+              },
+              "kind": "execute",
+              "title": {
+                "text": "Terminal",
+                "cut": false
+              },
+              "action": {
+                "kind": "other",
+                "input": {
+                  "kind": "value",
+                  "value": {}
+                }
+              },
+              "state": {
+                "kind": "pending"
+              },
+              "locations": []
+            }
+          }
+        }
+      }
+    }
+  ],
+  "liveScript": [
+    [
+      {
+        "id": "item-28",
+        "turn": "turn-0",
+        "order": "28",
+        "firstSeenAtMs": 1798422971931,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-27",
+            "order": "27"
+          },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": {
+                "text": "Bash",
+                "cut": false
+              },
+              "kind": "execute",
+              "title": {
+                "text": "echo L01 && printf 'ALLOWED-707\\n' > /work/step7-allow.txt && echo STEP7-ALLOW-OK",
+                "cut": false
+              },
+              "action": {
+                "kind": "shell",
+                "command": {
+                  "text": "echo L01 && printf 'ALLOWED-707\\n' > /work/step7-allow.txt && echo STEP7-ALLOW-OK",
+                  "cut": false
+                }
+              },
+              "state": {
+                "kind": "completed",
+                "output": {
+                  "text": "```console\nL01\nSTEP7-ALLOW-OK\n```",
+                  "cut": false
+                }
+              },
+              "locations": []
+            }
+          }
+        }
+      },
+      {
+        "id": "item-30",
+        "turn": "turn-0",
+        "order": "30",
+        "firstSeenAtMs": 1798422973465,
+        "body": {
+          "kind": "session",
+          "body": {
+            "kind": "other",
+            "sourceKind": "usage",
+            "text": "{\"used\":22369,\"size\":1000000}"
+          }
+        }
+      },
+      {
+        "id": "item-60",
+        "turn": "turn-1",
+        "order": "60",
+        "firstSeenAtMs": 1798423281584,
+        "body": {
+          "kind": "user",
+          "body": {
+            "kind": "message",
+            "text": {
+              "text": "Run this exact bash command using the Bash tool.",
+              "cut": false
+            },
+            "sender": "reader",
+            "displayAlias": "Reader"
+          }
+        }
+      },
+      {
+        "id": "item-61",
+        "turn": "turn-1",
+        "order": "61",
+        "firstSeenAtMs": 1798423282250,
+        "body": {
+          "kind": "session",
+          "body": {
+            "kind": "other",
+            "sourceKind": "usage",
+            "text": "{\"used\":23885,\"size\":1000000}"
+          }
+        }
+      },
+      {
+        "id": "item-63",
+        "turn": "turn-1",
+        "order": "63",
+        "firstSeenAtMs": 1798423282250,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-62",
+            "order": "62"
+          },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": {
+                "text": "Bash",
+                "cut": false
+              },
+              "kind": "execute",
+              "title": {
+                "text": "Terminal",
+                "cut": false
+              },
+              "action": {
+                "kind": "other",
+                "input": {
+                  "kind": "value",
+                  "value": {}
+                }
+              },
+              "state": {
+                "kind": "pending"
+              },
+              "locations": []
+            }
+          }
+        }
+      }
+    ],
+    [
+      {
+        "id": "item-63",
+        "turn": "turn-1",
+        "order": "63",
+        "firstSeenAtMs": 1798423282250,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-62",
+            "order": "62"
+          },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": {
+                "text": "Bash",
+                "cut": false
+              },
+              "kind": "execute",
+              "title": {
+                "text": "sh -c \"echo STEP7_LINE_01_VERIFICATION_PADDING_TEXT; printf 'ALLOWED-707\\n' > /work/step7-allow.txt; echo STEP7-ALLOW-OK\"",
+                "cut": true,
+                "fullBytes": "1203"
+              },
+              "action": {
+                "kind": "shell",
+                "command": {
+                  "text": "sh -c \"echo STEP7_LINE_01_VERIFICATION_PADDING_TEXT; printf 'ALLOWED-707\\n' > /work/step7-allow.txt; echo STEP7-ALLOW-OK\"",
+                  "cut": false
+                }
+              },
+              "state": {
+                "kind": "completed",
+                "output": {
+                  "text": "```console\nSTEP7_LINE_01_VERIFICATION_PADDING_TEXT\nSTEP7-ALLOW-OK\n```",
+                  "cut": false
+                }
+              },
+              "locations": []
+            }
+          }
+        }
+      },
+      {
+        "id": "item-66",
+        "turn": "turn-1",
+        "order": "66",
+        "firstSeenAtMs": 1798423604360,
+        "body": {
+          "kind": "session",
+          "body": {
+            "kind": "other",
+            "sourceKind": "usage",
+            "text": "{\"used\":25508,\"size\":1000000}"
+          }
+        }
+      },
+      {
+        "id": "item-72",
+        "turn": "turn-1",
+        "order": "72",
+        "firstSeenAtMs": 1798423605240,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-67",
+            "order": "67"
+          },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": {
+                "text": "Bash",
+                "cut": false
+              },
+              "kind": "execute",
+              "title": {
+                "text": "Terminal",
+                "cut": false
+              },
+              "action": {
+                "kind": "other",
+                "input": {
+                  "kind": "value",
+                  "value": {}
+                }
+              },
+              "state": {
+                "kind": "pending"
+              },
+              "locations": []
+            }
+          }
+        }
+      }
+    ],
+    [
+      {
+        "id": "item-72",
+        "turn": "turn-1",
+        "order": "72",
+        "firstSeenAtMs": 1798423605240,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-67",
+            "order": "67"
+          },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": {
+                "text": "Bash",
+                "cut": false
+              },
+              "kind": "execute",
+              "title": {
+                "text": "sh -c \"sleep 15 && echo STEP6-SLEEP-DONE\"",
+                "cut": false
+              },
+              "action": {
+                "kind": "shell",
+                "command": {
+                  "text": "sh -c \"sleep 15 && echo STEP6-SLEEP-DONE\"",
+                  "cut": false
+                }
+              },
+              "state": {
+                "kind": "failed",
+                "output": {
+                  "text": "```\nUser refused permission to run tool\n```",
+                  "cut": false
+                }
+              },
+              "locations": []
+            }
+          }
+        }
+      },
+      {
+        "id": "item-75",
+        "turn": "turn-1",
+        "order": "75",
+        "firstSeenAtMs": 1798423690392,
+        "body": {
+          "kind": "session",
+          "body": {
+            "kind": "other",
+            "sourceKind": "usage",
+            "text": "{\"used\":25844,\"size\":1000000}"
+          }
+        }
+      },
+      {
+        "id": "item-81",
+        "turn": "turn-1",
+        "order": "81",
+        "firstSeenAtMs": 1798423691249,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-76",
+            "order": "76"
+          },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": {
+                "text": "Bash",
+                "cut": false
+              },
+              "kind": "execute",
+              "title": {
+                "text": "Terminal",
+                "cut": false
+              },
+              "action": {
+                "kind": "other",
+                "input": {
+                  "kind": "value",
+                  "value": {}
+                }
+              },
+              "state": {
+                "kind": "pending"
+              },
+              "locations": []
+            }
+          }
+        }
+      }
+    ],
+    [
+      {
+        "id": "item-81",
+        "turn": "turn-1",
+        "order": "81",
+        "firstSeenAtMs": 1798423691249,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-76",
+            "order": "76"
+          },
+          "body": {
+            "kind": "toolCall",
+            "call": {
+              "sourceName": {
+                "text": "Bash",
+                "cut": false
+              },
+              "kind": "execute",
+              "title": {
+                "text": "sh -c \"printf 'DECLINED-708\\n' > /work/step7-decline.txt; echo STEP7-DECLINE-OK\"",
+                "cut": false
+              },
+              "action": {
+                "kind": "shell",
+                "command": {
+                  "text": "sh -c \"printf 'DECLINED-708\\n' > /work/step7-decline.txt; echo STEP7-DECLINE-OK\"",
+                  "cut": false
+                }
+              },
+              "state": {
+                "kind": "failed",
+                "output": {
+                  "text": "```\nUser refused permission to run tool\n```",
+                  "cut": false
+                }
+              },
+              "locations": []
+            }
+          }
+        }
+      },
+      {
+        "id": "item-84",
+        "turn": "turn-1",
+        "order": "84",
+        "firstSeenAtMs": 1798423891914,
+        "body": {
+          "kind": "session",
+          "body": {
+            "kind": "other",
+            "sourceKind": "usage",
+            "text": "{\"used\":26218,\"size\":1000000}"
+          }
+        }
+      },
+      {
+        "id": "item-86",
+        "turn": "turn-1",
+        "order": "86",
+        "firstSeenAtMs": 1798423891920,
+        "body": {
+          "kind": "assistant",
+          "group": {
+            "id": "group-85",
+            "order": "85"
+          },
+          "body": {
+            "kind": "message",
+            "text": {
+              "text": "The Bash call was refused again.",
+              "cut": false
+            }
+          }
+        }
+      }
+    ]
+  ]
+}

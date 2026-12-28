@@ -68,6 +68,7 @@ fn shell() -> Action {
 
 fn parts(items: Vec<ProjectedItem>) -> Vec<Part> {
     let message = ProjectedMessage {
+        turn_id: None,
         identity: MessageIdentity::AssistantGroup {
             scope: HistoryScope::SavedHistory("h".into()),
             group_id: "g".into(),
@@ -518,12 +519,17 @@ fn another_tool_keeps_its_name_and_its_input_as_recorded() {
 fn an_agent_name_never_selects_an_opencode_tool() {
     for name in ["question", "Bash", "task", "todowrite", "DOOM_LOOP"] {
         let (tool, _) = tool(other(name, ProjectedToolInput::NotReported));
-        assert_eq!(tool.name, "tool", "{name}");
+        assert_eq!(
+            ToolKind::of_ignore_ascii_case(&tool.name),
+            ToolKind::Other,
+            "{name}"
+        );
+        assert_ne!(tool.name, "tool");
         let input = ToolInput::of(&tool.state);
         assert_eq!(input.get("name").str(), Some(name));
     }
     let (unnamed, _) = tool(other(" \u{1b}[0m", ProjectedToolInput::NotReported));
-    assert_eq!(unnamed.name, "tool");
+    assert_eq!(unnamed.name, "Agent action");
 }
 
 /// Catches a shortened or left-out part that looks whole.

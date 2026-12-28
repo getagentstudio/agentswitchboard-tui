@@ -371,3 +371,53 @@ async fn inspect_reports_the_running_session_at_its_saved_head() {
         }
     );
 }
+
+#[tokio::test]
+async fn live_claude_recording_updates_each_pending_call_in_place() {
+    let source = Arc::new(
+        FixtureSessionSource::from_recorded_turns_json(
+            include_str!("../../../../scripts/verification/tui/live-claude.json"),
+            Arc::new(TrackedClock::default()),
+        )
+        .unwrap(),
+    );
+    for expected in [
+        &["pending"][..],
+        &["completed", "pending"],
+        &["completed", "completed", "pending"],
+        &["completed", "completed", "failed", "pending"],
+        &["completed", "completed", "failed", "failed"],
+    ] {
+        if expected.len() > 1 {
+            assert!(source.publish_next_scripted_batch().unwrap());
+        }
+        let page = read(&source, page_request(SourcePageSelector::Newest, 64)).await;
+        let states = page
+            .items
+            .iter()
+            .filter_map(|raw| {
+                let item: serde_json::Value = serde_json::from_str(raw.as_str()).unwrap();
+                let call = item.pointer("/body/body/call")?;
+                assert_eq!(call["sourceName"]["text"], "Bash");
+                Some(call["state"]["kind"].as_str().unwrap().to_owned())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(states, expected);
+    }
+    assert!(!source.publish_next_scripted_batch().unwrap());
+    let page = read(&source, page_request(SourcePageSelector::Newest, 64)).await;
+    let output = page
+        .items
+        .iter()
+        .filter_map(|raw| {
+            let item: serde_json::Value = serde_json::from_str(raw.as_str()).unwrap();
+            Some(
+                item.pointer("/body/body/call/state/output/text")?
+                    .as_str()?
+                    .to_owned(),
+            )
+        })
+        .collect::<String>();
+    assert_eq!(output.matches("User refused permission").count(), 2);
+    assert_eq!(output.matches("STEP7-ALLOW-OK").count(), 2);
+}

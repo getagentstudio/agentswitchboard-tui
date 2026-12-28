@@ -5,7 +5,7 @@ use crate::{
 };
 use agentstudio_gateway_contract::session_commands_ext_wire::client::SessionCapabilities;
 use serde_json::{Value, json};
-fn driver() -> Backend {
+pub(crate) fn driver() -> Backend {
     let mut backend = Backend::default();
     let caps:SessionCapabilities=serde_json::from_value(json!({"agentProgram":"claude","state":"loaded","workingDirectory":"/demo","current":{"model":"a","mode":"code"},"models":[{"id":"a","name":"A","efforts":["high"]}],"modes":[{"id":"code","name":"Code"},{"id":"plan","name":"Plan"}],"skills":[],"commands":[],"attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},"can":{"changeSettings":{"yes":true},"attach":{"no":"agentCannot"},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}})).unwrap();
     backend.catalog = Some(caps);
@@ -298,7 +298,7 @@ async fn home_catalog_waits_for_a_list_refresh_without_returning_a_placeholder()
 }
 
 #[tokio::test]
-async fn home_uses_the_label_or_locality_and_an_unreported_answer_model_stays_blank() {
+async fn home_uses_the_label_or_locality_and_omits_history_models() {
     use crate::opencode_transport::tests::get;
     let (t, _) = setup_with_backend(empty_mac(false, false));
     t.refresh_sessions().await;
@@ -308,10 +308,13 @@ async fn home_uses_the_label_or_locality_and_an_unreported_answer_model_stays_bl
     t.lock().selection.machines.as_mut().unwrap()[0].label = Some("Studio Mac".into());
     assert_eq!(t.start_location(), "on Studio Mac");
     let models = get(&t, "model").await;
-    let unreported = models["data"].as_array().unwrap().last().unwrap();
-    assert_eq!(unreported["id"], "unreported");
-    assert_eq!(unreported["name"], "");
-    assert_eq!(unreported["enabled"], false);
+    assert!(
+        models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["id"] != "unreported")
+    );
 }
 
 #[tokio::test]

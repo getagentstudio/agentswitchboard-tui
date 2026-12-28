@@ -24,6 +24,7 @@ import {
 } from "./journey-case-recorder.ts";
 import { linkBanner, verifyReconnectedHistory } from "./stage1-journeys.ts";
 import { openHomeWithoutNotice } from "./client-journeys.ts";
+import { checkClaudeFrame, checkClaudeResult } from "./live-claude-journeys.ts";
 import { selectScenarios } from "./verify-stage1-and-paging-wterm.ts";
 
 const scenario = (...cases: ScenarioResult["cases"]): ScenarioResult => ({
@@ -231,4 +232,18 @@ test("daily includes whole tool requests and the existing queue and approval sce
   expect(names).toContain("approval-spoof-48x24");
   expect(names).toContain("queued-prompts");
   expect(new Set(names).size).toBe(names.length);
+});
+
+test("live-claude covers each grid and catches false positives in commands and output", () => {
+  expect(selectScenarios(["live-claude"]).map(({ name }) => name)).toEqual([
+    "live-claude-120x36", "live-claude-80x30", "live-claude-48x24",
+  ]);
+  for (const raw of ["• tool", "┆ ⠋ tool ┆", "Unsupported item (usage)", "Claude · model not known", "Claude ·  · 7.0s"]) {
+    expect(() => checkClaudeFrame(raw)).toThrow();
+  }
+  const command = "$ sh -c echo STEP7-ALLOW-OK";
+  expect(() => checkClaudeResult(command, "echo", false)).toThrow();
+  checkClaudeResult(command + "\nconsole\nSTEP7_LINE_01\nSTEP7-ALLOW-OK", "echo", false);
+  expect(() => checkClaudeResult("$ sh -c sleep 15\nFailed", "sleep 15", true)).toThrow();
+  checkClaudeResult("$ sh -c sleep 15\nUser refused permission to run tool", "sleep 15", true);
 });

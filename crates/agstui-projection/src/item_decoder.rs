@@ -50,6 +50,7 @@ pub(crate) struct ItemPlace {
 pub(crate) struct DecodedItem {
     pub place: ItemPlace,
     pub group: Option<String>,
+    pub turn_id: Option<String>,
     pub usage: bool,
     pub first_seen_at_ms: Option<u64>,
     pub item: ProjectedItem,
@@ -87,11 +88,13 @@ impl DecodedItem {
                 ItemBody::Assistant { group, .. } => Some(group.id.as_str().to_owned()),
                 _ => None,
             };
-            let item = project_body(id.into(), turn.map(Into::into), body, raw.as_str())
+            let turn_id = turn.map(String::from);
+            let item = project_body(id.into(), turn_id.clone(), body, raw.as_str())
                 .map_err(|_| PublishError::InvalidPage("unreadable tool input"))?;
             return Ok(Self {
                 place,
                 group,
+                turn_id,
                 usage: matches!(item, ProjectedItem::Usage { .. }),
                 first_seen_at_ms: Some(first_seen_at_ms.get()),
                 item,
@@ -132,6 +135,7 @@ impl DecodedItem {
         Ok(Self {
             place: ItemPlace { order, bytes },
             group,
+            turn_id: None,
             usage: provider_usage || (body.kind == "session" && subkind == "usage"),
             first_seen_at_ms: first_seen_at_ms
                 .as_ref()

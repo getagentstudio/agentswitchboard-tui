@@ -1,0 +1,104 @@
+//! The same shortened recording as the signed live-claude journey.
+use crate::scripted_gateway::{ScriptedGateway, live_item, run_at_size};
+use agentstudio_test_support::ManualLinkClock;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+const RECORDING: &str = include_str!("../../../../../scripts/verification/tui/live-claude.json");
+
+#[test]
+fn bash_waits_then_shows_the_recorded_command_and_result() {
+    let data: Value = serde_json::from_str(RECORDING).unwrap();
+    let batches = data["liveScript"].as_array().unwrap();
+    let mut pending = &data["turns"][2]["item"];
+    for (index, batch) in batches.iter().enumerate() {
+        let command = ["ALLOWED-707", "STEP7_LINE_01", "sleep 15", "DECLINED-708"][index];
+        let result = if index < 2 {
+            "STEP7-ALLOW-OK"
+        } else {
+            "User refused permission"
+        };
+        for (width, height) in [(120, 36), (80, 30), (48, 24)] {
+            let release = Arc::new(tokio::sync::Notify::new());
+            let gateway = ScriptedGateway {
+                capabilities: None,
+                page: vec![
+                    json!({"items":[data["turns"][0]["item"]]}),
+                    json!({"items":[data["turns"][1]["item"]]}),
+                    json!({"items":[pending]}),
+                ],
+                live: vec![live_item(1, &json!({"items":[batch[0]]}))].into(),
+                release: release.clone(),
+            };
+            let mut released = false;
+            let screen = run_at_size(
+                gateway,
+                Arc::new(ManualLinkClock::new()),
+                opentui::app::HeadlessOptions {
+                    width,
+                    height,
+                    ..Default::default()
+                },
+                move |text| {
+                    if !released && text.contains("Bash · Terminal") {
+                        println!("{width} pending: {text}");
+                        released = true;
+                        release.notify_one();
+                    }
+                    released && text.contains(command) && text.contains(result)
+                },
+            );
+            println!("{width} finished: {screen}");
+            assert!(
+                screen.contains(command) && screen.contains(result),
+                "{screen}"
+            );
+            assert!(
+                !screen.contains("Unsupported")
+                    && !screen.contains("model not known")
+                    && !screen.contains("no reason reported"),
+                "{screen}"
+            );
+            if index < 2 {
+                let output = screen.split_once("console").expect("fenced output").1;
+                assert!(output.contains("STEP7-ALLOW-OK"), "{screen}");
+                assert!(
+                    output.contains(if index == 0 { "L01" } else { "STEP7_LINE_01" }),
+                    "{screen}"
+                );
+            }
+        }
+        pending = batch.as_array().unwrap().last().unwrap();
+    }
+}
+
+#[test]
+fn a_call_first_seen_live_appears_once_and_replaces_its_spinner() {
+    let data: Value = serde_json::from_str(RECORDING).unwrap();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gateway = ScriptedGateway {
+        capabilities: None,
+        page: vec![json!({"items":[data["turns"][0]["item"]]})],
+        live: vec![
+            live_item(1, &json!({"items":[data["turns"][2]["item"]]})),
+            live_item(2, &json!({"items":[data["liveScript"][0][0]]})),
+        ]
+        .into(),
+        release: release.clone(),
+    };
+    let mut released = false;
+    let screen = run_at_size(
+        gateway,
+        Arc::new(ManualLinkClock::new()),
+        Default::default(),
+        move |frame| {
+            if frame.contains("Run this exact") && !std::mem::replace(&mut released, true) {
+                release.notify_one();
+            }
+            frame.contains("console") && frame.contains("STEP7-ALLOW-OK")
+        },
+    );
+    assert_eq!(screen.matches("ALLOWED-707").count(), 1, "{screen}");
+    assert_eq!(screen.matches("console").count(), 1, "{screen}");
+    assert!(!screen.contains("Bash · Terminal"), "{screen}");
+}

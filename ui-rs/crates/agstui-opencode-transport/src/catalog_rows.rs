@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 #[derive(Default)]
 pub(super) struct Lists {
     models: Vec<Value>,
+    history: Vec<Value>,
     pub(super) providers: Vec<Value>,
     pub(super) agents: Vec<Value>,
     pub(super) skills: Vec<Value>,
@@ -104,24 +105,54 @@ impl Lists {
             }));
         }
     }
+    // OpenCode resolves footer references in the model catalogue. Only the
+    // attached session needs these names. Neither Home nor model/default sees them.
+    pub(super) fn add_history(
+        &mut self,
+        agent: AgentProgram,
+        labels: Option<&crate::answer_labels::AnswerLabels>,
+    ) {
+        let name = if agent == AgentProgram::Claude {
+            "Claude Code"
+        } else {
+            program(agent).1
+        };
+        self.history_model("switchboard", "unreported", name);
+        if let Some(labels) = labels {
+            for model in labels.models() {
+                self.history_model(model.provider, &model.id, &model.name);
+            }
+        }
+    }
+
+    fn history_model(&mut self, provider: &str, id: &str, name: &str) {
+        if self
+            .models
+            .iter()
+            .chain(&self.history)
+            .any(|m| m["providerID"] == provider && m["id"] == id)
+        {
+            return;
+        }
+        let mut model = crate::opencode_route_table::gateway_model();
+        if let Some(fields) = model.as_object_mut() {
+            fields.insert("id".into(), id.into());
+            fields.insert("modelID".into(), id.into());
+            fields.insert("providerID".into(), provider.into());
+            fields.insert("name".into(), name.into());
+            fields.insert("status".into(), "deprecated".into());
+            fields.insert("enabled".into(), false.into());
+            self.history.push(model);
+        }
+    }
+
     pub(super) fn response(self, path: &str, directory: &str) -> Option<Response> {
         let data = match path {
             "agent" => json!(self.agents),
             "provider" => json!(self.providers),
             "model" => {
                 let mut models = self.models;
-                // Deprecated rows are excluded from the model picker. Historical
-                // answers still need their unknown model to resolve without an ID.
-                if !models.is_empty() {
-                    let mut unknown = crate::opencode_route_table::gateway_model();
-                    let fields = unknown.as_object_mut()?;
-                    fields.insert("id".into(), "unreported".into());
-                    fields.insert("modelID".into(), "unreported".into());
-                    fields.insert("name".into(), "".into());
-                    fields.insert("status".into(), "deprecated".into());
-                    fields.insert("enabled".into(), false.into());
-                    models.push(unknown);
-                }
+                models.extend(self.history);
                 json!(models)
             }
             "model/default" => self.models.first().cloned().unwrap_or(Value::Null),

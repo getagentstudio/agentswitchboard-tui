@@ -29,7 +29,7 @@ pub use projection_limits::{
 pub use sanitized_text::SanitizedText;
 pub use session_projection::SessionProjection;
 /// Named by the projected items above.
-pub use switchboard_session_payloads::{PlanEntryState, SearchOver};
+pub use switchboard_session_payloads::{PlanEntryState, SearchOver, ToolKind};
 pub use tool_input::{ProjectedInputValue, ProjectedToolInput, approval_input_members};
 
 #[cfg(test)]

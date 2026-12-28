@@ -131,7 +131,7 @@ impl SwitchboardTransport {
             .ok_or_else(|| refusal(403, "attachment unavailable"))?;
         let message_id =
             decode_path_segment(message_id).ok_or_else(|| refusal(400, "invalid message ID"))?;
-        let Some(mut row) = attachment
+        let Some(row) = attachment
             .projection
             .messages()
             .iter()
@@ -142,7 +142,11 @@ impl SwitchboardTransport {
                     .flat_map(|first| first.messages.messages()),
             )
             .find(|message| message.stable_id == message_id)
-            .and_then(|message| message_row(message, attachment.opened_at_ms))
+            .and_then(|message| {
+                let mut row = message_row(message, attachment.opened_at_ms)?;
+                attachment.labels.label(&mut row, message);
+                Some(row)
+            })
         else {
             return Err(json_response(
                 404,
@@ -154,7 +158,6 @@ impl SwitchboardTransport {
                 }),
             ));
         };
-        crate::transcript_rows::label_answer(&mut row, attachment.agent_name);
         Ok(json_response(200, json!({"data":row})))
     }
 
