@@ -1610,7 +1610,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "switchboard-session-calls"
 version = "0.1.273"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=062cb6226e35ff290030332e82a440d9584fd7e2#062cb6226e35ff290030332e82a440d9584fd7e2"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=b28336404dac7906c70d3bc229ef3771cf96179a#b28336404dac7906c70d3bc229ef3771cf96179a"
 dependencies = [
  "schemars",
  "serde",
@@ -1622,7 +1622,7 @@ dependencies = [
 [[package]]
 name = "switchboard-session-payloads"
 version = "0.1.273"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=062cb6226e35ff290030332e82a440d9584fd7e2#062cb6226e35ff290030332e82a440d9584fd7e2"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=b28336404dac7906c70d3bc229ef3771cf96179a#b28336404dac7906c70d3bc229ef3771cf96179a"
 dependencies = [
  "schemars",
  "serde",
@@ -2514,7 +2514,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 [[package]]
 name = "workspace-capability-ticket"
 version = "0.1.273"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=062cb6226e35ff290030332e82a440d9584fd7e2#062cb6226e35ff290030332e82a440d9584fd7e2"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=b28336404dac7906c70d3bc229ef3771cf96179a#b28336404dac7906c70d3bc229ef3771cf96179a"
 dependencies = [
  "base64 0.22.1",
  "thiserror",
@@ -2524,7 +2524,7 @@ dependencies = [
 [[package]]
 name = "workspace-ids"
 version = "0.1.273"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=062cb6226e35ff290030332e82a440d9584fd7e2#062cb6226e35ff290030332e82a440d9584fd7e2"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=b28336404dac7906c70d3bc229ef3771cf96179a#b28336404dac7906c70d3bc229ef3771cf96179a"
 dependencies = [
  "schemars",
  "serde",
