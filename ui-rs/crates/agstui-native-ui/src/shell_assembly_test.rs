@@ -261,6 +261,9 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
         }
         return reply;
     }
+    if let Some(reply) = home_lists::handover::reply(calls, name, args) {
+        return tab_json(rpc, reply);
+    }
     if let Some(reply) = calls.home.as_mut().and_then(|peer| peer.reply(name, args)) {
         return tab_json(rpc, reply);
     }

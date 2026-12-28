@@ -24,6 +24,7 @@ const MODELS: u8 = 2;
 const BOTH: u8 = AGENTS | MODELS;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Order {
+    Handover,
     Picker(usize),
     Projects(usize),
     LateEvents,
@@ -585,15 +586,15 @@ mod late_events;
 #[path = "session_lists_test.rs"]
 mod session_lists;
 
-#[path = "start_retry_test.rs"]
-mod start_retry;
-
-#[path = "home_navigation_test.rs"]
-mod home_navigation;
-#[path = "writing_editor_test.rs"]
-mod writing_editor;
-
+#[path = "home_handover_test.rs"]
+pub(super) mod handover;
 #[path = "held_prompt_test.rs"]
 mod held_prompt;
+#[path = "home_navigation_test.rs"]
+mod home_navigation;
 #[path = "picker_commands_test.rs"]
 mod picker_commands;
+#[path = "start_retry_test.rs"]
+mod start_retry;
+#[path = "writing_editor_test.rs"]
+mod writing_editor;

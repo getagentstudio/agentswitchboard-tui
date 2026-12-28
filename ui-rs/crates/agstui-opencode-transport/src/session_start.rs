@@ -117,6 +117,9 @@ impl SwitchboardTransport {
             && let Some((alias, target)) = state.selection.alias.take()
         {
             state.selection.finish_start_for(&target);
+            if state.focused.as_ref() == Some(&target) {
+                state.selection.admission_alias = Some((alias.clone(), target));
+            }
             state
                 .selection
                 .provisional

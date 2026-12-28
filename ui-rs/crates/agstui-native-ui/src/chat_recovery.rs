@@ -37,6 +37,13 @@ pub(super) fn park_previous(ui: &Tui, client: &SwitchboardTransport, prior: &Rou
         return;
     };
     if let Some(draft) = ui.prompt.drafts.take(Some(id)) {
+        if let Route::Session { id: real } = &*ui.route()
+            && client.is_starting(id.as_str())
+            && client.real_id(id.as_str()).as_deref() == Some(real.as_str())
+        {
+            ui.prompt.drafts.save(Some(real), draft);
+            return;
+        }
         client.park_editor(
             destination,
             EditorDraft {

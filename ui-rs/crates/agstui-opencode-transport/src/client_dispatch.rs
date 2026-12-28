@@ -7,6 +7,19 @@ use crate::{
 use adapter_api::transport::Request;
 use serde_json::{Value, json};
 impl SwitchboardTransport {
+    // Only the submit sequence (agent, model, prompt) may finish on the
+    // retired ID. It can never select or reopen a chat.
+    fn admission_id(&self, id: &str) -> String {
+        let screen = self.lock();
+        if let Some((alias, target)) = &screen.selection.admission_alias
+            && alias == id
+            && screen.focused.as_ref() == Some(target)
+        {
+            return target.session_id.clone();
+        }
+        screen.selection.resolve(id)
+    }
+
     pub(crate) async fn dispatch(&self, request: Request) -> Reply {
         if request.method == "POST" && self.relay_is_closed() {
             return Err(crate::client_catalog::denied(
@@ -78,20 +91,23 @@ impl SwitchboardTransport {
                 // Only explicit navigation changes focus. The page checks the active session.
                 self.page(id, PageQuery::from_url(&request.url)).await
             }
-            Route::SwitchAgent(id) => self.set_selection(id, body, true).await,
-            Route::SwitchModel(id) => self.set_selection(id, body, false).await,
+            Route::SwitchAgent(id) => self.set_selection(&self.admission_id(id), body, true).await,
+            Route::SwitchModel(id) => {
+                self.set_selection(&self.admission_id(id), body, false)
+                    .await
+            }
             Route::Command(id) | Route::Prompt(id) => {
                 let is_command = request.url.path().ends_with("/command");
-                let (real, refresh) = {
+                let real = self.admission_id(id);
+                let refresh = {
                     let screen = self.lock();
                     use agentstudio_gateway_contract::session_commands_ext_wire::client::AgentLoadState;
-                    let refresh = screen
+                    screen
                         .selection
                         .current
                         .as_ref()
                         .filter(|(_, caps)| matches!(caps.state, AgentLoadState::NotLoaded))
-                        .map(|(target, _)| target.clone());
-                    (screen.selection.resolve(id), refresh)
+                        .map(|(target, _)| target.clone())
                 };
                 let reply = self.command(&real, Some(body)).await?;
                 self.announce_created(id);
