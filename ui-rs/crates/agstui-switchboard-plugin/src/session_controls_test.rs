@@ -74,3 +74,23 @@ fn all_actions_share_a_row_when_they_fit() {
         );
     }
 }
+
+#[test]
+fn side_question_reserves_one_fork_until_delivery_finishes() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = PluginHandle::new(crate::SwitchboardPluginState::new(
+        crate::ScreenSnapshot::default,
+        move |action| tx.send(action).unwrap(),
+    ));
+    let active = crate::fixture::active();
+    assert!(!enabled(&active, FORK));
+    for question in ["why?", "next"] {
+        assert!(open_question(&handle, active.clone(), question.into()));
+        assert!(!open_question(&handle, active.clone(), question.into()));
+        assert!(
+            matches!(rx.try_recv(),Ok(crate::PluginAction::OpenQuestion{parent,question:q})if q==question&&parent==active.target)
+        );
+        assert!(rx.try_recv().is_err());
+        handle.state().finish_question(&active.target);
+    }
+}

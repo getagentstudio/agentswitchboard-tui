@@ -111,6 +111,27 @@ impl StateMachine for ModeChange {
     }
 }
 
+/// An early capabilities read cannot settle a write still running on the Router.
+pub(crate) enum Confirmation {
+    Sending,
+    Unconfirmed {
+        outstanding: usize,
+        settled: tokio::sync::watch::Sender<()>,
+    },
+}
+impl Confirmation {
+    pub(crate) fn readable(&self) -> bool {
+        matches!(self, Self::Unconfirmed { outstanding: 0, .. })
+    }
+    fn unconfirmed(&mut self) {
+        if matches!(self, Self::Sending) {
+            *self = Self::Unconfirmed {
+                outstanding: 1,
+                settled: tokio::sync::watch::channel(()).0,
+            };
+        }
+    }
+}
 pub(crate) struct PendingChange {
     target: SessionRef,
     phase: Phase,
@@ -159,9 +180,23 @@ impl Drop for Wait<'_> {
 impl SwitchboardTransport {
     pub fn mode_wait_line(&self) -> Option<&'static str> {
         let screen = self.lock();
-        let change = screen.selection.change.as_ref()?;
-        (screen.focused.as_ref() == Some(&change.target) && change.phase == Phase::Waiting)
-            .then_some("Waiting for the mode change · Esc to stop waiting")
+        let target = screen.focused.as_ref()?;
+        let waiting = screen
+            .selection
+            .change
+            .as_ref()
+            .is_some_and(|c| c.target == *target && c.phase == Phase::Waiting);
+        if matches!(
+            screen.selection.confirmations.get(target),
+            Some(Confirmation::Unconfirmed { .. })
+        ) {
+            return Some(if waiting {
+                "Mode not confirmed · Esc to stop waiting"
+            } else {
+                "Mode not confirmed"
+            });
+        }
+        waiting.then_some("Waiting for the mode change · Esc to stop waiting")
     }
     pub fn stop_mode_wait(&self, id: &str) -> bool {
         let mut screen = self.lock();
@@ -215,6 +250,173 @@ impl SwitchboardTransport {
                 })
             })
     }
+
+    pub fn mode_unconfirmed(&self, id: &str) -> bool {
+        let state = self.lock();
+        state.focused.as_ref().is_some_and(|target| {
+            target.session_id == id
+                && matches!(
+                    state.selection.confirmations.get(target),
+                    Some(Confirmation::Unconfirmed { .. })
+                )
+        })
+    }
+
+    /// Compare with the label captured synchronously by the submit command.
+    /// The read may finish before OpenCode polls its asynchronous model commit.
+    pub async fn confirm_prompt_mode(&self, id: &str, shown: &str) -> Result<(), String> {
+        self.await_confirmation(id).await?;
+        let state = self.lock();
+        let (_, caps) = state
+            .selection
+            .current
+            .as_ref()
+            .filter(|(target, _)| target.session_id == id && state.focused.as_ref() == Some(target))
+            .ok_or("The chat changed. Try again.")?;
+        let mode = caps.current.mode.as_deref().ok_or("Mode not confirmed")?;
+        if mode_id(shown, caps.agent_program, &caps.modes, Some(mode)) != Some(mode) {
+            let name = caps
+                .modes
+                .iter()
+                .find(|m| m.id == mode)
+                .map_or("Auto", |m| m.name.as_str());
+            return Err(format!("The mode is now {name}. Press Enter to send."));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn await_confirmation(&self, id: &str) -> Result<(), String> {
+        let (target, previous, mut settled, mut escaped, wait, revision) = {
+            let mut screen = self.lock();
+            let Some(target) = screen
+                .focused
+                .clone()
+                .filter(|t| t.session_id == screen.selection.resolve(id))
+            else {
+                return Ok(());
+            };
+            let Some(Confirmation::Unconfirmed { settled, .. }) =
+                screen.selection.confirmations.get(&target)
+            else {
+                return Ok(());
+            };
+            let settled = settled.subscribe();
+            let previous = screen
+                .selection
+                .current
+                .as_ref()
+                .filter(|(t, _)| t == &target)
+                .and_then(|(_, caps)| caps.current.mode.clone());
+            let (escape, escaped) = oneshot::channel();
+            let ticket = Arc::new(());
+            let wait = Wait {
+                owner: self,
+                ticket: ticket.clone(),
+            };
+            screen.selection.change = Some(PendingChange {
+                target: target.clone(),
+                phase: Phase::Waiting,
+                escape: Some(escape),
+                ticket,
+            });
+            (
+                target,
+                previous,
+                settled,
+                escaped,
+                wait,
+                screen.focus_revision.clone(),
+            )
+        };
+        self.notify_change();
+        tokio::select! {biased;
+            _=&mut escaped=>return Err("Stopped waiting. Your prompt was not sent.".into()),
+            _=settled.changed()=>{}
+        }
+        wait.advance(Event::Applied)?;
+        let screen = self.lock();
+        let Some((_, caps)) = screen.selection.current.as_ref().filter(|(t, _)| {
+            t == &target
+                && Arc::ptr_eq(&revision, &screen.focus_revision)
+                && !screen.selection.confirmations.contains_key(t)
+        }) else {
+            return Err("The chat changed. Try again.".into());
+        };
+        if caps.current.mode != previous {
+            let name = caps
+                .modes
+                .iter()
+                .find(|m| Some(&m.id) == caps.current.mode.as_ref())
+                .map_or("Auto", |m| m.name.as_str());
+            return Err(format!("The mode is now {name}. Press Enter to send."));
+        }
+        Ok(())
+    }
+
+    fn observe_change(
+        &self,
+        target: SessionRef,
+        response: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let mut screen = self.lock();
+        let Some(entry) = screen.selection.confirmations.get_mut(&target) else {
+            return;
+        };
+        entry.unconfirmed();
+        screen.selection.choices_read = Default::default();
+        drop(screen);
+        self.notify_change();
+        let owner = self.clone();
+        tokio::spawn(async move {
+            tokio::select! { biased;
+                ()=response=>{},
+                ()=owner.poll_confirmation(&target)=>return,
+            }
+            {
+                let mut screen = owner.lock();
+                let Some(Confirmation::Unconfirmed { outstanding, .. }) =
+                    screen.selection.confirmations.get_mut(&target)
+                else {
+                    return;
+                };
+                *outstanding -= 1;
+                if *outstanding != 0 {
+                    return;
+                }
+                screen.selection.choices_read = Default::default();
+            }
+            owner.poll_confirmation(&target).await;
+        });
+    }
+
+    async fn poll_confirmation(&self, target: &SessionRef) {
+        let mut pause = 1;
+        loop {
+            let live = {
+                let state = self.lock();
+                if !state.selection.confirmations.contains_key(target)
+                    || state.connection.relay_closed()
+                {
+                    return;
+                }
+                state.focused.as_ref() == Some(target)
+                    && state.connection.live()
+                    && !state.is_closed(target)
+                    && !state.is_archived(target)
+            };
+            if live {
+                self.refresh_choices(target.clone(), true).await;
+            }
+            if !self.lock().selection.confirmations.contains_key(target) {
+                return;
+            }
+            self.clock
+                .sleep_until(self.clock.now().after(Duration::from_secs(pause)))
+                .await;
+            pause = (pause * 2).min(30);
+        }
+    }
+
     pub(crate) async fn change_mode(
         &self,
         target: &SessionRef,
@@ -226,18 +428,32 @@ impl SwitchboardTransport {
             owner: self,
             ticket: ticket.clone(),
         };
-        self.lock().selection.change = Some(PendingChange {
-            target: target.clone(),
-            phase: Phase::Asked,
-            escape: Some(escape),
-            ticket,
-        });
+        {
+            let mut screen = self.lock();
+            screen
+                .selection
+                .confirmations
+                .entry(target.clone())
+                .and_modify(|entry| {
+                    entry.unconfirmed();
+                    if let Confirmation::Unconfirmed { outstanding, .. } = entry {
+                        *outstanding += 1;
+                    }
+                })
+                .or_insert(Confirmation::Sending);
+            screen.selection.change = Some(PendingChange {
+                target: target.clone(),
+                phase: Phase::Asked,
+                escape: Some(escape),
+                ticket,
+            });
+        }
         let start = self.clock.now();
         let mut slow = self.clock.sleep_until(start.after(Duration::from_secs(2)));
         let mut deadline = self.clock.sleep_until(start.after(Duration::from_secs(15)));
         let mac = self.session_mac(target);
         let owner = self.clone();
-        let gate = self.lock().selection.choices_read.clone();
+        let revision = self.live_revision();
         let mut response =
             Box::pin(async move { owner.router_tool::<SettingsChange>(tool, &mac).await });
         let mut phase = Phase::Asked;
@@ -245,45 +461,35 @@ impl SwitchboardTransport {
             tokio::select! {
                 biased;
                 _ = &mut escaped => {
+                    self.observe_change(target.clone(),async move {let _=response.await;});
                     wait.advance(Event::Escape)?;
-                    drop(wait);
-                    // The Router may already be applying the setting. Only the
-                    // original submit is cancelled. Observe the answer until
-                    // the same deadline, unless a newer report supersedes it.
-                    let owner=self.clone();
-                    let target=target.clone();
-                    tokio::spawn(async move {
-                        let reply=tokio::select!{
-                            biased;
-                            _=deadline=>return,
-                            reply=response=>reply,
-                        };
-                        let Ok(reply)=reply else{return};
-                        let mut screen=owner.lock();
-                        if screen.focused.as_ref()!=Some(&target)
-                            || !Arc::ptr_eq(&gate,&screen.selection.choices_read)
-                            || screen.selection.change.is_some(){return;}
-                        let Some((_,mut caps))=screen.selection.current.clone().filter(|(t,_)|t==&target) else{return};
-                        caps.current=reply.current;
-                        screen.selection.choices_read=Default::default();
-                        owner.install_choices(&mut screen,&target,caps,false);
-                        drop(screen);
-                        owner.invalidate_lists();
-                        owner.notify_change();
-                    });
                     return Err("Stopped waiting. Your prompt was not sent.".into());
                 }
                 _ = &mut deadline => {
+                    self.observe_change(target.clone(),async move {let _=response.await;});
                     wait.advance(Event::Expired)?;
                     return Err("The mode change wasn't confirmed. Your prompt is still here.".into());
                 }
                 result = &mut response => {
                     let event=if result.as_ref().is_ok_and(|reply|reply.refused.is_none()){Event::Applied}else{Event::Rejected};
-                    wait.advance(event)?;
+                    let accepted=result.is_ok() && wait.advance(event).is_ok() && {
+                        let mut screen=self.lock();
+                        if revision==screen.live_revision && screen.connection.live() && matches!(screen.selection.confirmations.get(target),Some(Confirmation::Sending)){
+                            screen.selection.confirmations.remove(target);
+                            true
+                        }else{false}
+                    };
+                    if !accepted{
+                        self.observe_change(target.clone(),async {});
+                        return Err(result.err().unwrap_or_else(||"Mode not confirmed".into()));
+                    }
                     return result;
                 }
                 _ = &mut slow, if phase==Phase::Asked => {
-                    phase=wait.advance(Event::Slow)?;
+                    match wait.advance(Event::Slow){
+                        Ok(next)=>phase=next,
+                        Err(error)=>{self.observe_change(target.clone(),async move{let _=response.await;});return Err(error);}
+                    }
                 }
             }
         }

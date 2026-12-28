@@ -41,11 +41,15 @@ fn sendable(entry: &WaitingPromptSummary) -> bool {
     use agentstudio_gateway_contract::observation_records::WaitingPromptState as S;
     matches!(entry.state, S::Queued | S::Paused)
 }
+fn registered(name: &str) -> bool {
+    use agstui_driving_core::client_capability::{Answer, Capability};
+    name != FORK || matches!(Capability::SideChat.declaration(), Answer::Served(_))
+}
 fn enabled(active: &ActiveSession, name: &str) -> bool {
     match name {
         REOPEN => active.closed && !active.archived,
         CLOSE => !active.closed && !active.archived,
-        RENAME | FORK | REWIND | ARCHIVE => !active.archived,
+        RENAME | FORK | REWIND | ARCHIVE => registered(name) && !active.archived,
         WAITING => !active.waiting_prompts.is_empty() || active.unreadable_waiting.is_some(),
         SEND => active.waiting_prompts.iter().any(sendable),
         RESUME => {
@@ -72,7 +76,9 @@ fn command_states(active: Option<&ActiveSession>) -> CommandStates {
 fn update(host: &dyn Host, handle: &PluginHandle) -> CommandStates {
     let states = command_states(handle.state().snapshot().active.as_ref());
     for ((name, _), available) in COMMANDS.into_iter().zip(states) {
-        host.set_enabled(name, available);
+        if registered(name) {
+            host.set_enabled(name, available);
+        }
     }
     states
 }
@@ -363,6 +369,21 @@ async fn choose_waiting(cx: &Cx, active: &mut ActiveSession) -> Option<&'static 
         _ => None,
     }
 }
+fn open_question(source: &PluginHandle, active: ActiveSession, question: String) -> bool {
+    if !source
+        .state()
+        .interaction()
+        .questions
+        .insert(active.target.clone())
+    {
+        return false;
+    }
+    source.state().send(crate::PluginAction::OpenQuestion {
+        parent: active.target,
+        question,
+    });
+    true
+}
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     const PARENT: &str = "switchboard.open_source";
     let source = handle.clone();
@@ -418,6 +439,9 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     setup.sized(Placement::append("session.composer.top"));
     let tasks = setup.tasks();
     for (name, title) in COMMANDS {
+        if !registered(name) {
+            continue;
+        }
         let tasks = tasks.clone();
         let source = handle.clone();
         let command = Command::new(name).title(title).group("Session").palette();
@@ -445,22 +469,13 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             source.state().begin_action();
             source.state().reset_interrupt();
             if name == FORK {
-                let reserved = source
-                    .state()
-                    .interaction()
-                    .questions
-                    .insert(active.target.clone());
-                if !reserved {
+                if !open_question(&source,active,question) {
                     host.toast(Toast::new(
                         Variant::Info,
                         "The previous question is still opening.",
                     ));
                     return Handled::Consume;
                 }
-                source.state().send(crate::PluginAction::OpenQuestion {
-                    parent: active.target,
-                    question,
-                });
                 return Handled::Consume;
             }
             let source = source.clone();

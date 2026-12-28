@@ -51,7 +51,7 @@ pub(super) fn park_previous(ui: &Tui, client: &SwitchboardTransport, prior: &Rou
     }
 }
 
-fn restore_available(ui: &Tui, client: &SwitchboardTransport) {
+pub(super) fn restore_available(ui: &Tui, client: &SwitchboardTransport) {
     if ui.dialogs.is_open() {
         return;
     }
@@ -71,6 +71,16 @@ fn restore_available(ui: &Tui, client: &SwitchboardTransport) {
         return;
     };
     let current = field.text();
+    if item.insertion == agstui_driving_core::writing_book::Insertion::BeforeTyping {
+        field.set_cursor_offset(0);
+        field.insert(&item.text);
+        field.set_cursor_offset(opencode_tui_ui::prompt_input::end(&field));
+        let actual = field.text();
+        if let Some(prefix) = actual.strip_suffix(&current) {
+            client.confirm_writing(&item, prefix);
+        }
+        return;
+    }
     // An identical pull-back is still a different piece of writing. Only a
     // late refusal can already be visible from the host's failure callback.
     if !current.is_empty() && (item.reason.is_none() || current != item.text) {

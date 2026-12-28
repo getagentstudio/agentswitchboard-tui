@@ -1,6 +1,7 @@
 //! Portable state transitions and backend calls for driving gateway sessions.
 mod approval_tracking;
 mod backend_port;
+pub mod client_capability;
 mod command_request;
 mod command_tracking;
 mod drive_types;

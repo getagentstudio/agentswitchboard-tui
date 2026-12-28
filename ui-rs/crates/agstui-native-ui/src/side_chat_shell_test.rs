@@ -112,6 +112,7 @@ fn exercise(case: Case) {
     });
     let resume = crate::resume_report::ResumeReport::new(transport.clone(), None, None);
     let observed = calls.clone();
+    let parent = transport.read_chat(|_, _, _, _, _, target| target.unwrap().clone());
     let timer = clock.clone();
     let exercise = |tui: &Rc<opencode_tui::Tui>| {
         let weak = tui.weak();
@@ -429,9 +430,10 @@ fn exercise(case: Case) {
                     // The owner retired slash access. Exercise the underlying fork lifecycle
                     // directly to retain lost-reply, archive and concurrent-edit coverage.
                     let ui=tui;
+                    let target=parent.clone();
                     cx.app().defer(move |_| {
                         ui.keymap.dispatch("prompt.clear",None);
-                        cases::exercise_internal_fork(&ui);
+                        cases::exercise_internal_fork(&ui,target);
                     });
                 }
                 2 if matches!(case, Case::Typing | Case::Erased)

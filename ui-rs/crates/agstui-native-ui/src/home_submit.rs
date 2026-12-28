@@ -373,11 +373,19 @@ fn submit_ready(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &HomeSend, p
     hold.pending.take();
     pending.wait.finish();
     hold.replaying.set(true);
+    let before = (!rest.is_empty()).then(|| crate::prompt_delivery::creating_chats(ui));
     let sent = ui.keymap.dispatch("prompt.submit", None);
     hold.replaying.set(false);
     let outcome = if sent == opentui::keymap::RunResult::Ok && area.text().is_empty() {
-        if !rest.is_empty() {
-            crate::prompt_delivery::carry_typing(ui, source.clone(), rest.to_owned());
+        if let Some(before) = before {
+            if let Some(id) = crate::prompt_delivery::creating_chats(ui)
+                .into_iter()
+                .find(|id| !before.contains(id))
+            {
+                crate::prompt_delivery::carry_typing(ui, source.clone(), &id, rest.to_owned());
+            } else {
+                area.insert(rest);
+            }
         }
         HomeEnd::Sent
     } else {

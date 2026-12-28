@@ -165,6 +165,7 @@ impl SwitchboardTransport {
                 agstui_driving_core::LossCause::Link,
             );
             screen.focus_revision = Default::default();
+            screen.selection.change.take();
             a.approval_wake = None;
             a.pending_approval_read = None;
             a.approval_slow = false;

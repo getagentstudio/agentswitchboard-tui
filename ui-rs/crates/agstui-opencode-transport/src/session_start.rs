@@ -265,7 +265,14 @@ impl SwitchboardTransport {
             }
             target
         };
-        self.lock().selection.alias = Some((input.id.clone(), target.clone()));
+        {
+            let mut state = self.lock();
+            state
+                .core
+                .writing_mut()
+                .resolve_provisional(&input.id, &target);
+            state.selection.alias = Some((input.id.clone(), target.clone()));
+        }
         let id = &target.session_id;
         if !self.refresh_sessions().await {
             return Err(denied(words::START_UNKNOWN));

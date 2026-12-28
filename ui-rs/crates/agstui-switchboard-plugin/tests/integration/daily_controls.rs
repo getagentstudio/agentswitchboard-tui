@@ -2,7 +2,7 @@ use super::plugin_host::Desktop;
 use agstui_switchboard_plugin::{
     ActiveSession, PluginHandle, ScreenSnapshot, SwitchboardPluginState, plugin, with_bound_state,
 };
-use opencode_plugin_abi::{Registered, RequestId, Route, interact::Handled};
+use opencode_plugin_abi::{Registered, RequestId, Route};
 use serde_json::json;
 fn screen(session: &str) -> ScreenSnapshot {
     let active = ActiveSession {
@@ -100,7 +100,7 @@ fn unreadable_queue_choice_explains_why_no_request_was_sent() {
 }
 
 #[test]
-fn side_question_reserves_one_fork_until_delivery_finishes() {
+fn unserved_side_question_has_no_command() {
     let mut host = Desktop::default();
     host.route = Route::Session {
         id: "ses_one".into(),
@@ -113,36 +113,20 @@ fn side_question_reserves_one_fork_until_delivery_finishes() {
         move |action| tx.send(action).unwrap(),
     ));
     let mut registry = Registered::new(plugin().id, None);
-    with_bound_state(handle.clone(), || {
-        (plugin().setup)(&mut registry.setup_with(&host))
-    })
-    .unwrap();
+    with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
     assert!(
         registry
             .commands()
             .all(|(c, _)| c.name != "switchboard.fork")
     );
-    let (_, run) = registry
-        .commands()
-        .find(|(c, _)| c.name == "switchboard.btw")
-        .unwrap();
-    assert_eq!(run(&host, None), Handled::Consume);
-    assert!(host.fetches.borrow().as_ref().unwrap().is_empty());
-    assert_eq!(run(&host, Some("why?")), Handled::Consume);
-    assert_eq!(run(&host, Some("why?")), Handled::Consume);
-    let agstui_switchboard_plugin::PluginAction::OpenQuestion { parent, question } =
-        rx.try_recv().unwrap()
-    else {
-        panic!("missing question")
-    };
-    assert_eq!(question, "why?");
-    assert!(rx.try_recv().is_err());
-    assert!(host.edits.borrow().is_empty());
-    handle.state().finish_question(&parent);
-    run(&host, Some("next"));
     assert!(
-        matches!(rx.try_recv(),Ok(agstui_switchboard_plugin::PluginAction::OpenQuestion{question,..}) if question=="next")
+        registry
+            .commands()
+            .all(|(c, _)| c.name != "switchboard.btw")
     );
+    assert!(rx.try_recv().is_err());
+    assert!(host.fetches.borrow().as_ref().unwrap().is_empty());
+    assert!(host.edits.borrow().is_empty());
     registry.dispose(Some(&host));
 }
 #[test]

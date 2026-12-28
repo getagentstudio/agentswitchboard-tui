@@ -41,98 +41,26 @@ pub(crate) enum MessageRoute<'a> {
     Message(&'a str, &'a str),
 }
 
-/// The source of a served answer is the operation that reads it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Capability {
-    LocalUi,
-    SessionDirectory,
-    SessionCommands,
-    AgentCatalog,
-    Requests,
-    FolderSelection,
-    Editor,
-    PluginList,
-    Projects,
-    ToolServers,
-    ToolResources,
-    References,
-    Integrations,
-    Shell,
-    Usage,
-    Diff,
-    Export,
-    Worktrees,
-    Automations,
-    ProviderConnection,
-    Rewind,
-    SideChat,
-    PluginManagement,
-    Pairing,
-    Web,
-    Reload,
-    RemoteTerminal,
-    Unknown,
-}
-
-#[derive(Debug)]
-pub enum Answer<T> {
-    Served(T),
-    ProtocolFact(&'static str, T),
-    NotServed(Capability),
-}
-
-impl Capability {
-    pub fn declaration(self) -> Answer<Self> {
-        use Capability as C;
-        match self {
-            C::LocalUi
-            | C::SessionDirectory
-            | C::SessionCommands
-            | C::AgentCatalog
-            | C::Requests
-            | C::FolderSelection
-            | C::Editor
-            | C::Projects
-            | C::PluginList => Answer::Served(self),
-            C::Pairing | C::Web | C::Reload => Answer::NotServed(self), // Permanently removed by owner, D229/D231.
-            C::ToolServers
-            | C::ToolResources
-            | C::References
-            | C::Integrations
-            | C::Shell
-            | C::Usage
-            | C::Diff
-            | C::Export
-            | C::Worktrees
-            | C::Automations
-            | C::ProviderConnection
-            | C::Rewind
-            | C::SideChat
-            | C::PluginManagement
-            | C::RemoteTerminal
-            | C::Unknown => Answer::NotServed(self),
+pub use agstui_driving_core::client_capability::{Answer, Capability};
+fn unavailable(capability: Capability) -> Response {
+    use Capability as C;
+    match capability {
+        // location_reads joins these reads. A refusal aborts every catalog.
+        C::ToolServers | C::References | C::Integrations | C::Shell | C::ToolResources => {
+            let data = if capability == C::ToolResources {
+                json!({"resources":[],"templates":[]})
+            } else {
+                json!([])
+            };
+            json_response(
+                200,
+                json!({"location":{"directory":UNREPORTED_FOLDER},"data":data}),
+            )
         }
-    }
-    fn unavailable(self) -> Response {
-        use Capability as C;
-        match self {
-            // location_reads joins these reads. A refusal aborts every catalog.
-            C::ToolServers | C::References | C::Integrations | C::Shell | C::ToolResources => {
-                let data = if self == C::ToolResources {
-                    json!({"resources":[],"templates":[]})
-                } else {
-                    json!([])
-                };
-                json_response(
-                    200,
-                    json!({"location":{"directory":UNREPORTED_FOLDER},"data":data}),
-                )
-            }
-            C::RemoteTerminal => refusal(403, "remote PTY disabled"),
-            C::Unknown => refusal(404, "unsupported OpenCode route"),
-            C::Rewind => refusal(403, "Rewind is unavailable."),
-            _ => refusal(501, &format!("{self:?} unavailable")),
-        }
+        C::RemoteTerminal => refusal(403, "remote PTY disabled"),
+        C::Unknown => refusal(404, "unsupported OpenCode route"),
+        C::Rewind => refusal(403, "Rewind is unavailable."),
+        _ => refusal(501, &format!("{capability:?} unavailable")),
     }
 }
 
@@ -220,7 +148,7 @@ pub(crate) fn switch_model(body: &[u8]) -> Response {
 pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
     match declaration(method, path) {
         Answer::Served(source) | Answer::ProtocolFact(_, source) => source,
-        Answer::NotServed(capability) => Route::Static(capability.unavailable()),
+        Answer::NotServed(capability) => Route::Static(unavailable(capability)),
     }
 }
 
@@ -228,6 +156,11 @@ fn declaration<'a>(method: &str, path: &'a str) -> Answer<Route<'a>> {
     use ActionRoute as Action;
     use Answer::{NotServed, ProtocolFact, Served};
     use Capability as C;
+    let side_chat = |route| match C::SideChat.declaration() {
+        Served(_) => Served(route),
+        ProtocolFact(reason, _) => ProtocolFact(reason, route),
+        NotServed(c) => NotServed(c),
+    };
     let parts = path.split('/').collect::<Vec<_>>();
     let location = json!({"directory":UNREPORTED_FOLDER});
     let reply = |reason, value| ProtocolFact(reason, Route::Static(json_response(200, value)));
@@ -270,10 +203,10 @@ fn declaration<'a>(method: &str, path: &'a str) -> Answer<Route<'a>> {
             Served(Route::Action(id, Action::Archive))
         }
         ("POST", ["", "api", "session", id, "side-chat"]) => {
-            Served(Route::Action(id, Action::SideChat))
+            side_chat(Route::Action(id, Action::SideChat))
         }
         ("DELETE", ["", "api", "session", id, "side-chat", thread]) => {
-            Served(Route::Action(id, Action::CloseSideChat(thread)))
+            side_chat(Route::Action(id, Action::CloseSideChat(thread)))
         }
         ("POST", ["", "api", "session", id, "view"]) => Served(Route::View(id)),
         ("POST", ["", "api", "session", id, "revert", "stage" | "commit"])

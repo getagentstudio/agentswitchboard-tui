@@ -31,7 +31,6 @@ fn setup_requires_a_scoped_binding_and_registers_controls() {
         "check_status",
         "jump_latest",
         "reconnect",
-        "btw",
         "close",
         "archive",
     ] {
@@ -40,6 +39,7 @@ fn setup_requires_a_scoped_binding_and_registers_controls() {
             "{name}"
         );
     }
+    assert!(!commands.contains(&"switchboard.btw"));
     assert_eq!(registry.surfaces().len(), 4);
     assert_eq!(
         registry.renders().next().unwrap().1.path,

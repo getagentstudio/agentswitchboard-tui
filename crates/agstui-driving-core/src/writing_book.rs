@@ -122,6 +122,7 @@ impl StateMachine for WritingMachine {
 
 #[derive(Clone)]
 pub struct Writing {
+    pub insertion: Insertion,
     pub revision: Revision,
     pub destination: Destination,
     pub text: String,
@@ -129,6 +130,12 @@ pub struct Writing {
     pub phase: Phase,
     pub reason: Option<String>,
     pub editor: Option<EditorDraft>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Insertion {
+    EmptyEditor,
+    BeforeTyping,
 }
 
 /// Opaque fields belong to the renderer (including paste ranges, files, and cursor).
@@ -155,6 +162,7 @@ impl WritingBook {
                 destination,
                 text,
                 operation: None,
+                insertion: Insertion::EmptyEditor,
                 phase: S::Writing,
                 reason: None,
                 editor: None,
@@ -189,6 +197,22 @@ impl WritingBook {
         let row = self.records.get_mut(&revision)?;
         row.editor = Some(editor);
         self.change(revision, E::Return).then_some(revision)
+    }
+
+    pub fn queue_continuation(&mut self, destination: Destination, text: String) {
+        let revision = self.begin(destination, text);
+        if let Some(row) = self.records.get_mut(&revision) {
+            row.insertion = Insertion::BeforeTyping;
+        }
+        self.change(revision, E::Return);
+    }
+
+    pub fn resolve_provisional(&mut self, id: &str, target: &SessionRef) {
+        for row in self.records.values_mut() {
+            if matches!(&row.destination,Destination::Provisional(alias) if alias==id) {
+                row.destination = Destination::Chat(target.clone());
+            }
+        }
     }
 
     pub fn queue_text(&mut self, destination: Destination, text: String) {

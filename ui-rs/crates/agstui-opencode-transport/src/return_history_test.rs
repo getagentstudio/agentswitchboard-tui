@@ -584,3 +584,6 @@ async fn return_retries_failed_choices_without_another_list() {
 
 #[path = "router_restart_test.rs"]
 mod router_restart;
+
+#[path = "search_return_test.rs"]
+mod search_return;

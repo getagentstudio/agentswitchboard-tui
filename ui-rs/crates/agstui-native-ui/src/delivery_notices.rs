@@ -95,7 +95,10 @@ pub(super) fn install(tui: &Tui, transport: Arc<SwitchboardTransport>) {
                 crate::selection_recovery::restore_refused(&tui, &files, &notice.message)
             {
                 notice.title = Some(
-                    if reason == "Stopped waiting. Your prompt was not sent." {
+                    if reason == "Stopped waiting. Your prompt was not sent."
+                        || reason.starts_with("The mode is now ")
+                        || files.mode_wait_line().is_some()
+                    {
                         "Not sent"
                     } else {
                         "Not changed"

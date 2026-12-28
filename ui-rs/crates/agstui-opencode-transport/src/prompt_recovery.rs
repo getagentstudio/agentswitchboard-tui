@@ -253,6 +253,25 @@ impl SwitchboardTransport {
             .map(|(target, _)| Destination::Chat(target))
     }
 
+    pub fn defer_chat_typing(&self, id: &str, text: String) {
+        let mut state = self.lock();
+        let destination = state
+            .selection
+            .alias
+            .iter()
+            .chain(&state.selection.admission_alias)
+            .find(|(alias, _)| alias == id)
+            .map(|(_, target)| target.clone())
+            .or_else(|| state.focused.clone().filter(|t| t.session_id == id))
+            .or_else(|| self.listed_on(&state, id).ok().map(|(t, _)| t))
+            .map_or_else(|| Destination::Provisional(id.into()), Destination::Chat);
+        state
+            .core
+            .writing_mut()
+            .queue_continuation(destination, text);
+        drop(state);
+        self.notify_change();
+    }
     pub fn defer_home_text(&self, text: String) {
         self.lock()
             .core

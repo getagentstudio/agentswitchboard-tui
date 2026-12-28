@@ -17,6 +17,19 @@ use search_navigation::{jump, reload};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 struct Dispatch(RefCell<Option<PluginAction>>);
+#[cfg(test)]
+pub(super) fn exercise_question(ui: &Tui, parent: SessionRef) {
+    let action = PluginAction::OpenQuestion {
+        parent,
+        question: "quick question".into(),
+    };
+    assert!(
+        ui.app
+            .proxy()
+            .send(Dispatch(RefCell::new(Some(action))))
+            .is_ok()
+    );
+}
 pub(super) struct Refresh;
 struct DismissNotice;
 

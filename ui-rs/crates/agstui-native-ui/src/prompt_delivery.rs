@@ -149,21 +149,79 @@ pub(super) fn block_disconnected(
     [commands, enter].map(|layer| ui.keymap.keymap().register_layer(layer))
 }
 
-// OpenCode defers navigation to the provisional chat until after dispatch.
-// Put subsequent typing in the new composer without overwriting a restored draft.
+// Creation publishes its provisional id synchronously, before navigation runs.
+pub(super) fn creating_chats(ui: &Tui) -> Vec<String> {
+    ui.data.read(|state| {
+        state
+            .sessions()
+            .into_iter()
+            .filter(|s| state.is_creating(&s.id))
+            .map(|s| s.id.to_string())
+            .collect()
+    })
+}
+
 pub(super) fn carry_typing(
     ui: &Tui,
     source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
+    id: &str,
     text: String,
 ) {
+    source.defer_chat_typing(id, text);
     let owner = ui.weak();
     ui.app.defer(move |_| {
-        let Some(ui) = owner.upgrade() else { return };
-        let field = ui.textarea.borrow().clone();
-        if let Some(area) = field.filter(|a| a.text().is_empty()) {
-            area.insert(&text);
-        } else {
-            source.defer_home_text(text);
+        if let Some(ui) = owner.upgrade() {
+            crate::chat_recovery::restore_available(&ui, &source);
         }
     });
+}
+
+// Keep the actual editor mounted until this Enter can be admitted. A late
+// answer cannot release text typed or edited after the person pressed Enter.
+pub(super) fn wait_for_mode(
+    ui: &Tui,
+    source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
+) -> [Disposer; 2] {
+    let gate = source.clone();
+    bind(
+        ui,
+        6,
+        move |ui| matches!(&*ui.route(),opencode_tui::Route::Session{id} if gate.mode_unconfirmed(id.as_str())),
+        move |ui, delivery| {
+            let route = ui.route();
+            let opencode_tui::Route::Session { id } = &*route else {
+                return false;
+            };
+            let Some(agent) = ui.local.agent() else {
+                return false;
+            };
+            let shown = agent.id.to_string();
+            let id = id.to_string();
+            let epoch = crate::composer_navigation::edit_epoch(ui);
+            let owner = ui.weak();
+            let client = source.clone();
+            let expected = shown.clone();
+            ui.app.spawn(
+                async move { client.confirm_prompt_mode(&id, &expected).await },
+                move |_, result| {
+                    let Some(ui) = owner.upgrade() else { return };
+                    if !crate::host_commands::at_place(&ui, &route) {
+                        return;
+                    }
+                    match result {
+                        Err(reason) => ui.toasts.error(reason),
+                        Ok(())
+                            if !ui.dialogs.is_open()
+                                && ui.local.agent().is_some_and(|a| a.id.as_str() == shown)
+                                && epoch == crate::composer_navigation::edit_epoch(&ui) =>
+                        {
+                            delivery.replay(&ui)
+                        }
+                        Ok(()) => ui.toasts.error("The draft changed. Press Enter to send."),
+                    }
+                },
+            );
+            true
+        },
+    )
 }

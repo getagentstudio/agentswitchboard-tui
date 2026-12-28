@@ -1,4 +1,31 @@
 use super::*;
+// Keep the private action's reply checks even though public side-chat routes are unavailable.
+async fn check_action(
+    t: &SwitchboardTransport,
+    method: &'static str,
+    path: &str,
+    body: Value,
+) -> (u16, Value) {
+    use crate::opencode_route_table::ActionRoute;
+    let route = match path {
+        "/side-chat" => ActionRoute::SideChat,
+        "/side-chat/thread" => ActionRoute::CloseSideChat("thread"),
+        _ => return action(t, method, path, body).await,
+    };
+    let bytes = if body.is_null() {
+        Vec::new()
+    } else {
+        serde_json::to_vec(&body).unwrap()
+    };
+    let reply = t
+        .session_action("ses_demo", route, &bytes)
+        .await
+        .unwrap_or_else(|e| e);
+    (
+        reply.status,
+        serde_json::from_slice(&reply.bytes().await.unwrap()).unwrap(),
+    )
+}
 #[tokio::test]
 async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
     for (kind, method, path, body, wire, ending, response) in [
@@ -49,13 +76,18 @@ async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
         ),
     ] {
         let (t, b) = ready(kind, ending).await;
+        if path.starts_with("/side-chat") {
+            assert_eq!(action(&t, method, path, body.clone()).await.0, 501);
+            assert!(b.commands.lock().unwrap().is_empty());
+            // The private action still owns wire validation.
+        }
         if kind == "reopenSession" {
             let mut state = t.lock();
             let target = state.focused.clone().unwrap();
             state.change_availability(&target, agstui_projection::AvailabilityEvent::Closed);
         }
         assert_eq!(
-            action(&t, method, path, body.clone()).await,
+            check_action(&t, method, path, body.clone()).await,
             (200, json!({"data":response}))
         );
         assert_eq!(b.commands.lock().unwrap()[0].request["action"], wire);
@@ -83,14 +115,14 @@ async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
             let target = state.focused.clone().unwrap();
             state.change_availability(&target, agstui_projection::AvailabilityEvent::Closed);
         }
-        let (status, unknown) = action(&t, method, path, body.clone()).await;
+        let (status, unknown) = check_action(&t, method, path, body.clone()).await;
         assert_eq!(status, 409);
         assert_eq!(
             unknown["message"],
             "It may have been sent. Look at the session before you send it again."
         );
         let (t, _) = ready(kind, json!({"kind":"received"})).await;
-        assert_eq!(action(&t, method, path, body).await.0, 409);
+        assert_eq!(check_action(&t, method, path, body).await.0, 409);
     }
     let (t, _) = ready(
         "compactSession",
@@ -115,7 +147,7 @@ async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
 }
 
 #[tokio::test]
-async fn side_chat_rejects_malformed_input_before_dispatch_and_preserves_refusals() {
+async fn unserved_side_chat_never_dispatches_and_compact_preserves_refusals() {
     let (t, b) = ready(
         "sideChat",
         json!({"kind":"refused","reason":"sideChatUnsupported"}),
@@ -127,10 +159,15 @@ async fn side_chat_rejects_malformed_input_before_dispatch_and_preserves_refusal
         json!({"question":" "}),
         json!(["hi"]),
     ] {
-        assert_eq!(action(&t, "POST", "/side-chat", body).await.0, 400);
+        assert_eq!(action(&t, "POST", "/side-chat", body.clone()).await.0, 501);
+        assert_eq!(check_action(&t, "POST", "/side-chat", body).await.0, 400);
     }
     assert!(b.commands.lock().unwrap().is_empty());
     let (status, reply) = action(&t, "POST", "/side-chat", json!({"question":"hi"})).await;
+    assert_eq!(status, 501);
+    assert_eq!(reply["error"], "SideChat unavailable");
+    assert!(b.commands.lock().unwrap().is_empty());
+    let (status, reply) = check_action(&t, "POST", "/side-chat", json!({"question":"hi"})).await;
     assert_eq!(status, 409);
     assert_eq!(reply["error"], "This agent can't take a side question.");
     for (reason, display) in [

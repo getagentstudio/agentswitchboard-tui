@@ -108,8 +108,14 @@ fn navigating_questions_keeps_drafts_until_a_separate_review_step() {
     let view = || text(&fixture.view(NAME, (80, 30)));
     assert!(view().contains("Question 1 of 2"));
     fixture.event(NAME, json!({"type":"paste","text":"Ada"}));
+    fixture.key(NAME, "right");
+    assert!(view().contains("Question 1 of 2"));
     fixture.key(NAME, "tab");
     assert!(view().contains("Question 2 of 2"));
+    for arrow in ["left", "up", "right"] {
+        fixture.key(NAME, arrow);
+        assert!(view().contains("Question 2 of 2"));
+    }
     fixture.event(NAME, json!({"type":"paste","text":"Blue"}));
     fixture.key(NAME, "shift+tab");
     assert!(view().contains("Ada"));

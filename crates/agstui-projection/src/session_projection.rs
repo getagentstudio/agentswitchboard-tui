@@ -125,6 +125,29 @@ impl SessionProjection {
     pub fn retained(&self) -> Option<RetainedWindowSummary> {
         self.window.summary()
     }
+    /// A fresh observation owns turn and request state. A reader away from the
+    /// tail keeps the old rows and their matching page boundary together.
+    pub fn retain_reading_window(&mut self, previous: &mut Self) -> bool {
+        if self.target != previous.target
+            || self.open_id != previous.open_id
+            || previous.revoked
+            || previous.needs_fresh_cut
+            || !previous.newer_trimmed()
+            || !matches!((previous.as_of(),self.as_of()),
+            (Some(SessionPosition::SavedHistory{history_id:a,..}),Some(SessionPosition::SavedHistory{history_id:b,..})) if a==b)
+                && !matches!((previous.as_of(),self.as_of()),
+            (Some(SessionPosition::InMemoryRun{router_run_id:a,..}),Some(SessionPosition::InMemoryRun{router_run_id:b,..})) if a==b)
+        {
+            return false;
+        }
+        std::mem::swap(&mut self.window, &mut previous.window);
+        std::mem::swap(&mut self.older, &mut previous.older);
+        self.as_of = previous.as_of.take();
+        self.pin_epoch = previous.pin_epoch;
+        self.epoch = self.epoch.max(previous.epoch);
+        self.sequence = self.sequence.max(previous.sequence);
+        true
+    }
     pub fn newer_trimmed(&self) -> bool {
         self.window.newer_trimmed
     }

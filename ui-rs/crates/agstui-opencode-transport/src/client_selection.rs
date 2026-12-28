@@ -108,6 +108,7 @@ pub(crate) struct ClientSelection {
     pub last_known: std::collections::HashMap<SessionRef, String>,
     pub stale_choices: Option<SessionRef>,
     pub stopped_request: Option<SessionRef>,
+    pub confirmations: std::collections::HashMap<SessionRef, crate::mode_change::Confirmation>,
     pub change: Option<crate::mode_change::PendingChange>,
     pub restore_selection: Option<SessionRef>,
     pub attempt: Option<StartAttempt>,

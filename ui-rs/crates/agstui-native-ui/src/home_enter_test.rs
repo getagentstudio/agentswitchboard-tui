@@ -441,3 +441,58 @@ fn program_history(turns: usize, count: usize, expected: &'static str, remount: 
         },
     );
 }
+
+#[test]
+fn carry_into_an_occupied_chat_keeps_order_and_caret() {
+    carry_case(false);
+}
+#[test]
+fn missing_chat_editor_keeps_continuation_until_mount() {
+    carry_case(true);
+}
+fn carry_case(missing: bool) {
+    super::super::dialog_input::shell(
+        TabCalls {
+            no_approvals: true,
+            ..Default::default()
+        },
+        |ui, source, _, _| {
+            let weak = ui.weak();
+            let mut scheduled = false;
+            ui.app.on_headless_frame(move |cx, _| {
+                let ui = weak.upgrade().unwrap();
+                if scheduled || ui.textarea.borrow().is_none() {
+                    return;
+                }
+                scheduled = true;
+                let source = source.clone();
+                cx.app().defer(move |cx| {
+                    let field = ui.textarea.borrow().clone().unwrap();
+                    field.insert("!");
+                    if missing {
+                        ui.textarea.borrow_mut().take();
+                    }
+                    crate::prompt_delivery::carry_typing(
+                        &ui,
+                        source.clone(),
+                        FIRST,
+                        " second".into(),
+                    );
+                    cx.app().defer(move |cx| {
+                        if missing {
+                            assert_eq!(
+                                source.waiting_writing(Some(FIRST)).unwrap().text,
+                                " second"
+                            );
+                            ui.textarea.replace(Some(field));
+                            crate::chat_recovery::restore_available(&ui, &source);
+                        }
+                        assert!(source.waiting_writing(Some(FIRST)).is_none());
+                        assert_eq!(editor_state(&ui), Some((" second!".into(), 8)));
+                        cx.quit();
+                    });
+                });
+            });
+        },
+    );
+}

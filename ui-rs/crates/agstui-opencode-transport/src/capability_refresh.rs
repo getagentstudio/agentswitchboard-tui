@@ -147,7 +147,36 @@ impl SwitchboardTransport {
         } else {
             None
         };
-        let changed = self.install_choices(&mut screen, &target, *capabilities, false);
+        let confirmed = screen.connection.live()
+            && capabilities.current.mode.as_ref().is_some_and(|id| {
+                id == "auto"
+                    || capabilities
+                        .modes
+                        .iter()
+                        .any(|m| m.id == *id && !m.name.is_empty())
+            })
+            && screen
+                .selection
+                .confirmations
+                .get(&target)
+                .is_some_and(|pending| pending.readable());
+        if confirmed {
+            screen.selection.confirmations.remove(&target);
+            screen.selection.model = Default::default();
+            screen.selection.effort = Default::default();
+        }
+        if !confirmed
+            && screen.selection.confirmations.contains_key(&target)
+            && screen
+                .selection
+                .current
+                .as_ref()
+                .is_some_and(|(t, _)| t == &target)
+        {
+            // An older read must not move the editor underneath a waiting submit.
+            return None;
+        }
+        let changed = self.install_choices(&mut screen, &target, *capabilities, false) || confirmed;
         drop(screen);
         if notify || changed {
             self.invalidate_lists();

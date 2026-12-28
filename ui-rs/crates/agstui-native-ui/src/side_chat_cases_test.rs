@@ -1,5 +1,8 @@
 use super::{Case, exercise};
-pub(super) fn exercise_internal_fork(ui: &opencode_tui::Tui) {
+pub(super) fn exercise_internal_fork(
+    ui: &opencode_tui::Tui,
+    target: agentstudio_gateway_contract::session_contract::SessionRef,
+) {
     use opentui::keymap::{CommandQuery, Visibility};
     let commands = ui
         .keymap
@@ -8,9 +11,9 @@ pub(super) fn exercise_internal_fork(ui: &opencode_tui::Tui) {
     let internal = commands
         .iter()
         .filter_map(|cmd| cmd.data_as::<opencode_tui_ui::keymap::TuiCommand>())
-        .find(|cmd| cmd.id.as_deref() == Some("switchboard.btw") && cmd.slash.is_some())
-        .unwrap();
-    (internal.run)(Some("quick question"), None);
+        .any(|cmd| cmd.id.as_deref() == Some("switchboard.btw") && cmd.slash.is_some());
+    assert!(!internal);
+    crate::desktop_actions::exercise_question(ui, target);
 }
 #[test]
 fn a_side_question_forks_once_and_sends_only_in_the_child() {

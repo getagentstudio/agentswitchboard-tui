@@ -12,12 +12,19 @@ use opentui::{
 use serde_json::{Value, json};
 use std::{cell::Cell, os::unix::net::UnixStream, rc::Rc, sync::Arc, time::Duration};
 
+#[derive(Clone, Copy, PartialEq)]
+enum Ending {
+    Escape,
+    StopRetry,
+    Same,
+    Changed,
+}
 struct Asked;
 struct SilentMode {
     proxy: AppProxy,
     peer: Peer,
     hold: bool,
-    escape: bool,
+    ending: Ending,
 }
 impl Script for SilentMode {
     fn take_hold(&mut self) -> bool {
@@ -29,11 +36,17 @@ impl Script for SilentMode {
             assert!(self.proxy.send(Asked).is_ok());
         }
         if name == "session_command_submit" {
-            assert!(!self.escape, "Escape sent the prompt");
+            assert!(
+                matches!(self.ending, Ending::Same | Ending::Changed),
+                "Escape sent the prompt"
+            );
             assert_eq!(args["request"]["action"]["settings"], json!({}));
         }
         let mut response = self.peer.reply(name, args)?;
         if name == "session_capabilities" {
+            if self.peer.settings > 0 && self.ending == Ending::Changed {
+                response["current"]["mode"] = json!("plan");
+            }
             let Some(modes) = response["modes"].as_array_mut() else {
                 panic!("the test peer lost its modes")
             };
@@ -45,7 +58,8 @@ impl Script for SilentMode {
         Some(response)
     }
 }
-fn exercise(escape: bool) {
+fn exercise(ending: Ending) {
+    let escape = ending == Ending::Escape;
     crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
     crate::shell_schedule::schedule_ui(&app);
@@ -63,7 +77,7 @@ fn exercise(escape: bool) {
             peer: Peer::new(Choice::Mode, proxy.clone()),
             proxy,
             hold: false,
-            escape,
+            ending,
         };
         relay_server::serve_ordered(relay, Arc::default(), false, None, Some(&mut state), None);
         (state.peer.settings, state.peer.prompts)
@@ -124,7 +138,7 @@ fn exercise(escape: bool) {
                         return;
                     }
                     4 if !escape
-                        && screen.contains("Not changed")
+                        && screen.contains("Mode not confirmed")
                         && screen.contains("Claude · Code")
                         && ui
                             .textarea
@@ -134,7 +148,45 @@ fn exercise(escape: bool) {
                     {
                         &["enter"]
                     }
-                    4 | 5 if sent.get() == 1 && screen.contains("Claude · Code") => {
+                    5 if screen.contains("Esc to stop waiting") => {
+                        assert_eq!(sent.get(), 0);
+                        if ending == Ending::StopRetry {
+                            &["escape"]
+                        } else {
+                            clock.advance(Duration::from_secs(50));
+                            &[]
+                        }
+                    }
+                    6 if ending == Ending::Changed
+                        && screen.contains("Claude · Plan")
+                        && screen.contains("The mode is now Plan. Press Enter to send.")
+                        && ui
+                            .textarea
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|a| a.text() == "go") =>
+                    {
+                        assert_eq!(sent.get(), 0);
+                        &["enter"]
+                    }
+                    6 | 7 if sent.get() == 1 => {
+                        assert!(if ending == Ending::Changed {
+                            phase == 7 && screen.contains("Claude · Plan")
+                        } else {
+                            ending == Ending::Same && screen.contains("Claude · Code")
+                        });
+                        observed.set(true);
+                        cx.quit();
+                        return;
+                    }
+                    6 if ending == Ending::StopRetry
+                        && !screen.contains("Esc to stop waiting")
+                        && ui
+                            .textarea
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|a| a.text() == "go") =>
+                    {
                         observed.set(true);
                         cx.quit();
                         return;
@@ -162,14 +214,29 @@ fn exercise(escape: bool) {
     );
     assert_eq!(result, Ok(()));
     let counts = server.join().unwrap();
-    assert_eq!(counts, (1, usize::from(!escape)));
+    assert_eq!(
+        counts,
+        (
+            1,
+            usize::from(matches!(ending, Ending::Same | Ending::Changed))
+        )
+    );
     assert!(done.get());
 }
 #[test]
 fn escape_keeps_the_prompt_unsent() {
-    exercise(true);
+    exercise(Ending::Escape);
 }
 #[test]
-fn timeout_restores_the_choice_and_retry_sends_once() {
-    exercise(false);
+fn timeout_keeps_retry_waiting_until_escape() {
+    exercise(Ending::StopRetry);
+}
+
+#[test]
+fn late_mode_needs_a_new_enter_under_the_new_foot() {
+    exercise(Ending::Changed);
+}
+#[test]
+fn confirmed_same_mode_releases_exactly_one_waiting_prompt() {
+    exercise(Ending::Same);
 }

@@ -209,13 +209,16 @@ impl SwitchboardTransport {
         let a = state.attachment.as_mut().ok_or("detached")?;
         a.abandon_page();
         let shown = crate::missed_messages::ShownMessages::of(a);
-        let continuous = shown.continues(&a.projection, &projection);
+        let kept_place = projection.retain_reading_window(&mut a.projection);
+        let continuous = kept_place || shown.continues(&a.projection, &projection);
         if !continuous {
             a.forget_first_page();
             a.cursors.clear();
         }
         a.projection = projection;
-        a.record_older_edge(&ticket);
+        if !kept_place {
+            a.record_older_edge(&ticket);
+        }
         a.labels.pending_rows.take();
         a.unavailable_reason = None;
         if continuous {

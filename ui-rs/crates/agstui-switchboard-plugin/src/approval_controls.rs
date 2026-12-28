@@ -204,7 +204,14 @@ fn route_input(
 
     if question && matches!(event, Event::Key(_) | Event::Paste { .. }) {
         let focused = host.focused().node.as_deref() == Some("answer");
-        if matches!(key, "shift+tab" | "up" | "left") {
+        if !reviewing && !choosing && matches!(key, "left" | "right") {
+            return Handled::Pass;
+        }
+        // Up still returns to the top of the question without changing fields.
+        if !reviewing && !choosing && key == "up" {
+            key = "home";
+        }
+        if key == "shift+tab" || ((choosing || reviewing) && matches!(key, "up" | "left")) {
             request.form.back();
             dialog.scroll = Default::default();
             host.focus("answer");
@@ -218,7 +225,7 @@ fn route_input(
                 return Handled::Consume;
             }
             key = "enter";
-        } else if !matches!(key, "down" | "pageup" | "pagedown" | "home" | "end") {
+        } else if !matches!(key, "up" | "down" | "pageup" | "pagedown" | "home" | "end") {
             if focused && !reviewing && !choosing {
                 return Handled::Pass;
             }

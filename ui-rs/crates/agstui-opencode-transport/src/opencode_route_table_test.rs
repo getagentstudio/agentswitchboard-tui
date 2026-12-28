@@ -283,10 +283,10 @@ fn route_sources_and_protocol_reasons_are_explicit() {
         ),
         (
             "POST",
-            "session switchboard/folder session/id/fork session/id/compact session/id/reopen session/id/close session/id/archive session/id/side-chat session/id/view session/id/agent session/id/model session/id/command session/id/prompt session/id/form/request/reply",
+            "session switchboard/folder session/id/fork session/id/compact session/id/reopen session/id/close session/id/archive session/id/view session/id/agent session/id/model session/id/command session/id/prompt session/id/form/request/reply",
         ),
         ("PATCH", "session/id/inbox/entry session/id"),
-        ("DELETE", "session/id/inbox/entry session/id/side-chat/chat"),
+        ("DELETE", "session/id/inbox/entry"),
     ] {
         for path in paths.split_whitespace() {
             assert!(
@@ -351,4 +351,18 @@ directory:Some(serde_json::from_value(json!({"sessions":[{
         transport.session_machine("ses_demo").as_deref(),
         Some("desktop")
     );
+}
+
+#[test]
+fn side_chat_routes_follow_the_command_declaration() {
+    use super::{Answer, Capability, declaration};
+    for (method, path) in [
+        ("POST", "/api/session/id/side-chat"),
+        ("DELETE", "/api/session/id/side-chat/chat"),
+    ] {
+        assert!(matches!(
+            declaration(method, path),
+            Answer::NotServed(Capability::SideChat)
+        ));
+    }
 }

@@ -84,6 +84,46 @@ impl SwitchboardTransport {
         )
     }
 
+    async fn change_model_or_effort(
+        &self,
+        target: &agentstudio_gateway_contract::session_contract::SessionRef,
+        call: ClientTool,
+    ) -> Result<SettingsChange, String> {
+        let owner = self.clone();
+        let mac = self.session_mac(target);
+        let mut reply =
+            Box::pin(async move { owner.router_tool::<SettingsChange>(call, &mac).await });
+        let until = self
+            .clock
+            .sleep_until(self.clock.now().after(std::time::Duration::from_secs(15)));
+        let owner = self.clone();
+        let chat = target.clone();
+        let refresh = async move {
+            let revision = {
+                let mut state = owner.lock();
+                if state.focused.as_ref() != Some(&chat) {
+                    return;
+                }
+                state.selection.choices_read = Default::default();
+                state.focus_revision.clone()
+            };
+            owner.return_choices(chat, revision).await;
+        };
+        tokio::select! {biased;
+            result=&mut reply=>{
+                if result.is_err(){tokio::spawn(refresh);}
+                result
+            }
+            ()=until=>{
+                tokio::spawn(async move{
+                    let _=reply.await;
+                    refresh.await;
+                });
+                Err(words::setting(SettingReason::NotKnown,""))
+            }
+        }
+    }
+
     pub(crate) async fn set_selection(&self, id: &str, body: &[u8], agent: bool) -> Reply {
         let result = self.apply_selection(id, body, agent).await;
         if result.is_err() {
@@ -106,6 +146,11 @@ impl SwitchboardTransport {
         result
     }
     async fn apply_selection(&self, id: &str, body: &[u8], agent: bool) -> Reply {
+        if !agent {
+            self.await_confirmation(id)
+                .await
+                .map_err(|reason| denied(&reason))?;
+        }
         let unchanged = || json_response(204, Value::Null);
         let (target, caps, mode, model, effort) = {
             let mut screen = self.lock();
@@ -221,7 +266,7 @@ impl SwitchboardTransport {
         let reply: SettingsChange = if changing_mode {
             self.change_mode(&target, call).await
         } else {
-            self.router_tool(call, &self.session_mac(&target)).await
+            self.change_model_or_effort(&target, call).await
         }
         .map_err(|reason| denied(&reason))?;
         let mut updated = caps;

@@ -215,6 +215,9 @@ impl SwitchboardTransport {
                 .clone()
                 .filter(|t| t.session_id == id)
                 .ok_or_else(|| refusal(409, "session is not focused"))?;
+            if body.is_some() && state.selection.confirmations.contains_key(&target) {
+                return Err(crate::client_catalog::denied("Mode not confirmed"));
+            }
             if body.is_some()
                 && let Some(reason) = state.selection.send_block(&target)
             {
