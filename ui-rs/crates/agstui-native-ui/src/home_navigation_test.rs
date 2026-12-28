@@ -376,3 +376,46 @@ fn choices_refusal_does_not_revoke_the_attached_session() {
 fn no_cycle_keeps_the_carried_agent_when_options_arrive() {
     exercise_navigation(Case::Carry);
 }
+
+#[test]
+fn home_refuses_reserved_words_before_creation() {
+    use super::super::dialog_input::{shell_at, type_text};
+    use super::home_enter::peer;
+    for word in ["btw", "side", "usage"] {
+        shell_at(
+            peer(Order::Explicit),
+            Route::Home,
+            move |ui, source, calls, _| {
+                let window = ui.weak();
+                let mut typed = false;
+                ui.app.on_headless_frame(move |cx, frame| {
+                    let ui = window.upgrade().unwrap();
+                    let text = format!("/{word} hello");
+                    if !typed && ui.dialogs.is_open() {
+                        cx.app().defer(move |_| ui.dialogs.clear());
+                    } else if !typed && ui.local.catalog_ready() && source.start_folder().is_some()
+                    {
+                        typed = true;
+                        cx.app().defer(move |cx| {
+                            type_text(cx.app(), &text);
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
+                        });
+                    } else if typed
+                        && frame.text().contains(&if word == "usage" {
+                            format!("Open a chat first, then use /{word}.")
+                        } else {
+                            format!("No command or skill called /{word}.")
+                        })
+                    {
+                        assert_eq!(ui.textarea.borrow().as_ref().unwrap().text(), text);
+                        let calls = calls.lock().unwrap();
+                        let peer = calls.home.as_ref().unwrap();
+                        assert!(peer.prompts.is_empty() && peer.creates.is_empty());
+                        cx.quit();
+                    }
+                });
+            },
+        );
+    }
+}

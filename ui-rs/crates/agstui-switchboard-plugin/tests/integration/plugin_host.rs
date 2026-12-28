@@ -153,6 +153,9 @@ pub fn view_text(node: &Node) -> String {
 }
 
 impl Desktop {
+    pub fn can_disable(&self, name: &str) -> bool {
+        self.enabled.borrow().contains_key(name)
+    }
     pub fn command_enabled(&self, name: &str) -> bool {
         *self
             .enabled

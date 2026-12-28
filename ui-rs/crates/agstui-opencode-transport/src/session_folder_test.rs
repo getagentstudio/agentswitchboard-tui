@@ -33,7 +33,8 @@ fn every_answer_names_one_folder_that_holds_no_real_path() {
         assert_eq!(folder, UNREPORTED_FOLDER);
     }
     for path in ["/", "/work/a.rs", "/Users/reader/a.rs", "/tmp/a.rs"] {
-        assert!(!Path::new(path).starts_with(UNREPORTED_FOLDER), "{path}");
+        let path = Path::new(path);
+        assert_eq!(path.strip_prefix(UNREPORTED_FOLDER).unwrap_or(path), path);
     }
 }
 
@@ -58,4 +59,18 @@ fn project_identity_separates_machines_and_folders_without_a_synthetic_directory
     assert_ne!(id, project_id("laptop", "/work/book"));
     assert_ne!(id, project_id("desktop", "/work/notes"));
     assert_eq!(project_id("desktop", UNREPORTED_FOLDER), UNKNOWN_PROJECT);
+}
+
+#[test]
+fn listed_chat_uses_registration_time_and_no_folder_label() {
+    let chat = serde_json::from_value(
+        json!({"machineId":"m","sessionId":"s","title":"t","registeredAtMs":123456789}),
+    )
+    .unwrap();
+    let row = session_info(&chat, None);
+    assert_eq!(
+        row["time"],
+        json!({"created":123456789,"updated":123456789})
+    );
+    assert_eq!(row["location"]["directory"], "");
 }

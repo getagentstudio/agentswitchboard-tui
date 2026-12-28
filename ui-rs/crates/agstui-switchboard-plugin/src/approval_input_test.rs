@@ -171,7 +171,9 @@ fn each_request_retains_its_own_answer_and_other_stays_with_its_question() {
     let field =
         |value: &str| fixture.event(NAME, json!({"type":"change","node":"answer","text":value}));
     assert!(view().contains("Question 1 of 2"));
-    fixture.key(NAME, "tab");
+    assert!(view().contains("Other…"));
+    fixture.tap(NAME, "choice-1");
+    fixture.key(NAME, "enter");
     let other = view();
     assert!(other.contains("Question 1 of 2") && other.contains("Mode · Other"));
     field("research");

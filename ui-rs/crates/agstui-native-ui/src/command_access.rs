@@ -6,6 +6,10 @@ use opentui::keymap::{Command, CommandQuery, Condition, Layer, Visibility};
 
 pub(super) fn capability(id: &str) -> Option<Capability> {
     use Capability as C;
+    let id = id
+        .strip_suffix(".tap")
+        .filter(|name| name.starts_with("switchboard."))
+        .unwrap_or(id);
     Some(match id {
         "usage.show" | "stats.open" => C::Usage,
         "mcp.list" => C::ToolServers,
@@ -165,6 +169,29 @@ pub(super) fn capability(id: &str) -> Option<Capability> {
         }
         _ => return None,
     })
+}
+
+pub(super) fn reserved_at_home(ui: &Tui, name: &str) -> bool {
+    if matches!(name, "btw" | "side")
+        && matches!(Capability::SideChat.declaration(), Answer::NotServed(_))
+    {
+        return true;
+    }
+    ui.keymap
+        .keymap()
+        .commands(&CommandQuery::visibility(Visibility::Registered))
+        .iter()
+        .any(|entry| {
+            matches!(
+                capability(&entry.name)
+                    .unwrap_or(Capability::Unknown)
+                    .declaration(),
+                Answer::NotServed(_)
+            ) && entry
+                .data_as::<TuiCommand>()
+                .and_then(|cmd| cmd.slash.as_ref())
+                .is_some_and(|s| s.name == name || s.aliases.iter().any(|alias| alias == name))
+        })
 }
 
 pub(super) fn local_words(ui: &Tui) -> std::collections::BTreeSet<String> {

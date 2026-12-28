@@ -106,6 +106,11 @@ pub(super) async fn answer_session_control<Source: SessionSource + 'static>(
                     }
                     encode_tool_response(id, list, false)
                 }
+                Err(CentralListError::Refused("login-required")) => encode_tool_response(
+                    id,
+                    serde_json::json!({"mcpResult":"error","kind":"unavailable","message":"login-required"}),
+                    true,
+                ),
                 Err(CentralListError::Cancelled) => {
                     encode_source_error(id, SourceReadError::Cancelled)
                 }

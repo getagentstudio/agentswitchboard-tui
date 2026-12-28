@@ -92,10 +92,11 @@ pub struct SwitchboardTransport {
 pub(crate) type Reply = Result<Response, Response>;
 pub(crate) fn session_info(session: &ListedSession, execution: Option<&ChatState>) -> Value {
     let title = crate::session_names::display_title(session);
+    let registered = session.registered_at_ms.unwrap_or_default();
     let mut info = json!({
         "id":session.session_id, "title":title,
         "projectID":crate::session_folder::UNKNOWN_PROJECT, "location":{"directory":UNREPORTED_FOLDER},
-        "cost":0, "time":{"created":0,"updated":0},
+        "cost":0, "time":{"created":registered,"updated":registered},
         "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
     });
     if let Some(execution) = execution {
@@ -406,7 +407,9 @@ impl SwitchboardTransport {
             }
             state.core.apply(DriveEvent::SessionListAnswered {
                 generation,
-                reply: reply.map_err(|e| e.to_string()),
+                reply: reply.map_err(|e| {
+                    agstui_projection::router_reason_words::request_reason(&e.to_string())
+                }),
             });
             let SessionListViewState::Loaded {
                 sessions,

@@ -198,7 +198,7 @@ impl ApprovalDialog {
             }) {
                 footer.push(
                     grid.row("reconnect", "Reconnect", true)
-                        .on_click(opencode_plugin_abi::Click::command("switchboard.reconnect")),
+                        .on_click(crate::navigation_actions::tap("switchboard.reconnect")),
                 );
             }
         } else if active.is_some_and(|s| s.approvals_slow) {

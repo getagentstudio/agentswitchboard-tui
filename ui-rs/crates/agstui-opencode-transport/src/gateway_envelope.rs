@@ -58,6 +58,11 @@ pub(crate) fn decode_result<R: DeserializeOwned>(wire: &[u8], id: &str) -> Resul
                     ROUTER_UNREACHABLE
                 }
                 Some("unavailable") if central_unavailable(&failure) => CENTRAL_UNREACHABLE,
+                Some("unavailable")
+                    if failure.get("message").and_then(Value::as_str) == Some("login-required") =>
+                {
+                    "login-required"
+                }
                 Some("unavailable") => "session unavailable",
                 _ => "gateway refused the request",
             },

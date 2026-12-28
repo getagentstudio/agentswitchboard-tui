@@ -212,7 +212,9 @@ fn route_input(
             key = "home";
         }
         if key == "shift+tab" || ((choosing || reviewing) && matches!(key, "up" | "left")) {
-            request.form.back();
+            if let Offer::ProviderQuestion { fields, .. } = &request.offer {
+                request.form.back(fields);
+            }
             dialog.scroll = Default::default();
             host.focus("answer");
             handle.state().refresh();
@@ -220,7 +222,7 @@ fn route_input(
         }
         if matches!(key, "tab" | "right") {
             if reviewing
-                || matches!(&request.offer, Offer::ProviderQuestion{fields,..} if fields.len()==1)
+                || matches!(&request.offer, Offer::ProviderQuestion{fields,..} if crate::question_fields::QuestionForm::single(fields))
             {
                 return Handled::Consume;
             }

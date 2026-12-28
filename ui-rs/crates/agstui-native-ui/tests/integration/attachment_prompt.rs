@@ -14,6 +14,8 @@ use std::{cell::Cell, os::unix::net::UnixStream, rc::Rc, sync::Arc, time::Durati
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Case {
     Home,
+    Remove,
+    RemoveSlash,
     HomeRetry,
     Large,
     HomeClear,
@@ -78,6 +80,11 @@ fn run(case: Case, order: Order) {
     exercise(case, order, None);
 }
 
+#[test]
+fn remove_picture_chip_preserves_text() {
+    run(Case::Remove, Order::ListsFirst);
+    run(Case::RemoveSlash, Order::ListsFirst);
+}
 #[test]
 fn retry_receipt_after_the_provisional_tab_paints() {
     exercise(
@@ -225,6 +232,25 @@ fn exercise(case: Case, order: Order, held_tool: Option<&'static str>) {
                     {
                         return;
                     }
+                }
+                if matches!(case, Case::Remove | Case::RemoveSlash) && phase >= 1 {
+                    if phase == 1 && draft == CHIP && screen.contains("Remove files") {
+                        phase = 2;
+                        cx.app().defer(move |cx| {
+                            if case == Case::RemoveSlash {
+                                let area = tui.textarea.borrow().as_ref().unwrap().clone();
+                                area.set_cursor_offset(0);
+                                area.insert("/remove-files ");
+                                cx.app().dispatch(Event::Key(KeyEvent::from_shortcut("enter").unwrap()));
+                            } else {
+                                crate::shell_schedule::tap_word(cx.app(), "Remove files");
+                            }
+                        });
+                    } else if phase == 2 && draft == " describe" && !screen.contains("Remove files") {
+                        seen.set(true);
+                        cx.quit();
+                    }
+                    return;
                 }
                 let late_refusal=held_tool==Some("session_attachment_finalize");
                 if ((late_refusal && phase==2) || (held_tool==Some("session_command_submit") && phase==3)) && gate.arrived() &&

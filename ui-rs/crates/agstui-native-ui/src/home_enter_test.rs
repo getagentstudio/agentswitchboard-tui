@@ -3,7 +3,7 @@ use super::*;
 use crate::home_submit::{ENDINGS, HomeEnd};
 use tokio::sync::oneshot;
 
-fn peer(order: Order) -> TabCalls {
+pub(super) fn peer(order: Order) -> TabCalls {
     TabCalls {
         no_approvals: true,
         home: Some(StartPeer {

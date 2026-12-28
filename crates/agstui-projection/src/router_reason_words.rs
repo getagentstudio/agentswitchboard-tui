@@ -11,6 +11,15 @@ pub const REQUEST_FAILED: &str = "The request could not be completed. Try again.
 /// Preserve a route's text across the host's declared and unexpected HTTP errors.
 pub fn request_reason(message: &str) -> String {
     let text = message.trim();
+    if matches!(
+        text,
+        "login-required" | "backend transport error: login-required"
+    ) {
+        return "This Mac is signed out of Switchboard. Sign in again on this Mac.".into();
+    }
+    if text.contains("backend transport error") || text.contains("session unavailable") {
+        return REQUEST_FAILED.into();
+    }
     let Some(start) = text.find('{') else {
         return if text.is_empty()
             || text.contains("UnexpectedStatus:")

@@ -4,12 +4,13 @@ use crate::{
         claim_pull_back, confirmed_pulled_back, confirmed_pulled_back_without_text,
         insert_pull_back,
     },
+    navigation_actions::tap,
 };
 use agentstudio_gateway_contract::observation_records::{QueuePauseReason, WaitingPromptSummary};
 use agstui_projection::{SanitizedText, router_reason_words as words};
 use opencode_plugin_abi::{
-    Action, Click, Command, ComposerEdit, Fetch, Host, Node, Placement, Prompt, Render, Route,
-    Select, SelectOption, Setup, Span, Toast, Variant, interact::Handled, task::Cx,
+    Command, ComposerEdit, Fetch, Host, Node, Placement, Prompt, Render, Route, Select,
+    SelectOption, Setup, Span, Toast, Variant, interact::Handled, task::Cx,
 };
 
 const WAITING: &str = "switchboard.waiting_prompts";
@@ -67,13 +68,11 @@ fn enabled(active: &ActiveSession, name: &str) -> bool {
     }
 }
 
-type CommandStates = [bool; COMMANDS.len()];
-
-fn command_states(active: Option<&ActiveSession>) -> CommandStates {
+fn command_states(active: Option<&ActiveSession>) -> [bool; COMMANDS.len()] {
     COMMANDS.map(|(name, _)| active.is_some_and(|session| enabled(session, name)))
 }
 
-fn update(host: &dyn Host, handle: &PluginHandle) -> CommandStates {
+fn update(host: &dyn Host, handle: &PluginHandle) -> [bool; COMMANDS.len()] {
     let states = command_states(handle.state().snapshot().active.as_ref());
     for ((name, _), available) in COMMANDS.into_iter().zip(states) {
         if registered(name) {
@@ -145,8 +144,7 @@ fn bar(active: &ActiveSession, width: u16) -> Render {
     } else {
         title
     };
-    let mut rows =
-        vec![Node::text([Span::new(title).bold()]).on_click(Click::new(Action::command(WAITING)))];
+    let mut rows = vec![Node::text([Span::new(title).bold()]).on_click(tap(WAITING))];
     if count == 0 {
         return Render::Show(Node::column(rows));
     }
@@ -182,8 +180,7 @@ fn bar(active: &ActiveSession, width: u16) -> Render {
     let mut actions = actions
         .into_iter()
         .map(|(_, name, label)| {
-            Node::text([Span::new(label).underline(), Span::new("  ")])
-                .on_click(Click::new(Action::command(name)))
+            Node::text([Span::new(label).underline(), Span::new("  ")]).on_click(tap(name))
         })
         .collect::<Vec<_>>();
     if needed > usize::from(width) && actions.len() > 2 {
@@ -407,8 +404,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     setup.on_wake(move |host| {
         host.set_enabled(PARENT, source.state().snapshot().fork_parent.is_some())
     });
-    // A transport update can arrive during an unrelated paint. Expose
-    // queue controls only after the wake that enables their host commands.
+    // The queue and closed notice also promise working keyboard and palette actions.
     let published = std::rc::Rc::new(std::cell::Cell::new([false; COMMANDS.len()]));
     let visible = published.clone();
     let source = handle.clone();
@@ -426,14 +422,12 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             if visible.get() != command_states(Some(&active)) {
                 return Render::Hide;
             }
-            bar(
-                &active,
-                if input.width == 0 {
-                    read.info().size.0.saturating_sub(4)
-                } else {
-                    input.width
-                },
-            )
+            let width = if input.width == 0 {
+                read.info().size.0.saturating_sub(4)
+            } else {
+                input.width
+            };
+            bar(&active, width)
         },
     );
     setup.sized(Placement::append("session.composer.top"));
@@ -452,7 +446,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             ARCHIVE => command.slash("archive"),
             _ => command,
         };
-        setup.command(command, move |host, args| {
+        let run = move |host: &dyn Host, args: Option<&str>| {
             let question = args.unwrap_or_default().trim().to_owned();
             if name == FORK && question.is_empty() {
                 host.toast(Toast::new(Variant::Info, "Write your question after /btw."));
@@ -469,7 +463,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             source.state().begin_action();
             source.state().reset_interrupt();
             if name == FORK {
-                if !open_question(&source,active,question) {
+                if !open_question(&source, active, question) {
                     host.toast(Toast::new(
                         Variant::Info,
                         "The previous question is still opening.",
@@ -559,10 +553,14 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 });
             });
             Handled::Consume
-        });
+        };
+        if matches!(name, WAITING | SEND | PULL | DELETE | RESUME) {
+            crate::navigation_actions::register_action(setup, command, run);
+        } else {
+            setup.command(command, run);
+        }
     }
-    // OpenCode's undo starts by interrupting the session. Route that binding
-    // straight to the Router's non-mutating rewind refusal instead.
+    // Keep undo on the Router's non-mutating rewind refusal.
     let mut layer =
         crate::dialog_layout::layer(opencode_plugin_abi::interact::LayerScope::Global, &[]);
     layer

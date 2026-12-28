@@ -116,7 +116,7 @@ impl Picker {
                 rows.push(grid.row("loading", "Loading sessions...", false))
             }
             SessionListViewState::Error { message, .. } => {
-                let message = agstui_projection::SanitizedText::sanitize(message);
+                let message = agstui_projection::router_reason_words::request_reason(message);
                 let reason = if message.as_str().trim().is_empty() {
                     "Refresh failed"
                 } else {

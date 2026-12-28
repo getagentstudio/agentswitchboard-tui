@@ -404,3 +404,39 @@ async fn activity_checks_scope_per_target_without_calling_central_and_bounds_par
     assert_eq!(central.0.load(Ordering::SeqCst), 0);
     assert_eq!(reads.load(Ordering::SeqCst), 5);
 }
+
+#[tokio::test]
+async fn session_list_names_login_required_in_existing_unavailable_reply() {
+    struct SignedOut;
+    impl CentralSessionListSource for SignedOut {
+        fn list<'a>(
+            &'a self,
+            _: Option<&'a TitleFilter>,
+            _: CancellationToken,
+        ) -> BoxFuture<'a, Result<SessionListReply, CentralListError>> {
+            Box::pin(async { Err(CentralListError::Refused("login-required")) })
+        }
+    }
+    let gateway = GatewayService::new(
+        Source,
+        GatewayScope::Endpoint(target().endpoint),
+        ReadLimits::CANDIDATE,
+        Arc::new(Clock::default()),
+    )
+    .with_central_session_list(SignedOut);
+    let request = call(
+        "session_list",
+        serde_json::value::to_raw_value(&json!({})).unwrap(),
+    );
+    let Outcome::UnaryJson { body } = gateway
+        .dispatch_tool_call(request, CancellationToken::new())
+        .await
+    else {
+        panic!("missing list reply")
+    };
+    let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"],
+        json!({"mcpResult":"error","kind":"unavailable","message":"login-required"})
+    );
+}

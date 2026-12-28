@@ -246,7 +246,7 @@ impl<'a> Controls<'a> {
                 };
                 rows.push(
                     Node::text([Span::new(title).underline()])
-                        .on_click(Click::new(Action::command(name))),
+                        .on_click(crate::navigation_actions::tap(name)),
                 );
             }
         }
@@ -554,7 +554,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             LATEST => command.slash("latest"),
             _ => command,
         };
-        setup.command(command, move |host, _| {
+        crate::navigation_actions::register_action(setup, command, move |host, _| {
             activate(host, handler.state(), name)
         });
     }

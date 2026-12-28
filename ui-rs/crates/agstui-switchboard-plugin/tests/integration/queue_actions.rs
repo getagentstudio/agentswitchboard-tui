@@ -81,7 +81,7 @@ fn has_resume_button(node: &Node) -> bool {
             on_click: Some(click),
             ..
         } => {
-            *click == Click::command("switchboard.queue_resume")
+            *click == Click::command("switchboard.queue_resume.tap")
                 && spans.iter().any(|s| s.text.trim() == "Resume")
         }
         _ => false,

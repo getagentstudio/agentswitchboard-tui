@@ -142,8 +142,10 @@ impl RequestState {
     }
     pub fn refuse(&mut self, reason: String) {
         self.update(Update::Refused(reason));
-        if self.form.reviewing() {
-            self.form.back();
+        if self.form.reviewing()
+            && let Offer::ProviderQuestion { fields, .. } = &self.offer
+        {
+            self.form.back(fields);
         }
     }
     pub fn sync(&mut self, pending: Option<&PendingDecision>) {

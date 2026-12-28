@@ -79,3 +79,25 @@ fn router_outage_is_distinct_from_a_missing_session_or_an_old_gateway() {
         &decode_result::<Value>(wire.as_bytes(), "2").unwrap_err()
     ));
 }
+
+#[test]
+fn list_errors_keep_only_actionable_reasons() {
+    for (message, expected) in [
+        (
+            "login-required",
+            "This Mac is signed out of Switchboard. Sign in again on this Mac.",
+        ),
+        (
+            "private detail",
+            agstui_projection::router_reason_words::REQUEST_FAILED,
+        ),
+    ] {
+        let error = json!({"mcpResult":"error","kind":"unavailable","message":message});
+        let wire = json!({"jsonrpc":"2.0","id":"1","result":{"isError":true,"content":[{"type":"text","text":error.to_string()}],"structuredContent":error}});
+        let failure = decode_result::<Value>(wire.to_string().as_bytes(), "1").unwrap_err();
+        assert_eq!(
+            agstui_projection::router_reason_words::request_reason(&failure.to_string()),
+            expected
+        );
+    }
+}

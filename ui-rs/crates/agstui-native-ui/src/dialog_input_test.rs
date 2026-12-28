@@ -486,41 +486,8 @@ fn plugin_manager_cannot_disable_the_switchboard_client() {
     );
 }
 
-#[test]
-fn one_question_takes_one_enter() {
-    shell(
-        TabCalls {
-            question_reads: Some(0),
-            ..Default::default()
-        },
-        |ui, _, calls, clock| {
-            let mut opened = false;
-            let mut enters = 0;
-            ui.app.on_headless_frame(move |cx, frame| {
-                let shown = frame.text();
-                assert!(!shown.contains("Review answers"));
-                if !opened && shown.contains("Review requests") {
-                    opened = true;
-                    cx.app()
-                        .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "Review requests"));
-                } else if shown.contains("Question 1 of 1") && enters == 0 {
-                    clock.advance(std::time::Duration::from_millis(700));
-                    enters += 1;
-                    cx.app().defer(|cx| {
-                        type_text(cx.app(), "Maple");
-                        key(cx.app(), "enter");
-                    });
-                } else if !calls.lock().unwrap().answers.is_empty() {
-                    let peer = calls.lock().unwrap();
-                    assert_eq!(enters, 1);
-                    assert_eq!(peer.answers.len(), 1);
-                    assert!(peer.answers[0].to_string().contains("Maple"));
-                    cx.quit();
-                }
-            });
-        },
-    );
-}
+#[path = "question_submit_test.rs"]
+mod question_submit;
 
 #[test]
 fn clipboard_failure_is_plain_and_keeps_the_draft() {

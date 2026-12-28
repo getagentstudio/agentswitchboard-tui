@@ -539,3 +539,20 @@ async fn closing_a_follow_during_the_slow_notice_does_not_launch_a_second_read()
     let _ = manual.as_mut().now_or_never();
     assert_eq!(watch.central.approval_calls.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn slow_notice_budget_starts_when_requests_open_before_first_poll() {
+    let mut watch = Watch::new().await;
+    assert_eq!(watch.poll(0, Some(ready(&[]))), 1);
+    let target = watch.client.lock().focused.clone().unwrap();
+    let _hold = watch.hold_next();
+    watch.hint();
+    assert_eq!(watch.poll(0, Some(ready(&[1]))), 1);
+    let client = watch.client.clone();
+    let mut manual = Box::pin(client.refresh_visible_approvals(&target, 1));
+    // The UI can paint the open dialog before the worker polls its task.
+    watch.clock.advance(Duration::from_secs(10));
+    assert!(manual.as_mut().now_or_never().is_none());
+    assert!(client.approvals_slow());
+    assert_eq!(watch.calls(), 2);
+}

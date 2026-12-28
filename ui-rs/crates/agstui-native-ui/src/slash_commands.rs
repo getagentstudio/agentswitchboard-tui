@@ -20,6 +20,15 @@ fn typed(tui: &Tui) -> Option<String> {
     (!rest.is_empty()).then(|| slash_name(&text).unwrap_or_default().to_owned())
 }
 
+pub(super) fn home_refusal(ui: &Tui, text: &str) -> Option<String> {
+    let name = slash_name(text)?;
+    if name == "usage" {
+        return Some(format!("Open a chat first, then use /{name}."));
+    }
+    crate::command_access::reserved_at_home(ui, name)
+        .then(|| format!("No command or skill called /{name}."))
+}
+
 pub(super) fn bind(
     tui: &Tui,
     source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
@@ -45,6 +54,10 @@ pub(super) fn bind(
                 if ui.keymap.mode() == "autocomplete" {
                     ui.keymap.dispatch("prompt.autocomplete.hide", None);
                 }
+                if name == "remove-files" {
+                    remove_files(&ui, &text);
+                    return;
+                }
                 if name.is_empty() {
                     crate::host_commands::dispatch(&ui, "prompt.submit");
                     return;
@@ -64,6 +77,12 @@ pub(super) fn bind(
                     }
                     return;
                 }
+                if matches!(&*ui.route(), opencode_tui::Route::Home)
+                    && let Some(reason) = home_refusal(&ui, &text)
+                {
+                    ui.toasts.error(reason);
+                    return;
+                }
                 if !matches!(&*ui.route(),opencode_tui::Route::Session{id} if source.offers_slash(id.as_str(),&name)==Some(false)) {
                     // A pending catalog owns the send until it can check the exact name.
                     crate::host_commands::dispatch(&ui, "prompt.submit");
@@ -73,4 +92,14 @@ pub(super) fn bind(
                 }
             })),
     )
+}
+
+fn remove_files(ui: &Tui, text: &str) {
+    if let Some(area) = ui.textarea.borrow().clone() {
+        let prefix = "/remove-files".len() + usize::from(text.starts_with("/remove-files "));
+        if let Ok(end) = area.buffer().byte_index_to_cell_offset(prefix) {
+            opencode_tui::prompt::autocomplete::parts::replace(&area, 0, end, "");
+        }
+    }
+    crate::host_commands::dispatch(ui, "switchboard.remove_files");
 }

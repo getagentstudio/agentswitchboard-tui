@@ -6,7 +6,7 @@ use agentstudio_link_core::LinkClock;
 use agstui_opencode_transport::{
     RefusingClientMcpConnector, RefusingPtyConnector, SwitchboardTransport, UNREPORTED_FOLDER,
 };
-use agstui_switchboard_plugin::{PLUGIN_ID, plugin, with_bound_state};
+use agstui_switchboard_plugin::{PLUGIN_ID, plugin, with_file_chips};
 use opencode_local::cli_config::{Info, Resolved, Session, Verbosity, Visibility};
 use opencode_tui::{Args, Deps, Route, Tui, routes::session::form::FORM_MODE};
 use opentui::{
@@ -255,10 +255,9 @@ fn run_with_adapter(
             crate::attachment_editor::paste_attachment(&files, host, text)
         });
     let resume = Rc::new(resume);
-    with_bound_state(handle.clone(), || {
+    let upload_editor = crate::attachment_editor::install(app, transport.clone(), handle.clone());
+    with_file_chips(handle.clone(), upload_editor.file_chips(), || {
         let home = route == Route::Home;
-        let upload_editor =
-            crate::attachment_editor::install(app, transport.clone(), handle.clone());
         let form_exit = install_form_exit(app);
         let tui = mount_with_transport(app, adapter, route)?;
         crate::host_commands::expose_guarded_commands(&tui, transport.clone());
@@ -300,6 +299,8 @@ fn run_with_adapter(
                 }))
                 .command(crate::host_commands::replace(&tui, copy)),
         );
+        let _stop_wait =
+            crate::prompt_delivery::wait_for_stop(&tui, transport.clone(), handle.clone());
         let _mode_wait = crate::prompt_delivery::wait_for_mode(&tui, transport.clone());
         let _disabled = crate::prompt_delivery::block_disconnected(&tui, transport.clone());
         let unavailable = transport.clone();

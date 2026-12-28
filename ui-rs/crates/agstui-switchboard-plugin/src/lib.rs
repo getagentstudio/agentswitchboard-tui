@@ -22,8 +22,10 @@ mod session_picker_surface;
 mod tool_request_lines;
 
 use opencode_plugin_abi::{Plugin, Setup};
-pub use plugin_binding::{PluginHandle, with_bound_state};
-pub use plugin_state::{ActiveSession, PluginAction, ScreenSnapshot, SwitchboardPluginState};
+pub use plugin_binding::{FileChips, PluginHandle, with_bound_state, with_file_chips};
+pub use plugin_state::{
+    ActiveSession, PluginAction, ScreenSnapshot, StopProgress, SwitchboardPluginState,
+};
 
 pub const PLUGIN_ID: &str = "switchboard.agstui";
 

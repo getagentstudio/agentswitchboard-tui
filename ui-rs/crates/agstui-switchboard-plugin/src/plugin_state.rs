@@ -272,10 +272,19 @@ pub(crate) enum SearchState {
     Error(String),
 }
 
+pub enum StopProgress {
+    Waiting,
+    Ended,
+    Changed,
+}
+enum WaitReason {
+    Machine(String),
+    Stop,
+}
 struct WaitingPrompt {
     ticket: Arc<()>,
     session: Option<String>,
-    mac: String,
+    reason: WaitReason,
 }
 
 #[derive(Default)]
@@ -356,11 +365,44 @@ impl SwitchboardPluginState {
         }
     }
     pub fn show_prompt_wait(&self, session: Option<String>, mac: String) -> Arc<()> {
+        self.begin_wait(session, WaitReason::Machine(mac))
+    }
+    pub fn stopping_turn(&self, id: &str) -> Option<String> {
+        let active = self
+            .snapshot()
+            .active
+            .filter(|a| a.target.session_id == id)?;
+        let turn = active.running_turn_id?;
+        active
+            .commands
+            .iter()
+            .any(|c| c.stopping_turn(&active.target, Some(&turn)))
+            .then_some(turn)
+    }
+    pub fn stop_progress(&self, id: &str, turn: &str) -> StopProgress {
+        let Some(active) = self.snapshot().active.filter(|a| {
+            a.target.session_id == id
+                && a.connection.live()
+                && a.transcript_ready
+                && !a.turn_unresolved
+        }) else {
+            return StopProgress::Changed;
+        };
+        match active.running_turn_id.as_deref() {
+            None => StopProgress::Ended,
+            Some(current) if current == turn => StopProgress::Waiting,
+            Some(_) => StopProgress::Changed,
+        }
+    }
+    pub fn show_stop_wait(&self, id: String) -> Arc<()> {
+        self.begin_wait(Some(id), WaitReason::Stop)
+    }
+    fn begin_wait(&self, session: Option<String>, reason: WaitReason) -> Arc<()> {
         let ticket = Arc::new(());
         self.interaction().waiting = Some(WaitingPrompt {
             ticket: ticket.clone(),
             session,
-            mac,
+            reason,
         });
         self.refresh();
         ticket
@@ -391,7 +433,10 @@ impl SwitchboardPluginState {
             .waiting
             .as_ref()
             .filter(|wait| wait.session.as_deref() == session)?;
-        let mac = agstui_projection::SanitizedText::sanitize(&waiting.mac);
+        let WaitReason::Machine(mac) = &waiting.reason else {
+            return Some("Waiting for the stop · Esc keeps the text".into());
+        };
+        let mac = agstui_projection::SanitizedText::sanitize(mac);
         let name = mac.as_str();
         Some(if width <= 48 {
             format!("Waiting for {name} …")

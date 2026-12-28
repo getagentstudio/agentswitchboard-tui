@@ -174,6 +174,9 @@ impl<T: CentralEndpointTarget> PersonLinkSessionList<T> {
                 result = self.client.list_person_sessions_after(title_contains.clone(), cursor) => result,
             };
             let page = page_result.map_err(|error| match error {
+                PersonLinkError::Credential(
+                    super::person_link_settings::CredentialAcquisitionError::LoginRequired,
+                ) => CentralListError::Refused("login-required"),
                 PersonLinkError::CallRefused(kind) => CentralListError::Refused(kind),
                 other => CentralListError::Unreachable(other.to_string()),
             })?;

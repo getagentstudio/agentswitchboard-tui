@@ -38,7 +38,49 @@ pub(super) struct Editor {
     saved: Saved,
 }
 
+fn file_chips(area: &opentui::widget::Textarea) -> Vec<(u32, u32)> {
+    area.extmarks()
+        .iter()
+        .filter(|m| m.options.atomic)
+        .filter_map(|m| {
+            let label = area.buffer().range(m.start, m.end).ok()?;
+            let number = label
+                .strip_prefix("[Image ")
+                .or_else(|| label.strip_prefix("[PDF "))?
+                .strip_suffix(']')?;
+            number.parse::<u32>().ok()?;
+            Some((m.start, m.end))
+        })
+        .collect()
+}
 impl Editor {
+    pub fn file_chips(&self) -> agstui_switchboard_plugin::FileChips {
+        let owner = self.owner.clone();
+        let area = move || {
+            owner
+                .get()
+                .and_then(Weak::upgrade)?
+                .textarea
+                .borrow()
+                .clone()
+        };
+        let shown = area.clone();
+        agstui_switchboard_plugin::FileChips::new(
+            move || shown().is_some_and(|a| !file_chips(&a).is_empty()),
+            move || {
+                let Some(area) = area() else {
+                    return false;
+                };
+                let mut chips = file_chips(&area);
+                chips.sort_unstable_by_key(|&(start, _)| std::cmp::Reverse(start));
+                for &(start, end) in &chips {
+                    opencode_tui::prompt::autocomplete::parts::replace(&area, start, end, "");
+                }
+                !chips.is_empty()
+            },
+        )
+    }
+
     // Replayed commands and palette selections have no Enter key event.
     // Prepare their rich draft, then let the host command do the send.
     pub(super) fn bind(

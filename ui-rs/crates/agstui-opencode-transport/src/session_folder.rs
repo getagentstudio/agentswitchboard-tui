@@ -9,9 +9,8 @@ pub(crate) fn project_id(machine: &str, folder: &str) -> String {
     serde_json::json!([folder, machine]).to_string()
 }
 
-/// OpenCode draws a path inside a session's folder relative to it. No real path is inside this
-/// one, so every path is drawn whole.
-pub const UNREPORTED_FOLDER: &str = "/session folder not reported";
+/// Empty is the absence of a location. OpenCode draws its basename as no label.
+pub const UNREPORTED_FOLDER: &str = "";
 
 /// Where OpenCode starts the reader's own editor. It takes this folder only when it isn't
 /// written `/`.

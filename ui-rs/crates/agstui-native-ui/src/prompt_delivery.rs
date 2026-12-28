@@ -226,3 +226,102 @@ pub(super) fn wait_for_mode(
         },
     )
 }
+
+pub(super) fn wait_for_stop(
+    ui: &Tui,
+    source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
+    handle: agstui_switchboard_plugin::PluginHandle,
+) -> [Disposer; 2] {
+    use crate::prompt_wait::PromptWait;
+    struct Held {
+        wait: Rc<PromptWait>,
+        id: String,
+        turn: String,
+        epoch: Option<u64>,
+        mode: Option<String>,
+    }
+    let pending = Rc::new(std::cell::RefCell::new(None::<Held>));
+    let window = ui.weak();
+    let current = pending.clone();
+    let state = handle.clone();
+    let client = source.clone();
+    ui.app
+        .on_message(move |_, _: &crate::desktop_actions::Refresh| {
+            let Some(ui) = window.upgrade() else {
+                return;
+            };
+            let Some(held) = current.take() else {
+                return;
+            };
+            if !held.wait.active()
+                || !matches!(&*ui.route(),opencode_tui::Route::Session{id} if id.as_str()==held.id)
+                || ui.dialogs.is_open()
+            {
+                return;
+            }
+            if let Some(reason) = client.prompt_loss_reason(Some(&held.id)) {
+                if held.wait.finish() {
+                    ui.toasts.error(reason);
+                }
+                return;
+            }
+            use agstui_switchboard_plugin::StopProgress;
+            match state.state().stop_progress(&held.id, &held.turn) {
+                StopProgress::Ended => {}
+                StopProgress::Waiting => {
+                    current.replace(Some(held));
+                    return;
+                }
+                StopProgress::Changed => {
+                    if held.wait.finish() {
+                        ui.toasts.error("The turn changed. Press Enter to send.");
+                    }
+                    return;
+                }
+            }
+            if held.wait.finish() {
+                if held.epoch == crate::composer_navigation::edit_epoch(&ui)
+                    && held.mode == ui.local.agent().map(|a| a.id.to_string())
+                    && ui
+                        .textarea
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|a| a.text() == held.wait.text)
+                {
+                    Delivery::Submit.replay(&ui);
+                } else {
+                    ui.toasts
+                        .error("The draft or mode changed. Press Enter to send.");
+                }
+            }
+        });
+    let gate = handle.clone();
+    bind(
+        ui,
+        8,
+        move |ui| matches!(&*ui.route(),opencode_tui::Route::Session{id} if gate.state().stopping_turn(id.as_str()).is_some()),
+        move |ui, delivery| {
+            if matches!(delivery, Delivery::Queue) {
+                return false;
+            }
+            let route = ui.route();
+            let opencode_tui::Route::Session { id } = &*route else {
+                return false;
+            };
+            let Some(turn) = handle.state().stopping_turn(id.as_str()) else {
+                return false;
+            };
+            let Some(text) = ui.textarea.borrow().as_ref().map(|a| a.text()) else {
+                return false;
+            };
+            pending.replace(Some(Held {
+                wait: PromptWait::stopping(ui, &source, &handle, text, id.to_string()),
+                id: id.to_string(),
+                turn,
+                epoch: crate::composer_navigation::edit_epoch(ui),
+                mode: ui.local.agent().map(|a| a.id.to_string()),
+            }));
+            true
+        },
+    )
+}

@@ -214,6 +214,10 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
         return;
     }
     hold.end(Some(ui), HomeEnd::Replaced);
+    if let Some(reason) = crate::slash_commands::home_refusal(ui, &text) {
+        ui.toasts.error(reason);
+        return;
+    }
     if let Some(reason) = hold
         .rejected
         .borrow()
@@ -467,11 +471,10 @@ pub(super) fn install(
         4,
         |ui| {
             matches!(&*ui.route(), Route::Home)
-                && ui
-                    .textarea
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|area| area.text() != "/folder")
+                && ui.textarea.borrow().as_ref().is_some_and(|area| {
+                    area.text() != "/folder"
+                        && crate::slash_commands::slash_name(&area.text()) != Some("remove-files")
+                })
         },
         move |ui, _| {
             if pending.replaying.get() {

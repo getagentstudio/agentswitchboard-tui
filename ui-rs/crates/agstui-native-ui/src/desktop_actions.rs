@@ -3,7 +3,7 @@ use agentstudio_gateway_contract::{
     local_approval_wire::{ApprovalDecideReply, GatewayApprovalAnswer},
     session_contract::SessionRef,
 };
-use agentstudio_link_core::LinkClock;
+use agentstudio_link_core::{LinkClock, LinkInstant};
 use agstui_driving_core::{DecisionKey, METADATA_CALL_BUDGET, run_with_budget};
 use agstui_opencode_transport::{SearchJump, SwitchboardTransport};
 use agstui_switchboard_plugin::{
@@ -16,7 +16,10 @@ use opentui::widget::Widget;
 use search_navigation::{jump, reload};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-struct Dispatch(RefCell<Option<PluginAction>>);
+struct Dispatch {
+    action: RefCell<Option<PluginAction>>,
+    sent_at: LinkInstant,
+}
 #[cfg(test)]
 pub(super) fn exercise_question(ui: &Tui, parent: SessionRef) {
     let action = PluginAction::OpenQuestion {
@@ -26,7 +29,10 @@ pub(super) fn exercise_question(ui: &Tui, parent: SessionRef) {
     assert!(
         ui.app
             .proxy()
-            .send(Dispatch(RefCell::new(Some(action))))
+            .send(Dispatch {
+                action: RefCell::new(Some(action)),
+                sent_at: LinkInstant::default()
+            })
             .is_ok()
     );
 }
@@ -125,8 +131,11 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                 }
                 screen
             },
-            move |_, action| {
-                let _ = proxy.send(Dispatch(RefCell::new(Some(action))));
+            move |source, action| {
+                let _ = proxy.send(Dispatch {
+                    action: RefCell::new(Some(action)),
+                    sent_at: LinkInstant::from_millis(source.monotonic_ms()),
+                });
             },
         )
         .with_return_writer(move |target, operation, text| {
@@ -284,7 +293,7 @@ pub(crate) fn install(
         let Some(tui) = weak.upgrade() else {
             return;
         };
-        let Some(action) = message.0.take() else {
+        let Some(action) = message.action.take() else {
             return;
         };
         let transport = transport.clone();
@@ -321,10 +330,11 @@ pub(crate) fn install(
             ),
             PluginAction::JumpLatest(target) => jump(&tui, transport, handle, target, None),
             PluginAction::RefreshApprovals(target, generation) => {
+                let opened = message.sent_at;
                 tui.app.spawn(
                     async move {
                         transport
-                            .refresh_visible_approvals(&target, generation)
+                            .refresh_visible_approvals_since(&target, generation, opened)
                             .await;
                         target
                     },

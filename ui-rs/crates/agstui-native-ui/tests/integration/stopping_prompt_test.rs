@@ -5,6 +5,7 @@ use opentui::input::{Event, KeyEvent};
 use serde_json::{Value, json};
 use std::{os::unix::net::UnixStream, sync::Arc, time::Duration};
 
+use super::watched_turn::Follow;
 struct StoppingPeer {
     hold: bool,
     actions: Vec<Value>,
@@ -12,6 +13,17 @@ struct StoppingPeer {
 }
 struct Submitted;
 impl relay_server::Script for StoppingPeer {
+    fn watch_opened(&mut self, id: u32, relay: &UnixStream) {
+        assert!(
+            self.proxy
+                .send(Follow {
+                    id,
+                    relay: relay.try_clone().unwrap(),
+                    sequence: 1
+                })
+                .is_ok()
+        );
+    }
     fn baseline(&self) -> Option<Value> {
         Some(json!({"kind":"turnBaseline","openTurnId":"active-turn"}))
     }
@@ -37,13 +49,17 @@ impl relay_server::Script for StoppingPeer {
 }
 #[test]
 fn enter_while_stopping_reaches_the_relay_once() {
-    exercise(false);
+    exercise(false, false);
 }
 #[test]
 fn second_escape_leaves_only_the_live_stopping_status() {
-    exercise(true);
+    exercise(true, false);
 }
-fn exercise(escape: bool) {
+#[test]
+fn escape_during_stop_keeps_editor_and_cancels_replay() {
+    exercise(false, true);
+}
+fn exercise(escape: bool, cancel: bool) {
     crate::shell_schedule::one_worker!();
     let app = crate::shell_schedule::default_app();
     let (ui, relay) = UnixStream::pair().unwrap();
@@ -56,11 +72,22 @@ fn exercise(escape: bool) {
         relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
         peer.actions
     });
+    let stream = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let opened = stream.clone();
+    app.on_message(move |_, f: &Follow| {
+        opened.replace(Some(Follow {
+            id: f.id,
+            relay: f.relay.try_clone().unwrap(),
+            sequence: 1,
+        }));
+    });
     app.on_message(|cx, _: &Submitted| cx.quit());
     app.set_timeout(Duration::from_secs(5), |cx| {
         eprintln!("{}", cx.app().capture().unwrap().text());
         cx.quit();
     });
+    let kept = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = kept.clone();
     run_with_stream(
         app,
         ui,
@@ -111,6 +138,25 @@ fn exercise(escape: bool) {
                             }
                         });
                     }
+                    2 if screen.contains("Waiting for the stop") => {
+                        assert!(screen.contains("Esc keeps the text"));
+                        phase = 3;
+                        if cancel {
+                            cx.app().defer(|cx| cx.app().dispatch(Event::Key(KeyEvent::from_shortcut("escape").unwrap())));
+                        } else {
+                            stream.borrow_mut().as_mut().unwrap().send(json!({"kind":"turnActivity","activity":"ended","turnId":"active-turn"}));
+                        }
+                    }
+                    3 if cancel && !screen.contains("Waiting for the stop") => {
+                        assert_eq!(weak.upgrade().unwrap().textarea.borrow().as_ref().unwrap().text(), "go");
+                        phase = 4;
+                        stream.borrow_mut().as_mut().unwrap().send(json!({"kind":"turnActivity","activity":"ended","turnId":"active-turn"}));
+                    }
+                    4 if !screen.contains("stopping…") => {
+                        observed.set(true);
+                        assert_eq!(weak.upgrade().unwrap().textarea.borrow().as_ref().unwrap().text(), "go");
+                        cx.quit();
+                    }
                     _ => {}
                 }
             });
@@ -118,9 +164,14 @@ fn exercise(escape: bool) {
     )
     .unwrap();
     let actions = server.join().unwrap();
+    if cancel {
+        assert!(kept.get());
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0]["targetTurnId"], "active-turn");
+        return;
+    }
     assert_eq!(actions.len(), 2, "{actions:?}");
     assert_eq!(actions[0]["targetTurnId"], "active-turn");
-    // While the stop fence is active only Queue can be admitted (R68).
-    assert_eq!(actions[1]["kind"], "queuePrompt");
+    assert_eq!(actions[1]["kind"], "autoPrompt");
     assert_eq!(actions[1]["parts"][0]["text"], "go");
 }

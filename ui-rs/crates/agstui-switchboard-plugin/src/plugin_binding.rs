@@ -30,11 +30,25 @@ impl PluginHandle {
     }
 }
 
+#[derive(Clone)]
+pub struct FileChips {
+    pub(crate) has: std::rc::Rc<dyn Fn() -> bool>,
+    pub(crate) remove: std::rc::Rc<dyn Fn() -> bool>,
+}
+impl FileChips {
+    pub fn new(has: impl Fn() -> bool + 'static, remove: impl Fn() -> bool + 'static) -> Self {
+        Self {
+            has: std::rc::Rc::new(has),
+            remove: std::rc::Rc::new(remove),
+        }
+    }
+}
+type Binding = (PluginHandle, FileChips);
 thread_local! {
-    static BOUND: RefCell<Option<PluginHandle>> = const { RefCell::new(None) };
+    static BOUND: RefCell<Option<Binding>> = const { RefCell::new(None) };
 }
 
-struct RestoreBinding(Option<PluginHandle>);
+struct RestoreBinding(Option<Binding>);
 
 impl Drop for RestoreBinding {
     fn drop(&mut self) {
@@ -44,16 +58,22 @@ impl Drop for RestoreBinding {
 
 /// Scope only the synchronous setup call. Never hold a binding across an await.
 pub fn with_bound_state<R>(handle: PluginHandle, setup: impl FnOnce() -> R) -> R {
-    let _restore = RestoreBinding(BOUND.replace(Some(handle)));
+    with_file_chips(handle, FileChips::new(|| false, || false), setup)
+}
+pub fn with_file_chips<R>(handle: PluginHandle, chips: FileChips, setup: impl FnOnce() -> R) -> R {
+    let _restore = RestoreBinding(BOUND.replace(Some((handle, chips))));
     setup()
 }
 
 pub(crate) fn bound() -> Result<PluginHandle, String> {
     BOUND
-        .with_borrow(Clone::clone)
+        .with_borrow(|b| b.as_ref().map(|(handle, _)| handle.clone()))
         .ok_or_else(|| "switchboard plugin state not bound".into())
 }
 
+pub(crate) fn chips() -> Option<FileChips> {
+    BOUND.with_borrow(|b| b.as_ref().map(|(_, chips)| chips.clone()))
+}
 #[cfg(test)]
 #[path = "plugin_binding_test.rs"]
 mod tests;

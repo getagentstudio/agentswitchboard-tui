@@ -29,8 +29,31 @@ impl PromptWait {
             Route::Session { id } => Some(id.as_str().to_owned()),
             _ => None,
         };
-        let mac = source.prompt_machine(session.as_deref());
-        let ticket = handle.state().show_prompt_wait(session.clone(), mac);
+        let ticket = handle
+            .state()
+            .show_prompt_wait(session.clone(), source.prompt_machine(session.as_deref()));
+        Self::watch(ui, source, handle, text, session, ticket)
+    }
+
+    pub fn stopping(
+        ui: &Tui,
+        source: &SwitchboardTransport,
+        handle: &PluginHandle,
+        text: String,
+        id: String,
+    ) -> Rc<Self> {
+        let ticket = handle.state().show_stop_wait(id.clone());
+        Self::watch(ui, source, handle, text, Some(id), ticket)
+    }
+
+    fn watch(
+        ui: &Tui,
+        source: &SwitchboardTransport,
+        handle: &PluginHandle,
+        text: String,
+        session: Option<String>,
+        ticket: Arc<()>,
+    ) -> Rc<Self> {
         Rc::new_cyclic(|weak: &Weak<Self>| {
             let key = weak.clone();
             let paste = weak.clone();

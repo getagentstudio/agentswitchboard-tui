@@ -228,10 +228,24 @@ impl SwitchboardTransport {
         }
     }
 
-    pub async fn refresh_visible_approvals(&self, target: &SessionRef, seen: u64) {
+    pub fn refresh_visible_approvals<'a>(
+        &'a self,
+        target: &'a SessionRef,
+        seen: u64,
+    ) -> impl Future<Output = ()> + 'a {
+        self.refresh_visible_approvals_since(target, seen, self.clock.now())
+    }
+
+    /// The dialog may paint before the refresh task gets its first poll.
+    pub async fn refresh_visible_approvals_since(
+        &self,
+        target: &SessionRef,
+        seen: u64,
+        opened: agentstudio_link_core::LinkInstant,
+    ) {
         let read = self.join_approval_read(target, seen);
         tokio::pin!(read);
-        let deadline = self.clock.now().after(std::time::Duration::from_secs(10));
+        let deadline = opened.after(std::time::Duration::from_secs(10));
         tokio::select! {
             biased;
             ()=&mut read=>return,

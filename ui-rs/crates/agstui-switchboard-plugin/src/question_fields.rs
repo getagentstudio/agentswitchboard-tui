@@ -9,6 +9,7 @@ use opencode_plugin_abi::v2::Node;
 pub struct QuestionForm {
     drafts: Vec<String>,
     choices: std::collections::BTreeMap<usize, Vec<u8>>,
+    other: std::collections::BTreeSet<usize>,
     cursor: usize,
     reviewing: bool,
     index: usize,
@@ -68,8 +69,19 @@ fn parse(field: &Field, text: &str) -> Option<Value> {
     })
 }
 
+fn has_other(fields: &[Field], index: usize) -> bool {
+    matches!(
+        fields.get(index),
+        Some(Field::SingleChoice { .. } | Field::MultiChoice { .. })
+    ) && matches!(fields.get(index+1),Some(Field::Text{label,required:false,..}) if label=="Other")
+}
+
+fn companion(fields: &[Field], index: usize) -> bool {
+    index.checked_sub(1).is_some_and(|i| has_other(fields, i))
+}
+
 fn question_label(fields: &[Field], index: usize, label: &str) -> String {
-    if label == "Other"
+    if companion(fields, index)
         && let Some(previous) = index.checked_sub(1).and_then(|i| fields.get(i))
     {
         return format!("{} · Other", details(previous).1);
@@ -78,6 +90,12 @@ fn question_label(fields: &[Field], index: usize, label: &str) -> String {
 }
 
 impl QuestionForm {
+    pub fn single(fields: &[Field]) -> bool {
+        fields.len() == 1 || (fields.len() == 2 && has_other(fields, 0))
+    }
+    fn skipped(&self, fields: &[Field], i: usize) -> bool {
+        companion(fields, i) && !self.other.contains(&(i - 1))
+    }
     fn selected(&self, index: usize) -> &[u8] {
         self.choices.get(&index).map_or(&[], Vec::as_slice)
     }
@@ -104,9 +122,10 @@ impl QuestionForm {
             return false;
         };
         let multi = matches!(field, Field::MultiChoice { .. });
+        let count = options.len() + usize::from(has_other(fields, self.index));
         let tap = tapped(event).and_then(|id| id.strip_prefix("choice-")?.parse::<usize>().ok());
         let mark = match (tap, key_name(event)) {
-            (Some(i), _) if i < options.len() => {
+            (Some(i), _) if i < count => {
                 self.cursor = i;
                 true
             }
@@ -115,7 +134,7 @@ impl QuestionForm {
                 !multi
             }
             (_, Some("down")) => {
-                self.cursor = (self.cursor + 1).min(options.len().saturating_sub(1));
+                self.cursor = (self.cursor + 1).min(count.saturating_sub(1));
                 !multi
             }
             (_, Some("right")) => true,
@@ -127,6 +146,17 @@ impl QuestionForm {
             ) => return false,
             _ => return true,
         };
+        if mark && self.cursor == options.len() && has_other(fields, self.index) {
+            if multi && self.other.remove(&self.index) {
+                return true;
+            }
+            self.other.insert(self.index);
+            if !multi {
+                self.choices.remove(&self.index);
+            }
+            self.invalid = false;
+            return true;
+        }
         if mark && let Some(option) = options.get(self.cursor) {
             let selected = self.choices.entry(self.index).or_default();
             let id = option.option_id;
@@ -135,6 +165,7 @@ impl QuestionForm {
             } else {
                 if !multi {
                     selected.clear();
+                    self.other.remove(&self.index);
                 }
                 selected.push(id);
             }
@@ -146,14 +177,8 @@ impl QuestionForm {
         if self.reviewing {
             return "Review answers".into();
         }
-        let numbered = |field: &&Field| !matches!(field,Field::Text{label,..} if label=="Other");
-        let count = fields.iter().filter(numbered).count().max(1);
-        let current = fields
-            .iter()
-            .take(self.index + 1)
-            .filter(numbered)
-            .count()
-            .max(1);
+        let count = (0..fields.len()).filter(|&i| !companion(fields, i)).count();
+        let current = (0..=self.index).filter(|&i| !companion(fields, i)).count();
         format!("Question {current} of {count}")
     }
     pub fn render(
@@ -166,6 +191,9 @@ impl QuestionForm {
     ) {
         if self.reviewing {
             for (index, field) in fields.iter().enumerate() {
+                if self.skipped(fields, index) {
+                    continue;
+                }
                 let (_, label, _, _) = details(field);
                 let label = question_label(fields, index, label);
                 let text = self.text(index);
@@ -232,6 +260,21 @@ impl QuestionForm {
                     lines.extend(grid.agent_text(&option.label));
                 }
             }
+            if has_other(fields, self.index) && options.len() < first + room {
+                let here = self.cursor == options.len();
+                let mark = if self.other.contains(&self.index) {
+                    "[x]"
+                } else {
+                    "[ ]"
+                };
+                let arrow = if here { ">" } else { " " };
+                let row = grid.row("other", &format!("{arrow} {mark} │ Other…"), here);
+                footer.push(if editable {
+                    crate::dialog_layout::tappable(&format!("choice-{}", options.len()), row)
+                } else {
+                    row
+                });
+            }
             if editable {
                 let hint = if self.invalid {
                     "Check answer"
@@ -267,7 +310,7 @@ impl QuestionForm {
         footer.push(Node::input(self.draft()).with_id("answer"));
         footer.push(grid.row(
             "submit",
-            if fields.len() == 1 {
+            if Self::single(fields) {
                 "Enter send"
             } else if self.index + 1 < fields.len() {
                 "Tab next · Shift+Tab back"
@@ -307,8 +350,11 @@ impl QuestionForm {
     pub fn reviewing(&self) -> bool {
         self.reviewing
     }
-    pub fn back(&mut self) {
+    pub fn back(&mut self, fields: &[Field]) {
         if !self.reviewing {
+            self.index = self.index.saturating_sub(1);
+        }
+        if self.skipped(fields, self.index) {
             self.index = self.index.saturating_sub(1);
         }
         self.cursor = 0;
@@ -319,6 +365,9 @@ impl QuestionForm {
     fn validate(&mut self, fields: &[Field]) -> Option<GatewayQuestionAnswer> {
         let mut answers = Vec::new();
         for (index, field) in fields.iter().enumerate().take(self.index + 1) {
+            if self.skipped(fields, index) {
+                continue;
+            }
             let (field_id, _, _, required) = details(field);
             let text = self.text(index);
             let parsed = match field {
@@ -341,7 +390,7 @@ impl QuestionForm {
                         selected_option_ids: ids.to_vec(),
                     })
                 }
-                _ if text.is_empty() && !required => continue,
+                _ if text.is_empty() && !required && !companion(fields, index) => continue,
                 _ => (!text.is_empty()).then(|| parse(field, text)).flatten(),
             };
             let Some(value) = parsed else {
@@ -360,12 +409,13 @@ impl QuestionForm {
             return None;
         }
         let answer = self.validate(fields)?;
-        if self.reviewing || fields.len() == 1 {
+        let next = (self.index + 1..fields.len()).find(|&i| !self.skipped(fields, i));
+        if self.reviewing || (next.is_none() && Self::single(fields)) {
             return Some(GatewayApprovalAnswer::Question { answer });
         }
-        if self.index + 1 < fields.len() {
+        if let Some(next) = next {
             self.cursor = 0;
-            self.index += 1;
+            self.index = next;
         } else {
             self.reviewing = true;
         }
