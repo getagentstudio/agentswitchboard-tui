@@ -180,7 +180,8 @@ Every TypeScript change also requires `bun test`.
 - A claimed test or property cannot fail for the wrong behaviour, relies only
   on standalone witnesses for campaign reachability, or weakens an assertion.
 - Leaks a secret, private identifier, machine name or local path.
-- A required proof gate is missing, or a command/exit/count is unreported.
+- A required proof gate is missing, even when named as a gap, or a command/exit/count is unreported. Only the owner waives a run with the real programs.
+- Answers with something invented where the backend can't answer: a fixed empty list, a zero or a made-up id. It must be refused as unsupported or shown as unknown.
 
 **Non-blocking.** Record it; it can be fixed later: naming or readability
 improvements that leave behaviour unchanged, extra coverage beyond the claim,

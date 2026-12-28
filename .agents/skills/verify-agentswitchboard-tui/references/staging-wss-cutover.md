@@ -139,21 +139,10 @@ the restored live staging path. Record separate reds for a fixture-enabled
 binary, a zero-traffic timeout and an empty or unroutable picker. Check that
 a missing transcript or failed `F6` return also fails its own step. Repeat
 with the signed release build and keep the matching green observations before
-marking the journey `operable`. A setup failure or an exit code alone cannot
+marking the journey `operable`. One known failure is required: the 2026-12-19
+build fails against staging, and the fixed build passes on the same target. A setup failure or an exit code alone cannot
 calibrate a check.
 
 ## Read-only production fallback
 
-While this journey is `draft`, or when staging cannot reproduce a defect
-specific to the production edge, a read-only smoke requires an explicit
-per-action owner grant naming the production target under the cross-repo
-release procedure (`RELEASE.md` §0.1 in the `agent-collaboration` repository).
-A staging grant never extends to production. Without that grant, stop before
-contacting production.
-
-Use the owner's existing production Router `mint.sock` and signed-in identity.
-Limit the smoke to listing sessions and reading a single existing session.
-Confirm from observed operations that there were zero mutations. Do not
-create sessions, write admissions or approvals, edit the Keychain, change
-key custody or restart Router. If the route cannot demonstrate zero mutation,
-stop before running it. Report the smoke separately from the staging journey.
+While this journey is `draft`, or when staging cannot reproduce a defect specific to the production edge, run the read-only smoke in [RELEASE.md](../../../../RELEASE.md#4-read-only-smoke). Report it separately from the staging journey.
