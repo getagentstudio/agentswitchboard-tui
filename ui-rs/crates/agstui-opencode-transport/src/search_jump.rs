@@ -116,6 +116,7 @@ impl SettledJump {
         if state.generation != ticket.open_id {
             return Err(JumpRefusal::MovedOn);
         }
+        let archived = state.is_archived(target);
         let a = state
             .attachment
             .as_mut()
@@ -130,7 +131,7 @@ impl SettledJump {
                 Err(JumpRefusal::Unavailable)
             }
         };
-        if needed_fresh_cut && !a.projection.needs_fresh_cut() {
+        if !archived && needed_fresh_cut && !a.projection.needs_fresh_cut() {
             transport
                 .attached
                 .send_replace(Some((ticket.open_id, target.clone())));

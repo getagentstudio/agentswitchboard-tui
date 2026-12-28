@@ -83,7 +83,7 @@ impl SwitchboardTransport {
             let screen = self.lock();
             let real = screen.selection.resolve(id);
             let target = screen.focused.as_ref().filter(|t| t.session_id == real)?;
-            if let Some(reason) = screen.selection.send_block(target) {
+            if let Some(reason) = screen.action_block(target) {
                 return Some(reason.to_owned());
             }
             if let Some((_, caps)) = screen
