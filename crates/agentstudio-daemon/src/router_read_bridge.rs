@@ -76,6 +76,8 @@ pub struct RouterReadBridge {
     follows: HashMap<FollowKey, tokio::task::JoinHandle<FollowEnd>>,
     legacy_links: std::collections::HashSet<LinkSerial>,
     activity: router_activity::ActivityCache,
+    replay_slots: Arc<tokio::sync::Semaphore>,
+    clock: Arc<dyn agentstudio_link_core::LinkClock>,
     places: Places,
     pin_readers: RouterPinReaders,
     pub(crate) commands: CommandCalls,
@@ -89,6 +91,7 @@ impl RouterReadBridge {
         machine_id: String,
         directory: Arc<dyn SessionWorkspaceDirectory>,
         daemon: DaemonSlot,
+        clock: Arc<dyn agentstudio_link_core::LinkClock>,
     ) -> Self {
         Self {
             runtime,
@@ -101,6 +104,8 @@ impl RouterReadBridge {
             follows: HashMap::new(),
             legacy_links: Default::default(),
             activity: HashMap::new(),
+            replay_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            clock,
             places: Arc::default(),
             pin_readers: RouterPinReaders::default(),
             counters: Arc::default(),

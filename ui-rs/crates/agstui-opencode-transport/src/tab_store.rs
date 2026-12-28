@@ -21,7 +21,7 @@ impl TabStore {
             {
                 let mut changed = false;
                 if let Some(original) = self.decorated.remove(id)
-                    && info.title == Some(format!("? {original}"))
+                    && info.title == Some(format!("– {original}"))
                 {
                     info.title = Some(original);
                     changed = true;
@@ -47,14 +47,14 @@ impl TabStore {
             if let Some(mut info) = data.read(|s| s.session(id).cloned()) {
                 let original = info.clone();
                 if let Some(title) = self.decorated.remove(id)
-                    && info.title == Some(format!("? {title}"))
+                    && info.title == Some(format!("– {title}"))
                 {
                     info.title = Some(title);
                 }
                 if matches!(mark, TabMark::Unknown | TabMark::Elsewhere)
                     && let Some(title) = info.title.take()
                 {
-                    info.title = Some(format!("? {title}"));
+                    info.title = Some(format!("– {title}"));
                     self.decorated.insert(id.clone(), title);
                 }
                 if *mark == TabMark::Done {

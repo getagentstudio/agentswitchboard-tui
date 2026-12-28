@@ -234,3 +234,8 @@ export class CommandDriver {
     }
   }
 }
+
+export function sourceChatVisible(raw: string, question: string): boolean {
+  const transcript = flatten(raw.split("\n").slice(1).join("\n"));
+  return transcript.includes("Daily fixture assistant reply") && !transcript.includes(question);
+}

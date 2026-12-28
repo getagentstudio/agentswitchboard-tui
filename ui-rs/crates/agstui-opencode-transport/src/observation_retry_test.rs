@@ -472,7 +472,7 @@ async fn status_after_router_loss_uses_the_original_id_and_never_resubmits() {
         assert_eq!(b.commands.lock().unwrap().len(), 1);
         assert_eq!(
             t.take_undelivered("ses_demo").map(|(text, reason)| {
-                assert!(!reason.is_empty());
+                assert!(!reason.unwrap().is_empty());
                 text
             }),
             matches!(
@@ -541,7 +541,7 @@ async fn healthy_status_retry_never_resubmits_and_returns_a_refusal_once() {
     }
     let (text, reason) = t.take_undelivered("ses_demo").unwrap();
     assert_eq!(text, "original");
-    assert!(reason.contains("admitted"));
+    assert!(reason.unwrap().contains("admitted"));
     assert!(t.take_undelivered("ses_demo").is_none());
     assert_eq!(b.commands.lock().unwrap().len(), 1);
 }

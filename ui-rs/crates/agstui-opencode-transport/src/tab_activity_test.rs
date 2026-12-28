@@ -91,6 +91,10 @@ async fn open_tabs_only_one_batch_at_a_time_with_wait_completion_loss_and_old_ga
 #[tokio::test]
 async fn activity_rotation_finds_the_ninth_tab_and_never_queries_a_remote_mac() {
     let (source, b, clock) = screen(10).await;
+    b.activity_answers
+        .lock()
+        .unwrap()
+        .push_back(Some(vec![Activity::Idle; 8]));
     let ids = (1..=10).map(|n| format!("ses_{n}")).collect::<Vec<_>>();
     source.watch_tabs(&ids, None);
     let worker = source.follow_tab_activity();
@@ -161,7 +165,7 @@ fn three_chat_histories_match_the_last_sample_and_seen_completion() {
     let mut counts = [0usize; 6];
     Hegel::new(|case| {
         let mut marks = [TabMark::Unknown; 3];
-        let mut model = ["?"; 3];
+        let mut model = ["state not known"; 3];
         for _ in 0..32 {
             let index = case.draw(draw::integers::<usize>().max_value(2));
             let action = case.draw(draw::integers::<usize>().max_value(4));
@@ -176,8 +180,8 @@ fn three_chat_histories_match_the_last_sample_and_seen_completion() {
                 1 => (1, "needs you"),
                 2 if matches!(model[index], "running" | "needs you" | "done") => (2, "done"),
                 2 => (3, ""),
-                3 => (4, "?"),
-                _ => (5, "?"),
+                3 => (4, "state not known"),
+                _ => (5, "state not known"),
             };
             model[index] = label;
             marks[index] = if action == 4 {
@@ -229,5 +233,124 @@ async fn activity_disconnect_invalidates_a_late_sample_and_reconnect_wakes_once(
     assert_eq!(
         source.background_marks().values().next(),
         Some(&TabMark::Running)
+    );
+}
+
+#[tokio::test]
+async fn two_stalled_leaders_cannot_starve_the_next_two_tabs() {
+    let (source, b, clock) = screen(4).await;
+    let ids = (1..=4).map(|n| format!("ses_{n}")).collect::<Vec<_>>();
+    source.watch_tabs(&ids, None);
+    b.block_activity.store(true, Ordering::SeqCst);
+    let worker = source.follow_tab_activity();
+    tokio::pin!(worker);
+    assert!(poll!(&mut worker).is_pending());
+    b.block_activity.store(false, Ordering::SeqCst);
+    b.activity_answers.lock().unwrap().push_back(Some(vec![
+        running(1),
+        running(0),
+        Activity::Unknown,
+        Activity::Unknown,
+    ]));
+    clock.advance(Duration::from_secs(5));
+    assert!(poll!(&mut worker).is_pending());
+    let calls = b.samples.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[1]
+            .iter()
+            .map(|s| s.session_id.as_str())
+            .collect::<Vec<_>>(),
+        ["ses_3", "ses_4", "ses_1", "ses_2"]
+    );
+    let marks = source.background_marks();
+    assert_eq!(marks[&calls[0][2]], TabMark::Waiting);
+    assert_eq!(marks[&calls[0][3]], TabMark::Running);
+}
+#[tokio::test]
+async fn unsupported_clears_marks_outside_the_failed_batch() {
+    let (source, b, clock) = screen(10).await;
+    let ids = (1..=10).map(|n| format!("ses_{n}")).collect::<Vec<_>>();
+    source.watch_tabs(&ids, None);
+    b.activity_answers
+        .lock()
+        .unwrap()
+        .extend([Some(vec![running(2); 8]), None]);
+    let worker = source.follow_tab_activity();
+    tokio::pin!(worker);
+    assert!(poll!(&mut worker).is_pending());
+    assert_eq!(
+        source
+            .background_marks()
+            .values()
+            .filter(|m| **m == TabMark::Waiting)
+            .count(),
+        8
+    );
+    clock.advance(Duration::from_secs(4));
+    assert!(poll!(&mut worker).is_pending());
+    let marks = source.background_marks();
+    assert_eq!(marks.len(), 10);
+    assert!(marks.values().all(|mark| *mark == TabMark::Unknown));
+}
+#[tokio::test]
+async fn home_alias_resolves_before_tracking_a_departing_turn() {
+    let (source, b, _clock) = screen(1).await;
+    let (target, _) = source.listed("ses_demo").unwrap();
+    source.lock().selection.alias = Some(("alias".into(), target.clone()));
+    source
+        .lock()
+        .executions
+        .entry(target.session_id.clone())
+        .or_default()
+        .start();
+    let ids = ["alias".into(), "ses_1".into()];
+    source.watch_tabs(&ids, Some("alias".into()));
+    source.watch_tabs(&ids, Some("ses_1".into()));
+    b.activity_answers
+        .lock()
+        .unwrap()
+        .push_back(Some(vec![Activity::Idle]));
+    let worker = source.follow_tab_activity();
+    tokio::pin!(worker);
+    assert!(poll!(&mut worker).is_pending());
+    assert_eq!(source.background_marks()[&target], TabMark::Done);
+}
+#[tokio::test]
+async fn remote_attachment_loss_does_not_pause_local_sampling() {
+    let remote = serde_json::from_value(
+        serde_json::json!({"sessionId":"ses_far","machineId":"other","title":"Far",
+    "endpoint":{"serviceId":"00000000-0000-0000-0000-000000000002","endpointId":"codex-other"}}),
+    )
+    .unwrap();
+    let (source, b) = setup_with_backend(Backend {
+        listed_elsewhere: vec![remote],
+        ..Default::default()
+    });
+    assert!(source.refresh_sessions().await);
+    assert!(source.open_session("ses_far").await);
+    crate::opencode_transport::tests::get(&source, "session/ses_far/message").await;
+    source.lock().selection.machines = Some(vec![ListedMachine {
+        machine_id: "m".into(),
+        this_mac: true,
+        label: None,
+        endpoints: vec![],
+        reachable: true,
+    }]);
+    source.lock().attachment.as_mut().unwrap().lost_at_ms = Some(3);
+    source.watch_tabs(
+        &["ses_demo".into(), "ses_far".into()],
+        Some("ses_far".into()),
+    );
+    b.activity_answers
+        .lock()
+        .unwrap()
+        .push_back(Some(vec![running(1)]));
+    let worker = source.follow_tab_activity();
+    tokio::pin!(worker);
+    assert!(poll!(&mut worker).is_pending());
+    assert_eq!(
+        source.background_marks().values().next(),
+        Some(&TabMark::Waiting)
     );
 }

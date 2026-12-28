@@ -6,6 +6,7 @@ import { hasNewPromptReceipt } from "./prompt-receipt.ts";
 import { buildMultipageFixture, searchNeedle, trimLabel } from "./native-tui-harness.ts";
 import {
   saysTurnIsRunning,
+  sourceChatVisible,
   type CommandDriver,
   type ScreenView,
 } from "./slice3-command-driver.ts";
@@ -104,7 +105,7 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     driver.send("C-p", "-l", commands.source);
     await driver.observe("source-command", ({all}) => all.split(commands.source).length > 2);
     driver.send("Enter");
-    await driver.observe("source-chat", ({all}) => all.includes("Daily fixture assistant reply") && !all.includes(typed) && !all.includes(commands.source));
+    await driver.observe("source-chat", ({raw, all}) => sourceChatVisible(raw, typed) && !all.includes(commands.source));
   });
 
   await driver.step("Whole fork opens the child", ["08-fork-success"], async () => {

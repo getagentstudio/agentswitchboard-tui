@@ -178,6 +178,14 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 {
                     Some(text.clone())
                 }
+                Event::Key(k)
+                    if k.key == "backspace" && host.focused().node.as_deref() != Some("query") =>
+                {
+                    let mut query = state.interaction().query.clone();
+                    query.pop();
+                    host.focus("query");
+                    Some(query)
+                }
                 _ if host.focused().node.as_deref() != Some("query") => {
                     crate::approval_visibility::printable(event).map(|text| {
                         let mut query = state.interaction().query.clone();
@@ -235,6 +243,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 }
                 "ctrl+l" => host.dispatch(LATEST, None),
                 "tab" => host.focus("query"),
+                "j" | "k" | "home" | "end" | "backspace" => return Handled::Pass,
                 _ if cursor.borrow_mut().navigate(key) => {}
                 _ => return Handled::Pass,
             }

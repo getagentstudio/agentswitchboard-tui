@@ -26,7 +26,7 @@ pub(crate) fn open_approvals(host: &dyn opencode_plugin_abi::Host, handle: &Plug
 
 use super::{
     ApprovalDialog, Display, Event, Grid, Handled, LayerScope, NAVIGATION, Offer, Place, Rc,
-    RefCell, Setup, Surface, key_name, layer, pending_for,
+    RefCell, Setup, Surface, key_name, layer,
 };
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let opener = handle.clone();
@@ -52,7 +52,6 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             } => {
                 key.target == active.target
                     && !observer.state().has_refusal(key)
-                    && pending_for(&active, key).is_none()
                     && !approval_input_paused(&active, observer.state())
                     && active
                         .approvals
@@ -133,35 +132,43 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 handle.state().refresh();
                 return Handled::Consume;
             }
-            let question = matches!(offer.as_ref(), Offer::ProviderQuestion { .. });
+            let question = matches!(offer.as_ref(), Offer::ProviderQuestion { .. })
+                && !active
+                    .as_ref()
+                    .is_some_and(|session| super::pending_for(session, seen).is_some());
             let key = match event {
                 Event::Change { node, text, .. } if dialog.form.edit(node, text) => {
                     return Handled::Consume;
                 }
                 Event::Submit { node, text, .. } if dialog.form.edit(node, text) => "enter",
+                Event::Paste { .. } if question => "",
                 _ => match key_name(event) {
                     Some(key) => key,
                     None => return Handled::Pass,
                 },
             };
 
-            if question && key == "tab" {
-                if host.focused().node.as_deref() == Some("answer") {
-                    host.blur();
-                } else {
-                    host.focus("answer");
+            if question && matches!(event, Event::Key(_) | Event::Paste { .. }) {
+                let focused = host.focused().node.as_deref() == Some("answer");
+                if key == "tab" {
+                    dialog.editing_answer = !(focused || dialog.editing_answer);
+                    if dialog.editing_answer {
+                        host.focus("answer");
+                    } else {
+                        host.blur();
+                    }
+                    return Handled::Consume;
                 }
-                return Handled::Consume;
-            }
-            if question
-                && matches!(event, Event::Key(_))
-                && host.focused().node.as_deref() == Some("answer")
-                && matches!(
-                    key,
-                    "enter" | "a" | "w" | "d" | "r" | "j" | "k" | "home" | "end" | "left" | "right"
-                )
-            {
-                return Handled::Pass;
+                if focused {
+                    return Handled::Pass;
+                }
+                if dialog.editing_answer {
+                    if let Some(text) = crate::approval_visibility::printable(event) {
+                        dialog.form.append(&text);
+                        host.focus("answer");
+                    }
+                    return Handled::Consume;
+                }
             }
             if dialog.scroll.navigate(key) {
                 return Handled::Consume;

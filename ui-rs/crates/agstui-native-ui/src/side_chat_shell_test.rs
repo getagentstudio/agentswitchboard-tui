@@ -292,6 +292,17 @@ fn exercise(case: Case) {
                 10 if matches!(case, Case::Menu | Case::Elsewhere)
                     && screen.contains("Enter opens it again.") =>
                 {
+                    // This prompt was refused. Wait for the vendor's failure callback
+                    // to restore it before simulating the user's deliberate clear.
+                    if case == Case::Elsewhere
+                        && !tui
+                            .textarea
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|a| a.text() == "first")
+                    {
+                        return;
+                    }
                     phase = if case == Case::Menu { 63 } else { 64 };
                     let ui = tui;
                     cx.app().defer(move |cx| {
@@ -301,6 +312,7 @@ fn exercise(case: Case) {
                             type_text(cx.app(), "open chat again");
                         } else {
                             ui.keymap.dispatch("prompt.clear", None);
+                            assert_eq!(ui.textarea.borrow().as_ref().unwrap().text(), "");
                             key(cx.app(), "enter");
                         }
                     });
@@ -323,16 +335,10 @@ fn exercise(case: Case) {
                 64 if !screen.contains("Enter opens it again.")
                     && observed.lock().unwrap().observations.len() >= 2 =>
                 {
+                    assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(), "");
                     phase = 11;
                     cx.app().defer(move |cx| {
-                        type_text(
-                            cx.app(),
-                            if case == Case::Skill {
-                                "/echo-tag continue here"
-                            } else {
-                                "continue here"
-                            },
-                        );
+                        type_text(cx.app(), "continue here");
                         key(cx.app(), "enter");
                     });
                 }

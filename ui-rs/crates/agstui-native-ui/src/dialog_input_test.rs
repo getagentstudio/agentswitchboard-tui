@@ -1,0 +1,264 @@
+use super::{App, Arc, Cell, FIRST, Rc, Route, TabCalls, Tui, WATCHDOG, serve_tabs};
+use crate::shell_assembly::{ShutdownGuard, SwitchboardTransport, run_shell};
+use agentstudio_test_support::ManualLinkClock;
+use agstui_opencode_transport::{Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient};
+use opentui::input::{Event, KeyCode, KeyEvent, Modifiers};
+use std::sync::Mutex;
+
+fn shell(
+    calls: TabCalls,
+    exercise: impl FnOnce(
+        &Rc<Tui>,
+        Arc<SwitchboardTransport>,
+        Arc<Mutex<TabCalls>>,
+        Arc<ManualLinkClock>,
+    ),
+) {
+    let app = App::headless(opentui::app::HeadlessOptions {
+        width: 120,
+        height: 36,
+        ..Default::default()
+    })
+    .unwrap();
+    let runtime = app.runtime();
+    let (stream, relay) = tokio::io::duplex(65536);
+    let calls = Arc::new(Mutex::new(calls));
+    let peer = runtime.spawn(serve_tabs(relay, calls.clone()));
+    let (mux, driver) = Fd3MuxClient::new(stream);
+    let clock = Arc::new(ManualLinkClock::new());
+    let client = Arc::new(
+        SwitchboardTransport::new(
+            Arc::new(Fd3GatewayBackend::new(Arc::new(Fd3HttpClient::new(mux)))),
+            clock.clone(),
+            Arc::new(|| uuid::Uuid::now_v7().to_string()),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let guard = ShutdownGuard::monitor(&runtime, client.clone(), driver);
+    assert!(runtime.block_on(client.refresh_sessions()));
+    assert!(runtime.block_on(client.open_session(FIRST)));
+    let expired = Rc::new(Cell::new(false));
+    let timeout = expired.clone();
+    app.set_timeout(WATCHDOG, move |cx| {
+        timeout.set(true);
+        let frame = cx.app().capture().unwrap();
+        for y in 0..frame.height {
+            eprintln!("{}", frame.row(y).trim_end());
+        }
+        cx.quit();
+    });
+    let resume = crate::resume_report::ResumeReport::new(client.clone(), None, None);
+    run_shell(
+        &app,
+        client.clone(),
+        clock.clone(),
+        Route::Session { id: FIRST.into() },
+        resume,
+        &guard,
+        |tui| exercise(tui, client, calls, clock),
+    )
+    .unwrap();
+    guard.stop(&runtime).unwrap();
+    peer.abort();
+    assert!(
+        !expired.get(),
+        "native shell did not complete the expected interaction"
+    );
+}
+fn key(app: &App, name: &str) {
+    app.dispatch(Event::Key(KeyEvent::from_shortcut(name).unwrap()));
+}
+fn type_text(app: &App, text: &str) {
+    for c in text.chars() {
+        app.dispatch(Event::Key(KeyEvent::new(KeyCode::Char(c), Modifiers::NONE)));
+    }
+}
+fn draft(ui: &Tui) -> String {
+    ui.textarea.borrow().as_ref().unwrap().text()
+}
+#[test]
+fn question_keys_survive_one_burst() {
+    for text in ["v1.0", "a1b2", "1a word"] {
+        answer(text, true);
+    }
+}
+#[test]
+fn question_keys_survive_refresh_between_letters() {
+    for text in ["v1.0", "a1b2", "1a word"] {
+        answer(text, false);
+    }
+}
+fn answer(text: &'static str, burst: bool) {
+    shell(
+        TabCalls {
+            question_reads: Some(0),
+            ..Default::default()
+        },
+        move |ui, source, calls, clock| {
+            let weak = ui.weak();
+            let mut phase = 0;
+            let mut sent = 0;
+            let mut before = 0;
+            ui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                let shown = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
+                let state = calls.lock().unwrap();
+                assert!(state.attempts.is_empty() && state.actions.is_empty());
+                match phase {
+                    0 if shown.contains("F7 Review requests") => {
+                        phase = 1;
+                        cx.app().defer(|cx| key(cx.app(), "f7"));
+                    }
+                    1 if shown.contains("Tab edit #1") => {
+                        clock.advance(std::time::Duration::from_millis(700));
+                        phase = 2;
+                        sent = if burst { text.len() } else { 1 };
+                        let first = text.get(..sent).unwrap();
+                        cx.app().defer(move |cx| {
+                            key(cx.app(), "tab");
+                            type_text(cx.app(), first);
+                        });
+                    }
+                    2 if (0..frame.height).any(|y| {
+                        frame.row(y).trim().trim_matches('│').trim()
+                            == text.get(..sent).unwrap().trim_end()
+                    }) =>
+                    {
+                        assert_eq!(draft(&ui), "");
+                        before = state.question_reads.unwrap();
+                        phase = 3;
+                        let reader = source.clone();
+                        ui.app
+                            .spawn(async move { reader.refresh_approvals().await }, |cx, ()| {
+                                cx.app().request_redraw()
+                            });
+                    }
+                    3 if state.question_reads.unwrap() > before
+                        && (0..frame.height).any(|y| {
+                            frame.row(y).trim().trim_matches('│').trim()
+                                == text.get(..sent).unwrap().trim_end()
+                        }) =>
+                    {
+                        assert_eq!(draft(&ui), "");
+                        if sent == text.len() {
+                            cx.quit();
+                            return;
+                        }
+                        let letter = text.get(sent..sent + 1).unwrap();
+                        sent += 1;
+                        phase = 2;
+                        cx.app().defer(move |cx| type_text(cx.app(), letter));
+                    }
+                    _ => {}
+                }
+            });
+        },
+    );
+}
+#[test]
+fn backspace_in_fresh_search_leaves_composer_alone() {
+    shell(
+        TabCalls {
+            no_approvals: true,
+            ..Default::default()
+        },
+        |ui, _, _, _| {
+            let weak = ui.weak();
+            let mut sent = false;
+            ui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                let shown = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
+                if !sent && shown.contains("Transcript ses_one") && ui.local.catalog_ready() {
+                    sent = true;
+                    cx.app().defer(|cx| {
+                        type_text(cx.app(), "draft");
+                        key(cx.app(), "ctrl+f");
+                        key(cx.app(), "backspace");
+                        type_text(cx.app(), "lookup");
+                    });
+                } else if shown.contains("Search sessions") && shown.contains("lookup") {
+                    assert_eq!(draft(&ui), "draft");
+                    cx.quit();
+                }
+            });
+        },
+    );
+}
+
+#[test]
+fn background_wait_has_a_distinct_sign_and_ctrl_c_exits_after_picker_close() {
+    let sent = Rc::new(Cell::new(false));
+    let finished = sent.clone();
+    shell(
+        TabCalls {
+            samples: Some(4),
+            no_approvals: true,
+            ..Default::default()
+        },
+        move |ui, _, calls, clock| {
+            let weak = ui.weak();
+            let mut phase = 0;
+            ui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                let shown = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
+                let tabs = frame.row(0);
+                match phase {
+                    0 if shown.contains("Transcript ses_one") => {
+                        cx.app()
+                            .defer(move |_| ui.show_session(super::SECOND.into()));
+                    }
+                    1 if shown.contains("Transcript ses_two")
+                        && tabs.contains("– ses_one")
+                        && calls.lock().unwrap().samples == Some(5) =>
+                    {
+                        assert!(!tabs.contains('?'), "{tabs}");
+                        clock.advance(std::time::Duration::from_secs(4));
+                    }
+                    2 if shown.contains("needs you · F6") && tabs.contains('?') => {
+                        assert!(!tabs.contains("– ses_one"), "{tabs}");
+                        cx.app().defer(|cx| key(cx.app(), "f6"));
+                    }
+                    3 if shown.contains("Enter switch") => {
+                        cx.app().defer(|cx| key(cx.app(), "escape"))
+                    }
+                    4 if !ui.dialogs.is_open()
+                        && !shown.contains("Enter switch")
+                        && shown.contains("needs you · F6") =>
+                    {
+                        assert_eq!(draft(&ui), "");
+                        assert!(ui.tabs.status(&ui, FIRST).attention.is_some());
+                        finished.set(true);
+                        cx.app().defer(|cx| key(cx.app(), "ctrl+c"));
+                    }
+                    _ => return,
+                }
+                phase += 1;
+            });
+        },
+    );
+    assert!(sent.get());
+}
+
+#[test]
+fn escape_and_ctrl_c_need_a_picker_close_between_them() {
+    use opentui::input::{Input, Parser};
+    let app = App::headless(Default::default()).unwrap();
+    let mut parser = Parser::standalone().unwrap();
+    let mut events = vec![];
+    parser.feed(b"\x1b\x03", app.now(), &mut events).unwrap();
+    eprintln!("adjacent picker close and exit: {events:?}");
+    assert_eq!(events.len(), 1);
+    assert!(
+        !matches!(events.first(),Some(Input::Event(Event::Key(k))) if k.matches("ctrl+c")||k.matches("escape"))
+    );
+    events.clear();
+    parser.feed(b"\x1b", app.now(), &mut events).unwrap();
+    let at = parser.deadline().unwrap();
+    parser.expire(at, &mut events).unwrap();
+    parser.feed(b"\x03", at, &mut events).unwrap();
+    assert!(
+        matches!(events.as_slice(),[Input::Event(Event::Key(close)),Input::Event(Event::Key(quit))] if close.matches("escape")&&quit.matches("ctrl+c")),
+        "{events:?}"
+    );
+}

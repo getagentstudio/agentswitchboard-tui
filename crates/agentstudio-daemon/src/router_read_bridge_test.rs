@@ -19,6 +19,7 @@ fn bridge() -> RouterReadBridge {
         "machine".to_owned(),
         Arc::new(FixedSessionWorkspaces::default()),
         Arc::new(OnceLock::new()),
+        Arc::new(agentstudio_test_support::ManualLinkClock::new()),
     )
 }
 
@@ -255,15 +256,25 @@ fn pin_id(number: u64) -> String {
 }
 
 async fn page_router() -> (RouterHttpClient, mpsc::UnboundedReceiver<(Method, String)>) {
+    page_router_with_replays(None).await
+}
+#[derive(Clone)]
+struct ReplayControl {
+    position: Arc<AtomicU64>,
+    requests: mpsc::UnboundedSender<tokio::sync::oneshot::Sender<bool>>,
+}
+async fn page_router_with_replays(
+    control: Option<ReplayControl>,
+) -> (RouterHttpClient, mpsc::UnboundedReceiver<(Method, String)>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = RouterHttpClient::new(listener.local_addr().unwrap());
     let (sent, seen) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let number = AtomicU64::new(1);
+        let number = Arc::new(AtomicU64::new(1));
         while let Ok((stream, _)) = listener.accept().await {
-            let service = service_fn(|request: Request<Incoming>| {
-                let sent = &sent;
-                let number = &number;
+            let (sent, number, control) = (sent.clone(), number.clone(), control.clone());
+            let service = service_fn(move |request: Request<Incoming>| {
+                let (sent, number, control) = (sent.clone(), number.clone(), control.clone());
                 async move {
                     let reader = request.headers()["mcp-session-id"]
                         .to_str()
@@ -296,10 +307,23 @@ async fn page_router() -> (RouterHttpClient, mpsc::UnboundedReceiver<(Method, St
                             serde_json::json!({"result":{"structuredContent":{"kind":"ending","ending":{"kind":"refused"}}}})
                         } else if args["limit"] == 1 || args.get("pinId").is_some() {
                             assert_eq!(args["readVersion"], 2);
+                            let position = control
+                                .as_ref()
+                                .map_or(5, |c| c.position.load(Ordering::SeqCst));
                             let body = if let Some(pin) = args.get("pinId") {
-                                serde_json::json!({"pinId":pin,"historyId":pin_id(80),"asOf":"5","observed":[{"openedAt":"3","request":{"kind":"redacted"}}],"authority":{"kind":"unavailable"}})
+                                if let Some(c) = control {
+                                    let (release, wait) = tokio::sync::oneshot::channel();
+                                    c.requests.send(release).unwrap();
+                                    if !wait.await.unwrap_or(false) {
+                                        return Ok(Response::builder()
+                                            .status(503)
+                                            .body(Full::new(Bytes::new()))
+                                            .unwrap());
+                                    }
+                                }
+                                serde_json::json!({"pinId":pin,"historyId":pin_id(80),"asOf":position.to_string(),"observed":[{"openedAt":"3","request":{"kind":"redacted"}}],"authority":{"kind":"unavailable"}})
                             } else {
-                                serde_json::json!({"pinId":pin,"historyId":pin_id(80),"asOf":"5","items":[],"openTurnId":pin_id(81),"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"}})
+                                serde_json::json!({"pinId":pin,"historyId":pin_id(80),"asOf":position.max(1).to_string(),"items":[],"openTurnId":(position!=0).then(||pin_id(81)),"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"}})
                             };
                             serde_json::json!({"result":{"structuredContent":{"kind":"ok","address":args["address"],"waitingPrompts":[],"body":body}}})
                         } else {
@@ -314,11 +338,12 @@ async fn page_router() -> (RouterHttpClient, mpsc::UnboundedReceiver<(Method, St
                     Ok::<_, Infallible>(response)
                 }
             });
-            hyper::server::conn::http1::Builder::new()
-                .keep_alive(false)
-                .serve_connection(TokioIo::new(stream), service)
-                .await
-                .unwrap();
+            tokio::spawn(async move {
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
         }
     });
     (client, seen)
@@ -438,7 +463,7 @@ async fn activity_replays_a_quiet_position_once_and_drops_every_private_reader()
     }
     let cache = bridge.activity.get(&(link, session("session-a"))).unwrap();
     assert_eq!(
-        lock(cache).as_ref().unwrap().answer.as_ref().unwrap()["waiting"],
+        lock(cache).as_ref().unwrap().answer().unwrap()["waiting"],
         1
     );
 }
@@ -493,3 +518,6 @@ async fn activity_refusal_returns_the_reader_and_leaves_no_follow_place() {
     assert!(lock(&bridge.places).is_empty());
     assert!(lock(&bridge.activity[&(read.link, session("denied"))]).is_none());
 }
+
+#[path = "activity_replay_test.rs"]
+mod activity_replay;

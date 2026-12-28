@@ -27,7 +27,7 @@ pub(crate) struct StatusCheck {
 pub(crate) struct ReturnedPrompt {
     pub target: SessionRef,
     pub text: String,
-    pub reason: String,
+    pub reason: Option<String>,
 }
 #[derive(Default)]
 pub(crate) struct PromptRecovery {

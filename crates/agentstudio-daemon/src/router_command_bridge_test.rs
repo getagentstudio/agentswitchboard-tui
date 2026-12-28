@@ -164,6 +164,7 @@ fn harness(router: SocketAddr) -> Harness {
         "machine-a".to_owned(),
         Arc::new(FixedSessionWorkspaces::default()),
         Arc::new(OnceLock::new()),
+        Arc::new(agentstudio_test_support::ManualLinkClock::new()),
     );
     let (answers_tx, answers) = mpsc::unbounded_channel();
     bridge.commands.answers = Arc::new(move |command| {

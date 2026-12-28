@@ -1,9 +1,9 @@
 //! Isolated reader for a local activity sample. Never publishes a place or retains a pin.
 use super::{
     Arc, DaemonCommand, HashMap, LinkSerial, Mutex, Ordering, PageEnd, PageFailureReason,
-    PageRefusalReason, ReadKey, ReaderSessionId, RouterCredential, RouterHttpClient,
-    RouterReadBridge, RouterReadTool, SessionRef, SourcePage, WorkspaceTicketBytes, failed,
-    http_tool, lock, refused, router_request_for,
+    PageRefusalReason, ReadKey, RouterCredential, RouterHttpClient, RouterReadBridge,
+    RouterReadTool, SessionRef, SourcePage, WorkspaceTicketBytes, failed, http_tool, lock, refused,
+    router_request_for,
 };
 use agentstudio_link_wire::{RouterCallArguments, RouterReply};
 use serde_json::{Value, json};
@@ -12,8 +12,55 @@ use switchboard_session_calls::{PageResponse, SessionCallResponse, WaitingApprov
 pub(super) type ActivityCache = HashMap<(LinkSerial, SessionRef), Arc<Mutex<Option<Sample>>>>;
 pub(super) struct Sample {
     position: Value,
-    // None until quiet. A failed or cancelled replay stays unknown at this position.
-    pub(super) answer: Option<Value>,
+    replay: Replay,
+}
+enum Replay {
+    Due {
+        skip: u8,
+        delay: u8,
+    },
+    Reading {
+        task: tokio::task::AbortHandle,
+        answer: tokio::sync::watch::Receiver<Option<Value>>,
+        delay: u8,
+    },
+    Ready(Value),
+}
+impl Drop for Replay {
+    fn drop(&mut self) {
+        if let Self::Reading { task, .. } = self {
+            task.abort();
+        }
+    }
+}
+impl Sample {
+    pub(super) fn answer(&self) -> Option<Value> {
+        match &self.replay {
+            Replay::Ready(answer) => Some(answer.clone()),
+            Replay::Reading { answer, .. } => answer.borrow().clone(),
+            Replay::Due { .. } => None,
+        }
+    }
+    // A failed replay leaves one, three, then seven subsequent samples unanswered.
+    fn due(&mut self) -> Option<u8> {
+        if let Replay::Reading { task, delay, .. } = &self.replay {
+            if let Some(value) = self.answer() {
+                self.replay = Replay::Ready(value);
+            } else if task.is_finished() {
+                self.replay = Replay::Due {
+                    skip: *delay - 1,
+                    delay: (*delay * 2).min(8),
+                };
+            }
+        }
+        if let Replay::Due { skip, delay } = &mut self.replay {
+            if *skip == 0 {
+                return Some(*delay);
+            }
+            *skip -= 1;
+        }
+        None
+    }
 }
 
 impl RouterReadBridge {
@@ -49,11 +96,15 @@ impl RouterReadBridge {
             .clone();
         let machine = self.machine_id.clone();
         let daemon = self.daemon.clone();
+        let slots = self.replay_slots.clone();
+        let clock = self.clock.clone();
         let task = self.runtime.spawn(async move {
             let probe = Probe {
                 client,
                 credential,
-                reader: pin.reader(),
+                pin,
+                clock,
+                slots,
                 machine,
                 session,
             };
@@ -61,7 +112,6 @@ impl RouterReadBridge {
                 .sample(&cache)
                 .await
                 .unwrap_or_else(|| json!({"state":"unknown"}));
-            drop(pin);
             let page = RouterReply::new(result.to_string().into_bytes()).map_or_else(
                 || failed(PageFailureReason::BadFrame),
                 |reply| {
@@ -77,14 +127,16 @@ impl RouterReadBridge {
         SourcePage::answered_later()
     }
 }
-struct Probe<'a> {
+struct Probe {
     client: RouterHttpClient,
     credential: RouterCredential,
-    reader: &'a ReaderSessionId,
+    pin: super::router_pin_readers::PendingPin,
+    slots: Arc<tokio::sync::Semaphore>,
+    clock: Arc<dyn agentstudio_link_core::LinkClock>,
     machine: String,
     session: SessionRef,
 }
-impl Probe<'_> {
+impl Probe {
     async fn ask<T: serde::de::DeserializeOwned>(
         &self,
         tool: RouterReadTool,
@@ -94,12 +146,12 @@ impl Probe<'_> {
         let body = router_request_for(tool, &args, &self.machine, Some(&self.session)).ok()?;
         let reply = self
             .client
-            .call(http_tool(tool), &body, &self.credential, self.reader)
+            .call(http_tool(tool), &body, &self.credential, self.pin.reader())
             .await
             .ok()?;
         serde_json::from_str(reply.as_str()).ok()
     }
-    async fn sample(&self, cache: &Mutex<Option<Sample>>) -> Option<Value> {
+    async fn sample(self, cache: &Mutex<Option<Sample>>) -> Option<Value> {
         let SessionCallResponse::Ok { address, body, .. } = self
             .ask::<PageResponse>(
                 RouterReadTool::Page,
@@ -119,45 +171,69 @@ impl Probe<'_> {
             return Some(json!({"state":"idle"}));
         };
         let position = json!([body.history_id, body.as_of, turn]);
-        {
+        let running = json!({"state":"running","turnId":turn,"waiting":null});
+        let mut result = {
             let mut last = lock(cache);
-            let Some(previous) = last.as_mut().filter(|p| p.position == position) else {
+            let Some(sample) = last.as_mut().filter(|s| s.position == position) else {
                 *last = Some(Sample {
                     position,
-                    answer: None,
+                    replay: Replay::Due { skip: 0, delay: 2 },
                 });
-                return Some(json!({"state":"running","turnId":turn,"waiting":null}));
+                return Some(running);
             };
-            if let Some(answer) = &previous.answer {
-                return Some(answer.clone());
-            }
-            previous.answer = Some(json!({"state":"unknown"}));
-        }
-        let SessionCallResponse::Ok {
-            address: target,
-            body: waits,
-            ..
-        } = self
-            .ask::<WaitingApprovalsResponse>(
-                RouterReadTool::WaitingApprovals,
-                json!({"pinId":body.pin_id}),
-            )
-            .await?
-        else {
-            return None;
+            let Some(delay) = sample.due() else {
+                return sample.answer().or_else(|| {
+                    matches!(sample.replay, Replay::Reading { .. }).then_some(running)
+                });
+            };
+            let Ok(permit) = self.slots.clone().try_acquire_owned() else {
+                return Some(running);
+            };
+            let (send, answer) = tokio::sync::watch::channel(None);
+            let timeout = self
+                .clock
+                .sleep_until(self.clock.now().after(std::time::Duration::from_secs(60)));
+            let task = tokio::spawn(async move {
+                let _permit = permit;
+                let waits = async {
+                    let SessionCallResponse::Ok {
+                        address: target,
+                        body: waits,
+                        ..
+                    } = self
+                        .ask::<WaitingApprovalsResponse>(
+                            RouterReadTool::WaitingApprovals,
+                            json!({"pinId":body.pin_id}),
+                        )
+                        .await?
+                    else {
+                        return None;
+                    };
+                    if target != address
+                        || waits.pin_id != body.pin_id
+                        || waits.history_id != body.history_id
+                        || waits.as_of != body.as_of
+                    {
+                        return None;
+                    }
+                    Some(
+                        json!({"state":"running","turnId":turn,"waiting":waits.observed.len().min(99)}),
+                    )
+                };
+                let value = tokio::select! {biased; ()=timeout=>None, answer=waits=>answer};
+                drop(self);
+                send.send_replace(value);
+            });
+            sample.replay = Replay::Reading {
+                task: task.abort_handle(),
+                answer: answer.clone(),
+                delay,
+            };
+            answer
         };
-        if target != address
-            || waits.pin_id != body.pin_id
-            || waits.history_id != body.history_id
-            || waits.as_of != body.as_of
-        {
-            return None;
-        }
-        let answer =
-            json!({"state":"running","turnId":turn,"waiting":waits.observed.len().min(99)});
-        if let Some(previous) = lock(cache).as_mut().filter(|p| p.position == position) {
-            previous.answer = Some(answer.clone());
-        }
-        Some(answer)
+        // Only the triggering question waits. Its cancellation releases this receiver,
+        // leaving the replay and its transient pin owned by the position.
+        result.changed().await.ok()?;
+        result.borrow().clone()
     }
 }

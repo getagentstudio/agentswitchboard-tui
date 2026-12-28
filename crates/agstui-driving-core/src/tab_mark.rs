@@ -15,7 +15,7 @@ impl TabMark {
             Self::Running => "running",
             Self::Done => "done",
             Self::Idle => "",
-            Self::Unknown => "?",
+            Self::Unknown => "state not known",
             Self::Elsewhere => "not followed here",
         }
     }

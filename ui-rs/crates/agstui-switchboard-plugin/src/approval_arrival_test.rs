@@ -22,10 +22,20 @@ fn replace(f: &Fixture, items: Vec<Offer>) {
 #[test]
 fn prose_and_decisions_across_empty_and_replaced_requests() {
     let mut reach = ReachTracker::new(&[
-        "empty", "new", "replaced", "unseen", "early", "typing", "refresh", "decided", "failed",
-        "draft", "changed",
+        "empty",
+        "new",
+        "replaced",
+        "unseen",
+        "early",
+        "typing",
+        "refresh",
+        "decided",
+        "failed",
+        "draft",
+        "changed",
+        "withdrawn pending",
     ]);
-    let mut counts = [0usize; 11];
+    let mut counts = [0usize; 12];
     Hegel::new(|case|{
         let empty=case.draw(draw::booleans());
         let replace_offer=case.draw(draw::booleans());
@@ -92,8 +102,29 @@ fn prose_and_decisions_across_empty_and_replaced_requests() {
             fixture.now.fetch_add(700-age,Ordering::SeqCst);
         }
         fixture.key(NAME,letter);
-        assert!(matches!(fixture.actions.try_recv(),Ok(PluginAction::Decide{key,..}) if key.request_id==current));
+        let Ok(PluginAction::Decide{key,answer})=fixture.actions.try_recv() else{panic!("missing decision")};
+        assert_eq!(key.request_id,current);
         mark(7,"decided");
+        if case.draw(draw::booleans()){
+            let mut snap=fixture.screen.lock().unwrap();
+            let session=snap.active.as_mut().unwrap();
+            session.pending.push(agstui_driving_core::PendingDecision{
+                key,answer,
+                operation_id:"unconfirmed".into(),attempt:1,in_flight:false,last_error:Some("unavailable".into()),
+            });
+            drop(snap);
+            assert!(text(&fixture.view_now(NAME,(80,30))).contains("Retry decision"));
+            replace(&fixture,vec![offer("replacement")]);
+            let next=text(&fixture.view_now(NAME,(80,30)));
+            assert!(next.contains("Read replacement")&&next.contains("Your answer to the last request isn't confirmed.")&&!next.contains("Retry decision"),"{next}");
+            fixture.now.fetch_add(699,Ordering::SeqCst);
+            fixture.key(NAME,"r");fixture.key(NAME,"a");
+            assert!(fixture.actions.try_recv().is_err());
+            fixture.now.fetch_add(1,Ordering::SeqCst);
+            fixture.key(NAME,"a");
+            assert!(matches!(fixture.actions.try_recv(),Ok(PluginAction::Decide{key,..}) if key.request_id=="replacement"));
+            mark(11,"withdrawn pending");
+        }
         let question:Offer=serde_json::from_value(json!({"kind":"providerQuestion","requestId":"Q","prompt":"name","fields":[{"kind":"text","fieldId":1,"label":"Name","required":true}]})).unwrap();
         let f=fixture_for(question.clone());
         f.view_now(NAME,(80,30));

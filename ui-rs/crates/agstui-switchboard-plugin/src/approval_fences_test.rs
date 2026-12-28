@@ -249,7 +249,8 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
             } else {
                 "The connection is lost."
             }));
-            for key in ["[a]", "[w]", "[d]", "[r]"] {
+            assert!(!paused.contains("[r] Retry decision"));
+            for key in ["[a]", "[w]", "[d]"] {
                 assert_eq!(paused.contains(key), original.contains(key));
             }
         }

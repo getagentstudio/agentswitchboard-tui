@@ -220,3 +220,17 @@ fn empty_enter_makes_no_request_and_search_has_a_frame() {
         }
     }
 }
+
+#[test]
+fn a_pre_focus_backspace_updates_only_the_saved_query() {
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(active()),
+        ..Default::default()
+    });
+    fixture.event(NAME, json!({"type":"change","node":"query","text":"work"}));
+    assert_eq!(
+        fixture.key(NAME, "backspace"),
+        opencode_plugin_abi::interact::Handled::Consume
+    );
+    assert_eq!(fixture.handle.state().interaction().query, "wor");
+}

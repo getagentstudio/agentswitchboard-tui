@@ -149,6 +149,9 @@ impl QuestionForm {
             true,
         ));
     }
+    pub fn append(&mut self, text: &str) {
+        self.edit("answer", &format!("{}{text}", self.draft));
+    }
     pub fn edit(&mut self, node: &str, text: &str) -> bool {
         if node != "answer" {
             return false;

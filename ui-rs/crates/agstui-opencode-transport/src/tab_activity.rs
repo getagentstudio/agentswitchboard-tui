@@ -9,21 +9,18 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use crate::opencode_transport::TabActivity;
 use agstui_driving_core::TabMark;
 impl TabActivity {
-    fn batch(&mut self) -> Vec<SessionRef> {
+    fn batch(&self) -> Vec<SessionRef> {
         if self.unsupported || self.disconnected || self.local.is_empty() {
             return vec![];
         }
         let take = self.local.len().min(MAX_ACTIVITY_TARGETS);
-        let targets = self
-            .local
+        self.local
             .iter()
             .cycle()
             .skip(self.next)
             .take(take)
             .cloned()
-            .collect();
-        self.next = (self.next + take) % self.local.len();
-        targets
+            .collect()
     }
 }
 impl SwitchboardTransport {
@@ -32,30 +29,36 @@ impl SwitchboardTransport {
     }
     pub fn watch_tabs(&self, ids: &[String], front: Option<String>) -> bool {
         let mut state = self.lock();
+        let front = front.as_deref().map(|id| state.selection.resolve(id));
+        let local_machine = |machine: &str| {
+            state.selection.machines.as_ref().is_some_and(|machines| {
+                machines
+                    .iter()
+                    .any(|m| m.this_mac && m.machine_id == machine)
+            })
+        };
         let mut local = Vec::new();
         let mut marks = HashMap::new();
-        let disconnected = state.relay_lost.is_some()
-            || state
-                .attachment
-                .as_ref()
-                .is_some_and(|a| a.lost_at_ms.is_some() || a.router_unreachable);
+        let disconnected =
+            state.relay_lost.is_some()
+                || state.attachment.as_ref().is_some_and(|a| {
+                    (a.lost_at_ms.is_some() || a.router_unreachable)
+                        && self.listed_on(&state, &a.target.session_id).is_ok_and(
+                            |(target, row)| target == a.target && local_machine(&row.machine_id),
+                        )
+                });
         for id in ids {
-            if Some(id) == front.as_ref() {
+            let resolved = state.selection.resolve(id);
+            if Some(&resolved) == front.as_ref() {
                 continue;
             }
-            let resolved = state.selection.resolve(id);
             let Ok((target, row)) = self.listed_on(&state, &resolved) else {
                 continue;
             };
             if state.archived.contains(&target) {
                 continue;
             }
-            let here = state.selection.machines.as_ref().is_some_and(|machines| {
-                machines
-                    .iter()
-                    .any(|m| m.this_mac && m.machine_id == row.machine_id)
-            });
-            let mark = if here {
+            let mark = if local_machine(&row.machine_id) {
                 local.push(target.clone());
                 if disconnected || state.tabs.unsupported {
                     TabMark::Unknown
@@ -108,7 +111,7 @@ impl SwitchboardTransport {
             wake.notified().await;
             loop {
                 let (targets, revision) = {
-                    let mut state = self.lock();
+                    let state = self.lock();
                     (state.tabs.batch(), state.tabs.revision.clone())
                 };
                 if targets.is_empty() {
@@ -132,11 +135,26 @@ impl SwitchboardTransport {
                     let tabs = &mut state.tabs;
                     if matches!(result, Some(None)) {
                         tabs.unsupported = true;
+                        for mark in tabs.marks.values_mut() {
+                            if *mark != TabMark::Elsewhere {
+                                *mark = TabMark::Unknown;
+                            }
+                        }
+                        tabs.left_running.clear();
+                        drop(state);
+                        self.notify_change();
+                        break;
                     }
                     if !Arc::ptr_eq(&revision, &tabs.revision) {
                         break;
                     }
                     let rows = result.flatten().map(|reply| reply.rows).unwrap_or_default();
+                    // Unknown also represents an unstarted read. If neither gateway
+                    // slot finished, move both leaders behind their neighbours.
+                    let completed = rows.iter().zip(&targets).rposition(|(row, target)| {
+                        row.target == *target && row.activity != Activity::Unknown
+                    });
+                    tabs.next = (tabs.next + completed.map_or(2, |i| i + 1)) % tabs.local.len();
                     let mut changed = false;
                     for (index, target) in targets.iter().enumerate() {
                         let answer = rows

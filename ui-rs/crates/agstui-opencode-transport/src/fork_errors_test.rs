@@ -97,8 +97,8 @@ async fn only_a_definite_refusal_restores_the_side_command_once_to_its_parent() 
         if refused {
             assert!(matches!(outcome, crate::SideQuestion::Refused(_)));
             assert_eq!(
-                source.take_undelivered("ses_demo").unwrap().0,
-                "/btw which file?"
+                source.take_undelivered("ses_demo").unwrap(),
+                ("/btw which file?".to_owned(), None)
             );
         } else {
             assert!(matches!(outcome, crate::SideQuestion::Unknown));

@@ -122,7 +122,8 @@ struct ApprovalDialog {
     form: QuestionForm,
     was_pending: bool,
     refusal: Option<String>,
-    answered_elsewhere: bool,
+    previous_notice: Option<&'static str>,
+    editing_answer: bool,
 }
 
 use super::approval_visibility::{approval_input_paused, pending_for};
@@ -153,7 +154,7 @@ impl ApprovalDialog {
         }
         let navigate = self.move_to.take();
         let mut index = navigate.unwrap_or(self.index);
-        let mut answered_elsewhere = false;
+        let mut previous_notice = None;
         if let Display::Showing {
             key, offer, count, ..
         } = &mut self.display
@@ -173,10 +174,16 @@ impl ApprovalDialog {
                     return;
                 }
             } else {
-                if self.refusal.is_some() || pending_for(session, key).is_some() {
+                if self.refusal.is_some() && items.is_empty() {
                     return;
                 }
-                answered_elsewhere = !slot.terminally_decided.contains(&key.request_id);
+                previous_notice = if pending_for(session, key).is_some() {
+                    Some("Your answer to the last request isn't confirmed.")
+                } else if !slot.terminally_decided.contains(&key.request_id) {
+                    Some("Answered elsewhere.")
+                } else {
+                    None
+                };
             }
         }
         index = index.min(items.len().saturating_sub(1));
@@ -195,7 +202,7 @@ impl ApprovalDialog {
                 count: items.len(),
             },
             index,
-            answered_elsewhere,
+            previous_notice,
             ..Self::default()
         };
     }
@@ -238,8 +245,8 @@ impl ApprovalDialog {
         {
             let item = offer.as_ref();
             divided = true;
-            if self.answered_elsewhere {
-                lines.extend(grid.wrap("Answered elsewhere."));
+            if let Some(notice) = self.previous_notice {
+                lines.extend(grid.wrap(notice));
             }
             if self.wrapped_width != grid.width {
                 self.wrapped = document(grid, item);
@@ -292,13 +299,19 @@ impl ApprovalDialog {
             if let Some(pending) = pending.filter(|_| !matches!(item, Offer::NotShown { .. })) {
                 if pending.in_flight {
                     footer.push(grid.row("pending", "Decision pending...", true));
-                } else if retry_offered(item, pending) {
+                } else if slot
+                    .and_then(|s| s.fresh_items())
+                    .and_then(|items| items.get(self.index))
+                    == Some(item)
+                    && !paused
+                    && retry_offered(item, pending)
+                {
                     choices.push(Choice {
                         id: "pending".into(),
                         label: "[r] Retry decision".into(),
                         waits: retry_waits_for_the_end(item, &pending.answer),
                     });
-                } else {
+                } else if !retry_offered(item, pending) {
                     footer.push(grid.row("pending", "Answer no longer offered", true));
                 }
                 if let Some(cause) = &pending.last_error {

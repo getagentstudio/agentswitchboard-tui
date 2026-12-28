@@ -111,7 +111,7 @@ impl SwitchboardTransport {
             screen.recovery.drafts.push_back(ReturnedPrompt {
                 target: args.target,
                 text,
-                reason,
+                reason: Some(reason),
             });
         }
     }
@@ -204,16 +204,16 @@ impl SwitchboardTransport {
             }
         }
     }
-    pub fn keep_question(&self, target: SessionRef, text: String, reason: String) {
+    pub(crate) fn keep_question(&self, target: SessionRef, text: String) {
         self.update_screen(|screen| {
             screen.recovery.drafts.push_back(ReturnedPrompt {
                 target,
                 text,
-                reason,
+                reason: None,
             })
         });
     }
-    pub fn take_undelivered(&self, id: &str) -> Option<(String, String)> {
+    pub fn take_undelivered(&self, id: &str) -> Option<(String, Option<String>)> {
         let mut state = self.lock();
         let target = state
             .focused

@@ -222,6 +222,7 @@ type ReplyGate = (
 
 #[derive(Default, Debug)]
 struct TabCalls {
+    question_reads: Option<usize>,
     samples: Option<usize>,
     fork_unknown: bool,
     child_hidden: bool,
@@ -273,7 +274,8 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             let state = match *count {
                 0 => json!({"state":"running","turnId":"t","waiting":0}),
                 1 => json!({"state":"idle"}),
-                2 => json!({"state":"running","turnId":"next","waiting":1}),
+                2 | 5 => json!({"state":"running","turnId":"next","waiting":1}),
+                4 => json!({"state":"unknown"}),
                 _ => json!({"state":"running","turnId":"next","waiting":0}),
             };
             *count += 1;
@@ -362,6 +364,11 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             json!({"kind":"ok","target":args["target"],"page":{
                 "asOf":{"kind":"savedHistory","historyId":"book","event":"1"},"pinId":"pin",
                 "messages":[{"items":[item]}],"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"}}})
+        }
+        "session_approvals_list" if calls.question_reads.is_some() => {
+            *calls.question_reads.as_mut().unwrap() += 1;
+            json!({"status":"ready","items":[{"kind":"providerQuestion","requestId":"question","prompt":"Which release?",
+            "fields":[{"kind":"text","fieldId":1,"label":"Release name","required":true}]}]})
         }
         "session_approvals_list" if calls.no_approvals => json!({"status":"ready","items":[]}),
         "session_approvals_list" => json!({"status":"ready","items":[
@@ -562,3 +569,6 @@ fn rewritten_start_notices_still_guard_a_restored_draft() {
 
 #[path = "background_tabs_test.rs"]
 mod background_tabs;
+
+#[path = "dialog_input_test.rs"]
+mod dialog_input;

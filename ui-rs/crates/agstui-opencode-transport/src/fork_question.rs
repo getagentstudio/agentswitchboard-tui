@@ -98,7 +98,7 @@ impl SwitchboardTransport {
 
     pub async fn ask_side_question(&self, parent: &SessionRef, question: &str) -> SideQuestion {
         let refuse = |reason: String| {
-            self.keep_question(parent.clone(), format!("/btw {question}"), reason.clone());
+            self.keep_question(parent.clone(), format!("/btw {question}"));
             SideQuestion::Refused(reason)
         };
         if let Some(block) = self.send_block(&parent.session_id) {
@@ -135,7 +135,7 @@ impl SwitchboardTransport {
             let message = format!(
                 "The side chat for “{question}” was made but your question wasn't sent. It is in its composer."
             );
-            self.keep_question(child.clone(), question.into(), message.clone());
+            self.keep_question(child.clone(), question.into());
             SideQuestion::Made {
                 child: child.clone(),
                 notice: Some(message),

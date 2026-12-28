@@ -227,6 +227,7 @@ impl DaemonBridgeServer {
             config.machine_id,
             directory,
             slot.clone(),
+            clock.clone(),
         );
         let counters = bridge.counters();
         let source: Arc<Mutex<dyn ScriptedSource>> = Arc::new(Mutex::new(bridge));

@@ -178,6 +178,7 @@ const backgroundTabs: Scenario = {
         return !!rows[0]?.includes(primaryTitle) && rows[0].includes("needs you");
       });
       screen.send("Escape");
+      await screen.gone("behind-picker-closed", "Enter switch");
     });
     await screen.exitCleanly();
   },

@@ -19,7 +19,9 @@ pub(super) fn refresh(tui: &Tui, home: &SwitchboardTransport) {
         && let Some((text, reason)) = home.take_undelivered(id.as_str())
     {
         field.set_text(&text);
-        tui.toasts
-            .error(format!("{reason} It's back in the composer."));
+        if let Some(reason) = reason {
+            tui.toasts
+                .error(format!("{reason} It's back in the composer."));
+        }
     }
 }
