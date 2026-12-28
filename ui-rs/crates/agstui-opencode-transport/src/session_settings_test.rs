@@ -298,7 +298,7 @@ async fn home_catalog_waits_for_a_list_refresh_without_returning_a_placeholder()
 }
 
 #[tokio::test]
-async fn home_uses_the_label_or_locality_and_the_answer_note_follows_the_width() {
+async fn home_uses_the_label_or_locality_and_an_unreported_answer_model_stays_blank() {
     use crate::opencode_transport::tests::get;
     let (t, _) = setup_with_backend(empty_mac(false, false));
     t.refresh_sessions().await;
@@ -307,14 +307,11 @@ async fn home_uses_the_label_or_locality_and_the_answer_note_follows_the_width()
     assert_eq!(t.start_location(), "on another Mac");
     t.lock().selection.machines.as_mut().unwrap()[0].label = Some("Studio Mac".into());
     assert_eq!(t.start_location(), "on Studio Mac");
-    for (cols, label) in [(48, ""), (80, "model not known"), (120, "model not known")] {
-        t.set_columns(cols);
-        let models = get(&t, "model").await;
-        assert_eq!(
-            models["data"].as_array().unwrap().last().unwrap()["name"],
-            label
-        );
-    }
+    let models = get(&t, "model").await;
+    let unreported = models["data"].as_array().unwrap().last().unwrap();
+    assert_eq!(unreported["id"], "unreported");
+    assert_eq!(unreported["name"], "");
+    assert_eq!(unreported["enabled"], false);
 }
 
 #[tokio::test]

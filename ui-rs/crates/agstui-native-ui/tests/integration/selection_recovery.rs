@@ -16,6 +16,7 @@ enum Choice {
     Model,
     Effort,
     Default,
+    ReportedDefault,
     Legacy,
 }
 struct Peer {
@@ -28,7 +29,13 @@ impl relay_server::Script for Peer {
         false
     }
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
-        let current = json!({"model":"sonnet-id","mode":"code","effort":"high"});
+        let effort = if self.choice == Choice::ReportedDefault {
+            "default"
+        } else {
+            "high"
+        };
+        let current = json!({"model":"sonnet-id","mode":"code","effort":effort});
+        let efforts = ["default", "low", "medium", "high", "xhigh", "max"];
         // Two distinct mode IDs have the same displayed name. The agent
         // switch must refuse before the model step can contact the Router.
         let mut modes = vec![
@@ -45,7 +52,7 @@ impl relay_server::Script for Peer {
             ),
             "session_capabilities" => Some(
                 json!({"agentProgram":"claude","state":"loaded","workingDirectory":"/demo","current":current,
-                "models":[{"id":"sonnet-id","name":"Sonnet 4","efforts":["high","low"]},{"id":"opus-id","name":"Opus","efforts":["high","low"]}],
+                "models":[{"id":"sonnet-id","name":"Sonnet 4","efforts":efforts},{"id":"opus-id","name":"Opus","efforts":efforts}],
                 "modes":modes,"skills":[],"commands":[],
                 "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
                 "can":{"changeSettings":{"yes":true},"attach":{"yes":true},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}}),
@@ -77,6 +84,10 @@ impl relay_server::Script for Peer {
 }
 
 fn exercise(choice: Choice) {
+    open_window(choice, false);
+}
+
+fn open_window(choice: Choice, reopen: bool) {
     let app = App::headless(Default::default()).unwrap();
     let (ui, relay) = UnixStream::pair().unwrap();
     let server = std::thread::spawn(move || {
@@ -95,14 +106,14 @@ fn exercise(choice: Choice) {
         ui,
         CliOptions {
             machine: None,
-            session: None,
+            session: reopen.then(|| relay_server::SESSION.parse().unwrap()),
             workspace: Some(WORKSPACE.parse().unwrap()),
         },
         Arc::new(ManualLinkClock::new()),
         None,
         |tui| {
             let weak = tui.weak();
-            let mut phase = 0;
+            let mut phase = usize::from(reopen);
             tui.app.on_headless_frame(move |cx, frame| {
                 let tui = weak.upgrade().unwrap();
                 let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
@@ -123,6 +134,39 @@ fn exercise(choice: Choice) {
                     {
                         &[]
                     }
+                    1 if choice == Choice::ReportedDefault
+                        && screen.contains("Claude · Code")
+                        && screen.contains("Sonnet 4") =>
+                    {
+                        phase += 1;
+                        cx.app().defer(move |_| {
+                            assert_eq!(tui.local.variant(), None);
+                            assert!(tui.local.variants().iter().any(|id| id == "default"));
+                            tui.local.set_agent("Claude · Plan");
+                            assert_eq!(tui.local.agent().unwrap().id.as_str(), "Claude · Plan");
+                            let calls = Rc::new(Cell::new(0));
+                            let count = calls.clone();
+                            let _listener = tui.local.subscribe(move || count.set(count.get() + 1));
+                            tui.local.set_variant(Some("low"));
+                            assert_eq!(tui.local.variant().as_deref(), Some("low"));
+                            tui.local.set_variant(None);
+                            tui.local.set_variant(None);
+                            assert_eq!(tui.local.variant(), None);
+                            assert_eq!(calls.get(), 3);
+                            let mut model = tui.local.current().unwrap();
+                            model.model_id = "opus-id".into();
+                            tui.local.set(&model, false);
+                            assert_eq!(tui.local.current().unwrap(), model);
+                            assert_eq!(tui.local.variant(), None);
+                        });
+                        return;
+                    }
+                    2 if choice == Choice::ReportedDefault
+                        && screen.contains("Claude · Plan")
+                        && screen.contains("Opus") =>
+                    {
+                        &[]
+                    }
                     1 if ready => {
                         phase += 1;
                         cx.app().defer(move |_| match choice {
@@ -139,6 +183,9 @@ fn exercise(choice: Choice) {
                                 tui.local.set_variant(None);
                                 assert_eq!(tui.local.variant().as_deref(), Some("high"));
                             }
+                            Choice::ReportedDefault => {
+                                panic!("default effort unexpectedly shown as high")
+                            }
                             Choice::Legacy => panic!("legacy gateway offered a model"),
                         });
                         return;
@@ -148,7 +195,7 @@ fn exercise(choice: Choice) {
                         Choice::Model => "Opus",
                         Choice::Effort => "low",
                         Choice::Default => "high",
-                        Choice::Legacy => return,
+                        Choice::ReportedDefault | Choice::Legacy => return,
                     }) =>
                     {
                         &["g", "o", "enter"]
@@ -211,10 +258,13 @@ fn exercise(choice: Choice) {
         peer.settings,
         usize::from(!matches!(
             choice,
-            Choice::Default | Choice::Legacy | Choice::AmbiguousAgent
+            Choice::Default | Choice::ReportedDefault | Choice::Legacy | Choice::AmbiguousAgent
         ))
     );
-    assert_eq!(peer.prompts, usize::from(choice != Choice::Legacy));
+    assert_eq!(
+        peer.prompts,
+        usize::from(!matches!(choice, Choice::Legacy | Choice::ReportedDefault))
+    );
 }
 
 #[test]
@@ -240,4 +290,13 @@ fn default_cannot_clear_existing_effort() {
 #[test]
 fn original_gateway_capabilities_explain_restart() {
     exercise(Choice::Legacy);
+}
+
+#[test]
+fn reported_default_survives_switching_agent_model_and_effort() {
+    exercise(Choice::ReportedDefault);
+}
+#[test]
+fn reported_default_survives_reopening() {
+    open_window(Choice::ReportedDefault, true);
 }

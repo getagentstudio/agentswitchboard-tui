@@ -50,6 +50,8 @@ struct AssistantGroup {
 #[derive(Deserialize)]
 struct BodyKind {
     kind: String,
+    #[serde(rename = "sourceKind")]
+    source: Option<Value>,
 }
 
 pub(crate) fn prior_message_row(
@@ -76,10 +78,18 @@ pub(crate) fn prior_message_row(
             })
         }
         // Usage can join the preceding answer without changing its visible content.
-        "session" if address.body.body.is_some_and(|body| body.kind == "usage") => messages
-            .iter()
-            .rfind(|m| m.position < address.order)
-            .filter(|m| matches!(m.identity, MessageIdentity::AssistantGroup { .. })),
+        "session"
+            if address.body.body.is_some_and(|body| {
+                body.kind == "usage"
+                    || (body.kind == "other"
+                        && body.source.as_ref().and_then(Value::as_str) == Some("usage"))
+            }) =>
+        {
+            messages
+                .iter()
+                .rfind(|m| m.position < address.order)
+                .filter(|m| matches!(m.identity, MessageIdentity::AssistantGroup { .. }))
+        }
         _ => None,
     })?;
     Some((
@@ -341,6 +351,9 @@ impl SwitchboardTransport {
                     state.core.apply_confirmed_title(&target, safe.as_str());
                 }
             }
+            ObservationDelta::ItemApplied {
+                usage_only: true, ..
+            } => {}
             ObservationDelta::ItemApplied {
                 message_stable_id, ..
             } => {

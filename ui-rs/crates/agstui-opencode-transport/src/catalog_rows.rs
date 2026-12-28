@@ -104,7 +104,7 @@ impl Lists {
             }));
         }
     }
-    pub(super) fn response(self, path: &str, directory: &str, wide: bool) -> Option<Response> {
+    pub(super) fn response(self, path: &str, directory: &str) -> Option<Response> {
         let data = match path {
             "agent" => json!(self.agents),
             "provider" => json!(self.providers),
@@ -117,10 +117,7 @@ impl Lists {
                     let fields = unknown.as_object_mut()?;
                     fields.insert("id".into(), "unreported".into());
                     fields.insert("modelID".into(), "unreported".into());
-                    fields.insert(
-                        "name".into(),
-                        if wide { "model not known" } else { "" }.into(),
-                    );
+                    fields.insert("name".into(), "".into());
                     fields.insert("status".into(), "deprecated".into());
                     fields.insert("enabled".into(), false.into());
                     models.push(unknown);

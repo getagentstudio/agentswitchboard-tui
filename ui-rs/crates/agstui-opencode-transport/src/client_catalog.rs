@@ -43,19 +43,6 @@ impl SwitchboardTransport {
             .name
             .clone()
     }
-    fn wide(&self) -> bool {
-        self.wide_footer.load(std::sync::atomic::Ordering::Relaxed)
-    }
-    pub fn set_columns(&self, columns: u16) {
-        let wide = columns >= 80;
-        if self
-            .wide_footer
-            .swap(wide, std::sync::atomic::Ordering::Relaxed)
-            != wide
-        {
-            self.invalidate_lists();
-        }
-    }
     // Keep the focus guard alive until its owner finishes. Subscribe before
     // checking so completion between the check and await cannot be lost.
     pub async fn wait_for_home(&self) -> bool {
@@ -448,7 +435,7 @@ impl SwitchboardTransport {
                     if let Some(provider) = lists.providers.first_mut() {
                         provider["name"] = "".into();
                     }
-                    return lists.response(path, directory, self.wide());
+                    return lists.response(path, directory);
                 };
                 lists.add(caps.agent_program, &caps.modes, &caps.models, &caps.current);
                 lists.skills=caps.skills.iter().map(|s|json!({"id":s.name,"name":s.name,"description":s.description,"path":format!("/{}",s.name),"content":""})).collect();
@@ -457,7 +444,7 @@ impl SwitchboardTransport {
                     .iter()
                     .map(|c| json!({"name":c.name,"description":c.description}))
                     .collect();
-                return lists.response(path, directory, self.wide());
+                return lists.response(path, directory);
             }
         }
         let Some(home) = self.home_context() else {
@@ -470,7 +457,7 @@ impl SwitchboardTransport {
             {
                 screen.selection.catalog_notice =
                     Some(CatalogNotice::ChoicesUnavailable(READ_FAILED.to_owned()));
-                return Lists::default().response(path, directory, self.wide());
+                return Lists::default().response(path, directory);
             }
             return None;
         };
@@ -479,7 +466,7 @@ impl SwitchboardTransport {
             use agentstudio_gateway_contract::session_commands_ext_wire::SessionCreateRefusalReason;
             let reason = words::start(SessionCreateRefusalReason::WorkspaceRequired, &home.label);
             self.lock().selection.catalog_notice = Some(CatalogNotice::ChoicesUnavailable(reason));
-            return Lists::default().response(path, directory, self.wide());
+            return Lists::default().response(path, directory);
         };
         let cache = {
             let mut state = self.lock();
@@ -524,7 +511,7 @@ impl SwitchboardTransport {
                 ));
                 drop(state);
                 self.notify_change();
-                return lists.response(path, directory, self.wide());
+                return lists.response(path, directory);
             }
         };
         state.selection.catalog_notice = None;
@@ -533,7 +520,7 @@ impl SwitchboardTransport {
         for agent in &options.agents {
             lists.add_home(agent.agent_program, &agent.modes, &agent.models);
         }
-        lists.response(path, directory, self.wide())
+        lists.response(path, directory)
     }
 }
 

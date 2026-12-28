@@ -50,10 +50,11 @@ pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Di
             .and_then(|info| info.model)
             && model.id == selected.model.model_id
             && model.provider_id.as_str() == selected.model.provider_id
-            && let Some(effort) = model.variant
-            && tui.local.variants().contains(&effort)
+            // The store notifies even when it normalizes "default" back to None.
+            && let Some(effort) = opencode_local::model_pref::normalize_variant(model.variant.as_deref())
+            && tui.local.variants().iter().any(|id| id == effort)
         {
-            tui.local.set_variant(Some(&effort));
+            tui.local.set_variant(Some(effort));
         }
     })
 }

@@ -163,6 +163,8 @@ impl FixtureWorkspaceExt {
             },
             |a| a.agent_program,
         );
+        let claude = agent == SessionAgentProgram::Claude;
+        let efforts = || strings(["default", "low", "medium", "high", "xhigh", "max"]);
         let directory = args.map_or(ROOT, |a| a.working_directory.as_str());
         let current = self
             .settings
@@ -182,7 +184,9 @@ impl FixtureWorkspaceExt {
                     )
                 }),
                 mode: Some(args.map_or("code", |a| a.mode.as_str()).into()),
-                effort: args.and_then(|a| a.effort.clone()),
+                effort: args
+                    .and_then(|a| a.effort.clone())
+                    .or_else(|| claude.then(|| "default".into())),
             });
         let supported = client::ActionAvailability::Yes(client::Confirmed);
         Ok(SessionCapabilities {
@@ -200,12 +204,20 @@ impl FixtureWorkspaceExt {
                 client::AgentModel {
                     id: "claude-sonnet-4".into(),
                     name: "Sonnet 4".into(),
-                    efforts: strings(["low", "medium", "high"]),
+                    efforts: if claude {
+                        efforts()
+                    } else {
+                        strings(["low", "medium", "high"])
+                    },
                 },
                 client::AgentModel {
                     id: "gpt-5".into(),
                     name: "GPT 5".into(),
-                    efforts: strings(["medium", "high"]),
+                    efforts: if claude {
+                        efforts()
+                    } else {
+                        strings(["medium", "high"])
+                    },
                 },
             ],
             modes: ["code", "plan", "ask"]

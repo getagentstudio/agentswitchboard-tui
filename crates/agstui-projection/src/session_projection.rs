@@ -85,6 +85,34 @@ impl SessionProjection {
     pub fn messages(&self) -> &[ProjectedMessage] {
         &self.window.messages
     }
+    /// Last readable context snapshot in this turn, including only its own cost.
+    /// Earlier records stay indexed for paging and replacement by item ID.
+    pub fn context_usage(
+        &self,
+        turn: &str,
+    ) -> Option<&[switchboard_session_payloads::UsageReading]> {
+        use switchboard_session_payloads::UsageMetric;
+        self.messages()
+            .iter()
+            .rev()
+            .flat_map(|message| message.items.iter().rev())
+            .find_map(|item| {
+                let crate::ProjectedItem::Usage {
+                    turn_id: Some(id),
+                    readings,
+                    ..
+                } = item
+                else {
+                    return None;
+                };
+                (id == turn
+                    && readings
+                        .iter()
+                        .any(|reading| reading.metric == UsageMetric::ContextUsed))
+                .then_some(readings.as_slice())
+            })
+    }
+
     pub fn retained_bytes(&self) -> usize {
         self.window.bytes
     }
@@ -517,6 +545,7 @@ impl SessionProjection {
                     return Ok(ObservationDelta::Ignored);
                 }
                 let decoded = DecodedItem::decode(&item)?;
+                let usage_only = matches!(decoded.item, crate::ProjectedItem::Usage { .. });
                 let id = decoded.item.item_id().to_owned();
                 let change = self.window.apply(decoded, as_of.into(), self.limits)?;
                 self.parts.remove(&id);
@@ -536,6 +565,7 @@ impl SessionProjection {
                                 .take_if(|p| p.ticket.selector_kind == PageSelectorKind::OlderThan);
                         }
                         ObservationDelta::ItemApplied {
+                            usage_only,
                             message_stable_id: stable_id,
                             evicted_oldest_count: evicted,
                             retained: self.retained(),

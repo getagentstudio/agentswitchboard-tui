@@ -232,7 +232,10 @@ pub enum ProjectedItem {
     },
     Usage {
         item_id: String,
-        reading: UsageReading,
+        turn_id: Option<String>,
+        /// One typed reading, or a provider context snapshot and its optional cost.
+        /// An unreadable snapshot keeps its wire identity without reporting zero.
+        readings: Vec<UsageReading>,
     },
     OversizedNotice {
         item_id: String,

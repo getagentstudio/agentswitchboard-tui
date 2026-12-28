@@ -152,7 +152,9 @@ impl Attachment {
         let (stable_id, previous) =
             prior_message_row(window.messages.messages(), observation, opened_at_ms)?;
         let Some(ObservationDelta::ItemApplied {
-            message_stable_id, ..
+            usage_only: false,
+            message_stable_id,
+            ..
         }) = window.apply(copy())
         else {
             return None;

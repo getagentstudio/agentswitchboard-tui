@@ -92,6 +92,14 @@ async fn picker_sessions_have_distinct_create_targets_and_file_search_is_bounded
             capabilities.working_directory.as_deref(),
             Some("/workspace/demo")
         );
+        assert_eq!(capabilities.current.effort.as_deref(), Some("default"));
+        assert!(!capabilities.models.is_empty());
+        for model in &capabilities.models {
+            assert_eq!(
+                model.efforts,
+                ["default", "low", "medium", "high", "xhigh", "max"]
+            );
+        }
         assert_eq!(capabilities.attachments.max_bytes, 10 * 1024 * 1024);
         assert!(
             !capabilities

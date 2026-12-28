@@ -1,8 +1,10 @@
 //! N2: OpenCode's own footer times a live answer from its prompt. A prompt saved with
 //! `firstSeenAtMs: 0`, after a turn saved in 2023, must never make it a multi-day duration.
+use crate::scripted_gateway::item;
 use crate::scripted_gateway::{ScriptedGateway, answer, live, live_item, prompt, run_headless};
 use agentstudio_gateway_contract::observation_records::{StopReason, TranscriptEvent, TurnOutcome};
 use agentstudio_test_support::ManualLinkClock;
+use serde_json::json;
 use std::{sync::Arc, time::Duration};
 
 /// When the attachment opens: a real 2026 clock reading.
@@ -20,20 +22,22 @@ fn a_live_answer_is_timed_from_its_saved_prompt() {
     };
     let started = TranscriptEvent::TurnStarted {
         turn_id: "t".into(),
-        input_id: "m3".into(),
+        input_id: "m4".into(),
     };
     let gateway = ScriptedGateway {
         page: vec![
             prompt(1, NOV_2023_MS, "old question"),
             answer(2, NOV_2023_MS + 4_000, "old answer"),
+            item(3, NOV_2023_MS + 5_000, json!({"kind":"session","body":{"kind":"other","sourceKind":"usage","text":"not JSON"}})),
             // Saved before the Router recorded first-seen times.
-            prompt(3, 0, "new question"),
+            prompt(4, 0, "new question"),
         ],
         live: vec![
             live(1, started),
-            live_item(2, &answer(4, OPENED_MS + 7_000, "new answer")),
+            live_item(2, &answer(5, OPENED_MS + 7_000, "new answer")),
+            live_item(3,&item(6, OPENED_MS+8_000, json!({"kind":"session","body":{"kind":"other","sourceKind":"usage","text":r#"{"used":26345,"size":1000000}"#}}))),
             live(
-                3,
+                4,
                 TranscriptEvent::TurnEnded {
                     turn_id: "t".into(),
                     outcome: ended,
@@ -64,6 +68,13 @@ fn a_live_answer_is_timed_from_its_saved_prompt() {
         !screen.contains("switchboard/") && !screen.contains("Gateway"),
         "{screen}"
     );
+    assert!(
+        !screen.contains("model not known")
+            && !screen.contains("Unsupported")
+            && !screen.contains("26345"),
+        "{screen}"
+    );
+    println!("footer cells: {screen}");
     let days = screen.as_bytes().windows(3);
     let mut days = days.filter(|w| w[0].is_ascii_digit() && w[1] == b'd' && w[2] == b' ');
     assert!(days.next().is_none(), "multi-day duration: {screen}");
