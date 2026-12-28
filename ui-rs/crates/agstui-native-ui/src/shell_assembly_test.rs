@@ -224,6 +224,8 @@ type ReplyGate = (
 struct TabCalls {
     oversized_newest: bool,
     question_reads: Option<usize>,
+    question_fields: Option<serde_json::Value>,
+    answers: Vec<serde_json::Value>,
     samples: Option<usize>,
     fork_unknown: bool,
     child_hidden: bool,
@@ -375,7 +377,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
         "session_approvals_list" if calls.question_reads.is_some() => {
             *calls.question_reads.as_mut().unwrap() += 1;
             json!({"status":"ready","items":[{"kind":"providerQuestion","requestId":"question","prompt":"Which release?",
-            "fields":[{"kind":"text","fieldId":1,"label":"Release name","required":true}]}]})
+            "fields":calls.question_fields.clone().unwrap_or_else(||json!([{"kind":"text","fieldId":1,"label":"Release name","required":true}]))}]})
         }
         "session_approvals_list" if calls.no_approvals => json!({"status":"ready","items":[]}),
         "session_approvals_list" => json!({"status":"ready","items":[
@@ -383,6 +385,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
              "options":[{"id":1,"effect":"allow","label":"Once","lasts":"thisRequest","allowAlways":false}]}
         ]}),
         "approval_decide" => {
+            calls.answers.push(args.clone());
             calls
                 .attempts
                 .push(args["operationId"].as_str().unwrap().into());

@@ -4,13 +4,12 @@ use crate::{
     gateway_envelope::ROUTER_UNREACHABLE,
 };
 use agentstudio_gateway_contract::{
-    local_approval_wire::{NO_APPROVAL_SOURCE, SessionApprovalsArguments, SessionApprovalsReply},
+    local_approval_wire::{SessionApprovalsArguments, SessionApprovalsReply},
     observation_records::{EndReason, SessionObservation as Event, TranscriptEvent},
     session_contract::SessionRef,
 };
 use agstui_driving_core::{
-    APPROVAL_CALL_BUDGET, BackendError, ChatConnection, DriveEvent, LossCause,
-    METADATA_CALL_BUDGET, ObservationStream,
+    BackendError, ChatConnection, DriveEvent, LossCause, METADATA_CALL_BUDGET, ObservationStream,
 };
 use agstui_projection::{ProjectionNotice, SessionProjection, WindowDelta};
 use futures_util::StreamExt;
@@ -149,21 +148,7 @@ impl SwitchboardTransport {
         {
             return Err("missing baseline".into());
         }
-        events.approvals_changed = false;
-        let approval = events
-            .during(
-                APPROVAL_CALL_BUDGET,
-                self.backend.list_approvals(SessionApprovalsArguments {
-                    target: target.clone(),
-                }),
-            )
-            .await?;
-        if matches!(&approval,SessionApprovalsReply::Unavailable{reason} if reason!=NO_APPROVAL_SOURCE)
-            || events.projection.approvals_fenced()
-            || events.approvals_changed
-        {
-            return Err("approvals unavailable".into());
-        }
+        let approval = events.requests(target).await?;
         let replayed_end = events.replayed_end.take();
         let mut state = self.lock();
         if state.generation != generation
@@ -188,18 +173,28 @@ impl SwitchboardTransport {
         });
         let a = state.attachment.as_mut().ok_or("detached")?;
         a.abandon_page();
-        a.forget_first_page();
-        a.cursors.clear();
+        let shown = crate::missed_messages::ShownMessages::of(a);
+        let continuous = shown.continues(&a.projection, &projection);
+        if !continuous {
+            a.forget_first_page();
+            a.cursors.clear();
+        }
         a.projection = projection;
         a.record_older_edge(&ticket);
         a.labels.pending_rows.take();
         a.unavailable_reason = None;
-        a.replace_history = true;
+        if continuous {
+            shown.emit_missed(self, a);
+        } else {
+            a.replace_history = true;
+        }
         a.replayed_end = replayed_end;
         a.approval_wake = Some(wake.clone());
         a.pending_approval_read = None;
         self.update_tool_activity(a, ChatConnection::Live);
         let running = a.projection.running_turn_id().is_some();
+        // A read from before the break cannot settle choices for this return.
+        state.selection.choices_read = Default::default();
         state.connection = ChatConnection::Live;
         state.live_revision = state.live_revision.wrapping_add(1);
         self.track_execution(
@@ -217,7 +212,7 @@ impl SwitchboardTransport {
         let owner = self.clone();
         let chat = target.clone();
         tokio::spawn(async move {
-            let _ = tokio::join!(owner.sessions(), owner.refresh_choices(chat, true));
+            let _ = tokio::join!(owner.sessions(), owner.return_choices(chat, revision));
         });
         Ok(())
     }
@@ -291,6 +286,38 @@ impl ReturnEvents<'_> {
             self.replayed_end = Some(crate::execution_record::ReplayedEnd(outcome));
         }
         Ok(cut)
+    }
+    async fn requests(&mut self, target: &SessionRef) -> Result<SessionApprovalsReply, String> {
+        let clock = self.source.clock.as_ref();
+        let limit = clock.sleep_until(clock.now().after(crate::approval_reads::REQUEST_WAIT));
+        tokio::pin!(limit);
+        let unreadable = || SessionApprovalsReply::Unavailable {
+            reason: "Requests not readable".into(),
+        };
+        'refresh: loop {
+            self.approvals_changed = false;
+            let read = self
+                .source
+                .backend
+                .list_approvals(SessionApprovalsArguments {
+                    target: target.clone(),
+                });
+            tokio::pin!(read);
+            loop {
+                tokio::select! {
+                    biased;
+                    ()=&mut limit=>return Ok(unreadable()),
+                    event=self.receive()=>{
+                        event?;
+                        if self.projection.approvals_fenced(){return Err("missing baseline".into());}
+                    }
+                    reply=&mut read=>{
+                        if self.approvals_changed {continue 'refresh;}
+                        return Ok(reply.unwrap_or_else(|_|unreadable()));
+                    }
+                }
+            }
+        }
     }
     fn failure(&self, e: BackendError) -> String {
         if router_down(&e) {

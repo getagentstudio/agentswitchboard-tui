@@ -9,6 +9,7 @@ use opencode_plugin_abi::v2::Node;
 pub struct QuestionForm {
     answered: Vec<GatewayFieldAnswer>,
     index: usize,
+    pub(crate) editing: bool,
     draft: String,
     invalid: bool,
     too_long: bool,
@@ -133,6 +134,8 @@ impl QuestionForm {
             }
             let label = if self.invalid {
                 format!("Invalid #{id}: {hint}")
+            } else if self.editing {
+                format!("Editing #{id}: {hint}")
             } else {
                 format!("Tab edit #{id}: {hint}")
             };
@@ -159,6 +162,7 @@ impl QuestionForm {
         if node != "answer" {
             return false;
         }
+        self.editing = true;
         self.draft = agstui_projection::SanitizedText::sanitize(text)
             .as_str()
             .replace(['\n', '\t'], " ");
@@ -192,9 +196,11 @@ impl QuestionForm {
             self.draft.clear();
             self.index += 1;
             if self.index < fields.len() {
+                self.editing = true;
                 return None;
             }
         }
+        self.editing = false;
         self.index = 0;
         Some(GatewayApprovalAnswer::Question {
             answer: GatewayQuestionAnswer::Answered {

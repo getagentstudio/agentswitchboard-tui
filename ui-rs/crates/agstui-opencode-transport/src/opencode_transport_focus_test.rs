@@ -372,17 +372,14 @@ async fn lagged_listener_keeps_the_same_gateway_observation() {
     );
     event(&mut events, "session.execution.started").await;
 
-    // Leave the receiver idle through the 70-row refresh and one later event.
     let list = get(&transport, "session").await;
     assert_eq!(list["data"].as_array().unwrap().len(), 70);
-    get(&transport, "permission/request").await;
+    event(&mut events, "switchboard.sessions.updated").await;
+    for _ in 0..70 {
+        transport.emit("session.text.delta", serde_json::json!({}));
+    }
     let lag = event(&mut events, "switchboard.events.lagged").await;
     assert_eq!(lag["data"]["skipped"], 6);
-    for index in 6..70 {
-        let created = event(&mut events, "session.created").await;
-        assert_eq!(created["data"]["sessionID"], format!("ses_{index}"));
-    }
-
     // Only the original observation owns this receiver. A reconnect cannot pass.
     updates.try_send(turn(2)).unwrap();
     assert_eq!(
@@ -586,3 +583,6 @@ async fn unavailable_and_invalid_plugin_decisions_leave_both_requests_open() {
         assert!(events.is_empty(), "unexpected decision events {events:?}");
     }
 }
+
+#[path = "directory_events_test.rs"]
+mod directory_events;

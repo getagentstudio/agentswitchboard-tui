@@ -5,6 +5,8 @@ use agstui_switchboard_plugin::PluginHandle;
 use opencode_tui::{Route, Tui};
 use std::{rc::Rc, sync::Arc};
 
+use crate::composer_navigation::edit_epoch;
+
 pub(super) fn send(
     tui: &Tui,
     transport: Arc<SwitchboardTransport>,
@@ -14,6 +16,7 @@ pub(super) fn send(
 ) {
     use agstui_opencode_transport::SideQuestion;
     let route = tui.route();
+    let epoch = edit_epoch(tui);
     let weak = tui.weak();
     let client = transport.clone();
     let origin = parent.clone();
@@ -41,8 +44,22 @@ pub(super) fn send(
             }
         };
         let same_parent = matches!(&*route,Route::Session{id} if id.as_str()==parent.session_id);
-        if Rc::ptr_eq(&route, &ui.route()) && same_parent && transport.can_open_fork(&child) {
-            crate::desktop_actions::focus(&ui, transport, handle, child.session_id, None);
+        if !transport.can_open_fork(&child) {
+            return;
+        }
+        let untouched = epoch.is_some()
+            && edit_epoch(&ui) == epoch
+            && ui
+                .textarea
+                .borrow()
+                .as_ref()
+                .is_some_and(|area| area.text().is_empty());
+        if Rc::ptr_eq(&route, &ui.route()) && same_parent && untouched && !ui.dialogs.is_open() {
+            // Publish the route now. The normal route watcher owns the asynchronous focus.
+            ui.show_session(child.session_id.into());
+        } else {
+            opencode_tui::tabs::open(&ui, &child.session_id);
+            ui.toasts.error("Side chat ready · F6");
         }
     });
 }

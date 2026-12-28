@@ -367,3 +367,37 @@ async fn pdf_path_requires_a_matching_local_directory_entry() {
     open(&accepting).await;
     assert!(accepting.pdf_refusal("ses_demo").is_none());
 }
+
+#[tokio::test]
+async fn lost_piece_resumes_at_the_ack_then_replaces_a_retired_stage_once() {
+    let (t, b) = setup().await;
+    let retired = json!({"kind":"command","response":{"kind":"answered","address":{"machineId":ID,"sessionId":"ses_demo","attachmentGeneration":1},"requestId":ID,"ending":{"kind":"refused","reason":"stageRetired","next":"newRequestId"}}});
+    serde_json::from_value::<StageResponse>(retired.clone()).unwrap();
+    let size = 32768;
+    b.upload_replies.lock().unwrap().extend([
+        Some(stage(0)),
+        None,
+        Some(stage(16384)),
+        Some(retired),
+        Some(stage(0)),
+        Some(stage(size)),
+        Some(stored(24576)),
+    ]);
+    let result = send(
+        &t,
+        PATH,
+        Some(json!({"text":"send","files":[file("test.png","image/png",size)]})),
+    )
+    .await;
+    assert_eq!(result.status, 200);
+    let tools = b.tools.lock().unwrap();
+    assert!(matches!(tools.as_slice(),[
+        ClientTool::SessionAttachmentBegin{request_id:a,..},
+        ClientTool::SessionAttachmentAppend{offset:0,..},
+        ClientTool::SessionAttachmentBegin{request_id:b,..},
+        ClientTool::SessionAttachmentAppend{offset:16384,..},
+        ClientTool::SessionAttachmentBegin{request_id:c,..},
+        ClientTool::SessionAttachmentAppend{offset:0,..},
+        ClientTool::SessionAttachmentFinalize{..}
+    ] if a==b && a!=c));
+}

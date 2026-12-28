@@ -56,6 +56,7 @@ pub struct Backend {
     pub hold_next_list: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
     pub approval_replies: Mutex<std::collections::VecDeque<Option<SessionApprovalsReply>>>,
     pub settings_reply: Mutex<Option<serde_json::Value>>,
+    pub directory_reads: AtomicUsize,
     pub catalog_reads: AtomicUsize,
     pub catalog_override:
         Mutex<Option<agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilities>>,
@@ -146,6 +147,7 @@ impl GatewayBackendPort for Backend {
         _args: SessionListArguments,
     ) -> BoxFuture<'_, Result<SessionListReply, BackendError>> {
         Box::pin(async move {
+            self.directory_reads.fetch_add(1, Ordering::SeqCst);
             if let Some(directory) = &self.directory {
                 return Ok(directory.clone());
             }

@@ -161,18 +161,14 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             if question && matches!(event, Event::Key(_) | Event::Paste { .. }) {
                 let focused = host.focused().node.as_deref() == Some("answer");
                 if key == "tab" {
-                    dialog.editing_answer = !(focused || dialog.editing_answer);
-                    if dialog.editing_answer {
-                        host.focus("answer");
-                    } else {
-                        host.blur();
-                    }
+                    dialog.form.editing = true;
+                    host.focus("answer");
                     return Handled::Consume;
                 }
                 if focused {
                     return Handled::Pass;
                 }
-                if dialog.editing_answer {
+                if dialog.form.editing && key != "enter" {
                     if let Some(text) = crate::approval_visibility::printable(event) {
                         dialog.form.append(&text);
                         host.focus("answer");
@@ -196,6 +192,10 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             {
                 drop(dialog);
                 handle.state().send(action);
+                return Handled::Consume;
+            }
+            if question && key == "enter" && dialog.form.editing {
+                host.focus("answer");
                 return Handled::Consume;
             }
             fallback

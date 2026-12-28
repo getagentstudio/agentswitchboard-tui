@@ -388,6 +388,13 @@ impl SwitchboardTransport {
                 .pop();
             (target, expected, effect, state.generation)
         };
+        let epoch = if matches!(route, ActionRoute::Fork)
+            && let Some(editor) = self.fork_editor.get()
+        {
+            editor(id.into(), None).await.ok().flatten()
+        } else {
+            None
+        };
         let mac = self.session_mac(&target);
         let response = self
             .submit_effect(target.clone(), command_id.clone(), effect)
@@ -570,7 +577,7 @@ impl SwitchboardTransport {
                 Ok(json_response(204, Value::Null))
             }
             Some("forked") if matches!(expected, Expected::Forked) => {
-                self.fork_reply(&target, ending).await
+                self.fork_reply(&target, ending, epoch).await
             }
             Some("queueChanged") if matches!(expected, Expected::Queue(_)) => {
                 queue_reply(expected, &command_id, ending)

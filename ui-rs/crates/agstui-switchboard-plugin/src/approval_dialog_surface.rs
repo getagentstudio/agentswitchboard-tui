@@ -123,7 +123,6 @@ struct ApprovalDialog {
     was_pending: bool,
     refusal: Option<String>,
     previous_notice: Option<&'static str>,
-    editing_answer: bool,
     live_revision: u64,
 }
 

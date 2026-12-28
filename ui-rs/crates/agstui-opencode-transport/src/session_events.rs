@@ -121,6 +121,8 @@ impl SwitchboardTransport {
                         Ok(frame) => frame,
                         // Only this receiver missed events. Keep its observation alive.
                         Err(RecvError::Lagged(skipped)) => {
+                            rx=rx.resubscribe();
+                            transport.store_lagged();
                             transport.event("switchboard.events.lagged", json!({"skipped": skipped}))
                         }
                         Err(RecvError::Closed) => return Ok(None),

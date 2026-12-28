@@ -56,6 +56,7 @@ impl RouterHttpClient {
         }
         let (response, _driver) = self
             .exchange(
+                super::Priority::Front,
                 Request::post(ROUTER_SESSION_PATH).header(header::CONTENT_TYPE, "application/json"),
                 Bytes::from_static(
                     br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#,

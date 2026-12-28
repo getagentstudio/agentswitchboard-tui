@@ -20,6 +20,10 @@ pub enum PluginAction {
     RefreshApprovals(SessionRef, u64),
     RefreshChoices(Option<SessionRef>),
     Focus(ListedSession),
+    StartReady {
+        alias: String,
+        real: String,
+    },
     OpenQuestion {
         parent: SessionRef,
         question: String,

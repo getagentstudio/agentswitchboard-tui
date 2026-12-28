@@ -6,6 +6,7 @@ use tokio::sync::oneshot;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Case {
     LateSuccess,
+    Typing,
     Carry,
     Cycle,
     Reverse,
@@ -38,7 +39,7 @@ fn exercise_navigation(case: Case) {
     };
     if cycle {
         script.hold_options = Some((started, wait));
-    } else if case == Case::LateSuccess {
+    } else if matches!(case, Case::LateSuccess | Case::Typing) {
         script.hold_create = Some((started, wait));
     }
     let calls = Arc::new(Mutex::new(script));
@@ -58,11 +59,13 @@ fn exercise_navigation(case: Case) {
     let first = if cycle { SECOND } else { FIRST };
     assert!(runtime.block_on(transport.refresh_sessions()));
     assert!(runtime.block_on(transport.open_session(first)));
-    let (release, released) = watch::channel(if cycle || case == Case::LateSuccess {
-        BOTH
-    } else {
-        0
-    });
+    let (release, released) = watch::channel(
+        if cycle || matches!(case, Case::LateSuccess | Case::Typing) {
+            BOTH
+        } else {
+            0
+        },
+    );
     let adapter = Arc::new(DelayedLists {
         home: !session,
         client: transport.clone(),
@@ -83,7 +86,7 @@ fn exercise_navigation(case: Case) {
     let mounted = move |tui: &Rc<Tui>| {
         let blocked = Rc::new(Cell::new(false));
         let ready = blocked.clone();
-        if cycle || case == Case::LateSuccess {
+        if cycle || matches!(case, Case::LateSuccess | Case::Typing) {
             tui.app.spawn(seen, move |cx, result| {
                 result.unwrap();
                 ready.set(true);
@@ -146,11 +149,23 @@ fn exercise_navigation(case: Case) {
                     }
                     &[]
                 }
-                1 if case == Case::LateSuccess && home && screen.contains("Claude · Auto") => {
+                1 if matches!(case, Case::LateSuccess | Case::Typing)
+                    && home
+                    && screen.contains("Claude · Auto") =>
+                {
                     &["g", "o", "enter"]
                 }
-                2 if case == Case::LateSuccess && blocked.get() && !home => {
+                2 if matches!(case, Case::LateSuccess | Case::Typing) && blocked.get() && !home => {
                     let answer = answer.take().unwrap();
+                    if case == Case::Typing {
+                        phase = 4;
+                        cx.app().defer(move |cx| {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut("z").unwrap()));
+                            answer.send(()).unwrap();
+                        });
+                        return;
+                    }
                     let client = source.clone();
                     let finished = settled.clone();
                     cx.app().defer(move |_| {
@@ -171,7 +186,22 @@ fn exercise_navigation(case: Case) {
                     phase += 1;
                     return;
                 }
-                3 if case == Case::LateSuccess && settled.get() => {
+                4 if !recorded
+                    .lock()
+                    .unwrap()
+                    .home
+                    .as_ref()
+                    .unwrap()
+                    .prompts
+                    .is_empty()
+                    && (screen.contains("Chat ready")
+                        || matches!(&*ui.route(),Route::Session{id} if id.as_str()==SECOND)) =>
+                {
+                    assert_eq!(editor_state(&ui).unwrap().0, "z");
+                    assert!(!matches!(&*ui.route(),Route::Session{id} if id.as_str()==SECOND));
+                    &[]
+                }
+                3 if matches!(case, Case::LateSuccess | Case::Typing) && settled.get() => {
                     assert!(home);
                     assert!(source.home_is_current());
                     assert_eq!(source.session_machine(SECOND).as_deref(), Some(WORKSPACE));
@@ -260,7 +290,15 @@ fn exercise_navigation(case: Case) {
     server.abort();
     let observed = calls.lock().unwrap();
     assert!(done.get(), "{case:?}, focus {:?}", observed.focus);
-    assert!(observed.home.as_ref().unwrap().prompts.is_empty());
+    assert_eq!(
+        observed.home.as_ref().unwrap().prompts.len(),
+        usize::from(case == Case::Typing)
+    );
+}
+
+#[test]
+fn typing_before_creation_settles_keeps_the_provisional_editor() {
+    exercise_navigation(Case::Typing);
 }
 
 #[test]

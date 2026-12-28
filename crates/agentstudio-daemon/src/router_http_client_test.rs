@@ -321,3 +321,6 @@ async fn router_replacement_changes_version_without_replaying_any_call() {
     assert_eq!(calls[3]["method"], "tools/list");
     assert_eq!(calls[4]["params"]["arguments"]["readVersion"], 2);
 }
+
+#[path = "router_admission_test.rs"]
+mod admission;

@@ -3,7 +3,15 @@ use super::{
     json_response,
 };
 impl SwitchboardTransport {
-    pub(super) async fn fork_reply(&self, parent: &SessionRef, ending: &Value) -> Reply {
+    pub fn set_fork_editor(&self, editor: crate::opencode_transport::ForkEditor) {
+        let _ = self.fork_editor.set(editor);
+    }
+    pub(super) async fn fork_reply(
+        &self,
+        parent: &SessionRef,
+        ending: &Value,
+        epoch: Option<u64>,
+    ) -> Reply {
         let id = ending
             .pointer("/child/sessionId")
             .and_then(Value::as_str)
@@ -19,6 +27,18 @@ impl SwitchboardTransport {
             && target.endpoint == parent.endpoint
         {
             self.remember_fork(parent, target);
+            // The host navigates unconditionally on a successful fork response.
+            // When the desktop already opened it behind, end the navigation with
+            // the host's declared message response and leave the prompt alone.
+            if let Some(editor) = self.fork_editor.get()
+                && editor(parent.session_id.clone(), Some((id.into(), epoch)))
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_none()
+            {
+                return Err(action_refusal(ActionRoute::Fork, "Fork ready · F6"));
+            }
             return Ok(json_response(
                 200,
                 json!({"data":self.listed_info(&session)}),

@@ -78,7 +78,7 @@ impl RouterReadBridge {
         else {
             return refused(PageRefusalReason::NotAdmitted);
         };
-        let client = self.client.clone();
+        let client = self.client.background();
         let Some(pin) = self
             .pin_readers
             .begin(read.link, &client, &self.runtime, &credential)

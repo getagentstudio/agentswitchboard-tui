@@ -34,17 +34,7 @@ impl SwitchboardTransport {
                 endpoint,
                 session_id: row.session_id.clone(),
             };
-            // First publication belongs to session.created. Only a later
-            // title updates a tab already known to the store.
-            let seen = state.names.seen(&target);
-            if let Some(title) = state.names.learn(&target, NameSource::Reported(&row.title))
-                && seen
-            {
-                self.emit(
-                    "session.renamed",
-                    serde_json::json!({"sessionID":target.session_id,"title":title}),
-                );
-            }
+            let _ = state.names.learn(&target, NameSource::Reported(&row.title));
             if let Some(name) = state.names.known(&target) {
                 row.title = name.to_owned();
             }
@@ -299,3 +289,73 @@ impl SwitchboardTransport {
 #[cfg(test)]
 #[path = "session_catalog_test.rs"]
 mod tests;
+
+impl SwitchboardTransport {
+    /// The directory is a snapshot. Hand the store one batch, outside the screen lock.
+    pub fn publish_directory(&self, data: &opencode_store::Data) {
+        use adapter_api::generated::V2Event;
+        let rows = {
+            let mut state = self.lock();
+            if !std::mem::take(&mut state.directory_dirty) {
+                return;
+            }
+            let agstui_driving_core::SessionListViewState::Loaded { sessions, .. } =
+                state.core.session_list()
+            else {
+                return;
+            };
+            sessions
+                .iter()
+                .filter(|session| {
+                    !state
+                        .selection
+                        .alias
+                        .as_ref()
+                        .is_some_and(|(_, actual)| actual.session_id == session.session_id)
+                })
+                .map(|session| state.listed_info(session))
+                .collect::<Vec<_>>()
+        };
+        let batch = rows.into_iter().filter_map(|row| {
+            let id = row.get("id")?.as_str()?;
+            let title = row.get("title")?.as_str()?;
+            let existing = data.read(|s| s.session(id).map(|info| info.title.clone()));
+            let (kind, body) = match existing {
+                Some(old) if old.as_deref() == Some(title) => return None,
+                Some(_) => ("session.renamed", serde_json::json!({"sessionID":id,"title":title})),
+                None => ("session.created", serde_json::json!({
+                    "sessionID":id, "projectID":"switchboard", "location":row.get("location"),
+                    "slug":id, "title":title, "version":"1"
+                })),
+            };
+            let event = self.event_value(kind, body, crate::UNREPORTED_FOLDER, self.clock.now_unix_ms());
+            serde_json::from_value::<V2Event>(event).ok()
+        }).collect::<Vec<_>>();
+        if !batch.is_empty() {
+            data.apply(batch);
+        }
+    }
+    pub(crate) fn store_lagged(&self) {
+        self.update_screen(|state| {
+            state.directory_dirty = true;
+            if let Some(a) = state.attachment.as_mut() {
+                a.replace_history = true;
+                state.store_lagged = true;
+            }
+        });
+    }
+    pub fn take_store_lag(&self, id: &str) -> Option<bool> {
+        let mut state = self.lock();
+        let a = state.attachment.as_ref()?;
+        if a.target.session_id != id
+            || !state.connection.live()
+            || !state.store_lagged
+            || a.projection.revoked()
+        {
+            return None;
+        }
+        let running = a.projection.running_turn_id().is_some();
+        state.store_lagged = false;
+        Some(running)
+    }
+}

@@ -163,3 +163,25 @@ impl SwitchboardTransport {
 #[cfg(test)]
 #[path = "session_execution_test.rs"]
 mod tests;
+
+impl SwitchboardTransport {
+    pub fn restore_store(&self, data: &opencode_store::Data, id: &str, running: bool) {
+        use opencode_store::SessionStatus;
+        let session = id.into();
+        // The public sync methods join completed reads until invalidated.
+        // Only invalidate the local store. The transport keeps following.
+        data.set_online(false);
+        data.set_online(true);
+        data.set_status(
+            &session,
+            if running {
+                SessionStatus::Running
+            } else {
+                SessionStatus::Idle
+            },
+        );
+        let location = data.read(|state| state.default_location().clone());
+        drop(data.pending_sync(&session));
+        drop(data.form_sync(&location));
+    }
+}

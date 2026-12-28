@@ -264,7 +264,7 @@ async fn a_hint_waits_for_the_list_budget_then_retries_failures_until_a_change()
     assert_eq!(reads(0), 1);
     feed.send(hint(1)).unwrap();
     assert_eq!(reads(0), 1);
-    assert_eq!(reads(64999), 1);
+    assert_eq!(reads(4999), 1);
     backend.approval_replies.lock().unwrap().extend([
         None,
         Some(SessionApprovalsReply::Unavailable {

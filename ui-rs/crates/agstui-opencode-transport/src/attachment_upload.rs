@@ -395,6 +395,7 @@ impl SwitchboardTransport {
 }
 
 enum Failure {
+    Retired,
     Unknown,
     Stopped(String),
 }
@@ -454,7 +455,7 @@ impl Batch<'_> {
         number: usize,
         total: usize,
     ) -> Result<String, String> {
-        let begin = ClientTool::SessionAttachmentBegin {
+        let mut begin = ClientTool::SessionAttachmentBegin {
             target: self.target.clone(),
             request_id,
             expires_at_ms: self.transport.clock.now_unix_ms().saturating_add(600_000),
@@ -465,17 +466,26 @@ impl Batch<'_> {
         };
         // A lost append resumes at the acknowledged offset. After a lost
         // finalize, begin returns the stored handle for the original request.
-        for _ in 0..2 {
+        let mut resumed = false;
+        let mut restarted = false;
+        loop {
             match self.transfer(file, begin.clone(), number, total).await {
                 Ok(stored) => {
                     self.stage = None;
                     return Ok(stored);
                 }
-                Err(Failure::Unknown) => continue,
+                Err(Failure::Unknown) if !resumed => resumed = true,
+                Err(Failure::Retired) if !restarted => {
+                    restarted = true;
+                    self.stage = None;
+                    if let ClientTool::SessionAttachmentBegin { request_id, .. } = &mut begin {
+                        *request_id = self.transport.fresh_id().map_err(|_| cut_off())?;
+                    }
+                }
+                Err(Failure::Unknown | Failure::Retired) => return Err(cut_off()),
                 Err(Failure::Stopped(message)) => return Err(message),
             }
         }
-        Err(cut_off())
     }
     async fn transfer(
         &mut self,
@@ -553,6 +563,9 @@ fn stored(reply: CommandResponse, file: &UploadFile<'_>) -> Result<String, Failu
         } if bytes == file.bytes => Ok(attachment_id.as_str().into()),
         CommandResponse::Answered { ending, .. } => {
             let value = serde_json::to_value(ending).map_err(|_| Failure::Stopped(cut_off()))?;
+            if value.get("reason").and_then(Value::as_str) == Some("stageRetired") {
+                return Err(Failure::Retired);
+            }
             let message = value
                 .get("reason")
                 .and_then(Value::as_str)

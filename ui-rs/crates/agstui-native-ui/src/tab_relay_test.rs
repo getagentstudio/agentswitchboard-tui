@@ -26,7 +26,11 @@ pub(super) async fn serve_tabs(
             let mut calls = calls.lock().unwrap();
             let reply = tab_response(&rpc, &mut calls);
             let paused = match rpc["params"]["name"].as_str() {
-                Some("session_command_submit") if calls.actions.len() == 1 => {
+                Some("session_command_submit")
+                    if calls.actions.last().is_some_and(|a| {
+                        matches!(a["kind"].as_str(), Some("forkSession" | "reopenSession"))
+                    }) =>
+                {
                     calls.hold_fork.take()
                 }
                 Some("session_create") => calls.hold_create.take(),

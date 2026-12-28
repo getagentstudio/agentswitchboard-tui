@@ -395,7 +395,7 @@ async fn settings_then_prompt_after_a_large_directory_keeps_the_question_and_sto
             sequence: 0,
         }))
         .unwrap();
-        event(&mut events, "switchboard.events.lagged").await;
+        event(&mut events, "switchboard.sessions.updated").await;
         assert_eq!(central.approval_calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             send(

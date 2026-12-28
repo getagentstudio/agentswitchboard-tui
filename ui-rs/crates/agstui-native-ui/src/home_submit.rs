@@ -84,6 +84,8 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
     {
         return;
     }
+    let route = ui.route();
+    let epoch = crate::composer_navigation::edit_epoch(ui);
     let pending = Rc::new(Pending {
         wait: crate::prompt_wait::PromptWait::begin(ui, source, &hold.handle, text),
         target,
@@ -128,7 +130,12 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
             ui.toasts.error(READ_FAILED);
             return;
         };
-        if text != pending.wait.text {
+        // Resolving the first folder remounts Home and creates a new buffer.
+        // Epochs are comparable only within the original editor.
+        if text != pending.wait.text
+            || (Rc::ptr_eq(&route, &ui.route())
+                && (epoch.is_none() || epoch != crate::composer_navigation::edit_epoch(&ui)))
+        {
             return;
         }
         if let Some(reason) = source.prompt_loss_reason(None) {

@@ -221,16 +221,16 @@ fn focused_enter_passes_to_the_input_and_only_submit_advances_the_question() {
     focused(json!({"type":"change","node":"answer","text":"v1.0"}));
 
     assert_eq!(enter(), Handled::Pass);
-    assert!(frame().contains("Tab edit #1"));
+    assert!(frame().contains("Editing #1"));
     focused(json!({"type":"submit","node":"answer","text":"v1.0"}));
-    assert!(frame().contains("Tab edit #2"));
+    assert!(frame().contains("Editing #2"));
     // A surface key delivered after the submit must also leave the optional field alone.
     assert_eq!(enter(), Handled::Pass);
     let second = frame();
-    assert!(second.contains("Tab edit #2") && !second.contains("Tab edit #3"));
+    assert!(second.contains("Editing #2") && !second.contains("Editing #3"));
 
     fixture.key(NAME, "enter");
-    assert!(frame().contains("Tab edit #3"));
+    assert!(frame().contains("Editing #3"));
     assert!(fixture.actions.try_recv().is_err());
 }
 

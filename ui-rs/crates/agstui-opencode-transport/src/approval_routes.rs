@@ -133,13 +133,34 @@ fn settled_form_event(
 impl SwitchboardTransport {
     // A follow owns this loop. Losing the follow drops the sleep or the
     // in-flight read. Only an approvalsChanged record supplies a retry baseline.
+    fn requests_unreadable(&self) -> bool {
+        let state = self.lock();
+        state.focused.as_ref().and_then(|target|state.core.approvals(target))
+            .is_some_and(|slot|matches!(&slot.state,ApprovalListState::Unavailable{reason,..} if reason != agentstudio_gateway_contract::local_approval_wire::NO_APPROVAL_SOURCE))
+    }
+
     pub(crate) async fn follow_approvals(&self, generation: u64, wake: &tokio::sync::Notify) {
         use futures_util::FutureExt;
         use std::time::Duration;
         const PAUSES: [u64; 5] = [1, 2, 4, 8, 15];
         let mut retry: Option<(ApprovalBaseline, usize)> = None;
+        let mut pause = 1;
         loop {
-            let timer = if let Some((_, index)) = &retry
+            if retry.as_ref().is_some_and(|(_, i)| *i >= PAUSES.len()) {
+                retry = None;
+            }
+            let timer = if retry.is_none() && self.requests_unreadable() {
+                let deadline = self.clock.now().after(Duration::from_secs(pause));
+                tokio::select! {
+                    biased;
+                    ()=wake.notified()=>{},
+                    ()=self.clock.sleep_until(deadline)=>{
+                        if !self.requests_unreadable(){continue;}
+                        pause=(pause*2).min(30);
+                    }
+                }
+                false
+            } else if let Some((_, index)) = &retry
                 && let Some(seconds) = PAUSES.get(*index)
             {
                 let deadline = self.clock.now().after(Duration::from_secs(*seconds));
@@ -188,9 +209,12 @@ impl SwitchboardTransport {
             let kind = if retry.is_some() {
                 ApprovalRead::Hint
             } else {
-                ApprovalRead::List
+                ApprovalRead::Follow
             };
             let _ = self.read_approvals(kind, revision).await;
+            if !self.requests_unreadable() {
+                pause = 1;
+            }
             if let Some((before, _)) = &retry
                 && approval_list_changed(&self.lock(), before)
             {
@@ -318,7 +342,11 @@ impl SwitchboardTransport {
             }
             let response = run_with_budget(
                 self.clock.as_ref(),
-                budget,
+                if matches!(kind, ApprovalRead::Follow) {
+                    crate::approval_reads::REQUEST_WAIT
+                } else {
+                    budget
+                },
                 self.backend.list_approvals(arguments),
             )
             .await;

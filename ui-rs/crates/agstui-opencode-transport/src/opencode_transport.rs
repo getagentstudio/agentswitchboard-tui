@@ -57,6 +57,11 @@ impl Drop for FocusNavigation {
     }
 }
 
+pub(crate) type ForkEditor = Arc<
+    dyn Fn(String, Option<(String, Option<u64>)>) -> tokio::sync::oneshot::Receiver<Option<u64>>
+        + Send
+        + Sync,
+>;
 type ChangeListener = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone)]
@@ -66,6 +71,7 @@ pub struct SwitchboardTransport {
     pub(crate) next_id: Arc<dyn Fn() -> String + Send + Sync>,
     pub(crate) limits: ProjectionLimits,
     pub(crate) screen: Arc<Mutex<Screen>>,
+    pub(crate) fork_editor: Arc<std::sync::OnceLock<ForkEditor>>,
     pub(crate) before_action: Arc<Mutex<Option<ChangeListener>>>,
     pub(crate) on_change: Arc<Mutex<Option<ChangeListener>>>,
     pub(crate) events: broadcast::Sender<Bytes>,
@@ -112,6 +118,7 @@ impl SwitchboardTransport {
             next_id,
             limits,
             screen: Arc::default(),
+            fork_editor: Arc::default(),
             before_action: Arc::default(),
             on_change: Arc::default(),
             events: broadcast::channel(64).0,
@@ -313,6 +320,16 @@ impl SwitchboardTransport {
         directory: &str,
         created: u64,
     ) -> Bytes {
+        let value = self.event_value(kind, data, directory, created);
+        Bytes::from(format!("data: {value}\n\n"))
+    }
+    pub(crate) fn event_value(
+        &self,
+        kind: &str,
+        data: Value,
+        directory: &str,
+        created: u64,
+    ) -> Value {
         let sequence = self.serial.fetch_add(1, Ordering::Relaxed);
         let mut value = json!({
             "id":format!("evt_{sequence}"), "type":kind,
@@ -349,7 +366,7 @@ impl SwitchboardTransport {
                 json!({"aggregateID":data.get("sessionID"),"seq":sequence,"version":1}),
             );
         }
-        Bytes::from(format!("data: {value}\n\n"))
+        value
     }
     pub(crate) fn emit(&self, kind: &str, data: Value) {
         let _ = self.events.send(self.event(kind, data));
@@ -419,21 +436,8 @@ impl SwitchboardTransport {
                         })
                     }),
             );
-            for row in &rows {
-                if state.selection.alias.as_ref().is_some_and(|(_, real)| {
-                    row.get("id").and_then(Value::as_str) == Some(real.session_id.as_str())
-                }) {
-                    continue;
-                }
-                self.emit(
-                    "session.created",
-                    json!({
-                        "sessionID":row.get("id"), "projectID":"switchboard",
-                        "location":row.get("location"), "slug":row.get("id"),
-                        "title":row.get("title"), "version":"1"
-                    }),
-                );
-            }
+            state.directory_dirty = true;
+            self.emit("switchboard.sessions.updated", json!({"sessions":rows}));
             Ok(json_response(
                 200,
                 json!({"data":rows,"cursor":{},"partial":partial}),

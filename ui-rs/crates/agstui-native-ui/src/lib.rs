@@ -3,6 +3,7 @@ mod attachment_editor;
 mod catalog_loading;
 mod chat_recovery;
 pub mod cli_arguments;
+mod composer_navigation;
 mod desktop_actions;
 mod fd3_runtime;
 mod fork_question;

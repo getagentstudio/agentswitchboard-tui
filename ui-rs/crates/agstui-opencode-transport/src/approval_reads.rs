@@ -3,7 +3,10 @@ use agentstudio_gateway_contract::local_approval_wire::GatewayWaitingApproval;
 use agstui_driving_core::{ApprovalListState, ApprovalSlot};
 use std::sync::Arc;
 
+pub(crate) const REQUEST_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub(crate) enum ApprovalRead {
+    Follow,
     List,
     Forms,
     Hint,

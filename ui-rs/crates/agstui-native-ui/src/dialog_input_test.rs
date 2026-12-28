@@ -299,3 +299,68 @@ fn refused_newest_shows_a_stable_row_and_f8_refreshes_without_changing_follow() 
         },
     );
 }
+
+#[test]
+fn next_question_field_keeps_keys_and_tab_preserves_each_answer() {
+    use serde_json::json;
+    for count in [2, 3, 4] {
+        let fields=(1..=count).map(|id| if count==4 && id==2 {
+            json!({"kind":"singleChoice","fieldId":id,"label":"Pick","options":[{"optionId":1,"label":"One"}],"required":true})
+        } else {json!({"kind":"text","fieldId":id,"label":"Name","required":true})}).collect::<Vec<_>>();
+        shell(
+            TabCalls {
+                question_reads: Some(0),
+                question_fields: Some(json!(fields)),
+                ..Default::default()
+            },
+            move |ui, _, calls, clock| {
+                let mut index = 0;
+                let mut editing = false;
+                ui.app.on_headless_frame(move |cx, frame| {
+                    let shown = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
+                    if index == 0 && shown.contains("F7 Review requests") {
+                        index = 1;
+                        cx.app().defer(|cx| key(cx.app(), "f7"));
+                    } else if index > count {
+                        if let Some(answer) = calls.lock().unwrap().answers.first() {
+                            let wire = answer.to_string();
+                            for id in 1..=count {
+                                if count == 4 && id == 2 {
+                                    assert!(wire.contains("selectedOptionIds"));
+                                } else {
+                                    assert!(wire.contains(&format!("field{id}")), "{wire}");
+                                }
+                            }
+                            cx.quit();
+                        }
+                    } else if !editing && shown.contains(&format!("#{index}:")) {
+                        if index == 1 {
+                            clock.advance(std::time::Duration::from_millis(700));
+                        } else {
+                            assert!(shown.contains(&format!("Editing #{index}:")), "{shown}");
+                        }
+                        editing = true;
+                        cx.app().defer(move |cx| {
+                            if index == 1 {
+                                key(cx.app(), "tab");
+                            }
+                            if count == 4 && index == 2 {
+                                type_text(cx.app(), "1");
+                            } else {
+                                type_text(cx.app(), "field");
+                                key(cx.app(), "tab");
+                                type_text(cx.app(), &index.to_string());
+                            }
+                        });
+                    } else if editing
+                        && (count == 4 && index == 2 || shown.contains(&format!("field{index}")))
+                    {
+                        editing = false;
+                        index += 1;
+                        cx.app().defer(|cx| key(cx.app(), "enter"));
+                    }
+                });
+            },
+        );
+    }
+}

@@ -152,19 +152,21 @@ async fn stub_router(answer: StubAnswer) -> StubRouter {
 
 /// The bridge under test, its answers to the link captured in order.
 struct Harness {
+    clock: Arc<agentstudio_test_support::ManualLinkClock>,
     bridge: RouterReadBridge,
     answers: mpsc::UnboundedReceiver<DaemonCommand>,
     counters: Arc<BridgeCounters>,
 }
 
 fn harness(router: SocketAddr) -> Harness {
+    let clock = Arc::new(agentstudio_test_support::ManualLinkClock::new());
     let mut bridge = RouterReadBridge::new(
         Handle::current(),
         RouterHttpClient::new(router),
         "machine-a".to_owned(),
         Arc::new(FixedSessionWorkspaces::default()),
         Arc::new(OnceLock::new()),
-        Arc::new(agentstudio_test_support::ManualLinkClock::new()),
+        clock.clone(),
     );
     let (answers_tx, answers) = mpsc::unbounded_channel();
     bridge.commands.answers = Arc::new(move |command| {
@@ -172,6 +174,7 @@ fn harness(router: SocketAddr) -> Harness {
     });
     let counters = bridge.counters();
     Harness {
+        clock,
         bridge,
         answers,
         counters,
@@ -180,7 +183,11 @@ fn harness(router: SocketAddr) -> Harness {
 
 impl Harness {
     async fn next_answer(&mut self) -> (CommandKey, CommandWireOutcome) {
-        match self.answers.recv().await {
+        // One peer response advances the shared clock by one Router refill.
+        // Held calls still overlap and the admission tests drive time separately.
+        let answer = self.answers.recv().await;
+        self.clock.advance(std::time::Duration::from_millis(125));
+        match answer {
             Some(DaemonCommand::AnswerCommand { command, outcome }) => (command, outcome),
             other => panic!("a command answer, not {other:?}"),
         }

@@ -38,6 +38,40 @@ impl ShownMessages {
         }
     }
 
+    pub(crate) fn continues(
+        &self,
+        old: &agstui_projection::SessionProjection,
+        new: &agstui_projection::SessionProjection,
+    ) -> bool {
+        use agentstudio_gateway_contract::session_read_wire::SessionPosition as Position;
+        let same = match (old.as_of(), new.as_of()) {
+            (
+                Some(Position::SavedHistory { history_id: a, .. }),
+                Some(Position::SavedHistory { history_id: b, .. }),
+            ) => a == b,
+            (
+                Some(Position::InMemoryRun {
+                    router_run_id: a, ..
+                }),
+                Some(Position::InMemoryRun {
+                    router_run_id: b, ..
+                }),
+            ) => a == b,
+            _ => false,
+        };
+        if !same {
+            return false;
+        }
+        match self {
+            Self::ShortOfTail => false,
+            Self::ToTail { newest: None, .. } => {
+                matches!(new.older(), agstui_projection::OlderEdge::Exhausted)
+            }
+            Self::ToTail {
+                newest: Some(last), ..
+            } => new.messages().iter().any(|row| row.position == *last),
+        }
+    }
     /// Emits each message the fresh cut added after the ones shown, or changed among them.
     pub(crate) fn emit_missed(
         &self,

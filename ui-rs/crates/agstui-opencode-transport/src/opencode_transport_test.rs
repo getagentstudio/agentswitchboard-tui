@@ -121,10 +121,10 @@ async fn quiet_home_and_attached_streams_keep_the_same_decoder_active() {
                 "attached={attached}"
             );
         }
-        get(&t, "session").await;
+        t.emit("server.connected", json!({}));
         assert_eq!(
             decoded.next().await.unwrap().unwrap().tag(),
-            "session.created"
+            "server.connected"
         );
         assert_eq!(activity.load(Ordering::SeqCst), 6);
     }
@@ -141,7 +141,7 @@ async fn real_event_restarts_the_keepalive_interval() {
     assert!(futures_util::poll!(events.body.next()).is_pending());
     clock.advance(Duration::from_secs(10));
     get(&t, "session").await;
-    event(&mut events, "session.created").await;
+    event(&mut events, "switchboard.sessions.updated").await;
     for seconds in [5, 9] {
         clock.advance(Duration::from_secs(seconds));
         assert!(futures_util::poll!(events.body.next()).is_pending());
@@ -373,7 +373,7 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
     let mut events = send(&t, "event", None).await;
     event(&mut events, "server.connected").await;
     open(&t).await;
-    event(&mut events, "session.created").await;
+    event(&mut events, "switchboard.sessions.updated").await;
     event(&mut events, "switchboard.turn.changed").await;
     // OpenCode marks the session working for OSC 7501.
     event(&mut events, "session.execution.started").await;
@@ -472,7 +472,7 @@ async fn unconfirmed_commands_never_acknowledge_a_prompt_or_interrupt() {
         let mut events = send(&transport, "event", None).await;
         event(&mut events, "server.connected").await;
         open(&transport).await;
-        event(&mut events, "session.created").await;
+        event(&mut events, "switchboard.sessions.updated").await;
         event(&mut events, "switchboard.turn.changed").await;
         {
             let (path, input) = ("session/ses_demo/prompt", json!({"text":"draft"}));

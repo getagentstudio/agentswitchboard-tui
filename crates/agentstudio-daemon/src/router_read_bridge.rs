@@ -93,6 +93,7 @@ impl RouterReadBridge {
         daemon: DaemonSlot,
         clock: Arc<dyn agentstudio_link_core::LinkClock>,
     ) -> Self {
+        client.bind_clock(clock.clone());
         Self {
             runtime,
             client,

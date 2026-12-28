@@ -2,12 +2,16 @@ use agstui_opencode_transport::SwitchboardTransport;
 use opencode_tui::{Route, Tui};
 
 pub(super) fn refresh(tui: &Tui, home: &SwitchboardTransport) {
+    home.publish_directory(&tui.data);
     home.clear_lost_activity(&tui.data);
     let Route::Session { id } = &*tui.route() else {
         return;
     };
     if let Some(info) = home.take_reported_info(id.as_str()) {
         tui.data.remember(info);
+    }
+    if let Some(running) = home.take_store_lag(id.as_str()) {
+        home.restore_store(&tui.data, id.as_str(), running);
     }
     if home.take_history_replacement(id.as_str()) {
         tui.data.evict_session(id);

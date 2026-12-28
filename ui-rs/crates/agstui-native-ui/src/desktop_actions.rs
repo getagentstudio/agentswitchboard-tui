@@ -242,6 +242,7 @@ pub(crate) fn install(
         listener.state().refresh();
     });
     let weak = tui.weak();
+    let ready = crate::composer_navigation::install(tui, transport.clone());
     let search = SearchOnItsWay::default();
     tui.app.on_message(move |_, message: &Dispatch| {
         let Some(tui) = weak.upgrade() else {
@@ -257,6 +258,7 @@ pub(crate) fn install(
             PluginAction::OpenQuestion { parent, question } => {
                 crate::fork_question::send(&tui, transport, handle, parent, question)
             }
+            PluginAction::StartReady { alias, real } => ready(&tui, alias, real),
             PluginAction::Focus(session) => {
                 focus(&tui, transport, handle, session.session_id, None)
             }

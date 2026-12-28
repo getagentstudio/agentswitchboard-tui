@@ -125,6 +125,7 @@ async fn history(actions: &[usize], mut mark: impl FnMut(usize)) {
                 b.page_unavailable.store(action == 2, SeqCst);
                 if action == 3 {
                     b.approval_replies.lock().unwrap().push_back(None);
+                    model = Phase::Live;
                 }
                 if action == 4 {
                     let gate = Arc::new(Notify::new());
@@ -141,6 +142,12 @@ async fn history(actions: &[usize], mut mark: impl FnMut(usize)) {
                     b.approval_calls.load(SeqCst),
                     lists + usize::from(action >= 3)
                 );
+                if action == 3 {
+                    assert!(matches!(
+                        source.lock().core.approvals(&target).unwrap().state,
+                        agstui_driving_core::ApprovalListState::Unavailable { .. }
+                    ));
+                }
                 if action >= 2 {
                     mark(2);
                 }
@@ -340,7 +347,7 @@ async fn every_return_step_times_out_and_retries_without_a_key() {
             };
             assert_eq!(phase(&source), expected, "{step}");
             let budget = if step == "approvals" {
-                agstui_driving_core::APPROVAL_CALL_BUDGET
+                Duration::from_secs(5)
             } else {
                 METADATA_CALL_BUDGET
             };
@@ -349,6 +356,28 @@ async fn every_return_step_times_out_and_retries_without_a_key() {
             assert_eq!(phase(&source), expected);
             clock.advance(Duration::from_millis(1));
             assert!(poll!(&mut task).is_pending());
+        }
+        if matches!(step, "approvals" | "unavailable") {
+            assert_eq!(phase(&source), Phase::Live);
+            assert!(!before.is_closed());
+            b.approval_replies
+                .lock()
+                .unwrap()
+                .push_back(Some(answer(true)));
+            clock.advance(Duration::from_secs(1));
+            assert!(poll!(&mut task).is_pending());
+            assert_eq!(
+                source
+                    .lock()
+                    .core
+                    .approvals(&target)
+                    .unwrap()
+                    .fresh_items()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            continue;
         }
         assert_eq!(phase(&source), Phase::Lost, "{step}");
         b.hold_page.store(false, SeqCst);
@@ -384,4 +413,165 @@ async fn every_return_step_times_out_and_retries_without_a_key() {
             1
         );
     }
+}
+
+async fn slow_requests(returning: bool, hint: bool) {
+    let (mut source, b) = setup();
+    let clock = Arc::new(ManualLinkClock::new());
+    source.clock = clock.clone();
+    open(&source).await;
+    let target = source.lock().focused.clone().unwrap();
+    let mut updates = source.attached.subscribe();
+    updates.mark_changed();
+    let (tx, stream) = follow(true);
+    *b.observation.lock().unwrap() = Some(stream);
+    if returning {
+        assert!(source.retry_lost(&target));
+    }
+    let hold = Arc::new(Notify::new());
+    *b.hold_next_list.lock().unwrap() = Some(hold.clone());
+    let before = b.approval_calls.load(SeqCst);
+    let mut task = std::pin::pin!(source.follow_sessions(updates));
+    assert!(poll!(&mut task).is_pending());
+    assert_eq!(b.approval_calls.load(SeqCst), before + 1);
+    if hint {
+        b.approval_replies
+            .lock()
+            .unwrap()
+            .extend([Some(answer(false)), Some(answer(true))]);
+        tx.send(Event::Live {
+            cursor: Cursor {
+                epoch: 7,
+                sequence: 2,
+            },
+            record: OrderedRecord {
+                sequence: 2,
+                event: TranscriptEvent::ApprovalsChanged,
+            },
+        })
+        .unwrap();
+        assert!(poll!(&mut task).is_pending());
+        hold.notify_one();
+        assert!(poll!(&mut task).is_pending());
+    } else {
+        clock.advance(Duration::from_millis(4999));
+        assert!(poll!(&mut task).is_pending());
+        if returning {
+            assert_eq!(phase(&source), Phase::Returning);
+        }
+        clock.advance(Duration::from_millis(1));
+        assert!(poll!(&mut task).is_pending());
+        assert_eq!(phase(&source), Phase::Live);
+        assert!(matches!(
+            source.lock().core.approvals(&target).unwrap().state,
+            agstui_driving_core::ApprovalListState::Unavailable { .. }
+        ));
+        b.approval_replies
+            .lock()
+            .unwrap()
+            .push_back(Some(answer(true)));
+        clock.advance(Duration::from_secs(1));
+        assert!(poll!(&mut task).is_pending());
+    }
+    assert_eq!(phase(&source), Phase::Live);
+    assert!(!tx.is_closed());
+    assert_eq!(b.approval_calls.load(SeqCst), before + 2);
+    assert_eq!(
+        source
+            .lock()
+            .core
+            .approvals(&target)
+            .unwrap()
+            .fresh_items()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+#[tokio::test]
+async fn first_open_requests_have_their_own_deadline() {
+    slow_requests(false, false).await;
+}
+#[tokio::test]
+async fn return_requests_have_their_own_deadline() {
+    slow_requests(true, false).await;
+}
+#[tokio::test]
+async fn return_hint_reads_again_on_the_open_stream() {
+    slow_requests(true, true).await;
+}
+
+#[tokio::test]
+async fn return_preserves_history_and_publishes_the_missed_row() {
+    let (source, b) = setup();
+    b.newest_order.store(6, SeqCst);
+    assert!(source.refresh_sessions().await);
+    assert!(source.open_session("ses_demo").await);
+    crate::opencode_transport::tests::get(&source, "session/ses_demo/message").await;
+    let target = source.lock().focused.clone().unwrap();
+    let mut rx = source.events.subscribe();
+    for newest in [6, 7, 15] {
+        let generation = source.lock().generation;
+        source
+            .apply_event(generation, Event::Ended(EndReason::Lost))
+            .unwrap();
+        b.newest_order.store(newest, SeqCst);
+        let (_tx, mut stream) = follow(false);
+        source
+            .restore_follow(generation, &target, &mut stream, &Arc::default())
+            .await
+            .unwrap();
+        assert_eq!(source.take_history_replacement("ses_demo"), newest == 15);
+        let mut seen = false;
+        while let Ok(frame) = rx.try_recv() {
+            seen |= String::from_utf8_lossy(&frame).contains("m7");
+        }
+        if newest == 7 {
+            assert!(seen);
+        }
+    }
+}
+#[tokio::test]
+async fn return_retries_failed_choices_without_another_list() {
+    let (mut source, b) =
+        crate::opencode_transport::tests::setup_with_backend(crate::route_backend::Backend {
+            extra_sessions: 7,
+            ..Default::default()
+        });
+    let clock = Arc::new(ManualLinkClock::new());
+    source.clock = clock.clone();
+    open(&source).await;
+    let target = source.lock().focused.clone().unwrap();
+    let tabs = std::iter::once("ses_demo".to_owned())
+        .chain((1..8).map(|n| format!("ses_{n}")))
+        .collect::<Vec<_>>();
+    source.watch_tabs(&tabs, Some("ses_demo".to_owned()));
+    let generation = source.lock().generation;
+    source
+        .apply_event(generation, Event::Ended(EndReason::Lost))
+        .unwrap();
+    let before = b.catalog_reads.load(SeqCst);
+    let lists = b.directory_reads.load(SeqCst);
+    let pages = b.page_calls.load(SeqCst);
+    let requests = b.approval_calls.load(SeqCst);
+    let (_tx, mut stream) = follow(false);
+    source
+        .restore_follow(generation, &target, &mut stream, &Arc::default())
+        .await
+        .unwrap();
+    for attempt in 1..=4 {
+        tokio::task::yield_now().await;
+        assert_eq!(b.catalog_reads.load(SeqCst), before + attempt);
+        assert_eq!(b.directory_reads.load(SeqCst), lists + 1);
+        assert_eq!(b.page_calls.load(SeqCst), pages + 1);
+        assert_eq!(b.approval_calls.load(SeqCst), requests + 1);
+        if attempt == 3 {
+            *b.catalog_override.lock().unwrap() = crate::session_settings::tests::driver().catalog;
+        }
+        assert_eq!(phase(&source), Phase::Live);
+        clock.advance(Duration::from_secs(1 << (attempt - 1)));
+    }
+    tokio::task::yield_now().await;
+    assert_eq!(b.catalog_reads.load(SeqCst), before + 4);
+    assert!(source.lock().selection.current.is_some());
 }

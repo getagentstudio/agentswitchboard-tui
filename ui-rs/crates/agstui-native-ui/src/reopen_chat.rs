@@ -57,6 +57,7 @@ pub(super) fn bind(tui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
         }
         let pending = opening.clone();
         let id = id.to_string();
+        let epoch = crate::composer_navigation::edit_epoch(&ui);
         let draft = ui
             .textarea
             .borrow()
@@ -76,7 +77,9 @@ pub(super) fn bind(tui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
                     ui.toasts.error(reason);
                     return;
                 }
-                if !draft.trim().is_empty()
+                if epoch.is_some()
+                    && epoch == crate::composer_navigation::edit_epoch(&ui)
+                    && !draft.trim().is_empty()
                     && !ui.dialogs.is_open()
                     && ui
                         .textarea

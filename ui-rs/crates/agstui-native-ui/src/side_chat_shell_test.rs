@@ -1,71 +1,13 @@
 use super::{App, Arc, Cell, FIRST, Rc, Route, TabCalls, WATCHDOG, json, serve_tabs};
 
-#[test]
-fn a_side_question_forks_once_and_sends_only_in_the_child() {
-    exercise(Case::Question)
-}
-#[test]
-fn enter_reopens_a_closed_chat_before_submitting_the_draft_once() {
-    exercise(Case::Reopen)
-}
-#[test]
-fn refused_reopen_keeps_the_draft_without_an_extra_prompt() {
-    exercise(Case::Refused);
-}
-#[test]
-fn switch_to_home_while_forking_still_sends_once_to_the_child() {
-    exercise(Case::Background)
-}
-#[test]
-fn archive_closes_only_the_confirmed_child_and_returns_to_the_parent() {
-    exercise(Case::Archive)
-}
-#[test]
-fn the_source_command_returns_to_the_parent() {
-    exercise(Case::Source)
-}
-#[test]
-fn an_uncertain_side_question_waits_for_the_status_and_returns_to_its_own_chat() {
-    exercise(Case::Uncertain)
-}
-#[test]
-fn ordinary_full_fork_also_shows_the_source() {
-    exercise(Case::Full)
-}
-#[test]
-fn archive_the_last_chat_returns_home() {
-    exercise(Case::Last)
-}
-#[test]
-fn palette_search_cannot_close_an_open_chat_then_reopens_a_closed_one() {
-    exercise(Case::Menu)
-}
-#[test]
-fn a_close_elsewhere_can_be_reopened_with_an_empty_enter() {
-    exercise(Case::Elsewhere)
-}
-#[test]
-fn a_skill_after_close_reopens_before_submit() {
-    exercise(Case::Skill)
-}
-#[test]
-fn search_accepts_letters_immediately_from_the_composer() {
-    exercise(Case::Search)
-}
-#[test]
-fn native_background_turn_ends_then_needs_attention_and_is_answered() {
-    exercise(Case::Activity)
-}
-#[test]
-fn lost_fork_never_reinserts_the_question_in_the_parent() {
-    exercise(Case::LostFork)
-}
-#[test]
-fn hidden_child_keeps_the_question_out_of_the_parent() {
-    exercise(Case::Hidden)
-}
+#[path = "side_chat_cases_test.rs"]
+mod cases;
 #[derive(Clone, Copy, PartialEq)]
 enum Case {
+    Typing,
+    ForkEdit,
+    ReopenEdit,
+    Erased,
     Activity,
     LostFork,
     Hidden,
@@ -87,7 +29,12 @@ enum Case {
 fn exercise(case: Case) {
     let reopen = matches!(
         case,
-        Case::Reopen | Case::Refused | Case::Menu | Case::Elsewhere | Case::Skill
+        Case::ReopenEdit
+            | Case::Reopen
+            | Case::Refused
+            | Case::Menu
+            | Case::Elsewhere
+            | Case::Skill
     );
     let refuse_reopen = case == Case::Refused;
     let (started, received) = tokio::sync::oneshot::channel();
@@ -111,7 +58,11 @@ fn exercise(case: Case) {
         no_approvals: true,
         external_close: case == Case::Elsewhere,
         lost_question: (case == Case::Uncertain).then(String::new),
-        hold_fork: (case == Case::Background).then_some((started, waiting)),
+        hold_fork: (matches!(
+            case,
+            Case::Background | Case::Typing | Case::Erased | Case::ForkEdit | Case::ReopenEdit
+        ))
+        .then_some((started, waiting)),
         refuse_reopen,
         ..Default::default()
     }));
@@ -152,11 +103,25 @@ fn exercise(case: Case) {
     let timer = clock.clone();
     let exercise = |tui: &Rc<opencode_tui::Tui>| {
         let weak = tui.weak();
-        if case == Case::Background {
+        if matches!(
+            case,
+            Case::Background | Case::Typing | Case::Erased | Case::ForkEdit | Case::ReopenEdit
+        ) {
             let window = tui.weak();
             tui.app.spawn(received, move |_, result| {
                 result.unwrap();
                 let ui = window.upgrade().unwrap();
+                if matches!(case, Case::ForkEdit | Case::ReopenEdit) {
+                    if case == Case::ForkEdit {
+                        ui.dialogs.clear();
+                    }
+                    for key in ["z", "backspace"] {
+                        ui.app
+                            .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                    }
+                    answer.send(()).unwrap();
+                    return;
+                }
                 // The first fork is held at the relay. Enter must leave this second draft intact.
                 for c in "/btw another".chars() {
                     ui.app
@@ -168,7 +133,13 @@ fn exercise(case: Case) {
                     ui.textarea.borrow().as_ref().unwrap().text(),
                     "/btw another"
                 );
-                ui.navigate(Route::Home);
+                match case {
+                    Case::Background => ui.navigate(Route::Home),
+                    Case::Erased => {
+                        ui.keymap.dispatch("prompt.clear", None);
+                    }
+                    _ => {}
+                }
                 answer.send(()).unwrap();
             });
         }
@@ -215,15 +186,19 @@ fn exercise(case: Case) {
                     cx.quit();
                 }
                 0 if case == Case::Search => {}
-                0 if matches!(case, Case::Full | Case::Last)
+                0 if matches!(case, Case::Full | Case::ForkEdit | Case::Last)
                     && screen.contains("Transcript ses_one")
                     && tui.local.catalog_ready() =>
                 {
-                    phase = if case == Case::Full { 50 } else { 31 };
+                    phase = if matches!(case, Case::Full | Case::ForkEdit) {
+                        50
+                    } else {
+                        31
+                    };
                     cx.app().defer(move |cx| {
                         type_text(
                             cx.app(),
-                            if case == Case::Full {
+                            if matches!(case, Case::Full | Case::ForkEdit) {
                                 "/fork"
                             } else {
                                 "/archive"
@@ -235,6 +210,14 @@ fn exercise(case: Case) {
                 50 if screen.contains("Full session") => {
                     phase = 51;
                     cx.app().defer(move |cx| key(cx.app(), "enter"));
+                }
+                51 if case == Case::ForkEdit
+                    && (screen.contains("Fork ready") || screen.contains("Transcript ses_two")) =>
+                {
+                    assert_eq!(tui.tabs.current(&tui).as_deref(), Some(FIRST));
+                    assert!(tui.tabs.open_ids(&tui).iter().any(|id| id == "ses_two"));
+                    finished.set(true);
+                    cx.quit();
                 }
                 51 if screen.contains("Transcript ses_two")
                     && screen.contains("Forked from ses_one.") =>
@@ -356,6 +339,17 @@ fn exercise(case: Case) {
                         key(cx.app(), "enter");
                     });
                 }
+                11 if case == Case::ReopenEdit
+                    && !screen.contains("Enter opens it again.")
+                    && observed.lock().unwrap().observations.len() >= 2 =>
+                {
+                    assert_eq!(
+                        tui.textarea.borrow().as_ref().unwrap().text(),
+                        "continue here"
+                    );
+                    finished.set(true);
+                    cx.quit();
+                }
                 11 if refuse_reopen && screen.contains("That turn has already ended.") => {
                     assert_eq!(
                         tui.textarea.borrow().as_ref().unwrap().text(),
@@ -414,6 +408,22 @@ fn exercise(case: Case) {
                         key(cx.app(), "enter");
                     });
                 }
+                2 if matches!(case, Case::Typing | Case::Erased)
+                    && screen.contains("Side chat ready · F6") =>
+                {
+                    assert_eq!(tui.tabs.current(&tui).as_deref(), Some(FIRST));
+                    assert_eq!(
+                        tui.textarea.borrow().as_ref().unwrap().text(),
+                        if case == Case::Typing {
+                            "/btw another"
+                        } else {
+                            ""
+                        }
+                    );
+                    assert!(tui.tabs.open_ids(&tui).iter().any(|id| id == "ses_two"));
+                    finished.set(true);
+                    cx.quit();
+                }
                 2 if case == Case::Uncertain && screen.contains("It may have been sent.") => {
                     assert!(
                         tui.textarea
@@ -424,8 +434,14 @@ fn exercise(case: Case) {
                     tui.toasts.dismiss();
                     cx.app().request_redraw();
                 }
-                2 if case == Case::Background
-                    && matches!(&*tui.route(), Route::Home)
+                2 if matches!(
+                    case,
+                    Case::Background
+                        | Case::Typing
+                        | Case::Erased
+                        | Case::ForkEdit
+                        | Case::ReopenEdit
+                ) && matches!(&*tui.route(), Route::Home)
                     && observed.lock().unwrap().actions.len() == 3 =>
                 {
                     assert!(!screen.contains("quick question"));
@@ -456,7 +472,11 @@ fn exercise(case: Case) {
                                 tui.keymap.dispatch("switchboard.open_source", None);
                             });
                         }
-                        Case::Background => panic!("stole the new tab"),
+                        Case::Background
+                        | Case::Typing
+                        | Case::Erased
+                        | Case::ForkEdit
+                        | Case::ReopenEdit => panic!("stole the new tab"),
                         _ => {
                             finished.set(true);
                             cx.quit();
@@ -532,69 +552,5 @@ fn exercise(case: Case) {
     server.abort();
     assert!(done.get(), "lost side-chat input");
     assert!(!copied.get());
-    let calls = calls.lock().unwrap();
-    if matches!(case, Case::LostFork | Case::Hidden) {
-        assert_eq!(calls.actions.len(), 1);
-        return;
-    }
-    if matches!(case, Case::Search | Case::Activity) {
-        assert!(calls.actions.is_empty());
-        return;
-    }
-    if matches!(case, Case::Full | Case::Last) {
-        assert_eq!(calls.actions.len(), 1);
-        assert_eq!(
-            calls.actions[0]["kind"],
-            if case == Case::Full {
-                "forkSession"
-            } else {
-                "archiveSession"
-            }
-        );
-        return;
-    }
-    if refuse_reopen {
-        assert_eq!(
-            calls.actions,
-            vec![
-                json!({"kind":"closeSession"}),
-                json!({"kind":"reopenSession"})
-            ]
-        );
-        return;
-    }
-    assert_eq!(
-        calls.actions.len(),
-        if case == Case::Archive { 4 } else { 3 }
-    );
-    if reopen {
-        assert_eq!(
-            calls.actions[0]["kind"],
-            if case == Case::Elsewhere {
-                "autoPrompt"
-            } else {
-                "closeSession"
-            }
-        );
-        assert!(calls.pages.len() >= 2 && calls.observations.len() >= 2);
-        assert_eq!(calls.actions[1]["kind"], "reopenSession");
-        assert_eq!(calls.actions[2]["kind"], "autoPrompt");
-        assert_eq!(
-            calls.actions[2]["parts"][0]["text"],
-            if case == Case::Skill {
-                "/echo-tag continue here"
-            } else {
-                "continue here"
-            }
-        );
-        return;
-    }
-    assert_eq!(calls.action_targets[..3], [FIRST, "ses_two", "ses_two"]);
-    assert_eq!(calls.actions[0], json!({"kind":"forkSession"}));
-    assert_eq!(
-        calls.actions[1],
-        json!({"kind":"renameSession","title":"btw: quick question"})
-    );
-    assert_eq!(calls.actions[2]["kind"], "autoPrompt");
-    assert!(calls.actions[2].to_string().contains("quick question"));
+    cases::assert_calls(&calls.lock().unwrap(), case, reopen, refuse_reopen);
 }

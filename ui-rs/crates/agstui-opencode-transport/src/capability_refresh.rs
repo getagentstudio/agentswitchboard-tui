@@ -19,18 +19,56 @@ impl SwitchboardTransport {
         let gate = self.lock().selection.choices_read.clone();
         self.read_choices(target, notify, gate).await;
     }
+    pub(crate) async fn return_choices(&self, target: SessionRef, revision: Arc<()>) {
+        let mut pause = 1;
+        let mut gate = self.lock().selection.choices_read.clone();
+        loop {
+            {
+                let state = self.lock();
+                if !state.connection.live()
+                    || !Arc::ptr_eq(&revision, &state.focus_revision)
+                    || state.focused.as_ref() != Some(&target)
+                    || state.archived.contains(&target)
+                    || state.closed.contains(&target)
+                {
+                    return;
+                }
+            }
+            let Some(next) = self.try_choices(target.clone(), true, gate, true).await else {
+                return;
+            };
+            gate = next;
+            self.clock
+                .sleep_until(
+                    self.clock
+                        .now()
+                        .after(std::time::Duration::from_secs(pause)),
+                )
+                .await;
+            pause = (pause * 2).min(30);
+        }
+    }
     pub(crate) async fn read_choices(
         &self,
         target: SessionRef,
         notify: bool,
         gate: Arc<tokio::sync::Mutex<()>>,
     ) {
+        let _ = self.try_choices(target, notify, gate, false).await;
+    }
+    async fn try_choices(
+        &self,
+        target: SessionRef,
+        notify: bool,
+        gate: Arc<tokio::sync::Mutex<()>>,
+        returning: bool,
+    ) -> Option<Arc<tokio::sync::Mutex<()>>> {
         use agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilitiesArguments;
         // All callers sharing this gate join one read. A settings reply
         // or a focus change retires an older read before it can publish.
         let _reader = gate.lock().await;
         if !Arc::ptr_eq(&gate, &self.lock().selection.choices_read) {
-            return;
+            return None;
         }
         let label = self.session_mac(&target);
         let arguments = SessionCapabilitiesArguments {
@@ -47,22 +85,25 @@ impl SwitchboardTransport {
         if !Arc::ptr_eq(&gate, &screen.selection.choices_read)
             || screen.focused.as_ref() != Some(&target)
         {
-            return;
+            return None;
         }
         screen.selection.choices_read = Default::default();
         screen.selection.slash_complete = false;
-        if reply
-            .as_ref()
-            .is_err_and(crate::follow_recovery::router_down)
+        if !returning
+            && reply
+                .as_ref()
+                .is_err_and(crate::follow_recovery::router_down)
         {
             drop(screen);
             self.mark_router_down(&target);
-            return;
+            return None;
         }
         let codex = !screen.connection.relay_closed() && screen.selection.reachable_codex(&target);
         let capabilities = match reply {
             Ok(Ok(capabilities)) => capabilities,
             other => {
+                let retry = other.is_err()
+                    || matches!(&other,Ok(Err(reason)) if !matches!(reason.as_str(),"olderGateway"|"olderRouter"|"refused"));
                 let message = match other {
                     Ok(Err(reason)) if reason == "olderGateway" => {
                         CatalogNotice::OlderRouter(words::RESTART_GATEWAY.into())
@@ -90,7 +131,7 @@ impl SwitchboardTransport {
                     self.attached.send_replace(None);
                 }
                 // A failed read publishes no new choices. Keep the current lists.
-                return;
+                return retry.then(|| screen.selection.choices_read.clone());
             }
         };
         screen.selection.catalog_notice = if !screen.connection.relay_closed()
@@ -115,6 +156,7 @@ impl SwitchboardTransport {
         if changed {
             self.notify_change();
         }
+        None
     }
 
     pub(crate) fn install_choices(

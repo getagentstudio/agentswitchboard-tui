@@ -131,7 +131,7 @@ mod native_controls {
     }
 
     #[tokio::test]
-    async fn a_large_directory_can_lag_the_ui_without_hiding_the_live_question() {
+    async fn a_large_directory_fits_and_real_lag_keeps_the_live_question() {
         for count in [72, 81, 83, 84] {
             let (gateway, transport) = desktop_transport();
             gateway.directory_rows.store(count, Ordering::SeqCst);
@@ -145,6 +145,13 @@ mod native_controls {
                     .status,
                 200
             );
+            let update = event(&mut events).await;
+            assert_eq!(update.tag(), "switchboard.sessions.updated");
+            // One directory now fits. Stop consuming through more than 64
+            // separate updates to exercise a real lag independently of row count.
+            for _ in 0..65 {
+                assert!(transport.refresh_sessions().await);
+            }
             let lag = event(&mut events).await;
             assert_eq!(lag.tag(), "switchboard.events.lagged");
             let handle = PluginHandle::new(SwitchboardPluginState::from_transport(

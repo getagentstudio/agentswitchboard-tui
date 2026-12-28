@@ -98,6 +98,7 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 command, command,
             ));
     }
+    let ready = handle.clone();
     let catalog = handle.clone();
     setup.layer(guard, move |host, event| {
         let screen = catalog.state().snapshot();
@@ -202,13 +203,16 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             ));
         }
     });
-    setup.on_event(&["switchboard.start.ready"], |host, event| {
+    setup.on_event(&["switchboard.start.ready"], move |host, event| {
         if let V2Event::Unknown(data) = event
             && let Some(alias) = data.pointer("/data/alias").and_then(|v| v.as_str())
             && let Some(real) = data.pointer("/data/sessionID").and_then(|v| v.as_str())
             && matches!(host.route(),Route::Session{id} if id==alias)
         {
-            host.navigate(Route::Session { id: real.into() });
+            ready.state().send(crate::PluginAction::StartReady {
+                alias: alias.into(),
+                real: real.into(),
+            });
         }
     });
 }

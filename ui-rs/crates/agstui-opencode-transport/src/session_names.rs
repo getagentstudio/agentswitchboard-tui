@@ -65,9 +65,6 @@ impl SessionNames {
     pub fn has_prompt(&self, target: &SessionRef) -> bool {
         self.0.get(target).is_some_and(|name| name.first.is_some())
     }
-    pub fn seen(&self, target: &SessionRef) -> bool {
-        self.0.contains_key(target)
-    }
 
     pub fn known(&self, target: &SessionRef) -> Option<&str> {
         self.0.get(target)?.best()
