@@ -33,8 +33,8 @@ fn resume_enter(ui: &Tui, source: &SwitchboardTransport, waiting: &RefCell<Optio
     {
         return;
     }
-    let connection = source.read_chat(|core, _, connection, _, _| {
-        core.active_focus()
+    let connection = source.read_chat(|_, _, connection, _, _, accepted| {
+        accepted
             .filter(|target| target.session_id == id.as_str())
             .map(|_| connection)
     });

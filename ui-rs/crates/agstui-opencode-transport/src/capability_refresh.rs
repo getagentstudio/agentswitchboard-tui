@@ -262,11 +262,8 @@ impl SwitchboardTransport {
         if pending.session_id != id || screen.focused.as_ref() != Some(pending) {
             return None;
         }
-        let (target, row) = self.listed_on(&screen, id).ok()?;
-        if &target != pending {
-            return None;
-        }
-        let info = serde_json::from_value(screen.listed_info(&row)).ok()?;
+        let row = screen.accepted_row(id)?;
+        let info = serde_json::from_value(screen.listed_info(row)).ok()?;
         screen.refresh_metadata = None;
         Some(info)
     }

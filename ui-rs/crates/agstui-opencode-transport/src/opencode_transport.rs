@@ -450,6 +450,9 @@ impl SwitchboardTransport {
         // metadata behind a foreground focus RPC that also uses session_navigation.
         let snapshot = {
             let state = self.lock();
+            if let Some(row) = state.accepted_row(id) {
+                return Ok(json_response(200, json!({"data":state.listed_info(row)})));
+            }
             (!matches!(
                 state.core.session_list(),
                 SessionListViewState::Loading { .. }

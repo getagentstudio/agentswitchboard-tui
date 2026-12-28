@@ -482,3 +482,60 @@ async fn settings_then_prompt_after_a_large_directory_keeps_the_question_and_sto
         assert_eq!(slot.fresh_items().unwrap()[0].request_id(), "label");
     }
 }
+
+#[tokio::test]
+async fn a_failed_manual_read_recovers_without_a_new_follow_or_hint() {
+    let mut watch = Watch::new().await;
+    assert_eq!(watch.poll(0, Some(ready(&[]))), 1);
+    let target = watch.client.lock().focused.clone().unwrap();
+    *watch.central.approval_replies.lock().unwrap() = [Some(SessionApprovalsReply::Unavailable {
+        reason: "Central unavailable".into(),
+    })]
+    .into();
+    watch.client.refresh_visible_approvals(&target, 1).await;
+    assert_eq!(watch.calls(), 2);
+    assert!(
+        watch
+            .client
+            .lock()
+            .core
+            .approvals(&target)
+            .unwrap()
+            .fresh_items()
+            .is_none()
+    );
+    assert_eq!(
+        watch.poll(0, Some(ready(&[3]))),
+        0,
+        "an unavailable reply must back off"
+    );
+    assert_eq!(watch.poll(999, Some(ready(&[3]))), 0);
+    assert_eq!(
+        watch.poll(1, Some(ready(&[3]))),
+        1,
+        "a manual failure left the follow asleep"
+    );
+    watch.visible(&[3]);
+    assert_eq!(watch.poll(300_000, Some(ready(&[]))), 0);
+}
+
+#[tokio::test]
+async fn closing_a_follow_during_the_slow_notice_does_not_launch_a_second_read() {
+    let mut watch = Watch::new().await;
+    assert_eq!(watch.poll(0, Some(ready(&[]))), 1);
+    let target = watch.client.lock().focused.clone().unwrap();
+    let _hold = watch.hold_next();
+    watch.hint();
+    assert_eq!(watch.poll(0, Some(ready(&[1]))), 1);
+    let client = watch.client.clone();
+    let mut manual = Box::pin(client.refresh_visible_approvals(&target, 1));
+    assert!(manual.as_mut().now_or_never().is_none());
+    assert_eq!(watch.poll(10_000, Some(ready(&[1]))), 0);
+    assert!(manual.as_mut().now_or_never().is_none());
+    assert!(client.approvals_slow());
+    assert_eq!(watch.calls(), 2);
+    // A shell can drop the event stream before the joined refresh task is dropped.
+    drop(watch.following);
+    let _ = manual.as_mut().now_or_never();
+    assert_eq!(watch.central.approval_calls.load(Ordering::SeqCst), 2);
+}

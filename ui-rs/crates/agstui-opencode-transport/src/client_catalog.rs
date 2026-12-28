@@ -383,9 +383,16 @@ impl SwitchboardTransport {
             .find(|(k, _)| k == "location[directory]")
             .map(|(_, v)| v.into_owned());
         let directory = requested.as_deref().unwrap_or(UNREPORTED_FOLDER);
-        // List and focus changes replace both the available agents and their
-        // models. Never answer half of a catalog from an in-flight selection.
-        let navigation = self.session_navigation.lock().await;
+        // Home needs the new directory. A mounted chat already owns its choices.
+        let needs_navigation = {
+            let screen = self.lock();
+            screen.focused.is_none() || screen.pending_focus.is_some()
+        };
+        let navigation = if needs_navigation {
+            Some(self.session_navigation.lock().await)
+        } else {
+            None
+        };
         {
             let screen = self.lock();
             if let Some(target) = &screen.focused {

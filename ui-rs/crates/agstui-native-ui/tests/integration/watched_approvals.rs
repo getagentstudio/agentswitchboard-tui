@@ -273,7 +273,12 @@ fn exercise(child: bool, arrival: Arrival) {
     let advance = clock.clone();
     let signals = subscribed.clone();
     app.on_message(move |_, sleep: &RetrySleep| {
-        if arrival == Arrival::Pair && advance.now_unix_ms() == 0 {
+        // Observe the manual failure before the first automatic retry is due.
+        // The outage journeys advance through backoff and recovery.
+        if arrival == Arrival::Unavailable {
+            assert_eq!(advance.now_unix_ms(), 0);
+            assert_eq!(sleep.0, Duration::from_secs(1));
+        } else if arrival == Arrival::Pair && advance.now_unix_ms() == 0 {
             advance.clock.advance(Duration::from_millis(100));
             signals
                 .borrow_mut()

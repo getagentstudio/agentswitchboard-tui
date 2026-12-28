@@ -473,7 +473,17 @@ fn exercise(case: Case) {
                 ) && matches!(&*tui.route(), Route::Home)
                     && observed.lock().unwrap().actions.len() == 3 =>
                 {
-                    assert!(!screen.contains("quick question"), "unexpected question on Home: {screen}");
+                    // The child can publish its confirmed rename before the
+                    // submit reply. Its title belongs on the tab strip only.
+                    let strip = frame.row(0);
+                    let body = (1..frame.height).map(|y| frame.row(y)).collect::<String>();
+                    assert!(!body.contains("quick question"), "unexpected question on Home: {screen}");
+                    assert!(tui.textarea.borrow().as_ref().is_some_and(|field|field.text().is_empty()), "Home inherited a draft: {screen}");
+                    if strip.contains("quick question") {
+                        assert_eq!(strip.matches("quick question").count(), 1);
+                        assert!(strip.contains("btw: quick question"), "{strip}");
+                        assert!(tui.tabs.open_ids(&tui).iter().any(|id|id==super::SECOND));
+                    }
                     finished.set(true);
                     cx.quit();
                 }

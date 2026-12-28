@@ -162,13 +162,21 @@ impl ScreenSnapshot {
         filters: SessionListArguments,
         machine_filter: Option<String>,
     ) -> Self {
-        let target = core
+        let accepted = core
             .active_focus()
-            .filter(|_| matches!(core.focus_result(), Some(Ok(result)) if result.accepted));
-        let confirmed_returns = target
+            .filter(|_| matches!(core.focus_result(),Some(Ok(result)) if result.accepted));
+        Self::from_accepted_focus(core, filters, machine_filter, accepted)
+    }
+    pub fn from_accepted_focus(
+        core: &DrivingCore,
+        filters: SessionListArguments,
+        machine_filter: Option<String>,
+        accepted: Option<&SessionRef>,
+    ) -> Self {
+        let confirmed_returns = accepted
             .map(|t| core.writing().confirmed_operations(t))
             .unwrap_or_default();
-        let active = target.map(|target| ActiveSession {
+        let active = accepted.map(|target| ActiveSession {
             target: target.clone(),
             approvals: core.approvals(target).cloned(),
             closed: false,

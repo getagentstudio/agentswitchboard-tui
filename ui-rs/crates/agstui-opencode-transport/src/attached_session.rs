@@ -37,7 +37,7 @@ pub(crate) struct Attachment {
     pub opened_at_ms: u64,
     pub approval_slow: bool,
     /// One queued wake behind any in-flight read. Installed at the follow cut.
-    pub approval_wake: Option<std::sync::Arc<tokio::sync::Notify>>,
+    pub approval_wake: Option<std::sync::Weak<tokio::sync::Notify>>,
     pub pending_approval_read: Option<ApprovalTrigger>,
     /// How the newest turn replayed before the snapshot ended, if one ended there.
     pub replayed_end: Option<ReplayedEnd>,
@@ -45,7 +45,11 @@ pub(crate) struct Attachment {
 
 impl Attachment {
     pub(crate) fn queue_approval_refresh(&mut self) {
-        if let Some(wake) = &self.approval_wake {
+        if let Some(wake) = self
+            .approval_wake
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
             self.pending_approval_read
                 .get_or_insert(ApprovalTrigger::Refresh);
             wake.notify_one();

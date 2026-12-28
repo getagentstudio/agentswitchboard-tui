@@ -51,6 +51,30 @@ impl SwitchboardTransport {
         match route {
             Route::Static(response) => Ok(response),
             Route::Events => Ok(self.event_stream()),
+            Route::Sessions if request.url.query_pairs().any(|(key, _)| key == "parentID") => {
+                // The directory has no parent links. Report only known family
+                // members, without turning a family sync into a picker refresh.
+                let state = self.lock();
+                let parent = request
+                    .url
+                    .query_pairs()
+                    .find(|(key, _)| key == "parentID")
+                    .map(|(_, id)| id);
+                let rows = match state.core.session_list() {
+                    agstui_driving_core::SessionListViewState::Loaded { sessions, .. } => sessions
+                        .iter()
+                        .map(|session| state.listed_info(session))
+                        .filter(|info| {
+                            info.get("parentID").and_then(Value::as_str) == parent.as_deref()
+                        })
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                };
+                Ok(json_response(
+                    200,
+                    json!({"data":rows,"cursor":{},"partial":true}),
+                ))
+            }
             Route::Sessions => self.sessions().await,
             Route::ActiveSessions => self.active_sessions(),
             Route::SessionMetadata(id) => self.session_metadata(id).await,

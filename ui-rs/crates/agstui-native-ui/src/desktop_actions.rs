@@ -54,12 +54,13 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
         SwitchboardPluginState::from_transport(
             transport,
             |transport| {
-                let mut screen =
-                    transport.read_chat(|core, projection, connection, revision, chat| {
-                        let mut screen = ScreenSnapshot::from_filtered_core(
+                let mut screen = transport.read_chat(
+                    |core, projection, connection, revision, chat, accepted| {
+                        let mut screen = ScreenSnapshot::from_accepted_focus(
                             core,
                             transport.list_arguments(),
                             None,
+                            accepted,
                         );
                         if let Some(projection) = projection {
                             screen.apply_projection(projection);
@@ -89,7 +90,8 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                             }
                         }
                         screen
-                    });
+                    },
+                );
                 screen.set_background(transport.background_marks());
                 screen.fork_parent = transport.fork_parent();
                 screen.file_line = transport.file_line();
@@ -225,9 +227,8 @@ pub(crate) fn watch_session_route(
         {
             return;
         }
-        if !transport.with_driving_core(|core| {
-            core.active_focus()
-                .is_some_and(|t| t.session_id == id.as_str())
+        if !transport.read_chat(|_, _, _, _, _, accepted| {
+            accepted.is_some_and(|t| t.session_id == id.as_str())
         }) {
             focus(
                 &tui,

@@ -221,6 +221,7 @@ type ReplyGate = (
 
 #[derive(Default, Debug)]
 struct TabCalls {
+    outage: Option<central_outage::Peer>,
     oversized_newest: bool,
     question_reads: Option<usize>,
     question_fields: Option<serde_json::Value>,
@@ -254,6 +255,12 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
     let args = &rpc["params"]["arguments"];
     let session = || args["target"]["sessionId"].as_str().unwrap();
     let name = rpc["params"]["name"].as_str().unwrap();
+    if let Some(reply) = calls.outage.as_mut().and_then(|peer| peer.reply(name, rpc)) {
+        if name == "events_observe" {
+            calls.observations.push(session().into());
+        }
+        return reply;
+    }
     if let Some(reply) = calls.home.as_mut().and_then(|peer| peer.reply(name, args)) {
         return tab_json(rpc, reply);
     }
@@ -283,7 +290,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
                 "endpoint":{"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"}
             }));
             let mut list = json!({"partial":false,"sessions":sessions});
-            if calls.activity.is_some() {
+            if calls.activity.is_some() || calls.outage.is_some() {
                 list["machines"] = json!([{"machineId":"desktop","endpoints":[sessions[0]["endpoint"]],"thisMac":true,"reachable":true}]);
             }
             if calls.child_hidden {
@@ -302,6 +309,9 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             let action = &request["action"];
             calls.action_targets.push(session().into());
             calls.actions.push(action.clone());
+            if calls.outage.is_some() && action["kind"] == "autoPrompt" {
+                calls.answer_due = true;
+            }
             if calls.fork_unknown && action["kind"] == "forkSession" {
                 return tab_json(
                     rpc,
@@ -580,3 +590,6 @@ mod background_tabs;
 
 #[path = "dialog_input_test.rs"]
 mod dialog_input;
+
+#[path = "central_outage_test.rs"]
+mod central_outage;

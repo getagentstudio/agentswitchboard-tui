@@ -24,7 +24,8 @@ fn exercise_navigation(case: Case) {
     let (started, seen) = oneshot::channel();
     let (resume, wait) = oneshot::channel();
     let cycle = matches!(case, Case::Carry | Case::Cycle | Case::Reverse);
-    let session = matches!(case, Case::LostRelay | Case::MissingSession | Case::Refused);
+    let attached = matches!(case, Case::MissingSession | Case::Refused);
+    let session = attached || case == Case::LostRelay;
     let mut script = TabCalls {
         no_approvals: true,
         home: Some(StartPeer {
@@ -85,6 +86,7 @@ fn exercise_navigation(case: Case) {
     let complete = done.clone();
     let source = transport.clone();
     let recorded = calls.clone();
+    let resume_lists = release.clone();
     let mounted = move |tui: &Rc<Tui>| {
         let blocked = Rc::new(Cell::new(false));
         let ready = blocked.clone();
@@ -239,6 +241,7 @@ fn exercise_navigation(case: Case) {
                 }
                 2 if (session || case == Case::MissingMac) && screen.contains("Waiting for ") => {
                     let client = source.clone();
+                    let refreshed = settled.clone();
                     let peer = recorded.clone();
                     ui.app.spawn(
                         async move {
@@ -254,10 +257,50 @@ fn exercise_navigation(case: Case) {
                             peer.lock().unwrap().home.as_mut().unwrap().order = Order::Gone;
                             assert!(client.refresh_sessions().await);
                         },
-                        move |cx, ()| cx.app().request_redraw(),
+                        move |cx, ()| {
+                            refreshed.set(true);
+                            cx.app().request_redraw();
+                        },
                     );
                     phase += 1;
                     return;
+                }
+                3 if attached && settled.get() => {
+                    assert!(!home);
+                    assert!(screen.contains("Waiting for "), "{screen}");
+                    assert_eq!(editor_state(&ui).unwrap().0, "go");
+                    assert!(
+                        recorded
+                            .lock()
+                            .unwrap()
+                            .home
+                            .as_ref()
+                            .unwrap()
+                            .prompts
+                            .is_empty()
+                    );
+                    if case == Case::Refused {
+                        assert_eq!(
+                            source.catalog_notice().as_deref(),
+                            Some("This session's choices aren't available to you.")
+                        );
+                    }
+                    resume_lists.send_replace(BOTH);
+                    phase = 5;
+                    return;
+                }
+                5 if attached
+                    && !recorded
+                        .lock()
+                        .unwrap()
+                        .home
+                        .as_ref()
+                        .unwrap()
+                        .prompts
+                        .is_empty() =>
+                {
+                    assert!(!home);
+                    &[]
                 }
                 3 if (session || case == Case::MissingMac) && !screen.contains("Waiting for ") => {
                     assert_eq!(editor_state(&ui).unwrap().0, "go");
@@ -266,11 +309,7 @@ fn exercise_navigation(case: Case) {
                         .current()
                         .expect("the failed hold needs a reason")
                         .message;
-                    if case == Case::Refused {
-                        assert_eq!(reason, "This session's choices aren't available to you.");
-                    } else {
-                        assert_eq!(reason, "Not connected. Your text is still here.");
-                    }
+                    assert_eq!(reason, "Not connected. Your text is still here.");
                     &[]
                 }
                 _ => return,
@@ -307,8 +346,13 @@ fn exercise_navigation(case: Case) {
     assert!(done.get(), "{case:?}, focus {:?}", observed.focus);
     assert_eq!(
         observed.home.as_ref().unwrap().prompts.len(),
-        usize::from(case == Case::Typing)
+        usize::from(case == Case::Typing || attached)
     );
+    if attached {
+        let prompt = &observed.home.as_ref().unwrap().prompts[0];
+        assert_eq!(prompt["target"]["sessionId"], FIRST);
+        assert_eq!(prompt["request"]["action"]["parts"][0]["text"], "go");
+    }
 }
 
 #[test]
@@ -337,11 +381,11 @@ fn mac_disappears_during_home_hold() {
     exercise_navigation(Case::MissingMac);
 }
 #[test]
-fn session_disappears_during_hold() {
+fn empty_directory_keeps_the_held_prompt_attached() {
     exercise_navigation(Case::MissingSession);
 }
 #[test]
-fn lost_session_uses_the_list_reason() {
+fn choices_refusal_does_not_revoke_the_attached_session() {
     exercise_navigation(Case::Refused);
 }
 

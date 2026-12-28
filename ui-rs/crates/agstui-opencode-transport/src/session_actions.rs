@@ -325,7 +325,7 @@ impl SwitchboardTransport {
             let target = state
                 .focused
                 .as_ref()
-                .filter(|t| t.session_id == id && state.core.active_focus() == Some(*t))
+                .filter(|t| t.session_id == id && state.pending_focus.is_none())
                 .cloned()
                 .ok_or_else(|| {
                     request_error(

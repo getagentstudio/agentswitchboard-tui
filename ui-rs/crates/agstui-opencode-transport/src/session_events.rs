@@ -311,7 +311,9 @@ impl SwitchboardTransport {
         match delta {
             ObservationDelta::QueueChanged => {}
             ObservationDelta::ApprovalsChanged => {
-                if live && let Some(wake) = &a.approval_wake {
+                if live
+                    && let Some(wake) = a.approval_wake.as_ref().and_then(std::sync::Weak::upgrade)
+                {
                     // The mutex also covers manual and form reads. Never wait for
                     // it here: a reply that lands after this hint is ambiguous.
                     let idle = a.pending_approval_read.is_none()

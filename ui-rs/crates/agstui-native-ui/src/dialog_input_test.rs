@@ -5,7 +5,7 @@ use agstui_opencode_transport::{Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient};
 use opentui::input::{Event, KeyCode, KeyEvent, Modifiers};
 use std::sync::Mutex;
 
-fn shell(
+pub(super) fn shell(
     calls: TabCalls,
     exercise: impl FnOnce(
         &Rc<Tui>,
@@ -77,7 +77,7 @@ fn shell(
 fn key(app: &App, name: &str) {
     app.dispatch(Event::Key(KeyEvent::from_shortcut(name).unwrap()));
 }
-fn type_text(app: &App, text: &str) {
+pub(super) fn type_text(app: &App, text: &str) {
     for c in text.chars() {
         app.dispatch(Event::Key(KeyEvent::new(KeyCode::Char(c), Modifiers::NONE)));
     }

@@ -67,14 +67,36 @@ async fn the_focused_listing_names_the_mac_of_a_duplicated_id() {
 }
 
 #[tokio::test]
-async fn composer_waits_for_a_listing_in_progress() {
+async fn composer_waits_for_focus_but_not_for_a_directory_refresh() {
     let (transport, _) = setup_with_backend(Backend::default());
     crate::opencode_transport::tests::open(&transport).await;
     let navigation = transport.session_navigation.lock().await;
+    assert!(
+        !transport
+            .lock()
+            .core
+            .apply(agstui_driving_core::DriveEvent::RequestSessionList {
+                arguments: transport.list_arguments(),
+                now_ms: 0,
+            })
+            .is_empty()
+    );
+    let focus = transport.begin_focus_navigation("ses_demo");
     let mut info = std::pin::pin!(transport.settled_focused_info("ses_demo"));
     assert!(futures_util::poll!(&mut info).is_pending());
+    drop(focus);
+    let std::task::Poll::Ready(Some(row)) = futures_util::poll!(&mut info) else {
+        panic!("directory blocked the attached composer")
+    };
+    assert_eq!(row.id.as_str(), "ses_demo");
+    for path in ["agent", "model"] {
+        let mut read = std::pin::pin!(get(&transport, path));
+        assert!(
+            futures_util::poll!(&mut read).is_ready(),
+            "directory blocked {path}"
+        );
+    }
     drop(navigation);
-    assert_eq!(info.await.unwrap().id.as_str(), "ses_demo");
 }
 
 #[tokio::test]
