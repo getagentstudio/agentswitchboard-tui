@@ -36,7 +36,7 @@ Use the owner's running production Router and signed-in identity. Show:
 - the session list and one opened session in `agstui`;
 - a clean end, with no process left over.
 
-Start no session. Write no approval or admission. Leave keys, the Keychain and the running Router alone. A step that would write to production goes to the owner first.
+Start no session. Write no approval or admission. Leave keys, the Keychain and the running Router alone. Confirm from observed operations that zero mutations occurred; if the route cannot demonstrate zero mutation, stop before running it. A step that would write to production goes to the owner first.
 
 ## 5. If it fails
 

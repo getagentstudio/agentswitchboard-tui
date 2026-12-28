@@ -103,7 +103,7 @@ Every TypeScript change also requires `bun test`.
 | `crates/workspace-architecture-check/**`, `architecture/**` | Proposed policy; ratchet may only shrink; layer table complete; source-file thresholds and entry-point list unchanged without owner decision | `cargo gc nextest run -p workspace-architecture-check` plus `--run-ignored only` and the planted-cycle negative control |
 | `ui-rs/**` | Public OpenCode interfaces, `unsafe_code = "forbid"`, no direct `ring`, no `ts` or `script` features on `opencode-tui` or `opencode-plugin`. Check FD 3, projection, paging and visual interaction. | With OpenTUI staged, run `cargo fmt --manifest-path ui-rs/Cargo.toml --all -- --check`, `cargo check --manifest-path ui-rs/Cargo.toml -p agstui-switchboard-plugin --locked`, `cargo clippy --manifest-path ui-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings`, `cargo nextest run --manifest-path ui-rs/Cargo.toml --workspace --locked`, `cargo deny --manifest-path ui-rs/Cargo.toml check`, `bun run scripts/tooling/verify-release-licenses.ts --mode ci` and affected native journeys. |
 | `scripts/verification/tui/**` | Verifier-owned apparatus: drivers observe, never fix product; signed binaries; declared targets | `bun test` (apparatus tests); apparatus checks are not product proof |
-| `review/**`, `REVIEW.md`, `VERIFICATION.md`, `.agents/skills/**`, `.claude/skills/**`, `AGENTS.md`, `AUTOMATIONS.md` | Proposed policy (see top); marker and rulebook integrity; symlinks relative and in-repo | `pnpm --dir review run check`, `lint`, `format:check`, `test` |
+| `review/**`, `REVIEW.md`, `VERIFICATION.md`, `RELEASE.md`, `.agents/skills/**`, `.claude/skills/**`, `AGENTS.md`, `AUTOMATIONS.md` | Proposed policy (see top); marker and rulebook integrity; symlinks relative and in-repo | `pnpm --dir review run check`, `lint`, `format:check`, `test` |
 | `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, `deny.toml`, `.cargo/**`, `bunfig.toml`, `package.json` | Workspace lints (34 denied + `unsafe_code = "forbid"`); pins (`hegeltest =0.54.3`, `turmoil =0.7.2`); no unapproved forks; test-support dev-only | `cargo deny check`; affected build/test gates |
 | `scripts/tooling/**` | Signing runner fails closed; identifiers stable | Manual review; a signed `cargo gc nextest run` |
 | `.gitmodules`, `vendors/opencode` | Pin bumps only, as their own reviewed change; never a patch | Full `ui-rs` gates and signed picker chain on the new pin |
@@ -155,7 +155,8 @@ Every TypeScript change also requires `bun test`.
 - The automated review checks' exit code and summary line, with a decision for
   every nudge or unevaluated piece (or the combined-policy receipt).
 - Every applicable tier of the pyramid in the review skill accounted for:
-  observed proof, a justified N/A, or a named gap.
+  observed proof or a justified N/A. A missing required proof gate blocks even
+  when named as a gap; only the owner waives a run with the real programs.
 - For Hegel campaigns: configured case counts and `ReachTracker` receipts
   showing generated histories reach the claimed branches.
 - For each added or modified high-risk guard: an observed behavioural red at

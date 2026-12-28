@@ -26,7 +26,7 @@ for the command, fixtures and limits of each driver.
 | `crates/agentstudio-daemon/**`, `crates/agentstudio-gateway/**`, `crates/agentstudio-gateway-core/**`, `crates/agentstudio-gateway-contract/**` | The staged daemon and staged gateway suites in [AUTOMATIONS.md](AUTOMATIONS.md#local-commands) (plus `cli_live_link` and `cli_gateway_redial` under `--features staged-authority` in the [Journeys table](.agents/skills/verify-agentswitchboard-tui/SKILL.md#journeys)), and the [Stage 1, paging and daily journeys](.agents/skills/verify-agentswitchboard-tui/references/stage1-paging-journeys.md) (fixture gateway only). |
 | `crates/agstui-launcher/**`, `crates/local-peer-auth/**`, signing or release tooling | `verify-thin-launcher.ts`, `verify-p2-1-launcher-gateway-chain.ts` and `stage-signed-tui-testdrive.ts`. |
 | A claim about switching or paging time between two Macs | [Two-Mac switching](.agents/skills/verify-agentswitchboard-tui/references/two-mac-screen-switching.md). It needs a declared second Mac. |
-| Hosted Central `wss://` | [Staging cutover](.agents/skills/verify-agentswitchboard-tui/references/staging-wss-cutover.md). It is a `draft` until it is driven live, and staging needs its own authorization. |
+| Hosted Central `wss://` | [Staging cutover](.agents/skills/verify-agentswitchboard-tui/references/staging-wss-cutover.md). It is a `draft` until it is driven live; see [RELEASE.md](RELEASE.md) for authorization and the read-only fallback. |
 | `scripts/verification/**` | `bun test`, and one signed run of each changed driver. |
 
 ## What the verification receipt must contain
