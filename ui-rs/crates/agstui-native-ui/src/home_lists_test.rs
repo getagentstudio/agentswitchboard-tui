@@ -52,6 +52,7 @@ enum Order {
     SameAgent,
     Mismatch,
     Programs(bool),
+    WithoutOpus,
 }
 #[derive(Debug)]
 pub(super) struct StartPeer {
@@ -139,6 +140,9 @@ impl StartPeer {
                     json!({"agentProgram":"claude","endpoint":endpoint,"modes":[],
                     "models":[{"id":"sonnet","name":"Sonnet","efforts":[]},{"id":"opus","name":"Opus","efforts":[]},{"id":"previous","name":"Previous","efforts":[]}],"catalogue":"lastSeen"}),
                 ];
+                if self.order == Order::WithoutOpus {
+                    agents[0]["models"] = json!([{"id":"sonnet","name":"Sonnet","efforts":[]}]);
+                }
                 if self.order == Order::Explicit {
                     agents[0]["modes"] =
                         json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"}]);
@@ -208,7 +212,6 @@ impl StartPeer {
         })
     }
 }
-
 struct Arrived(u8);
 struct DelayedLists {
     home: bool,

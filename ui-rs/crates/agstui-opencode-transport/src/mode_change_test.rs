@@ -374,10 +374,14 @@ async fn slow_model_and_effort_reconcile_without_a_mode_hold() {
         let mut landed = b.catalog.clone().unwrap();
         let (model, effort) = if model_change {
             t.composer_model("ses_demo", "claude", "Claude · Code", "a");
+            t.pick_model(Some("ses_demo"), "claude", "b");
             t.composer_model("ses_demo", "claude", "Claude · Code", "b");
             ("b", "high")
         } else {
             for effort in ["high", "low"] {
+                if effort == "low" {
+                    t.pick_effort(Some("ses_demo"), "claude", Some(effort));
+                }
                 t.draft_variant(
                     "ses_demo",
                     "claude",

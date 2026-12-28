@@ -38,6 +38,8 @@ struct Peer {
     pages: usize,
     watches: usize,
     choices: super::selection_relay::Peer,
+    picked: bool,
+    changed: bool,
 }
 impl relay_server::Script for Peer {
     fn take_hold(&mut self) -> bool {
@@ -54,6 +56,22 @@ impl relay_server::Script for Peer {
         }
     }
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
+        if self.picked && name == "session_settings_change" {
+            assert_eq!(self.watches, 2);
+            assert!(!self.changed);
+            assert_eq!(args["model"], "opus-id");
+            assert_eq!(args["effort"], "xhigh");
+            assert!(args["mode"].is_null());
+            self.changed = true;
+            return Some(
+                json!({"current":{"model":"opus-id","mode":"code","effort":"xhigh"},"applied":{"model":"opus-id","effort":"xhigh"}}),
+            );
+        }
+        if self.changed && name == "session_capabilities" {
+            let mut response = self.choices.reply(name, args)?;
+            response["current"] = json!({"model":"opus-id","mode":"code","effort":"xhigh"});
+            return Some(response);
+        }
         if name == "session_approvals_list" {
             return Some(json!({"status":"ready","items":[]}));
         }
@@ -77,14 +95,26 @@ impl relay_server::Script for Peer {
 }
 #[test]
 fn reconnect_never_draws_two_histories_in_a_native_frame() {
+    reconnect(false);
+}
+
+#[test]
+fn reconnect_keeps_explicit_model_and_effort_until_send() {
+    reconnect(true);
+}
+
+fn reconnect(picked: bool) {
     crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
     crate::shell_schedule::schedule_ui(&app);
+    let sent = relay_server::prompt_count(&app);
     let proxy = app.proxy();
     let (ui, relay) = UnixStream::pair().unwrap();
     let server = std::thread::spawn(move || {
         let mut peer = Peer {
             proxy: proxy.clone(),
+            picked,
+            changed: false,
             pages: 0,
             watches: 0,
             choices: super::selection_relay::Peer::new(super::selection_relay::Choice::Open, proxy),
@@ -138,7 +168,29 @@ fn reconnect_never_draws_two_histories_in_a_native_frame() {
                 }
                 let keys: &[&str] = match phase {
                     0 if screen.contains("Native test") => &["enter"],
-                    1 if screen.contains("Message #60") && reset.borrow().is_some() => {
+                    1 if picked
+                        && screen.contains("Message #60")
+                        && screen.contains("Sonnet 4")
+                        && screen.contains("high")
+                        && reset.borrow().is_some() =>
+                    {
+                        phase = 8;
+                        let tui = weak.upgrade().unwrap();
+                        cx.app().defer(move |_| {
+                            let mut next = tui.local.current().unwrap();
+                            next.model_id = "opus-id".into();
+                            tui.local.toggle_favorite(&next);
+                            tui.keymap.dispatch("model.cycle_favorite", None);
+                            tui.keymap.dispatch("variant.cycle", None);
+                        });
+                        return;
+                    }
+                    8 if screen.contains("Opus") && screen.contains("xhigh") => {
+                        reset.take().unwrap().send();
+                        phase = 2;
+                        return;
+                    }
+                    1 if !picked && screen.contains("Message #60") && reset.borrow().is_some() => {
                         reset.take().unwrap().send();
                         phase += 1;
                         return;
@@ -150,9 +202,18 @@ fn reconnect_never_draws_two_histories_in_a_native_frame() {
                     5 if screen.contains("Select variant") => &["escape"],
                     6 if screen.contains(REPLACEMENT) && !screen.contains("Select variant") => {
                         assert!(screen.contains("high"), "{screen}");
+                        if picked {
+                            assert!(
+                                screen.contains("Opus") && screen.contains("xhigh"),
+                                "{screen}"
+                            );
+                        }
                         &["g", "o", "enter"]
                     }
-                    7 if screen.contains("Ready") && screen.contains(REPLACEMENT) => {
+                    7 if sent.get() == 1
+                        && screen.contains("Ready")
+                        && screen.contains(REPLACEMENT) =>
+                    {
                         seen.set(true);
                         cx.quit();
                         return;
@@ -172,6 +233,7 @@ fn reconnect_never_draws_two_histories_in_a_native_frame() {
     assert_eq!(result, Ok(()));
     let peer = server.join().unwrap();
     assert_eq!((peer.pages, peer.watches), (2, 2));
+    assert_eq!(peer.changed, picked);
     assert_eq!(peer.choices.prompts, 1);
     assert!(done.get());
 }

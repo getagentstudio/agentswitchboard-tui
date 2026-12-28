@@ -33,99 +33,122 @@ pub(super) fn restore_refused(
     None
 }
 
-// Both the effort picker and model/agent changes notify this store.
-pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Disposer {
+#[path = "choice_commands.rs"]
+mod choice_commands;
+
+// Catalog delivery can interleave with a location change or arrive twice.
+// Every notification projects intent again. None can create a pick.
+pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> [Disposer; 2] {
+    let commands = choice_commands::install(tui, transport.clone());
     let weak = tui.weak();
-    let home = std::cell::RefCell::new(std::collections::HashMap::<
-        String,
-        opencode_tui::local::Selection,
-    >::new());
-    let active = std::cell::RefCell::new(None::<(String, String)>);
+    let missing = std::cell::RefCell::new(None);
     let restoring = std::cell::Cell::new(false);
-    tui.local.subscribe(move || {
-        if restoring.get() {
+    let listener = tui.local.subscribe(move || {
+        if restoring.replace(true) {
             return;
         }
-        let Some(tui) = weak.upgrade() else {
-            return;
-        };
-        let Some(selected) = tui.local.selection() else {
-            return;
-        };
-        let Some(agent) = tui.local.agent() else {
-            return;
-        };
-        let route = tui.route();
-        let Route::Session { id } = &*route else {
-            if matches!(&*route, Route::Home) {
-                let Some(configured) = agent.model else {
-                    return;
-                };
-                let provider = configured.provider_id.0;
-                // OpenCode keys new-session models by location and agent. Resolving
-                // the launch placeholder gives the same offer a fresh key.
-                let directory = opencode_tui::features::location::active(&tui).directory;
-                let previous = active.replace(Some((agent.id.to_string(), directory.clone())));
-                let changed = previous.is_none_or(|(prior, folder)| {
-                    prior != agent.id.as_str()
-                        || (folder == agstui_opencode_transport::UNREPORTED_FOLDER
-                            && folder != directory)
-                });
-                if transport.home_offers_agent(agent.id.as_str()) != Some(true) {
-                    return;
-                }
-                let last = home.borrow().get(&provider).cloned();
-                if changed
-                    && let Some(choice) = last
-                    && tui.local.model_info(&choice.model).is_some()
-                {
-                    restoring.set(true);
-                    if selected.model != choice.model {
-                        tui.local.set(&choice.model, false);
-                    }
-                    if tui.local.selection().is_some_and(|now| {
-                        now.model == choice.model && now.variant != choice.variant
-                    }) && choice
-                        .variant
-                        .as_ref()
-                        .is_none_or(|v| tui.local.variants().contains(v))
-                    {
-                        tui.local.set_variant(choice.variant.as_deref());
-                    }
-                    restoring.set(false);
-                }
-                if let Some(current) = tui.local.selection()
-                    && current.model.provider_id == provider
-                {
-                    home.borrow_mut().insert(provider, current);
-                }
-            }
-            return;
-        };
-        active.take();
-        if let Some(model) = transport.composer_model(
-            id.as_str(),
-            &selected.model.provider_id,
-            agent.id.as_str(),
-            &selected.model.model_id,
-        ) {
-            let mut next = selected.model;
-            next.model_id = model;
-            if tui.local.model_info(&next).is_some() {
-                tui.local.set(&next, false);
-            }
-            return;
+        if let Some(ui) = weak.upgrade() {
+            reconcile(&ui, &transport, &missing);
         }
-        let variant = transport.draft_variant(
-            id.as_str(),
-            &selected.model.provider_id,
-            &selected.model.model_id,
-            agent.id.as_str(),
-            &tui.local.variants(),
-            selected.variant.as_deref(),
-        );
-        if selected.variant != variant {
-            tui.local.set_variant(variant.as_deref());
+        restoring.set(false);
+    });
+    [commands, listener]
+}
+
+fn reconcile(
+    tui: &Tui,
+    transport: &SwitchboardTransport,
+    missing: &std::cell::RefCell<Option<String>>,
+) {
+    let Some(agent) = tui.local.agent() else {
+        return;
+    };
+    let route = tui.route();
+    let Route::Session { id } = &*route else {
+        if matches!(*route, Route::Home)
+            && let Some(configured) = agent.model
+            && configured.id == "default"
+        {
+            restore_home(tui, transport, &configured.provider_id.0, missing);
         }
-    })
+        return;
+    };
+    let Some(selected) = tui.local.selection() else {
+        return;
+    };
+    if let Some(model) = transport.composer_model(
+        id.as_str(),
+        &selected.model.provider_id,
+        agent.id.as_str(),
+        &selected.model.model_id,
+    ) {
+        let mut next = selected.model;
+        next.model_id = model;
+        if tui.local.model_info(&next).is_some() {
+            tui.local.set(&next, false);
+        }
+    }
+    let Some(selected) = tui.local.selection() else {
+        return;
+    };
+    let variant = transport.draft_variant(
+        id.as_str(),
+        &selected.model.provider_id,
+        &selected.model.model_id,
+        agent.id.as_str(),
+        &tui.local.variants(),
+        selected.variant.as_deref(),
+    );
+    if selected.variant != variant {
+        tui.local.set_variant(variant.as_deref());
+    }
+}
+
+fn restore_home(
+    tui: &Tui,
+    source: &SwitchboardTransport,
+    provider: &str,
+    missing: &std::cell::RefCell<Option<String>>,
+) {
+    let (model, effort) = source.home_choice(provider).unwrap_or_default();
+    if apply_home_choice(tui, provider, model, effort) {
+        if source.home_offers_agent(&tui.local.agent().map(|a| a.id.0).unwrap_or_default())
+            == Some(true)
+            && missing.borrow().as_deref() != Some(provider)
+        {
+            missing.replace(Some(provider.into()));
+            tui.toasts
+                .error("That choice isn't offered now, so the agent will choose.");
+        }
+    } else {
+        missing.take();
+    }
+}
+
+// Returns whether a choice is unavailable in the displayed list.
+pub(super) fn apply_home_choice(
+    tui: &Tui,
+    provider: &str,
+    model: Option<String>,
+    effort: Option<String>,
+) -> bool {
+    use opencode_local::model_pref::Model;
+    let mut desired = Model::new(provider, model.as_deref().unwrap_or("default"));
+    let unavailable = tui.local.model_info(&desired).is_none();
+    if unavailable {
+        desired.model_id = "default".into();
+        if tui.local.model_info(&desired).is_none() {
+            return false;
+        }
+    }
+    if tui.local.current().as_ref() != Some(&desired) {
+        tui.local.set(&desired, false);
+    }
+    let offered = tui.local.variants();
+    let effort = effort.as_deref().filter(|e| *e != "default");
+    let applicable = effort.filter(|v| !unavailable && offered.iter().any(|item| item == v));
+    if tui.local.variant().as_deref() != applicable {
+        tui.local.set_variant(applicable);
+    }
+    unavailable || applicable != effort
 }

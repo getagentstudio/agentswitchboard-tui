@@ -113,7 +113,7 @@ fn guard_program(ui: &Tui, hold: &Hold) {
 
 struct ShownChoice {
     agent: String,
-    selection: Option<opencode_tui::local::Selection>,
+    provider: String,
 }
 
 impl ShownChoice {
@@ -129,18 +129,12 @@ impl ShownChoice {
         }
         Some(Self {
             agent: agent.id.to_string(),
-            selection: ui.local.selection().filter(|current| {
-                ui.local.models(|models| {
-                    models.iter().any(|m| {
-                        m.provider_id.as_str() == current.model.provider_id && m.id == "default"
-                    })
-                })
-            }),
+            provider: agent.model?.provider_id.0,
         })
     }
 
     fn restore(&self, ui: &Tui, source: &SwitchboardTransport) -> Result<(), String> {
-        if source.home_offers_agent(&self.agent) != Some(true)
+        if source.home_offers_agent(&self.agent) == Some(false)
             || !ui
                 .local
                 .agents()
@@ -155,20 +149,10 @@ impl ShownChoice {
         if ui.local.agent().is_none_or(|a| a.id.as_str() != self.agent) {
             ui.local.set_agent(&self.agent);
         }
-        if let Some(selected) = &self.selection {
-            if ui.local.model_info(&selected.model).is_none() {
-                return Err("That model isn't available now. Choose again.".into());
-            }
-            if ui.local.current().as_ref() != Some(&selected.model) {
-                ui.local.set(&selected.model, false);
-            }
-            if ui.local.selection().as_ref() != Some(selected) {
-                ui.local.set_variant(selected.variant.as_deref());
-                if ui.local.selection().as_ref() != Some(selected) {
-                    return Err("That effort isn't available now. Choose again.".into());
-                }
-            }
-        }
+        // A list can remove or restore the model between Enter and submit.
+        // Resolve intent against the joined list, never replay a fallback.
+        let (model, effort) = source.home_choice(&self.provider).unwrap_or_default();
+        crate::selection_recovery::apply_home_choice(ui, &self.provider, model, effort);
         Ok(())
     }
 }
@@ -260,6 +244,7 @@ fn read_choices(
     if let Some(folder) = source.start_folder() {
         at.directory = folder;
     }
+    let replaced = source.watch_home_list();
     let reads = source
         .home_is_current()
         .then(|| SwitchboardTransport::read_home_choices(&ui.data, &at));
@@ -305,6 +290,9 @@ fn read_choices(
                 } else if text.is_none() {
                     HomeEnd::Refused(READ_FAILED.into())
                 } else if let Some((complete, deadline)) = answer {
+                    if replaced(&source) && source.home_is_current() {
+                        return read_choices(&ui, &source, &hold, pending, deadline);
+                    }
                     if !complete || source.catalog_notice().is_some() {
                         let reason = source
                             .catalog_notice()
@@ -504,24 +492,6 @@ pub(super) fn install(
                     enter(&ui, &transport, &hold);
                 }
             }));
-    let window = tui.weak();
-    commands = commands.command(crate::host_commands::replace(
-        tui,
-        Command::new("model.list", move |_| {
-            let Some(ui) = window
-                .upgrade()
-                .filter(|ui| matches!(&*ui.route(), Route::Home))
-            else {
-                return false;
-            };
-            if let Some(model) = ui.local.agent().and_then(|agent| agent.model) {
-                opencode_tui::dialogs::model::show(&ui.local, Some(model.provider_id.0));
-            } else {
-                ui.toasts.error("The agent is not known yet.");
-            }
-            true
-        }),
-    ));
     // Preserve the host's bindings and metadata. A keyboard or named cycle
     // is an explicit choice even when it doesn't open a dialog.
     for name in ["agent.cycle", "agent.cycle.reverse"] {

@@ -17,6 +17,44 @@ fn peer(order: Order) -> TabCalls {
 }
 
 #[test]
+fn pending_list_does_not_consume_the_agent_switch() {
+    shell_at(peer(Order::Explicit), Route::Home, |ui, source, _, _| {
+        let window = ui.weak();
+        let mut picked = false;
+        ui.app.on_headless_frame(move |cx, frame| {
+            let ui = window.upgrade().unwrap();
+            if !picked && ui.dialogs.is_open() {
+                cx.app().defer(move |_| ui.dialogs.clear());
+            } else if !picked
+                && ui.local.catalog_ready()
+                && source.start_folder().is_some()
+                && ui.local.models(|rows| rows.iter().any(|m| m.id == "opus"))
+            {
+                picked = true;
+                let source = source.clone();
+                cx.app().defer(move |_| {
+                    ui.local.set_agent("Claude · Code");
+                    let mut model = ui.local.current().unwrap();
+                    model.model_id = "opus".into();
+                    ui.local.toggle_favorite(&model);
+                    ui.keymap.dispatch("model.cycle_favorite", None);
+                    ui.keymap.dispatch("variant.cycle", None);
+                    ui.keymap.dispatch("variant.cycle", None);
+                    source.retry_home_catalog();
+                    assert_eq!(source.home_offers_agent("Claude · Plan"), None);
+                    ui.local.set_agent("Claude · Plan");
+                    assert_eq!(ui.local.current().unwrap().model_id, "opus");
+                    assert_eq!(ui.local.variant().as_deref(), Some("high"));
+                });
+            } else if picked && frame.text().contains("Claude · Plan") {
+                assert!(frame.text().contains("Opus"), "{}", frame.text());
+                cx.quit();
+            }
+        });
+    });
+}
+
+#[test]
 fn model_dialog_only_lists_the_active_program() {
     shell_at(peer(Order::Mismatch), Route::Home, |ui, _, _, _| {
         let window = ui.weak();
@@ -271,8 +309,10 @@ pub(super) fn choose_model(ui: &opencode_tui::Tui, order: Order) {
         let mut choice = ui.local.current().unwrap();
         choice.model_id = "opus".into();
         ui.local.set_agent("Claude · Code");
-        ui.local.set(&choice, false);
-        ui.local.set_variant(Some("high"));
+        ui.local.toggle_favorite(&choice);
+        ui.keymap.dispatch("model.cycle_favorite", None);
+        ui.keymap.dispatch("variant.cycle", None);
+        ui.keymap.dispatch("variant.cycle", None);
         ui.local.set_agent("Claude · Plan");
         let now = ui.local.selection().unwrap();
         assert_eq!(now.model.model_id, "opus");
@@ -383,7 +423,8 @@ fn program_history(turns: usize, count: usize, expected: &'static str, remount: 
                             }
                             let mut model = ui.local.current().unwrap();
                             model.model_id = "opus".into();
-                            ui.local.set(&model, false);
+                            ui.local.toggle_favorite(&model);
+                            ui.keymap.dispatch("model.cycle_favorite", None);
                             if remount {
                                 assert_eq!(ui.local.current().unwrap().model_id, "opus");
                                 crate::shell_assembly::home_location(&ui, &transport);
@@ -400,7 +441,8 @@ fn program_history(turns: usize, count: usize, expected: &'static str, remount: 
                                     let mut model = ui.local.current().unwrap();
                                     assert_eq!(model.provider_id, "antigravity");
                                     model.model_id = "gemini".into();
-                                    ui.local.set(&model, false);
+                                    ui.local.toggle_favorite(&model);
+                                    ui.keymap.dispatch("model.cycle_favorite", None);
                                 }
                             });
                         } else {
@@ -496,3 +538,6 @@ fn carry_case(missing: bool) {
         },
     );
 }
+
+#[path = "home_choice_test.rs"]
+mod home_choice;

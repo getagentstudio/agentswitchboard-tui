@@ -25,27 +25,94 @@ struct Selection {
     model: adapter_api::generated::ModelRef,
 }
 impl SwitchboardTransport {
+    /// Compare the list behind all three host reads with the one still
+    /// serving Home when their completion reaches the UI thread.
+    pub fn watch_home_list(&self) -> impl Fn(&Self) -> bool + use<> {
+        let started = self
+            .lock()
+            .selection
+            .home
+            .as_ref()
+            .map(|c| c.result.clone());
+        move |source| {
+            let screen = source.lock();
+            started.as_ref().is_some_and(|prior| {
+                screen
+                    .selection
+                    .home
+                    .as_ref()
+                    .is_none_or(|now| !std::sync::Arc::ptr_eq(prior, &now.result))
+            })
+        }
+    }
+    pub fn pick_model(&self, session: Option<&str>, program: &str, model: &str) {
+        let mut screen = self.lock();
+        if let Some(id) = session {
+            if screen
+                .focused
+                .as_ref()
+                .is_some_and(|t| t.session_id == screen.selection.resolve(id))
+            {
+                screen.selection.model.pick(model);
+            }
+        } else {
+            screen
+                .selection
+                .home_choices
+                .entry(program.into())
+                .or_default()
+                .model = Some(model.into());
+        }
+    }
+
+    pub fn pick_effort(&self, session: Option<&str>, program: &str, effort: Option<&str>) {
+        let mut screen = self.lock();
+        let effort = effort.unwrap_or("default");
+        if let Some(id) = session {
+            if screen
+                .focused
+                .as_ref()
+                .is_some_and(|t| t.session_id == screen.selection.resolve(id))
+            {
+                screen.selection.effort.pick(effort);
+            }
+        } else {
+            screen
+                .selection
+                .home_choices
+                .entry(program.into())
+                .or_default()
+                .effort = Some(effort.into());
+        }
+    }
+
+    pub fn home_choice(&self, program: &str) -> Option<(Option<String>, Option<String>)> {
+        let screen = self.lock();
+        let choice = screen.selection.home_choices.get(program)?;
+        Some((choice.model.clone(), choice.effort.clone()))
+    }
     /// Reconcile the local model with the latest report before applying effort.
     pub fn composer_model(
         &self,
         id: &str,
         provider: &str,
-        agent: &str,
+        _agent: &str,
         model: &str,
     ) -> Option<String> {
-        let mut screen = self.lock();
+        let screen = self.lock();
         let target = screen.focused.clone()?;
-        let selection = &mut screen.selection;
+        let selection = &screen.selection;
         if selection.resolve(id) != target.session_id {
             return None;
         }
         let (_, caps) = selection.current.as_ref().filter(|(t, _)| t == &target)?;
         let current = caps.current.model.as_deref();
-        if provider != program(caps.agent_program).0 || !caps.models.iter().any(|m| m.id == model) {
+        if provider != program(caps.agent_program).0 {
             return None;
         }
-        let show = selection.model.observe(agent, model, current);
-        (show != model && caps.models.iter().any(|m| m.id == show)).then_some(show)
+        let available = |id: &str| caps.models.iter().any(|m| m.id == id);
+        let show = selection.model.display(current, available)?;
+        (show != model && available(show)).then(|| show.to_owned())
     }
 
     /// Return the variant to show. Ignore notifications from any other
@@ -55,14 +122,14 @@ impl SwitchboardTransport {
         id: &str,
         provider: &str,
         model: &str,
-        agent: &str,
+        _agent: &str,
         offered: &[String],
         variant: Option<&str>,
     ) -> Option<String> {
-        let mut screen = self.lock();
+        let screen = self.lock();
         let real = screen.selection.resolve(id);
         let focused = screen.focused.clone();
-        let selection = &mut screen.selection;
+        let selection = &screen.selection;
         let Some((_, caps)) = selection.current.as_ref().filter(|(target, caps)| {
             target.session_id == real
                 && Some(target) == focused.as_ref()
@@ -72,16 +139,11 @@ impl SwitchboardTransport {
                     .iter()
                     .any(|m| m.id == model && m.efforts == offered)
         }) else {
-            selection.effort.invalidate_display();
             return variant.map(str::to_owned);
         };
-        selection.effort.observe(
-            model,
-            agent,
-            offered,
-            caps.current.effort.as_deref(),
-            variant,
-        )
+        selection
+            .effort
+            .display(offered, caps.current.effort.as_deref())
     }
 
     async fn change_model_or_effort(
@@ -242,9 +304,6 @@ impl SwitchboardTransport {
             if model.is_none() && mode.is_none() && effort.is_none() {
                 return Ok(unchanged());
             }
-            // The next display may come from the settings reply even if
-            // the Router returns exactly the old catalog.
-            screen.selection.effort = Default::default();
             (target, caps, mode, model, effort)
         };
         let (_, name) = program(caps.agent_program);

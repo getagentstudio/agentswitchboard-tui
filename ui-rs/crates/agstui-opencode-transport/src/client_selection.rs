@@ -101,6 +101,7 @@ pub(crate) struct ClientSelection {
     pub slash_complete: bool,
     pub local_commands: std::collections::BTreeSet<String>,
     pub current: Option<(SessionRef, SessionCapabilities)>,
+    pub home_choices: std::collections::HashMap<String, crate::model_draft::HomeChoice>,
     pub model: crate::model_draft::ModelDraft,
     pub choices_read: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub effort: crate::effort_draft::EffortDraft,

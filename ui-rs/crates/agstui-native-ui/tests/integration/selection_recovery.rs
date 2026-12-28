@@ -84,15 +84,23 @@ fn open_window(choice: Choice, reopen: bool) {
                             let calls = Rc::new(Cell::new(0));
                             let count = calls.clone();
                             let _listener = tui.local.subscribe(move || count.set(count.get() + 1));
-                            tui.local.set_variant(Some("low"));
+                            tui.keymap.dispatch("variant.cycle", None);
                             assert_eq!(tui.local.variant().as_deref(), Some("low"));
-                            tui.local.set_variant(None);
+                            assert_eq!(calls.get(), 1);
+                            for next in ["medium", "high", "xhigh", "max"] {
+                                tui.keymap.dispatch("variant.cycle", None);
+                                assert_eq!(tui.local.variant().as_deref(), Some(next));
+                            }
+                            assert_eq!(calls.get(), 5);
+                            let before_default = calls.get();
+                            tui.keymap.dispatch("variant.cycle", None);
                             tui.local.set_variant(None);
                             assert_eq!(tui.local.variant(), None);
-                            assert_eq!(calls.get(), 3);
+                            assert_eq!(calls.get() - before_default, 2);
                             let mut model = tui.local.current().unwrap();
                             model.model_id = "opus-id".into();
-                            tui.local.set(&model, false);
+                            tui.local.toggle_favorite(&model);
+                            tui.keymap.dispatch("model.cycle_favorite", None);
                             assert_eq!(tui.local.current().unwrap(), model);
                             assert_eq!(tui.local.variant(), None);
                         });

@@ -135,6 +135,33 @@ fn install_form_exit(app: &App) -> Rc<std::cell::OnceCell<std::rc::Weak<Tui>>> {
     owner
 }
 
+// OpenCode's Open::choose clears the project dialog and then navigates
+// synchronously in the same deferred callback. Consume just that navigation.
+// An Escape has no new route and later location refreshes are display only.
+fn project_choice(tui: &Tui, source: Arc<SwitchboardTransport>) -> opentui::keymap::Disposer {
+    let window = tui.weak();
+    let opened = std::cell::Cell::new(false);
+    tui.keymap.keymap().on_state(move || {
+        let Some(ui) = window.upgrade() else { return };
+        if ui.dialogs.key().as_deref() == Some(opencode_tui::dialogs::open::KEY) {
+            opened.set(true);
+        } else if !ui.dialogs.is_open() && opened.replace(false) {
+            let before = ui.route();
+            let owner = window.clone();
+            let source = source.clone();
+            ui.app.defer(move |_| {
+                let Some(ui) = owner.upgrade() else { return };
+                if matches!(*ui.route(), Route::Home) && !Rc::ptr_eq(&before, &ui.route()) {
+                    let target = opencode_tui::features::location::home_target(&ui);
+                    if let Err(reason) = source.choose_project(&target.directory) {
+                        ui.toasts.error(reason);
+                    }
+                }
+            });
+        }
+    })
+}
+
 pub(super) fn refresh_home(tui: &Tui, home: &SwitchboardTransport) {
     if !tui.dialogs.is_open() && home.start_folder().is_some() {
         home_location(tui, home);
@@ -145,10 +172,6 @@ pub(super) fn refresh_home(tui: &Tui, home: &SwitchboardTransport) {
 pub(super) fn home_location(tui: &Tui, transport: &SwitchboardTransport) {
     if !matches!(&*tui.route(), Route::Home) {
         return;
-    }
-    let target = opencode_tui::features::location::home_target(tui);
-    if let Err(reason) = transport.observe_home(&target.directory) {
-        tui.toasts.error(reason);
     }
     if !transport.home_is_current() {
         return;
@@ -308,6 +331,7 @@ fn run_with_adapter(
         let _home_pickers =
             crate::catalog_loading::home_pickers(&tui, transport.clone(), handle.clone());
         let _effort = crate::selection_recovery::keep_effort(&tui, transport.clone());
+        let _project = project_choice(&tui, transport.clone());
         let _route = desktop_actions::watch_session_route(
             &tui,
             transport.clone(),

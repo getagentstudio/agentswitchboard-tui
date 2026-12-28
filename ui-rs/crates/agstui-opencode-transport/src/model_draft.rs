@@ -1,27 +1,26 @@
-//! Only a local model change in a stable mode is a picker action.
-//! OpenCode also changes the displayed model when it changes agents.
+//! A choice is an input. A catalog or footer refresh can only read it.
+
+#[derive(Default)]
+pub(crate) struct HomeChoice {
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct ModelDraft {
-    shown: Option<(String, String)>,
     picked: Option<String>,
 }
 impl ModelDraft {
-    pub fn observe(&mut self, agent: &str, model: &str, reported: Option<&str>) -> String {
-        if self
-            .shown
-            .as_ref()
-            .is_some_and(|(mode, last)| mode == agent && last != model)
-        {
-            if Some(model) == reported {
-                self.picked = None;
-            } else {
-                self.picked = Some(model.to_owned());
-            }
-        }
-        let display = self.picked.as_deref().or(reported).unwrap_or(model);
-        // A requested display can be absent from the local catalog until its next sync.
-        self.shown = Some((agent.into(), model.into()));
-        display.into()
+    pub(crate) fn pick(&mut self, model: &str) {
+        self.picked = Some(model.to_owned());
+    }
+
+    pub(crate) fn display<'a>(
+        &'a self,
+        reported: Option<&'a str>,
+        offered: impl Fn(&str) -> bool,
+    ) -> Option<&'a str> {
+        self.picked.as_deref().filter(|id| offered(id)).or(reported)
     }
 
     pub fn take_change(&mut self, requested: &str, current: Option<&str>) -> Option<String> {

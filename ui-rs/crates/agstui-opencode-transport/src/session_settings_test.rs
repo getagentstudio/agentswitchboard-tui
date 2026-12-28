@@ -31,6 +31,9 @@ async fn repeated_choices_cost_no_call_and_a_mode_and_effort_change_cost_one() {
         204
     );
     for variant in [None, Some("high")] {
+        if variant.is_some() {
+            t.pick_effort(Some("ses_demo"), "claude", variant);
+        }
         assert_eq!(
             t.draft_variant(
                 "ses_demo",
@@ -283,17 +286,7 @@ async fn an_unanswered_read_and_change_have_distinct_outcomes() {
             .unwrap_err(),
         "The Mac didn't answer. Try again."
     );
-    {
-        let mut screen = t.lock();
-        screen
-            .selection
-            .model
-            .observe("Claude · Code", "a", Some("a"));
-        screen
-            .selection
-            .model
-            .observe("Claude · Code", "b", Some("a"));
-    }
+    t.pick_model(Some("ses_demo"), "claude", "b");
     let model = json!({"model":{"providerID":"claude","id":"b"}});
     let response = send(&t, "session/ses_demo/model", Some(model)).await;
     assert_eq!(response.status, 400);

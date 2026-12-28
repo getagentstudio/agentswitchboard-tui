@@ -342,6 +342,10 @@ impl SwitchboardTransport {
         let mut screen = self.lock();
         if screen.focused.is_none() {
             if let Some(catalog) = screen.selection.home.as_mut() {
+                // Repeated picker gestures must join a read already serving Enter.
+                if catalog.result.get().is_none() {
+                    return;
+                }
                 // Renew the rows without changing the Mac the person saw.
                 catalog.result = Default::default();
             }

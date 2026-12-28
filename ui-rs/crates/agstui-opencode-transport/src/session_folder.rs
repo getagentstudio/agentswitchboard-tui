@@ -151,12 +151,8 @@ impl SwitchboardTransport {
         at
     }
 
-    pub fn observe_home(&self, directory: &str) -> Result<(), &'static str> {
-        let mut state = self.lock();
-        if state.selection.last_home_directory.as_deref() == Some(directory) {
-            return Ok(());
-        }
-        state.selection.last_home_directory = Some(directory.to_owned());
+    pub fn choose_project(&self, directory: &str) -> Result<(), &'static str> {
+        let state = self.lock();
         if directory.is_empty() || directory == UNREPORTED_FOLDER {
             return Ok(());
         }

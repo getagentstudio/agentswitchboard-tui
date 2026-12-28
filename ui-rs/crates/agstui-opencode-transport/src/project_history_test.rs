@@ -51,7 +51,7 @@ fn project_history_keeps_the_next_start_on_the_selected_folder() {
                             let mut pending =
                                 std::pin::pin!(send(&t, "session", Some(first_start())));
                             assert!(futures_util::poll!(&mut pending).is_pending());
-                            t.observe_home("/demo").unwrap();
+                            t.choose_project("/demo").unwrap();
                             gate.notify_one();
                             pending.await;
                             assert_eq!(
@@ -66,7 +66,7 @@ fn project_history_keeps_the_next_start_on_the_selected_folder() {
                             );
                             reach.mark("pending");
                         } else {
-                            t.observe_home("/demo").unwrap();
+                            t.choose_project("/demo").unwrap();
                             reach.mark("box");
                         }
                         expected = "/demo";
@@ -85,15 +85,15 @@ fn project_history_keeps_the_next_start_on_the_selected_folder() {
                                 .status,
                             200
                         );
-                        t.observe_home(&home.directory).unwrap();
+                        t.record_home(home.clone());
                         if action == 3 && home.directory != "/demo" {
-                            assert!(t.observe_home("/demo").is_err());
+                            assert!(t.choose_project("/demo").is_err());
                         }
                     }
                     2 => {
                         let inherited =
                             t.record_home(opencode_store::Location::new("/inherited".to_owned()));
-                        t.observe_home(&inherited.directory).unwrap();
+                        assert_eq!(inherited.directory, "/inherited");
                         reach.mark("inherited");
                     }
                     4 => {
@@ -104,7 +104,7 @@ fn project_history_keeps_the_next_start_on_the_selected_folder() {
                             *machine = if machine == "m" { "other" } else { "m" }.into();
                         }
                         if home.directory != "/demo" {
-                            assert!(t.observe_home("/demo").is_err());
+                            assert!(t.choose_project("/demo").is_err());
                         }
                         reach.mark("machine");
                     }
@@ -116,7 +116,7 @@ fn project_history_keeps_the_next_start_on_the_selected_folder() {
                         get(&t, "project").await;
                         gate.notify_one();
                         assert_eq!(delayed.await.status, 400);
-                        t.observe_home(&home.directory).unwrap();
+                        t.record_home(home.clone());
                         reach.mark("late");
                     }
                 }

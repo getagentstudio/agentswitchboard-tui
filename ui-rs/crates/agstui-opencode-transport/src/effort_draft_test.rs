@@ -77,12 +77,14 @@ async fn sequence(case: TestCase, reach: &mut ReachTracker, counts: &mut [usize;
                 };
                 if variant(choice) != shown {
                     picked = Some(choice);
+                    transport.pick_effort(Some("ses_demo"), "claude", variant(choice));
                 }
                 local = variant(choice);
             }
             3 | 4 => {
                 if step == 3 {
                     model = if model == "a" { "b" } else { "a" };
+                    transport.pick_model(Some("ses_demo"), "claude", model);
                 } else {
                     agent = if agent == "Claude · Code" {
                         "Claude · Plan"
