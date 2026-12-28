@@ -262,3 +262,40 @@ fn escape_and_ctrl_c_need_a_picker_close_between_them() {
         "{events:?}"
     );
 }
+
+#[test]
+fn refused_newest_shows_a_stable_row_and_f8_refreshes_without_changing_follow() {
+    shell(
+        TabCalls {
+            oversized_newest: true,
+            ..Default::default()
+        },
+        |ui, _, calls, _| {
+            let mut refreshed = false;
+            ui.app.on_headless_frame(move |cx, frame| {
+                let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
+                let mut calls = calls.lock().unwrap();
+                assert!(
+                    !screen.contains("Connection lost") && !screen.contains("Trying again"),
+                    "{screen}"
+                );
+                if !refreshed
+                    && screen.contains("The newest message is too large to show here.")
+                    && screen.contains("Ready")
+                    && screen.contains("F7 Review requests")
+                {
+                    assert_eq!(calls.pages.len(), 1);
+                    assert!(screen.contains("F8 Refresh"));
+                    calls.oversized_newest = false;
+                    refreshed = true;
+                    cx.app().defer(|cx| key(cx.app(), "f8"));
+                } else if refreshed && screen.contains("Transcript ses_one") {
+                    assert!(!screen.contains("too large"));
+                    assert_eq!(calls.observations.len(), 1);
+                    assert_eq!(calls.pages.len(), 2);
+                    cx.quit();
+                }
+            });
+        },
+    );
+}

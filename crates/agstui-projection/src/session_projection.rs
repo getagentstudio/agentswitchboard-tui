@@ -43,6 +43,8 @@ pub struct SessionProjection {
     unobserved_turn: Option<String>,
     needs_fresh_cut: bool,
     observation_lost: bool,
+    newest_too_large: bool,
+    snapshot_received: bool,
     revoked: bool,
 }
 
@@ -76,6 +78,8 @@ impl SessionProjection {
             unobserved_turn: None,
             needs_fresh_cut: false,
             observation_lost: false,
+            newest_too_large: false,
+            snapshot_received: false,
             revoked: false,
         };
         let (ticket, args) = projection.refresh_newest();
@@ -157,8 +161,16 @@ impl SessionProjection {
     pub fn observation_lost(&self) -> bool {
         self.observation_lost
     }
+    pub fn newest_too_large(&self) -> bool {
+        self.newest_too_large
+    }
     pub fn approvals_fenced(&self) -> bool {
-        self.revoked || self.needs_fresh_cut || self.as_of.is_none() || self.observation_lost
+        let context = if self.newest_too_large {
+            self.snapshot_received
+        } else {
+            self.as_of.is_some()
+        };
+        self.revoked || self.needs_fresh_cut || !context || self.observation_lost
     }
     pub fn revoked(&self) -> bool {
         self.revoked
@@ -302,6 +314,15 @@ impl SessionProjection {
                 limit_bytes,
                 ..
             } => {
+                if ticket.selector_kind == PageSelectorKind::Newest {
+                    // Refusal never repairs a gap in an older transcript.
+                    self.newest_too_large = true;
+                    self.older = OlderEdge::Exhausted;
+                    return Ok(WindowDelta::Notice(ProjectionNotice::MessageTooLarge {
+                        needed_bytes,
+                        limit_bytes,
+                    }));
+                }
                 if matches!(pending.read, PendingRead::Older { .. }) {
                     self.older = OlderEdge::BlockedTooLarge {
                         needed_bytes,
@@ -421,6 +442,7 @@ impl SessionProjection {
         self.pin_epoch = self.epoch;
         self.older = older;
         self.as_of = Some(page.as_of.clone());
+        self.newest_too_large = false;
         if let Some(reason) = resync {
             self.resync(reason);
         } else {
@@ -437,6 +459,7 @@ impl SessionProjection {
     }
 
     fn invalidate(&mut self) {
+        self.snapshot_received = false;
         self.running_turn_id = None;
         self.waiting_prompts.clear();
         self.unreadable_waiting = None;
@@ -474,6 +497,7 @@ impl SessionProjection {
             }
             SessionObservation::SnapshotEnd(cursor) => {
                 self.observation_lost = false;
+                self.snapshot_received = true;
                 self.cursor = Some(cursor);
                 ObservationDelta::SnapshotEnded { cursor }
             }

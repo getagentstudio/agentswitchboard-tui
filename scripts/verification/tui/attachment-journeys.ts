@@ -68,6 +68,7 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
         screen.send("C-x","n");
         await screen.gone("home","Message #20");
         await screen.visible("start-ready",title,"on another Mac");
+        await screen.settle("home-location-settled");
         adopted(!screen.flat().includes("/workspace/demo on another Mac"),"Home repeats the folder");
       }
       await cases.check(id, async (): Promise<void> => {
@@ -101,7 +102,9 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
             if (state === "file-pdf-refused") file("paper.pdf", Buffer.from("%PDF-1.4\n%%EOF\n"));
             else file(state === "file-type" ? "sample.avif" : "sample.png", png);
           }
-          const refusal = await screen.visible("refused-paste", "describe", ...reasons);
+          await screen.visible("refused-paste", "describe", ...reasons);
+          const refusal = await screen.settle("paste-refusal-settled");
+          adopted(refusal.includes("describe"), "refusal lost the draft");
           adopted(!/\[(PDF|Image) 1\]|paper\.pdf/.test(refusal), "refusal changed the draft");
           await rig.capture(screen, state, true);
           screen.send("Enter");
@@ -141,6 +144,7 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
             await rig.logged("retry in the same session",retry,/tool=session_capabilities/);
             await screen.visible("refusal-again","Not sent",...reasons,"describe",...chips,"on another Mac");
           }
+          await screen.settle("upload-refusal-settled");
           adopted(!calls().includes("session_command_submit"),"refused upload sent a prompt");
           if (state !== "file-cut") adopted(!calls().includes("session_attachment_begin"),"preflight sent a file");
         } else if (state === "file-escape" || state === "file-ctrl-c") {
@@ -149,6 +153,7 @@ function scenario(state: string, caption: string, grid: AdoptedTuiGrid): Scenari
           screen.send(state === "file-escape" ? "Escape" : "C-c");
           await rig.logged("cancel",offset,/session_attachment_cancel/);
           await screen.visible("cancelled","Cancelled","Upload cancelled","describe",...chips);
+          await screen.settle("upload-cancellation-settled");
           adopted(!calls().includes("session_command_submit"),"cancelled upload sent a prompt");
         } else {
           await rig.logged("sent",offset,queued ? /action=queuePrompt/ : /action=autoPrompt/);

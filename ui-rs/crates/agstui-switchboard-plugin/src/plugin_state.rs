@@ -72,6 +72,7 @@ pub struct ActiveSession {
     pub turn_unresolved: bool,
     pub running_turn_id: Option<String>,
     pub newer_trimmed: bool,
+    pub newest_too_large: bool,
 }
 
 #[derive(Clone)]
@@ -181,6 +182,7 @@ impl ScreenSnapshot {
                 turn_unresolved: false,
                 running_turn_id: None,
                 newer_trimmed: false,
+                newest_too_large: false,
             });
         Self {
             background: Default::default(),
@@ -203,7 +205,10 @@ impl ScreenSnapshot {
         if projection.revoked() {
             self.active = None;
         } else if let Some(active) = &mut self.active {
-            if !projection.needs_fresh_cut() && projection.as_of().is_some() {
+            if !projection.needs_fresh_cut()
+                && (projection.as_of().is_some()
+                    || projection.newest_too_large() && !projection.approvals_fenced())
+            {
                 active.running_turn_id = projection.running_turn_id().map(str::to_owned);
                 active.unreadable_waiting = projection.unreadable_waiting;
                 active.waiting_prompts = projection.waiting_prompts().to_vec();
@@ -216,6 +221,7 @@ impl ScreenSnapshot {
             }
             active.turn_unresolved = projection.turn_unresolved();
             active.approvals_fenced = projection.approvals_fenced();
+            active.newest_too_large = projection.newest_too_large();
             active.newer_trimmed = projection.newer_trimmed();
         }
     }

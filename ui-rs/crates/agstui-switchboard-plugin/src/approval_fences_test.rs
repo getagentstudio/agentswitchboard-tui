@@ -392,3 +392,47 @@ fn f7_names_the_last_answer_not_the_first_unanswered_generation() {
         assert_eq!(generation, seen);
     }
 }
+
+#[test]
+fn refused_newest_uses_the_live_baseline_for_turn_controls() {
+    let mut p = projection(false);
+    let ticket = p.in_flight().unwrap().clone();
+    p.publish(
+        ticket,
+        ReadPageReply::MessageTooLarge {
+            target: active().target,
+            needed_bytes: 555555,
+            limit_bytes: 409600,
+        },
+    )
+    .unwrap();
+    let mut screen = ScreenSnapshot {
+        active: Some(active()),
+        ..Default::default()
+    };
+    let cursor = Cursor {
+        epoch: 9,
+        sequence: 1,
+    };
+    p.apply_observation(
+        1,
+        SessionObservation::History {
+            cursor,
+            record: OrderedRecord {
+                sequence: 1,
+                event: TranscriptEvent::TurnBaseline {
+                    open_turn_id: Some("turn".into()),
+                },
+            },
+        },
+    )
+    .unwrap();
+    screen.apply_projection(&p);
+    assert!(screen.active.as_ref().unwrap().approvals_fenced);
+    p.apply_observation(1, SessionObservation::SnapshotEnd(cursor))
+        .unwrap();
+    screen.apply_projection(&p);
+    let shown = screen.active.unwrap();
+    assert!(shown.newest_too_large && !shown.approvals_fenced);
+    assert_eq!(shown.running_turn_id.as_deref(), Some("turn"));
+}

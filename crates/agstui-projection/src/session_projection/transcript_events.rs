@@ -69,6 +69,11 @@ impl SessionProjection {
             | TranscriptEvent::ItemStarted { .. }
             | TranscriptEvent::ItemCompleted { .. }
             | TranscriptEvent::ItemUpdated { .. } => return Ok(ObservationDelta::Ignored),
+            TranscriptEvent::SessionItem { .. }
+                if self.newest_too_large && self.pending.is_none() =>
+            {
+                return Ok(ObservationDelta::Ignored);
+            }
             TranscriptEvent::SessionItem { item } => {
                 if let Some(live) = self.pending.as_mut().and_then(PendingPage::fresh_live) {
                     live.push(DecodedItem::decode(&item)?, self.limits);

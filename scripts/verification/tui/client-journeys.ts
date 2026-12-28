@@ -188,6 +188,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
           else await submit(text);
           if (state === "start-refused") {
             await screen.visible("refused","Only an owner",text);
+            await screen.settle("start-refusal-settled");
             adopted(!rig.gatewayLog().slice(offset).includes("action=autoPrompt"),"a refused start sent a prompt");
           } else {
             if (state === "start-retry") {
@@ -229,6 +230,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
             await screen.type("/echo");
             screen.send("Enter");
             await screen.visible("unknown", "No command or skill called /echo.", "/echo");
+            await screen.settle("unknown-command-settled");
             adopted(!rig.gatewayLog().slice(offset).includes("action=autoPrompt"), "an unknown slash command was sent");
             screen.send("BSpace","BSpace","BSpace","BSpace","BSpace");
             await screen.type("/code-review");
@@ -273,6 +275,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
             return;
           }
           await screen.visible("declined","Not changed","no longer offers","client choice","Claude · Code");
+          await screen.settle("choice-refusal-settled");
           adopted(!rig.gatewayLog().slice(offset).includes("action=autoPrompt"),"prompt sent after refusal");
         }
         const running = state === "start-first" || state === "start-retry";

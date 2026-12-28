@@ -36,6 +36,7 @@ fn queued_session(paused: Option<QueuePauseReason>) -> ActiveSession {
         turn_unresolved: false,
         running_turn_id: None,
         newer_trimmed: false,
+        newest_too_large: false,
         queue_paused: paused,
         catalog_notice: None,
         relay_closed: false,

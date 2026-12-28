@@ -45,6 +45,7 @@ pub struct Backend {
     pub newest_order: AtomicUsize,
     pub expire_pin: AtomicBool,
     pub page_unavailable: AtomicBool,
+    pub oversized_newest: AtomicBool,
     pub capability_ending: Option<&'static str>,
     pub page_calls: AtomicUsize,
     pub first_approval_release: Option<tokio::sync::Notify>,
@@ -183,6 +184,13 @@ impl GatewayBackendPort for Backend {
                 && args.target.session_id == "ses_demo"
             {
                 return Ok(pages.read(args).await);
+            }
+            if self.oversized_newest.load(Ordering::SeqCst) {
+                return Ok(ReadPageReply::MessageTooLarge {
+                    target: args.target,
+                    needed_bytes: 550000,
+                    limit_bytes: args.max_bytes,
+                });
             }
             if self.page_unavailable.load(Ordering::SeqCst) {
                 return Err(BackendError::Transport {

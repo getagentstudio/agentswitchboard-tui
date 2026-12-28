@@ -447,3 +447,61 @@ mod cut_tests;
 
 #[path = "scripted_approvals_test.rs"]
 mod approval_tests;
+
+#[tokio::test]
+async fn refused_newest_does_not_end_the_cut_or_hide_a_later_small_item() {
+    let source = FixtureSessionSource::oversized_item().unwrap();
+    let newest = || SourcePageRequest {
+        max_bytes: 400 * 1024,
+        ..page_request(SourcePageSelector::Newest, 60)
+    };
+    assert!(matches!(
+        source
+            .read_page(newest(), CancellationToken::new())
+            .await
+            .unwrap(),
+        SourcePageOutcome::ItemTooLarge { .. }
+    ));
+    let mut stream = source
+        .observe(
+            ObserveArguments {
+                target: fixture_target(),
+                timeout_seconds: 60,
+                max_events: 100,
+                max_bytes: 1024 * 1024,
+                after_sequence: None,
+                epoch: None,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        stream.next().await,
+        Some(SessionObservation::History {
+            record: OrderedRecord {
+                event: TranscriptEvent::TurnBaseline { .. },
+                ..
+            },
+            ..
+        })
+    ));
+    assert!(matches!(
+        stream.next().await,
+        Some(SessionObservation::SnapshotEnd(_))
+    ));
+    source.append_notice("later message".into()).unwrap();
+    assert!(
+        matches!(stream.next().await,Some(SessionObservation::Live{record:OrderedRecord{event:TranscriptEvent::SessionItem{item},..},..}) if item.as_str().contains("later message"))
+    );
+    let SourcePageOutcome::Page(page) = source
+        .read_page(newest(), CancellationToken::new())
+        .await
+        .unwrap()
+    else {
+        panic!("the smaller newest item must fit")
+    };
+    assert_eq!(page.items.len(), 1);
+    assert!(page.items[0].as_str().contains("later message"));
+    assert!(matches!(page.older, PageEdge::More { .. }));
+}

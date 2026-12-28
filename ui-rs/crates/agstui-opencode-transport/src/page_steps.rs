@@ -114,6 +114,11 @@ impl PageJob {
         }
         let whole = matches!(a.projection.older(), OlderEdge::Exhausted);
         match &self.goal {
+            PageGoal::Newest if a.projection.newest_too_large() => {
+                return Ok(PageStep::Ready(a.unavailable_page(
+                    "The newest message is too large to show here.",
+                )));
+            }
             PageGoal::Newest => {
                 let rows = a.rows(|_, _| true);
                 return Ok(PageStep::Ready(a.page_response(rows, None)));
@@ -264,6 +269,17 @@ impl Attachment {
                 Ok(())
             }
             WindowDelta::IgnoredStale => Err(PageRefusal::Superseded),
+            WindowDelta::Notice(ProjectionNotice::MessageTooLarge { .. })
+                if ticket.selector_kind == PageSelectorKind::Newest =>
+            {
+                self.cursors.clear();
+                self.forget_first_page();
+                self.replace_history = self.live_during_page;
+                if fenced && !self.projection.approvals_fenced() {
+                    self.queue_approval_refresh();
+                }
+                Ok(())
+            }
             WindowDelta::Notice(notice) => {
                 if matches!(notice, ProjectionNotice::StartAgain { .. }) {
                     self.cursors.clear();

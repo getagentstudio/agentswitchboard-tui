@@ -180,7 +180,9 @@ impl<'a> Controls<'a> {
             RESTORE => self.restore.is_some(),
             CHECK => self.active.commands.iter().any(|c| pollable(&c.lifecycle)),
             LATEST => self.active.newer_trimmed,
-            RECONNECT => self.reconnect && !self.active.relay_closed,
+            RECONNECT => {
+                (self.reconnect || self.active.newest_too_large) && !self.active.relay_closed
+            }
             _ => false,
         }
     }
@@ -232,7 +234,13 @@ impl<'a> Controls<'a> {
         }
         for (name, title) in COMMANDS {
             if self.enabled(name) {
-                let title = if name == RECONNECT {
+                let title = if name == RECONNECT
+                    && self.active.newest_too_large
+                    && self.active.lost_at_ms.is_none()
+                    && !self.reconnect
+                {
+                    "F8 Refresh"
+                } else if name == RECONNECT {
                     "F8 Refresh · Reconnect"
                 } else {
                     title
@@ -304,6 +312,11 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
             _ => return Handled::Pass,
         },
         LATEST => state.send(PluginAction::JumpLatest(active.target)),
+        RECONNECT
+            if active.newest_too_large && active.lost_at_ms.is_none() && !controls.reconnect =>
+        {
+            state.send(PluginAction::JumpLatest(active.target))
+        }
         RECONNECT => state.send(PluginAction::Reconnect(active.target)),
         _ => return Handled::Pass,
     }

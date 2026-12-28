@@ -318,3 +318,41 @@ fn approval_fences_distinguish_finite_replay_from_revocation_and_discontinuity()
         assert!(!p.observation_lost());
     }
 }
+
+#[test]
+fn refused_newest_needs_an_observed_cut_and_never_mints_a_page_position() {
+    let refusal = || ReadPageReply::MessageTooLarge {
+        target: target(),
+        needed_bytes: 555555,
+        limit_bytes: 409600,
+    };
+    for snapshot_first in [true, false] {
+        let (mut projection, ticket, _) =
+            SessionProjection::open(target(), 1, Default::default()).unwrap();
+        let snapshot = || SessionObservation::SnapshotEnd(cursor());
+        if snapshot_first {
+            projection.apply_observation(1, snapshot()).unwrap();
+        }
+        projection.publish(ticket, refusal()).unwrap();
+        assert!(projection.newest_too_large());
+        assert_eq!(projection.approvals_fenced(), !snapshot_first);
+        assert!(projection.as_of().is_none() && projection.request_older().is_none());
+        if !snapshot_first {
+            projection.apply_observation(1, snapshot()).unwrap();
+        }
+        assert!(!projection.approvals_fenced());
+        projection
+            .apply_observation(1, SessionObservation::Ended(EndReason::Lost))
+            .unwrap();
+        assert!(projection.observation_lost() && projection.approvals_fenced());
+        let (again, _) = projection.refresh_newest();
+        projection.publish(again, refusal()).unwrap();
+        assert!(projection.approvals_fenced());
+        projection
+            .apply_observation(1, SessionObservation::Ended(EndReason::NotAdmitted))
+            .unwrap();
+        assert!(
+            projection.revoked() && projection.approvals_fenced() && !projection.newest_too_large()
+        );
+    }
+}

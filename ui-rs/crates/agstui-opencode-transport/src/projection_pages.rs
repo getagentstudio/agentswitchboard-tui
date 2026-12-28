@@ -297,6 +297,7 @@ impl PageJob {
                     return Ok(response);
                 }
             };
+            let was_blocked = a.projection.newest_too_large();
             let was_trimmed = a.projection.newer_trimmed();
             let needed_fresh_cut = a.projection.needs_fresh_cut();
             let next = if let Some(reason) = retired_pin(&pending.ticket, &reply) {
@@ -317,6 +318,7 @@ impl PageJob {
                     Err(refused) => Err(refused.response()),
                 }
             };
+            let blocked_changed = was_blocked || a.projection.newest_too_large();
             let newer_trimmed = a.projection.newer_trimmed();
             let restart_follow = needed_fresh_cut && !a.projection.needs_fresh_cut();
             if can_follow
@@ -328,7 +330,7 @@ impl PageJob {
             }
             let named = transport.name_from_history(&mut state);
             drop(state);
-            if named || restart_follow || was_trimmed != newer_trimmed {
+            if named || blocked_changed || restart_follow || was_trimmed != newer_trimmed {
                 transport.notify_change();
             }
             step = next?;

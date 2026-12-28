@@ -31,6 +31,7 @@ pub(crate) struct Attachment {
     pub jump_published: bool,
     pub fork_row: Option<Value>,
     pub replace_history: bool,
+    pub live_during_page: bool,
     pub started_live_messages: std::collections::HashSet<String>,
     pub unavailable_reason: Option<String>,
     /// When this attachment opened: the time shown for saved rows that report none.
@@ -75,6 +76,7 @@ impl Attachment {
             jump_published: false,
             fork_row: None,
             replace_history: false,
+            live_during_page: false,
             started_live_messages: Default::default(),
             unavailable_reason: None,
             opened_at_ms,
@@ -123,6 +125,7 @@ impl Attachment {
         read: (PageTicket, ReadPageArguments),
         purpose: PagePurpose,
     ) -> PageRequest {
+        self.live_during_page = false;
         let (request, on_its_way) = PageRequest::new(read, purpose);
         self.page_on_its_way = Some(on_its_way);
         request

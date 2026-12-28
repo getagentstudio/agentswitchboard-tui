@@ -40,7 +40,18 @@ impl FixtureState {
         }
         let mut items = items_as_of(&self.retained, self.cursor.sequence);
         items.retain(|item| request.after_sequence.is_none_or(|cut| item.revision > cut));
-        let keep = items.len().min(OBSERVE_HISTORY_LIMIT);
+        // A synthetic over-limit item can exercise page refusal but cannot be
+        // encoded on the follow. Send the contiguous suffix that fits, then
+        // the real turn baseline and cut. Never truncate a history item.
+        let keep = items
+            .iter()
+            .rev()
+            .take(OBSERVE_HISTORY_LIMIT)
+            .take_while(|saved| {
+                saved.item.byte_len()
+                    < agentstudio_gateway_contract::local_gateway_wire::MAX_ITEM_FRAME_BYTES
+            })
+            .count();
         let mut result = Vec::with_capacity(keep + 3);
         let mut cursor = self.cursor;
         // Item place and revision may differ. Number this observation in

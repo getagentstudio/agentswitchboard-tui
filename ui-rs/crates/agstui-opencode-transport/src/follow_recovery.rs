@@ -105,9 +105,14 @@ impl SwitchboardTransport {
             .attachment
             .as_mut()
             .filter(|a| {
-                a.target == *target && !a.projection.revoked() && a.projection.as_of().is_some()
+                a.target == *target
+                    && !a.projection.revoked()
+                    && (a.projection.as_of().is_some() || a.projection.newest_too_large())
             })
             .ok_or("no current page")?;
+        if a.projection.newest_too_large() {
+            return Ok(());
+        }
         use agentstudio_gateway_contract::session_read_wire::SessionPosition as Position;
         let same = match (previous.as_ref(), a.projection.as_of()) {
             (
@@ -156,7 +161,7 @@ impl SwitchboardTransport {
         if !std::mem::take(&mut a.replace_history) {
             return false;
         }
-        a.jump_published = true;
+        a.jump_published = !a.projection.newest_too_large();
         true
     }
 }

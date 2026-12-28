@@ -293,6 +293,16 @@ impl SwitchboardTransport {
         }
         let settings_hint = matches!(&observation,Event::Live{record,..} if matches!(&record.event,TranscriptEvent::SessionItem{item}
             if serde_json::from_str::<ItemAddress>(item.as_str()).is_ok_and(|address|address.body.kind=="session" && address.body.body.is_some_and(|body|body.kind=="settingChange"))));
+        let changed_message = matches!(&observation,Event::Live{record,..} if matches!(record.event,TranscriptEvent::SessionItem{..}));
+        if changed_message && a.projection.in_flight().is_some() {
+            a.live_during_page = true;
+        }
+        let refresh_refused = changed_message
+            && a.projection.newest_too_large()
+            && a.projection.in_flight().is_none();
+        if refresh_refused {
+            a.replace_history = true;
+        }
         let first_page_change = a.change_first_page(&observation);
         let was_stale = a.projection.needs_fresh_cut();
         let fallback_ms = a.opened_at_ms;
@@ -551,7 +561,7 @@ impl SwitchboardTransport {
                 owner.read_choices(target, false, gate).await;
             });
         }
-        if controls_changed || named {
+        if controls_changed || named || refresh_refused {
             self.notify_change();
         }
         Ok(())
@@ -561,3 +571,7 @@ impl SwitchboardTransport {
 #[cfg(test)]
 #[path = "observation_retry_test.rs"]
 mod retry_tests;
+
+#[cfg(test)]
+#[path = "refused_page_test.rs"]
+mod refused_page_tests;

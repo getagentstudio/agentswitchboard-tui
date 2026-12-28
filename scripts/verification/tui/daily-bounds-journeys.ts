@@ -59,6 +59,7 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
       const screen = await rig.openScreen("ui", grid);
       await screen.pickSession(primaryTitle);
       await screen.visible("waiting", "F7 Review requests");
+      await screen.settle("waiting-settled");
       const outside = screen.flat();
       const beforeReading = rig.gatewayLog().length;
       screen.send("F7");
@@ -168,6 +169,8 @@ export const promptBounds: Scenario = {
       const offset = rig.gatewayLog().length;
       screen.paste(image);
       await screen.visible("image-refused", "Claude can't take", "one-pixel.png", "describe");
+      const settled = await screen.settle("image-refusal-settled");
+      adopted(settled.includes("describe"), "refused image lost the draft");
       adopted(!screen.flat().includes("[Image 1]"), "a refused image entered the draft");
       await rig.capture(screen, "text-only-refusal", true);
       const sent = rig.gatewayLog().slice(offset);
@@ -280,7 +283,8 @@ export const separateApprovals: Scenario = {
       screen.send("F7");
       const dialog = await screen.visible("primary-dialog", "Approval 1/3", "Run the test suite");
       adopted(!dialog.includes("secondary session"), "the other session's request is in this dialog");
-      await screen.observe("read-primary", shownForDecision("Run the test suite", driverNow));
+      const reviewed = await screen.observe("read-primary", shownForDecision("Run the test suite", driverNow));
+      adopted(!reviewed.includes("secondary session"), "the reviewed dialog contains another session’s request");
       screen.send("-l", "a");
       await decidedWith(rig, offset, {
         target: primarySession,

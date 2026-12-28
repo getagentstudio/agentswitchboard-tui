@@ -41,6 +41,7 @@ pub fn active() -> ActiveSession {
         turn_unresolved: false,
         running_turn_id: None,
         newer_trimmed: false,
+        newest_too_large: false,
     }
 }
 

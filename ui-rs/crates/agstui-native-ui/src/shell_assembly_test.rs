@@ -222,6 +222,7 @@ type ReplyGate = (
 
 #[derive(Default, Debug)]
 struct TabCalls {
+    oversized_newest: bool,
     question_reads: Option<usize>,
     samples: Option<usize>,
     fork_unknown: bool,
@@ -358,6 +359,12 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
         }
         "session_read_page" => {
             calls.pages.push(session().into());
+            if calls.oversized_newest {
+                return tab_json(
+                    rpc,
+                    json!({"kind":"messageTooLarge","target":args["target"],"neededBytes":550000,"limitBytes":409600}),
+                );
+            }
             let text = format!("Transcript {}", session());
             let item = json!({"id":"m1","order":"1","firstSeenAtMs":10,
                 "body":{"kind":"user","body":{"kind":"message","sender":"reader","text":{"text":text,"cut":false}}}});

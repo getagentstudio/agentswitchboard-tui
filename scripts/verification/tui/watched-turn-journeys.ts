@@ -56,6 +56,9 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
       await screen.visible("loaded", "Message #2");
       await rig.logged("follow subscribed", 0, /fixture-observe-open/);
       await cases.check(name, async () => {
+        await rig.logged("initial approval read", 0, /fixture-observe-open[\s\S]*gateway-dispatch tool=session_approvals_list/);
+        await screen.visible("initial-ready", "Ready");
+        await screen.settle("initial-cut-settled");
         adopted(!/Running|Interrupt turn|F7 Review requests/.test(screen.flat()), "unexpected initial activity");
         if (kind === "approval-while-watching" || kind === "approval-after-new") {
           const created = kind === "approval-after-new";
@@ -95,9 +98,12 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
             answer: { kind: "approval", optionId: 1 },
           });
           adopted(body.includes("savedDecision"), "second client did not save the decision");
+          await rig.logged("list after decision", offset, /tool=approval_decide[\s\S]*tool=session_approvals_list/);
           await screen.gone("decided-elsewhere", "F7 Review requests", "Read guide", "No waiting requests");
           await screen.type("draft after approval");
           await screen.visible("typing-again", "draft after approval");
+          if (created) await screen.visible("still-running", "Interrupt turn", "Running", "draft after approval");
+          else await screen.settle("approval-cleared");
           adopted(!screen.flat().includes("Requests not readable"), "approval read failed");
         } else if (kind === "compact-after-end") {
           await screen.type("One prompt");
@@ -117,6 +123,8 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
             await rig.publish();
             const loss = await screen.visible("router-down", "The Router on this Mac", "hasn't answered", "F8 Refresh");
             adopted(!loss.includes("Ready"), "idle shown while the Router was away");
+            const offline = await screen.settle("router-down-settled");
+            adopted(offline.includes("hasn't answered") && !offline.includes("Ready"), "the offline state did not hold");
             await rig.capture(screen, name + "-offline", true);
             const offset = rig.gatewayLog().length;
             await rig.publish();
@@ -128,15 +136,20 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
             await rig.publish();
             const lost = await screen.visible("link-lost", "Connection lost at", "What you see is from then.", "Trying again …", "Refresh · Reconnect");
             checkLostFrame(lost);
+            // This outage heals on its own. Sample at resubscription instead of
+            // asking the running animation to stop for a quiet interval.
             await rig.logged("new follow", offset, /fixture-observe-open/);
-            await screen.observe("resumed", (text) => text.includes("Running") &&
+            const switching = screen.raw();
+            if (switching.includes("Connection lost at")) checkLostFrame(switching);
+            const resumed = await screen.observe("resumed", (text) => text.includes("Running") &&
               text.includes("Interrupt turn") && !text.includes("Connection lost"));
+            adopted(!resumed.includes("Ready"), "idle shown after resuming an active turn");
           }
           if (kind !== "router-restart") await rig.publish();
+          await screen.visible("ended-ready", "Ready");
           await screen.gone("ended", "Running", "Interrupt turn");
           adopted(!rig.gatewayLog().includes("action=autoPrompt"), "the UI started the outside turn");
         }
-        if (kind === "approval-after-new") await screen.visible("still-running", "Interrupt turn", "Running", "draft after approval");
         await rig.capture(screen, name + "-after", kind === "approval-after-new");
       });
       await screen.exitCleanly();
@@ -179,6 +192,8 @@ const backgroundTabs: Scenario = {
       });
       screen.send("Escape");
       await screen.gone("behind-picker-closed", "Enter switch");
+      await screen.visible("background-still-waiting", "needs you · F6", "Daily fixture assistant reply");
+      adopted(!screen.flat().includes("Read guide"), "a background approval opened after closing F6");
     });
     await screen.exitCleanly();
   },

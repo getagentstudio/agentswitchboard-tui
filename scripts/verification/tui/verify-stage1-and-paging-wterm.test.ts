@@ -22,9 +22,9 @@ import {
   verdictOf,
   type ScenarioResult,
 } from "./journey-case-recorder.ts";
-import { checkLostFrame, linkBanner, verifyReconnectedHistory } from "./stage1-journeys.ts";
+import { checkRefusedNewest, newestTooLarge, checkLostFrame, linkBanner, verifyReconnectedHistory } from "./stage1-journeys.ts";
 import { openHomeWithoutNotice } from "./client-journeys.ts";
-import { checkClaudeFrame, checkClaudeResult, showsClaudePreview, showsClaudeReady } from "./live-claude-journeys.ts";
+import { claudeResultVisible, checkClaudeFrame, checkClaudeResult, showsClaudePreview, showsClaudeReady } from "./live-claude-journeys.ts";
 import { selectScenarios } from "./verify-stage1-and-paging-wterm.ts";
 
 const scenario = (...cases: ScenarioResult["cases"]): ScenarioResult => ({
@@ -279,4 +279,23 @@ test("a lost link has a timestamp and reconnect action without a turn result", (
   for (const stale of ["Ready","Running","Session failed","The live link to this session was lost"]) {
     expect(() => checkLostFrame(line + "\n" + stale)).toThrow("invented an outcome");
   }
+});
+
+test("a page refusal must survive a settled, still-open observation", () => {
+  const log = "fixture-read-page id=1 ended=ItemTooLarge\nfixture-observe-open id=1\n";
+  const frame = newestTooLarge + "\nReady\nF8 Refresh";
+  expect(() => checkRefusedNewest(log, frame)).toThrow();
+  const followed = log + "gateway-dispatch tool=session_approvals_list";
+  checkRefusedNewest(followed, frame);
+  for (const bad of ["fixture-observe-close", "gateway-observation-close", "fixture-read-page id=2"]) {
+    expect(() => checkRefusedNewest(followed + "\n" + bad, frame)).toThrow();
+  }
+  expect(() => checkRefusedNewest(followed, frame + "\nConnection lost")).toThrow();
+});
+
+test("call 2 waits for its own refusal even when another one is still visible", () => {
+  const denied = "User refused permission to run tool";
+  const pending = "$ sh -c earlier\n" + denied + "\n$ sh -c sleep 15";
+  expect(claudeResultVisible(pending, "sleep 15", true)).toBe(false);
+  expect(claudeResultVisible(pending + "\nUser refused permission\n to run tool", "sleep 15", true)).toBe(true);
 });

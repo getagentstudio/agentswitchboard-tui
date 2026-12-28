@@ -24,6 +24,21 @@ export function showsClaudeReady(raw: string): boolean {
   return /\bReady\b/.test(raw) && !/\bRunning\b/.test(raw);
 }
 
+export function claudeResultVisible(raw: string, command: string, refused: boolean): boolean {
+  const text = flatten(raw).replace(/\s/g, "");
+  const start = command === "ALLOWED-707" ? "$echoL01" : "$sh-c";
+  const call = text.slice(text.lastIndexOf(start));
+  const at = call.indexOf(command.replace(/\s/g, ""));
+  if (!call.startsWith(start) || at < 0) return false;
+  const result = call.slice(at);
+  if (refused) return result.includes("Userrefusedpermissiontoruntool") &&
+    (command !== "DECLINED-708" || result.includes("refusedagain"));
+  const rows = raw.split("\n").map(flatten);
+  const lastCommand = rows.findLastIndex((row) => row.startsWith("$ "));
+  const line = command === "ALLOWED-707" ? "L01" : "STEP7_LINE_01_VERIFICATION_PADDING_TEXT";
+  return rows.some((row, index) => index > lastCommand && row === line && rows[index + 1] === "STEP7-ALLOW-OK");
+}
+
 export function checkClaudeResult(raw: string, command: string, refused: boolean): void {
   checkClaudeFrame(raw);
   // A soft wrap may bisect a command or an output token on the narrow grid.
@@ -67,7 +82,9 @@ export const liveClaudeJourneys: readonly Scenario[] = (["120x36", "80x30", "48x
       await rig.startGateway(["--fixture-file", file, ...twoSessions]);
       const screen = await rig.openScreen("ui", grid);
       await screen.pickSession(primaryTitle);
-      const pending = await screen.visible("pending", "Stopped");
+      await screen.visible("pending", "Stopped", "Ready");
+      const pending = await screen.settle("pending-settled");
+      adopted(pending.includes("Stopped") && pending.includes("Ready"), "the idle tool state disappeared");
       await rig.capture(screen, name + "-pending", true);
       await cases.check(name + ".pending", () => {
         checkClaudeFrame(pending);
@@ -84,18 +101,12 @@ export const liveClaudeJourneys: readonly Scenario[] = (["120x36", "80x30", "48x
         const preview = await screen.observe("preview-" + index, (_, raw) => showsClaudePreview(raw, command));
         await rig.capture(screen, name + "-preview-" + index, true);
         await rig.publish();
-        const frame = await screen.observe("call-" + index, (flat) => {
-          const text = flat.replace(/\s/g, "");
-          const start = index === 0 ? "$echoL01" : "$sh-c";
-          const call = text.slice(text.lastIndexOf(start));
-          return call.startsWith(start) && call.includes(command.replace(/\s/g, "")) &&
-            (index !== 3 || call.includes("refusedagain"));
-        });
+        const frame = await screen.observe("call-" + index, (_, raw) => claudeResultVisible(raw, command, index >= 2));
         await rig.capture(screen, name + "-call-" + index, true);
         await cases.check(name + ".call-" + index, async () => {
           if (index + 1 < calls.length) {
             await rig.publish();
-            const next = await screen.visible("pending-" + (index + 1), "Bash · Terminal");
+            const next = await screen.visible("pending-" + (index + 1), "Bash · Terminal", "Running");
             checkClaudeFrame(next);
             adopted(!flatten(next).includes("Stopped"), "a running call looks stopped");
           }
@@ -104,7 +115,8 @@ export const liveClaudeJourneys: readonly Scenario[] = (["120x36", "80x30", "48x
         });
       }
       await cases.check(name + ".ready", async () => {
-        const last = await screen.visible("after-answer", "Ready");
+        await screen.visible("after-answer", "Ready");
+        const last = await screen.settle("answer-settled");
         await rig.capture(screen, name + "-after-answer", true);
         checkClaudeFrame(last);
         adopted(showsClaudeReady(last), "answer did not return to Ready");

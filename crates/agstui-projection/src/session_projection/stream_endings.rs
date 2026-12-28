@@ -5,6 +5,7 @@ use super::{
 impl SessionProjection {
     pub(super) fn end_stream(&mut self, reason: EndReason) -> ObservationDelta {
         self.parts = LiveParts::default();
+        self.snapshot_received = false;
         if reason == EndReason::Lost && self.running_turn_id.is_some() {
             self.unobserved_turn = self.running_turn_id.take();
         }
@@ -24,6 +25,7 @@ impl SessionProjection {
                 self.unreadable_waiting = None;
                 self.queue_paused = None;
                 self.revoked = true;
+                self.newest_too_large = false;
                 self.pending = None;
                 self.older = OlderEdge::Exhausted;
                 self.cursor = None;

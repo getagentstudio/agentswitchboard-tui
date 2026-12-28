@@ -187,6 +187,17 @@ export const wholeItem: Scenario = {
   },
 };
 
+export const newestTooLarge = "The newest message is too large to show here.";
+
+export function checkRefusedNewest(log: string, raw: string): void {
+  adopted(/fixture-observe-open[\s\S]*gateway-dispatch tool=session_approvals_list/.test(log), "no post-snapshot approval read");
+  adopted(!/fixture-observe-close|gateway-observation-close/.test(log), "oversize closed the follow");
+  adopted((log.match(/fixture-read-page /g) ?? []).length === 1, "oversize retried a page without a change");
+  adopted(!/Connection lost|Trying again/.test(raw), "oversize triggered a reconnect");
+  adopted(raw.includes(newestTooLarge) && raw.includes("Ready") && raw.includes("F8 Refresh"), "missing persistent refusal or controls");
+  adopted(!/x{20}/.test(raw), "part of the refused item is on screen");
+}
+
 export const refusedItem: Scenario = {
   name: "item-over-limit",
   outcomes: {
@@ -198,10 +209,15 @@ export const refusedItem: Scenario = {
     await screen.pickSession(primaryTitle);
     await cases.check("V4.item-over-limit", async () => {
       await rig.logged("source refusal", 0, /fixture-read-page .*ended=ItemTooLarge/);
-      await screen.visible("refusal", "This message is too large to show here.");
-      adopted(!/Connection lost|Trying again/.test(screen.flat()), "oversize triggered a reconnect");
+      await screen.observe("refusal", (flat) => flat.includes("too large to show here."));
+      // A list read follows snapshotEnd. The previous client instead closed the stream.
+      await rig.logged("observation settled", 0, /fixture-observe-open[\s\S]*?(?:gateway-dispatch tool=session_approvals_list|fixture-observe-close|gateway-observation-close)/);
+      adopted(!/fixture-observe-close|gateway-observation-close/.test(rig.gatewayLog()), "oversize closed the follow");
+      await screen.visible("refusal-ready", newestTooLarge, "Ready", "F8 Refresh");
+      const settled = await screen.settle("refusal-settled");
+      checkRefusedNewest(rig.gatewayLog(), settled);
       await rig.capture(screen, "item-over-limit");
-      adopted(!/x{20}/.test(screen.raw()), "part of the refused item is on screen");
+      checkRefusedNewest(rig.gatewayLog(), screen.raw());
       const { copyBytesCurrent } = await rig.counters();
       adopted(copyBytesCurrent === 0, `the copy holds ${copyBytesCurrent} bytes`);
     });
@@ -299,7 +315,8 @@ export const lostGateway: Scenario = {
     const before = messageNumbers(screen.raw());
     await cases.check("V11.lost-gateway", async () => {
       await rig.loseGateway();
-      const raw = await screen.visible("lost", linkBanner,"Connection lost at","Trying again …");
+      await screen.visible("lost", linkBanner,"Connection lost at","Trying again …");
+      const raw = await screen.settle("lost-settled");
       checkLostFrame(raw);
       const after = messageNumbers(raw);
       assertUnbroken(after, "after the loss");
@@ -362,6 +379,8 @@ export const refusedActions: Scenario = {
       const asked = rig.gatewayLog().length;
       screen.send("Enter");
       await screen.visible("read-only", "This session is archived.", question);
+      await screen.settle("archived-draft-settled");
+      adopted(screen.flat().includes(question), "archive refusal lost the draft");
       const sent = rig.gatewayLog().slice(asked);
       adopted(!/tool=session_command|action=sideChat/.test(sent), "the question was sent");
       await rig.capture(screen, "archived-read-only");
