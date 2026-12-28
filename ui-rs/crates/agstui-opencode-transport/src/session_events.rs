@@ -326,15 +326,18 @@ impl SwitchboardTransport {
         a.release_settled_page();
         let projection = &a.projection;
         if !projection.revoked()
-            && matches!(
-                delta,
-                ObservationDelta::RunningTurnChanged { .. }
-                    | ObservationDelta::SnapshotEnded { .. }
-                    | ObservationDelta::StreamEnded { .. }
-                    | ObservationDelta::NeedsFreshCut { .. }
-            )
+            && (baseline
+                || matches!(
+                    delta,
+                    ObservationDelta::RunningTurnChanged { .. }
+                        | ObservationDelta::SnapshotEnded { .. }
+                        | ObservationDelta::StreamEnded { .. }
+                        | ObservationDelta::NeedsFreshCut { .. }
+                ))
         {
             self.update_tool_activity(a);
+        } else if projection.revoked() {
+            a.labels.pending_rows.take();
         }
         let projection = &a.projection;
         let signal = if baseline && projection.running_turn_id().is_none() {

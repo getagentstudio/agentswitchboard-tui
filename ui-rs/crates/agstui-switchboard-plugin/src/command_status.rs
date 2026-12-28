@@ -9,7 +9,7 @@ pub(super) fn label(lifecycle: &Life, compact: bool) -> &'static str {
             Outcome::Staging => ("Preparing…", "Prep"),
             Outcome::CheckingStatus => ("Checking status…", "Checking"),
             Outcome::Unknown { .. } => ("Status unknown", "Unknown"),
-            Outcome::CannotTellYet => ("Status pending", "Pending"),
+            Outcome::CannotTellYet => ("Not known yet", "Not known yet"),
             Outcome::Unreachable => ("Offline", "Offline"),
             Outcome::UnknownCommand => ("Command not found", "Unknown ID"),
             Outcome::NotTaken { .. } => ("Not sent", "Not sent"),

@@ -423,6 +423,8 @@ async fn status_after_router_loss_uses_the_original_id_and_never_resubmits() {
     for outcome in [
         Outcome::OnRecord { receipt: 2 },
         Outcome::NotAdmitted,
+        Outcome::UnknownCommand,
+        Outcome::OnRecord { receipt: 3 },
         Outcome::CannotTellYet,
     ] {
         let (t, b) = setup_with_backend(Backend {
@@ -452,7 +454,9 @@ async fn status_after_router_loss_uses_the_original_id_and_never_resubmits() {
             command_id: command_id.clone(),
             outcome: outcome.clone(),
             returned_text: (outcome == Outcome::NotAdmitted).then(|| "once".into()),
-            router_reply: None,
+            router_reply: (outcome == Outcome::OnRecord { receipt: 3 }).then(
+                || json!({"kind":"answered","ending":{"kind":"refused","reason":"sessionClosed"}}),
+            ),
         });
         t.apply_event(
             gen_id,
@@ -466,8 +470,15 @@ async fn status_after_router_loss_uses_the_original_id_and_never_resubmits() {
         assert!(b.status_reply.lock().unwrap().is_none());
         assert_eq!(b.commands.lock().unwrap().len(), 1);
         assert_eq!(
-            t.take_undelivered("ses_demo").as_deref(),
-            (outcome == Outcome::NotAdmitted).then_some("once")
+            t.take_undelivered("ses_demo").map(|(text, reason)| {
+                assert!(!reason.is_empty());
+                text
+            }),
+            matches!(
+                outcome,
+                Outcome::NotAdmitted | Outcome::UnknownCommand | Outcome::OnRecord { receipt: 3 }
+            )
+            .then(|| "once".to_owned())
         );
         assert!(t.take_undelivered("ses_demo").is_none());
         assert_eq!(
@@ -475,4 +486,57 @@ async fn status_after_router_loss_uses_the_original_id_and_never_resubmits() {
             agstui_driving_core::CommandLifecycle::Wire(outcome)
         );
     }
+}
+
+#[tokio::test]
+async fn healthy_status_retry_never_resubmits_and_returns_a_refusal_once() {
+    use crate::{
+        opencode_transport::tests::{send, setup_with_backend},
+        route_backend::Backend,
+    };
+    use agentstudio_gateway_contract::session_command_wire::{
+        SessionCommandOutcome as Outcome, SessionCommandResult,
+    };
+    let (mut t, b) = setup_with_backend(Backend {
+        command_reply: Some((Outcome::CannotTellYet, None)),
+        ..Default::default()
+    });
+    let clock = Arc::new(ManualLinkClock::new());
+    t.clock = clock.clone();
+    open(&t).await;
+    assert_eq!(
+        send(
+            &t,
+            "session/ses_demo/prompt",
+            Some(json!({"text":"original"}))
+        )
+        .await
+        .status,
+        409
+    );
+    let command_id = b.commands.lock().unwrap()[0].request["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (seconds, outcome) in [(1, Outcome::CannotTellYet), (2, Outcome::UnknownCommand)] {
+        tokio::task::yield_now().await;
+        assert!(t.take_undelivered("ses_demo").is_none());
+        *b.status_reply.lock().unwrap() = Some(SessionCommandResult {
+            command_id: command_id.clone(),
+            outcome,
+            returned_text: None,
+            router_reply: None,
+        });
+        clock.advance(Duration::from_millis(seconds * 1000 - 1));
+        tokio::task::yield_now().await;
+        assert!(b.status_reply.lock().unwrap().is_some());
+        clock.advance(Duration::from_millis(1));
+        tokio::task::yield_now().await;
+        assert!(b.status_reply.lock().unwrap().is_none());
+    }
+    let (text, reason) = t.take_undelivered("ses_demo").unwrap();
+    assert_eq!(text, "original");
+    assert!(reason.contains("no record"));
+    assert!(t.take_undelivered("ses_demo").is_none());
+    assert_eq!(b.commands.lock().unwrap().len(), 1);
 }

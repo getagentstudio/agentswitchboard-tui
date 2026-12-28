@@ -45,6 +45,7 @@ pub fn active() -> ActiveSession {
 }
 
 pub struct Fixture {
+    pub now: Arc<std::sync::atomic::AtomicU64>,
     pub screen: Arc<Mutex<ScreenSnapshot>>,
     pub registry: Registered,
     pub handle: PluginHandle,
@@ -56,21 +57,33 @@ impl Fixture {
         let screen = Arc::new(Mutex::new(screen));
         let read = screen.clone();
         let (send, actions) = mpsc::channel();
-        let handle = PluginHandle::new(SwitchboardPluginState::new(
-            move || read.lock().unwrap().clone(),
-            move |a| send.send(a).unwrap(),
-        ));
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let reader = now.clone();
+        let handle = PluginHandle::new(
+            SwitchboardPluginState::new(
+                move || read.lock().unwrap().clone(),
+                move |a| send.send(a).unwrap(),
+            )
+            .with_clock(move || reader.load(std::sync::atomic::Ordering::SeqCst)),
+        );
         let plugin = plugin();
         let mut registry = Registered::new(plugin.id, None);
         with_bound_state(handle.clone(), || (plugin.setup)(&mut registry.setup())).unwrap();
         Self {
+            now,
             screen,
             registry,
             handle,
             actions,
         }
     }
-    pub fn view(&self, name: &str, (width, height): (u16, u16)) -> Node {
+    pub fn view(&self, name: &str, grid: (u16, u16)) -> Node {
+        let frame = self.view_now(name, grid);
+        // Ordinary interaction cases act after reading. Timing cases use view_now.
+        self.now.fetch_add(700, std::sync::atomic::Ordering::SeqCst);
+        frame
+    }
+    pub fn view_now(&self, name: &str, (width, height): (u16, u16)) -> Node {
         let surface = self
             .registry
             .surfaces()

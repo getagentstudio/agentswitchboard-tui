@@ -64,6 +64,7 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                 if transport.relay_is_closed() {
                     screen.closed_relay_at_ms = lost_at_ms;
                 }
+                screen.fork_parent = transport.fork_parent();
                 screen.file_line = transport.file_line();
                 screen.workspace_name = screen
                     .filters
@@ -146,7 +147,15 @@ pub(crate) fn watch_session_route(
                 let home = transport.clone();
                 let window = tui.weak();
                 tui.app.defer(move |_| {
-                    if let Some(ui) = window.upgrade() {
+                    if let Some(ui) = window.upgrade()
+                        && Rc::ptr_eq(&route, &ui.route())
+                        && home.home_is_current()
+                    {
+                        // The folder cache may still belong to the session we just left.
+                        // Refresh after detaching, even when Home uses that same folder.
+                        let at = opencode_tui::features::location::active(&ui);
+                        SwitchboardTransport::prepare_catalog(&ui.data, &at);
+                        drop(opencode_tui::prompt::metadata::sync(&ui.data, &at));
                         crate::shell_assembly::home_location(&ui, &home);
                     }
                 });
@@ -195,7 +204,6 @@ pub(crate) fn watch_session_route(
                 handle.clone(),
                 id.as_str().to_owned(),
                 None,
-                None,
             );
         }
     })
@@ -239,13 +247,9 @@ pub(crate) fn install(
                 parent,
                 child,
                 question,
-            } => {
-                if matches!(&*tui.route(),Route::Session{id} if id.as_str()==parent.session_id) {
-                    focus(&tui, transport, handle, child, None, Some(question));
-                }
-            }
+            } => crate::fork_question::send(&tui, transport, handle, parent, child, question),
             PluginAction::Focus(session) => {
-                focus(&tui, transport, handle, session.session_id, None, None)
+                focus(&tui, transport, handle, session.session_id, None)
             }
             PluginAction::Reconnect(target) => {
                 if transport.relay_is_closed() {
@@ -256,7 +260,7 @@ pub(crate) fn install(
                 }
                 transport.detach();
                 handle.state().finish_reconnect(&target);
-                focus(&tui, transport, handle, target.session_id, None, None);
+                focus(&tui, transport, handle, target.session_id, None);
             }
             PluginAction::Around { target, hit } => jump(
                 &tui,
@@ -387,13 +391,12 @@ fn submit_decision(
     );
 }
 
-fn focus(
+pub(super) fn focus(
     tui: &Tui,
     transport: Arc<SwitchboardTransport>,
     handle: PluginHandle,
     id: String,
     jump: Option<(SessionRef, SearchJump)>,
-    question: Option<String>,
 ) {
     let weak = tui.weak();
     let route = tui.route();
@@ -407,7 +410,8 @@ fn focus(
             {
                 return None;
             }
-            Some(id)
+            let info = transport.settled_focused_info(&id).await?;
+            Some((id, info))
         },
         move |_, id| {
             let Some(tui) = weak.upgrade() else {
@@ -417,18 +421,12 @@ fn focus(
             if !Rc::ptr_eq(&route, &tui.route()) {
                 return;
             }
-            let Some(id) = id else {
-                if let Some(question) = question {
-                    crate::fork_question::restore(&tui, &question);
-                }
+            let Some((id, info)) = id else {
                 tui.toasts.error("Session unavailable");
                 return;
             };
             let already_mounted = matches!(&*route,Route::Session{id:shown} if shown.as_str()==id);
-            let Some(info) = next.focused_info(&id) else {
-                tui.toasts.error("Session unavailable");
-                return;
-            };
+
             tui.data.remember(info);
             let session = id.into();
             if !already_mounted || !tui.data.read(|s| s.messages_loading(&session)) {
@@ -442,23 +440,11 @@ fn focus(
             let weak = tui.weak();
             tui.app.spawn(
                 async move {
-                    let loaded = read.await.is_ok();
-                    (next, handle, loaded)
+                    let _ = read.await;
+                    (next, handle)
                 },
-                move |_, (next, handle, loaded)| {
+                move |_, (next, handle)| {
                     handle.state().refresh();
-                    if let Some(question) = question
-                        && let Some(tui) = weak.upgrade()
-                    {
-                        crate::fork_question::send(
-                            &tui,
-                            next,
-                            session.as_str().to_owned(),
-                            question,
-                            loaded,
-                        );
-                        return;
-                    }
                     if let Some((target, hit)) = jump
                         && let Some(tui) = weak.upgrade()
                     {
@@ -485,7 +471,6 @@ fn jump(
             handle,
             target.session_id.clone(),
             Some((target, hit)),
-            None,
         );
     }
 }

@@ -1,4 +1,5 @@
-import { dialogRows } from "./approval-dialog-rows.ts";
+import { driverNow } from "./driver-clock.ts";
+import { shownForDecision, dialogRows } from "./approval-dialog-rows.ts";
 import { primarySession } from "./gateway-tool-client.ts";
 import { adopted, type Scenario } from "./journey-case-recorder.ts";
 import { decidedWith } from "./received-option.ts";
@@ -43,6 +44,7 @@ function toolRequestJourney(grid: AdoptedTuiGrid): Scenario {
           showsToolFields(raw, "Approval 1/3"));
         await rig.capture(screen, "start");
         let offset = rig.gatewayLog().length;
+        await screen.observe("read-first", shownForDecision("Approval 1/3", driverNow));
         screen.send("-l", "d");
         await decidedWith(rig, offset, {
           ...decision, requestId: "01938a3e-7c2d-7a11-8b22-3344556678d1", optionId: 17,
@@ -71,6 +73,7 @@ function toolRequestJourney(grid: AdoptedTuiGrid): Scenario {
           raw.includes("Line 42 · │ sample.txt") && raw.includes("image · 1.5 MB · │ shot.png"));
         await rig.capture(screen, "end");
         adopted(!rig.gatewayLog().slice(offset).includes("approval_decide"), "premature decision");
+        await screen.observe("read-second", shownForDecision(heading, driverNow));
         screen.send("-l", "a");
         await decidedWith(rig, offset, {
           ...decision, requestId: "01938a3e-7c2d-7a11-8b22-3344556678d2", optionId: 255,

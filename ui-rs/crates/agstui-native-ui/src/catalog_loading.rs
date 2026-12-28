@@ -184,12 +184,8 @@ pub(super) fn load(
                         && ui.local.agent().is_some()
                         && ui.local.selection().is_some()
                     {
-                        if let Some(name) = wait
-                            .text
-                            .strip_prefix('/')
-                            .and_then(|rest| rest.split_whitespace().next())
-                            && !name.contains('/')
-                            && notices.offers_slash(&target, name) != Some(true)
+                        if let Some(name) = crate::slash_commands::slash_name(&wait.text)
+                            && notices.offers_slash(&target, name) == Some(false)
                             && !ui.keymap.commands().iter().any(|cmd| {
                                 cmd.slash.as_ref().is_some_and(|s| {
                                     s.name == name || s.aliases.iter().any(|a| a == name)

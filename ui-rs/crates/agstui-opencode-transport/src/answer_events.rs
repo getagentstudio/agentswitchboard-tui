@@ -109,7 +109,7 @@ impl SwitchboardTransport {
 
     // The native store handles individual tool events. A whole-content
     // update alone leaves a loaded tool spinning, or a new one absent.
-    fn emit_tool_changes(
+    pub(crate) fn emit_tool_changes(
         &self,
         session: &str,
         message: &str,
@@ -137,6 +137,16 @@ impl SwitchboardTransport {
                 );
             }
             if state["status"] == "streaming" {
+                if before
+                    .is_some_and(|old| old.pointer("/state/status").is_some_and(|s| s == "error"))
+                {
+                    let input = state
+                        .get("input")
+                        .and_then(Value::as_str)
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                        .unwrap_or_else(|| json!({}));
+                    self.emit("session.tool.called",json!({"sessionID":session,"assistantMessageID":message,"id":id,"input":input,"executed":false}));
+                }
                 continue;
             }
             // The store takes the outcome's input from the last called event.
@@ -227,12 +237,11 @@ impl SwitchboardTransport {
 
 impl SwitchboardTransport {
     pub(crate) fn update_tool_activity(&self, a: &mut crate::attached_session::Attachment) {
-        use agstui_projection::{ProjectedItem, ProjectedToolState as State, ToolActivity};
-        let current = if a.lost_at_ms.is_some() {
-            ToolActivity::Unknown
-        } else {
-            ToolActivity::observed(&a.projection)
-        };
+        use agstui_projection::{ProjectedItem, ProjectedToolState as State};
+        let current = a
+            .labels
+            .tools
+            .observed(&a.projection, a.lost_at_ms.is_some());
         if a.labels.tools == current {
             return;
         }
@@ -240,9 +249,8 @@ impl SwitchboardTransport {
         let mut seen = std::collections::HashSet::new();
         let first = a.first_window.iter().flat_map(|w| w.messages.messages());
         for message in a.projection.messages().iter().chain(first) {
-            if previous.inactive_label(message)==a.labels.tools.inactive_label(message) ||
-                !message.items.iter().any(|part|matches!(part,ProjectedItem::ToolCall(c) if matches!(c.state,State::Pending|State::Running{..}))) ||
-                !seen.insert(&message.stable_id){continue}
+            if !seen.insert(&message.stable_id) || previous.inactive_label(message)==a.labels.tools.inactive_label(message) ||
+                !message.items.iter().any(|part|matches!(part,ProjectedItem::ToolCall(c) if matches!(c.state,State::Pending|State::Running{..}))){continue}
             if let Some(row) = a.labels.message_row(message, a.opened_at_ms)
                 && let Some(content) = row.get("content").and_then(Value::as_array)
             {
@@ -260,5 +268,12 @@ impl SwitchboardTransport {
                 );
             }
         }
+        a.labels.pending_rows.borrow_mut().update_older(
+            self,
+            &a.target.session_id,
+            &previous,
+            &a.labels.tools,
+            &seen,
+        );
     }
 }

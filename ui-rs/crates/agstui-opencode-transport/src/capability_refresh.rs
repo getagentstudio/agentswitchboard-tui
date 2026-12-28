@@ -50,6 +50,7 @@ impl SwitchboardTransport {
             return;
         }
         screen.selection.choices_read = Default::default();
+        screen.selection.slash_complete = false;
         if reply
             .as_ref()
             .is_err_and(crate::follow_recovery::router_down)
@@ -162,6 +163,8 @@ impl SwitchboardTransport {
             }
         }
         let (agent, model) = selection(&capabilities);
+        screen.selection.slash_complete =
+            matches!(capabilities.state, client::AgentLoadState::Loaded);
         screen.selection.current = Some((target.clone(), capabilities));
         if old.is_some() || announce_initial {
             if old.as_ref().is_none_or(|(a, _)| *a != agent) {

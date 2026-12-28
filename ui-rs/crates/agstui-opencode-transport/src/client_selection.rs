@@ -91,6 +91,9 @@ pub(crate) struct ClientSelection {
     pub last: Option<ListedSession>,
     pub workspace: Option<String>,
     pub folder: Option<String>,
+    /// Cached choices can still be displayed after a failed read. Only a successful
+    /// complete catalog can rule out a typed name.
+    pub slash_complete: bool,
     pub current: Option<(SessionRef, SessionCapabilities)>,
     pub model: crate::model_draft::ModelDraft,
     pub choices_read: std::sync::Arc<tokio::sync::Mutex<()>>,

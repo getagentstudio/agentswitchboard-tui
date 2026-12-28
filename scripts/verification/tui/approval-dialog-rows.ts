@@ -79,3 +79,17 @@ export function agentText(body: readonly string[]): string {
     .join("")
     .replace(/\s+/g, "");
 }
+
+/** Observe the same request across the reader's decision interval. */
+export function shownForDecision(heading: string, now: () => number): (frame: string) => boolean {
+  let first: number | undefined;
+  return (frame) => {
+    if (!frame.includes(heading)) {
+      first = undefined;
+      return false;
+    }
+    const at = now();
+    first ??= at;
+    return at - first >= 700;
+  };
+}

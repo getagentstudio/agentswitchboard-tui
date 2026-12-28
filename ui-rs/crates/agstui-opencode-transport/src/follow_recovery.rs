@@ -135,6 +135,7 @@ impl SwitchboardTransport {
         } else {
             a.forget_first_page();
             a.cursors.clear();
+            a.labels.pending_rows.take();
             a.replace_history = true;
         }
         Ok(())
@@ -178,27 +179,11 @@ impl SwitchboardTransport {
             if self.may_follow(generation, target) != Some(false) {
                 break;
             }
-            let original = command_id.clone();
             self.check_status(SessionCommandStatusArguments {
                 target: target.clone(),
                 command_id,
             })
             .await;
-            self.update_screen(|state| {
-                if let Some(command) = state.core.commands().get(&original)
-                    && command.target == *target
-                    && command.kind == agstui_driving_core::CommandKind::Prompt
-                    && matches!(
-                        command.lifecycle,
-                        CommandLifecycle::Wire(
-                            Outcome::NotAdmitted | Outcome::Cancelled | Outcome::Refused { .. }
-                        )
-                    )
-                    && let Some(text) = command.returned_text.clone()
-                {
-                    state.undelivered.push_back((target.clone(), text));
-                }
-            });
         }
     }
     /// Consume the already published replacement through the store's ordinary page request.
@@ -214,22 +199,5 @@ impl SwitchboardTransport {
         }
         a.jump_published = true;
         true
-    }
-
-    pub fn take_undelivered(&self, id: &str) -> Option<String> {
-        let mut state = self.lock();
-        let target = state
-            .focused
-            .as_ref()
-            .filter(|t| t.session_id == id && !state.archived.contains(*t))?;
-        if state
-            .attachment
-            .as_ref()
-            .is_none_or(|a| a.projection.revoked() || a.target != *target)
-        {
-            return None;
-        }
-        let position = state.undelivered.iter().position(|(t, _)| t == target)?;
-        state.undelivered.remove(position).map(|(_, text)| text)
     }
 }

@@ -28,7 +28,7 @@ struct Prompt {
     skills: Vec<crate::skill_prompt::SkillInput>,
     name: Option<String>,
 }
-fn recorded(result: &SessionCommandResult) -> bool {
+pub(crate) fn recorded(result: &SessionCommandResult) -> bool {
     if !matches!(result.outcome, SessionCommandOutcome::OnRecord { .. }) {
         return false;
     }
@@ -100,6 +100,11 @@ impl SwitchboardTransport {
         {
             self.remember_result(&target, reply);
         }
+        let args =
+            agentstudio_gateway_contract::session_command_wire::SessionCommandStatusArguments {
+                target: target.clone(),
+                command_id: command_id.clone(),
+            };
         self.lock().core.apply(match result {
             Ok(result) if result.command_id == command_id => DriveEvent::CommandAnswered {
                 target,
@@ -113,6 +118,7 @@ impl SwitchboardTransport {
                 cause: "status unavailable".into(),
             },
         });
+        self.after_status(args);
         self.notify_change();
     }
     pub(crate) async fn command(&self, id: &str, body: Option<&[u8]>) -> Reply {
@@ -295,7 +301,13 @@ impl SwitchboardTransport {
             (target, state.core.apply(event).pop(), success)
         };
         let mac = self.session_mac(&target);
-        let result = self.submit_effect(target, command_id, effect).await?;
+        let response = self
+            .submit_effect(target.clone(), command_id.clone(), effect)
+            .await;
+        if body.is_some() {
+            self.schedule_status(target, command_id);
+        }
+        let result = response?;
         let accepted = recorded(&result);
         if !accepted {
             let reason = match result.outcome {

@@ -28,6 +28,7 @@ pub(crate) struct Attachment {
     pub walks: u64,
     /// The window holds a search hit's page that no request has carried to the store yet.
     pub jump_published: bool,
+    pub fork_row: Option<Value>,
     pub replace_history: bool,
     pub started_live_messages: std::collections::HashSet<String>,
     pub unavailable_reason: Option<String>,
@@ -69,6 +70,7 @@ impl Attachment {
             first_window: None,
             walks: 0,
             jump_published: false,
+            fork_row: None,
             replace_history: false,
             started_live_messages: Default::default(),
             unavailable_reason: None,

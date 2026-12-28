@@ -195,3 +195,30 @@ fn provider_session_metadata_is_hidden_but_other_unknown_items_stay_visible() {
         assert_eq!(row["text"], format!("Unsupported item ({kind})"));
     }
 }
+
+#[test]
+fn tools_follow_only_the_observed_turn_or_items_newer_than_its_start() {
+    use agstui_projection::ToolActivity;
+    let mut current = answer(7, None);
+    current.turn_id = None;
+    let mut older = current.clone();
+    older.position = DecimalPosition(2);
+    let after = Some(DecimalPosition(4));
+    assert_eq!(ToolActivity::default().inactive_label(&current), None);
+    let running = ToolActivity::Running {
+        id: "live".into(),
+        after,
+    };
+    let lost = ToolActivity::Lost {
+        id: "live".into(),
+        after,
+    };
+    assert_eq!(running.inactive_label(&current), None);
+    assert_eq!(lost.inactive_label(&current), Some("Status unknown"));
+    assert_eq!(running.inactive_label(&older), Some("Stopped"));
+    assert_eq!(lost.inactive_label(&older), Some("Stopped"));
+    current.turn_id = Some("old".into());
+    assert_eq!(lost.inactive_label(&current), Some("Stopped"));
+    current.turn_id = Some("live".into());
+    assert_eq!(lost.inactive_label(&current), Some("Status unknown"));
+}

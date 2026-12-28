@@ -123,7 +123,7 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     await switchTo(primary, (view) => view.all.includes("Wterm assistant reply #520"));
     driver.send("C-f");
     await driver.visible("search", "Search sessions");
-    driver.send("Tab", "-l", searchNeedle);
+    driver.send("-l", searchNeedle);
     await driver.visible("search-query", searchNeedle);
     driver.send("Enter");
     await driver.visible("search-hit", "Search sessions", "Historical checkpoint #120");
@@ -227,7 +227,7 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
     await driver.observe("archive-again", dialog);
     driver.send("Down", "Enter");
     await driver.logged("archive receipt", offset, /action=archiveSession/);
-    await driver.visible("archived", "Session archived");
+    await driver.visible("archived", "Archived.");
   });
 
   await driver.step("Picker hides the archived row", ["12-picker-archived-hidden"], async () => {
@@ -246,7 +246,9 @@ export async function driveCommandJourneys(driver: CommandDriver): Promise<void>
       "13-picker-archived-shown",
       ({ raw, all }) => all.includes("Hide archived") && /Daily fixture.*· ended/.test(raw),
     );
-    driver.send("Escape");
+    driver.send("Home");
+    await driver.observe("archived-selected", ({raw})=>/> Daily fixture.*· ended/.test(raw));
+    driver.send("Enter");
     await driver.observe("archived-picker-gone", ({ all }) => !all.includes(picker));
   });
 

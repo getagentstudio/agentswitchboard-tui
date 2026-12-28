@@ -1,49 +1,53 @@
+//! Finishing a background question never steals the current tab or edits its draft.
+use agentstudio_gateway_contract::session_contract::SessionRef;
 use agstui_opencode_transport::SwitchboardTransport;
+use agstui_switchboard_plugin::PluginHandle;
 use opencode_tui::{Route, Tui};
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
-pub(super) fn restore(tui: &Tui, question: &str) {
-    if let Some(area) = tui.textarea.borrow().clone() {
-        if area.text().is_empty() {
-            area.set_text(question);
-        } else if area.text() != question {
-            area.set_text(format!("{}\n{question}", area.text()));
-        }
-    }
-}
 pub(super) fn send(
     tui: &Tui,
     transport: Arc<SwitchboardTransport>,
-    child: String,
+    handle: PluginHandle,
+    parent: SessionRef,
+    child: Result<String, String>,
     question: String,
-    loaded: bool,
 ) {
-    if !matches!(&*tui.route(),Route::Session{id} if id.as_str()==child) {
-        return;
-    }
-    if !loaded {
-        restore(tui, &question);
-        tui.toasts
-            .error("The new chat couldn't be read. Your question hasn't been sent.");
-        return;
-    }
+    let child = match child {
+        Ok(id) => id,
+        Err(reason) => {
+            transport.keep_question(parent.clone(), format!("/btw {question}"), reason);
+            handle.state().finish_question(&parent);
+            return;
+        }
+    };
+    let route = tui.route();
     let weak = tui.weak();
-    let draft = question.clone();
+    let client = transport.clone();
+    let origin = parent.clone();
     tui.app.spawn(
-        async move { transport.send_fork_question(&child, &question).await },
-        move |_, reply| {
-            if let Some(tui) = weak.upgrade() {
-                match reply {
-                    Ok(Some(reason)) => tui
-                        .toasts
-                        .error(format!("Couldn't name the new chat. {reason}")),
-                    Err(reason) => {
-                        restore(&tui, &draft);
-                        tui.toasts.error(reason);
-                    }
-                    Ok(None) => {}
-                }
+        async move {
+            let result = client.send_fork_question(&origin, &child, &question).await;
+            (child, result)
+        },
+        move |_, (child, result)| {
+            handle.state().finish_question(&parent);
+            let Some(ui) = weak.upgrade() else { return };
+            if !Rc::ptr_eq(&route, &ui.route())
+                || !matches!(&*route,Route::Session{id} if id.as_str()==parent.session_id)
+            {
+                return;
             }
+            match result {
+                Ok(Some(reason)) => ui
+                    .toasts
+                    .error(format!("Couldn't name the new chat. {reason}")),
+                Err(reason) if reason == agstui_opencode_transport::UNKNOWN_OUTCOME => {
+                    ui.toasts.error(reason)
+                }
+                _ => {}
+            }
+            crate::desktop_actions::focus(&ui, transport, handle, child, None);
         },
     );
 }

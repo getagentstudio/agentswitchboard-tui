@@ -2,6 +2,11 @@
 use opencode_tui::Tui;
 use opentui::keymap::{Binding, Condition, Disposer, Layer};
 
+pub(super) fn slash_name(text: &str) -> Option<&str> {
+    let name = text.strip_prefix('/')?.split(char::is_whitespace).next()?;
+    (!name.is_empty() && !name.contains('/')).then_some(name)
+}
+
 fn typed(tui: &Tui) -> Option<String> {
     if tui.dialogs.is_open() || !matches!(tui.keymap.mode().as_str(), "autocomplete" | "base") {
         return None;
@@ -11,8 +16,8 @@ fn typed(tui: &Tui) -> Option<String> {
         return None;
     }
     let text = area.text();
-    let name = text.strip_prefix('/')?.split_whitespace().next()?;
-    (!name.is_empty() && !name.contains('/')).then(|| name.to_owned())
+    let rest = text.strip_prefix('/')?;
+    (!rest.is_empty()).then(|| slash_name(&text).unwrap_or_default().to_owned())
 }
 
 pub(super) fn bind(
@@ -40,6 +45,7 @@ pub(super) fn bind(
                 if ui.keymap.mode() == "autocomplete" {
                     ui.keymap.dispatch("prompt.autocomplete.hide", None);
                 }
+                if name.is_empty(){ui.keymap.dispatch("prompt.submit",None);return;}
                 if name == "btw"
                     && source
                         .with_driving_core(|c| c.active_focus().cloned())
@@ -68,13 +74,7 @@ pub(super) fn bind(
                     }
                     return;
                 }
-                let offered = match &*ui.route() {
-                    opencode_tui::Route::Session { id } => source
-                        .offers_slash(id.as_str(), &name)
-                        .unwrap_or_else(|| source.catalog_notice().is_none()),
-                    _ => false,
-                };
-                if offered {
+                if !matches!(&*ui.route(),opencode_tui::Route::Session{id} if source.offers_slash(id.as_str(),&name)==Some(false)) {
                     // A pending catalog owns the send until it can check the exact name.
                     ui.keymap.dispatch("prompt.submit", None);
                 } else {

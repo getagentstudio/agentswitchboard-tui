@@ -31,6 +31,11 @@ fn too_deep(hit: &SearchHit) -> Option<String> {
 }
 
 fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -> Node {
+    let grid = Grid {
+        width: grid.width.saturating_sub(2),
+        rows: grid.rows.saturating_sub(2),
+        ..grid
+    };
     let latest = state.snapshot().active.is_some_and(|a| a.newer_trimmed);
     let ui = state.interaction();
     let mut rows = vec![
@@ -38,7 +43,7 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
         Node::input(&ui.query).with_id("query"),
     ];
     match &ui.search {
-        SearchState::Idle => rows.push(grid.row("idle", "Enter to search", false)),
+        SearchState::Idle => rows.push(grid.row("idle", "Type what you look for.", false)),
         SearchState::Loading { .. } => rows.push(grid.row("loading", "Searching...", false)),
         SearchState::Error(reason) => {
             rows.push(grid.row("error", &format!("Error: {reason}"), true))
@@ -79,8 +84,17 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
                 .on_click(Click::new(Action::command(LATEST))),
         );
     }
-    rows.push(grid.row("keys", "Enter open · Esc close", false));
-    Node::column(rows).with_id(NAME)
+    let keys = if matches!(ui.search, SearchState::Idle) {
+        "Enter to search · Esc close"
+    } else {
+        "Enter open · Esc close"
+    };
+    rows.push(grid.row("keys", keys, false));
+    let mut body = Node::column(rows).with_id(NAME);
+    if let Node::Box { border, .. } = &mut body {
+        *border = Some(Box::new(opencode_plugin_abi::Border::new()));
+    }
+    body
 }
 
 fn submit(state: &SwitchboardPluginState, index: usize, through: bool) -> bool {
@@ -102,7 +116,7 @@ fn submit(state: &SwitchboardPluginState, index: usize, through: bool) -> bool {
         });
         return true;
     }
-    if matches!(ui.search, SearchState::Loading { .. }) {
+    if ui.query.trim().is_empty() || matches!(ui.search, SearchState::Loading { .. }) {
         return false;
     }
     let Some(active) = active else {
@@ -110,7 +124,7 @@ fn submit(state: &SwitchboardPluginState, index: usize, through: bool) -> bool {
         return false;
     };
     let Ok(words) = SearchWords::try_from(ui.query.clone()) else {
-        ui.search = SearchState::Error("Enter 1–4096 bytes".into());
+        ui.search = SearchState::Error("Try a shorter search.".into());
         return false;
     };
     let arguments = SearchArguments {

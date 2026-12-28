@@ -226,7 +226,6 @@ async function findHit(screen: NativeScreen, words: string, hit: number): Promis
   await screen.visible("search", search);
   // The page keeps its last words and results, so a repeat needs no typing.
   if (!screen.flat().includes(`> Message #${hit} `)) {
-    screen.send("Tab");
     screen.send("-l", words);
     await screen.visible("query", words, "Enter to search");
     screen.send("Enter");
@@ -250,7 +249,6 @@ export const editedSearch: Scenario = {
     const screen = await openDeep(rig);
     screen.send("C-f");
     await screen.visible("search", search);
-    screen.send("Tab");
     screen.send("-l", "build");
     await screen.visible("query", "Enter to search");
     screen.send("Enter");

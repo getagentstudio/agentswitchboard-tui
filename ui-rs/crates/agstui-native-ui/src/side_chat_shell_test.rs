@@ -2,17 +2,58 @@ use super::{App, Arc, Cell, FIRST, Rc, Route, TabCalls, WATCHDOG, json, serve_ta
 
 #[test]
 fn a_side_question_forks_once_and_sends_only_in_the_child() {
-    exercise(false, false)
+    exercise(Case::Question)
 }
 #[test]
 fn enter_reopens_a_closed_chat_before_submitting_the_draft_once() {
-    exercise(true, false)
+    exercise(Case::Reopen)
 }
 #[test]
 fn refused_reopen_keeps_the_draft_without_an_extra_prompt() {
-    exercise(true, true);
+    exercise(Case::Refused);
 }
-fn exercise(reopen: bool, refuse_reopen: bool) {
+#[test]
+fn switch_to_home_while_forking_still_sends_once_to_the_child() {
+    exercise(Case::Background)
+}
+#[test]
+fn archive_closes_only_the_confirmed_child_and_returns_to_the_parent() {
+    exercise(Case::Archive)
+}
+#[test]
+fn the_source_command_returns_to_the_parent() {
+    exercise(Case::Source)
+}
+#[test]
+fn an_uncertain_side_question_waits_for_the_status_and_returns_to_its_own_chat() {
+    exercise(Case::Uncertain)
+}
+#[test]
+fn ordinary_full_fork_also_shows_the_source() {
+    exercise(Case::Full)
+}
+#[test]
+fn archive_the_last_chat_returns_home() {
+    exercise(Case::Last)
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    Question,
+    Background,
+    Reopen,
+    Refused,
+    Archive,
+    Source,
+    Uncertain,
+    Full,
+    Last,
+}
+
+fn exercise(case: Case) {
+    let reopen = matches!(case, Case::Reopen | Case::Refused);
+    let refuse_reopen = case == Case::Refused;
+    let (started, received) = tokio::sync::oneshot::channel();
+    let (answer, waiting) = tokio::sync::oneshot::channel();
     use crate::shell_assembly::{ShutdownGuard, SwitchboardTransport, run_shell};
     use agentstudio_test_support::ManualLinkClock;
     use agstui_opencode_transport::{Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient};
@@ -27,6 +68,8 @@ fn exercise(reopen: bool, refuse_reopen: bool) {
     let (stream, relay) = tokio::io::duplex(65536);
     let calls = Arc::new(std::sync::Mutex::new(TabCalls {
         no_approvals: true,
+        lost_question: (case == Case::Uncertain).then(String::new),
+        hold_fork: (case == Case::Background).then_some((started, waiting)),
         refuse_reopen,
         ..Default::default()
     }));
@@ -64,8 +107,18 @@ fn exercise(reopen: bool, refuse_reopen: bool) {
     });
     let resume = crate::resume_report::ResumeReport::new(transport.clone(), None, None);
     let observed = calls.clone();
+    let timer = clock.clone();
     let exercise = |tui: &Rc<opencode_tui::Tui>| {
         let weak = tui.weak();
+        if case == Case::Background {
+            let window = tui.weak();
+            tui.app.spawn(received, move |_, result| {
+                result.unwrap();
+                let ui = window.upgrade().unwrap();
+                ui.navigate(Route::Home);
+                answer.send(()).unwrap();
+            });
+        }
         let mut phase = 0;
         tui.app.on_headless_frame(move |cx, frame| {
             let tui = weak.upgrade().unwrap();
@@ -79,6 +132,33 @@ fn exercise(reopen: bool, refuse_reopen: bool) {
                 app.dispatch(Event::Key(KeyEvent::from_shortcut(name).unwrap()))
             };
             match phase {
+                0 if matches!(case, Case::Full | Case::Last)
+                    && screen.contains("Transcript ses_one")
+                    && tui.local.catalog_ready() =>
+                {
+                    phase = if case == Case::Full { 50 } else { 31 };
+                    cx.app().defer(move |cx| {
+                        type_text(
+                            cx.app(),
+                            if case == Case::Full {
+                                "/fork"
+                            } else {
+                                "/archive"
+                            },
+                        );
+                        key(cx.app(), "enter");
+                    });
+                }
+                50 if screen.contains("Full session") => {
+                    phase = 51;
+                    cx.app().defer(move |cx| key(cx.app(), "enter"));
+                }
+                51 if screen.contains("Transcript ses_two")
+                    && screen.contains("Forked from ses_one.") =>
+                {
+                    finished.set(true);
+                    cx.quit();
+                }
                 0 if reopen && screen.contains("Transcript ses_one") => {
                     phase = 10;
                     cx.app().defer(move |cx| {
@@ -150,9 +230,90 @@ fn exercise(reopen: bool, refuse_reopen: bool) {
                         key(cx.app(), "enter");
                     });
                 }
-                2 if screen.contains("Transcript ses_two")
+                2 if case == Case::Uncertain && screen.contains("It may have been sent.") => {
+                    assert!(
+                        tui.textarea
+                            .borrow()
+                            .as_ref()
+                            .is_none_or(|area| area.text().is_empty())
+                    );
+                    tui.toasts.dismiss();
+                    cx.app().request_redraw();
+                }
+                2 if case == Case::Background
+                    && matches!(&*tui.route(), Route::Home)
                     && observed.lock().unwrap().actions.len() == 3 =>
                 {
+                    assert!(!screen.contains("quick question"));
+                    finished.set(true);
+                    cx.quit();
+                }
+                2 if screen.contains("Forked from ses_one.")
+                    && screen.contains("Transcript ses_two")
+                    && observed.lock().unwrap().actions.len() == 3 =>
+                {
+                    match case {
+                        Case::Uncertain => {
+                            assert!(tui.textarea.borrow().as_ref().unwrap().text().is_empty());
+                            assert_eq!(observed.lock().unwrap().status_asked, 0);
+                            phase = 40;
+                            timer.advance(std::time::Duration::from_secs(1));
+                        }
+                        Case::Archive => {
+                            phase = 31;
+                            cx.app().defer(move |cx| {
+                                type_text(cx.app(), "/archive");
+                                key(cx.app(), "enter");
+                            });
+                        }
+                        Case::Source => {
+                            phase = 33;
+                            cx.app().defer(move |_| {
+                                tui.keymap.dispatch("switchboard.open_source", None);
+                            });
+                        }
+                        Case::Background => panic!("stole the new tab"),
+                        _ => {
+                            finished.set(true);
+                            cx.quit();
+                        }
+                    }
+                }
+                40 if tui
+                    .textarea
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|area| area.text() == "quick question") =>
+                {
+                    assert_eq!(observed.lock().unwrap().status_asked, 1);
+                    assert_eq!(tui.tabs.current(&tui).as_deref(), Some("ses_two"));
+                    finished.set(true);
+                    cx.quit();
+                }
+                31 if screen.contains("Archive permanently") => {
+                    phase = 32;
+                    cx.app().defer(move |cx| {
+                        key(cx.app(), "down");
+                        key(cx.app(), "enter");
+                    });
+                }
+                32 if case == Case::Last
+                    && screen.contains("Archived.")
+                    && matches!(&*tui.route(), Route::Home) =>
+                {
+                    assert!(tui.tabs.open_ids(&tui).is_empty());
+                    assert!(!screen.contains("Ready"));
+                    finished.set(true);
+                    cx.quit();
+                }
+                32 if screen.contains("Archived.") && screen.contains("Transcript ses_one") => {
+                    assert!(!tui.tabs.open_ids(&tui).iter().any(|id| id == "ses_two"));
+                    assert_eq!(screen.matches("Archived.").count(), 1);
+                    finished.set(true);
+                    cx.quit();
+                }
+                33 if screen.contains("Transcript ses_one") => {
+                    assert_eq!(tui.tabs.current(&tui).as_deref(), Some(FIRST));
                     finished.set(true);
                     cx.quit();
                 }
@@ -175,6 +336,18 @@ fn exercise(reopen: bool, refuse_reopen: bool) {
     assert!(done.get(), "lost side-chat input");
     assert!(!copied.get());
     let calls = calls.lock().unwrap();
+    if matches!(case, Case::Full | Case::Last) {
+        assert_eq!(calls.actions.len(), 1);
+        assert_eq!(
+            calls.actions[0]["kind"],
+            if case == Case::Full {
+                "forkSession"
+            } else {
+                "archiveSession"
+            }
+        );
+        return;
+    }
     if refuse_reopen {
         assert_eq!(
             calls.actions,
@@ -185,7 +358,10 @@ fn exercise(reopen: bool, refuse_reopen: bool) {
         );
         return;
     }
-    assert_eq!(calls.actions.len(), 3);
+    assert_eq!(
+        calls.actions.len(),
+        if case == Case::Archive { 4 } else { 3 }
+    );
     if reopen {
         assert_eq!(calls.actions[0]["kind"], "closeSession");
         assert_eq!(calls.actions[1]["kind"], "reopenSession");
@@ -193,6 +369,7 @@ fn exercise(reopen: bool, refuse_reopen: bool) {
         assert!(calls.actions[2].to_string().contains("continue here"));
         return;
     }
+    assert_eq!(calls.action_targets[..3], [FIRST, "ses_two", "ses_two"]);
     assert_eq!(calls.actions[0], json!({"kind":"forkSession"}));
     assert_eq!(
         calls.actions[1],

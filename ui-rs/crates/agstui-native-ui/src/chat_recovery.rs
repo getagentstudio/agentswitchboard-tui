@@ -13,10 +13,10 @@ pub(super) fn refresh(tui: &Tui, home: &SwitchboardTransport) {
     let field = tui.textarea.borrow().clone();
     if !tui.dialogs.is_open()
         && let Some(field) = field.filter(|field| field.text().is_empty())
-        && let Some(text) = home.take_undelivered(id.as_str())
+        && let Some((text, reason)) = home.take_undelivered(id.as_str())
     {
         field.set_text(&text);
         tui.toasts
-            .error("This prompt didn't arrive. It's back in the composer.");
+            .error(format!("{reason} It's back in the composer."));
     }
 }

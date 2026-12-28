@@ -9,6 +9,7 @@ pub(crate) struct AnswerLabels {
     pub agent: &'static str,
     turns: HashMap<String, Option<StartingModel>>,
     pub tools: agstui_projection::ToolActivity,
+    pub pending_rows: std::cell::RefCell<crate::pending_tools::PendingTools>,
     pub compactions: std::collections::HashSet<String>,
 }
 
@@ -43,6 +44,7 @@ impl AnswerLabels {
             agent,
             turns: HashMap::new(),
             tools: Default::default(),
+            pending_rows: Default::default(),
             compactions: Default::default(),
         }
     }

@@ -48,7 +48,9 @@ impl crate::answer_labels::AnswerLabels {
             .turn_id
             .as_ref()
             .is_some_and(|id| self.compactions.contains(id));
-        render_row(message, fallback_ms, inactive, compact)
+        let row = render_row(message, fallback_ms, inactive, compact)?;
+        self.pending_rows.borrow_mut().remember(message, inactive);
+        Some(row)
     }
 }
 pub(crate) fn render_row(

@@ -422,10 +422,12 @@ impl SwitchboardTransport {
             {
                 return Err(refusal(403, "attachment revoked"));
             }
-            if !matches!(expected, Expected::Answered(_) | Expected::ChatClosed)
-                && (state.generation != generation
-                    || state.focused.as_ref() != Some(&target)
-                    || state.attachment.is_none())
+            if !matches!(
+                expected,
+                Expected::Answered(_) | Expected::ChatClosed | Expected::Forked
+            ) && (state.generation != generation
+                || state.focused.as_ref() != Some(&target)
+                || state.attachment.is_none())
             {
                 return Err(action_refusal(route, "Session changed"));
             }
@@ -558,6 +560,7 @@ impl SwitchboardTransport {
             && let Ok((target, session)) = self.listed(id)
             && target.endpoint == parent.endpoint
         {
+            self.remember_fork(parent, target);
             return Ok(json_response(
                 200,
                 json!({"data":self.listed_info(&session)}),

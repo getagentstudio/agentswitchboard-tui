@@ -26,23 +26,9 @@ use std::sync::{
 use tokio::sync::{Notify, broadcast, watch};
 use url::Url;
 
-#[derive(Default)]
-pub(crate) struct Screen {
-    pub relay_lost: Option<u64>,
-    pub selection: crate::client_selection::ClientSelection,
-    pub core: DrivingCore,
-    pub attachment: Option<Attachment>,
-    pub generation: u64,
-    pub focus_revision: Arc<()>,
-    pub focused: Option<SessionRef>,
-    pub executions: HashMap<String, SessionExecution>,
-    pub names: crate::session_names::SessionNames,
-    pub undelivered: std::collections::VecDeque<(SessionRef, String)>,
-    pub closed: std::collections::HashSet<SessionRef>,
-    pub archived: std::collections::HashSet<SessionRef>,
-    pub(crate) focus_sequence: u64,
-    pub(crate) pending_focus: Option<(String, u64)>,
-}
+#[path = "transport_screen.rs"]
+mod transport_screen;
+pub(crate) use transport_screen::{ReturnedPrompt, Screen};
 
 /// A foreground route owns this guard from its synchronous selection until
 /// focus settles. Cancellation also releases readers of that route.

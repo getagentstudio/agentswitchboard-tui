@@ -30,7 +30,10 @@ fn side_question_uses_one_normal_fork_and_preserves_text_on_refusal() {
         move |action| tx.send(action).unwrap(),
     ));
     let mut registry = Registered::new(plugin().id, None);
-    with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
+    with_bound_state(handle.clone(), || {
+        (plugin().setup)(&mut registry.setup_with(&host))
+    })
+    .unwrap();
     assert!(
         registry
             .commands()
@@ -42,6 +45,7 @@ fn side_question_uses_one_normal_fork_and_preserves_text_on_refusal() {
         .unwrap();
     assert_eq!(run(&host, None), Handled::Consume);
     assert!(host.fetches.borrow().as_ref().unwrap().is_empty());
+    assert_eq!(run(&host, Some("why?")), Handled::Consume);
     assert_eq!(run(&host, Some("why?")), Handled::Consume);
     assert_eq!(host.fetches.borrow().as_ref().unwrap().len(), 1);
     assert_eq!(
@@ -55,24 +59,24 @@ fn side_question_uses_one_normal_fork_and_preserves_text_on_refusal() {
             Err(r#"Error: UnexpectedStatus: 409: {"error":"Busy now"}"#.into()),
         );
     }
-    assert_eq!(
-        host.toasts
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .last()
-            .unwrap()
-            .message,
-        "Busy now"
-    );
-    assert!(rx.try_recv().is_err());
-    assert_eq!(&*host.edits.borrow(), &["/btw why?"]);
+    let agstui_switchboard_plugin::PluginAction::OpenQuestion {
+        parent,
+        child,
+        question,
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("lost question")
+    };
+    assert_eq!(child.unwrap_err(), "Busy now");
+    assert_eq!(question, "why?");
+    assert!(host.edits.borrow().is_empty());
+    handle.state().finish_question(&parent);
     run(&host, Some("why?"));
     for reply in registry.replies() {
         reply(&host, RequestId(2), Ok(json!({"data":{"id":"child"}})));
     }
     assert!(
-        matches!(rx.try_recv(),Ok(agstui_switchboard_plugin::PluginAction::OpenQuestion{parent,child,question}) if parent.session_id=="ses_one" && child=="child" && question=="why?")
+        matches!(rx.try_recv(),Ok(agstui_switchboard_plugin::PluginAction::OpenQuestion{parent,child,question}) if parent.session_id=="ses_one" && child.as_deref()==Ok("child") && question=="why?")
     );
     assert!(rx.try_recv().is_err());
     registry.dispose(Some(&host));
@@ -126,7 +130,7 @@ fn only_confirmed_archive_refreshes_the_picker_and_close_stays_reloadable() {
     assert!(matches!(rx.try_recv(), Ok(PluginAction::RefreshSessions)));
     assert_eq!(
         host.toasts.borrow().as_ref().unwrap()[1].message,
-        "Session archived"
+        "Archived."
     );
     registry.dispose(Some(&host));
 }

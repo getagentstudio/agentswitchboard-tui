@@ -28,6 +28,9 @@ pub fn open(host: &dyn Host, name: &str) {
     host.dialog(Dialog::Surface(
         DialogSurface::new(name).size(PanelSize::XLarge).centered(),
     ));
+    if name == crate::search_dialog_surface::NAME {
+        host.focus("query");
+    }
 }
 
 pub fn close(host: &dyn Host, name: &str) {

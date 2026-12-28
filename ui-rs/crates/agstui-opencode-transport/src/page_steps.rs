@@ -161,7 +161,12 @@ impl Attachment {
         });
     }
 
-    fn page_response(&mut self, rows: Vec<Value>, cursor: Option<&str>) -> Response {
+    fn page_response(&mut self, mut rows: Vec<Value>, cursor: Option<&str>) -> Response {
+        if matches!(self.projection.older(), OlderEdge::Exhausted)
+            && let Some(origin) = &self.fork_row
+        {
+            rows.push(origin.clone());
+        }
         let previous = cursor.map(|value| {
             self.cursors
                 .issue(format!("latest-{value}"), PageEdge::LiveTail)
@@ -195,6 +200,12 @@ impl Attachment {
         while rows.len() < limit && end < count {
             end = count.min(end + limit - rows.len());
             rows = rows_of(start..end);
+        }
+        if start == 0
+            && matches!(window.older(), OlderEdge::Exhausted)
+            && let Some(origin) = &self.fork_row
+        {
+            rows.push(origin.clone());
         }
         rows.reverse();
         let place = |index: usize| messages.get(index).map(|message| message.position);

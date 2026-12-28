@@ -36,6 +36,8 @@ enum Arrival {
     FailedOnce,
     Joining,
     LostRead,
+    SlowTyping,
+    LoadingTyping,
     Manual,
     Unavailable,
 }
@@ -165,8 +167,13 @@ impl relay_server::Script for Peer {
                 );
                 // Central stops answering once the known request is cached.
                 self.hold = hinted
-                    && ((matches!(self.arrival, Arrival::Joining | Arrival::LostRead)
-                        && self.after == 1)
+                    && ((matches!(
+                        self.arrival,
+                        Arrival::Joining
+                            | Arrival::LostRead
+                            | Arrival::SlowTyping
+                            | Arrival::LoadingTyping
+                    ) && self.after == 1)
                         || (self.arrival == Arrival::Current && self.after > 1)
                         || (self.arrival == Arrival::Decision && self.after == 3));
                 let _ = self.clock.proxy.send(Listed(self.hold));
@@ -374,8 +381,14 @@ fn exercise(child: bool, arrival: Arrival) {
                             &[]
                         }
                     }
-                    9 if matches!(arrival,Arrival::Joining|Arrival::LostRead) && stalled.get() => &["f7"],
-                    10 if matches!(arrival,Arrival::Joining|Arrival::LostRead) && raw.contains("Refreshing approvals") => {
+                    9 if matches!(arrival,Arrival::Joining|Arrival::LostRead|Arrival::SlowTyping|Arrival::LoadingTyping) && stalled.get() => &["f7"],
+                    10 if arrival==Arrival::LoadingTyping && raw.contains("Refreshing approvals")=>&["d","o","space","a"],
+                    11 if arrival==Arrival::SlowTyping && raw.contains("Trying again.")=>&["d","o","space","a"],
+                    11|12 if matches!(arrival,Arrival::LoadingTyping|Arrival::SlowTyping) && !tui.dialogs.is_open() && tui.textarea.borrow().as_ref().is_some_and(|area|area.text()=="do a")=>{
+                        assert_eq!(sent.get(),3);
+                        seen.set(true);cx.quit();return;
+                    }
+                    10 if matches!(arrival,Arrival::Joining|Arrival::LostRead|Arrival::SlowTyping) && raw.contains("Refreshing approvals") => {
                         assert_eq!(clock.now_unix_ms(), 0);
                         clock.clock.advance(Duration::from_secs(10));
                         &[]
@@ -417,11 +430,12 @@ fn exercise(child: bool, arrival: Arrival) {
                         let during: Vec<_> = raw.lines().filter(|row| row.contains("guide row")).collect();
                         assert_eq!(during, page);
                         assert_eq!(clock.now_unix_ms(), 1000);
+                        clock.clock.advance(Duration::from_millis(700));
                         println!("Held repeat at decision {raw}");
                         &["a"]
                     }
                     10 if arrival==Arrival::Empty && raw.contains("No waiting requests")=> &["z"],
-                    10 if arrival==Arrival::Settled && raw.contains("Read guide")=> &["a"],
+                    10 if arrival==Arrival::Settled && raw.contains("Read guide")=> {clock.clock.advance(Duration::from_millis(700));&["a"]},
                     10 if arrival==Arrival::Elsewhere && raw.contains("Read guide")=>{
                         stream.as_mut().unwrap().send(json!({"kind":"approvalsChanged"})); &[]
                     }
@@ -469,7 +483,7 @@ fn exercise(child: bool, arrival: Arrival) {
         peer.after,
         match arrival {
             Arrival::Lost | Arrival::Resumed => 0,
-            Arrival::Empty | Arrival::Settled => 1,
+            Arrival::Empty | Arrival::Settled | Arrival::SlowTyping | Arrival::LoadingTyping => 1,
             Arrival::Elsewhere => 2,
             Arrival::Pair => 4,
             Arrival::Decision => 3,
@@ -542,4 +556,13 @@ fn an_external_decision_returns_typing_to_the_composer() {
 #[test]
 fn follow_closing_while_f7_waits_restarts_the_list_after_the_ten_second_notice() {
     exercise(false, Arrival::LostRead)
+}
+
+#[test]
+fn prose_during_an_approval_read_goes_to_the_composer() {
+    exercise(false, Arrival::LoadingTyping)
+}
+#[test]
+fn prose_during_the_slow_notice_goes_to_the_composer() {
+    exercise(false, Arrival::SlowTyping)
 }

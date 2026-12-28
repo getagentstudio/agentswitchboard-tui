@@ -345,7 +345,13 @@ export const refusedActions: Scenario = {
       await screen.visible("archive-dialog", "Archive this session permanently?");
       screen.send("Down", "Enter");
       await rig.logged("archived", offset, /action=archiveSession/);
-      await screen.visible("archived", "Session archived");
+      await screen.visible("archived", "Archived.");
+      screen.send("F6");
+      await screen.visible("row-hidden", "Show archived");
+      screen.send("a","Home");
+      await screen.visible("show-archived", primaryTitle, "· ended");
+      screen.send("Enter");
+      await screen.gone("read-archived", "Hide archived");
       const question = "/btw Is this archived?";
       await screen.type(question);
       const asked = rig.gatewayLog().length;

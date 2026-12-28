@@ -84,11 +84,17 @@ mod tests;
 impl crate::SwitchboardTransport {
     pub fn offers_slash(&self, id: &str, name: &str) -> Option<bool> {
         let state = self.lock();
-        state.selection.current.as_ref().map(|(target, caps)| {
-            state.focused.as_ref() == Some(target)
-                && target.session_id == id
-                && (caps.commands.iter().any(|cmd| cmd.name == name)
-                    || caps.skills.iter().any(|skill| skill.name == name))
-        })
+        if !state.selection.slash_complete {
+            return None;
+        }
+        state
+            .selection
+            .current
+            .as_ref()
+            .filter(|(target, _)| state.focused.as_ref() == Some(target) && target.session_id == id)
+            .map(|(_, caps)| {
+                caps.commands.iter().any(|cmd| cmd.name == name)
+                    || caps.skills.iter().any(|skill| skill.name == name)
+            })
     }
 }

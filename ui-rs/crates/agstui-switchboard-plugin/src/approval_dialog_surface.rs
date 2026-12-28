@@ -101,6 +101,7 @@ struct Choice {
 
 #[derive(Default)]
 struct ApprovalDialog {
+    gate: crate::approval_visibility::DecisionGate,
     presented: Option<DecisionKey>,
     scroll: Cursor,
     /// The last row of `shown` has been on the screen.
@@ -125,6 +126,32 @@ impl ApprovalDialog {
     ) -> Node {
         let slot = active.and_then(|s| s.approvals.as_ref());
         let paused = active.is_some_and(|s| approval_input_paused(s, state_handle));
+        let empty = slot
+            .and_then(|s| s.fresh_items())
+            .is_some_and(<[_]>::is_empty);
+        if empty
+            || paused
+            || slot.is_none_or(|s| s.fresh_items().is_none())
+            || active.is_some_and(|s| s.approvals_slow)
+        {
+            self.gate.hide(empty || self.presented.is_none());
+        }
+        if empty && let Some(key) = &self.presented {
+            if let Some(reason) = state_handle.take_refusal(key) {
+                self.refusal = Some(reason);
+            }
+            if let Some(reason) = &self.refusal {
+                return Node::column(
+                    grid.wrap_literal(reason)
+                        .iter()
+                        .take(grid.rows)
+                        .enumerate()
+                        .map(|(n, line)| grid.row(format!("reason-{n}"), line, true))
+                        .collect(),
+                )
+                .with_id(NAME);
+            }
+        }
         if active.is_some_and(|s| s.approvals_slow) {
             return Node::column(grid.wrap("The requests can't be read now. Trying again. The list has taken more than 10 seconds.").iter().enumerate().map(|(i,line)|grid.row(format!("late-{i}"),line,true)).collect()).with_id(NAME);
         }
@@ -225,6 +252,7 @@ impl ApprovalDialog {
                         self.was_pending = false;
                         self.refusal = None;
                     }
+                    self.gate.show(state_handle, changed);
                     divided = true;
                     if changed || self.wrapped_width != grid.width {
                         self.wrapped = document(grid, item);
@@ -329,7 +357,15 @@ impl ApprovalDialog {
             &[]
         };
         let count = lines.len() + body.len() + suffix.len();
-        footer.push(grid.row("close", "Esc close", false));
+        footer.push(grid.row(
+            "close",
+            if self.gate.needs_review && divided {
+                "F7 review · Esc close"
+            } else {
+                "Esc close"
+            },
+            false,
+        ));
         let controls = usize::from(divided) + choices.len() + footer.len();
         let page = grid.rows.saturating_sub(1 + controls).max(1);
         let offset = if paused || refreshing {
@@ -370,7 +406,7 @@ impl ApprovalDialog {
         state_handle: &crate::SwitchboardPluginState,
         key: &str,
     ) -> Option<PluginAction> {
-        if approval_input_paused(session, state_handle) {
+        if !self.gate.ready(state_handle) || approval_input_paused(session, state_handle) {
             return None;
         }
         let (seen, offer) = self.shown.as_ref()?;
@@ -410,180 +446,11 @@ impl ApprovalDialog {
     }
 }
 
-pub(super) fn open_approvals(host: &dyn opencode_plugin_abi::Host, handle: &PluginHandle) {
-    let state = handle.state();
-    if let Some(active) = state.snapshot().active
-        && !approval_input_paused(&active, state)
-        && active
-            .approvals
-            .as_ref()
-            .is_none_or(|slot| slot.fresh_items().is_none_or(<[_]>::is_empty))
-        && state.interaction().checking_approvals.as_ref() != Some(&active.target)
-    {
-        state.interaction().checking_approvals = Some(active.target.clone());
-        // An initial read can already have a generation without ever
-        // having shown the person an answer.
-        let seen = match active.approvals.map(|slot| slot.state) {
-            Some(
-                ApprovalListState::Ready { generation, .. }
-                | ApprovalListState::Unavailable { generation, .. },
-            ) => generation,
-            Some(ApprovalListState::Unknown) | None => 0,
-        };
-        state.send(PluginAction::RefreshApprovals(active.target, seen));
-    }
-    open(host, NAME);
-}
+#[path = "approval_controls.rs"]
+mod approval_controls;
+pub(super) use approval_controls::open_approvals;
 
-pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
-    let opener = handle.clone();
-    setup.command(
-        opencode_plugin_abi::Command::new(NAME)
-            .title("Review approvals and questions")
-            .palette(),
-        move |host, _| open_approvals(host, &opener),
-    );
-    let dialog = Rc::new(RefCell::new(ApprovalDialog::default()));
-    let renderer = dialog.clone();
-    let monitor = dialog.clone();
-    let observer = handle.clone();
-    setup.on_wake(move |host| {
-        let Some(active) = observer.state().snapshot().active else {
-            return;
-        };
-        let close =
-            monitor.borrow().presented.as_ref().is_some_and(|key| {
-                key.target == active.target && pending_for(&active, key).is_none()
-            }) && !approval_input_paused(&active, observer.state())
-                && active
-                    .approvals
-                    .as_ref()
-                    .and_then(|slot| slot.fresh_items())
-                    .is_some_and(<[_]>::is_empty);
-        if close {
-            crate::dialog_layout::close(host, NAME);
-        }
-    });
-    let source = handle.clone();
-    let keys = [
-        NAVIGATION,
-        &[
-            "a", "w", "d", "r", "left", "right", "enter", "tab", "space", "1", "2", "3", "4", "5",
-            "6", "7", "8", "9",
-        ],
-    ]
-    .concat();
-    setup.surface(
-        Surface::new(NAME, Place::Dialog(NAME.into()), move |view| {
-            renderer.borrow_mut().render(
-                source.state().snapshot().active.as_ref(),
-                source.state(),
-                Grid::dialog(view),
-            )
-        })
-        .layers(vec![{
-            let mut bindings = layer(LayerScope::Surface, &keys);
-            bindings.any = true;
-            bindings.paste = true;
-            bindings
-        }])
-        .on(move |host, event| {
-            let mut dialog = dialog.borrow_mut();
-            let active = handle.state().snapshot().active;
-            if !matches!(event, Event::Closed { .. })
-                && active.as_ref().is_none_or(|session| {
-                    approval_input_paused(session, handle.state())
-                        || handle.state().interaction().checking_approvals.as_ref()
-                            == Some(&session.target)
-                        || session.approvals.as_ref().is_some_and(|slot| {
-                            slot.is_refreshing()
-                                || matches!(slot.state, ApprovalListState::Unavailable { .. })
-                        })
-                })
-            {
-                return if matches!(event, Event::Change { .. } | Event::Submit { .. })
-                    || key_name(event).is_some_and(|key| keys.contains(&key))
-                {
-                    Handled::Consume
-                } else {
-                    Handled::Pass
-                };
-            }
-            if active
-                .as_ref()
-                .and_then(|s| s.approvals.as_ref())
-                .and_then(|s| s.fresh_items())
-                .is_some_and(<[_]>::is_empty)
-                && let Some(text) = match event {
-                    Event::Key(k) => k
-                        .text
-                        .clone()
-                        .filter(|t| !t.is_empty() && !t.chars().any(char::is_control)),
-                    Event::Paste { text, .. } => Some(text.clone()),
-                    _ => None,
-                }
-            {
-                drop(dialog);
-                crate::dialog_layout::close(host, NAME);
-                host.edit_composer(opencode_plugin_abi::ComposerEdit::Insert { text });
-                return Handled::Consume;
-            }
-            let key = match event {
-                Event::Closed { .. } => {
-                    *dialog = ApprovalDialog::default();
-                    return Handled::Pass;
-                }
-                Event::Change { node, text, .. } if dialog.form.edit(node, text) => {
-                    return Handled::Consume;
-                }
-                Event::Submit { node, text, .. } if dialog.form.edit(node, text) => "enter",
-                _ => match key_name(event) {
-                    Some(key) => key,
-                    None => return Handled::Pass,
-                },
-            };
-            let question = matches!(dialog.shown, Some((_, Offer::ProviderQuestion { .. })));
-            if question && key == "tab" {
-                if host.focused().node.as_deref() == Some("answer") {
-                    host.blur();
-                } else {
-                    host.focus("answer");
-                }
-                return Handled::Consume;
-            }
-            if question
-                && matches!(event, Event::Key(_))
-                && host.focused().node.as_deref() == Some("answer")
-                && matches!(
-                    key,
-                    "enter" | "a" | "w" | "d" | "r" | "j" | "k" | "home" | "end" | "left" | "right"
-                )
-            {
-                return Handled::Pass;
-            }
-            if dialog.scroll.navigate(key) {
-                return Handled::Consume;
-            }
-            if key == "left" || key == "right" {
-                dialog.shown = None;
-                dialog.index = if key == "left" {
-                    dialog.index.saturating_sub(1)
-                } else {
-                    dialog.index.saturating_add(1)
-                };
-                return Handled::Consume;
-            }
-            if let Some(active) = active
-                && let Some(action) = dialog.action(&active, handle.state(), key)
-            {
-                drop(dialog);
-                handle.state().send(action);
-                return Handled::Consume;
-            }
-            Handled::Pass
-        }),
-    );
-}
+pub use approval_controls::register;
 
 #[cfg(test)]
 #[path = "scroll_layout_hegel_test.rs"]
@@ -594,3 +461,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tool_request_lines_test.rs"]
 mod tool_tests;
+
+#[cfg(test)]
+#[path = "approval_arrival_test.rs"]
+mod arrival_tests;

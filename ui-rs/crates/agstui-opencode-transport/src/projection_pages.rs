@@ -122,6 +122,10 @@ impl SwitchboardTransport {
             SessionProjection::open(target.clone(), state.generation, self.limits)
                 .map_err(|_| refusal(409, "invalid attachment"))?;
         let mut attachment = Attachment::new(target.clone(), projection, self.clock.now_unix_ms());
+        attachment.fork_row = state
+            .forks
+            .get(&target)
+            .map(|origin| origin.row(attachment.opened_at_ms));
         if let Some(reason) = blocked
             && state_missing_catalog
         {

@@ -57,3 +57,17 @@ test("new tool labels belong to Switchboard, with the supplied text behind a bar
   expect(unattributedRows(rows)).toEqual([]);
   expect(unattributedRows(["Tool: dangerous","Field: unmarked","[a] Allow once"])).toEqual(["Tool: dangerous","Field: unmarked","[a] Allow once"]);
 });
+
+import { shownForDecision } from "./approval-dialog-rows.ts";
+test("a request must remain visible through the decision interval", () => {
+  let now = 0;
+  const shown = shownForDecision("Read guide", () => now);
+  expect(shown("Read guide")).toBe(false);
+  now = 699;
+  expect(shown("Read guide")).toBe(false);
+  expect(shown("Loading approvals")).toBe(false);
+  now = 700;
+  expect(shown("Read guide")).toBe(false);
+  now = 1400;
+  expect(shown("Read guide")).toBe(true);
+});

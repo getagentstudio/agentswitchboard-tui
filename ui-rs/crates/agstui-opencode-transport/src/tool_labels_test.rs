@@ -126,3 +126,96 @@ fn a_title_is_a_line_above_only_when_the_part_does_not_show_it() {
         assert!(matches!(titled(repeated).as_slice(), [Part::Tool(_)]));
     }
 }
+
+#[test]
+fn an_inactive_bash_call_has_only_the_real_command() {
+    use crate::tool_parts::{CallTime, tool_parts};
+    let mut bash = call(shell(), ItemState::Pending);
+    bash.source_name = Some(whole("Bash"));
+    bash.kind = agstui_projection::ToolKind::Execute;
+    for label in ["Stopped", "Status unknown"] {
+        let parts = tool_parts(
+            &bash,
+            CallTime {
+                inactive: Some(label),
+                ..Default::default()
+            },
+        );
+        let json = json!(parts);
+        let input = json[0]["state"]["input"].as_object().unwrap();
+        assert_eq!(input["command"], "cargo test");
+        assert!(!input.contains_key("command (2)"));
+    }
+}
+
+#[test]
+fn pending_on_an_intermediate_page_freezes_and_resumes_without_a_second_call() {
+    use agstui_projection::ToolActivity;
+    let (t, _) = crate::opencode_transport::tests::setup();
+    let mut events = t.events.subscribe();
+    let mut labels = crate::answer_labels::AnswerLabels::new("Agent");
+    let message = ProjectedMessage {
+        turn_id: Some("live".into()),
+        identity: MessageIdentity::AssistantGroup {
+            scope: HistoryScope::SavedHistory("h".into()),
+            group_id: "g".into(),
+        },
+        stable_id: "saved:h:group:g".into(),
+        position: DecimalPosition(5),
+        estimated_bytes: 1,
+        seen_at_ms: None,
+        items: vec![ProjectedItem::ToolCall(Box::new(call(
+            Action::NotReported,
+            ItemState::Pending,
+        )))],
+    };
+    let active = ToolActivity::Running {
+        id: "live".into(),
+        after: Some(DecimalPosition(3)),
+    };
+    let lost = ToolActivity::Lost {
+        id: "live".into(),
+        after: Some(DecimalPosition(3)),
+    };
+    labels.tools = lost.clone();
+    assert_eq!(
+        labels.message_row(&message, 42).unwrap()["content"][0]["state"]["error"]["message"],
+        "Status unknown"
+    );
+    let retained = Default::default();
+    let mut drain = || {
+        let mut frames = String::new();
+        while let Ok(bytes) = events.try_recv() {
+            frames.push_str(std::str::from_utf8(&bytes).unwrap());
+        }
+        frames
+    };
+    labels
+        .pending_rows
+        .borrow_mut()
+        .update_older(&t, "session", &lost, &active, &retained);
+    let resumed = drain();
+    assert!(resumed.contains("session.tool.called"), "{resumed}");
+    assert!(!resumed.contains("session.tool.input.started"));
+    labels
+        .pending_rows
+        .borrow_mut()
+        .update_older(&t, "session", &active, &lost, &retained);
+    assert!(drain().contains("Status unknown"));
+    labels.pending_rows.borrow_mut().update_older(
+        &t,
+        "session",
+        &lost,
+        &ToolActivity::Idle,
+        &retained,
+    );
+    assert!(drain().contains("Stopped"));
+    labels.pending_rows.borrow_mut().update_older(
+        &t,
+        "session",
+        &ToolActivity::Idle,
+        &lost,
+        &retained,
+    );
+    assert!(drain().is_empty());
+}

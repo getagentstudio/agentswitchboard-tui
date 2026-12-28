@@ -22,7 +22,7 @@ pub enum PluginAction {
     Focus(ListedSession),
     OpenQuestion {
         parent: SessionRef,
-        child: String,
+        child: Result<String, String>,
         question: String,
     },
     Decide {
@@ -77,6 +77,7 @@ pub struct ActiveSession {
 
 #[derive(Clone)]
 pub struct ScreenSnapshot {
+    pub fork_parent: Option<ListedSession>,
     pub send_block: Option<&'static str>,
     pub file_line: Option<String>,
     pub start_location: Option<String>,
@@ -92,6 +93,7 @@ pub struct ScreenSnapshot {
 impl Default for ScreenSnapshot {
     fn default() -> Self {
         Self {
+            fork_parent: None,
             send_block: None,
             file_line: None,
             start_location: None,
@@ -149,6 +151,7 @@ impl ScreenSnapshot {
                 newer_trimmed: false,
             });
         Self {
+            fork_parent: None,
             send_block: None,
             file_line: None,
             start_location: None,
@@ -211,6 +214,7 @@ pub(crate) struct Interaction {
     pub armed: Option<crate::interrupt_gesture::FirstPress>,
     pub interrupted: Option<(SessionRef, String)>,
     pub reconnect: Option<SessionRef>,
+    pub questions: std::collections::HashSet<SessionRef>,
     pub checking_approvals: Option<SessionRef>,
     pub waker: Option<Waker>,
     refusals: std::collections::BTreeMap<DecisionKey, String>,
@@ -350,6 +354,9 @@ impl SwitchboardPluginState {
         drop(ui);
         self.refresh();
     }
+    pub(crate) fn has_refusal(&self, key: &DecisionKey) -> bool {
+        self.interaction().refusals.contains_key(key)
+    }
     pub(crate) fn take_refusal(&self, key: &DecisionKey) -> Option<String> {
         self.interaction().refusals.remove(key)
     }
@@ -377,6 +384,9 @@ impl SwitchboardPluginState {
             drop(ui);
             self.refresh();
         }
+    }
+    pub fn finish_question(&self, parent: &SessionRef) {
+        self.interaction().questions.remove(parent);
     }
     pub fn finish_approval_check(&self, target: &SessionRef) {
         self.interaction()

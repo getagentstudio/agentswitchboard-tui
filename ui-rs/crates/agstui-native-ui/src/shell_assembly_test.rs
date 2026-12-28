@@ -224,10 +224,14 @@ type ReplyGate = (
 struct TabCalls {
     home: Option<home_lists::StartPeer>,
     hold_create: Option<ReplyGate>,
+    hold_fork: Option<ReplyGate>,
+    action_targets: Vec<String>,
     hold_options: Option<ReplyGate>,
     hold_focus: Option<ReplyGate>,
     no_approvals: bool,
     refuse_reopen: bool,
+    lost_question: Option<String>,
+    status_asked: usize,
     actions: Vec<serde_json::Value>,
     focus: Vec<String>,
     observations: Vec<String>,
@@ -258,11 +262,26 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
             }));
             json!({"partial":false,"sessions":sessions})
         }
+        "session_command_status" if calls.lost_question.is_some() => {
+            assert_eq!(session(), SECOND);
+            assert_eq!(args["commandId"], calls.lost_question.as_deref().unwrap());
+            calls.status_asked += 1;
+            json!({"commandId":args["commandId"],"outcome":{"kind":"unknownCommand"}})
+        }
         "session_command_submit" if calls.no_approvals => {
             let request = &args["request"];
             let action = &request["action"];
+            calls.action_targets.push(session().into());
             calls.actions.push(action.clone());
+            if action["kind"] == "autoPrompt" && calls.lost_question.is_some() {
+                calls.lost_question = Some(request["requestId"].as_str().unwrap().to_owned());
+                return tab_json(
+                    rpc,
+                    json!({"commandId":request["requestId"],"outcome":{"kind":"cannotTellYet"}}),
+                );
+            }
             let ending = match action["kind"].as_str().unwrap() {
+                "archiveSession" => json!({"kind":"archived","eventNumber":4}),
                 "closeSession" => json!({"kind":"closed","eventNumber":1}),
                 "reopenSession" if calls.refuse_reopen => {
                     json!({"kind":"refused","reason":"turnEnded"})
@@ -345,6 +364,9 @@ async fn serve_tabs(mut relay: tokio::io::DuplexStream, calls: Arc<std::sync::Mu
             let mut calls = calls.lock().unwrap();
             let reply = tab_response(&rpc, &mut calls);
             let paused = match rpc["params"]["name"].as_str() {
+                Some("session_command_submit") if calls.actions.len() == 1 => {
+                    calls.hold_fork.take()
+                }
                 Some("session_create") => calls.hold_create.take(),
                 Some("session_start_options") => calls.hold_options.take(),
                 Some("session_focus") => calls.hold_focus.take(),
@@ -414,7 +436,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
     run_shell(
         &app,
         transport.clone(),
-        clock,
+        clock.clone(),
         route,
         resume,
         &guard,
@@ -470,6 +492,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
                     }
                     3 if text.contains("Approval 1/1") && text.contains("Approve ses_one") => {
                         assert!(!text.contains("Approve ses_two"));
+                        clock.advance(std::time::Duration::from_millis(700));
                         phase = 4;
                         cx.app().defer(|cx| {
                             cx.app()

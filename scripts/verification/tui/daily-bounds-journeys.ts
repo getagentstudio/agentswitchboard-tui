@@ -4,7 +4,8 @@
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { addPage, agentText, dialogRows, unattributedRows } from "./approval-dialog-rows.ts";
+import { driverNow } from "./driver-clock.ts";
+import { shownForDecision, addPage, agentText, dialogRows, unattributedRows } from "./approval-dialog-rows.ts";
 import { fixtureOf, itemLimitBytes, numberedHistory } from "./closure-fixtures.ts";
 import {
   callGatewayTool,
@@ -109,6 +110,7 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
       });
       await cases.check(`DEL-11.decided-${grid}`, async () => {
         const offset = rig.gatewayLog().length;
+        await screen.observe("read-at-end", shownForDecision(approvalHeading, driverNow));
         screen.send("-l", "a");
         await decidedWith(rig, offset, {
           target: primarySession,
@@ -116,10 +118,8 @@ function spoofScenario(grid: AdoptedTuiGrid): Scenario {
           offered,
           optionId: allowOnce,
         });
-        await screen.visible("decided", "No waiting requests");
+        await screen.gone("decided", approvalHeading, "F7 Review requests", "No waiting requests");
       });
-      screen.send("Escape");
-      await screen.gone("dialog-closed", "No waiting requests");
       await screen.exitCleanly();
     },
   };
@@ -279,6 +279,7 @@ export const separateApprovals: Scenario = {
       screen.send("F7");
       const dialog = await screen.visible("primary-dialog", "Approval 1/3", "Run the test suite");
       adopted(!dialog.includes("secondary session"), "the other session's request is in this dialog");
+      await screen.observe("read-primary", shownForDecision("Run the test suite", driverNow));
       screen.send("-l", "a");
       await decidedWith(rig, offset, {
         target: primarySession,
@@ -306,6 +307,7 @@ export const separateApprovals: Scenario = {
       const offset = rig.gatewayLog().length;
       screen.send("F7");
       await screen.visible("decline-dialog", "Approval 1/2", "Edit the agent settings", "[d] Decline");
+      await screen.observe("read-settings", shownForDecision("Edit the agent settings", driverNow));
       screen.send("-l", "d");
       await decidedWith(rig, offset, {
         target: primarySession,

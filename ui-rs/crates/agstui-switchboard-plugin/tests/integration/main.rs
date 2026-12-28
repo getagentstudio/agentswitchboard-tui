@@ -206,11 +206,16 @@ mod native_controls {
         let (gateway, transport) = desktop_transport();
         let mut store = ProjectionStoreBridge::local(transport.clone()).unwrap();
         let (tx, rx) = mpsc::channel();
-        let handle = PluginHandle::new(SwitchboardPluginState::from_transport(
-            transport.clone(),
-            snapshot,
-            move |_, action| tx.send(action).unwrap(),
-        ));
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let tick = now.clone();
+        let handle = PluginHandle::new(
+            SwitchboardPluginState::from_transport(
+                transport.clone(),
+                snapshot,
+                move |_, action| tx.send(action).unwrap(),
+            )
+            .with_clock(move || tick.load(Ordering::SeqCst)),
+        );
         let host = Desktop::default();
         let mut registry = Registered::new(plugin().id, None);
         with_bound_state(handle.clone(), || {
@@ -270,6 +275,7 @@ mod native_controls {
             "palette must reuse the same ready list"
         );
         check_scroll(&host, &registry);
+        now.store(700, Ordering::SeqCst);
         host.key(&registry, APPROVALS, "w");
         assert!(rx.try_recv().is_err());
         host.key(&registry, APPROVALS, "a");

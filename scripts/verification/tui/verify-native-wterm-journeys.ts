@@ -1,6 +1,8 @@
 #!/usr/bin/env bun
 // Run the signed native UI through a fixture relay on one real PTY. All observations
 // come from current terminal cells, the private gateway log or the tracked processes.
+import { shownForDecision } from "./approval-dialog-rows.ts";
+import { driverNow } from "./driver-clock.ts";
 import assert from "node:assert/strict";
 import { hasNewPromptReceipt } from "./prompt-receipt.ts";
 import { chromePath, usage } from "./native-journey-options.ts";
@@ -293,10 +295,13 @@ class NativeJourney {
     await this.visible("back-second", "Approval 2/3");
     this.send("Left");
     await this.visible("back-first", "Approval 1/3", "Run the test suite", "[a] Allow once");
+    await this.observe("read-first", shownForDecision("Approval 1/3", driverNow));
     this.send("a");
     await this.visible("decided", "Approval 1/2", "Edit the agent settings", "[a] Allow once");
+    await this.observe("read-second", shownForDecision("Approval 1/2", driverNow));
     this.send("a");
     await this.visible("question", "Question 1/1", "How should the release go out?", "Tab edit #1");
+    await this.observe("read-form", shownForDecision("Question 1/1", driverNow));
     this.send("Tab", "-l", "v1.0");
     await this.visible("release-name", "Tab edit #1", "v1.0");
     this.send("Enter");
@@ -309,8 +314,7 @@ class NativeJourney {
     this.send("-l", "1", "Enter");
     await this.visible("colours", "Tab edit #5", "Enter send");
     this.send("Enter");
-    await this.visible("resolved", "No waiting requests");
-    this.send("Escape");
+    await this.observe("resolved", (frame) => !frame.includes("Question 1/1") && !frame.includes("No waiting requests"));
     const tail = await this.observe(
       "dismissed",
       (frame: string): boolean =>

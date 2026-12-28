@@ -67,6 +67,7 @@ mod native_shell {
         let done = Rc::new(Cell::new(false));
         let cleared = done.clone();
         let mut subscription = None;
+        let decisions = Arc::new(ManualLinkClock::new());
         let result = run_with_stream(
             app,
             ui,
@@ -75,7 +76,7 @@ mod native_shell {
                 session: None,
                 workspace: Some(WORKSPACE.parse().unwrap()),
             },
-            Arc::new(ManualLinkClock::new()),
+            decisions.clone(),
             None,
             |tui| {
                 subscription = Some(opencode_tui::features::events::subscribe(
@@ -117,6 +118,7 @@ mod native_shell {
                                 assert!(s.permissions(SESSION).is_empty());
                                 assert!(!s.forms(SESSION,None).is_empty());
                             });
+                            decisions.advance(std::time::Duration::from_millis(700));
                             "a"
                         }
                         3 if tui.data.read(|s|s.forms(SESSION,None).is_empty()) => {
@@ -357,9 +359,12 @@ mod native_shell {
                     &["ctrl+f"]
                 }
                 (false, 7) if screen.contains("Search sessions") => {
-                    &["tab", "n", "e", "e", "d", "l", "e"]
+                    &["enter", "n", "e", "e", "d", "l", "e"]
                 }
-                (false, 8) if screen.contains("needle") => &["enter"],
+                (false, 8) if screen.contains("needle") => {
+                    assert!(!screen.contains("bytes"));
+                    &["enter"]
+                }
                 (false, 9) if screen.contains("match in history") => &["enter"],
                 (false, 10) if screen.contains("Earlier passage 120") => {
                     let anchor = hit_anchor.as_ref().expect("missing search anchor");

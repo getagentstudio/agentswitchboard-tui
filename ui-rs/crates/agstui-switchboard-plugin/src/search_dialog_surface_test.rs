@@ -196,3 +196,27 @@ fn empty_reply_and_failure_render_distinctly() {
         assert!(text(&fixture.view(NAME, (48, 12))).contains(label));
     }
 }
+
+#[test]
+fn empty_enter_makes_no_request_and_search_has_a_frame() {
+    let fixture = Fixture::new(ScreenSnapshot {
+        active: Some(active()),
+        ..Default::default()
+    });
+    for text_in in ["", "   "] {
+        fixture.event(NAME, json!({"type":"submit","node":"query","text":text_in}));
+        assert!(fixture.actions.try_recv().is_err());
+        for grid in [(48, 24), (80, 30), (120, 36)] {
+            let node = fixture.view(NAME, grid);
+            assert!(matches!(
+                node,
+                opencode_plugin_abi::v2::Node::Box {
+                    border: Some(_),
+                    ..
+                }
+            ));
+            assert!(text(&node).contains("Type what you look for."));
+            assert!(!text(&node).contains("bytes"));
+        }
+    }
+}

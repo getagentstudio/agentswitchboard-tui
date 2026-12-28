@@ -105,7 +105,7 @@ pub(crate) fn tool_parts(call: &ProjectedToolCall, time: CallTime) -> Vec<Part> 
     if time.compact && drawn.name == UNNAMED_TOOL && matches!(call.state, State::Completed { .. }) {
         drawn.name = "Compacted".into();
     }
-    if waiting_shell && time.inactive.is_some() {
+    if waiting_shell && time.inactive.is_some() && drawn.input.is_empty() {
         drawn.input.push(field(
             "command",
             std::mem::replace(&mut drawn.name, "shell".into()),

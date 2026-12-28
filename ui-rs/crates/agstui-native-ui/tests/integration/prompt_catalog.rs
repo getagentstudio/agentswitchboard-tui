@@ -512,7 +512,7 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
 mod codex_composer;
 #[path = "home_journey.rs"]
 mod home_journey;
-use home_journey::home_journey;
+use home_journey::{home_journey, home_skill};
 
 #[path = "prompt_orders.rs"]
 mod orders;
@@ -526,11 +526,16 @@ orders::cases! {
     refused => submit(Catalog::Refused, "check\n", "check");
     malformed => submit(Catalog::Malformed, "check\n", "check");
     late => submit(Catalog::Late, "check\n", "check");
+    slash_late => submit(Catalog::Late,"/my-skill go\n","/my-skill go");
+    slash_failed => submit(Catalog::Refused,"/my-skill go\n","/my-skill go");
+    slash_path => submit(Catalog::Loaded,"/src/main.rs\n","/src/main.rs");
+    slash_space => submit(Catalog::Loaded,"/ 2\n","/ 2");
     slash_skill => submit(Catalog::Loaded, "/audit check\n", "/audit check");
     bare_skill => submit(Catalog::Loaded, "/audit\n", "/audit");
     slash_command => submit(Catalog::Loaded, "/review check\n", "/review check");
     skill_with_held_searches => submit(Catalog::HeldSearch, "@audit", "/audit check");
     skill => submit(Catalog::Loaded, "@audit", "/audit check");
+    home_sends_a_skill_as_the_first_prompt => home_skill(Catalog::Create);
     first_prompt_opens_the_created_session => home_journey(Catalog::Create);
     a_refused_start_restores_home_over_the_previous_tab => home_journey(Catalog::Decline);
     no_home_catalog_explains_picker_and_enter => home_journey(Catalog::Malformed);

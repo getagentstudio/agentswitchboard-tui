@@ -344,6 +344,28 @@ async fn choose_waiting(cx: &Cx, active: &mut ActiveSession) -> Option<&'static 
     }
 }
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
+    const PARENT: &str = "switchboard.open_source";
+    let source = handle.clone();
+    setup.command(
+        Command::new(PARENT)
+            .title("Open source chat")
+            .group("Session")
+            .palette(),
+        move |_, _| {
+            if let Some(parent) = source.state().snapshot().fork_parent {
+                source.state().send(crate::PluginAction::Focus(parent));
+                return Handled::Consume;
+            }
+            Handled::Pass
+        },
+    );
+    setup
+        .host()
+        .set_enabled(PARENT, handle.state().snapshot().fork_parent.is_some());
+    let source = handle.clone();
+    setup.on_wake(move |host| {
+        host.set_enabled(PARENT, source.state().snapshot().fork_parent.is_some())
+    });
     // A transport update can arrive during an unrelated paint. Expose
     // queue controls only after the wake that enables their host commands.
     let published = std::rc::Rc::new(std::cell::Cell::new([false; COMMANDS.len()]));
@@ -423,6 +445,19 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             };
             source.state().begin_action();
             source.state().reset_interrupt();
+            if name == FORK
+                && !source
+                    .state()
+                    .interaction()
+                    .questions
+                    .insert(active.target.clone())
+            {
+                host.toast(Toast::new(
+                    Variant::Info,
+                    "The previous question is still opening.",
+                ));
+                return Handled::Consume;
+            }
             let source = source.clone();
             tasks.spawn(host, move |cx| async move {
                 let mut active = active;
@@ -434,9 +469,29 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 } else {
                     name
                 };
-                let Some(fetch) = request(&cx, &active, name, title).await else {
+                let fetch = request(&cx, &active, name, title).await;
+                if name == FORK {
+                    let child = match fetch {
+                        Some(fetch) => cx
+                            .fetch(fetch)
+                            .await
+                            .map_err(|e| words::request_reason(&e))
+                            .and_then(|v| {
+                                v.pointer("/data/id")
+                                    .and_then(|s| s.as_str())
+                                    .map(str::to_owned)
+                                    .ok_or_else(|| words::UNKNOWN_OUTCOME.into())
+                            }),
+                        None => Err("Session unavailable".into()),
+                    };
+                    source.state().send(crate::PluginAction::OpenQuestion {
+                        parent: active.target,
+                        child,
+                        question,
+                    });
                     return;
-                };
+                }
+                let Some(fetch) = fetch else { return };
                 if !still_active(&source, &active) {
                     return;
                 }
@@ -446,11 +501,6 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 }
                 cx.with(|host| match reply {
                     Err(error) => {
-                        if name == FORK {
-                            host.edit_composer(ComposerEdit::Insert {
-                                text: format!("/btw {question}"),
-                            });
-                        }
                         let reason = &words::request_reason(&error);
                         host.toast(Toast::new(
                             Variant::Error,
@@ -476,7 +526,12 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                                 == Some(true) =>
                     {
                         source.state().send(crate::PluginAction::RefreshSessions);
-                        host.toast(Toast::new(Variant::Info, "Session archived"));
+                        if !host.edit_tab(opencode_plugin_abi::TabEdit::Close {
+                            session: Some(active.target.session_id.clone()),
+                        }) {
+                            host.navigate(Route::Home);
+                        }
+                        host.toast(Toast::new(Variant::Info, "Archived."));
                     }
                     Ok(_) if matches!(name, CLOSE | ARCHIVE | REOPEN) => {
                         host.toast(Toast::new(Variant::Error, "Command not confirmed"))
@@ -489,15 +544,6 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                             } else {
                                 host.edit_composer(ComposerEdit::Insert { text: text.into() });
                             }
-                        }
-                    }
-                    Ok(value) if name == FORK => {
-                        if let Some(id) = value.pointer("/data/id").and_then(|s| s.as_str()) {
-                            source.state().send(crate::PluginAction::OpenQuestion {
-                                parent: active.target.clone(),
-                                child: id.into(),
-                                question: question.clone(),
-                            });
                         }
                     }
                     Ok(_) => {}

@@ -4,6 +4,19 @@ pub(super) fn home_journey(catalog: Catalog, order: Order) {
 }
 
 fn exercise(catalog: Catalog, order: Order, opening: Option<&'static [&'static str]>) {
+    exercise_prompt(catalog, order, opening, false);
+}
+
+pub(super) fn home_skill(catalog: Catalog, order: Order) {
+    exercise_prompt(catalog, order, None, true)
+}
+
+fn exercise_prompt(
+    catalog: Catalog,
+    order: Order,
+    opening: Option<&'static [&'static str]>,
+    skill: bool,
+) {
     let reason = match catalog {
         Catalog::Refused => "Only the owner",
         Catalog::Older => "is older",
@@ -65,7 +78,13 @@ fn exercise(catalog: Catalog, order: Order, opening: Option<&'static [&'static s
                         tui.toasts.current().map(|toast| toast.message)
                     );
                 }
-                let send = &["c", "h", "e", "c", "k", "enter"];
+                let send: &[&str] = if skill {
+                    &[
+                        "/", "m", "y", "-", "s", "k", "i", "l", "l", "space", "g", "o", "enter",
+                    ]
+                } else {
+                    &["c", "h", "e", "c", "k", "enter"]
+                };
                 let keys: &[&str] = match phase {
                     0 if screen.contains("Native test") && no_choices => &["escape"],
                     0 if screen.contains("Native test") => &["enter"],
@@ -125,6 +144,7 @@ fn exercise(catalog: Catalog, order: Order, opening: Option<&'static [&'static s
                     }
                     _ => return,
                 };
+                eprintln!("home phase {phase} order={order:?} catalog ready={} gate arrived={} agent={:?}",tui.local.catalog_ready(),gate.arrived(),tui.local.agent().map(|a|a.id.to_string()));
                 phase += 1;
                 if keys.is_empty() {
                     done.set(true);
@@ -154,9 +174,9 @@ fn exercise(catalog: Catalog, order: Order, opening: Option<&'static [&'static s
     );
     assert_eq!(result, Ok(()));
     let sent = server.join().unwrap();
-    assert!(observed.get(), "{catalog:?}, sent {sent:?}");
+    assert!(observed.get(), "{catalog:?} {order:?}, sent {sent:?}");
     if matches!(catalog, Catalog::Create) {
-        assert_eq!(sent, ["check"]);
+        assert_eq!(sent, [if skill { "/my-skill go" } else { "check" }]);
     } else {
         assert!(sent.is_empty());
     }

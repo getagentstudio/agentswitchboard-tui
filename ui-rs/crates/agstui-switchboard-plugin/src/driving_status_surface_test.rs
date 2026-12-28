@@ -118,8 +118,8 @@ fn every_lifecycle_has_a_label_and_only_unknown_results_can_poll() {
         ),
         (
             Life::Wire(Outcome::CannotTellYet),
-            "Status pending",
-            "Pending",
+            "Not known yet",
+            "Not known yet",
             true,
         ),
         (Life::Wire(Outcome::Unreachable), "Offline", "Offline", true),

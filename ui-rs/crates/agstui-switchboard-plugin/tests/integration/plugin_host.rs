@@ -61,6 +61,12 @@ impl Host for Desktop {
     fn open_route(&self, _: &str) {
         panic!("open route")
     }
+    fn edit_tab(&self, edit: opencode_plugin_abi::TabEdit) -> bool {
+        assert!(
+            matches!(edit,opencode_plugin_abi::TabEdit::Close{session:Some(id)} if matches!(&self.route,Route::Session{id:active} if *active==id))
+        );
+        true
+    }
     fn navigate(&self, _: Route) {
         panic!("navigate")
     }
