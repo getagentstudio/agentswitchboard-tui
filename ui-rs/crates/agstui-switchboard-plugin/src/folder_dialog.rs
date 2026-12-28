@@ -159,7 +159,7 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let tasks = setup.tasks();
     setup.command(
         Command::new(NAME)
-            .title("Choose folder")
+            .title("Choose a folder")
             .palette()
             .slash("folder"),
         move |host, _| {

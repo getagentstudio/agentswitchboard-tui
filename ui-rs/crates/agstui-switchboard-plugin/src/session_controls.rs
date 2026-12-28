@@ -28,9 +28,9 @@ const COMMANDS: [(&str, &str); 11] = [
     (WAITING, "Waiting prompts"),
     (REOPEN, "Open chat again"),
     (REWIND, "Undo Switchboard message"),
-    (SEND, "Send queued prompt now"),
+    (SEND, "Send now"),
     (DELETE, "Delete queued prompt"),
-    (PULL, "Pull back queued prompt"),
+    (PULL, "Take back"),
     (RESUME, "Resume queue"),
     (RENAME, "Rename Switchboard session"),
     (FORK, "Ask a question in a new chat (/btw)"),
@@ -110,18 +110,8 @@ fn reason(entry: &WaitingPromptSummary, paused: Option<QueuePauseReason>) -> Opt
             None => None,
         })
 }
-fn bar(active: &ActiveSession, width: u16) -> Render {
-    if active.closed && !active.archived && !active.connection.relay_closed() {
-        return Render::Show(Node::text([Span::new(
-            "This chat is closed. Enter opens it again.",
-        )
-        .bold()]));
-    }
-    let count = active.waiting_prompts.len();
-    if count == 0 && active.unreadable_waiting.is_none() {
-        return Render::Hide;
-    }
-    let common = active
+fn common_reason(active: &ActiveSession) -> Option<String> {
+    active
         .waiting_prompts
         .first()
         .and_then(|entry| reason(entry, active.queue_paused))
@@ -130,20 +120,33 @@ fn bar(active: &ActiveSession, width: u16) -> Render {
                 .waiting_prompts
                 .iter()
                 .all(|entry| reason(entry, active.queue_paused).as_ref() == Some(why))
+        })
+}
+pub(crate) fn waiting_title(active: &ActiveSession) -> Option<String> {
+    let count = active.waiting_prompts.len();
+    if count == 0 {
+        return active.unreadable_waiting.map(|n| match n.get() {
+            1 => "1 waiting prompt can't be read".into(),
+            n => format!("{n} waiting prompts can't be read"),
         });
-    let title = common.as_ref().map_or_else(
+    }
+    Some(common_reason(active).map_or_else(
         || format!("{count} waiting"),
         |why| format!("{count} waiting · {why}"),
-    );
-    let title = if count == 0 {
-        match active.unreadable_waiting.map(std::num::NonZeroU32::get) {
-            Some(1) => "1 waiting prompt can't be read".into(),
-            Some(n) => format!("{n} waiting prompts can't be read"),
-            None => return Render::Hide,
-        }
-    } else {
-        title
+    ))
+}
+fn bar(active: &ActiveSession, width: u16) -> Render {
+    if active.closed && !active.archived && !active.connection.relay_closed() {
+        return Render::Show(Node::text([Span::new(
+            "This chat is closed. Enter opens it again.",
+        )
+        .bold()]));
+    }
+    let count = active.waiting_prompts.len();
+    let Some(title) = waiting_title(active) else {
+        return Render::Hide;
     };
+    let common = common_reason(active);
     let mut rows = vec![Node::text([Span::new(title).bold()]).on_click(tap(WAITING))];
     if count == 0 {
         return Render::Show(Node::column(rows));

@@ -273,6 +273,7 @@ pub(crate) enum SearchState {
 }
 
 pub enum StopProgress {
+    Failed(&'static str),
     Waiting,
     Ended,
     Changed,
@@ -290,14 +291,13 @@ struct WaitingPrompt {
 #[derive(Default)]
 pub(crate) struct Interaction {
     waiting: Option<WaitingPrompt>,
+    pub(crate) refusal: Option<crate::prompt_reason::PromptReason>,
     pub(crate) restored_pull_backs: std::collections::BTreeSet<String>,
     pub query: String,
     pub search: SearchState,
     pub generation: u64,
     pub armed: Option<crate::interrupt_gesture::FirstPress>,
     pub interrupted: Option<(SessionRef, String)>,
-    pub reconnect_enabled_in_host: bool,
-    pub interrupt_enabled_in_host: bool,
     pub questions: std::collections::HashSet<SessionRef>,
     pub checking_approvals: Option<SessionRef>,
     pub waker: Option<Waker>,
@@ -369,7 +369,7 @@ impl SwitchboardPluginState {
     pub fn show_prompt_wait(&self, session: Option<String>, mac: String) -> Arc<()> {
         self.begin_wait(session, WaitReason::Machine(mac))
     }
-    pub fn stopping_turn(&self, id: &str) -> Option<String> {
+    pub fn stopping_turn(&self, id: &str) -> Option<(String, String)> {
         let active = self
             .snapshot()
             .active
@@ -378,10 +378,13 @@ impl SwitchboardPluginState {
         active
             .commands
             .iter()
-            .any(|c| c.stopping_turn(&active.target, Some(&turn)))
-            .then_some(turn)
+            .find(|c| {
+                c.stopping_turn(&active.target, Some(&turn))
+                    && !crate::driving_status_surface::stop_failed(c)
+            })
+            .map(|c| (turn, c.command_id.clone()))
     }
-    pub fn stop_progress(&self, id: &str, turn: &str) -> StopProgress {
+    pub fn stop_progress(&self, id: &str, turn: &str, command_id: &str) -> StopProgress {
         let Some(active) = self.snapshot().active.filter(|a| {
             a.target.session_id == id
                 && a.connection.live()
@@ -390,6 +393,14 @@ impl SwitchboardPluginState {
         }) else {
             return StopProgress::Changed;
         };
+        if let Some(command) = active
+            .commands
+            .iter()
+            .find(|c| c.command_id == command_id && c.target == active.target)
+            && crate::driving_status_surface::stop_failed(command)
+        {
+            return StopProgress::Failed(crate::driving_status_surface::stop_reason(command));
+        }
         match active.running_turn_id.as_deref() {
             None => StopProgress::Ended,
             Some(current) if current == turn => StopProgress::Waiting,

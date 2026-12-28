@@ -259,7 +259,7 @@ impl Picker {
 }
 
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
-    register_dialog(setup, NAME, "Switch session");
+    register_dialog(setup, NAME, "Chats");
     let picker = Rc::new(RefCell::new(Picker::default()));
     let clicked = picker.clone();
     let controls = handle.clone();

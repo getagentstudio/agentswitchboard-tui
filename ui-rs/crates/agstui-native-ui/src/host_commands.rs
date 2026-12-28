@@ -255,3 +255,35 @@ fn project_menu(
         }),
     )
 }
+
+// Preserve the original guards and pass through to the registered handler. The palette searches its
+// description too, so a changing queue count need not become a command ID.
+pub(super) fn searchable_labels(ui: &Tui, handle: agstui_switchboard_plugin::PluginHandle) {
+    use opencode_tui_ui::keymap::TuiCommand;
+    use opentui::keymap::Layer;
+    let weak = ui.weak();
+    let mut installed = None;
+    ui.app.on_layout_changed(move |_, _, _| {
+        let Some(ui) = weak.upgrade() else { return };
+        let labels = handle.state().navigation_labels();
+        if installed
+            .as_ref()
+            .is_some_and(|(previous, _)| previous == &labels)
+        {
+            return;
+        }
+        drop(installed.take());
+        let mut layer = Layer::new();
+        for (id, label) in &labels {
+            let Some(label) = label else {
+                continue;
+            };
+            let original = replace(&ui, Command::new(*id, |_| false));
+            if let Some(mut data) = original.data_as::<TuiCommand>().cloned() {
+                data.description = Some(label.clone());
+                layer = layer.command(original.data(data));
+            }
+        }
+        installed = Some((labels, ui.keymap.keymap().register_layer(layer)));
+    });
+}

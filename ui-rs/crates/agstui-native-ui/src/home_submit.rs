@@ -23,6 +23,7 @@ struct HomeSend {
     pending: RefCell<Option<Rc<Pending>>>,
     replaying: Cell<bool>,
     notice: RefCell<Option<String>>,
+    source: Arc<SwitchboardTransport>,
     rejected: RefCell<Option<RejectedChoice>>,
 }
 type Hold = Rc<HomeSend>;
@@ -68,48 +69,9 @@ fn apply_home_agent(ui: &Tui, source: &SwitchboardTransport, hold: &HomeSend) {
     }
 }
 
-struct RejectedChoice {
-    reason: String,
-    agent: String,
-    epoch: Option<u64>,
-}
-
-// The host also accepts model changes outside its picker. A change and
-// Enter may arrive together. Never submit the fallback for that gesture.
-fn guard_program(ui: &Tui, hold: &Hold) {
-    if !matches!(&*ui.route(), Route::Home) {
-        return;
-    }
-    let Some(row) = ui.local.agent() else { return };
-    let Some(agent) = row.model else {
-        return;
-    };
-    let Some(mut model) = ui.local.current() else {
-        return;
-    };
-    if agent.id != "default" || model.provider_id == agent.provider_id.as_str() {
-        hold.rejected
-            .borrow_mut()
-            .take_if(|rejected| rejected.agent != row.id.as_str() || model.model_id != "default");
-        return;
-    }
-    let other = ui.local.provider(&model.provider_id);
-    model.provider_id = agent.provider_id.0;
-    model.model_id = agent.id;
-    if ui.local.model_info(&model).is_none() {
-        return;
-    }
-    let reason = other.map_or_else(
-        || "Choose a model from this session's agent.".to_owned(),
-        |row| format!("This model is {0}'s. Choose {0} first.", row.name),
-    );
-    ui.local.set(&model, false);
-    hold.rejected.replace(Some(RejectedChoice {
-        reason,
-        agent: row.id.to_string(),
-        epoch: crate::composer_navigation::edit_epoch(ui),
-    }));
-}
+#[path = "home_program.rs"]
+mod home_program;
+use home_program::{RejectedChoice, guard_program};
 
 struct ShownChoice {
     agent: String,
@@ -191,14 +153,34 @@ impl HomeEnd {
 impl HomeSend {
     fn end(&self, ui: Option<&Tui>, end: HomeEnd) {
         if let Some(send) = self.pending.take() {
-            send.wait.finish();
+            let active = send.wait.finish();
+            if active
+                && let HomeEnd::Refused(message) = &end
+                && self.source.prompt_loss_reason(None).is_none()
+            {
+                let draft = ui
+                    .filter(|ui| matches!(*ui.route(), Route::Home))
+                    .and_then(|ui| ui.textarea.borrow().as_ref().map(|a| a.text()));
+                self.handle.state().explain_prompt(
+                    None,
+                    draft.as_deref().unwrap_or(&send.wait.text),
+                    message,
+                );
+            }
             if let HomeEnd::Refused(reason) = &end
                 && ui.is_some_and(|ui| ui.dialogs.is_open() || !matches!(*ui.route(), Route::Home))
             {
                 self.notice.replace(Some(reason.clone()));
                 end.report(None);
             } else {
-                end.report(ui);
+                // Let the host invalidate the cached wait slot before showing a refusal.
+                if let (Some(ui), HomeEnd::Refused(_)) = (ui, &end) {
+                    let window = ui.weak();
+                    ui.app
+                        .defer(move |_| end.report(window.upgrade().as_deref()));
+                } else {
+                    end.report(ui);
+                }
             }
         }
     }
@@ -224,7 +206,7 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
     }
     hold.end(Some(ui), HomeEnd::Replaced);
     if let Some(reason) = crate::slash_commands::home_refusal(ui, &text) {
-        ui.toasts.error(reason);
+        crate::prompt_reason::refuse(ui, reason);
         return;
     }
     if let Some(reason) = hold
@@ -233,8 +215,10 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
         .as_ref()
         .filter(|choice| choice.epoch == crate::composer_navigation::edit_epoch(ui))
         .map(|choice| choice.reason.clone())
-        .or_else(|| source.prompt_loss_reason(None))
     {
+        return crate::prompt_reason::refuse(ui, reason);
+    }
+    if let Some(reason) = source.prompt_loss_reason(None) {
         return HomeEnd::Refused(reason).report(Some(ui));
     }
     let pending = Rc::new(Pending {
@@ -401,6 +385,9 @@ fn submit_ready(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &HomeSend, p
         }
         HomeEnd::Refused(READ_FAILED.into())
     };
+    if let HomeEnd::Refused(reason) = &outcome {
+        crate::prompt_reason::remember(ui, reason);
+    }
     outcome.report(Some(ui));
 }
 
@@ -415,6 +402,7 @@ pub(super) fn install(
         pending: Default::default(),
         replaying: Default::default(),
         notice: Default::default(),
+        source: transport.clone(),
         rejected: Default::default(),
     });
     let window = tui.weak();
@@ -432,8 +420,18 @@ pub(super) fn install(
     let window = tui.weak();
     let source = transport.clone();
     let carry = hold.clone();
+    let last_agent = RefCell::new(tui.local.agent().map(|a| a.id.to_string()));
     let catalog = tui.local.subscribe(move || {
         if let Some(ui) = window.upgrade() {
+            let current = ui.local.agent().map(|a| a.id.to_string());
+            let prior = last_agent.replace(current.clone());
+            if matches!(*ui.route(), Route::Home)
+                && prior.is_some()
+                && current.is_some()
+                && prior != current
+            {
+                carry.handle.state().clear_prompt_reason();
+            }
             apply_home_agent(&ui, &source, &carry);
             guard_program(&ui, &carry);
         }
@@ -478,13 +476,7 @@ pub(super) fn install(
     let gate = crate::prompt_delivery::bind(
         tui,
         4,
-        |ui| {
-            matches!(&*ui.route(), Route::Home)
-                && ui.textarea.borrow().as_ref().is_some_and(|area| {
-                    area.text() != "/folder"
-                        && crate::slash_commands::slash_name(&area.text()) != Some("remove-files")
-                })
-        },
+        |ui| matches!(&*ui.route(), Route::Home),
         move |ui, _| {
             if pending.replaying.get() {
                 return false;
@@ -517,6 +509,7 @@ pub(super) fn install(
         let window = tui.weak();
         let catalog = destination.clone();
         let action = Command::new(name, move |_| {
+            preference.handle.state().clear_prompt_reason();
             preference.agent.take();
             let Some(ui) = window.upgrade() else {
                 return false;

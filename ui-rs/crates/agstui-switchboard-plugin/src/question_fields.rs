@@ -146,6 +146,7 @@ impl QuestionForm {
             ) => return false,
             _ => return true,
         };
+        self.invalid = false;
         if mark && self.cursor == options.len() && has_other(fields, self.index) {
             if multi && self.other.remove(&self.index) {
                 return true;
@@ -277,7 +278,11 @@ impl QuestionForm {
             }
             if editable {
                 let hint = if self.invalid {
-                    "Check answer"
+                    if Self::single(fields) && self.selected(self.index).is_empty() {
+                        "Choose an answer first."
+                    } else {
+                        "Check answer"
+                    }
                 } else if multi {
                     "Choose multiple · → toggle"
                 } else {
@@ -299,6 +304,11 @@ impl QuestionForm {
         };
         let message = if self.too_long {
             agentstudio_gateway_contract::local_approval_wire::ANSWER_TOO_LONG.to_owned()
+        } else if self.invalid
+            && self.draft().trim().is_empty()
+            && (Self::single(fields) || companion(fields, self.index))
+        {
+            "Write an answer first.".into()
         } else if self.invalid {
             format!("Check answer · {hint}")
         } else {
@@ -373,15 +383,18 @@ impl QuestionForm {
             let parsed = match field {
                 Field::SingleChoice { options, .. } | Field::MultiChoice { options, .. } => {
                     let ids = self.selected(index);
-                    if ids.is_empty() && !required {
+                    if ids.is_empty()
+                        && (self.other.contains(&index) || (!required && !Self::single(fields)))
+                    {
                         continue;
                     }
-                    let valid = match field {
-                        Field::MultiChoice { min, max, .. } => {
-                            (usize::from(*min)..=usize::from(*max)).contains(&ids.len())
-                        }
-                        _ => ids.len() == 1,
-                    };
+                    let valid = !ids.is_empty()
+                        && match field {
+                            Field::MultiChoice { min, max, .. } => {
+                                (usize::from(*min)..=usize::from(*max)).contains(&ids.len())
+                            }
+                            _ => ids.len() == 1,
+                        };
                     (valid
                         && ids
                             .iter()
@@ -390,8 +403,16 @@ impl QuestionForm {
                         selected_option_ids: ids.to_vec(),
                     })
                 }
-                _ if text.is_empty() && !required && !companion(fields, index) => continue,
-                _ => (!text.is_empty()).then(|| parse(field, text)).flatten(),
+                _ if text.is_empty()
+                    && !required
+                    && !Self::single(fields)
+                    && !companion(fields, index) =>
+                {
+                    continue;
+                }
+                _ => (!text.trim().is_empty())
+                    .then(|| parse(field, text))
+                    .flatten(),
             };
             let Some(value) = parsed else {
                 self.index = index;

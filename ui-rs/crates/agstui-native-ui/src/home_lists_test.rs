@@ -144,8 +144,7 @@ impl StartPeer {
                     agents[0]["models"] = json!([{"id":"sonnet","name":"Sonnet","efforts":[]}]);
                 }
                 if self.order == Order::Explicit {
-                    agents[0]["modes"] =
-                        json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"}]);
+                    agents[0]["modes"] = json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"},{"id":"bypassPermissions","name":"Bypass Permissions"}]);
                     agents[0]["models"][1]["efforts"] = json!(["low", "high"]);
                 }
                 if self.order == Order::CarryAgent {

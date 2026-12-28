@@ -11,6 +11,7 @@ use std::{
 
 pub(super) struct PromptWait {
     pub text: String,
+    session: Option<String>,
     ticket: Arc<()>,
     handle: PluginHandle,
     window: Weak<Tui>,
@@ -72,7 +73,7 @@ impl PromptWait {
             } else {
                 Vec::new()
             };
-            if let Some(id) = session {
+            if let Some(id) = session.clone() {
                 let client = source.clone();
                 let current = weak.clone();
                 handlers.push(
@@ -102,12 +103,15 @@ impl PromptWait {
                 if window.upgrade().is_none_or(|ui| {
                     ui.dialogs.is_open() || !crate::host_commands::at_place(&ui, &route)
                 }) && let Some(hold) = pending.upgrade()
+                    && hold.session.is_some()
+                    && hold.finish()
                 {
-                    hold.finish();
+                    hold.explain(&hold.text, "Not sent: the wait ended. Press Enter again.");
                 }
             });
             Self {
                 text,
+                session,
                 ticket,
                 window: ui.weak(),
                 handle: handle.clone(),
@@ -124,9 +128,19 @@ impl PromptWait {
                 .borrow()
                 .as_ref()
                 .is_some_and(|a| a.text() == hold.text)
+            && hold.finish()
+            && let Some(area) = ui.textarea.borrow().as_ref()
         {
-            hold.finish();
+            hold.explain(
+                &area.text(),
+                "Not sent: the text changed. Press Enter again.",
+            );
         }
+    }
+    fn explain(&self, text: &str, message: &str) {
+        self.handle
+            .state()
+            .explain_prompt(self.session.clone(), text, message);
     }
     pub fn active(&self) -> bool {
         self.handle.state().waiting_for_prompt(&self.ticket)

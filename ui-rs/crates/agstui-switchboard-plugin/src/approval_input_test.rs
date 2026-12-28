@@ -314,3 +314,55 @@ fn choice_rows_send_only_confirmed_option_ids() {
         }
     }
 }
+
+#[test]
+fn standalone_choice_needs_a_mark_or_completed_other() {
+    for required in [false, true] {
+        for multi in [false, true] {
+            for other in [false, true] {
+                let mut field = json!({"kind":"singleChoice","fieldId":1,"label":"Mode","required":required,"options":[{"optionId":1,"label":"Code"}]});
+                if multi {
+                    field["kind"] = "multiChoice".into();
+                    field["min"] = 1.into();
+                    field["max"] = 1.into();
+                }
+                let f=fixture_for(serde_json::from_value(json!({"kind":"providerQuestion","requestId":"q","prompt":"Mode?","fields":[field,{"kind":"text","fieldId":2,"label":"Other","required":false}]})).unwrap());
+                let view = || text(&f.view(NAME, (38, 24)));
+                assert!(view().contains("Code"));
+                f.key(NAME, "enter");
+                assert!(f.actions.try_recv().is_err());
+                assert!(view().contains("Choose an answer first."));
+                if other {
+                    f.tap(NAME, "choice-1");
+                } else {
+                    f.key(NAME, "right");
+                }
+                assert!(!view().contains("Choose an answer first."));
+                f.key(NAME, "enter");
+                if other {
+                    assert!(view().contains("Mode · Other"));
+                    f.event(NAME, json!({"type":"submit","node":"answer","text":""}));
+                    assert!(f.actions.try_recv().is_err());
+                    assert!(view().contains("Write an answer first."));
+                    f.event(
+                        NAME,
+                        json!({"type":"change","node":"answer","text":"custom"}),
+                    );
+                    assert!(!view().contains("Write an answer first."));
+                    f.event(
+                        NAME,
+                        json!({"type":"submit","node":"answer","text":"custom"}),
+                    );
+                }
+                let PluginAction::Decide { answer, .. } = f.actions.try_recv().unwrap() else {
+                    panic!("missing answer")
+                };
+                assert_eq!(
+                    json!(answer)["answer"]["fields"][0]["fieldId"],
+                    if other { 2 } else { 1 }
+                );
+                assert!(f.actions.try_recv().is_err());
+            }
+        }
+    }
+}

@@ -139,8 +139,16 @@ impl relay_server::Script for Peer {
     }
 }
 fn exercise(turn: Turn, seconds: u64) {
+    exercise_width(turn, seconds, 120);
+}
+fn exercise_width(turn: Turn, seconds: u64, width: u16) {
     crate::shell_schedule::one_worker!();
-    let app = App::headless(Default::default()).unwrap();
+    let app = App::headless(opentui::app::HeadlessOptions {
+        width,
+        height: 36,
+        ..Default::default()
+    })
+    .unwrap();
     crate::shell_schedule::schedule_ui(&app);
     let (ui, relay) = UnixStream::pair().unwrap();
     let timer = Arc::new(Outage {
@@ -202,13 +210,17 @@ fn exercise(turn: Turn, seconds: u64) {
                 }
                 cx.quit();
             });
+            let window = tui.weak();
             tui.app.on_headless_frame(move |cx, frame| {
                 let raw = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
                 let busy = raw.contains("Running") && raw.contains("Interrupt turn");
                 let ready = raw.contains("Ready") && !raw.contains("esc interrupt");
                 let waiting = raw.contains("Review requests");
                 let lost = raw.contains("Connection lost at");
-                let returning = raw.contains("Reading what happened");
+                let returning = raw
+                    .split_whitespace()
+                    .collect::<String>()
+                    .contains("Readingwhathappened");
                 if returning {
                     assert!(
                         !raw.contains("Running")
@@ -222,6 +234,24 @@ fn exercise(turn: Turn, seconds: u64) {
                     }
                 }
                 match phase {
+                    8 if raw.contains("draft") && lost && raw.contains("Not connected") => {
+                        phase = 9;
+                        let ui = window.upgrade().unwrap();
+                        cx.app().defer(move |_| ui.toasts.dismiss());
+                    }
+                    9 if raw.contains("draft") && lost && !raw.contains("Not connected") => {
+                        phase = 2;
+                        cx.app().request_redraw();
+                    }
+                    2 if turn == Turn::Idle && lost && !raw.contains("draft") => {
+                        phase = 8;
+                        cx.app().defer(|cx| {
+                            for key in ["d", "r", "a", "f", "t", "enter"] {
+                                cx.app()
+                                    .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                            }
+                        });
+                    }
                     0 if raw.contains("Native test") => {
                         phase = 1;
                         cx.app().defer(|cx| {
@@ -260,7 +290,11 @@ fn exercise(turn: Turn, seconds: u64) {
                                 "{raw}"
                             );
                         } else {
-                            assert!(raw.contains("Native transcript") && !busy && !waiting);
+                            assert!(
+                                raw.contains("Native transcript") && !busy && !waiting,
+                                "{}",
+                                frame.text()
+                            );
                         }
                         if let Some(delay) = next.take() {
                             let left = Duration::from_secs(seconds)
@@ -306,6 +340,14 @@ fn exercise(turn: Turn, seconds: u64) {
                             Turn::Idle | Turn::Ended => ready && !busy && !waiting,
                         } =>
                     {
+                        if turn == Turn::Idle {
+                            assert!(
+                                raw.contains("draft")
+                                    && !raw.contains("Not connected")
+                                    && !raw.contains("Not sent"),
+                                "{raw}"
+                            );
+                        }
                         done.set(true);
                         cx.quit();
                     }
@@ -327,6 +369,7 @@ fn exercise(turn: Turn, seconds: u64) {
 }
 #[test]
 fn daemon_return_idle() {
+    exercise_width(Turn::Idle, 1, 38);
     for seconds in [1, 6, 46, 55, 180] {
         exercise(Turn::Idle, seconds);
     }

@@ -25,12 +25,13 @@ const COMMANDS: [(&str, &str); 5] = [
     (CHECK, "Check status"),
     (RESTORE, "Restore composer"),
     (LATEST, "Reload live tail"),
-    (RECONNECT, "Reconnect"),
+    (RECONNECT, "Refresh · Reconnect"),
 ];
 
 #[path = "command_status.rs"]
 mod command_status;
 use command_status::{command_label, pending, pollable};
+pub(crate) use command_status::{stop_failed, stop_reason};
 #[path = "pull_back_receipts.rs"]
 mod pull_back_receipts;
 pub(crate) use pull_back_receipts::{
@@ -191,7 +192,7 @@ impl<'a> Controls<'a> {
         }
     }
 
-    fn actions(&self, ui: &crate::plugin_state::Interaction) -> Render {
+    fn actions(&self) -> Render {
         if self.active.closed && !self.active.connection.relay_closed() {
             return Render::Hide;
         }
@@ -234,10 +235,7 @@ impl<'a> Controls<'a> {
         }
         for (name, title) in COMMANDS {
             // A turn or loss can paint before the host receives its command update.
-            if self.enabled(name)
-                && (name != RECONNECT || ui.reconnect_enabled_in_host)
-                && (name != STOP || ui.interrupt_enabled_in_host)
-            {
+            if self.enabled(name) {
                 let title = if name == RECONNECT
                     && self.active.newest_too_large
                     && self.active.connection.live()
@@ -262,22 +260,7 @@ impl<'a> Controls<'a> {
     }
 }
 
-fn update_commands(host: &dyn Host, state: &SwitchboardPluginState) {
-    let screen = state.snapshot();
-    let controls = screen
-        .active
-        .as_ref()
-        .map(|active| Controls::read(active, state));
-    for (name, _) in COMMANDS {
-        let enabled = controls.as_ref().is_some_and(|c| c.enabled(name));
-        host.set_enabled(name, enabled);
-        if name == RECONNECT {
-            state.interaction().reconnect_enabled_in_host = enabled;
-        } else if name == STOP {
-            state.interaction().interrupt_enabled_in_host = enabled;
-        }
-    }
-}
+use command_status::update_commands;
 
 fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Handled {
     let Some(active) = state.snapshot().active else {
@@ -476,7 +459,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         {
             return Render::Hide;
         }
-        Controls::read(&active, source.state()).actions(&source.state().interaction())
+        Controls::read(&active, source.state()).actions()
     });
     let files = handle.clone();
     setup.slot(
@@ -503,6 +486,14 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                         .map(|line| Node::text([Span::new(line.trim_end().to_owned()).bold()]))
                         .collect(),
                 ));
+            }
+            if screen.active.as_ref().is_some_and(|a| a.connection.live())
+                && let Some(reason) =
+                    files
+                        .state()
+                        .prompt_reason(read, input.session_id.as_deref(), input.width)
+            {
+                return Render::Show(reason);
             }
             if let Some(line) = screen.file_line
                 && screen.active.is_some_and(|a| {
@@ -542,6 +533,8 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             Render::Show(Node::column(rows))
         } else if let Some(line) = home.state().prompt_wait_line(None, read.info().size.0) {
             Render::Show(Node::text([Span::new(line).bold()]))
+        } else if let Some(reason)=home.state().prompt_reason(read,None,read.info().size.0){
+            Render::Show(reason)
         } else if let Some(label) = screen.start_location {
             let mut rows=vec![Node::text([Span::new(label)]).on_click(Click::command("switchboard.folder"))];
             if read.model().is_some_and(|m|screen.empty_home_catalogs.contains(&m.provider_id.as_str())){

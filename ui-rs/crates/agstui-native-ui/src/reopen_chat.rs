@@ -32,8 +32,7 @@ fn resume_enter(ui: &Tui, source: &SwitchboardTransport, waiting: &RefCell<Optio
             .is_some_and(|field| field.text() == draft.text)
         || source.chat_closed(id.as_str())
     {
-        ui.toasts
-            .error("Not sent. Check the chat and press Enter again.");
+        crate::prompt_reason::refuse(ui, "Not sent. Check the chat and press Enter again.");
         return;
     }
     let connection = source.read_chat(|_, _, connection, _, _, accepted| {
@@ -141,7 +140,7 @@ pub(super) fn bind(tui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
                     return;
                 };
                 if let Err(reason) = result {
-                    ui.toasts.error(reason);
+                    crate::prompt_reason::refuse(&ui, reason);
                     return;
                 }
                 if let Some(epoch) = epoch
@@ -154,7 +153,7 @@ pub(super) fn bind(tui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
                     }));
                     resume_enter(&ui, &follow, &resume);
                 } else if !draft.trim().is_empty() {
-                    ui.toasts.error("Not sent. Press Enter again.");
+                    crate::prompt_reason::refuse(&ui, "Not sent. Press Enter again.");
                 }
             },
         );

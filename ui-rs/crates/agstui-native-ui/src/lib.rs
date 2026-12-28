@@ -12,6 +12,7 @@ mod home_submit;
 mod host_commands;
 pub mod process_hardening;
 mod prompt_delivery;
+mod prompt_reason;
 mod prompt_wait;
 mod reopen_chat;
 mod resume_report;

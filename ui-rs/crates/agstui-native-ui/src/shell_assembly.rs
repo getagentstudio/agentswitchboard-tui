@@ -299,6 +299,7 @@ fn run_with_adapter(
                 }))
                 .command(crate::host_commands::replace(&tui, copy)),
         );
+        crate::host_commands::searchable_labels(&tui, handle.clone());
         let _stop_wait =
             crate::prompt_delivery::wait_for_stop(&tui, transport.clone(), handle.clone());
         let _mode_wait = crate::prompt_delivery::wait_for_mode(&tui, transport.clone());

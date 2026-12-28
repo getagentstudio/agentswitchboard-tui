@@ -87,6 +87,7 @@ fn pick_model(ui: &Tui, source: &SwitchboardTransport, model: &Model, recent: bo
     let Some(info) = ui.local.model_info(model) else {
         return;
     };
+    crate::prompt_reason::clear();
     source.pick_model(
         session(&ui.route()),
         &model.provider_id,
@@ -128,6 +129,7 @@ pub(crate) fn pick_agent(ui: &Tui, source: &SwitchboardTransport, label: &str) {
     if let Some(id) = session(&ui.route()) {
         source.pick_mode(id, label);
     }
+    crate::prompt_reason::clear();
     ui.local.set_agent(label);
 }
 

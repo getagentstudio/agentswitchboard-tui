@@ -26,9 +26,22 @@ pub(super) fn shell_at(
         Arc<ManualLinkClock>,
     ),
 ) {
+    shell_width(calls, route, 120, exercise);
+}
+pub(super) fn shell_width(
+    calls: TabCalls,
+    route: Route,
+    width: u16,
+    exercise: impl FnOnce(
+        &Rc<Tui>,
+        Arc<SwitchboardTransport>,
+        Arc<Mutex<TabCalls>>,
+        Arc<ManualLinkClock>,
+    ),
+) {
     crate::shell_schedule::one_worker!();
     let app = App::headless(opentui::app::HeadlessOptions {
-        width: 120,
+        width,
         height: 36,
         ..Default::default()
     })

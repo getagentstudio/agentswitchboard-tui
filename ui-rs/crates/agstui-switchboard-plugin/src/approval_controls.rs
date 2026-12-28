@@ -32,7 +32,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let opener = handle.clone();
     setup.command(
         opencode_plugin_abi::Command::new(NAME)
-            .title("Review approvals and questions")
+            .title("Review requests")
             .palette()
             .slash("requests"),
         move |host, _| {

@@ -80,3 +80,38 @@ pub(super) fn command_label(command: &TrackedCommand, running: bool, compact: bo
     }
     label(&command.lifecycle, compact).into()
 }
+
+pub(crate) fn stop_failed(command: &TrackedCommand) -> bool {
+    match &command.lifecycle {
+        Life::Wire(Outcome::OnRecord { .. }) => {
+            command.router_reply.as_ref().is_some_and(|reply| {
+                !matches!(
+                    reply.pointer("/ending/kind").and_then(|v| v.as_str()),
+                    Some("stopRequested" | "received")
+                )
+            })
+        }
+        life => pollable(life) || !pending(life),
+    }
+}
+
+pub(crate) fn stop_reason(command: &TrackedCommand) -> &'static str {
+    if pollable(&command.lifecycle) {
+        "Not sent: the stop was not confirmed. Press Enter again."
+    } else {
+        "Not sent: the stop failed. Press Enter again."
+    }
+}
+
+use super::{COMMANDS, Controls, Host, SwitchboardPluginState};
+pub(super) fn update_commands(host: &dyn Host, state: &SwitchboardPluginState) {
+    let screen = state.snapshot();
+    let controls = screen
+        .active
+        .as_ref()
+        .map(|active| Controls::read(active, state));
+    for (name, _) in COMMANDS {
+        let enabled = controls.as_ref().is_some_and(|c| c.enabled(name));
+        host.set_enabled(name, enabled);
+    }
+}

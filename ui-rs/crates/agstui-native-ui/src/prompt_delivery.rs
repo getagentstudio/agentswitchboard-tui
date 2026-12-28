@@ -210,7 +210,10 @@ pub(super) fn wait_for_mode(
                         return;
                     }
                     match result {
-                        Err(reason) => ui.toasts.error(reason),
+                        Err(reason) if reason == "Stopped waiting. Your prompt was not sent." => {
+                            ui.toasts.error(reason)
+                        }
+                        Err(reason) => crate::prompt_reason::refuse(&ui, reason),
                         Ok(())
                             if !ui.dialogs.is_open()
                                 && ui.local.agent().is_some_and(|a| a.id.as_str() == shown)
@@ -218,7 +221,10 @@ pub(super) fn wait_for_mode(
                         {
                             delivery.replay(&ui)
                         }
-                        Ok(()) => ui.toasts.error("The draft changed. Press Enter to send."),
+                        Ok(()) => crate::prompt_reason::refuse(
+                            &ui,
+                            "The draft changed. Press Enter to send.",
+                        ),
                     }
                 },
             );
@@ -237,6 +243,7 @@ pub(super) fn wait_for_stop(
         wait: Rc<PromptWait>,
         id: String,
         turn: String,
+        command_id: String,
         epoch: Option<u64>,
         mode: Option<String>,
     }
@@ -266,15 +273,24 @@ pub(super) fn wait_for_stop(
                 return;
             }
             use agstui_switchboard_plugin::StopProgress;
-            match state.state().stop_progress(&held.id, &held.turn) {
+            match state
+                .state()
+                .stop_progress(&held.id, &held.turn, &held.command_id)
+            {
                 StopProgress::Ended => {}
                 StopProgress::Waiting => {
                     current.replace(Some(held));
                     return;
                 }
+                StopProgress::Failed(reason) => {
+                    if held.wait.finish() {
+                        crate::prompt_reason::refuse(&ui, reason);
+                    }
+                    return;
+                }
                 StopProgress::Changed => {
                     if held.wait.finish() {
-                        ui.toasts.error("The turn changed. Press Enter to send.");
+                        crate::prompt_reason::refuse(&ui, "The turn changed. Press Enter to send.");
                     }
                     return;
                 }
@@ -290,8 +306,10 @@ pub(super) fn wait_for_stop(
                 {
                     Delivery::Submit.replay(&ui);
                 } else {
-                    ui.toasts
-                        .error("The draft or mode changed. Press Enter to send.");
+                    crate::prompt_reason::refuse(
+                        &ui,
+                        "The draft or mode changed. Press Enter to send.",
+                    );
                 }
             }
         });
@@ -308,7 +326,7 @@ pub(super) fn wait_for_stop(
             let opencode_tui::Route::Session { id } = &*route else {
                 return false;
             };
-            let Some(turn) = handle.state().stopping_turn(id.as_str()) else {
+            let Some((turn, command_id)) = handle.state().stopping_turn(id.as_str()) else {
                 return false;
             };
             let Some(text) = ui.textarea.borrow().as_ref().map(|a| a.text()) else {
@@ -318,6 +336,7 @@ pub(super) fn wait_for_stop(
                 wait: PromptWait::stopping(ui, &source, &handle, text, id.to_string()),
                 id: id.to_string(),
                 turn,
+                command_id,
                 epoch: crate::composer_navigation::edit_epoch(ui),
                 mode: ui.local.agent().map(|a| a.id.to_string()),
             }));

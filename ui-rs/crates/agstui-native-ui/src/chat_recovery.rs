@@ -98,6 +98,19 @@ pub(super) fn restore_available(ui: &Tui, client: &SwitchboardTransport) {
     if !client.confirm_writing(&item, &item.text) {
         return;
     }
+    if let Some(reason) = item.reason {
+        let message = format!("{reason} It's back in the composer.");
+        if client
+            .prompt_loss_reason(session.map(|id| id.as_str()))
+            .is_none()
+            && let Some(handle) = agstui_switchboard_plugin::PluginHandle::for_window()
+        {
+            handle
+                .state()
+                .explain_prompt(session.map(ToString::to_string), &text, &message);
+        }
+        ui.toasts.error(message);
+    }
     match item.insertion {
         Insertion::BeforeTyping => {
             let caret = index_at(&field, field.cursor_offset());
@@ -127,10 +140,6 @@ pub(super) fn restore_available(ui: &Tui, client: &SwitchboardTransport) {
                 ui.navigate((*route).clone());
             } else {
                 field.set_text(text);
-            }
-            if let Some(reason) = item.reason {
-                ui.toasts
-                    .error(format!("{reason} It's back in the composer."));
             }
         }
         Insertion::EmptyEditor => {}

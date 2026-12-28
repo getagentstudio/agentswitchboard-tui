@@ -19,15 +19,30 @@ fn exercise(choice: bool) {
         move |ui, _, calls, clock| {
             let mut opened = false;
             let mut enters = 0;
+            let mut tried_empty = false;
             ui.app.on_headless_frame(move |cx, frame| {
                 let shown = frame.text();
                 assert!(!shown.contains("Review answers"));
                 if !opened && shown.contains("Review requests") {
                     opened = true;
-                    cx.app()
-                        .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "Review requests"));
+                    cx.app().defer(move |cx|{
+                        if choice {
+                            key(cx.app(),"ctrl+p");
+                            type_text(cx.app(),"Review requests");
+                            key(cx.app(),"enter");
+                        }else{
+                            crate::shell_schedule::tap_word(cx.app(),"Review requests");
+                        }
+                    });
                 } else if shown.contains("Question 1 of 1") && enters == 0 {
                     clock.advance(std::time::Duration::from_millis(700));
+                    if !tried_empty {
+                        tried_empty=true;
+                        cx.app().defer(|cx| key(cx.app(),"enter"));
+                        return;
+                    }
+                    assert!(calls.lock().unwrap().answers.is_empty());
+                    if !shown.contains(if choice {"Choose an answer first."} else {"Write an answer first."}) { return; }
                     enters += 1;
                     cx.app().defer(move |cx| {
                         if choice {

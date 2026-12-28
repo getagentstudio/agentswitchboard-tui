@@ -22,16 +22,46 @@ fn clicked(node: &Node, label: &str) -> Option<String> {
 #[test]
 fn slash_and_tap_invoke_each_action_at_phone_and_desktop_widths() {
     for width in [38, 120] {
-        for (slash, label, command) in [
-            ("sessions", "Chats", "switchboard.sessions"),
-            ("search", "Search", "switchboard.search"),
-            ("find", "Search", "switchboard.search"),
-            ("requests", "Review requests", "switchboard.approvals"),
-            ("waiting", "1 waiting", "switchboard.waiting_prompts"),
-            ("folder", "Choose a folder", "switchboard.folder"),
-            ("remove-files", "Remove files", "switchboard.remove_files"),
-            ("reconnect", "Reconnect", "switchboard.reconnect"),
-            ("latest", "Reload live tail", "switchboard.jump_latest"),
+        for (slash, label, command, title) in [
+            ("sessions", "Chats", "switchboard.sessions", "Chats"),
+            ("search", "Search", "switchboard.search", "Search sessions"),
+            ("find", "Search", "switchboard.search", "Search sessions"),
+            (
+                "requests",
+                "Review requests",
+                "switchboard.approvals",
+                "Review requests",
+            ),
+            (
+                "waiting",
+                "1 waiting",
+                "switchboard.waiting_prompts",
+                "Waiting prompts",
+            ),
+            (
+                "folder",
+                "Choose a folder",
+                "switchboard.folder",
+                "Choose a folder",
+            ),
+            (
+                "remove-files",
+                "Remove files",
+                "switchboard.remove_files",
+                "Remove files",
+            ),
+            (
+                "reconnect",
+                "Reconnect",
+                "switchboard.reconnect",
+                "Refresh · Reconnect",
+            ),
+            (
+                "latest",
+                "Reload live tail",
+                "switchboard.jump_latest",
+                "Reload live tail",
+            ),
         ] {
             for tap in [false, true] {
                 let mut host = Desktop::default();
@@ -84,6 +114,13 @@ fn slash_and_tap_invoke_each_action_at_phone_and_desktop_widths() {
                 let mut registry = Registered::new(plugin().id, None);
                 with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host)))
                     .unwrap();
+                let declared = registry
+                    .commands()
+                    .find(|(c, _)| c.name == command)
+                    .unwrap()
+                    .0;
+                assert_eq!(declared.title, title, "{label}");
+                assert!(declared.palette);
                 *screen.lock().unwrap() = snapshot;
                 let selected = if tap {
                     let mut input = SlotInput::default();
@@ -237,6 +274,17 @@ fn painted_actions_never_target_disableable_commands_before_wake() {
             }
             let name = target.unwrap_or_else(|| panic!("missing {label} at {width}"));
             if let Some(base) = name.strip_suffix(".tap") {
+                let declared = registry.commands().find(|(c, _)| c.name == base).unwrap().0;
+                assert!(declared.palette);
+                if label == "1 waiting" {
+                    assert_eq!(declared.title, "Waiting prompts");
+                } else {
+                    assert!(
+                        declared.title.contains(label),
+                        "{label} not in {}",
+                        declared.title
+                    );
+                }
                 opencode_plugin_abi::Host::set_enabled(&host, base, false);
             }
             assert_eq!(host.command(&registry, &name), Handled::Consume);

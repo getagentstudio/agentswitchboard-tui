@@ -15,6 +15,7 @@ mod interrupt_gesture;
 mod navigation_actions;
 mod plugin_binding;
 mod plugin_state;
+mod prompt_reason;
 mod question_fields;
 mod search_dialog_surface;
 mod session_controls;

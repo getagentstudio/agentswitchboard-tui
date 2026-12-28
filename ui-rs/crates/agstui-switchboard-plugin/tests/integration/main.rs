@@ -430,7 +430,7 @@ mod native_controls {
         let turn = event(&mut events).await;
         assert_eq!(turn.tag(), "switchboard.turn.changed");
         assert!(!host.command_enabled("switchboard.interrupt"));
-        assert!(!host.status(&registry, (32, 24)).contains("Interrupt turn"));
+        assert!(host.status(&registry, (32, 24)).contains("Interrupt turn"));
         host.deliver(&registry, &turn);
         assert!(host.command_enabled("switchboard.interrupt"));
         // The running turn also reaches OpenCode's own status, which drives OSC 7501.
@@ -461,8 +461,13 @@ mod native_controls {
         assert_eq!(ended.tag(), "switchboard.observation.ended");
         let before_wake = host.status(&registry, (48, 12));
         assert!(before_wake.contains("Connection lost"));
-        assert!(!before_wake.contains("Reconnect"), "{before_wake}");
+        assert!(before_wake.contains("Refresh · Reconnect"), "{before_wake}");
         assert!(!host.command_enabled("switchboard.reconnect"));
+        assert_eq!(
+            host.command(&registry, "switchboard.reconnect.tap"),
+            Handled::Consume
+        );
+        assert!(matches!(rx.try_recv(),Ok(PluginAction::Reconnect(t)) if t==target));
         let (_, palette) = registry
             .layers()
             .iter()

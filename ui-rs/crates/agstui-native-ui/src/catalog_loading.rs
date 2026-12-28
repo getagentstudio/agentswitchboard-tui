@@ -183,8 +183,10 @@ pub(super) fn load(
                         .as_ref()
                         .is_some_and(|area| area.text() == wait.text)
                     {
-                        ui.toasts
-                            .error("Not sent. Check the draft and press Enter again.");
+                        crate::prompt_reason::refuse(
+                            &ui,
+                            "Not sent. Check the draft and press Enter again.",
+                        );
                         return;
                     }
                     if let Some(reason) = notices.prompt_loss_reason(Some(&target)) {
@@ -201,13 +203,16 @@ pub(super) fn load(
                                 })
                             })
                         {
-                            ui.toasts
-                                .error(format!("No command or skill called /{name}."));
+                            crate::prompt_reason::refuse(
+                                &ui,
+                                format!("No command or skill called /{name}."),
+                            );
                             return;
                         }
                         delivery.replay(&ui);
                     } else {
-                        ui.toasts.error(
+                        crate::prompt_reason::refuse(
+                            &ui,
                             notices
                                 .catalog_notice()
                                 .unwrap_or_else(|| READ_FAILED.into()),

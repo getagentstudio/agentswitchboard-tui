@@ -14,8 +14,16 @@ fn exercise(choice: Choice) {
 }
 
 fn open_window(choice: Choice, reopen: bool) {
+    open_at_width(choice, reopen, 120);
+}
+fn open_at_width(choice: Choice, reopen: bool, width: u16) {
     crate::shell_schedule::one_worker!();
-    let app = App::headless(Default::default()).unwrap();
+    let app = App::headless(opentui::app::HeadlessOptions {
+        width,
+        height: 36,
+        ..Default::default()
+    })
+    .unwrap();
     crate::shell_schedule::schedule_ui(&app);
     let gate = (choice == Choice::Late).then(|| {
         super::list_order::ListGate::new(&app, super::list_order::Order::KeysFirst, false, None)
@@ -54,7 +62,12 @@ fn open_window(choice: Choice, reopen: bool) {
             tui.app.on_headless_frame(move |cx, frame| {
                 let tui = weak.upgrade().unwrap();
                 let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
-                let ready = screen.contains("Claude · Code")
+                let ready = (screen.contains("Claude · Code")
+                    || (width == 38
+                        && tui
+                            .local
+                            .agent()
+                            .is_some_and(|a| a.id.as_str() == "Claude · Code")))
                     && screen.contains("Sonnet 4")
                     && screen.contains("high");
                 let keys: &[&str] = match phase {
@@ -268,16 +281,23 @@ fn open_window(choice: Choice, reopen: bool) {
                     }
                     2 | 3 | 7
                         if !tui.dialogs.is_open()
-                            && screen.contains(match choice {
-                                Choice::Mode | Choice::DefaultMode | Choice::AmbiguousAgent => {
-                                    "Claude · Plan"
-                                }
-                                Choice::Model | Choice::DefaultModel | Choice::Unsupported => {
-                                    "Opus"
-                                }
-                                Choice::Effort | Choice::PickAgain | Choice::SecondDraft => "low",
-                                _ => return,
-                            }) =>
+                            && ((width == 38
+                                && tui
+                                    .local
+                                    .agent()
+                                    .is_some_and(|a| a.id.as_str() == "Claude · Plan"))
+                                || screen.contains(match choice {
+                                    Choice::Mode | Choice::DefaultMode | Choice::AmbiguousAgent => {
+                                        "Claude · Plan"
+                                    }
+                                    Choice::Model | Choice::DefaultModel | Choice::Unsupported => {
+                                        "Opus"
+                                    }
+                                    Choice::Effort | Choice::PickAgain | Choice::SecondDraft => {
+                                        "low"
+                                    }
+                                    _ => return,
+                                })) =>
                     {
                         let expected = match choice {
                             Choice::Effort | Choice::PickAgain | Choice::SecondDraft => Some("low"),
@@ -350,6 +370,22 @@ fn open_window(choice: Choice, reopen: bool) {
                                 format!(r#"The agent refused the change. It keeps "{kept}"."#)
                             );
                         }
+                        if choice == Choice::Mode {
+                            phase = 20;
+                            cx.app().defer(move |_| tui.toasts.dismiss());
+                            return;
+                        }
+                        &["enter"]
+                    }
+                    20 if tui.toasts.current().is_none() => {
+                        assert!(
+                            screen
+                                .split_whitespace()
+                                .collect::<String>()
+                                .contains(r#"Theagentrefusedthechange.Itkeeps"Code"."#),
+                            "{screen}"
+                        );
+                        phase = 8;
                         &["enter"]
                     }
                     9 if sent.get() == 1 + usize::from(choice == Choice::SecondDraft)
@@ -417,6 +453,7 @@ fn ambiguous_agent_reverts_before_retry() {
 #[test]
 fn mode_reverts_before_retry() {
     exercise(Choice::Mode);
+    open_at_width(Choice::Mode, false, 38);
 }
 #[test]
 fn model_reverts_before_retry() {

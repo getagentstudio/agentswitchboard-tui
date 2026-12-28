@@ -124,6 +124,17 @@ pub(super) fn install(tui: &Tui, transport: Arc<SwitchboardTransport>) {
                 };
                 notice.title = Some(title.into());
             }
+            if failed_prompt
+                && files
+                    .prompt_loss_reason(match &*tui.route() {
+                        Route::Session { id } => Some(id.as_str()),
+                        _ => None,
+                    })
+                    .is_none()
+                && notice.title.as_deref() != Some("Cancelled")
+            {
+                crate::prompt_reason::remember(&tui, &notice.message);
+            }
             // Replace the host default once. Pausing queues all subsequent
             // notices behind this one, including replacement-turn warnings.
             tui.toasts.show(notice.duration(lifetime));

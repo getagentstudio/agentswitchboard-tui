@@ -112,3 +112,41 @@ pub(super) fn register(
         });
     }
 }
+
+impl crate::SwitchboardPluginState {
+    /// Labels containing live data are searchable alongside the stable command title.
+    pub fn navigation_labels(&self) -> [(&'static str, Option<String>); 4] {
+        let screen = self.snapshot();
+        [
+            ("switchboard.sessions", screen.waiting_line()),
+            (
+                "switchboard.waiting_prompts",
+                screen
+                    .active
+                    .as_ref()
+                    .and_then(crate::session_controls::waiting_title),
+            ),
+            (
+                "switchboard.folder",
+                screen.start_location.map_or_else(
+                    || Some("Choose folder".into()),
+                    |location| Some(format!("Choose folder · {location}")),
+                ),
+            ),
+            (
+                "switchboard.approvals",
+                screen
+                    .active
+                    .as_ref()
+                    .and_then(|a| a.approvals.as_ref())
+                    .filter(|slot| {
+                        matches!(
+                            slot.state,
+                            agstui_driving_core::ApprovalListState::Unavailable { .. }
+                        )
+                    })
+                    .map(|_| "Requests not readable".into()),
+            ),
+        ]
+    }
+}

@@ -203,6 +203,15 @@ pub(super) fn install(
         if key.kind != KeyEventKind::Press || ui.dialogs.is_open() {
             return;
         }
+        if key.matches("enter")
+            && ui
+                .textarea
+                .borrow()
+                .as_ref()
+                .is_some_and(|area| ui.app.focused().is_some_and(|f| f.is(area)))
+        {
+            handle.state().clear_prompt_reason();
+        }
         if key.matches("escape")
             && let Route::Session { id } = &*ui.route()
             && sender.stop_mode_wait(id.as_str())

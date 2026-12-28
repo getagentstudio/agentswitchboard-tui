@@ -566,3 +566,6 @@ fn carry_case(missing: bool, odd: bool) {
 
 #[path = "home_choice_test.rs"]
 mod home_choice;
+
+#[path = "prompt_reason_test.rs"]
+mod prompt_reason;

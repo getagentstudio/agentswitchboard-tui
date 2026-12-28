@@ -37,7 +37,8 @@ pub(super) fn bind(
     let submit = tui.weak();
     tui.keymap.keymap().register_layer(
         Layer::new()
-            .priority(4)
+            // Resolve typed names before catalog, mode and stop holds capture Enter.
+            .priority(9)
             .enabled(Condition::when(move || {
                 weak.upgrade().is_some_and(|ui| typed(&ui).is_some())
             }))
@@ -73,22 +74,21 @@ pub(super) fn bind(
                         ui.keymap.dispatch("prompt.clear", None);
                         crate::host_commands::dispatch(&ui, &cmd.id);
                     } else {
-                        ui.toasts.error(format!("/{name} takes no arguments."));
+                        crate::prompt_reason::refuse(&ui,format!("/{name} takes no arguments."));
                     }
                     return;
                 }
                 if matches!(&*ui.route(), opencode_tui::Route::Home)
                     && let Some(reason) = home_refusal(&ui, &text)
                 {
-                    ui.toasts.error(reason);
+                    crate::prompt_reason::refuse(&ui,reason);
                     return;
                 }
                 if !matches!(&*ui.route(),opencode_tui::Route::Session{id} if source.offers_slash(id.as_str(),&name)==Some(false)) {
                     // A pending catalog owns the send until it can check the exact name.
                     crate::host_commands::dispatch(&ui, "prompt.submit");
                 } else {
-                    ui.toasts
-                        .error(format!("No command or skill called /{name}."));
+                    crate::prompt_reason::refuse(&ui,format!("No command or skill called /{name}."));
                 }
             })),
     )

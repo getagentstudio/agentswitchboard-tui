@@ -16,6 +16,7 @@ enum Case {
     Home,
     Remove,
     RemoveSlash,
+    HomeRemoveSlash,
     HomeRetry,
     Large,
     HomeClear,
@@ -84,6 +85,7 @@ fn run(case: Case, order: Order) {
 fn remove_picture_chip_preserves_text() {
     run(Case::Remove, Order::ListsFirst);
     run(Case::RemoveSlash, Order::ListsFirst);
+    run(Case::HomeRemoveSlash, Order::KeysFirst);
 }
 #[test]
 fn retry_receipt_after_the_provisional_tab_paints() {
@@ -124,7 +126,10 @@ fn exercise(case: Case, order: Order, held_tool: Option<&'static str>) {
         }
     });
     let (ui, relay) = UnixStream::pair().unwrap();
-    let home = matches!(case, Case::Home | Case::HomeRetry | Case::HomeClear);
+    let home = matches!(
+        case,
+        Case::Home | Case::HomeRetry | Case::HomeClear | Case::HomeRemoveSlash
+    );
     let gate = ListGate::new(&app, order, home, None);
     let peer_gate = gate.clone();
     let cancel_proxy = app.proxy();
@@ -150,7 +155,7 @@ fn exercise(case: Case, order: Order, held_tool: Option<&'static str>) {
     });
     let done = Rc::new(Cell::new(false));
     let seen = done.clone();
-    let sending = home
+    let sending = (home && case != Case::HomeRemoveSlash)
         || matches!(
             case,
             Case::Large | Case::Send | Case::Two | Case::Lost | Case::Queue
@@ -193,7 +198,7 @@ fn exercise(case: Case, order: Order, held_tool: Option<&'static str>) {
             };
             let mut retry_draft = match case {
                 Case::HomeRetry | Case::HomeClear => Some(entry),
-                Case::Home => {
+                Case::Home | Case::HomeRemoveSlash => {
                     tui.prompt.drafts.save(None, entry);
                     if order == Order::KeysFirst {
                         tui.navigate(opencode_tui::Route::Home);
@@ -233,11 +238,11 @@ fn exercise(case: Case, order: Order, held_tool: Option<&'static str>) {
                         return;
                     }
                 }
-                if matches!(case, Case::Remove | Case::RemoveSlash) && phase >= 1 {
+                if matches!(case, Case::Remove | Case::RemoveSlash | Case::HomeRemoveSlash) && phase >= 1 {
                     if phase == 1 && draft == CHIP && screen.contains("Remove files") {
                         phase = 2;
                         cx.app().defer(move |cx| {
-                            if case == Case::RemoveSlash {
+                            if case != Case::Remove {
                                 let area = tui.textarea.borrow().as_ref().unwrap().clone();
                                 area.set_cursor_offset(0);
                                 area.insert("/remove-files ");
@@ -258,7 +263,7 @@ fn exercise(case: Case, order: Order, held_tool: Option<&'static str>) {
                     gate.release();
                 }
                 let key = match phase {
-                    0 if case == Case::Home && screen.contains("Native test") => {
+                    0 if matches!(case, Case::Home | Case::HomeRemoveSlash) && screen.contains("Native test") => {
                         assert!(screen.contains("another Mac"));
                         "escape"
                     }
@@ -383,7 +388,7 @@ fn exercise(case: Case, order: Order, held_tool: Option<&'static str>) {
     );
     assert_eq!(
         peer.creates,
-        usize::from(home) + usize::from(case == Case::HomeClear),
+        usize::from(home && case != Case::HomeRemoveSlash) + usize::from(case == Case::HomeClear),
         "{case:?}"
     );
     assert_eq!(peer.submits, usize::from(sending), "{case:?}");
