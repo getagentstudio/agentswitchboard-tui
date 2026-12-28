@@ -31,7 +31,7 @@ import { installedWtermVersions, parseGridDimensions } from "./wterm-terminal-co
 const commandGrids = ["120x36", "80x30", "76x30", "48x24"] as const;
 type CommandGrid = (typeof commandGrids)[number];
 
-// Ctrl+Y would otherwise replace the clipboard of whoever runs this.
+// Copy would otherwise replace the clipboard of whoever runs this.
 const denyPasteboard =
   '(version 1)(allow default)(deny mach-lookup (global-name "com.apple.pasteboard.1"))';
 

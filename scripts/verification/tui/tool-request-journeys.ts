@@ -35,17 +35,18 @@ function toolRequestJourney(grid: AdoptedTuiGrid): Scenario {
       await rig.startGateway([...twoSessions, "--tool-requests-fixture"]);
       const screen = await rig.openScreen("ui", grid);
       await screen.pickSession(primaryTitle);
-      await screen.visible("waiting", "F7 Review requests");
-      screen.send("F7");
+      await screen.visible("waiting", "Review requests");
+      screen.tap("Review requests");
       await cases.check(check, async () => {
         const decision = { target: primarySession, offered: [255, 17] };
         await screen.observe("first", (flat, raw) =>
-          flat.includes("[d] Decline") && flat.includes("more below") &&
+          flat.includes("Decline") && flat.includes("more below") &&
           showsToolFields(raw, "Approval 1/3"));
         await rig.capture(screen, "start");
         let offset = rig.gatewayLog().length;
         await screen.observe("read-first", shownForDecision("Approval 1/3", driverNow));
-        screen.send("-l", "d");
+        screen.tap("Decline");
+        screen.send("Enter");
         await decidedWith(rig, offset, {
           ...decision, requestId: "01938a3e-7c2d-7a11-8b22-3344556678d1", optionId: 17,
         });
@@ -58,8 +59,9 @@ function toolRequestJourney(grid: AdoptedTuiGrid): Scenario {
           const shown = dialogRows(screen.raw(), heading);
           adopted(shown !== undefined, "missing request divider");
           if (!shown.below) break;
-          adopted(screen.flat().includes("[a] Allow once ·"), "early Allow");
-          screen.send("-l", "a");
+          adopted(screen.flat().includes("Allow once ·"), "early Allow");
+          screen.tap("Allow once");
+          screen.send("Enter");
           screen.send("PageDown");
           await screen.observe(`read-${page}`, (_flat, raw) =>
             (dialogRows(raw, heading)?.below ?? shown.below) < shown.below);
@@ -74,7 +76,8 @@ function toolRequestJourney(grid: AdoptedTuiGrid): Scenario {
         await rig.capture(screen, "end");
         adopted(!rig.gatewayLog().slice(offset).includes("approval_decide"), "premature decision");
         await screen.observe("read-second", shownForDecision(heading, driverNow));
-        screen.send("-l", "a");
+        screen.tap("Allow once");
+        screen.send("Enter");
         await decidedWith(rig, offset, {
           ...decision, requestId: "01938a3e-7c2d-7a11-8b22-3344556678d2", optionId: 255,
         });

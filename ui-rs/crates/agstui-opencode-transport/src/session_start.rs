@@ -396,7 +396,7 @@ impl SwitchboardTransport {
         }
         let info = state.listed_info(&row);
         Some(self.event("session.created",json!({
-            "sessionID":target.session_id,"projectID":"switchboard","location":info.get("location"),
+            "sessionID":target.session_id,"projectID":info.get("projectID"),"location":info.get("location"),
             "slug":target.session_id,"title":info.get("title"),"agent":info.get("agent"),
             "model":info.get("model"),"version":"1"
         })))

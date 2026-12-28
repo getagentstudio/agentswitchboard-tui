@@ -59,7 +59,7 @@ pub(super) fn send(
             ui.show_session(child.session_id.into());
         } else {
             opencode_tui::tabs::open(&ui, &child.session_id);
-            ui.toasts.error("Side chat ready · F6");
+            ui.toasts.error("Side chat ready");
         }
     });
 }

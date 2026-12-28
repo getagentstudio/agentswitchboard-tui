@@ -128,9 +128,11 @@ fn answer(text: &'static str, burst: bool) {
                 let state = calls.lock().unwrap();
                 assert!(state.attempts.is_empty() && state.actions.is_empty());
                 match phase {
-                    0 if shown.contains("F7 Review requests") => {
+                    0 if shown.contains("Review requests") => {
                         phase = 1;
-                        cx.app().defer(|cx| key(cx.app(), "f7"));
+                        cx.app().defer(|cx| {
+                            crate::shell_schedule::tap_word(cx.app(), "Review requests")
+                        });
                     }
                     1 if shown.contains("Question 1 of 1") => {
                         clock.advance(std::time::Duration::from_millis(700));
@@ -194,7 +196,7 @@ fn backspace_in_fresh_search_leaves_composer_alone() {
                     sent = true;
                     cx.app().defer(|cx| {
                         type_text(cx.app(), "draft");
-                        key(cx.app(), "ctrl+f");
+                        crate::shell_schedule::tap_word(cx.app(), "Search");
                         key(cx.app(), "backspace");
                         type_text(cx.app(), "lookup");
                     });
@@ -239,16 +241,17 @@ fn background_wait_has_a_distinct_sign_and_ctrl_c_exits_after_picker_close() {
                         assert!(!tabs.contains('?'), "{tabs}");
                         clock.advance(std::time::Duration::from_secs(4));
                     }
-                    2 if shown.contains("needs you · F6") && tabs.contains('?') => {
+                    2 if shown.contains("needs you") && tabs.contains('?') => {
                         assert!(!tabs.contains("– ses_one"), "{tabs}");
-                        cx.app().defer(|cx| key(cx.app(), "f6"));
+                        cx.app()
+                            .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "needs you"));
                     }
                     3 if shown.contains("Enter switch") => {
                         cx.app().defer(|cx| key(cx.app(), "escape"))
                     }
                     4 if !ui.dialogs.is_open()
                         && !shown.contains("Enter switch")
-                        && shown.contains("needs you · F6") =>
+                        && shown.contains("needs you") =>
                     {
                         assert_eq!(draft(&ui), "");
                         assert!(ui.tabs.status(&ui, FIRST).attention.is_some());
@@ -290,7 +293,7 @@ fn escape_and_ctrl_c_need_a_picker_close_between_them() {
 }
 
 #[test]
-fn refused_newest_shows_a_stable_row_and_f8_refreshes_without_changing_follow() {
+fn refused_newest_shows_a_stable_row_and_tap_refreshes_without_changing_follow() {
     shell(
         TabCalls {
             oversized_newest: true,
@@ -308,13 +311,14 @@ fn refused_newest_shows_a_stable_row_and_f8_refreshes_without_changing_follow() 
                 if !refreshed
                     && screen.contains("The newest message is too large to show here.")
                     && screen.contains("Ready")
-                    && screen.contains("F7 Review requests")
+                    && screen.contains("Review requests")
                 {
                     assert_eq!(calls.pages.len(), 1);
-                    assert!(screen.contains("F8 Refresh"));
+                    assert!(screen.contains("Refresh"));
                     calls.oversized_newest = false;
                     refreshed = true;
-                    cx.app().defer(|cx| key(cx.app(), "f8"));
+                    cx.app()
+                        .defer(|cx| crate::shell_schedule::tap_word(cx.app(), "Refresh"));
                 } else if refreshed && screen.contains("Transcript ses_one") {
                     assert!(!screen.contains("too large"));
                     assert_eq!(calls.observations.len(), 1);
@@ -344,9 +348,11 @@ fn next_question_field_keeps_keys_and_tab_preserves_each_answer() {
                 let mut editing = false;
                 ui.app.on_headless_frame(move |cx, frame| {
                     let shown = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
-                    if index == 0 && shown.contains("F7 Review requests") {
+                    if index == 0 && shown.contains("Review requests") {
                         index = 1;
-                        cx.app().defer(|cx| key(cx.app(), "f7"));
+                        cx.app().defer(|cx| {
+                            crate::shell_schedule::tap_word(cx.app(), "Review requests")
+                        });
                     } else if index == count + 1 && shown.contains("Review answers") {
                         assert!(calls.lock().unwrap().answers.is_empty());
                         index += 1;
@@ -356,7 +362,7 @@ fn next_question_field_keeps_keys_and_tab_preserves_each_answer() {
                             let wire = answer.to_string();
                             for id in 1..=count {
                                 if count == 4 && id == 2 {
-                                    assert!(wire.contains("selectedOptionIds"));
+                                    assert!(wire.contains(r#""selectedOptionIds":[1]"#), "{wire}");
                                 } else {
                                     assert!(wire.contains(&format!("field{id}")), "{wire}");
                                 }
@@ -378,7 +384,7 @@ fn next_question_field_keeps_keys_and_tab_preserves_each_answer() {
                         editing = true;
                         cx.app().defer(move |cx| {
                             if count == 4 && index == 2 {
-                                type_text(cx.app(), "1");
+                                key(cx.app(), "down");
                             } else {
                                 type_text(cx.app(), "field");
                                 type_text(cx.app(), &index.to_string());
@@ -396,4 +402,86 @@ fn next_question_field_keeps_keys_and_tab_preserves_each_answer() {
             },
         );
     }
+}
+
+#[test]
+fn agent_can_own_a_hidden_slash_name() {
+    shell(
+        TabCalls {
+            no_approvals: true,
+            ..Default::default()
+        },
+        |ui, _, calls, _| {
+            let weak = ui.weak();
+            let mut typed = false;
+            ui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                if !typed && frame.text().contains("Transcript ses_one") && ui.local.catalog_ready()
+                {
+                    assert!(
+                        !ui.keymap
+                            .commands()
+                            .iter()
+                            .any(|c| c.slash.as_ref().is_some_and(|s| s.name == "diff"))
+                    );
+                    typed = true;
+                    cx.app().defer(|cx| {
+                        type_text(cx.app(), "/diff drafts");
+                        key(cx.app(), "enter");
+                    });
+                } else if typed {
+                    let recorded = calls.lock().unwrap();
+                    if let Some(action) = recorded.actions.first() {
+                        assert_eq!(action["kind"], "autoPrompt");
+                        assert_eq!(action["parts"][0]["text"], "/diff drafts");
+                        assert_eq!(recorded.actions.len(), 1);
+                        cx.quit();
+                    }
+                }
+            });
+        },
+    );
+}
+
+#[test]
+fn plugin_manager_cannot_disable_the_switchboard_client() {
+    shell(
+        TabCalls {
+            no_approvals: true,
+            ..Default::default()
+        },
+        |ui, _, _, _| {
+            let weak = ui.weak();
+            let mut phase = 0;
+            ui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                let screen = frame.text();
+                match phase {
+                    0 if screen.contains("Transcript ses_one") && ui.local.catalog_ready() => {
+                        phase = 1;
+                        cx.app().defer(|cx| {
+                            type_text(cx.app(), "/plugins");
+                            key(cx.app(), "enter");
+                        });
+                    }
+                    1 if ui.dialogs.is_open() && screen.contains("Plugins") => {
+                        phase = 2;
+                        cx.app().defer(|cx| key(cx.app(), "ctrl+a"));
+                    }
+                    2 if screen.contains("Plugin management is disabled.") => {
+                        assert!(
+                            ui.plugins
+                                .entries()
+                                .iter()
+                                .any(|e| e.id == agstui_switchboard_plugin::PLUGIN_ID
+                                    && e.status == opencode_plugin::Status::Active)
+                        );
+                        assert!(!screen.contains("switchboard.agstui"));
+                        cx.quit();
+                    }
+                    _ => {}
+                }
+            });
+        },
+    );
 }

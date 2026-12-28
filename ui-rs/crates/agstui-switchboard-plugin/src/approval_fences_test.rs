@@ -376,7 +376,7 @@ fn a_refresh_keeps_the_document_and_a_withdrawal_replaces_it_immediately() {
 }
 
 #[test]
-fn f7_names_the_last_answer_not_the_first_unanswered_generation() {
+fn requests_names_the_last_answer_not_the_first_unanswered_generation() {
     for (state, seen) in [
         (ApprovalListState::Unknown, 0),
         (

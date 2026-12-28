@@ -19,8 +19,8 @@ const actions = {
   "start-first": "Start a session and send its first prompt. The new session shows the prompt.",
   "start-refused": "Start without owner rights. The notice explains the refusal and the draft remains.",
   "start-retry": "Lose the start reply. Press Enter again. The same operation opens one session.",
-  "one-workspace": "Open F5 with a single workspace. The folder list opens directly.",
-  "many-workspaces": "Open F5 with several workspaces. Pick a workspace and a folder.",
+  "one-workspace": "Open /folder with a single workspace. The folder list opens directly.",
+  "many-workspaces": "Open /folder with several workspaces. Pick a workspace and a folder.",
   "home-agents": "Open agents at home. The available programs and modes are listed.",
   "home-models": "Open models at home. The last catalog supplies the choices.",
   "home-effort": "Open effort at home. The selected model offers its variants.",
@@ -136,7 +136,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
         if (state.endsWith("workspaces") || state === "one-workspace") {
           screen.send("Escape");
           await screen.gone("picker-closed","Enter switch");
-          screen.send("F5");
+          screen.send("-l", "/folder", "Enter");
           if (state === "many-workspaces") {
             await screen.visible("workspace","Workspace");
             await rig.capture(screen,"workspace-choice");
@@ -246,7 +246,8 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
         } else {
           const mode = state.endsWith("agents") || state === "setting-refused";
           const effort = state.endsWith("effort");
-          await screen.command(mode?"Switch agent":effort?"Switch model variant":"Switch model");
+          await screen.type(mode ? "/agents" : effort ? "/variants" : "/models");
+          screen.send("Enter");
           const choice = mode?"Plan":effort?"high":"GPT 5";
           await screen.visible("choices",choice);
           if (state === "home-agents") await screen.visible("codex-note", "Codex: start it in Codex for now");

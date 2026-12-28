@@ -46,8 +46,8 @@ test("approval headings and notices are checked without treating tool input as U
   for (const row of ["Field: │ toolCallId", "│ Error: UnexpectedStatus", "│ agentRefused", "│ 409", "Tool: │ readFile", "Line 404 · │ file", "image · 503 B · │ name"]) {
     checkInterfaceWords(dialog(row), "tool");
   }
-  for (const row of ["F7 Review requests","F7 Requests not readable","This Mac's Switchboard is too old to show this request.","Update it, or answer on the web."]) checkInterfaceWords([row],"clean");
-  for (const row of ["F7 ProviderToolRequest","F7 notShown","Approvals unavailable: UnexpectedStatus","Approval 1/2 · switchMode"]) {
+  for (const row of ["Review requests","Requests not readable","This Mac's Switchboard is too old to show this request.","Update it, or answer on the web."]) checkInterfaceWords([row],"clean");
+  for (const row of ["Review requests ProviderToolRequest","Review requests notShown","Approvals unavailable: UnexpectedStatus","Approval 1/2 · switchMode"]) {
     expect(() => checkInterfaceWords([row],"approval")).toThrow("approval");
   }
   expect(() => checkInterfaceWords(dialog("Tool: ProviderToolRequest"),"label")).toThrow("label");

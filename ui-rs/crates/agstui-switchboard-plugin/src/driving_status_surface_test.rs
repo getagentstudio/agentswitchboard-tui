@@ -219,13 +219,6 @@ fn restored_draft_and_interrupt_are_bound_to_the_actual_outcome_and_turn() {
         .unwrap()
         .running_turn_id = Some("turn-A".into());
     assert_eq!(fixture.command(STOP), Handled::Consume);
-    let stop = "switchboard.confirm_stop";
-    fixture.view(stop, (48, 12));
-    fixture.key(stop, "enter");
-    assert!(crate::fixture::text(&fixture.view(stop, (48, 12))).contains("Choose first"));
-    fixture.key(stop, "right");
-    assert!(fixture.actions.try_recv().is_err());
-    fixture.key(stop, "enter");
     assert_eq!(fixture.command(STOP), Handled::Pass);
     assert!(
         matches!(fixture.actions.try_recv(),Ok(PluginAction::Interrupt{turn_id,..}) if turn_id=="turn-A")
@@ -272,7 +265,7 @@ fn trimmed_window_offers_live_tail_reload() {
     ) else {
         panic!("missing reload action")
     };
-    assert!(children.iter().any(|node| matches!(node, Node::Text {spans, ..} if spans.iter().any(|span| span.text == "Reload live tail · End"))));
+    assert!(children.iter().any(|node| matches!(node, Node::Text {spans, ..} if spans.iter().any(|span| span.text == "Reload live tail"))));
     assert_eq!(fixture.command(LATEST), Handled::Consume);
     assert!(
         matches!(fixture.actions.try_recv(), Ok(PluginAction::JumpLatest(target)) if target == active().target)
@@ -424,7 +417,7 @@ fn waiting_bar_owns_the_queued_label() {
 }
 
 #[test]
-fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
+fn unreadable_list_warns_in_the_requests_slot_until_recovery_unless_disconnected() {
     use agentstudio_gateway_contract::local_approval_wire::GatewayWaitingApproval;
     use agstui_driving_core::{ApprovalListState, ApprovalSlot};
     use opencode_plugin_abi::{Node, Render};
@@ -472,7 +465,7 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
     update(failed("this gateway reads no approvals"), false);
     assert!(labels().is_empty());
     update(failed("Central's reply could not be read"), false);
-    assert_eq!(labels(), ["F7 Requests not readable"]);
+    assert_eq!(labels(), ["Requests not readable"]);
     let loss = |at: Option<u64>| {
         fixture
             .screen
@@ -511,7 +504,7 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
         .returning(0);
     assert_eq!(labels(), [crate::connection_notice::RETURNING]);
     loss(None);
-    assert_eq!(labels(), ["F7 Requests not readable"]);
+    assert_eq!(labels(), ["Requests not readable"]);
     update(
         ApprovalListState::Ready {
             generation: 1,
@@ -522,7 +515,7 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
         },
         false,
     );
-    assert_eq!(labels(), ["F7 Review requests"]);
+    assert_eq!(labels(), ["Review requests"]);
     let generation = |next| {
         fixture
             .screen
@@ -539,14 +532,18 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
     generation(2);
     assert_eq!(
         labels(),
-        ["F7 Review requests"],
+        ["Review requests"],
         "a refresh must not hide the waiting request"
     );
     generation(1);
     loss(Some(0));
     let rows = labels();
     assert!(rows[0].starts_with("Connection lost"));
-    assert!(!rows.iter().any(|l| l.contains("F7")));
+    assert!(
+        !rows
+            .iter()
+            .any(|l| l.contains("Review requests") || l.contains("Requests not readable"))
+    );
     loss(None);
     update(
         ApprovalListState::Ready {

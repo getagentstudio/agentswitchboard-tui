@@ -50,8 +50,8 @@ fn search_rejects_late_results_and_jumps_to_the_selected_match() {
         .as_mut()
         .unwrap()
         .newer_trimmed = true;
-    assert!(text(&fixture.view(NAME, (48, 12))).contains("Reload live tail  Ctrl+L"));
-    fixture.key(NAME, "ctrl+o");
+    assert!(text(&fixture.view(NAME, (48, 12))).contains("Reload live tail"));
+    fixture.tap(NAME, "through-hit");
     assert!(
         matches!(fixture.actions.try_recv(),Ok(PluginAction::NewestThroughHit{hit,..}) if hit.item_id=="two")
     );
@@ -110,7 +110,7 @@ fn a_hit_past_the_limit_is_not_opened_and_the_dialog_says_why() {
                 "{shown}"
             );
             assert_eq!(shown.contains("over 600"), !openable, "{shown}");
-            fixture.key(NAME, "ctrl+o");
+            fixture.tap(NAME, "through-hit");
             let sent = fixture.actions.try_recv();
             if openable {
                 assert!(
@@ -233,4 +233,21 @@ fn a_pre_focus_backspace_updates_only_the_saved_query() {
         opencode_plugin_abi::interact::Handled::Consume
     );
     assert_eq!(fixture.handle.state().interaction().query, "wor");
+}
+#[test]
+fn tapping_through_opens_exactly_the_selected_hit_at_both_widths() {
+    for width in [38, 120] {
+        let f = found(&[Some(22), Some(15)]);
+        f.view(NAME, (width, 24));
+        f.key(NAME, "down");
+        let shown = f.view(NAME, (width, 24));
+        assert!(shown.children().iter().any(
+            |row| row.id() == Some("through-hit") && text(row).contains("Open through latest")
+        ));
+        f.tap(NAME, "through-hit");
+        assert!(
+            matches!(f.actions.try_recv(),Ok(PluginAction::NewestThroughHit{hit,..}) if hit.item_id=="m1")
+        );
+        assert!(f.actions.try_recv().is_err());
+    }
 }

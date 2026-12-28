@@ -322,7 +322,7 @@ async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {
     client.location_get(&Default::default()).await.unwrap();
     client.command_list(&Default::default()).await.unwrap();
     client.config_get(&Default::default()).await.unwrap();
-    client.project_list(&Default::default()).await.unwrap();
+    assert!(client.project_list(&Default::default()).await.is_err());
     client.vcs_get(&Default::default()).await.unwrap();
     client.plugin_list(&Default::default()).await.unwrap();
     client.skill_list(&Default::default()).await.unwrap();
@@ -334,10 +334,12 @@ async fn stock_catalogs_decode_and_out_of_band_connectors_refuse() {
         .unwrap();
     client.reference_list(&Default::default()).await.unwrap();
     client.integration_list(&Default::default()).await.unwrap();
-    client
-        .experimental_job_list(&Default::default())
-        .await
-        .unwrap();
+    assert!(
+        client
+            .experimental_job_list(&Default::default())
+            .await
+            .is_err()
+    );
     assert_eq!(
         json!(client.experimental_migration_v1_status().await.unwrap()),
         json!({"status":"completed"})
@@ -400,7 +402,7 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
         let body: Value = serde_json::from_slice(&refused.bytes().await.unwrap()).unwrap();
         assert_eq!(
             body,
-            json!({"error":"decide this request in the approval dialog (F7)"})
+            json!({"error":"decide this request in the approval dialog"})
         );
     }
     assert!(backend.answers.lock().unwrap().is_empty());
@@ -434,7 +436,13 @@ async fn event_updates_and_real_decisions_are_coupled_to_their_outcomes() {
         text: "sent".into(),
         ..Default::default()
     };
+    // The interrupt above is still unresolved on turn-a.
+    *backend.next_prompt_action.lock().unwrap() = Some("queuePrompt");
     let reply = client.session_prompt(&prompt).await.unwrap();
+    assert_eq!(
+        backend.commands.lock().unwrap()[2].request["action"]["kind"],
+        "queuePrompt"
+    );
     assert_eq!(reply.payload.text, "sent");
     assert_eq!(
         backend.commands.lock().unwrap()[2].request["action"]["parts"][0]["text"],

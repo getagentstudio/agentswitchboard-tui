@@ -284,7 +284,7 @@ test("a lost link has a timestamp and reconnect action without a turn result", (
 
 test("a page refusal must survive a settled, still-open observation", () => {
   const log = "fixture-read-page id=1 ended=ItemTooLarge\nfixture-observe-open id=1\n";
-  const frame = newestTooLarge + "\nReady\nF8 Refresh";
+  const frame = newestTooLarge + "\nReady\nRefresh";
   expect(() => checkRefusedNewest(log, frame)).toThrow();
   const followed = log + "gateway-dispatch tool=session_approvals_list";
   checkRefusedNewest(followed, frame);

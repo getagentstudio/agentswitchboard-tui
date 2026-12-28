@@ -179,7 +179,7 @@ fn modifiers_are_not_composer_text() {
 }
 
 #[test]
-fn explicit_f7_while_loading_needs_only_the_read_interval() {
+fn explicit_requests_while_loading_needs_only_the_read_interval() {
     let f = fixture_for(offer("first"));
     let target = f
         .screen

@@ -162,12 +162,14 @@ impl Desktop {
     }
 
     pub fn open(&self, registry: &Registered, key: &str, name: &str) {
-        let (_, run) = registry
-            .layers()
-            .iter()
-            .find(|(l, _)| l.keys.iter().any(|b| b.key == key))
+        let (command, _) = registry
+            .commands()
+            .find(|(cmd, _)| {
+                cmd.slash.as_deref() == Some(key) || cmd.aliases.iter().any(|alias| alias == key)
+            })
             .unwrap();
-        assert_eq!(run(self, &key_event(key)), Handled::Consume);
+        assert_eq!(command.name, name);
+        assert_eq!(self.command(registry, name), Handled::Consume);
         assert_eq!(self.opened.borrow().as_deref(), Some(name));
     }
     pub fn command(&self, registry: &Registered, name: &str) -> Handled {

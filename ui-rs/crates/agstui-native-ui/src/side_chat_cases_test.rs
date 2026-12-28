@@ -1,4 +1,17 @@
 use super::{Case, exercise};
+pub(super) fn exercise_internal_fork(ui: &opencode_tui::Tui) {
+    use opentui::keymap::{CommandQuery, Visibility};
+    let commands = ui
+        .keymap
+        .keymap()
+        .commands(&CommandQuery::visibility(Visibility::Registered));
+    let internal = commands
+        .iter()
+        .filter_map(|cmd| cmd.data_as::<opencode_tui_ui::keymap::TuiCommand>())
+        .find(|cmd| cmd.id.as_deref() == Some("switchboard.btw") && cmd.slash.is_some())
+        .unwrap();
+    (internal.run)(Some("quick question"), None);
+}
 #[test]
 fn a_side_question_forks_once_and_sends_only_in_the_child() {
     exercise(Case::Question)

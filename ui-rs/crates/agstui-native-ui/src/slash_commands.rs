@@ -23,7 +23,6 @@ fn typed(tui: &Tui) -> Option<String> {
 pub(super) fn bind(
     tui: &Tui,
     source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
-    handle: agstui_switchboard_plugin::PluginHandle,
 ) -> Disposer {
     let weak = tui.weak();
     let submit = tui.weak();
@@ -46,22 +45,8 @@ pub(super) fn bind(
                 if ui.keymap.mode() == "autocomplete" {
                     ui.keymap.dispatch("prompt.autocomplete.hide", None);
                 }
-                if name.is_empty(){ui.keymap.dispatch("prompt.submit",None);return;}
-                if name == "btw"
-                    && source
-                        .with_driving_core(|c| c.active_focus().cloned())
-                        .is_some_and(|t| source.chat_archived(&t))
-                {
-                    ui.toasts
-                        .error("This session is archived. You can read it or copy it.");
-                    return;
-                }
-                if name=="btw" && matches!(&*ui.route(),opencode_tui::Route::Session{id} if handle.state().asking_question(id.as_str())){
-                    ui.toasts.error("The previous question is still opening.");
-                    return;
-                }
-                if name == "btw" && bare {
-                    ui.toasts.error("Write your question after /btw.");
+                if name.is_empty() {
+                    ui.keymap.dispatch("prompt.submit", None);
                     return;
                 }
                 if let Some(cmd) = ui.keymap.commands().into_iter().find(|cmd| {

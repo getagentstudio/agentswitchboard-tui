@@ -24,6 +24,9 @@ use std::{
 };
 use url::Url;
 
+#[path = "shell_bindings_test.rs"]
+mod shell_bindings;
+
 const WATCHDOG: Duration = Duration::from_secs(5);
 
 #[test]
@@ -268,7 +271,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
         "session_capabilities" => json!({
             "agentProgram":"codex", "state":"loaded","current":{},
             "models":[], "modes":[], "skills":[{"name":"echo-tag","description":"Repeat a tag"},{"name":"compact","description":"Compact"}],
-            "commands":[{"name":"auto-mode-setup","description":"Use echo"},{"name":"compact","description":"Compact"}],
+            "commands":[{"name":"diff","description":"Compare drafts"},{"name":"auto-mode-setup","description":"Use echo"},{"name":"compact","description":"Compact"}],
             "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
             "can":{"changeSettings":{"no":"noCatalogue"},"attach":{"no":"agentCannot"},
                    "findFiles":{"no":"agentCannot"},"fork":{"yes":true},"compact":{"yes":true}}
@@ -423,7 +426,7 @@ mod tab_relay;
 use tab_relay::serve_tabs;
 
 #[test]
-fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
+fn mounted_native_tab_return_refocuses_cached_transcript_and_requests() {
     use super::{ShutdownGuard, SwitchboardTransport, run_shell};
     use agentstudio_test_support::ManualLinkClock;
     use agstui_opencode_transport::{Fd3GatewayBackend, Fd3HttpClient, Fd3MuxClient};
@@ -484,6 +487,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
                 );
                 match phase {
                     0 if text.contains("Transcript ses_one") => {
+                        shell_bindings::assert_no_switchboard_shortcuts(&tui);
                         phase = 1;
                         cx.app().defer(move |_| tui.show_session(SECOND.into()));
                     }
@@ -493,7 +497,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
                         cx.app().defer(move |_| tui.show_session(FIRST.into()));
                     }
                     2 if text.contains("Transcript ses_one")
-                        && text.contains("F7 Review requests")
+                        && text.contains("Review requests")
                         && evidence.lock().unwrap().focus == [FIRST, SECOND, FIRST] =>
                     {
                         phase = 3;
@@ -517,8 +521,7 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
                             },
                             move |cx, statuses| {
                                 assert_eq!(statuses, [200, 200]);
-                                cx.app()
-                                    .dispatch(Event::Key(KeyEvent::from_shortcut("f7").unwrap()));
+                                crate::shell_schedule::tap_word(cx.app(), "Review requests");
                             },
                         );
                     }

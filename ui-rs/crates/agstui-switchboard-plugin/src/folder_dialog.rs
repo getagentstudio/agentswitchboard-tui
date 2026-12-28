@@ -159,7 +159,7 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let tasks = setup.tasks();
     setup.command(
         Command::new(NAME)
-            .title("Choose folder (F5)")
+            .title("Choose folder")
             .palette()
             .slash("folder"),
         move |host, _| {
@@ -178,17 +178,6 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 }
             });
             Handled::Consume
-        },
-    );
-    setup.layer(
-        crate::dialog_layout::layer(LayerScope::Global, &["f5"]),
-        |host, _| {
-            if matches!(host.route(), Route::Home) {
-                host.dispatch(NAME, None);
-                Handled::Consume
-            } else {
-                Handled::Pass
-            }
         },
     );
     setup.on_event(&["switchboard.files.refused"], |host, event| {

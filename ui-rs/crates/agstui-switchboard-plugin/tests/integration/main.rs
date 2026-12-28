@@ -166,15 +166,15 @@ mod native_controls {
             let mut registry = Registered::new(plugin().id, None);
             with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
             host.deliver(&registry, &lag);
-            assert!(!host.status(&registry, (120, 36)).contains("F8"));
+            assert!(!host.status(&registry, (120, 36)).contains("Reconnect"));
             transport.refresh_approvals().await;
             host.wake(&registry);
             let labels = host.status(&registry, (120, 36));
             assert!(
-                labels.contains("F7 Review requests") && !labels.contains("F8"),
+                labels.contains("Review requests") && !labels.contains("Reconnect"),
                 "{count}: {labels}"
             );
-            host.open(&registry, "f7", APPROVALS);
+            host.open(&registry, "requests", APPROVALS);
             let question = view_text(&host.render(&registry, APPROVALS, (120, 36)));
             assert!(
                 question.contains("What release label should I use?")
@@ -287,7 +287,7 @@ mod native_controls {
             .session_list(&Default::default())
             .await
             .unwrap();
-        host.open(&registry, "f6", PICKER);
+        host.open(&registry, "sessions", PICKER);
         for grid in GRIDS {
             let picker = host.render(&registry, PICKER, grid);
             assert!(view_text(&picker).contains("Partial list — more sessions may exist"));
@@ -305,9 +305,9 @@ mod native_controls {
             request(&transport, "permission/request", None).await.status,
             200
         );
-        host.open(&registry, "f7", APPROVALS);
+        host.open(&registry, "requests", APPROVALS);
         let PluginAction::RefreshApprovals(target, generation) = rx.try_recv().unwrap() else {
-            panic!("F7 did not request the latest list")
+            panic!("did not request the latest list")
         };
         assert_eq!(target.session_id, "ses_demo");
         assert!(
@@ -319,7 +319,7 @@ mod native_controls {
         handle.state().finish_approval_check(&target);
         assert!(view_text(&host.render(&registry, APPROVALS, (48, 12))).contains("Allow once"));
         host.key(&registry, APPROVALS, "escape");
-        host.open(&registry, "f7", APPROVALS);
+        host.open(&registry, "requests", APPROVALS);
         assert!(
             rx.try_recv().is_err(),
             "known list must not ask Central again"
@@ -434,12 +434,6 @@ mod native_controls {
         assert_eq!(event(&mut events).await.tag(), "session.execution.started");
         assert!(host.status(&registry, (32, 24)).contains("Interrupt turn"));
         host.command(&registry, "switchboard.interrupt");
-        let stop = "switchboard.confirm_stop";
-        assert!(view_text(&host.render(&registry, stop, (48, 12))).contains("Stop this turn?"));
-        now.fetch_add(700, Ordering::SeqCst);
-        host.key(&registry, stop, "down");
-        assert!(rx.try_recv().is_err());
-        host.key(&registry, stop, "enter");
         let PluginAction::Interrupt { target, turn_id } = rx.try_recv().unwrap() else {
             panic!("missing interrupt")
         };
@@ -488,7 +482,7 @@ mod native_controls {
         assert!(transport.retry_lost(&target));
         while event(&mut events).await.tag() != "switchboard.observation.restored" {}
         assert!(!host.status(&registry, (48, 12)).contains("Reconnect"));
-        host.open(&registry, "ctrl+f", SEARCH);
+        host.open(&registry, "search", SEARCH);
         host.input(&registry, SEARCH, "needle");
         let PluginAction::Search {
             generation,
@@ -513,7 +507,7 @@ mod native_controls {
             store.data().state().messages(&session)[0].id(),
             "saved:book:item:m1"
         );
-        host.open(&registry, "/", SEARCH);
+        host.open(&registry, "find", SEARCH);
         for grid in GRIDS {
             assert!(host.status(&registry, grid).contains("Reload live tail"));
             assert!(view_text(&host.render(&registry, SEARCH, grid)).contains("Reload live tail"));

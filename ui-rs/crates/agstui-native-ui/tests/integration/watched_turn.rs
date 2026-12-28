@@ -147,7 +147,7 @@ fn check_selected_output(tui: &opencode_tui::Tui, screen: &str) {
 }
 
 #[test]
-fn live_claude_reopens_before_output_shows_f7_and_returns_to_ready() {
+fn live_claude_reopens_before_output_shows_requests_and_returns_to_ready() {
     for (width, height) in [(120, 36), (80, 30), (48, 24)] {
         crate::shell_schedule::one_worker!();
         let app = App::headless(HeadlessOptions {
@@ -213,7 +213,7 @@ fn live_claude_reopens_before_output_shows_f7_and_returns_to_ready() {
                             follow.send(json!({"kind":"approvalsChanged"}));
                             &[]
                         }
-                        3 if raw.contains("Running") && raw.contains("F7 Review requests") && raw.contains("ALLOWED-707")=>{
+                        3 if raw.contains("Running") && raw.contains("Review requests") && raw.contains("ALLOWED-707")=>{
                             assert!(raw.contains("…") && !output,"{raw}");
                             println!("{width} before output: {raw}");
                             let mut guard=stream.borrow_mut();
@@ -228,7 +228,7 @@ fn live_claude_reopens_before_output_shows_f7_and_returns_to_ready() {
                             stream.borrow_mut().as_mut().unwrap().send(json!({"kind":"sessionItem","item":data["liveScript"][0][1]}));
                             &[]
                         }
-                        5 if !raw.contains("Stopped") && raw.contains("Ready") && output && !raw.contains("F7 Review requests")=>{
+                        5 if !raw.contains("Stopped") && raw.contains("Ready") && output && !raw.contains("Review requests")=>{
                             assert!(!raw.contains("Running") && !raw.contains("Unsupported"),"{raw}");
                             println!("{width} after end: {raw}");
                             let tui = window.upgrade().unwrap();

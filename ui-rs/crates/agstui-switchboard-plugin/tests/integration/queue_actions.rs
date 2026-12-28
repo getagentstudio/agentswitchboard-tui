@@ -130,24 +130,24 @@ fn restart_bar_and_pull_back_wait_for_confirmation_and_restore_only_once() {
     let (host, mut registry) = queue_screen(Some(QueuePauseReason::Restart));
     let bar = registry
         .renders()
+        .filter(|(_, placement, _)| placement.path == "session.composer.top")
         .find_map(|(_, _, render)| {
             let Render::Show(Node::Box { children, .. }) =
                 render(&host, &Default::default(), &Default::default())
             else {
                 return None;
             };
-            Some(
-                children
-                    .iter()
-                    .filter_map(|n| {
-                        if let Node::Text { spans, .. } = n {
-                            Some(spans.iter().map(|s| s.text.as_str()).collect::<String>())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<String>(),
-            )
+            let text = children
+                .iter()
+                .filter_map(|n| {
+                    if let Node::Text { spans, .. } = n {
+                        Some(spans.iter().map(|s| s.text.as_str()).collect::<String>())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<String>();
+            text.contains("waiting").then_some(text)
         })
         .unwrap();
     assert!(
@@ -557,5 +557,7 @@ fn queue_controls_cannot_appear_before_their_commands_are_enabled() {
     );
 }
 
+#[path = "navigation_actions_test.rs"]
+mod navigation_actions;
 #[path = "queue_recovery_test.rs"]
 mod queue_recovery;

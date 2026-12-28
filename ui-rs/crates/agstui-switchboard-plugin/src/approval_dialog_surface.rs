@@ -23,6 +23,7 @@ enum Decision {
     Always,
     Decline,
     Retry,
+    Next,
 }
 
 use Decision::{Always, Decline, Once, Retry};
@@ -40,6 +41,7 @@ impl Decision {
             Always => "choice-always",
             Decline => "choice-decline",
             Retry => "choice-retry",
+            Self::Next => "next-request",
         }
     }
 }
@@ -91,7 +93,7 @@ fn option_id(options: &[GatewayApprovalOption], key: Decision) -> Option<u8> {
             o.effect == Effect::Allow && o.lasts == Lifetime::KeptUntilChanged && o.allow_always
         }
         Decline => o.effect == refusal && short(o),
-        Retry => false,
+        Retry | Decision::Next => false,
     });
     let id = choices.next()?.id;
     (id != 0 && choices.next().is_none() && options.iter().filter(|o| o.id == id).count() == 1)
@@ -188,6 +190,17 @@ impl ApprovalDialog {
                     .enumerate()
                     .map(|(i, line)| grid.row(format!("connection-{i}"), &line, true)),
             );
+            if active.is_some_and(|a| {
+                matches!(
+                    a.connection,
+                    agstui_driving_core::ChatConnection::Lost { .. }
+                ) && !a.connection.relay_closed()
+            }) {
+                footer.push(
+                    grid.row("reconnect", "Reconnect", true)
+                        .on_click(opencode_plugin_abi::Click::command("switchboard.reconnect")),
+                );
+            }
         } else if active.is_some_and(|s| s.approvals_slow) {
             lines.extend(grid.wrap("The requests can't be read now. Trying again. The list has taken more than 10 seconds."));
         } else if refreshing {
@@ -291,8 +304,12 @@ impl ApprovalDialog {
             if let Offer::ProviderToolRequest { tool_kind, .. } = item {
                 heading.push_str(category(*tool_kind));
             }
-            if !paused && *count > 1 {
-                heading.push_str("  F7 next");
+            if !paused && !refreshing && *count > 1 {
+                choices.push(Choice {
+                    decision: Decision::Next,
+                    label: "Next".into(),
+                    waits: false,
+                });
             }
         } else if !paused && lines.is_empty() {
             let empty = slot
@@ -432,7 +449,7 @@ impl ApprovalDialog {
             return None;
         };
         let selection = self.selected.take();
-        if !self.visible.is_empty() && selection.is_none() {
+        if self.visible.iter().any(|item| *item != Decision::Next) && selection.is_none() {
             self.choose_first = true;
             return None;
         }
@@ -468,7 +485,7 @@ impl ApprovalDialog {
             | Offer::ProviderToolRequest { options, .. } => GatewayApprovalAnswer::Approval {
                 option_id: option_id(options, selection?)?,
             },
-            Offer::ProviderQuestion { fields, .. } if self.visible.is_empty() => {
+            Offer::ProviderQuestion { fields, .. } if selection.is_none() => {
                 self.scroll = Cursor::default();
                 request.form.answer(fields)?
             }
@@ -484,7 +501,6 @@ impl ApprovalDialog {
 
 #[path = "approval_controls.rs"]
 mod approval_controls;
-pub(super) use approval_controls::open_approvals;
 
 pub use approval_controls::register;
 

@@ -1,4 +1,13 @@
-//! The folder every answer names, because the gateway's session list reports none.
+//! OpenCode project identity for a session on its selected Mac.
+pub(crate) const UNKNOWN_PROJECT: &str = "unknown-folder";
+
+pub(crate) fn project_id(machine: &str, folder: &str) -> String {
+    if machine.is_empty() || !folder.starts_with('/') || folder == UNREPORTED_FOLDER {
+        return UNKNOWN_PROJECT.into();
+    }
+    // JSON encodes both components reversibly even when a name contains separators.
+    serde_json::json!([machine, folder]).to_string()
+}
 
 /// OpenCode draws a path inside a session's folder relative to it. No real path is inside this
 /// one, so every path is drawn whole.

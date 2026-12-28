@@ -78,13 +78,13 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
   await visible("turn-changed", "Turn changed");
   send("Escape");
   await visible("second-turn-armed", "Press again to interrupt");
-  send("F6");
-  await visible("interrupt-reset", "Sessions  F6");
+  send("-l", "/sessions", "Enter");
+  await visible("interrupt-reset", "Sessions");
   assert(!log().slice(start).includes("action=interruptTurn"), "stopped the replacement turn");
   send("Escape");
   await observe(
     "interrupt-ready",
-    (s) => !s.includes("Sessions  F6") && s.includes("Interrupt turn"),
+    (s) => !s.includes("Sessions") && s.includes("Interrupt turn"),
   );
   send("Escape");
   await visible("armed", "Press again to interrupt");
@@ -111,10 +111,10 @@ export async function driveSessionActions(driver: SessionDriver): Promise<void> 
     "rename-live",
     (s) => s.includes("Daily fixture renamed") && log().includes("action=renameSession"),
   );
-  send("F6");
+  send("-l", "/sessions", "Enter");
   await visible("rename-picker", "> Daily fixture renamed");
   send("Escape");
-  await observe("rename-closed", (s) => !s.includes("Sessions  F6"));
+  await observe("rename-closed", (s) => !s.includes("Sessions"));
   await palette("fork", commands.fork);
   await visible("whole-fork", "Full session");
   send("Enter");

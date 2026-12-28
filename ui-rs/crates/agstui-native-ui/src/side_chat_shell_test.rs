@@ -184,7 +184,7 @@ fn exercise(case: Case) {
                 cx.app().defer(move |_|resume.send(()).unwrap());
             }
             if case == Case::Activity {
-                eprintln!("activity phase={phase} samples={:?} busy={} unread={} attention={} notice={} transcript={}", observed.lock().unwrap().activity,tui.tabs.status(&tui,FIRST).runs(),tui.tabs.status(&tui,FIRST).unread.is_some(),tui.tabs.status(&tui,FIRST).attention.is_some(),screen.contains("needs you · F6"), screen.contains("Transcript ses_two"));
+                eprintln!("activity phase={phase} samples={:?} busy={} unread={} attention={} notice={} transcript={}", observed.lock().unwrap().activity,tui.tabs.status(&tui,FIRST).runs(),tui.tabs.status(&tui,FIRST).unread.is_some(),tui.tabs.status(&tui,FIRST).attention.is_some(),screen.contains("needs you"), screen.contains("Transcript ses_two"));
                 if super::background_tabs::advance(cx.app(), tui, &screen, &mut phase, &timer) {
                     finished.set(true);
                     cx.quit();
@@ -205,7 +205,7 @@ fn exercise(case: Case) {
                 {
                     phase = 60;
                     cx.app().defer(move |cx| {
-                        key(cx.app(), "ctrl+f");
+                        crate::shell_schedule::tap_word(cx.app(),"Search");
                         type_text(cx.app(), "build");
                     });
                 }
@@ -415,30 +415,26 @@ fn exercise(case: Case) {
                         ui.keymap.dispatch("prompt.clear", None);
                     });
                     phase = 1;
-                    let bindings: Vec<_> = tui
-                        .keymap
-                        .commands()
-                        .into_iter()
-                        .filter(|cmd| cmd.slash.as_ref().is_some_and(|slash| slash.name == "btw"))
-                        .map(|cmd| cmd.id)
-                        .collect();
-                    assert_eq!(bindings, ["switchboard.btw"]);
+                    assert!(!tui.keymap.commands().iter().any(|cmd|cmd.slash.as_ref().is_some_and(|slash|slash.name=="btw")));
                     cx.app().defer(move |cx| {
                         type_text(cx.app(), "/btw");
                         key(cx.app(), "enter");
                     });
                 }
-                1 if screen.contains("Write your question after /btw.") => {
+                1 if screen.contains("No command or skill called /btw.") => {
                     assert!(observed.lock().unwrap().actions.is_empty());
                     assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(), "/btw");
                     phase = 2;
-                    cx.app().defer(move |cx| {
-                        type_text(cx.app(), " quick question");
-                        key(cx.app(), "enter");
+                    // The owner retired slash access. Exercise the underlying fork lifecycle
+                    // directly to retain lost-reply, archive and concurrent-edit coverage.
+                    let ui=tui;
+                    cx.app().defer(move |_| {
+                        ui.keymap.dispatch("prompt.clear",None);
+                        cases::exercise_internal_fork(&ui);
                     });
                 }
                 2 if matches!(case, Case::Typing | Case::Erased)
-                    && screen.contains("Side chat ready · F6") =>
+                    && screen.contains("Side chat ready") =>
                 {
                     assert_eq!(tui.tabs.current(&tui).as_deref(), Some(FIRST));
                     assert_eq!(

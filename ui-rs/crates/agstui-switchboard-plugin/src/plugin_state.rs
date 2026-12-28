@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// before passing the hit to ProjectionStoreBridge::jump.
 pub enum PluginAction {
     RefreshSessions,
+    RemoveFiles(SessionRef),
     RefreshApprovals(SessionRef, u64),
     RefreshChoices(Option<SessionRef>),
     Focus(ListedSession),
@@ -84,6 +85,7 @@ pub struct ScreenSnapshot {
     pub background: std::collections::HashMap<SessionRef, agstui_driving_core::TabMark>,
     pub fork_parent: Option<ListedSession>,
     pub send_block: Option<&'static str>,
+    pub can_remove_files: bool,
     pub file_line: Option<String>,
     pub recovery_notice: Option<String>,
     pub mode_wait: Option<&'static str>,
@@ -105,6 +107,7 @@ impl Default for ScreenSnapshot {
             background: Default::default(),
             fork_parent: None,
             send_block: None,
+            can_remove_files: false,
             file_line: None,
             recovery_notice: None,
             mode_wait: None,
@@ -144,11 +147,11 @@ impl ScreenSnapshot {
         let more = waiting.count();
         if more == 0 {
             Some(format!(
-                "“{}” needs you · F6",
+                "“{}” needs you",
                 agstui_projection::SanitizedText::sanitize(&first.title).as_str()
             ))
         } else {
-            Some(format!("{} chats need you · F6", more + 1))
+            Some(format!("{} chats need you", more + 1))
         }
     }
     pub fn from_core(core: &DrivingCore) -> Self {
@@ -216,6 +219,7 @@ impl ScreenSnapshot {
             background: Default::default(),
             fork_parent: None,
             send_block: None,
+            can_remove_files: false,
             file_line: None,
             recovery_notice: None,
             mode_wait: None,
@@ -283,7 +287,6 @@ pub(crate) struct Interaction {
     pub generation: u64,
     pub armed: Option<crate::interrupt_gesture::FirstPress>,
     pub interrupted: Option<(SessionRef, String)>,
-    pub stop: Option<crate::stop_confirmation::StopConfirmation>,
     pub questions: std::collections::HashSet<SessionRef>,
     pub checking_approvals: Option<SessionRef>,
     pub waker: Option<Waker>,

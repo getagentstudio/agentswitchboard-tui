@@ -95,6 +95,7 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                 screen.set_background(transport.background_marks());
                 screen.fork_parent = transport.fork_parent();
                 screen.file_line = transport.file_line();
+                screen.can_remove_files = screen.file_line.is_some() && !transport.uploading();
                 screen.mode_wait = transport.mode_wait_line();
                 screen.recovery_notice = transport.recovery_notice();
                 screen.workspace_name = screen
@@ -321,6 +322,7 @@ pub(crate) fn install(
                     move |_, ()| handle.state().refresh(),
                 );
             }
+            PluginAction::RemoveFiles(target) => transport.remove_files_for(&target),
             PluginAction::RefreshSessions => {
                 tui.app.spawn(
                     async move {

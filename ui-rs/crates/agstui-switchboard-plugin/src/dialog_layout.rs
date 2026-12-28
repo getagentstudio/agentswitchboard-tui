@@ -6,7 +6,7 @@ use opencode_plugin_abi::{
 };
 
 // OpenCode owns Escape for Place::Dialog and delivers Event::Closed.
-pub const NAVIGATION: &[&str] = &["up", "down", "j", "k", "pageup", "pagedown", "home", "end"];
+pub const NAVIGATION: &[&str] = &["up", "down", "pageup", "pagedown", "home", "end"];
 
 const AGENT_BAR: &str = "│ ";
 
@@ -19,9 +19,15 @@ pub fn layer(scope: LayerScope, keys: &[&str]) -> Layer {
 }
 
 pub fn register_dialog(setup: &mut Setup<'_>, name: &'static str, title: &str) {
-    setup.command(Command::new(name).title(title).palette(), move |host, _| {
-        open(host, name)
-    });
+    let mut command = Command::new(name).title(title).palette();
+    if name == crate::search_dialog_surface::NAME {
+        command = command.slash("search").aliases(vec!["find".to_owned()]);
+    } else {
+        command = command
+            .slash("sessions")
+            .aliases(["session", "resume", "continue"].map(String::from).to_vec());
+    }
+    setup.command(command, move |host, _| open(host, name));
 }
 
 pub fn open(host: &dyn Host, name: &str) {
@@ -43,6 +49,16 @@ pub fn tappable(id: &str, line: Node) -> Node {
         interact.pointer = true;
     }
     row
+}
+
+pub fn tapped(event: &Event) -> Option<&str> {
+    use opencode_plugin_abi::interact::{Button, PointerKind};
+    match event {
+        Event::Pointer(p) if p.kind == PointerKind::Down && p.button == Some(Button::Left) => {
+            Some(&p.node)
+        }
+        _ => None,
+    }
 }
 
 pub fn key_name(event: &Event) -> Option<&str> {
@@ -204,8 +220,8 @@ impl Cursor {
 
     pub fn navigate(&mut self, key: &str) -> bool {
         self.position = match key {
-            "k" | "up" => self.position.saturating_sub(1),
-            "j" | "down" => self.position.saturating_add(1),
+            "up" => self.position.saturating_sub(1),
+            "down" => self.position.saturating_add(1),
             "pageup" => self.position.saturating_sub(self.page),
             "pagedown" => self.position.saturating_add(self.page),
             "home" => 0,

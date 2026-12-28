@@ -96,6 +96,7 @@ pub(crate) struct ClientSelection {
     /// Cached choices can still be displayed after a failed read. Only a successful
     /// complete catalog can rule out a typed name.
     pub slash_complete: bool,
+    pub local_commands: std::collections::BTreeSet<String>,
     pub current: Option<(SessionRef, SessionCapabilities)>,
     pub model: crate::model_draft::ModelDraft,
     pub choices_read: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -263,7 +264,13 @@ impl ClientSelection {
             if let Some(fields) = info.as_object_mut() {
                 fields.insert("agent".into(), agent.into());
                 fields.insert("model".into(), model);
-                fields.insert("location".into(),json!({"directory":caps.working_directory.as_deref().unwrap_or("folder not known")}));
+                if let Some(folder) = caps
+                    .working_directory
+                    .as_deref()
+                    .filter(|s| s.starts_with('/'))
+                {
+                    fields.insert("location".into(), json!({"directory":folder}));
+                }
             }
         }
     }

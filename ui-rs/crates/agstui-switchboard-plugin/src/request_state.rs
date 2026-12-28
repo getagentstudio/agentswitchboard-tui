@@ -1,4 +1,4 @@
-//! The editable state belongs to the exact offer, independent of the F7 mount.
+//! The editable state belongs to the exact offer, independent of the request dialog.
 //! The driving core owns operation IDs and authoritative attempt outcomes.
 use super::{Offer, PendingDecision, QuestionForm};
 use state_machine_core::{

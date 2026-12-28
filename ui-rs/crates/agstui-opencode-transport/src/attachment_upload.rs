@@ -199,12 +199,11 @@ impl SwitchboardTransport {
         }
         Some(state.returned.get(target)?.line(self.clock.now_unix_ms()))
     }
-    pub fn clear_returned_files(&self) {
+    pub fn remove_files_for(&self, expected: &SessionRef) {
         self.update_screen(|screen| {
-            if let Some(target) = &screen.focused
-                && screen.selection.files.active.is_none()
+            if screen.focused.as_ref() == Some(expected) && screen.selection.files.active.is_none()
             {
-                screen.selection.files.returned.remove(target);
+                screen.selection.files.returned.remove(expected);
             }
         });
     }

@@ -1,4 +1,4 @@
-use super::{Fixture, Handled, PluginAction, Registered, ScreenSnapshot, active, json};
+use super::{Fixture, Handled, PluginAction, ScreenSnapshot, active};
 #[test]
 fn upload_and_ready_do_not_appear_together() {
     let fixture = Fixture::new(ScreenSnapshot {
@@ -17,19 +17,12 @@ fn upload_and_ready_do_not_appear_together() {
     );
 }
 #[test]
-fn end_only_jumps_from_a_trimmed_chat() {
+fn reload_only_jumps_from_a_trimmed_chat() {
     let fixture = Fixture::new(ScreenSnapshot {
         active: Some(active()),
         ..Default::default()
     });
-    let event = serde_json::from_value(json!({"type":"key","key":"end"})).unwrap();
-    let (_, handler) = fixture
-        .registry
-        .layers()
-        .iter()
-        .find(|(layer, _)| layer.keys.iter().any(|key| key.key == "end"))
-        .expect("End binding");
-    let press = || handler(Registered::new("host", None).setup().host(), &event);
+    let press = || fixture.command("switchboard.jump_latest");
     assert_eq!(press(), Handled::Pass);
     fixture
         .screen

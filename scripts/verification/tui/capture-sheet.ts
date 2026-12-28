@@ -26,12 +26,12 @@ const expected = new Map<string, string>([
   ["hit-in-context", "Choose a search hit. The selected row is visible."],
   ["depth-600", "Choose a match at the depth limit. It opens."],
   ["depth-601", "Choose a deeper match. The refusal explains the limit."],
-  ["picker", "Open F6. The current session is selected."],
+  ["picker", "Open /sessions. The current session is selected."],
   ["transcript", "Resize the session. The transcript stays in order."],
   ["recorded-turns-1", "Page through recorded turns. Tools and changes appear in order."],
 ]);
 for (const [key,caption] of clientCaptions) expected.set(key,caption);
-expected.set("workspace-choice","Open F5. The list lets you select the workspace.");
+expected.set("workspace-choice","Open /folder. The list lets you select the workspace.");
 expected.set("start-waiting","Enter holds the first prompt while the Mac answers. Escape keeps the draft.");
 expected.set("start-unknown","Lose the first reply. Enter asks again with the same operation.");
 const captions = [
@@ -40,7 +40,7 @@ const captions = [
   "Copy the answer. The copy notice appears.", "Compact an idle session. The transcript confirms compaction.",
   "Compact during a turn. The notice explains when to retry.", "Copy a session. Its child opens.",
   "Request an unsupported copy. The parent remains open.", "Close a session. It can be reopened.",
-  "Request archive. Cancel is selected and no filter appears.", "Open F6. Archived sessions are hidden.",
+  "Request archive. Cancel is selected and no filter appears.", "Open /sessions. Archived sessions are hidden.",
   "Show archived sessions. The ended session appears.", "Return to the session. Its history remains visible.",
 ];
 commandStates.forEach((state, index): void => { expected.set(state, captions[index] ?? state); });

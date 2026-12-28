@@ -49,7 +49,7 @@ fn mixed_reasons_belong_to_their_own_rows_and_action_padding_is_plain() {
     assert_eq!(
         lines,
         [
-            "2 waiting · F9",
+            "2 waiting",
             "1. draft · held: the Router was restarted",
             "2. draft · held: you stopped the turn"
         ]

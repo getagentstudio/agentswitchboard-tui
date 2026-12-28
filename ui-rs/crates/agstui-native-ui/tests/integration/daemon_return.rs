@@ -182,7 +182,7 @@ fn exercise(turn: Turn, seconds: u64) {
                 let raw = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
                 let busy = raw.contains("Running") && raw.contains("Interrupt turn");
                 let ready = raw.contains("Ready") && !raw.contains("esc interrupt");
-                let waiting = raw.contains("F7 Review requests");
+                let waiting = raw.contains("Review requests");
                 let lost = raw.contains("Connection lost at");
                 let returning = raw.contains("Reading what happened");
                 if returning {
@@ -208,8 +208,7 @@ fn exercise(turn: Turn, seconds: u64) {
                     1 if turn == Turn::OpenBox && busy && waiting && follow.borrow().is_some() => {
                         phase = 4;
                         cx.app().defer(|cx| {
-                            cx.app()
-                                .dispatch(Event::Key(KeyEvent::from_shortcut("f7").unwrap()))
+                            crate::shell_schedule::tap_word(cx.app(), "Review requests")
                         });
                     }
                     4 if raw.contains("Read after restart") && raw.contains("Allow once") => {
@@ -286,7 +285,7 @@ fn exercise(turn: Turn, seconds: u64) {
     );
     assert!(peer.lists > 0);
     assert_eq!(peer.failed > 0, seconds > 1);
-    eprintln!("returned {turn:?} after {seconds}s without F8");
+    eprintln!("returned {turn:?} after {seconds}s without manual reconnect");
 }
 #[test]
 fn daemon_return_idle() {
@@ -314,6 +313,6 @@ fn daemon_return_ended() {
 }
 
 #[test]
-fn daemon_return_preserves_open_box_without_f8() {
+fn daemon_return_preserves_open_box_without_manual_reconnect() {
     exercise(Turn::OpenBox, 55);
 }

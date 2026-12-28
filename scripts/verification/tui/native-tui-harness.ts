@@ -60,7 +60,7 @@ export function buildMultipageFixture(turnCount: number = 520): FixtureFile {
       const assistant = sequence % 2 === 0;
       const text =
         sequence === 120
-          ? `Historical checkpoint #120 containing ${searchNeedle} for Ctrl+F search jump verification.`
+          ? `Historical checkpoint #120 containing ${searchNeedle} for /search search jump verification.`
           : assistant
             ? `Wterm assistant reply #${sequence} confirming multi-page transcript integrity.`
             : `Wterm user prompt #${sequence} verifying native TUI pagination.`;

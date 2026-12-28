@@ -40,7 +40,106 @@ pub(crate) enum MessageRoute<'a> {
     Message(&'a str, &'a str),
 }
 
+/// The source of a served answer is the operation that reads it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Capability {
+    LocalUi,
+    SessionDirectory,
+    SessionCommands,
+    AgentCatalog,
+    Requests,
+    FolderSelection,
+    Editor,
+    PluginList,
+    Projects,
+    ToolServers,
+    ToolResources,
+    References,
+    Integrations,
+    Shell,
+    Usage,
+    Diff,
+    Export,
+    Worktrees,
+    Automations,
+    ProviderConnection,
+    Rewind,
+    SideChat,
+    PluginManagement,
+    Pairing,
+    Web,
+    Reload,
+    RemoteTerminal,
+    Unknown,
+}
+
+#[derive(Debug)]
+pub enum Answer<T> {
+    Served(T),
+    ProtocolFact(&'static str, T),
+    NotServed(Capability),
+}
+
+impl Capability {
+    pub fn declaration(self) -> Answer<Self> {
+        use Capability as C;
+        match self {
+            C::LocalUi
+            | C::SessionDirectory
+            | C::SessionCommands
+            | C::AgentCatalog
+            | C::Requests
+            | C::FolderSelection
+            | C::Editor
+            | C::PluginList => Answer::Served(self),
+            C::Pairing | C::Web | C::Reload => Answer::NotServed(self), // Permanently removed by owner, D229/D231.
+            C::Projects
+            | C::ToolServers
+            | C::ToolResources
+            | C::References
+            | C::Integrations
+            | C::Shell
+            | C::Usage
+            | C::Diff
+            | C::Export
+            | C::Worktrees
+            | C::Automations
+            | C::ProviderConnection
+            | C::Rewind
+            | C::SideChat
+            | C::PluginManagement
+            | C::RemoteTerminal
+            | C::Unknown => Answer::NotServed(self),
+        }
+    }
+    fn unavailable(self) -> Response {
+        use Capability as C;
+        match self {
+            // location_reads joins these reads. A refusal aborts every catalog.
+            C::ToolServers | C::References | C::Integrations | C::Shell | C::ToolResources => {
+                let data = if self == C::ToolResources {
+                    json!({"resources":[],"templates":[]})
+                } else {
+                    json!([])
+                };
+                json_response(
+                    200,
+                    json!({"location":{"directory":UNREPORTED_FOLDER},"data":data}),
+                )
+            }
+            C::RemoteTerminal => refusal(403, "remote PTY disabled"),
+            C::Unknown => refusal(404, "unsupported OpenCode route"),
+            C::Rewind => refusal(403, "Rewind is unavailable."),
+            _ => refusal(501, &format!("{self:?} unavailable")),
+        }
+    }
+}
+
 pub(crate) enum Route<'a> {
+    FindFiles,
+    StartSession,
+    Folders,
+    Catalog { name: &'a str, initial: Response },
     Sessions,
     ActiveSessions,
     SessionMetadata(&'a str),
@@ -117,96 +216,136 @@ pub(crate) fn switch_model(body: &[u8]) -> Response {
 }
 
 pub(crate) fn route<'a>(method: &str, path: &'a str) -> Route<'a> {
+    match declaration(method, path) {
+        Answer::Served(source) | Answer::ProtocolFact(_, source) => source,
+        Answer::NotServed(capability) => Route::Static(capability.unavailable()),
+    }
+}
+
+fn declaration<'a>(method: &str, path: &'a str) -> Answer<Route<'a>> {
     use ActionRoute as Action;
+    use Answer::{NotServed, ProtocolFact, Served};
+    use Capability as C;
     let parts = path.split('/').collect::<Vec<_>>();
     let location = json!({"directory":UNREPORTED_FOLDER});
-    let catalog =
-        |data| Route::Static(json_response(200, json!({"location":location,"data":data})));
-    let reply = |value| Route::Static(json_response(200, value));
+    let reply = |reason, value| ProtocolFact(reason, Route::Static(json_response(200, value)));
+    let catalog = |reason, data| reply(reason, json!({"location":location,"data":data}));
+    let agent_catalog = |data| {
+        Served(Route::Catalog {
+            name: path.strip_prefix("/api/").unwrap_or(path),
+            initial: json_response(200, json!({"location":location,"data":data})),
+        })
+    };
     match (method, parts.as_slice()) {
-        (_, _) if path.starts_with("/api/pty") => {
-            Route::Static(refusal(403, "remote PTY disabled"))
+        ("GET", ["", "api", "fs", "find"]) => Served(Route::FindFiles),
+        ("GET" | "POST", ["", "api", "switchboard", "folder"]) => Served(Route::Folders),
+        ("POST", ["", "api", "session"]) => Served(Route::StartSession),
+        (_, _) if path.starts_with("/api/pty") => NotServed(C::RemoteTerminal),
+        ("GET", ["", "api", "session"]) => Served(Route::Sessions),
+        ("GET", ["", "api", "session", "active"]) => Served(Route::ActiveSessions),
+        ("GET", ["", "api", "session", id]) => Served(Route::SessionMetadata(id)),
+        ("GET", ["", "api", "session", id, "message"]) => {
+            Served(Route::Messages(MessageRoute::Page(id)))
         }
-        ("GET", ["", "api", "session"]) => Route::Sessions,
-        ("GET", ["", "api", "session", "active"]) => Route::ActiveSessions,
-        ("GET", ["", "api", "session", id]) => Route::SessionMetadata(id),
-        ("GET", ["", "api", "session", id, "message"]) => Route::Messages(MessageRoute::Page(id)),
         ("GET", ["", "api", "session", id, "message", message_id]) if !message_id.is_empty() => {
-            Route::Messages(MessageRoute::Message(id, message_id))
+            Served(Route::Messages(MessageRoute::Message(id, message_id)))
         }
-        ("GET", ["", "api", "session", id, "inbox"]) => Route::Inbox(id),
+        ("GET", ["", "api", "session", id, "inbox"]) => Served(Route::Inbox(id)),
         ("DELETE", ["", "api", "session", id, "inbox", entry]) => {
-            Route::Action(id, Action::Delete(entry))
+            Served(Route::Action(id, Action::Delete(entry)))
         }
         ("PATCH", ["", "api", "session", id, "inbox", entry]) => {
-            Route::Action(id, Action::Update(entry))
+            Served(Route::Action(id, Action::Update(entry)))
         }
-        ("PATCH", ["", "api", "session", id]) => Route::Action(id, Action::Rename),
-        ("POST", ["", "api", "session", id, "fork"]) => Route::Action(id, Action::Fork),
-        ("POST", ["", "api", "session", id, "compact"]) => Route::Action(id, Action::Compact),
-        ("POST", ["", "api", "session", id, "reopen"]) => Route::Action(id, Action::Reopen),
-        ("POST", ["", "api", "session", id, "close"]) => Route::Action(id, Action::Close),
-        ("POST", ["", "api", "session", id, "archive"]) => Route::Action(id, Action::Archive),
-        ("POST", ["", "api", "session", id, "side-chat"]) => Route::Action(id, Action::SideChat),
+        ("PATCH", ["", "api", "session", id]) => Served(Route::Action(id, Action::Rename)),
+        ("POST", ["", "api", "session", id, "fork"]) => Served(Route::Action(id, Action::Fork)),
+        ("POST", ["", "api", "session", id, "compact"]) => {
+            Served(Route::Action(id, Action::Compact))
+        }
+        ("POST", ["", "api", "session", id, "reopen"]) => Served(Route::Action(id, Action::Reopen)),
+        ("POST", ["", "api", "session", id, "close"]) => Served(Route::Action(id, Action::Close)),
+        ("POST", ["", "api", "session", id, "archive"]) => {
+            Served(Route::Action(id, Action::Archive))
+        }
+        ("POST", ["", "api", "session", id, "side-chat"]) => {
+            Served(Route::Action(id, Action::SideChat))
+        }
         ("DELETE", ["", "api", "session", id, "side-chat", thread]) => {
-            Route::Action(id, Action::CloseSideChat(thread))
+            Served(Route::Action(id, Action::CloseSideChat(thread)))
         }
-        ("POST", ["", "api", "session", id, "view"]) => Route::View(id),
+        ("POST", ["", "api", "session", id, "view"]) => Served(Route::View(id)),
         ("POST", ["", "api", "session", id, "revert", "stage" | "commit"])
-        | ("DELETE", ["", "api", "session", id, "revert"]) => Route::Action(id, Action::Rewind),
-        ("POST", ["", "api", "session", id, "agent"]) => Route::SwitchAgent(id),
-        ("POST", ["", "api", "session", id, "model"]) => Route::SwitchModel(id),
-        ("POST", ["", "api", "session", id, "command"]) => Route::Command(id),
-        ("POST", ["", "api", "session", id, "prompt"]) => Route::Prompt(id),
-        ("POST", ["", "api", "session", _, "abort" | "interrupt"]) => Route::Static(json_response(
-            409,
-            json!({"message":"Use Switchboard interrupt to stop a named turn","error":"Use Switchboard interrupt to stop a named turn"}),
-        )),
+        | ("DELETE", ["", "api", "session", id, "revert"]) => ProtocolFact(
+            "R58 requires the Router refusal without changing history",
+            Route::Action(id, Action::Rewind),
+        ),
+        ("POST", ["", "api", "session", id, "agent"]) => Served(Route::SwitchAgent(id)),
+        ("POST", ["", "api", "session", id, "model"]) => Served(Route::SwitchModel(id)),
+        ("POST", ["", "api", "session", id, "command"]) => Served(Route::Command(id)),
+        ("POST", ["", "api", "session", id, "prompt"]) => Served(Route::Prompt(id)),
+        ("POST", ["", "api", "session", _, "abort" | "interrupt"]) => ProtocolFact(
+            "Only a named turn can be interrupted",
+            Route::Static(json_response(
+                409,
+                json!({"message":"Use Switchboard interrupt to stop a named turn","error":"Use Switchboard interrupt to stop a named turn"}),
+            )),
+        ),
         ("POST", ["", "api", "session", session, "form", request, "reply"]) => {
-            Route::FormAnswer { session, request }
+            Served(Route::FormAnswer { session, request })
         }
-        ("POST", ["", "api", "session", _, "permission", _, "reply"]) => Route::Static(refusal(
-            409,
-            "decide this request in the approval dialog (F7)",
-        )),
-        ("GET", ["", "api", "event"]) => Route::Events,
-        ("GET", ["", "api", "form"]) => Route::Approvals { form: true },
-        ("GET", ["", "api", "permission", "request"]) => Route::Approvals { form: false },
+        ("POST", ["", "api", "session", _, "permission", _, "reply"]) => ProtocolFact(
+            "Only the request dialog owns approval",
+            Route::Static(refusal(409, "decide this request in the approval dialog")),
+        ),
+        ("GET", ["", "api", "event"]) => Served(Route::Events),
+        ("GET", ["", "api", "form"]) => Served(Route::Approvals { form: true }),
+        ("GET", ["", "api", "permission", "request"]) => Served(Route::Approvals { form: false }),
         ("GET", ["", "api", "info"]) => reply(
+            "In-process adapter with no listening server or persistent PTY",
             json!({"version":"switchboard","pid":0,"urls":[],"paths":{"tmp":""},"capabilities":{"persistentPty":false}}),
         ),
         ("GET", ["", "api", "location"]) => reply(
-            json!({"directory":UNREPORTED_FOLDER,"project":{"id":"switchboard","directory":PROJECT_FOLDER,"canonical":PROJECT_FOLDER}}),
+            "Unreported launch location and local editor root",
+            json!({"directory":UNREPORTED_FOLDER,"project":{"id":crate::session_folder::UNKNOWN_PROJECT,"directory":PROJECT_FOLDER,"canonical":PROJECT_FOLDER}}),
         ),
-        ("GET", ["", "api", "config" | "project"]) => reply(json!([])),
-        ("GET", ["", "api", "vcs"]) => catalog(json!({"branch":{}})),
-        ("GET", ["", "api", "mcp", "resource"]) => catalog(json!({"resources":[],"templates":[]})),
-        ("GET", ["", "api", "agent"]) => catalog(json!([{
+        ("GET", ["", "api", "config"]) => {
+            reply("Configuration is supplied by the native client", json!([]))
+        }
+        ("GET", ["", "api", "project"]) => NotServed(C::Projects),
+        ("GET", ["", "api", "vcs"]) => {
+            catalog("The gateway makes no branch claim", json!({"branch":{}}))
+        }
+        ("GET", ["", "api", "mcp", "resource"]) => NotServed(C::ToolResources),
+        ("GET", ["", "api", "agent"]) => agent_catalog(json!([{
             "id": SWITCHBOARD_ID, "name": "Switchboard", "mode": "primary", "hidden": false,
             "model": {"providerID": SWITCHBOARD_ID, "id": GATEWAY_MODEL_ID},
             "request": {"settings": {}, "headers": {}, "body": {}}, "permissions": []
         }])),
-        ("GET", ["", "api", "provider"]) => catalog(json!([{
+        ("GET", ["", "api", "provider"]) => agent_catalog(json!([{
             "id": SWITCHBOARD_ID, "name": "Switchboard", "activation": "auto",
             "package": "agstui-opencode-transport"
         }])),
-        ("GET", ["", "api", "model"]) => catalog(json!([gateway_model()])),
-        ("GET", ["", "api", "model", "default"]) => catalog(gateway_model()),
-        (
-            "GET",
-            [
-                "",
-                "api",
-                "command" | "plugin" | "skill" | "shell" | "mcp" | "reference" | "integration",
-            ],
-        ) => catalog(json!([])),
+        ("GET", ["", "api", "model"]) => agent_catalog(json!([gateway_model()])),
+        ("GET", ["", "api", "model", "default"]) => agent_catalog(gateway_model()),
+        ("GET", ["", "api", "command" | "skill"]) => agent_catalog(json!([])),
+        ("GET", ["", "api", "plugin"]) => catalog(
+            "The adapter hosts no server plugins. UI plugins belong to OpenCode.",
+            json!([]),
+        ),
+        ("GET", ["", "api", "shell"]) => NotServed(C::Shell),
+        ("GET", ["", "api", "mcp"]) => NotServed(C::ToolServers),
+        ("GET", ["", "api", "reference"]) => NotServed(C::References),
+        ("GET", ["", "api", "integration"]) => NotServed(C::Integrations),
         // This in-memory adapter has no OpenCode V1 database to migrate.
         ("GET", ["", "api", "experimental", "migration", "v1"]) => {
-            reply(json!({"status":"completed"}))
+            reply("No V1 database to migrate", json!({"status":"completed"}))
         }
-        ("GET", ["", "api", "experimental", "job"]) => reply(json!({"data":[]})),
-        ("POST", ["", "api", "rpc", "opencode.goal", "get"]) => reply(json!({"data":null})),
-        _ => Route::Static(refusal(404, "unsupported OpenCode route")),
+        ("GET", ["", "api", "experimental", "job"]) => NotServed(C::Automations),
+        ("POST", ["", "api", "rpc", "opencode.goal", "get"]) => reply(
+            "The adapter has no OpenCode goal store",
+            json!({"data":null}),
+        ),
+        _ => NotServed(C::Unknown),
     }
 }
 

@@ -25,6 +25,7 @@ const BOTH: u8 = AGENTS | MODELS;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Order {
     Handover,
+    Picker(usize),
     LateEvents,
     LateRetry,
     CarryAgent,
@@ -63,6 +64,9 @@ impl StartPeer {
             json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"});
         let address = json!({"machineId":WORKSPACE,"sessionId":SECOND,"attachmentGeneration":1});
         Some(match name {
+            "session_list" if matches!(self.order, Order::Picker(_)) => {
+                picker_commands::list(self.order, endpoint)
+            }
             "session_list" if self.order == Order::Gone => {
                 json!({"sessions":[],"machines":[],"workspaces":[]})
             }
@@ -584,13 +588,13 @@ mod session_lists;
 #[path = "start_retry_test.rs"]
 mod start_retry;
 
-#[path = "home_navigation_test.rs"]
-mod home_navigation;
-#[path = "writing_editor_test.rs"]
-mod writing_editor;
-
-#[path = "held_prompt_test.rs"]
-mod held_prompt;
-
 #[path = "home_handover_test.rs"]
 pub(super) mod handover;
+#[path = "held_prompt_test.rs"]
+mod held_prompt;
+#[path = "home_navigation_test.rs"]
+mod home_navigation;
+#[path = "picker_commands_test.rs"]
+mod picker_commands;
+#[path = "writing_editor_test.rs"]
+mod writing_editor;

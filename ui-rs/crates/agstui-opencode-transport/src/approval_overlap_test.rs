@@ -189,7 +189,7 @@ async fn a_single_known_list_change_can_end_the_schedule() {
 }
 
 #[tokio::test]
-async fn waiting_for_the_lock_without_a_newer_answer_still_reads_for_f7() {
+async fn waiting_for_the_lock_without_a_newer_answer_still_reads_for_requests() {
     let mut watch = Watch::new().await;
     assert_eq!(watch.poll(0, Some(ready(&[]))), 1);
     let target = watch.client.lock().focused.clone().unwrap();

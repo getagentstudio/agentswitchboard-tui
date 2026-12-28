@@ -275,7 +275,7 @@ impl SwitchboardTransport {
             )
         };
         // A read that began between opening the dialog and dispatching
-        // this action also answers the person who pressed F7.
+        // this action also answers the person who opened requests.
         let _refresh = self.approval_refresh.lock().await;
         // The event stream owns the read. If it closed while this task
         // waited, its cancellation must not dispatch another request.

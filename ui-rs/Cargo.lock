@@ -78,6 +78,7 @@ dependencies = [
  "opencode-local",
  "opencode-plugin",
  "opencode-tui",
+ "opencode-tui-ui",
  "opencode-util",
  "opentui",
  "rustix",

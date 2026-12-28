@@ -34,8 +34,8 @@ const scripts = {
   "compact-after-end": [[{ kind: "finishPrompt" }]],
 };
 const outcomes = {
-  "approval-while-watching": "F7 appears without input and disappears after another client answers",
-  "approval-after-new": "The third prompt after /new shows F7 even when the first approval read fails",
+  "approval-while-watching": "Review requests appears without input and disappears after another client answers",
+  "approval-after-new": "The third prompt after /new shows Review requests even when the first approval read fails",
   "router-restart": "The next page brings back an answer that ended during the Router outage, without a key",
   "turn-from-outside": "An outside turn offers interrupt only while it runs",
   "reconnect-during-turn": "A fresh follow restores the running turn and receives its end",
@@ -59,7 +59,7 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
         await rig.logged("initial approval read", 0, /fixture-observe-open[\s\S]*gateway-dispatch tool=session_approvals_list/);
         await screen.visible("initial-ready", "Ready");
         await screen.settle("initial-cut-settled");
-        adopted(!/Running|Interrupt turn|F7 Review requests/.test(screen.flat()), "unexpected initial activity");
+        adopted(!/Running|Interrupt turn|Review requests/.test(screen.flat()), "unexpected initial activity");
         if (kind === "approval-while-watching" || kind === "approval-after-new") {
           const created = kind === "approval-after-new";
           if (created) {
@@ -89,9 +89,9 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
           const target = fixtureSession(session);
           await rig.logged("early read", offset, created ? /fixture-approval-early .*failed=true/ : /fixture-approval-early .*failed=false/);
           await rig.logged("request visible", offset, /fixture-approval-visible/);
-          await screen.visible("arrived", "F7 Review requests");
+          await screen.visible("arrived", "Review requests");
           await rig.capture(screen, name + "-waiting", true);
-          screen.send("F7");
+          screen.tap("Review requests");
           await screen.visible("open-request", "Read guide");
           const { body } = await callGatewayTool(rig.socket, "approval_decide", {
             target, requestId, operationId: Bun.randomUUIDv7(),
@@ -99,7 +99,7 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
           });
           adopted(body.includes("savedDecision"), "second client did not save the decision");
           await rig.logged("list after decision", offset, /tool=approval_decide[\s\S]*tool=session_approvals_list/);
-          await screen.gone("decided-elsewhere", "F7 Review requests", "Read guide", "No waiting requests");
+          await screen.gone("decided-elsewhere", "Review requests", "Read guide", "No waiting requests");
           await screen.type("draft after approval");
           await screen.visible("typing-again", "draft after approval");
           if (created) await screen.visible("still-running", "Interrupt turn", "Running", "draft after approval");
@@ -121,7 +121,7 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
           await rig.capture(screen, name + "-running", true);
           if (kind === "router-restart") {
             await rig.publish();
-            const loss = await screen.visible("router-down", "The Router on this Mac", "hasn't answered", "F8 Refresh");
+            const loss = await screen.visible("router-down", "The Router on this Mac", "hasn't answered", "Refresh");
             adopted(!loss.includes("Ready"), "idle shown while the Router was away");
             const offline = await screen.settle("router-down-settled");
             adopted(offline.includes("hasn't answered") && !offline.includes("Ready"), "the offline state did not hold");
@@ -174,7 +174,7 @@ const backgroundTabs: Scenario = {
       await screen.visible("running", "Running", "Interrupt turn");
       await screen.pickSession(secondTitle);
       await screen.visible("second", "Daily fixture assistant reply");
-      screen.send("F6");
+      screen.send("-l", "/sessions", "Enter");
       await screen.observe("behind-running", (_, raw) => raw.split("\n").some(row => row.includes(primaryTitle) && row.includes("· running")));
       await rig.publish();
       await screen.observe("behind-done", (_, raw) => raw.split("\n").some(row => row.includes(primaryTitle) && row.includes("· done")));
@@ -182,25 +182,25 @@ const backgroundTabs: Scenario = {
       screen.send("Escape");
       await screen.gone("closed", "Enter switch");
       await rig.publish();
-      await screen.visible("attention", "“Daily fixture” needs you · F6", "Daily fixture assistant reply");
+      await screen.visible("attention", "“Daily fixture” needs you", "Daily fixture assistant reply");
       adopted(!screen.flat().includes("Read guide"), "a background approval opened a dialog");
       await rig.capture(screen, "behind-waits", true);
-      screen.send("F6");
+      screen.send("-l", "/sessions", "Enter");
       await screen.observe("behind-first", (_, raw) => {
         const rows = raw.split("\n").filter(row => row.includes("[claude]"));
         return !!rows[0]?.includes(primaryTitle) && rows[0].includes("needs you");
       });
       screen.send("Escape");
       await screen.gone("behind-picker-closed", "Enter switch");
-      await screen.visible("background-still-waiting", "needs you · F6", "Daily fixture assistant reply");
-      adopted(!screen.flat().includes("Read guide"), "a background approval opened after closing F6");
+      await screen.visible("background-still-waiting", "needs you", "Daily fixture assistant reply");
+      adopted(!screen.flat().includes("Read guide"), "a background approval opened after closing /sessions");
     });
     await screen.exitCleanly();
   },
 };
 const returningApproval: Scenario = {
   name: "returning-approval",
-  outcomes: { "returning-approval": "An open approval survives a link cut and becomes actionable without F8" },
+  outcomes: { "returning-approval": "An open approval survives a link cut and becomes actionable without manual reconnect" },
   async run(rig, cases) {
     const file = rig.writeFixture("returning.json", { ...fixtureOf(numberedHistory(2)),
       liveScript: [[running], [{ kind: "raiseApproval", request }], [{ kind: "disconnectFollow" }]] });
@@ -212,22 +212,22 @@ const returningApproval: Scenario = {
       await rig.publish();
       await screen.visible("running", "Running", "Interrupt turn");
       await rig.publish();
-      await screen.visible("waiting", "F7 Review requests");
-      screen.send("F7");
-      await screen.visible("before-cut", "Read guide", "[a] Allow once");
+      await screen.visible("waiting", "Review requests");
+      screen.tap("Review requests");
+      await screen.visible("before-cut", "Read guide", "Allow once");
       const offset = rig.gatewayLog().length;
       await rig.publish();
       const lost = await screen.visible("lost", "The connection is lost.", "Read guide");
-      adopted(!lost.includes("[a] Allow once"), "offline decision offered");
+      adopted(!lost.includes("Allow once"), "offline decision offered");
       await rig.capture(screen, "approval-lost", true);
       await rig.logged("whole return", offset, /fixture-observe-open[\s\S]*fixture-read-page[\s\S]*tool=session_approvals_list/);
-      const live = await screen.visible("returned", "Read guide", "[a] Allow once");
+      const live = await screen.visible("returned", "Read guide", "Allow once");
       adopted(!/connection is lost|Reading what happened|Trying again/.test(live), "incomplete return");
       adopted(!rig.gatewayLog().slice(offset).includes("tool=approval_decide"), "return submitted an answer");
       await rig.capture(screen, "approval-returned", true);
       screen.send("Escape");
       await screen.gone("box-closed", "Read guide");
-      await screen.visible("still-waiting", "Running", "F7 Review requests");
+      await screen.visible("still-waiting", "Running", "Review requests");
     });
     await screen.exitCleanly();
   },

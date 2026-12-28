@@ -37,7 +37,7 @@ impl SwitchboardTransport {
                     .flatten()
                     .is_none()
             {
-                return Err(action_refusal(ActionRoute::Fork, "Fork ready · F6"));
+                return Err(action_refusal(ActionRoute::Fork, "Fork ready"));
             }
             return Ok(json_response(
                 200,

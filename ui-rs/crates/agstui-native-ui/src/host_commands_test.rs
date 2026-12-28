@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 // Active contains the host declarations even when a desktop layer hides them.
 // Registered plugin-only additions need no exception. The shell intentionally
-// disables built-in /btw (Switchboard supplies it) and the stock Home footer
+// disables built-in /btw (including the former fork alias) and the stock Home footer
 // before mount. No mounted host command may disappear.
 pub(super) fn check_commands(ui: &Tui) {
     let engine = ui.keymap.keymap();
@@ -23,7 +23,6 @@ pub(super) fn check_commands(ui: &Tui) {
         "prompt.queue",
         "prompt.skills",
         "variant.cycle",
-        "session.undo",
     ];
     for host in active.iter().filter(|cmd| cmd.data.is_some()) {
         let Some(current) = visible.iter().find(|cmd| cmd.name == host.name) else {
@@ -46,7 +45,6 @@ pub(super) fn check_commands(ui: &Tui) {
         ("session.new", "New session", Some("new")),
         ("session.clear", "Clear session", Some("clear")),
         ("session.copy.id", "Copy session ID", None),
-        ("session.undo", "Undo previous message", Some("undo")),
     ] {
         let entry = views.iter().find(|entry| entry.id == id).unwrap();
         assert!(entry.palette, "{id}");
@@ -66,5 +64,7 @@ pub(super) fn check_commands(ui: &Tui) {
             assert!(entry.palette);
         }
     }
+    let undo = views.iter().find(|v| v.id == "session.undo").unwrap();
+    assert!(undo.slash.is_none() && !undo.palette);
     assert!(ui.keymap.shortcut("session.new").is_some());
 }
