@@ -14,12 +14,22 @@ impl SwitchboardTransport {
         message: &ProjectedMessage,
         labels: &AnswerLabels,
     ) {
+        self.start_step_at(session, message, labels, self.clock.now_unix_ms());
+    }
+
+    fn start_step_at(
+        &self,
+        session: &str,
+        message: &ProjectedMessage,
+        labels: &AnswerLabels,
+        started: u64,
+    ) {
         self.emit(
             "session.step.started",
             json!({
                 "sessionID":session, "assistantMessageID":message.stable_id,
                 "agent":labels.agent,"model":labels.model(message),
-                "started":self.clock.now_unix_ms()
+                "started":started
             }),
         );
     }
@@ -59,8 +69,27 @@ impl SwitchboardTransport {
         );
     }
 
-    fn finish_step(&self, session: &str, id: &str) {
-        self.emit(
+    // OpenCode upserts an existing step by message ID. Preserve the
+    // original times, and never finish a still-streaming step.
+    pub(crate) fn correct_step(
+        &self,
+        session: &str,
+        message: &ProjectedMessage,
+        labels: &AnswerLabels,
+        streaming: bool,
+        fallback: u64,
+    ) {
+        use crate::transcript_rows::shown_time;
+        let start = shown_time(message.seen_at_ms.map(|s| s.earliest), fallback);
+        self.start_step_at(session, message, labels, start);
+        if !streaming {
+            let end = shown_time(message.seen_at_ms.map(|s| s.latest), fallback).max(start);
+            self.finish_step(session, &message.stable_id, end);
+        }
+    }
+
+    fn finish_step(&self, session: &str, id: &str, completed: u64) {
+        let _ = self.events.send(self.timestamped_event(
             "session.step.ended",
             json!(SessionStepEndedData {
                 session_id: session.into(),
@@ -73,7 +102,9 @@ impl SwitchboardTransport {
                 snapshot: None,
                 files: None,
             }),
-        );
+            crate::UNREPORTED_FOLDER,
+            completed,
+        ));
     }
 
     // The native store handles individual tool events. A whole-content
@@ -155,7 +186,7 @@ impl SwitchboardTransport {
             }
             self.finish_last_text(session, id, content, streaming);
             self.emit_tool_changes(session, id, content, previous);
-            self.finish_step(session, id);
+            self.finish_step(session, id, self.clock.now_unix_ms());
             self.emit(
                 "session.message.content.updated",
                 json!({

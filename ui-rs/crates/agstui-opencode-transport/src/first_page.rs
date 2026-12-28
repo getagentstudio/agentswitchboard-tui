@@ -215,6 +215,10 @@ impl SwitchboardTransport {
             step = shown_attachment(&mut state, &target, generation)
                 .ok_or_else(|| refusal(409, "session changed"))
                 .and_then(|a| a.continue_walk(&pending.ticket, reply));
+            if matches!(step, Ok(WalkStep::Ready(_))) && self.name_from_history(&mut state) {
+                drop(state);
+                self.notify_change();
+            }
         })
     }
 }

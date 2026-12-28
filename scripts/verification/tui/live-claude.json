@@ -1,6 +1,36 @@
 {
   "turns": [
     {
+      "sequence": 23,
+      "item": {
+        "id": "item-23",
+        "order": "23",
+        "firstSeenAtMs": 1798422971370,
+        "body": {
+          "kind": "session",
+          "body": {
+            "kind": "settingChange",
+            "text": "default"
+          }
+        }
+      }
+    },
+    {
+      "sequence": 24,
+      "item": {
+        "id": "item-24",
+        "order": "24",
+        "firstSeenAtMs": 1798422971371,
+        "body": {
+          "kind": "session",
+          "body": {
+            "kind": "settingChange",
+            "text": "[{\"id\":\"mode\",\"name\":\"Mode\",\"description\":\"Session permission mode\",\"type\":\"select\",\"currentValue\":\"default\",\"options\":[{\"value\":\"default\",\"name\":\"Manual\"},{\"value\":\"plan\",\"name\":\"Plan\"}]}]"
+          }
+        }
+      }
+    },
+    {
       "sequence": 25,
       "item": {
         "id": "item-25",

@@ -40,6 +40,7 @@ pub struct SessionProjection {
     waiting_prompts: Vec<WaitingPromptSummary>,
     queue_paused: Option<QueuePauseReason>,
     running_turn_id: Option<String>,
+    unobserved_turn: Option<String>,
     needs_fresh_cut: bool,
     observation_lost: bool,
     revoked: bool,
@@ -72,6 +73,7 @@ impl SessionProjection {
             waiting_prompts: Vec::new(),
             queue_paused: None,
             running_turn_id: None,
+            unobserved_turn: None,
             needs_fresh_cut: false,
             observation_lost: false,
             revoked: false,
@@ -139,6 +141,9 @@ impl SessionProjection {
     }
     pub fn running_turn_id(&self) -> Option<&str> {
         self.running_turn_id.as_deref()
+    }
+    pub fn turn_unresolved(&self) -> bool {
+        self.unobserved_turn.is_some()
     }
     pub fn cursor(&self) -> Option<Cursor> {
         self.cursor

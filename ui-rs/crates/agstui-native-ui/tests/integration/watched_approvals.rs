@@ -25,6 +25,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Arrival {
     Current,
+    Lost,
     Decision,
     Pair,
     Delayed,
@@ -308,6 +309,24 @@ fn exercise(child: bool, arrival: Arrival) {
                         send_turn(stream.as_mut().unwrap(), "three", "running");
                         &[]
                     }
+                    8 if arrival==Arrival::Lost && running=>{
+                        &["d","r","a","f","t"]
+                    }
+                    9 if arrival==Arrival::Lost && raw.contains("draft")=>{
+                        stream.as_mut().unwrap().lose_link();
+                        &[]
+                    }
+                    10 if arrival==Arrival::Lost && raw.contains("Refresh · Reconnect") && raw.contains("Connection lost at")=>{
+                        assert!(raw.contains("What you see is from then. Trying again …"),"{raw}");
+                        assert!(raw.contains("draft"),"{raw}");
+                        for stale in ["Session failed","The live link","Ready","Running","Interrupt turn"]{
+                            assert!(!raw.contains(stale),"{raw}");
+                        }
+                        println!("mid-turn loss {raw}");
+                        seen.set(true);
+                        cx.quit();
+                        return;
+                    }
                     8 if running => {
                         assert!(!raw.contains("F7 Review requests"));
                         clock.hinted.store(true, Ordering::SeqCst);
@@ -396,6 +415,7 @@ fn exercise(child: bool, arrival: Arrival) {
     assert_eq!(
         peer.after,
         match arrival {
+            Arrival::Lost => 0,
             Arrival::Pair => 4,
             Arrival::Decision => 3,
             Arrival::Delayed | Arrival::FailedOnce | Arrival::Joining => 2,
@@ -441,4 +461,9 @@ fn decision_at_the_end_of_a_long_request_reaches_central_during_a_repeat() {
 #[test]
 fn both_requests_are_readable_after_two_hints_a_hundred_ms_apart() {
     exercise(true, Arrival::Pair);
+}
+
+#[test]
+fn a_lost_link_has_one_notice_and_keeps_the_draft_mid_turn() {
+    exercise(true, Arrival::Lost);
 }

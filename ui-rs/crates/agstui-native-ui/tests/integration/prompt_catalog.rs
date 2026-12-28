@@ -13,6 +13,7 @@ use std::{os::unix::net::UnixStream, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Debug)]
 enum Catalog {
+    HeldSearch,
     Loaded,
     Picker,
     FileHit,
@@ -81,6 +82,11 @@ impl relay_server::Script for Scenario {
             "session_start_options" if matches!(self.catalog, Catalog::Refused) => {
                 Some(json!({"kind":"refused"}))
             }
+            "session_approvals_list" if matches!(self.catalog, Catalog::HeldSearch) => {
+                self.hold_reply = true;
+                eprintln!("held approval read");
+                Some(json!({"status":"ready","items":[]}))
+            }
             "session_approvals_list" => Some(json!({"status":"ready","items":[]})),
             "session_settings_change" => {
                 assert!(self.sent.is_empty() && !self.changed);
@@ -105,6 +111,13 @@ impl relay_server::Script for Scenario {
             }
             "session_files_find" => {
                 assert_eq!(args["target"]["sessionId"], relay_server::SESSION);
+                if matches!(self.catalog, Catalog::HeldSearch) {
+                    self.hold_reply = true;
+                    eprintln!(
+                        "held search for {} characters",
+                        args["query"].as_str()?.len()
+                    );
+                }
                 assert_eq!(args["kind"], "any");
                 assert_eq!(args["limit"], 20);
                 if matches!(self.catalog, Catalog::LegacyFiles) {
@@ -132,6 +145,7 @@ impl relay_server::Script for Scenario {
                         }
                     }
                     Catalog::Loaded
+                    | Catalog::HeldSearch
                     | Catalog::Picker
                     | Catalog::FileHit
                     | Catalog::FolderHit
@@ -513,6 +527,7 @@ orders::cases! {
     malformed => submit(Catalog::Malformed, "check\n", "check");
     late => submit(Catalog::Late, "check\n", "check");
     slash_command => submit(Catalog::Loaded, "/review check\n", "/review check");
+    skill_with_held_searches => submit(Catalog::HeldSearch, "@audit", "/audit check");
     skill => submit(Catalog::Loaded, "@audit", "/audit check");
     first_prompt_opens_the_created_session => home_journey(Catalog::Create);
     a_refused_start_restores_home_over_the_previous_tab => home_journey(Catalog::Decline);

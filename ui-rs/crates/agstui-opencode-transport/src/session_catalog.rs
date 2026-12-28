@@ -1,5 +1,6 @@
 //! Lookups over the listed sessions: which listed session an OpenCode session ID names,
 //! and which Mac holds it.
+use crate::session_names::{NameSource, first_prompt};
 use crate::{SwitchboardTransport, opencode_route_table::refusal, opencode_transport::Screen};
 use adapter_api::transport::Response;
 use agentstudio_gateway_contract::{
@@ -24,6 +25,69 @@ impl Screen {
 }
 
 impl SwitchboardTransport {
+    pub(crate) fn name_list(&self, state: &mut Screen, rows: &mut [ListedSession]) {
+        for row in rows {
+            let Some(endpoint) = row.endpoint.clone() else {
+                continue;
+            };
+            let target = SessionRef {
+                endpoint,
+                session_id: row.session_id.clone(),
+            };
+            // First publication belongs to session.created. Only a later
+            // title updates a tab already known to the store.
+            let seen = state.names.seen(&target);
+            if let Some(title) = state.names.learn(&target, NameSource::Reported(&row.title))
+                && seen
+            {
+                self.emit(
+                    "session.renamed",
+                    serde_json::json!({"sessionID":target.session_id,"title":title}),
+                );
+            }
+            if let Some(name) = state.names.known(&target) {
+                row.title = name.to_owned();
+            }
+        }
+    }
+
+    pub(crate) fn learn_name(
+        &self,
+        state: &mut Screen,
+        target: &SessionRef,
+        source: NameSource<'_>,
+    ) -> bool {
+        let Some(title) = state.names.learn(target, source) else {
+            return false;
+        };
+        state.core.apply_confirmed_title(target, &title);
+        self.emit(
+            "session.renamed",
+            serde_json::json!({"sessionID":target.session_id,"title":title}),
+        );
+        true
+    }
+
+    pub(crate) fn name_from_history(&self, state: &mut Screen) -> bool {
+        let Some(a) = state.attachment.as_ref() else {
+            return false;
+        };
+        if state.names.has_prompt(&a.target) {
+            return false;
+        }
+        let text = a
+            .first_window
+            .as_ref()
+            .and_then(|w| first_prompt(&w.messages))
+            .or_else(|| first_prompt(&a.projection));
+        let Some(text) = text else {
+            return false;
+        };
+        let target = a.target.clone();
+        let line = text.lines().next().unwrap_or_default().to_owned();
+        self.learn_name(state, &target, NameSource::Prompt(&line))
+    }
+
     pub(crate) fn listed(&self, id: &str) -> Result<(SessionRef, ListedSession), Response> {
         self.listed_on(&self.lock(), id)
     }

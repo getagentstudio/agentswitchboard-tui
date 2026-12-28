@@ -13,7 +13,7 @@ pub(crate) enum ExecutionOutcome {
     Failed {
         message: &'static str,
     },
-    /// Stopped by the user, or ended where the reader could not see how.
+    /// Stopped by the user.
     Interrupted,
 }
 
@@ -66,18 +66,26 @@ struct EndedTurn {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct SessionExecution {
     running: bool,
+    unobserved: bool,
     last_end: Option<EndedTurn>,
     viewed_at_ms: Option<u64>,
 }
 
 impl SessionExecution {
     pub(crate) fn running(&self) -> bool {
-        self.running
+        self.running && !self.unobserved
+    }
+
+    pub(crate) fn lose_link(&mut self) {
+        self.unobserved = self.running;
     }
 
     /// Marks a turn running. `false` when one already was.
     pub(crate) fn start(&mut self) -> bool {
-        !std::mem::replace(&mut self.running, true)
+        let known = self.running();
+        self.running = true;
+        self.unobserved = false;
+        !known
     }
 
     /// Ends the running turn at `now_ms`. `false` when none was running.
@@ -85,6 +93,7 @@ impl SessionExecution {
         if !std::mem::replace(&mut self.running, false) {
             return false;
         }
+        self.unobserved = false;
         // OpenCode shows a result unread while `idle > viewed`. Keep that order even when two
         // ends share a clock reading.
         let floor = self

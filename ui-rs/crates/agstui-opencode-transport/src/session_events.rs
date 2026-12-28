@@ -268,12 +268,14 @@ impl SwitchboardTransport {
                 json!({"sessionID":a.target.session_id}),
             );
         }
+        let settings_hint = matches!(&observation,Event::Live{record,..} if matches!(&record.event,TranscriptEvent::SessionItem{item}
+            if serde_json::from_str::<ItemAddress>(item.as_str()).is_ok_and(|address|address.body.kind=="session" && address.body.body.is_some_and(|body|body.kind=="settingChange"))));
         let first_page_change = a.change_first_page(&observation);
         let was_stale = a.projection.needs_fresh_cut();
         let fallback_ms = a.opened_at_ms;
         let live = matches!(observation, Event::Live { .. });
-        let baseline = matches!(&observation, Event::Live { record,.. } if matches!(record.event, TranscriptEvent::TurnBaseline {..}));
-        if baseline {
+        let baseline = matches!(&observation, Event::History { record,.. }|Event::Live { record,.. } if matches!(record.event, TranscriptEvent::TurnBaseline {..}));
+        if baseline && live {
             a.queue_approval_refresh();
         }
         let projection = &mut a.projection;
@@ -301,7 +303,11 @@ impl SwitchboardTransport {
         }
         a.release_settled_page();
         let projection = &a.projection;
-        let signal = ExecutionSignal::of(&delta, live, projection.running_turn_id().is_some());
+        let signal = if baseline && projection.running_turn_id().is_none() {
+            ExecutionSignal::Unchanged
+        } else {
+            ExecutionSignal::of(&delta, live, projection.running_turn_id().is_some())
+        };
         let session_id = a.target.session_id.clone();
         if projection.revoked()
             || matches!(
@@ -338,6 +344,8 @@ impl SwitchboardTransport {
                 a.labels.observe_start(turn, caps);
             }
             Some(a.target.clone())
+        } else if settings_hint && !projection.revoked() {
+            Some(a.target.clone())
         } else {
             None
         };
@@ -364,6 +372,7 @@ impl SwitchboardTransport {
                 fallback_ms,
             );
         }
+        let item_applied = matches!(delta, ObservationDelta::ItemApplied { .. });
         match delta {
             ObservationDelta::QueueChanged => {}
             ObservationDelta::ApprovalsChanged => {
@@ -382,15 +391,12 @@ impl SwitchboardTransport {
                     .title()
                     .map(agstui_projection::SanitizedText::sanitize);
                 let target = a.target.clone();
-                // A provider replays its own title on later prompts. A rename made here stays.
-                if let Some(safe) = title
-                    && !state.manual_titles.contains_key(&target)
-                {
-                    self.emit(
-                        "session.renamed",
-                        json!({"sessionID":target.session_id,"title":safe.as_str()}),
+                if let Some(safe) = title {
+                    self.learn_name(
+                        &mut state,
+                        &target,
+                        crate::session_names::NameSource::Reported(safe.as_str()),
                     );
-                    state.core.apply_confirmed_title(&target, safe.as_str());
                 }
             }
             ObservationDelta::ItemApplied {
@@ -487,17 +493,19 @@ impl SwitchboardTransport {
             ),
             ObservationDelta::SnapshotEnded { .. } | ObservationDelta::Ignored => {}
         }
+        let named = item_applied && self.name_from_history(&mut state);
         self.track_execution(&mut state, &session_id, signal);
+        let refresh = refresh.map(|target| (target, state.selection.choices_read.clone()));
         drop(state);
-        if let Some(target) = refresh
+        if let Some((target, gate)) = refresh
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
             let owner = self.clone();
             runtime.spawn(async move {
-                owner.refresh_turn_choices(target).await;
+                owner.read_choices(target, false, gate).await;
             });
         }
-        if controls_changed {
+        if controls_changed || named {
             self.notify_change();
         }
         Ok(())

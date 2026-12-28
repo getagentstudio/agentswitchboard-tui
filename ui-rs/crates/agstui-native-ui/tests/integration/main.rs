@@ -20,6 +20,7 @@ mod live_prompt;
 mod prompt_catalog;
 mod reconnect_history;
 mod relay_server;
+mod reported_choices;
 mod scripted_gateway;
 mod selection_recovery;
 mod selection_relay;

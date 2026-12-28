@@ -16,7 +16,7 @@ const MIN_REPORTED_EPOCH_MS: u64 = 1_000_000_000_000;
 /// A saved time as OpenCode should show it. An unreported time takes `fallback_ms` (when the
 /// attachment opened), so a duration never spans back to 1970. A clock that itself reads
 /// before 2001 (tests) keeps every nonzero report.
-fn shown_time(reported: Option<u64>, fallback_ms: u64) -> u64 {
+pub(crate) fn shown_time(reported: Option<u64>, fallback_ms: u64) -> u64 {
     match reported {
         Some(at)
             if at >= MIN_REPORTED_EPOCH_MS || (fallback_ms < MIN_REPORTED_EPOCH_MS && at > 0) =>

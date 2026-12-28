@@ -15,7 +15,8 @@ fn output_row(line: &str) -> &str {
 fn bash_waits_then_shows_the_recorded_command_and_result() {
     let data: Value = serde_json::from_str(RECORDING).unwrap();
     let batches = data["liveScript"].as_array().unwrap();
-    let mut pending = &data["turns"][2]["item"];
+    let turns = data["turns"].as_array().unwrap();
+    let mut pending = &turns.last().unwrap()["item"];
     for (index, batch) in batches.iter().enumerate() {
         let command = ["ALLOWED-707", "STEP7_LINE_01", "sleep 15", "DECLINED-708"][index];
         let result = if index < 2 {
@@ -27,11 +28,12 @@ fn bash_waits_then_shows_the_recorded_command_and_result() {
             let release = Arc::new(tokio::sync::Notify::new());
             let gateway = ScriptedGateway {
                 capabilities: None,
-                page: vec![
-                    json!({"items":[data["turns"][0]["item"]]}),
-                    json!({"items":[data["turns"][1]["item"]]}),
-                    json!({"items":[pending]}),
-                ],
+                page: turns
+                    .iter()
+                    .take(turns.len() - 1)
+                    .map(|turn| json!({"items":[turn["item"]]}))
+                    .chain(std::iter::once(json!({"items":[pending]})))
+                    .collect(),
                 live: vec![
                     live_item(1, &json!({"items":[batch[0]]})),
                     live_item(2, &json!({"items":[batch[1]]})),
@@ -62,7 +64,12 @@ fn bash_waits_then_shows_the_recorded_command_and_result() {
                 screen.contains(command) && screen.contains(result),
                 "{screen}"
             );
-            assert!(!screen.contains("```"), "{screen}");
+            assert!(
+                !screen.contains("```")
+                    && !screen.contains("currentValue")
+                    && !screen.contains("[{\""),
+                "{screen}"
+            );
             assert!(
                 !screen.contains("Unsupported")
                     && !screen.contains("model not known")
@@ -93,9 +100,18 @@ fn a_call_first_seen_live_appears_once_and_replaces_its_spinner() {
     let release = Arc::new(tokio::sync::Notify::new());
     let gateway = ScriptedGateway {
         capabilities: None,
-        page: vec![json!({"items":[data["turns"][0]["item"]]})],
+        page: data["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .take_while(|turn| turn["item"]["body"]["kind"] != "assistant")
+            .map(|turn| json!({"items":[turn["item"]]}))
+            .collect(),
         live: vec![
-            live_item(1, &json!({"items":[data["turns"][2]["item"]]})),
+            live_item(
+                1,
+                &json!({"items":[data["turns"].as_array().unwrap().last().unwrap()["item"]]}),
+            ),
             live_item(2, &json!({"items":[data["liveScript"][0][0]]})),
             live_item(3, &json!({"items":[data["liveScript"][0][1]]})),
         ]

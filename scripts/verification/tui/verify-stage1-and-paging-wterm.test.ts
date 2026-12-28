@@ -22,7 +22,7 @@ import {
   verdictOf,
   type ScenarioResult,
 } from "./journey-case-recorder.ts";
-import { linkBanner, verifyReconnectedHistory } from "./stage1-journeys.ts";
+import { checkLostFrame, linkBanner, verifyReconnectedHistory } from "./stage1-journeys.ts";
 import { openHomeWithoutNotice } from "./client-journeys.ts";
 import { checkClaudeFrame, checkClaudeResult, showsClaudePreview, showsClaudeReady } from "./live-claude-journeys.ts";
 import { selectScenarios } from "./verify-stage1-and-paging-wterm.ts";
@@ -259,6 +259,9 @@ test("live-claude distinguishes the approval preview, shell result and final idl
   expect(showsClaudeReady("Ready")).toBe(true);
   expect(showsClaudeReady("Running\nReady")).toBe(false);
   expect(showsClaudeReady("Running")).toBe(false);
+  for (const raw of ['◈ [{"id":"mode"}]', '"currentValue":"plan"']) {
+    expect(() => checkClaudeFrame(raw)).toThrow("raw settings");
+  }
 });
 
 test("the signed watched-turn set covers each transition on all three grids", () => {
@@ -266,5 +269,13 @@ test("the signed watched-turn set covers each transition on all three grids", ()
   expect(names).toHaveLength(15);
   for (const scenario of ["approval-while-watching", "approval-after-new", "turn-from-outside", "reconnect-during-turn", "compact-after-end"]) {
     for (const grid of ["120x36", "80x30", "48x24"]) expect(names).toContain(scenario + "-" + grid);
+  }
+});
+
+test("a lost link has a timestamp and reconnect action without a turn result", () => {
+  const line = "Connection lost at 00:08.\nWhat you see is from then. Trying again …\n" + linkBanner;
+  checkLostFrame(line);
+  for (const stale of ["Ready","Running","Session failed","The live link to this session was lost"]) {
+    expect(() => checkLostFrame(line + "\n" + stale)).toThrow("invented an outcome");
   }
 });

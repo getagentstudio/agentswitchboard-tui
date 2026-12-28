@@ -15,7 +15,7 @@ use agentstudio_link_core::LinkClock;
 use agstui_driving_core::{
     DriveEffect, DriveEvent, DrivingCore, GatewayBackendPort, SessionListViewState, run_with_budget,
 };
-use agstui_projection::{ProjectionLimits, SanitizedText};
+use agstui_projection::ProjectionLimits;
 use bytes::Bytes;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -36,8 +36,7 @@ pub(crate) struct Screen {
     pub focus_revision: Arc<()>,
     pub focused: Option<SessionRef>,
     pub executions: HashMap<String, SessionExecution>,
-    /// Titles the user set here. A provider replaying its own title cannot replace them.
-    pub manual_titles: HashMap<SessionRef, String>,
+    pub names: crate::session_names::SessionNames,
     pub archived: std::collections::HashSet<SessionRef>,
     pub(crate) focus_sequence: u64,
     pub(crate) pending_focus: Option<(String, u64)>,
@@ -98,12 +97,7 @@ pub struct SwitchboardTransport {
 
 pub(crate) type Reply = Result<Response, Response>;
 pub(crate) fn session_info(session: &ListedSession, execution: Option<&SessionExecution>) -> Value {
-    let title = SanitizedText::sanitize(&session.title);
-    let title = if title.as_str().trim().is_empty() {
-        SanitizedText::short_id(&session.session_id).unwrap_or_else(|| "Session".into())
-    } else {
-        title.as_str().to_owned()
-    };
+    let title = crate::session_names::display_title(session);
     let mut info = json!({
         "id":session.session_id, "title":title,
         "projectID":"switchboard", "location":{"directory":UNREPORTED_FOLDER},
@@ -314,10 +308,20 @@ impl SwitchboardTransport {
         self.event_at(kind, data, UNREPORTED_FOLDER)
     }
     pub(crate) fn event_at(&self, kind: &str, data: Value, directory: &str) -> Bytes {
+        self.timestamped_event(kind, data, directory, self.clock.now_unix_ms())
+    }
+
+    pub(crate) fn timestamped_event(
+        &self,
+        kind: &str,
+        data: Value,
+        directory: &str,
+        created: u64,
+    ) -> Bytes {
         let sequence = self.serial.fetch_add(1, Ordering::Relaxed);
         let mut value = json!({
             "id":format!("evt_{sequence}"), "type":kind,
-            "created":self.clock.now_unix_ms(), "location":{"directory":directory}, "data":data
+            "created":created, "location":{"directory":directory}, "data":data
         });
         if matches!(
             kind,
@@ -384,19 +388,14 @@ impl SwitchboardTransport {
                 .as_ref()
                 .ok()
                 .map(|list| (list.machines.clone(), list.workspaces.clone()));
+            let mut reply = reply;
+            if let Ok(list) = &mut reply {
+                self.name_list(state, &mut list.sessions);
+            }
             state.core.apply(DriveEvent::SessionListAnswered {
                 generation,
                 reply: reply.map_err(|e| e.to_string()),
             });
-            if let Some(a) = &state.attachment
-                && let Some(title) = a.projection.title()
-            {
-                state.core.apply_confirmed_title(&a.target, title);
-            }
-            // The list and a provider replay can both carry a stale title. The user's wins.
-            for (target, title) in &state.manual_titles {
-                state.core.apply_confirmed_title(target, title);
-            }
             let SessionListViewState::Loaded {
                 sessions,
                 partial,

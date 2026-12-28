@@ -32,8 +32,11 @@ pub(crate) fn decode_path_segment(segment: &str) -> Option<String> {
 
 impl SwitchboardTransport {
     pub(crate) fn detach_locked(&self, state: &mut Screen) {
+        state.selection.mention_search = None;
         state.selection.files.cancel();
         state.selection.effort = Default::default();
+        state.selection.model = Default::default();
+        state.selection.choices_read = Default::default();
         state.selection.codex_probe = Default::default();
         state.focus_revision = Default::default();
         if let Some(a) = state.attachment.take() {
@@ -316,8 +319,9 @@ impl PageJob {
                 // The page replaces messages. Only a fresh observation replays the paused queue.
                 transport.attached.send_replace(Some((open_id, target)));
             }
+            let named = transport.name_from_history(&mut state);
             drop(state);
-            if restart_follow || was_trimmed != newer_trimmed {
+            if named || restart_follow || was_trimmed != newer_trimmed {
                 transport.notify_change();
             }
             step = next?;

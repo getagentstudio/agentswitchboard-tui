@@ -279,6 +279,15 @@ impl SwitchboardTransport {
         } else {
             directory
         };
+        // OpenCode pins transcript rows to the location seen at mount.
+        // A session opened before its catalog arrives starts here.
+        if !home && directory != UNREPORTED_FOLDER {
+            for name in ["agent.updated", "model.updated"] {
+                let _ = self
+                    .events
+                    .send(self.event_at(name, json!({}), UNREPORTED_FOLDER));
+            }
+        }
         for name in [
             "agent.updated",
             "provider.updated",
@@ -349,84 +358,6 @@ impl SwitchboardTransport {
         drop(state);
         self.invalidate_lists();
         self.notify_change();
-    }
-    pub(crate) async fn refresh_choices(&self, target: SessionRef, notify: bool) {
-        use agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilitiesArguments;
-        let revision = self.lock().focus_revision.clone();
-        let label = self.session_mac(&target);
-        let arguments = SessionCapabilitiesArguments {
-            target: target.clone(),
-        };
-        let reply = run_with_budget(
-            self.clock.as_ref(),
-            METADATA_CALL_BUDGET,
-            self.backend.session_capabilities(arguments),
-        )
-        .await;
-
-        let mut screen = self.lock();
-        if !std::sync::Arc::ptr_eq(&revision, &screen.focus_revision)
-            || screen.focused.as_ref() != Some(&target)
-        {
-            return;
-        }
-        let codex = screen.relay_lost.is_none() && screen.selection.reachable_codex(&target);
-        let capabilities = match reply {
-            Ok(Ok(capabilities)) => capabilities,
-            other => {
-                let message = match other {
-                    Ok(Err(reason)) if reason == "olderGateway" => {
-                        CatalogNotice::OlderRouter(words::RESTART_GATEWAY.into())
-                    }
-                    Ok(Err(reason)) if reason == "olderRouter" => {
-                        CatalogNotice::OlderRouter(words::older(&label))
-                    }
-                    Ok(Err(reason))
-                        if codex
-                            && screen.selection.current.as_ref().is_none_or(|(_, caps)| {
-                                crate::client_selection::codex_disconnected(caps)
-                            })
-                            && reason == "refused" =>
-                    {
-                        screen.selection.current = None;
-                        CatalogNotice::CodexDisconnected
-                    }
-                    Ok(Err(reason)) if reason == "refused" => {
-                        CatalogNotice::ChoicesUnavailable(words::CHOICES_REFUSED.into())
-                    }
-                    _ => CatalogNotice::ChoicesUnavailable(READ_FAILED.to_owned()),
-                };
-                screen.selection.catalog_notice = Some(message);
-                if screen.selection.send_block(&target).is_some() {
-                    self.attached.send_replace(None);
-                }
-                // A failed read publishes no new choices. Keep the current lists.
-                return;
-            }
-        };
-        screen.selection.catalog_notice = if screen.relay_lost.is_none()
-            && screen.selection.listed_codex(&target)
-            && crate::client_selection::codex_disconnected(&capabilities)
-        {
-            self.attached.send_replace(None);
-            Some(CatalogNotice::CodexDisconnected)
-        } else if capabilities.models.is_empty() && capabilities.modes.is_empty() {
-            Some(CatalogNotice::ChoicesUnavailable(words::action(
-                client::ActionReason::NoCatalogue,
-                program(capabilities.agent_program).1,
-            )))
-        } else {
-            None
-        };
-        screen.selection.folder = capabilities.working_directory.clone();
-        if let Some(attachment) = screen.attachment.as_mut().filter(|a| a.target == target) {
-            attachment.labels.agent = program(capabilities.agent_program).1;
-        }
-        screen.selection.current = Some((target, *capabilities));
-        drop(screen);
-        if notify {
-            self.invalidate_lists();
-        }
     }
     pub(crate) async fn catalog_response(&self, path: &str, url: &url::Url) -> Option<Response> {
         // OpenCode stores each returned collection under the response location.

@@ -342,6 +342,31 @@ fn system_rows_hide_only_startup_noise_and_describe_visible_text() {
             .is_none()
         );
     }
+    for raw in [
+        "default",
+        "unknown",
+        r#"[{"id":"mode","currentValue":"plan"}]"#,
+    ] {
+        assert!(
+            row(ProjectedItem::SettingChange {
+                item_id: "m".into(),
+                text: SanitizedText::sanitize(raw)
+            })
+            .is_none()
+        );
+    }
+    for raw in [r#"[{"id":"mode"}]"#, r#" {"other":true} "#] {
+        assert!(row(notice(raw)).is_none());
+        assert!(
+            row(ProjectedItem::Unsupported {
+                item_id: "j".into(),
+                role: agstui_projection::UnsupportedRole::Session,
+                source_kind: SanitizedText::sanitize("other"),
+                text: Some(SanitizedText::sanitize(raw))
+            })
+            .is_none()
+        );
+    }
     assert!(row(notice(" \n ")).is_none());
     for (item, summary) in [
         (notice("\n\u{1b}[31mConnected\nmore"), "Connected"),
@@ -359,6 +384,7 @@ fn system_rows_hide_only_startup_noise_and_describe_visible_text() {
         assert_eq!(row["description"], summary);
         assert!(row["text"].as_str().unwrap().contains(summary));
     }
+    assert_eq!(row(notice("[connected]")).unwrap()["text"], "[connected]");
     let long = row(notice(&"é".repeat(250))).unwrap();
     assert_eq!(long["description"].as_str().unwrap().chars().count(), 240);
 }

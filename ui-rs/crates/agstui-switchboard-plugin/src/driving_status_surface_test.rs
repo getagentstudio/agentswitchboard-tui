@@ -515,7 +515,7 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
     loss(Some(0));
     let rows = labels();
     assert!(rows[0].starts_with("Connection lost"));
-    assert_eq!(rows.last().unwrap(), "F7 Review requests");
+    assert!(!rows.iter().any(|l| l.contains("F7")));
     loss(None);
     update(
         ApprovalListState::Ready {
@@ -525,4 +525,22 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
         false,
     );
     assert!(labels().is_empty());
+}
+
+#[test]
+fn lost_link_hides_ready_and_running_until_observed_again() {
+    for turn in [None, Some("active".to_owned())] {
+        let mut session = active();
+        session.lost_at_ms = Some(480_000);
+        session.running_turn_id = turn;
+        session.commands = vec![command(Life::Wire(Outcome::OnRecord { receipt: 1 }))];
+        let fixture = Fixture::new(ScreenSnapshot {
+            active: Some(session),
+            ..Default::default()
+        });
+        assert_eq!(
+            crate::fixture::text(&fixture.view("switchboard.status", (80, 30))),
+            ""
+        );
+    }
 }

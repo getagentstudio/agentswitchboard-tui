@@ -124,3 +124,111 @@ fn a_later_capabilities_read_cannot_fill_in_a_missing_turn_selection() {
     labels.observe_start("unreported", backend.catalog.as_ref());
     assert_eq!(labels.models().count(), 0);
 }
+
+#[tokio::test]
+async fn joined_setting_hints_correct_the_running_answer_and_leave_past_turns_alone() {
+    use crate::opencode_transport::tests::get;
+    use agentstudio_gateway_contract::observation_records::{
+        Cursor, OrderedRecord, SessionObservation, TranscriptEvent, TurnActivity,
+    };
+    use std::sync::atomic::Ordering;
+    let mut fixture = driver();
+    let caps = fixture.catalog.as_mut().unwrap();
+    let mut next = caps.models[0].clone();
+    next.id = "b".into();
+    next.name = "Haiku".into();
+    caps.models.push(next);
+    let (client, backend) = setup_with_backend(fixture);
+    open(&client).await;
+    let generation = client.lock().generation;
+    let mut events = client.events.subscribe();
+    let apply = |sequence, event| {
+        client
+            .apply_event(
+                generation,
+                SessionObservation::Live {
+                    cursor: Cursor { epoch: 9, sequence },
+                    record: OrderedRecord { sequence, event },
+                },
+            )
+            .unwrap();
+    };
+    let start = |turn: &str| TranscriptEvent::TurnStarted {
+        turn_id: turn.into(),
+        input_id: format!("p-{turn}"),
+    };
+    let message = |order: u64, turn: &str| {
+        let item = json!({"id":format!("m{order}"),"order":order.to_string(),"firstSeenAtMs":43,"turn":turn,
+        "body":{"kind":"assistant","group":{"id":turn,"order":order.to_string()},"body":{"kind":"message","text":{"text":"reply","cut":false}}}});
+        TranscriptEvent::SessionItem {
+            item: serde_json::from_str(&item.to_string()).unwrap(),
+        }
+    };
+    apply(1, start("first"));
+    apply(2, message(2, "first"));
+    apply(
+        3,
+        TranscriptEvent::TurnActivity {
+            turn_id: "first".into(),
+            activity: TurnActivity::Ended,
+        },
+    );
+    apply(4, start("second"));
+    apply(5, message(5, "second"));
+    tokio::task::yield_now().await;
+    let count = backend.catalog_reads.load(Ordering::SeqCst);
+    let mut newer = backend.catalog.clone().unwrap();
+    newer.current.model = Some("b".into());
+    *backend.catalog_override.lock().unwrap() = Some(newer);
+    for sequence in [6, 7] {
+        let item = json!({"id":format!("option{sequence}"),"order":sequence.to_string(),"firstSeenAtMs":45,
+            "body":{"kind":"session","body":{"kind":"settingChange","text":"default"}}});
+        apply(
+            sequence,
+            TranscriptEvent::SessionItem {
+                item: serde_json::from_str(&item.to_string()).unwrap(),
+            },
+        );
+    }
+    tokio::task::yield_now().await;
+    assert_eq!(backend.catalog_reads.load(Ordering::SeqCst), count + 1);
+    let mut starts = Vec::new();
+    while let Ok(bytes) = events.try_recv() {
+        let payload = std::str::from_utf8(&bytes)
+            .unwrap()
+            .trim()
+            .strip_prefix("data: ")
+            .unwrap();
+        let frame: Value = serde_json::from_str(payload).unwrap();
+        if frame["type"] == "session.step.started" {
+            if frame["data"]["model"]["id"] == "b" {
+                assert_eq!(frame["data"]["started"], 43);
+            }
+            starts.push(frame["data"]["model"]["id"].clone());
+        }
+        assert_ne!(frame["type"], "session.inbox.enqueued");
+    }
+    assert_eq!(starts, [json!("a"), json!("a"), json!("b")]);
+    let rows = client.lock().attachment.as_ref().unwrap().rows(|_, _| true);
+    for (turn, model) in [("first", "a"), ("second", "b")] {
+        let row = rows
+            .iter()
+            .find(|row| row["id"].as_str().unwrap().ends_with(turn))
+            .unwrap();
+        assert_eq!(row["model"]["id"], model);
+    }
+    assert_eq!(
+        get(&client, "session/ses_demo").await["data"]["model"]["id"],
+        "b"
+    );
+    assert_eq!(get(&client, "model").await["data"][1]["name"], "Haiku");
+    // OpenCode may still post the previous model while the refreshed catalog is in flight.
+    let stale = json!({"model":{"providerID":"claude","id":"a"}});
+    assert_eq!(
+        send(&client, "session/ses_demo/model", Some(stale))
+            .await
+            .status,
+        204
+    );
+    assert!(backend.tools.lock().unwrap().is_empty());
+}

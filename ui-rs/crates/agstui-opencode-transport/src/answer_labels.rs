@@ -1,4 +1,4 @@
-//! A watched turn keeps its starting selection for the lifetime of the attachment.
+//! A watched turn uses the selection reported while it was running.
 use crate::client_selection::program;
 use agentstudio_gateway_contract::session_commands_ext_wire::client::SessionCapabilities;
 use agstui_projection::ProjectedMessage;
@@ -10,6 +10,7 @@ pub(crate) struct AnswerLabels {
     turns: HashMap<String, Option<StartingModel>>,
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct StartingModel {
     pub provider: &'static str,
     pub id: String,
@@ -46,6 +47,18 @@ impl AnswerLabels {
         self.turns
             .entry(turn.to_owned())
             .or_insert_with(|| caps.and_then(StartingModel::from_capabilities));
+    }
+
+    pub fn correct(&mut self, turn: &str, caps: &SessionCapabilities) -> bool {
+        let Some(previous) = self.turns.get_mut(turn) else {
+            return false;
+        };
+        let next = StartingModel::from_capabilities(caps);
+        if *previous == next {
+            return false;
+        }
+        *previous = next;
+        true
     }
 
     pub fn models(&self) -> impl Iterator<Item = &StartingModel> {

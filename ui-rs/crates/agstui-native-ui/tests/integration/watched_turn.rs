@@ -37,6 +37,20 @@ impl Follow {
         self.sequence += 1;
         let record = json!({"phase":"live","cursor":{"epoch":"9","sequence":self.sequence.to_string()},"record":{"sequence":self.sequence,"event":event}});
         let event = format!("event: item\ndata: {record}\n\n");
+        self.send_chunk(&event);
+    }
+
+    pub(super) fn lose_link(&mut self) {
+        self.send_chunk("event: ended\ndata: {\"reason\":\"lost\"}\n\n");
+        let mut frame = self.id.to_le_bytes().to_vec();
+        frame.extend([2, 5, 0, 0, 0]);
+        frame.extend(b"0\r\n\r\n");
+        frame.extend(self.id.to_le_bytes());
+        frame.extend([3, 0, 0, 0, 0]);
+        self.relay.write_all(&frame).unwrap();
+    }
+
+    fn send_chunk(&mut self, event: &str) {
         let chunk = format!("{:x}\r\n{event}\r\n", event.len());
         let mut frame = self.id.to_le_bytes().to_vec();
         frame.push(2);
@@ -183,7 +197,7 @@ fn live_claude_reopens_before_output_shows_f7_and_returns_to_ready() {
                 let window = tui.weak();
                 tui.app.on_headless_frame(move |cx,frame|{
                     let raw=(0..frame.height).map(|y|frame.row(y)).collect::<Vec<_>>().join("\n");
-                    assert!(!raw.contains("```"),"{raw}");
+                    assert!(!raw.contains("```") && !raw.contains("currentValue") && !raw.contains("[{\""),"{raw}");
                     let output=raw.lines().any(|line|line.trim().trim_start_matches('┃').trim()=="STEP7-ALLOW-OK");
                     let keys:&[&str]=match phase {
                         0 if raw.contains("Claude test")=>&["enter"],

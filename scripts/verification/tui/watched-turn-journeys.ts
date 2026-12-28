@@ -2,7 +2,7 @@
 import { fixtureOf, numberedHistory } from "./closure-fixtures.ts";
 import { callGatewayTool, fixtureSession, primarySession } from "./gateway-tool-client.ts";
 import { adopted, type Scenario } from "./journey-case-recorder.ts";
-import { primaryTitle, twoSessions } from "./stage1-journeys.ts";
+import { checkLostFrame, primaryTitle, twoSessions } from "./stage1-journeys.ts";
 
 const requestId = "01938a3e-7c2d-7a11-8b22-3344556678b1";
 const request = {
@@ -109,6 +109,8 @@ function journey(kind: keyof typeof scripts, grid: (typeof grids)[number]): Scen
           if (kind === "reconnect-during-turn") {
             const offset = rig.gatewayLog().length;
             await rig.publish();
+            const lost = await screen.visible("link-lost", "Connection lost at", "What you see is from then.", "Trying again …", "Refresh · Reconnect");
+            checkLostFrame(lost);
             await rig.logged("new follow", offset, /fixture-observe-open/);
             await screen.observe("resumed", (text) => text.includes("Running") &&
               text.includes("Interrupt turn") && !text.includes("Connection lost"));

@@ -283,6 +283,17 @@ async fn an_unanswered_read_and_change_have_distinct_outcomes() {
             .unwrap_err(),
         "The Mac didn't answer. Try again."
     );
+    {
+        let mut screen = t.lock();
+        screen
+            .selection
+            .model
+            .observe("Claude · Code", "a", Some("a"), Some("a"));
+        screen
+            .selection
+            .model
+            .observe("Claude · Code", "b", Some("a"), Some("a"));
+    }
     let model = json!({"model":{"providerID":"claude","id":"b"}});
     let response = send(&t, "session/ses_demo/model", Some(model)).await;
     assert_eq!(response.status, 400);

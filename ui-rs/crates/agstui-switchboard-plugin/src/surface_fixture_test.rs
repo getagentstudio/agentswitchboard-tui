@@ -34,6 +34,7 @@ pub fn active() -> ActiveSession {
         unreadable_waiting: None,
         waiting_prompts: vec![],
         queue_paused: None,
+        turn_unresolved: false,
         running_turn_id: None,
         newer_trimmed: false,
     }

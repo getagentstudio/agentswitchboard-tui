@@ -224,7 +224,7 @@ async fn attaching_mid_turn_reports_working_and_a_missed_end_reports_how_it_ende
 }
 
 #[tokio::test]
-async fn a_lost_link_ends_only_a_running_turn() {
+async fn a_lost_link_does_not_decide_the_outcome_of_a_turn() {
     let (t, _, feed, mut events) = attached().await;
     feed.send(SessionObservation::Ended(EndReason::Lost))
         .unwrap();
@@ -236,13 +236,10 @@ async fn a_lost_link_ends_only_a_running_turn() {
     feed.send(SessionObservation::Ended(EndReason::Lost))
         .unwrap();
     let frames = execution_frames(&mut events);
-    assert_eq!(frames.len(), 2);
-    assert_eq!(frames[1].0, "session.execution.failed");
-    assert_eq!(
-        frames[1].1["data"]["error"]["message"],
-        "The live link to this session was lost"
-    );
-    assert_eq!(info(&t).await["outcome"], "failed");
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].0, "session.execution.started");
+    assert!(info(&t).await.get("outcome").is_none());
+    assert_eq!(get(&t, "session/active").await, json!({"data":{}}));
 }
 
 #[tokio::test]
@@ -319,4 +316,46 @@ async fn a_turn_started_elsewhere_refreshes_the_composer_once() {
     assert_eq!(current["model"]["id"], "sonnet");
     assert_eq!(current["model"]["variant"], "high");
     assert!(backend.commands.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_an_observed_end_settles_a_turn_after_link_loss() {
+    for resumed in [true, false] {
+        let (t, _, feed, mut events) = attached().await;
+        feed.send(live(1, started("watched"))).unwrap();
+        feed.send(SessionObservation::Ended(EndReason::Lost))
+            .unwrap();
+        assert_eq!(execution_frames(&mut events).len(), 1);
+        let generation = t.lock().generation;
+        t.apply_event(
+            generation,
+            history(
+                1,
+                TranscriptEvent::TurnBaseline {
+                    open_turn_id: resumed.then(|| "watched".into()),
+                },
+            ),
+        )
+        .unwrap();
+        t.apply_event(generation, snapshot_end(1)).unwrap();
+        assert_eq!(t.with_projection(|p| p.turn_unresolved()), Some(!resumed));
+        assert_eq!(execution_frames(&mut events).len(), usize::from(resumed));
+        assert!(info(&t).await.get("outcome").is_none());
+        t.apply_event(
+            generation,
+            live(
+                2,
+                TranscriptEvent::TurnActivity {
+                    turn_id: "watched".into(),
+                    activity: TurnActivity::Ended,
+                },
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            execution_frames(&mut events)[0].0,
+            "session.execution.succeeded"
+        );
+        assert_eq!(t.with_projection(|p| p.turn_unresolved()), Some(false));
+    }
 }

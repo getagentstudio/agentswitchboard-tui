@@ -257,6 +257,9 @@ impl<'a> Controls<'a> {
     }
 
     fn enabled(&self, name: &str) -> bool {
+        if self.active.lost_at_ms.is_some() {
+            return name == RECONNECT && !self.active.relay_closed;
+        }
         match name {
             STOP => self.turn.is_some(),
             RESTORE => self.restore.is_some(),
@@ -268,7 +271,7 @@ impl<'a> Controls<'a> {
     }
 
     fn approval_label(&self) -> Option<&'static str> {
-        if self.active.approvals_fenced || self.reconnect {
+        if self.active.lost_at_ms.is_some() || self.active.approvals_fenced || self.reconnect {
             return None;
         }
         let slot = self.active.approvals.as_ref()?;
@@ -393,11 +396,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 .slot
                 .as_ref()
                 .and_then(|slot| slot.session_id.as_ref());
-            let active = status
-                .state()
-                .snapshot()
-                .active
-                .filter(|a| id.is_none_or(|id| *id == a.target.session_id));
+            let active = status.state().snapshot().active.filter(|a| {
+                a.lost_at_ms.is_none()
+                    && !a.turn_unresolved
+                    && id.is_none_or(|id| *id == a.target.session_id)
+            });
             let Some(mut active) = active else {
                 return v2::Node::column(vec![])
                     .with_id("switchboard.status")

@@ -210,6 +210,7 @@ pub(crate) fn install(
         listener.state().refresh();
         // A settled focus can name the Mac the session lives on.
         if let Some(tui) = weak.upgrade() {
+            home.clear_lost_activity(&tui.data);
             if !tui.dialogs.is_open() && home.start_folder().is_some() {
                 crate::shell_assembly::home_location(&tui, &home);
             }

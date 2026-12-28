@@ -26,6 +26,13 @@ export const secondTitle = "Second daily session";
 /** The endpoint scope lets the UI reach both sessions. The daily fixture supplies the list. */
 export const twoSessions = ["--endpoint-scope", "--daily-use-fixture"] as const;
 export const linkBanner = "Refresh · Reconnect";
+
+export function checkLostFrame(raw: string): void {
+  const text = flatten(raw);
+  adopted(/Connection lost at \d{2}:\d{2}\. What you see is from then\. Trying again …/.test(text), "missing connection notice");
+  adopted(text.includes(linkBanner), "missing reconnect action");
+  adopted(!/Session failed|The live link to this session was lost|Interrupt turn|\bReady\b|\bRunning\b/.test(text), "connection loss invented an outcome");
+}
 const secondReply = "Daily fixture assistant reply";
 const replacement = "Fixture history from replacement snapshot";
 
@@ -292,6 +299,7 @@ export const lostGateway: Scenario = {
     await cases.check("V11.lost-gateway", async () => {
       await rig.loseGateway();
       const raw = await screen.visible("lost", linkBanner,"Connection lost at","Trying again …");
+      checkLostFrame(raw);
       const after = messageNumbers(raw);
       assertUnbroken(after, "after the loss");
       adopted(after.at(-1) === before.at(-1), `rows changed to ${after.join(", ")}`);

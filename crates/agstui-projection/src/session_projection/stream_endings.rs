@@ -5,6 +5,9 @@ use super::{
 impl SessionProjection {
     pub(super) fn end_stream(&mut self, reason: EndReason) -> ObservationDelta {
         self.parts = LiveParts::default();
+        if reason == EndReason::Lost && self.running_turn_id.is_some() {
+            self.unobserved_turn = self.running_turn_id.take();
+        }
         if reason != EndReason::Continue {
             self.running_turn_id = None;
         }

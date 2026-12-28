@@ -58,7 +58,14 @@ impl Conversation {
         } else {
             "[split]"
         };
-        let label = SanitizedText::short_id(session).unwrap_or_default();
+        let label = view
+            .read
+            .session(session)
+            .and_then(|chat| chat.info.title)
+            .filter(|title| !title.trim().is_empty())
+            .map(|title| SanitizedText::sanitize(&title).as_str().to_owned())
+            .or_else(|| SanitizedText::short_id(session))
+            .unwrap_or_default();
         let heading = format!("Side chat  /btw  {label}  {badge}");
         let mut history = Vec::new();
         if self.turns.is_empty() && !self.pending() {

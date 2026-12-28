@@ -502,16 +502,12 @@ impl SwitchboardTransport {
                     .ok_or_else(unconfirmed)?;
                 let safe = SanitizedText::sanitize(title);
                 self.update_screen(|state| {
-                    // A later provider title replay must not undo what the user chose here.
-                    state
-                        .manual_titles
-                        .insert(target.clone(), safe.as_str().to_owned());
-                    state.core.apply_confirmed_title(&target, safe.as_str())
+                    self.learn_name(
+                        state,
+                        &target,
+                        crate::session_names::NameSource::Manual(safe.as_str()),
+                    );
                 });
-                self.emit(
-                    "session.renamed",
-                    json!({"sessionID":id,"title":safe.as_str()}),
-                );
                 Ok(json_response(204, Value::Null))
             }
             Some("forked") if matches!(expected, Expected::Forked) => {

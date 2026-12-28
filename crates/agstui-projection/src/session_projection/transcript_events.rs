@@ -41,7 +41,12 @@ impl SessionProjection {
                 turn_id,
                 activity: TurnActivity::Ended,
             } => {
-                if self.running_turn_id.as_ref() != Some(&turn_id) {
+                if self
+                    .running_turn_id
+                    .as_ref()
+                    .or(self.unobserved_turn.as_ref())
+                    != Some(&turn_id)
+                {
                     return Ok(ObservationDelta::Ignored);
                 }
                 self.running_turn_id = None;
@@ -51,6 +56,7 @@ impl SessionProjection {
                 if self
                     .running_turn_id
                     .as_ref()
+                    .or(self.unobserved_turn.as_ref())
                     .is_some_and(|id| id != &turn_id)
                 {
                     return Ok(ObservationDelta::Ignored);
@@ -104,6 +110,7 @@ impl SessionProjection {
                 });
             }
         }
+        self.unobserved_turn = None;
         Ok(ObservationDelta::RunningTurnChanged {
             running_turn_id: self.running_turn_id.clone(),
             ended_outcome,

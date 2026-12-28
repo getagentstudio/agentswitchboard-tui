@@ -44,6 +44,26 @@ pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Di
         let Some(agent) = tui.local.agent() else {
             return;
         };
+        let durable = tui.data.read(|state| {
+            state
+                .session(id)
+                .and_then(|s| s.model.as_ref())
+                .map(|m| m.id.clone())
+        });
+        if let Some(model) = transport.composer_model(
+            id.as_str(),
+            &selected.model.provider_id,
+            agent.id.as_str(),
+            &selected.model.model_id,
+            durable.as_deref(),
+        ) {
+            let mut next = selected.model;
+            next.model_id = model;
+            if tui.local.model_info(&next).is_some() {
+                tui.local.set(&next, false);
+            }
+            return;
+        }
         let variant = transport.draft_variant(
             id.as_str(),
             &selected.model.provider_id,

@@ -1,0 +1,174 @@
+//! One publication point for the settings reply and every capabilities read.
+use crate::{
+    SwitchboardTransport,
+    client_catalog::READ_FAILED,
+    client_selection::{CatalogNotice, program, selection},
+    opencode_transport::Screen,
+};
+use agentstudio_gateway_contract::{
+    session_commands_ext_wire::{SessionCapabilities, client},
+    session_contract::SessionRef,
+};
+use agstui_driving_core::{METADATA_CALL_BUDGET, run_with_budget};
+use agstui_projection::{MessageIdentity, router_reason_words as words};
+use serde_json::json;
+use std::sync::Arc;
+
+impl SwitchboardTransport {
+    pub(crate) async fn refresh_choices(&self, target: SessionRef, notify: bool) {
+        let gate = self.lock().selection.choices_read.clone();
+        self.read_choices(target, notify, gate).await;
+    }
+    pub(crate) async fn read_choices(
+        &self,
+        target: SessionRef,
+        notify: bool,
+        gate: Arc<tokio::sync::Mutex<()>>,
+    ) {
+        use agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilitiesArguments;
+        // All callers sharing this gate join one read. A settings reply
+        // or a focus change retires an older read before it can publish.
+        let _reader = gate.lock().await;
+        if !Arc::ptr_eq(&gate, &self.lock().selection.choices_read) {
+            return;
+        }
+        let label = self.session_mac(&target);
+        let arguments = SessionCapabilitiesArguments {
+            target: target.clone(),
+        };
+        let reply = run_with_budget(
+            self.clock.as_ref(),
+            METADATA_CALL_BUDGET,
+            self.backend.session_capabilities(arguments),
+        )
+        .await;
+
+        let mut screen = self.lock();
+        if !Arc::ptr_eq(&gate, &screen.selection.choices_read)
+            || screen.focused.as_ref() != Some(&target)
+        {
+            return;
+        }
+        screen.selection.choices_read = Default::default();
+        let codex = screen.relay_lost.is_none() && screen.selection.reachable_codex(&target);
+        let capabilities = match reply {
+            Ok(Ok(capabilities)) => capabilities,
+            other => {
+                let message = match other {
+                    Ok(Err(reason)) if reason == "olderGateway" => {
+                        CatalogNotice::OlderRouter(words::RESTART_GATEWAY.into())
+                    }
+                    Ok(Err(reason)) if reason == "olderRouter" => {
+                        CatalogNotice::OlderRouter(words::older(&label))
+                    }
+                    Ok(Err(reason))
+                        if codex
+                            && screen.selection.current.as_ref().is_none_or(|(_, caps)| {
+                                crate::client_selection::codex_disconnected(caps)
+                            })
+                            && reason == "refused" =>
+                    {
+                        screen.selection.current = None;
+                        CatalogNotice::CodexDisconnected
+                    }
+                    Ok(Err(reason)) if reason == "refused" => {
+                        CatalogNotice::ChoicesUnavailable(words::CHOICES_REFUSED.into())
+                    }
+                    _ => CatalogNotice::ChoicesUnavailable(READ_FAILED.to_owned()),
+                };
+                screen.selection.catalog_notice = Some(message);
+                if screen.selection.send_block(&target).is_some() {
+                    self.attached.send_replace(None);
+                }
+                // A failed read publishes no new choices. Keep the current lists.
+                return;
+            }
+        };
+        screen.selection.catalog_notice = if screen.relay_lost.is_none()
+            && screen.selection.listed_codex(&target)
+            && crate::client_selection::codex_disconnected(&capabilities)
+        {
+            self.attached.send_replace(None);
+            Some(CatalogNotice::CodexDisconnected)
+        } else if capabilities.models.is_empty() && capabilities.modes.is_empty() {
+            Some(CatalogNotice::ChoicesUnavailable(words::action(
+                client::ActionReason::NoCatalogue,
+                program(capabilities.agent_program).1,
+            )))
+        } else {
+            None
+        };
+        let changed = self.install_choices(&mut screen, &target, *capabilities, !notify);
+        drop(screen);
+        if notify || changed {
+            self.invalidate_lists();
+        }
+        if changed {
+            self.notify_change();
+        }
+    }
+
+    pub(crate) fn install_choices(
+        &self,
+        screen: &mut Screen,
+        target: &SessionRef,
+        capabilities: SessionCapabilities,
+        announce_initial: bool,
+    ) -> bool {
+        let previous = screen
+            .selection
+            .current
+            .as_ref()
+            .filter(|(session, _)| session == target)
+            .map(|(_, caps)| caps);
+        let changed = previous != Some(&capabilities);
+        let old = previous.map(selection);
+        if let Some(folder) = capabilities.working_directory.as_deref() {
+            self.learn_name(
+                screen,
+                target,
+                crate::session_names::NameSource::Folder(
+                    folder,
+                    program(capabilities.agent_program).1,
+                ),
+            );
+        }
+        screen.selection.folder = capabilities.working_directory.clone();
+        if let Some(a) = screen.attachment.as_mut().filter(|a| &a.target == target) {
+            a.labels.agent = program(capabilities.agent_program).1;
+            if let Some(turn) = a.projection.running_turn_id()
+                && a.labels.correct(turn, &capabilities)
+            {
+                for message in a.projection.messages().iter().filter(|m| {
+                    m.turn_id.as_deref() == Some(turn)
+                        && matches!(m.identity, MessageIdentity::AssistantGroup { .. })
+                }) {
+                    self.correct_step(
+                        &target.session_id,
+                        message,
+                        &a.labels,
+                        a.started_live_messages.contains(&message.stable_id),
+                        a.opened_at_ms,
+                    );
+                }
+            }
+        }
+        let (agent, model) = selection(&capabilities);
+        screen.selection.current = Some((target.clone(), capabilities));
+        if old.is_some() || announce_initial {
+            if old.as_ref().is_none_or(|(a, _)| *a != agent) {
+                self.emit(
+                    "session.agent.selected",
+                    json!({"sessionID":target.session_id,"agent":agent}),
+                );
+            }
+            if old.as_ref().is_none_or(|(_, m)| *m != model) {
+                self.emit(
+                    "session.model.selected",
+                    json!({"sessionID":target.session_id,"model":model}),
+                );
+            }
+        }
+        changed
+    }
+}

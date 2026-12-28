@@ -9,6 +9,7 @@ import { flatten } from "./slice3-command-driver.ts";
 const recording: Pick<HistoryFixture, "turns" | "liveScript"> = JSON.parse(readFileSync(new URL("./live-claude.json", import.meta.url), "utf8"));
 
 export function checkClaudeFrame(raw: string): void {
+  adopted(!raw.includes("currentValue") && !raw.includes('[{"'), "raw settings in transcript");
   adopted(!raw.includes("```"), "raw Markdown fence in transcript");
   const text = flatten(raw);
   adopted(!/Unsupported|model not known|·\s*·/i.test(text), "placeholder in transcript");

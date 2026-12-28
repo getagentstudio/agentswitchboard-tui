@@ -381,7 +381,7 @@ impl SwitchboardTransport {
             return false;
         };
         let info = self.listed_info(&row);
-        self.emit("session.created",json!({"sessionID":target.session_id,"projectID":"switchboard","location":info.get("location"),"slug":target.session_id,"title":row.title,"agent":info.get("agent"),"model":info.get("model"),"version":"1"}));
+        self.emit("session.created",json!({"sessionID":target.session_id,"projectID":"switchboard","location":info.get("location"),"slug":target.session_id,"title":info.get("title"),"agent":info.get("agent"),"model":info.get("model"),"version":"1"}));
         true
     }
     pub(crate) fn announce_created(&self, alias: &str) {

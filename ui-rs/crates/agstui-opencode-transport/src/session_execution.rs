@@ -41,21 +41,20 @@ impl SwitchboardTransport {
             }
             ExecutionSignal::Started => None,
             ExecutionSignal::Ended(outcome) => Some(ExecutionOutcome::of_turn(outcome.as_ref())),
-            ExecutionSignal::LinkLost => Some(ExecutionOutcome::Failed {
-                message: "The live link to this session was lost",
-            }),
+            ExecutionSignal::LinkLost => {
+                *replayed = None;
+                record.lose_link();
+                return;
+            }
             ExecutionSignal::SnapshotSettled { running } => {
                 let replayed = replayed.take();
                 if running {
                     None
-                } else if record.running() {
-                    // The turn ended while unobserved. Only a replayed end says how.
-                    Some(
-                        replayed.map_or(ExecutionOutcome::Interrupted, |ReplayedEnd(end)| {
-                            ExecutionOutcome::of_turn(end.as_ref())
-                        }),
-                    )
+                } else if let Some(ReplayedEnd(end)) = replayed {
+                    Some(ExecutionOutcome::of_turn(end.as_ref()))
                 } else {
+                    // A cut with no open turn cannot tell us how it ended.
+                    record.lose_link();
                     return;
                 }
             }
@@ -104,6 +103,19 @@ impl SwitchboardTransport {
                     reason: SessionExecutionInterruptedDataReason::User,
                 }),
             ),
+        }
+    }
+
+    /// Stop OpenCode's activity indicator without publishing an execution outcome.
+    pub fn clear_lost_activity(&self, data: &opencode_store::Data) {
+        let lost = self
+            .lock()
+            .attachment
+            .as_ref()
+            .filter(|a| a.lost_at_ms.is_some())
+            .map(|a| a.target.session_id.clone());
+        if let Some(id) = lost {
+            data.set_status(&id.into(), opencode_store::SessionStatus::Idle);
         }
     }
 

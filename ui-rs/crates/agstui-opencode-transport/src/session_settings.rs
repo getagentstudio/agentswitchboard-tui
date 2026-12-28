@@ -25,6 +25,30 @@ struct Selection {
     model: adapter_api::generated::ModelRef,
 }
 impl SwitchboardTransport {
+    /// Reconcile the local model with the latest report before applying effort.
+    pub fn composer_model(
+        &self,
+        id: &str,
+        provider: &str,
+        agent: &str,
+        model: &str,
+        durable: Option<&str>,
+    ) -> Option<String> {
+        let mut screen = self.lock();
+        let target = screen.focused.clone()?;
+        let selection = &mut screen.selection;
+        if selection.resolve(id) != target.session_id {
+            return None;
+        }
+        let (_, caps) = selection.current.as_ref().filter(|(t, _)| t == &target)?;
+        let current = caps.current.model.as_deref();
+        if provider != program(caps.agent_program).0 || !caps.models.iter().any(|m| m.id == model) {
+            return None;
+        }
+        let show = selection.model.observe(agent, model, durable, current);
+        (show != model && caps.models.iter().any(|m| m.id == show)).then_some(show)
+    }
+
     /// Return the variant to show. Ignore notifications from any other
     /// session or a catalog still being replaced.
     pub fn draft_variant(
@@ -71,6 +95,7 @@ impl SwitchboardTransport {
                 .is_some_and(|t| t.session_id == screen.selection.resolve(id))
             {
                 screen.selection.effort = Default::default();
+                screen.selection.model = Default::default();
             }
             screen
                 .selection
@@ -155,9 +180,10 @@ impl SwitchboardTransport {
                 return Err(denied("Choose a model from this session's agent."));
             }
             let effort = screen.selection.effort.take_change(&caps, &request);
-            let model = (request.id != "default"
-                && caps.current.model.as_ref() != Some(&request.id))
-            .then_some(request.id);
+            let model = screen
+                .selection
+                .model
+                .take_change(&request.id, caps.current.model.as_deref());
             if model.is_none() && mode.is_none() && effort.is_none() {
                 return Ok(unchanged());
             }
@@ -199,9 +225,11 @@ impl SwitchboardTransport {
                     "The session changed meanwhile. Look at it, then try again.",
                 ));
             }
-            screen.selection.current = Some((target.clone(), updated.clone()));
+            screen.selection.choices_read = Default::default();
+            self.install_choices(&mut screen, &target, updated.clone(), true);
         }
-        self.publish_selection(id, &updated);
+        self.invalidate_lists();
+        self.notify_change();
         if let Some(refusal) = reply.refused {
             let old = match refusal.setting {
                 ClientSetting::Model => updated
@@ -227,23 +255,6 @@ impl SwitchboardTransport {
         self.refresh_choices(target, true).await;
         Ok(unchanged())
     }
-    pub(crate) async fn refresh_turn_choices(
-        &self,
-        target: agentstudio_gateway_contract::session_contract::SessionRef,
-    ) {
-        let before = self.lock().selection.current.clone();
-        self.refresh_choices(target.clone(), false).await;
-        let after = self.lock().selection.current.clone();
-        if before != after
-            && let Some((session, caps)) = after
-            && session == target
-        {
-            self.publish_selection(&target.session_id, &caps);
-            self.invalidate_lists();
-            self.notify_change();
-        }
-    }
-
     pub(crate) fn publish_selection(
         &self,
         id: &str,

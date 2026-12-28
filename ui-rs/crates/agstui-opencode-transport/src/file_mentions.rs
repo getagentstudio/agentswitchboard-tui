@@ -54,8 +54,8 @@ impl SwitchboardTransport {
                 json!({"data":[],"location":{"directory":requested.as_deref().unwrap_or_default()}}),
             )
         };
-        let (target, revision, directory, refusal, mac) = {
-            let screen = self.lock();
+        let (target, revision, directory, refusal, mac, slot, mut superseded) = {
+            let mut screen = self.lock();
             let Some(target) = screen.focused.clone() else {
                 return Ok(empty());
             };
@@ -85,12 +85,18 @@ impl SwitchboardTransport {
                 })
             };
             let mac = screen.target_mac(&target);
+            // OpenCode only uses the newest completion. Retire the older
+            // lookup before another prefix can occupy a relay stream.
+            let (cancel, superseded) = tokio::sync::oneshot::channel();
+            screen.selection.mention_search = Some(cancel);
             (
                 target,
                 screen.focus_revision.clone(),
                 directory,
                 refusal,
                 mac,
+                screen.selection.mention_slot.clone(),
+                superseded,
             )
         };
         if query.len() > 256 || query.contains('\0') {
@@ -99,16 +105,24 @@ impl SwitchboardTransport {
         let result = if let Some(reason) = refusal {
             Err(reason)
         } else {
-            self.router_tool::<FileResults>(
-                ClientTool::SessionFilesFind {
-                    target: target.clone(),
-                    query,
-                    kind,
-                    limit,
-                },
-                &mac,
-            )
-            .await
+            let lookup = async {
+                let _slot = slot.lock().await;
+                self.router_tool::<FileResults>(
+                    ClientTool::SessionFilesFind {
+                        target: target.clone(),
+                        query,
+                        kind,
+                        limit,
+                    },
+                    &mac,
+                )
+                .await
+            };
+            tokio::select! {
+                biased;
+                _ = &mut superseded => return Ok(empty()),
+                result = lookup => result,
+            }
         };
         {
             let screen = self.lock();
@@ -139,3 +153,7 @@ impl SwitchboardTransport {
         Ok(empty())
     }
 }
+
+#[cfg(test)]
+#[path = "file_mentions_test.rs"]
+mod tests;

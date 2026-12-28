@@ -61,6 +61,7 @@ pub struct ActiveSession {
     pub unreadable_waiting: Option<std::num::NonZeroU32>,
     pub waiting_prompts: Vec<WaitingPromptSummary>,
     pub queue_paused: Option<QueuePauseReason>,
+    pub turn_unresolved: bool,
     pub running_turn_id: Option<String>,
     pub newer_trimmed: bool,
 }
@@ -130,6 +131,7 @@ impl ScreenSnapshot {
                 unreadable_waiting: None,
                 waiting_prompts: vec![],
                 queue_paused: None,
+                turn_unresolved: false,
                 running_turn_id: None,
                 newer_trimmed: false,
             });
@@ -162,6 +164,7 @@ impl ScreenSnapshot {
                 active.unreadable_waiting = None;
                 active.queue_paused = None;
             }
+            active.turn_unresolved = projection.turn_unresolved();
             active.approvals_fenced = projection.approvals_fenced();
             active.newer_trimmed = projection.newer_trimmed();
         }

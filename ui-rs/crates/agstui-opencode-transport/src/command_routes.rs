@@ -311,6 +311,25 @@ impl SwitchboardTransport {
             };
             return Err(json_response(409, json!({"error":reason,"message":reason})));
         }
+        if let Some(text) = success
+            .pointer("/data/payload/text")
+            .and_then(Value::as_str)
+        {
+            let mut screen = self.lock();
+            if let Some((_, created)) = screen
+                .selection
+                .alias
+                .as_ref()
+                .filter(|(_, real)| real.session_id == id)
+            {
+                let created = created.clone();
+                self.learn_name(
+                    &mut screen,
+                    &created,
+                    crate::session_names::NameSource::Prompt(text),
+                );
+            }
+        }
         if let Some(batch) = &mut batch {
             batch.accepted();
         }
@@ -358,7 +377,15 @@ impl SwitchboardTransport {
         );
         let result = run_with_budget(self.clock.as_ref(), budget, call)
             .await
-            .map_err(|_| {
+            .map_err(|error| {
+                #[cfg(test)]
+                eprintln!("command submission failed: {error}");
+                pending.finish(DriveEvent::CommandCallFailed {
+                    target: target.clone(),
+                    command_id: command_id.clone(),
+                    origin,
+                    cause: error.to_string(),
+                });
                 json_response(
                     502,
                     json!({"error":words::UNKNOWN_OUTCOME,"message":words::UNKNOWN_OUTCOME}),
