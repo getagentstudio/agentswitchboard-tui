@@ -228,7 +228,12 @@ async fn every_driving_tool_uses_its_gateway_contract() {
         },
         session_read_wire::{SearchArguments, SearchReply, SearchScope},
     };
-    let fixture = Fixture::start().await;
+    let fixture = Fixture::with_reply_edit(|reply| {
+        if reply.get("agentProgram").is_some() {
+            *reply = json!({"kind":"unavailable","reason":"storeUnavailable"});
+        }
+    })
+    .await;
     let backend = &fixture.backend;
     let target = target("ses_one");
     let uuid = COMMAND_ID;

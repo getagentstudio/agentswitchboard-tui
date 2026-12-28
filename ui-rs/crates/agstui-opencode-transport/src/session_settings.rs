@@ -41,6 +41,14 @@ impl SwitchboardTransport {
         let (target, caps, requested_mode) = {
             let mut screen = self.lock();
             let real = screen.selection.resolve(id);
+            if let Some(reason) = screen
+                .focused
+                .as_ref()
+                .filter(|t| t.session_id == real)
+                .and_then(|t| screen.selection.send_block(t))
+            {
+                return Err(denied(reason));
+            }
             let Some((target, caps)) = screen
                 .selection
                 .current
@@ -73,9 +81,6 @@ impl SwitchboardTransport {
                     switch_model(body)
                 });
             };
-            if let Some(reason) = screen.selection.send_block(&target) {
-                return Err(denied(reason));
-            }
             if agent {
                 let requested = serde_json::from_slice::<Mode>(body)
                     .map_err(|_| denied("Failed to switch agent: Choose an agent."))?;

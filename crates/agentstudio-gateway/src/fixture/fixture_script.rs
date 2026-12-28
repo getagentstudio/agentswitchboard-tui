@@ -58,6 +58,7 @@ pub enum ClientScenario {
     AnswerLost,
     Legacy,
     Codex,
+    CodexNoLog,
     SettingRefused,
     AttachmentRefused,
     UploadPaused,

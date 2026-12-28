@@ -95,7 +95,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
   const id = `${state.startsWith("mention-") ? "C3" : "C2"}.${state}.${grid}`;
   const clientScenario = new Map([
     ["mention-older", "legacy"], ["empty-machine", "emptyMachine"], ["one-workspace", "oneWorkspace"], ["start-refused","startRefused"],
-    ["start-retry","answerLost"], ["older-router","legacy"], ["codex-catalog","codex"],
+    ["start-retry","answerLost"], ["older-router","legacy"], ["codex-catalog","codexNoLog"],
     ["setting-refused","settingRefused"],
   ]).get(state) ?? "standard";
   return {
@@ -146,7 +146,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
           return;
         }
         await screen.pickSession(primaryTitle);
-        await screen.visible("loaded","Message #20");
+        if (state !== "codex-catalog") await screen.visible("loaded","Message #20");
         if (state === "home-agents") {
           await screen.visible("session-agent", "Claude · Code");
           await openHomeWithoutNotice(screen);
@@ -214,6 +214,8 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
           screen.send("Enter", "C-x", "Enter");
           const frame = await screen.settle("send-disabled");
           adopted(frame.includes(draft), "Codex lost the draft");
+          adopted(!/Connection lost|Trying again|declared error|session not admitted/.test(frame), "false link loss on Codex");
+          adopted(!rig.gatewayLog().includes("fixture-observe-open"), "opened a follow without a log");
           adopted(!rig.gatewayLog().slice(offset).includes("session_command_submit"), "Codex submitted a prompt");
           await rig.capture(screen, "codex-draft");
           return;
@@ -238,6 +240,7 @@ function scenario(state: string, outcome: string, grid: typeof grids[number] | "
           await screen.command(mode?"Switch agent":effort?"Switch model variant":"Switch model");
           const choice = mode?"Plan":effort?"high":"GPT 5";
           await screen.visible("choices",choice);
+          if (state === "home-agents") await screen.visible("codex-note", "Codex: start it in Codex for now");
           if (state !== "setting-refused") await rig.capture(screen,state);
           if (state.startsWith("home-")) return;
           if (mode) {

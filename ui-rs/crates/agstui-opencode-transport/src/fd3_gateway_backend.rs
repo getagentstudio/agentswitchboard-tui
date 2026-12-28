@@ -263,7 +263,14 @@ impl GatewayBackendPort for Fd3GatewayBackend {
     ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
         Box::pin(async move {
             use agentstudio_gateway_contract::session_commands_ext_wire::{Routed, client};
-            let value: Value = self.call("session_capabilities", args).await?;
+            let (id, response) = self
+                .send("session_capabilities", args, "application/json")
+                .await?;
+            let wire = response.bytes(RESPONSE_BYTES).await.map_err(transport)?;
+            let value = match crate::gateway_envelope::capability_reply(&wire, &id)? {
+                Ok(value) => value,
+                Err(ending) => return Ok(Err(ending)),
+            };
             // The prior gateway wraps capabilities in a status envelope.
             // A 403 by itself cannot distinguish age from a scope refusal.
             if value.get("status").and_then(Value::as_str) == Some("ready")

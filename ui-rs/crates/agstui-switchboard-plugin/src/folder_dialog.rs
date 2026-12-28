@@ -99,7 +99,7 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             ));
     }
     let catalog = handle.clone();
-    setup.layer(guard, move |host, _| {
+    setup.layer(guard, move |host, event| {
         let screen = catalog.state().snapshot();
         let route = host.route();
         let (target, notice) = if let Route::Session { id } = route {
@@ -112,6 +112,17 @@ pub(super) fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
         } else {
             return Handled::Pass;
         };
+        if target.is_some()
+            && let Some(reason) = screen.send_block
+        {
+            host.toast(Toast::new(Variant::Info, reason));
+            return Handled::Consume;
+        }
+        if target.is_none() && notice.is_none()
+            && matches!(event,opencode_plugin_abi::interact::Event::Key(key) if key.bind.as_deref()==Some("agent.list"))
+        {
+            host.toast(Toast::new(Variant::Info,agstui_projection::router_reason_words::CODEX_START_NOTE));
+        }
         catalog
             .state()
             .send(crate::PluginAction::RefreshChoices(target));

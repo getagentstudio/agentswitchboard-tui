@@ -67,21 +67,50 @@ impl SwitchboardTransport {
 
     /// Native navigation mounts the transcript before waiting for this independent read.
     pub async fn load_focused_choices(&self, id: &str) {
-        let target = self.lock().focused.clone().filter(|t| t.session_id == id);
-        if let Some(target) = target {
+        let (target, probe) = {
+            let state = self.lock();
+            let Some(target) = state.focused.as_ref().filter(|t| t.session_id == id) else {
+                return;
+            };
+            (
+                target.clone(),
+                (state.selection.current.is_none() && state.selection.reachable_codex(target))
+                    .then(|| state.selection.codex_probe.clone()),
+            )
+        };
+        if let Some(probe) = probe {
+            probe
+                .get_or_init(|| self.refresh_choices(target, true))
+                .await;
+        } else {
             self.refresh_choices(target, true).await;
-            self.notify_change();
         }
+        {
+            let screen = self.lock();
+            if let Some(a) = screen.attachment.as_ref()
+                && a.target.session_id == id
+                && screen.selection.reachable_codex(&a.target)
+                && screen.selection.send_block(&a.target).is_none()
+                && screen.relay_lost.is_none()
+                && a.projection.as_of().is_some()
+                && !a.projection.revoked()
+                && self.attached.borrow().is_none()
+            {
+                self.attached
+                    .send_replace(Some((screen.generation, a.target.clone())));
+            }
+        }
+        self.notify_change();
     }
 
     // Loading temporarily hides the rows. Only a settled list can tell us
     // that the destination is gone. A closed relay is conclusive on its own.
     pub fn prompt_loss_reason(&self, session: Option<&str>) -> Option<String> {
-        if let Some(reason) = session.and_then(|id| self.send_block(id)) {
-            return Some(reason.into());
-        }
         if self.relay_is_closed() || (session.is_some() && self.lost_at_ms().is_some()) {
             return Some(crate::DISCONNECTED.into());
+        }
+        if let Some(reason) = session.and_then(|id| self.send_block(id)) {
+            return Some(reason.into());
         }
         let missing = {
             let state = self.lock();

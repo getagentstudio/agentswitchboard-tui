@@ -60,6 +60,7 @@ pub(crate) fn codex_disconnected(caps: &SessionCapabilities) -> bool {
 }
 
 pub(crate) enum CatalogNotice {
+    CodexDisconnected,
     OlderRouter(String),
     ChoicesUnavailable(String),
 }
@@ -80,6 +81,8 @@ pub(crate) enum ProvisionalTab {
 
 #[derive(Default)]
 pub(crate) struct ClientSelection {
+    /// The page and the editor share the initial probe for a listed Codex endpoint.
+    pub codex_probe: std::sync::Arc<tokio::sync::OnceCell<()>>,
     pub files: crate::prompt_files::FileState,
     pub machines: Option<Vec<ListedMachine>>,
     pub workspaces: Option<Vec<ListedWorkspace>>,
@@ -170,10 +173,25 @@ pub(crate) fn selection(caps: &SessionCapabilities) -> (String, Value) {
 }
 impl ClientSelection {
     pub(crate) fn send_block(&self, target: &SessionRef) -> Option<&'static str> {
-        self.current
-            .as_ref()
-            .filter(|(id, caps)| id == target && codex_disconnected(caps))
-            .map(|_| agstui_projection::router_reason_words::CODEX_DISCONNECTED)
+        (self.reachable_codex(target)
+            && matches!(self.catalog_notice, Some(CatalogNotice::CodexDisconnected)))
+        .then_some(agstui_projection::router_reason_words::CODEX_DISCONNECTED)
+    }
+
+    pub(crate) fn awaiting_codex(&self, target: &SessionRef) -> bool {
+        self.current.is_none() && self.catalog_notice.is_none() && self.reachable_codex(target)
+    }
+
+    pub(crate) fn reachable_codex(&self, target: &SessionRef) -> bool {
+        endpoint_program(&target.endpoint) == Some(AgentProgram::Codex)
+            && self.last.as_ref().is_some_and(|row| {
+                row.session_id == target.session_id
+                    && row.endpoint.as_ref() == Some(&target.endpoint)
+                    && self.machines.as_ref().is_none_or(|all| {
+                        all.iter()
+                            .any(|m| m.machine_id == row.machine_id && m.reachable)
+                    })
+            })
     }
 
     pub fn leave_provisional_tab(&mut self) {

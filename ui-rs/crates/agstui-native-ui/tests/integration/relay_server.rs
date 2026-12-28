@@ -63,7 +63,14 @@ fn response(
                     json!({"status":"refused","reason":"creatorNotAllowed","detail":"Refused"})
                 }
             }
-            "session_capabilities" | "session_start_options" => {
+            "session_capabilities" => json!({
+                "agentProgram":"codex", "state":"loaded","current":{},
+                "models":[], "modes":[], "skills":[], "commands":[],
+                "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
+                "can":{"changeSettings":{"no":"noCatalogue"},"attach":{"no":"agentCannot"},
+                       "findFiles":{"no":"agentCannot"},"fork":{"yes":true},"compact":{"yes":true}}
+            }),
+            "session_start_options" => {
                 json!({"kind":"unavailable","reason":"storeUnavailable"})
             }
             "session_list" => {
@@ -136,7 +143,7 @@ fn response(
             _ => panic!("unexpected MCP call {name}"),
         }
     };
-    let body=json!({"jsonrpc":"2.0","id":rpc["id"],"result":{"content":[{"type":"text","text":result.to_string()}],"structuredContent":result,"isError":false}}).to_string();
+    let body=json!({"jsonrpc":"2.0","id":rpc["id"],"result":{"content":[{"type":"text","text":result.to_string()}],"structuredContent":result,"isError":result.get("mcpResult").and_then(Value::as_str)==Some("error")}}).to_string();
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()

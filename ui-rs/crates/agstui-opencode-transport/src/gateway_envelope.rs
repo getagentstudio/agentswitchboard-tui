@@ -36,6 +36,42 @@ struct Content {
 }
 
 pub(crate) fn decode_result<R: DeserializeOwned>(wire: &[u8], id: &str) -> Result<R, BackendError> {
+    let (error, raw) = checked_content(wire, id)?;
+    if error {
+        let failure = serde_json::from_str::<Value>(raw.get()).map_err(transport)?;
+        return Err(transport(
+            match failure.get("kind").and_then(Value::as_str) {
+                Some("notFound") => "session not found",
+                Some("unavailable") => "session unavailable",
+                _ => "gateway refused the request",
+            },
+        ));
+    }
+    serde_json::from_str(raw.get()).map_err(transport)
+}
+
+/// The gateway can report a missing session before a Router reply exists.
+/// Keep those replies distinct from a timeout, broken relay or invalid body.
+pub(crate) fn capability_reply(
+    wire: &[u8],
+    id: &str,
+) -> Result<Result<Value, String>, BackendError> {
+    let (error, raw) = checked_content(wire, id)?;
+    let value: Value = serde_json::from_str(raw.get()).map_err(transport)?;
+    if !error {
+        return Ok(Ok(value));
+    }
+    if value.get("mcpResult").and_then(Value::as_str) == Some("error") {
+        match value.get("kind").and_then(Value::as_str) {
+            Some("notFound") => return Ok(Err("refused".into())),
+            Some("unavailable") => return Ok(Err("unavailable".into())),
+            _ => {}
+        }
+    }
+    Err(transport("gateway refused the request"))
+}
+
+fn checked_content(wire: &[u8], id: &str) -> Result<(bool, Box<RawValue>), BackendError> {
     let env: Envelope = serde_json::from_slice(wire).map_err(transport)?;
     let [content] = env.result.content;
     let raw = env.result.structured_content.get();
@@ -49,17 +85,7 @@ pub(crate) fn decode_result<R: DeserializeOwned>(wire: &[u8], id: &str) -> Resul
             "gateway refused or returned divergent MCP content",
         ));
     }
-    if env.result.is_error {
-        let failure = serde_json::from_str::<Value>(raw).map_err(transport)?;
-        return Err(transport(
-            match failure.get("kind").and_then(Value::as_str) {
-                Some("notFound") => "session not found",
-                Some("unavailable") => "session unavailable",
-                _ => "gateway refused the request",
-            },
-        ));
-    }
-    serde_json::from_str(raw).map_err(transport)
+    Ok((env.result.is_error, env.result.structured_content))
 }
 
 // Internally tagged Serde enums buffer their payload before dispatching.

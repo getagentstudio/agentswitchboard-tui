@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
+import { watchedTurnJourneys } from "./watched-turn-journeys.ts";
 import { liveClaudeJourneys } from "./live-claude-journeys.ts";
 import { clientJourneys } from "./client-journeys.ts";
 import { driveScenario } from "./closure-scenario-runner.ts";
@@ -30,6 +31,7 @@ import { installedWtermVersions } from "./wterm-terminal-core.ts";
 const groups: Readonly<Record<string, readonly Scenario[]>> = {
   client: clientJourneys,
   "live-claude": liveClaudeJourneys,
+  "watched-turn": watchedTurnJourneys,
   stage1: stage1Scenarios,
   paging: pagingSearchScenarios,
   daily: dailyBoundsScenarios,

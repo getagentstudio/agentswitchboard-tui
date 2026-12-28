@@ -256,3 +256,11 @@ test("live-claude distinguishes the approval preview, shell result and final idl
   expect(showsClaudeReady("Running\nReady")).toBe(false);
   expect(showsClaudeReady("Running")).toBe(false);
 });
+
+test("the signed watched-turn set covers each transition on all three grids", () => {
+  const names = selectScenarios(["watched-turn"]).map(({ name }) => name);
+  expect(names).toHaveLength(12);
+  for (const scenario of ["approval-while-watching", "turn-from-outside", "reconnect-during-turn", "compact-after-end"]) {
+    for (const grid of ["120x36", "80x30", "48x24"]) expect(names).toContain(scenario + "-" + grid);
+  }
+});

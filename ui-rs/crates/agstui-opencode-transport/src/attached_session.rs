@@ -78,31 +78,6 @@ pub(crate) fn window_rows(
 }
 
 impl Attachment {
-    pub(crate) fn mark_unavailable(&mut self, error: &str, codex_disconnected: Option<bool>) {
-        let clean = agstui_projection::SanitizedText::sanitize(error);
-        let detail = clean
-            .as_str()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let lower = detail.to_ascii_lowercase();
-        // Only a legacy or still-pending catalog needs the untyped fallback.
-        let reason = if codex_disconnected.unwrap_or_else(|| {
-            self.target.endpoint.endpoint_id == "codex-local"
-                && ["notfound", "not found", "unavailable", "404"]
-                    .iter()
-                    .any(|part| lower.contains(part))
-        }) {
-            agstui_projection::router_reason_words::CODEX_DISCONNECTED.to_owned()
-        } else {
-            format!("Live transcript unavailable: {detail}")
-                .chars()
-                .take(240)
-                .collect()
-        };
-        self.unavailable_reason = Some(reason);
-    }
-
     pub(crate) fn rows(&self, keep: impl Fn(usize, &ProjectedMessage) -> bool) -> Vec<Value> {
         window_rows(&self.projection, &self.labels, self.opened_at_ms, keep)
     }

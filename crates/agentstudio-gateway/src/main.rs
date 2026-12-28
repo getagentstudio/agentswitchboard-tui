@@ -240,7 +240,7 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
         GatewayServer::bind_for_endpoint_with_read_limits(
             &launch.socket,
             source.clone(),
-            fixture_target().endpoint,
+            source.listed_target().endpoint,
             limits,
         )
         .await?
@@ -248,7 +248,7 @@ async fn run_fixture(arguments: Vec<OsString>) -> Result<(), Box<dyn std::error:
         GatewayServer::bind_with_read_limits(
             &launch.socket,
             source.clone(),
-            fixture_target(),
+            source.listed_target(),
             limits,
         )
         .await?

@@ -68,21 +68,22 @@ impl SwitchboardTransport {
             let directory = caps
                 .and_then(|c| c.working_directory.clone())
                 .unwrap_or_else(|| "folder not known".into());
-            let refusal =
-                if let Some(crate::client_selection::CatalogNotice::OlderRouter(message)) =
-                    &screen.selection.catalog_notice
-                {
-                    Some(message.clone())
-                } else if screen.archived.contains(&target) {
-                    Some(words::ARCHIVED.into())
-                } else {
-                    caps.and_then(|c| match c.can.find_files {
-                        ActionAvailability::No(reason) => {
-                            Some(words::action(reason, program(c.agent_program).1))
-                        }
-                        ActionAvailability::Yes(_) => None,
-                    })
-                };
+            let refusal = if let Some(reason) = screen.selection.send_block(&target) {
+                Some(reason.to_owned())
+            } else if let Some(crate::client_selection::CatalogNotice::OlderRouter(message)) =
+                &screen.selection.catalog_notice
+            {
+                Some(message.clone())
+            } else if screen.archived.contains(&target) {
+                Some(words::ARCHIVED.into())
+            } else {
+                caps.and_then(|c| match c.can.find_files {
+                    ActionAvailability::No(reason) => {
+                        Some(words::action(reason, program(c.agent_program).1))
+                    }
+                    ActionAvailability::Yes(_) => None,
+                })
+            };
             let mac = screen.target_mac(&target);
             (
                 target,

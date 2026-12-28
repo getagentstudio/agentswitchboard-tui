@@ -2,7 +2,40 @@
 use super::*;
 use std::{cell::Cell, rc::Rc};
 
-fn exercise(width: u16, height: u16) {
+struct MissingLog {
+    ending: &'static str,
+    probes: usize,
+}
+
+impl relay_server::Script for MissingLog {
+    fn take_hold(&mut self) -> bool {
+        false
+    }
+    fn reply(&mut self, name: &str, _args: &Value) -> Option<Value> {
+        match name {
+            "session_capabilities" => {
+                self.probes += 1;
+                Some(match self.ending {
+                    "refused" => json!({"kind":"refused"}),
+                    "unavailable" => json!({"kind":"unavailable","reason":"storeUnavailable"}),
+                    _ => json!({"mcpResult":"error","kind":"notFound","message":"No log"}),
+                })
+            }
+            "session_read_page" => {
+                Some(json!({"mcpResult":"error","kind":"notFound","message":"No log"}))
+            }
+            "events_observe"
+            | "session_command_submit"
+            | "session_approvals_list"
+            | "session_files_find"
+            | "session_settings_change"
+            | "session_attachment_begin" => panic!("attempted {name} without a log"),
+            _ => None,
+        }
+    }
+}
+
+fn exercise(width: u16, height: u16, missing: Option<&'static str>) {
     let app = App::headless(opentui::app::HeadlessOptions {
         width,
         height,
@@ -20,7 +53,13 @@ fn exercise(width: u16, height: u16) {
         hold_reply: false,
     };
     let server = std::thread::spawn(move || {
-        relay_server::serve_ordered(relay, Arc::default(), false, None, Some(&mut scene), None);
+        if let Some(ending) = missing {
+            let mut peer = MissingLog { ending, probes: 0 };
+            relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+            assert_eq!(peer.probes, 1);
+        } else {
+            relay_server::serve_ordered(relay, Arc::default(), false, None, Some(&mut scene), None);
+        }
         scene.sent
     });
     let done = Rc::new(Cell::new(false));
@@ -42,7 +81,25 @@ fn exercise(width: u16, height: u16) {
                 let ui = window.upgrade().unwrap();
                 let screen = frame.text();
                 let reason = "The Router isn't connected to Codex yet. Open this chat in Codex.";
+                assert!(
+                    ![
+                        "Connection lost",
+                        "Trying again",
+                        "declared error",
+                        "session not admitted",
+                        "The Mac didn't answer"
+                    ]
+                    .iter()
+                    .any(|s| screen.contains(s)),
+                    "{screen}"
+                );
                 let (state, keys) = match phase {
+                    0 if missing.is_some()
+                        && screen.contains("Open this chat in Codex.")
+                        && screen.contains("Codex ·") =>
+                    {
+                        ("open", "/models")
+                    }
                     0 if screen.contains("Native transcript")
                         && screen.contains("Codex · Auto")
                         && screen.contains("Open this chat in Codex.") =>
@@ -135,13 +192,229 @@ fn exercise(width: u16, height: u16) {
 
 #[test]
 fn narrow_codex() {
-    exercise(48, 24);
+    exercise(48, 24, None);
 }
 #[test]
 fn standard_codex() {
-    exercise(80, 24);
+    exercise(80, 24, None);
 }
 #[test]
 fn wide_codex() {
-    exercise(120, 36);
+    exercise(120, 36, None);
+}
+
+#[test]
+fn missing_codex_log_at_each_width() {
+    for (width, height, ending) in [
+        (48, 24, "refused"),
+        (80, 30, "unavailable"),
+        (120, 36, "notFound"),
+        (80, 24, "refused"),
+    ] {
+        exercise(width, height, Some(ending));
+    }
+}
+
+#[test]
+fn every_blocked_codex_action_explains_the_missing_log() {
+    let app = App::headless(Default::default()).unwrap();
+    let (ui, relay) = UnixStream::pair().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut peer = MissingLog {
+            ending: "refused",
+            probes: 0,
+        };
+        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut peer));
+        peer.probes
+    });
+    let step = Rc::new(Cell::new(0));
+    let completed = step.clone();
+    let actions = [
+        "agent.list",
+        "variant.list",
+        "session.compact",
+        "session.fork",
+        "switchboard.fork",
+        "f7",
+        "image",
+        "pdf",
+        "@",
+    ];
+    let result = run_with_stream(
+        app,
+        ui,
+        CliOptions {
+            machine: None,
+            session: Some(relay_server::SESSION.parse().unwrap()),
+            workspace: Some(WORKSPACE.parse().unwrap()),
+        },
+        Arc::new(ManualLinkClock::new()),
+        None,
+        |tui| {
+            let window = tui.weak();
+            let mut waiting = false;
+            tui.app.on_headless_frame(move |cx, frame| {
+                let ui = window.upgrade().unwrap();
+                let screen = frame.text();
+                if waiting {
+                    let Some(notice) = ui.toasts.current() else {
+                        return;
+                    };
+                    assert_eq!(
+                        notice.message,
+                        "The Router isn't connected to Codex yet. Open this chat in Codex.",
+                        "{screen}"
+                    );
+                    assert!(!ui.dialogs.is_open(), "{screen}");
+                    println!("explained {}", actions[step.get()]);
+                    step.set(step.get() + 1);
+                    ui.toasts.dismiss();
+                    waiting = false;
+                    cx.app().request_redraw();
+                    return;
+                }
+                if step.get() == actions.len() {
+                    cx.quit();
+                    return;
+                }
+                if !screen.contains("Open this chat in Codex.") || !screen.contains("Codex ·") {
+                    return;
+                }
+                let action = actions[step.get()];
+                waiting = true;
+                cx.app().defer(move |cx| {
+                    match action {
+                        "f7" | "@" => {
+                            cx.app()
+                                .dispatch(Event::Key(KeyEvent::from_shortcut(action).unwrap()));
+                        }
+                        "image" => {
+                            cx.app()
+                                .dispatch(Event::Paste("data:image/png;base64,YWJj".into()));
+                        }
+                        "pdf" => {
+                            cx.app().dispatch(Event::Paste(
+                                concat!(
+                                    env!("CARGO_MANIFEST_DIR"),
+                                    "/tests/fixtures/reader notes.pdf"
+                                )
+                                .into(),
+                            ));
+                        }
+                        command => {
+                            ui.keymap.dispatch(command, None);
+                        }
+                    }
+                    cx.app().request_redraw();
+                });
+            });
+            let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| {
+                eprintln!("{}", cx.app().capture().unwrap().text());
+                cx.quit();
+            });
+        },
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(server.join().unwrap(), 1);
+    assert_eq!(completed.get(), actions.len());
+}
+
+#[test]
+fn home_explains_codex_without_offering_a_start_and_translates_host_errors() {
+    let app = App::headless(Default::default()).unwrap();
+    let (ui, relay) = UnixStream::pair().unwrap();
+    let mut scene = Scenario {
+        catalog: Catalog::Create,
+        reads: 0,
+        changed: false,
+        created: false,
+        sent: vec![],
+        proxy: app.proxy(),
+        hold_reply: false,
+    };
+    let server = std::thread::spawn(move || {
+        relay_server::serve_requests(relay, Arc::default(), false, None, Some(&mut scene))
+    });
+    let done = Rc::new(Cell::new(false));
+    let observed = done.clone();
+    let result = run_with_stream(
+        app,
+        ui,
+        CliOptions {
+            machine: None,
+            session: Some(relay_server::SESSION.parse().unwrap()),
+            workspace: Some(WORKSPACE.parse().unwrap()),
+        },
+        Arc::new(ManualLinkClock::new()),
+        None,
+        |tui| {
+            let window = tui.weak();
+            let mut phase = 0;
+            tui.app.on_headless_frame(move |cx, frame| {
+                let ui = window.upgrade().unwrap();
+                let screen = frame.text();
+                match phase {
+                    0 if screen.contains("Native transcript")
+                        && screen.contains("Claude · Code") =>
+                    {
+                        cx.app().defer(|cx| {
+                            for key in ["/", "n", "e", "w", "enter"] {
+                                cx.app()
+                                    .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                            }
+                        });
+                    }
+                    1 if matches!(&*ui.route(), opencode_tui::Route::Home)
+                        && screen.contains("Claude · Auto") =>
+                    {
+                        cx.app().defer(move |_| {
+                            ui.keymap.dispatch("agent.list", None);
+                        });
+                    }
+                    2 if screen.contains("Search agents")
+                        && screen.contains("Codex: start it in Codex for now") =>
+                    {
+                        assert!(
+                            ui.local
+                                .agents()
+                                .iter()
+                                .all(|a| !a.id.as_str().contains("Codex"))
+                        );
+                        println!("home agent note: {screen}");
+                        cx.app().defer(move |_| {
+                            ui.dialogs.clear();
+                            ui.toasts.error("declared error 409");
+                        });
+                    }
+                    3 if ui.toasts.current().is_some_and(|n| {
+                        n.message == agstui_opencode_transport::REQUEST_FAILED
+                    }) =>
+                    {
+                        cx.app().defer(move |_| {
+                            let mut notice = ui.toasts.current().unwrap();
+                            notice.message = "The Mac is offline.".into();
+                            ui.toasts.show(notice.title("Failed to send prompt"));
+                        });
+                    }
+                    4 if ui.toasts.current().is_some_and(|n| {
+                        n.title.as_deref() == Some("Not sent") && n.message == "The Mac is offline."
+                    }) =>
+                    {
+                        observed.set(true);
+                        cx.quit();
+                        return;
+                    }
+                    _ => return,
+                }
+                phase += 1;
+            });
+            let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| {
+                eprintln!("{}", cx.app().capture().unwrap().text());
+                cx.quit();
+            });
+        },
+    );
+    assert_eq!(result, Ok(()));
+    server.join().unwrap();
+    assert!(done.get());
 }

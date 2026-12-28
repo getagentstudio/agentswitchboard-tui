@@ -215,3 +215,59 @@ fn fixture_advertises_codex_disconnection_and_antigravity_pdf() {
         }
     }
 }
+
+#[tokio::test]
+async fn listed_codex_without_a_log_refuses_reads_search_and_commands() {
+    use crate::session::session_source::DrivingCall;
+    let source = Arc::new(
+        FixtureSessionSource::from_recorded_turns_json(
+            r#"{"clientScenario":"codexNoLog","turns":[]}"#,
+            Arc::new(TrackedClock::default()),
+        )
+        .unwrap(),
+    );
+    let ext = FixtureWorkspaceExt::new(source.clone(), Arc::new(TrackedClock::default())).unwrap();
+    let target = source.listed_target();
+    let listing = ext.list_sessions(None);
+    assert_eq!(target.endpoint.endpoint_id, "codex-local");
+    assert_eq!(
+        listing.sessions[0].endpoint.as_ref(),
+        Some(&target.endpoint)
+    );
+    assert!(listing.machines.unwrap()[0].reachable);
+    for tool in [
+        ClientTool::SessionCapabilities {
+            target: target.clone(),
+        },
+        ClientTool::SessionFilesFind {
+            target: target.clone(),
+            query: "src".into(),
+            kind: client::FileFilter::Any,
+            limit: 10,
+        },
+    ] {
+        assert_eq!(
+            ext.answer_client(tool).unwrap(),
+            serde_json::json!({"kind":"refused"})
+        );
+    }
+    assert!(
+        source
+            .read_page(
+                SourcePageRequest {
+                    target: target.clone(),
+                    selector: SourcePageSelector::Newest,
+                    item_limit: 20,
+                    max_bytes: 65536
+                },
+                CancellationToken::new()
+            )
+            .await
+            .is_err()
+    );
+    let request=serde_json::from_value(serde_json::json!({"requestId":"01938a3e-7c2d-7a11-8b22-334455667742","action":{"kind":"compactSession"}})).unwrap();
+    assert!(matches!(
+        source.drive(DrivingCall::Submit { target, request }).await,
+        Err(SessionSourceError::Denied)
+    ));
+}

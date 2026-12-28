@@ -150,6 +150,12 @@ pub(super) fn install(
         if ui.dialogs.is_open() {
             return;
         }
+        if key.matches("@")
+            && let Route::Session { id } = &*ui.route()
+            && let Some(message) = sender.send_block(id.as_str())
+        {
+            ui.toasts.error(message);
+        }
         if key.matches("escape") && handle.state().end_prompt_wait(None) {
             if draft(&ui).is_some_and(|text| text.contains("[Image ") || text.contains("[PDF "))
                 || sender.file_line().is_some()
@@ -266,7 +272,7 @@ fn replace_pdf_chips(
 
 // The host removes local paths when it builds the server request. For a
 // single refused PDF on this Mac, insert text before a chip is created.
-pub(super) fn paste_pdf(
+pub(super) fn paste_attachment(
     source: &SwitchboardTransport,
     host: &dyn opencode_plugin::abi::Host,
     text: &str,
@@ -276,11 +282,30 @@ pub(super) fn paste_pdf(
     let opencode_plugin::abi::Route::Session { id } = host.route() else {
         return Handled::Pass;
     };
+    let path = attach::normalize_pasted_filepath(text.trim(), cfg!(windows));
+    let path = std::path::Path::new(&path);
+    if let Some(message) = source.send_block(&id) {
+        if text.starts_with("data:image/")
+            || text.starts_with("data:application/pdf;")
+            || (path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "gif" | "webp" | "pdf"
+                    )
+                })
+                && path.is_file())
+        {
+            host.toast(Toast::new(Variant::Info, message));
+            return Handled::Consume;
+        }
+        return Handled::Pass;
+    }
     let Some(refusal) = source.pdf_refusal(&id) else {
         return Handled::Pass;
     };
-    let path = attach::normalize_pasted_filepath(text.trim(), cfg!(windows));
-    let path = std::path::Path::new(&path);
     if !path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))

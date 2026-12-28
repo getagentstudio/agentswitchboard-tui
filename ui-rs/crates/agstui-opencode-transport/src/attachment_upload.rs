@@ -331,6 +331,9 @@ impl SwitchboardTransport {
             {
                 return Err(denied(words::DISCONNECTED));
             }
+            if let Some(reason) = screen.selection.send_block(&target) {
+                return Err(denied(reason));
+            }
             let local = pending.iter().any(|f| f.media_type == "application/pdf")
                 && self.target_is_local(&screen, &target);
             let selection = &mut screen.selection;

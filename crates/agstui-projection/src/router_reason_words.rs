@@ -7,6 +7,7 @@ use switchboard_session_payloads::{
     session_client::{ActionReason, SettingReason},
 };
 
+pub const REQUEST_FAILED: &str = "The request could not be completed. Try again.";
 pub const UNKNOWN_OUTCOME: &str =
     "It may have been sent. Look at the session before you send it again.";
 pub const RESTART_GATEWAY: &str = "Restart Switchboard on this Mac to use this.";
@@ -17,6 +18,7 @@ pub const TOO_MANY_FILES: &str = "A prompt takes up to 32 files.";
 pub const START_UNKNOWN: &str = "The session may have been started. Press Enter to ask again.";
 pub const CODEX_DISCONNECTED: &str =
     "The Router isn't connected to Codex yet. Open this chat in Codex.";
+pub const CODEX_START_NOTE: &str = "Codex: start it in Codex for now";
 pub const CODEX_START: &str = "Codex sessions can't be started from here yet.";
 
 pub fn command(reason: CommandRefusalCode) -> &'static str {

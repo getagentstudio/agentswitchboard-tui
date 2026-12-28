@@ -27,7 +27,8 @@ fn approvals_visible(
     {
         return Err(refusal(403, "revoked"));
     }
-    Ok(!state.archived.contains(target)
+    Ok(state.selection.send_block(target).is_none()
+        && !state.archived.contains(target)
         && state
             .attachment
             .as_ref()

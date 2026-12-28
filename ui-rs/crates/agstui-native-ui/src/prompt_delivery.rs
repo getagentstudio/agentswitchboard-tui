@@ -96,17 +96,42 @@ pub(super) fn block_disconnected(
     source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
 ) -> [Disposer; 2] {
     let window = ui.weak();
+    let notices = source.clone();
     let disconnected = move || {
         window.upgrade().is_some_and(|ui| {
             matches!(&*ui.route(), opencode_tui::Route::Session {id} if source.send_block(id.as_str()).is_some())
         })
     };
     // The host builds the palette after it moves focus to the dialog.
-    let commands = Layer::new()
+    let mut commands = Layer::new()
         .priority(7)
         .enabled(Condition::when(disconnected.clone()))
         .command(Command::new("prompt.submit", |_| true))
         .command(Command::new("prompt.queue", |_| true));
+    for name in [
+        "session.compact",
+        "session.fork",
+        "switchboard.fork",
+        "switchboard.approvals",
+    ] {
+        let window = ui.weak();
+        let source = notices.clone();
+        let action = Command::new(name, move |_| {
+            let Some(ui) = window.upgrade() else {
+                return false;
+            };
+            let opencode_tui::Route::Session { id } = &*ui.route() else {
+                return false;
+            };
+            let Some(message) = source.send_block(id.as_str()) else {
+                return false;
+            };
+            ui.dialogs.clear();
+            ui.toasts.error(message);
+            true
+        });
+        commands = commands.command(crate::host_commands::replace(ui, action));
+    }
     let editor = ui.weak();
     let enter = Layer::new()
         .priority(7)

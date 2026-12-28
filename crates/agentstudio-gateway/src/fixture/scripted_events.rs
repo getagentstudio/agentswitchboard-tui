@@ -41,6 +41,12 @@ impl FixtureSessionSource {
                     .ok_or(SessionSourceError::Unavailable)?;
                 self.approvals_changed(&fixture_target())?;
             }
+            Some("disconnectFollow") => {
+                self.live
+                    .send(super::FixtureUpdate::LinkLost)
+                    .map_err(|_| SessionSourceError::Unavailable)?;
+                eprintln!("fixture-published follow lost");
+            }
             Some("finishPrompt") => self.finish_scripted_prompt()?,
             Some("turnChanged" | "approvalsChanged") => {
                 let payload =

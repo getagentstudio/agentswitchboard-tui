@@ -76,3 +76,107 @@ async fn composer_waits_for_a_listing_in_progress() {
     drop(navigation);
     assert_eq!(info.await.unwrap().id.as_str(), "ses_demo");
 }
+
+#[tokio::test]
+async fn listed_codex_without_a_log_refuses_locally_and_recovers_on_real_choices() {
+    use crate::{
+        opencode_transport::tests::{get, send, setup_with_backend},
+        route_backend::Backend,
+    };
+    use agentstudio_gateway_contract::session_commands_ext_wire::client::AgentProgram;
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+    let reason = agstui_projection::router_reason_words::CODEX_DISCONNECTED;
+    for ending in ["refused", "offline", "unavailable"] {
+        let (t, b) = setup_with_backend(Backend {
+            capability_ending: Some(ending),
+            ..Default::default()
+        });
+        assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
+        let target = t.lock().focused.clone().unwrap();
+        for _ in 0..2 {
+            let page = get(&t, "session/ses_demo/message").await;
+            assert_eq!(page["data"][0]["description"], reason);
+        }
+        assert_eq!(t.lost_at_ms(), None);
+        assert_eq!(t.send_block("ses_demo"), Some(reason));
+        assert_eq!(t.catalog_notice().as_deref(), Some(reason));
+        assert!(t.attached.borrow().is_none());
+        let _ = get(&t, "permission/request").await;
+        let _ = get(&t, "fs/find?query=demo").await;
+        for (verb, input) in [
+            ("compact", json!({})),
+            ("fork", json!({})),
+            ("agent", json!({"agent":"Codex"})),
+            (
+                "model",
+                json!({"model":{"id":"default","providerID":"codex"}}),
+            ),
+            ("prompt", json!({"text":"draft"})),
+        ] {
+            let response = send(&t, &format!("session/ses_demo/{verb}"), Some(input)).await;
+            let body: serde_json::Value =
+                serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(body["message"], reason, "{verb} {body}");
+        }
+        assert_eq!(b.page_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(b.approval_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(b.catalog_reads.load(Ordering::SeqCst), 1);
+        assert!(b.commands.lock().unwrap().is_empty());
+        assert!(b.tools.lock().unwrap().is_empty());
+        let mut caps = crate::session_settings::tests::driver().catalog.unwrap();
+        caps.agent_program = AgentProgram::Codex;
+        if ending == "offline" {
+            caps.state=agentstudio_gateway_contract::session_commands_ext_wire::client::AgentLoadState::NotLoaded;
+        }
+        *b.catalog_override.lock().unwrap() = Some(caps);
+        if ending == "offline" {
+            assert!(t.open_session("ses_demo").await);
+        } else {
+            t.refresh_picker(Some(target)).await;
+        }
+        assert_eq!(t.send_block("ses_demo"), None);
+        assert_eq!(get(&t, "session/ses_demo/message").await["data"], json!([]));
+        assert_eq!(b.page_calls.load(Ordering::SeqCst), 1);
+        assert!(t.attached.borrow().is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_real_outage_is_never_the_missing_codex_log_notice() {
+    use std::sync::atomic::Ordering;
+    let endpoint =
+        json!({"serviceId":"00000000-0000-0000-0000-000000000001","endpointId":"codex-local"});
+    let directory = json!({
+        "sessions":[{"machineId":"test","title":"demo","sessionId":"ses_demo","endpoint":endpoint}],
+        "machines":[{"machineId":"test","endpoints":[endpoint],"thisMac":false,"reachable":false}]
+    });
+    let (t, backend) = setup_with_backend(Backend {
+        capability_ending: Some("unavailable"),
+        directory: Some(serde_json::from_value(directory).unwrap()),
+        ..Default::default()
+    });
+    backend.page_unavailable.store(true, Ordering::SeqCst);
+    assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
+    let page = get(&t, "session/ses_demo/message").await;
+    assert_eq!(t.send_block("ses_demo"), None);
+    assert_eq!(page["data"][0]["description"], crate::READ_FAILED);
+    assert!(t.lost_at_ms().is_some());
+    assert_eq!(
+        t.prompt_loss_reason(Some("ses_demo")).as_deref(),
+        Some(crate::DISCONNECTED)
+    );
+
+    let (t, _) = setup_with_backend(Backend {
+        capability_ending: Some("refused"),
+        ..Default::default()
+    });
+    assert!(t.refresh_sessions().await && t.open_session("ses_demo").await);
+    assert!(t.send_block("ses_demo").is_some());
+    t.relay_closed();
+    assert_eq!(t.send_block("ses_demo"), None);
+    assert_eq!(
+        t.prompt_loss_reason(Some("ses_demo")).as_deref(),
+        Some(crate::DISCONNECTED)
+    );
+}

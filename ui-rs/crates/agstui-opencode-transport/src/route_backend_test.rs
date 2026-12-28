@@ -36,6 +36,7 @@ pub struct Backend {
     pub newest_order: AtomicUsize,
     pub expire_pin: AtomicBool,
     pub page_unavailable: AtomicBool,
+    pub capability_ending: Option<&'static str>,
     pub page_calls: AtomicUsize,
     pub first_approval_release: Option<tokio::sync::Notify>,
     pub approval_calls: AtomicUsize,
@@ -360,6 +361,11 @@ impl GatewayBackendPort for Backend {
     ) -> BoxFuture<'_, Result<agstui_driving_core::CapabilitiesResult, BackendError>> {
         Box::pin(async move {
             self.catalog_reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(reason) = self.capability_ending
+                && self.catalog_override.lock().unwrap().is_none()
+            {
+                return Ok(Err(reason.into()));
+            }
             self.catalog_override
                 .lock()
                 .unwrap()

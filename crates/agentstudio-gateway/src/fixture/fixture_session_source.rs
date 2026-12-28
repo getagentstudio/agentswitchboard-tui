@@ -80,6 +80,7 @@ enum FixtureUpdate {
         record: OrderedRecord,
     },
     EpochReset,
+    LinkLost,
 }
 
 impl Default for FixtureSessionSource {
@@ -106,6 +107,14 @@ impl Default for FixtureSessionSource {
 }
 
 impl FixtureSessionSource {
+    pub fn listed_target(&self) -> SessionRef {
+        let mut target = fixture_target();
+        if self.client_scenario == super::fixture_script::ClientScenario::CodexNoLog {
+            target.endpoint.endpoint_id = "codex-local".into();
+        }
+        target
+    }
+
     pub fn recorded_turns() -> Result<Self, SessionSourceError> {
         Ok(Self::parse_fixture_file(RECORDED_TURNS_JSON)?.0)
     }
@@ -412,6 +421,7 @@ impl SessionSource for FixtureSessionSource {
                             }
                             SessionObservation::Live { cursor: next, record }
                         }
+                        Ok(FixtureUpdate::LinkLost) => SessionObservation::Ended(EndReason::Lost),
                         Ok(FixtureUpdate::EpochReset) => SessionObservation::Gap { cursor, reason: GapReason::Epoch },
                         Err(broadcast::error::RecvError::Lagged(_)) => SessionObservation::Gap { cursor, reason: GapReason::Lag },
                         Err(broadcast::error::RecvError::Closed) => SessionObservation::Ended(EndReason::Closed),

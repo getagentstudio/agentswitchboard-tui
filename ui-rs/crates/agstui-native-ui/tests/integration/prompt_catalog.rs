@@ -50,6 +50,9 @@ impl relay_server::Script for Scenario {
     }
     fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
         match name {
+            "session_list" if matches!(self.catalog, Catalog::Refused) && !self.created => Some(
+                json!({"sessions":[{"sessionId":relay_server::SESSION,"machineId":"desktop","title":"Native test","workspaceId":WORKSPACE,"endpoint":{"endpointId":"claude-local","serviceId":"00000000-0000-0000-0000-000000000001"}}]}),
+            ),
             "session_list" if self.created => Some(
                 json!({"sessions":[{"sessionId":"ses_child","machineId":"desktop","title":"Created session","workspaceId":WORKSPACE,"endpoint":endpoint()}]}),
             ),
@@ -283,8 +286,8 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
                         Catalog::Older
                         | Catalog::LegacyFiles
                         | Catalog::Late
-                        | Catalog::Malformed
-                        | Catalog::Refused => "Codex · The agent's own choice",
+                        | Catalog::Malformed => "Codex · The agent's own choice",
+                        Catalog::Refused => "Claude · The agent's own choice",
                         Catalog::Codex => "Codex · Auto",
                         _ => "Claude · Code",
                     };

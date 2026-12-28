@@ -41,12 +41,22 @@ fn setup(setup: &mut Setup<'_>) -> Result<(), String> {
     approval_notices::register(setup, handle.clone());
     search_dialog_surface::register(setup, handle.clone());
     driving_status_surface::register(setup, handle.clone());
+    let approvals = handle.clone();
     setup.layer(
         dialog_layout::layer(LayerScope::Global, &["f6", "f7", "f8", "ctrl+f", "/"]),
-        |host, event| {
+        move |host, event| {
             let name = match dialog_layout::key_name(event) {
                 Some("f6") => session_picker_surface::NAME,
-                Some("f7") => approval_dialog_surface::NAME,
+                Some("f7") => {
+                    if let Some(message) = approvals.state().snapshot().send_block {
+                        host.toast(opencode_plugin_abi::Toast::new(
+                            opencode_plugin_abi::Variant::Info,
+                            message,
+                        ));
+                        return Handled::Consume;
+                    }
+                    approval_dialog_surface::NAME
+                }
                 Some("f8") => {
                     host.dispatch(side_chat_panel_surface::COMMAND, None);
                     return Handled::Consume;

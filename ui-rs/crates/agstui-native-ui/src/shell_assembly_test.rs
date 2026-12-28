@@ -242,7 +242,13 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
         return tab_json(rpc, reply);
     }
     let result = match name {
-        "session_capabilities" => json!({"kind":"unavailable","reason":"storeUnavailable"}),
+        "session_capabilities" => json!({
+            "agentProgram":"codex", "state":"loaded","current":{},
+            "models":[], "modes":[], "skills":[], "commands":[],
+            "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
+            "can":{"changeSettings":{"no":"noCatalogue"},"attach":{"no":"agentCannot"},
+                   "findFiles":{"no":"agentCannot"},"fork":{"yes":true},"compact":{"yes":true}}
+        }),
         "session_list" => {
             let sessions = [FIRST,SECOND].map(|id|json!({
                 "sessionId": id,"machineId":"desktop","title":id,

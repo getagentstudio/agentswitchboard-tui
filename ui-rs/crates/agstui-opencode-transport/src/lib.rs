@@ -62,6 +62,7 @@ mod route_backend;
 mod scripted_pages;
 
 pub use agstui_projection::router_reason_words::DISCONNECTED;
+pub use agstui_projection::router_reason_words::REQUEST_FAILED;
 pub use attachment_upload::{PdfRefusal, UPLOAD_CANCELLED};
 pub use client_catalog::READ_FAILED;
 pub use client_selection::HomeTarget;

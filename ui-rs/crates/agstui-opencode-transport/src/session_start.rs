@@ -74,6 +74,11 @@ impl SwitchboardTransport {
         if !self.focus_with_navigation(id, navigation).await {
             return false;
         }
+        // A deliberate reopen can discover that Codex has connected since
+        // the previous probe. Blocked actions never start probes themselves.
+        if self.send_block(id).is_some() {
+            self.lock().selection.codex_probe = Default::default();
+        }
         self.complete_navigation(id);
         true
     }

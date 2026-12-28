@@ -311,6 +311,9 @@ impl SwitchboardTransport {
             .focused
             .as_ref()
             .filter(|target| target.session_id == id)?;
+        if screen.relay_lost.is_some() {
+            return None;
+        }
         screen.selection.send_block(target)
     }
 
@@ -320,6 +323,7 @@ impl SwitchboardTransport {
             .catalog_notice
             .as_ref()
             .map(|notice| match notice {
+                CatalogNotice::CodexDisconnected => words::CODEX_DISCONNECTED.into(),
                 CatalogNotice::OlderRouter(text) | CatalogNotice::ChoicesUnavailable(text) => {
                     text.clone()
                 }
@@ -347,6 +351,7 @@ impl SwitchboardTransport {
     }
     pub(crate) async fn refresh_choices(&self, target: SessionRef, notify: bool) {
         use agentstudio_gateway_contract::session_commands_ext_wire::SessionCapabilitiesArguments;
+        let revision = self.lock().focus_revision.clone();
         let label = self.session_mac(&target);
         let arguments = SessionCapabilitiesArguments {
             target: target.clone(),
@@ -359,9 +364,12 @@ impl SwitchboardTransport {
         .await;
 
         let mut screen = self.lock();
-        if screen.focused.as_ref() != Some(&target) {
+        if !std::sync::Arc::ptr_eq(&revision, &screen.focus_revision)
+            || screen.focused.as_ref() != Some(&target)
+        {
             return;
         }
+        let codex = screen.relay_lost.is_none() && screen.selection.reachable_codex(&target);
         let capabilities = match reply {
             Ok(Ok(capabilities)) => capabilities,
             other => {
@@ -372,21 +380,33 @@ impl SwitchboardTransport {
                     Ok(Err(reason)) if reason == "olderRouter" => {
                         CatalogNotice::OlderRouter(words::older(&label))
                     }
+                    Ok(Err(reason))
+                        if codex
+                            && screen.selection.current.as_ref().is_none_or(|(_, caps)| {
+                                crate::client_selection::codex_disconnected(caps)
+                            })
+                            && matches!(reason.as_str(), "refused" | "offline" | "unavailable") =>
+                    {
+                        screen.selection.current = None;
+                        CatalogNotice::CodexDisconnected
+                    }
                     Ok(Err(reason)) if reason == "refused" => CatalogNotice::ChoicesUnavailable(
                         words::action(client::ActionReason::NotOwner, ""),
                     ),
                     _ => CatalogNotice::ChoicesUnavailable(READ_FAILED.to_owned()),
                 };
                 screen.selection.catalog_notice = Some(message);
+                if screen.selection.send_block(&target).is_some() {
+                    self.attached.send_replace(None);
+                }
                 // A failed read publishes no new choices. Keep the current lists.
                 return;
             }
         };
         screen.selection.catalog_notice =
-            if crate::client_selection::codex_disconnected(&capabilities) {
-                Some(CatalogNotice::ChoicesUnavailable(
-                    words::CODEX_DISCONNECTED.into(),
-                ))
+            if codex && crate::client_selection::codex_disconnected(&capabilities) {
+                self.attached.send_replace(None);
+                Some(CatalogNotice::CodexDisconnected)
             } else if capabilities.models.is_empty() && capabilities.modes.is_empty() {
                 Some(CatalogNotice::ChoicesUnavailable(words::action(
                     client::ActionReason::NoCatalogue,
@@ -529,7 +549,9 @@ impl SwitchboardTransport {
         drop(state);
         self.notify_change();
         for agent in &options.agents {
-            lists.add_home(agent.agent_program, &agent.modes, &agent.models);
+            if agent.agent_program != client::AgentProgram::Codex {
+                lists.add_home(agent.agent_program, &agent.modes, &agent.models);
+            }
         }
         lists.response(path, directory)
     }

@@ -270,6 +270,10 @@ impl FixtureWorkspaceExt {
         if self.source.client_scenario == ClientScenario::Legacy {
             return Ok(json!({"kind":"olderRouter"}));
         }
+        if self.source.client_scenario == ClientScenario::CodexNoLog && tool.target().is_some() {
+            eprintln!("fixture-no-log client tool");
+            return Ok(json!({"kind":"refused"}));
+        }
         let reply = match tool {
             T::SessionCapabilities { target } => {
                 let mut caps = self.catalog(&target)?;
@@ -511,7 +515,7 @@ impl FixtureWorkspaceExt {
             machine_id: MACHINE.into(),
             session_id: id.into(),
             title: title.into(),
-            endpoint: Some(fixture_target().endpoint),
+            endpoint: Some(self.source.listed_target().endpoint),
             workspace_id,
         };
         let mut sessions = if self.source.client_scenario == ClientScenario::EmptyMachine {
@@ -569,7 +573,7 @@ impl FixtureWorkspaceExt {
             machines: Some(vec![ListedMachine {
                 machine_id: MACHINE.into(),
                 label: None,
-                endpoints: vec![fixture_target().endpoint],
+                endpoints: vec![self.source.listed_target().endpoint],
                 this_mac: false,
                 reachable: true,
             }]),
