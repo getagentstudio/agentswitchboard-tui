@@ -93,7 +93,10 @@ impl SwitchboardTransport {
                 .as_ref()
                 .is_some_and(|t| t.session_id == screen.selection.resolve(id))
             {
-                screen.selection.restore_selection = screen.focused.clone();
+                screen.selection.restore_selection = screen
+                    .focused
+                    .clone()
+                    .map(crate::mode_change::SelectionRecovery::Refusal);
                 screen.selection.effort = Default::default();
                 screen.selection.model = Default::default();
             }
@@ -113,7 +116,7 @@ impl SwitchboardTransport {
             screen
                 .selection
                 .restore_selection
-                .take_if(|target| target.session_id == real);
+                .take_if(|selection| selection.target().session_id == real);
             if let Some(reason) = screen
                 .focused
                 .as_ref()
@@ -207,7 +210,7 @@ impl SwitchboardTransport {
             (target, caps, mode, model, effort)
         };
         let (_, name) = program(caps.agent_program);
-        if self.lock().archived.contains(&target) {
+        if self.lock().is_archived(&target) {
             return Err(denied(words::ARCHIVED));
         }
         if let ActionAvailability::No(reason) = caps.can.change_settings
@@ -239,7 +242,8 @@ impl SwitchboardTransport {
                 };
                 let mut screen = self.lock();
                 screen.selection.previous_mode = Some((target.clone(), previous));
-                screen.selection.restore_selection = Some(target);
+                screen.selection.restore_selection =
+                    Some(crate::mode_change::SelectionRecovery::Escape(target));
                 drop(screen);
                 self.notify_change();
                 return Ok(unchanged());

@@ -1,4 +1,4 @@
-use super::{Arc, Attachment, DrivingCore, HashMap, SessionExecution, SessionRef};
+use super::{Arc, Attachment, DrivingCore, HashMap, SessionRef};
 use std::collections::{HashSet, VecDeque};
 
 use agentstudio_gateway_contract::session_command_wire::SessionCommandStatusArguments as Status;
@@ -10,7 +10,6 @@ pub(crate) struct TabActivity {
     pub front: Option<String>,
     pub local: Vec<SessionRef>,
     pub marks: HashMap<SessionRef, TabMark>,
-    pub left_running: std::collections::HashSet<SessionRef>,
     pub next: usize,
     pub revision: Arc<()>,
     pub unsupported: bool,
@@ -51,15 +50,39 @@ pub(crate) struct Screen {
     pub generation: u64,
     pub focus_revision: Arc<()>,
     pub focused: Option<SessionRef>,
-    pub executions: HashMap<String, SessionExecution>,
-    pub names: crate::session_names::SessionNames,
+    pub detached_models:
+        HashMap<SessionRef, HashMap<String, Option<crate::answer_labels::StartingModel>>>,
+    pub chats: HashMap<SessionRef, agstui_projection::ChatState>,
     pub tabs: TabActivity,
     pub recovery: PromptRecovery,
     pub forks: HashMap<SessionRef, crate::fork_origin::ForkOrigin>,
     pub refresh_metadata: Option<SessionRef>,
-    pub reopen_requests: HashMap<SessionRef, String>,
-    pub closed: std::collections::HashSet<SessionRef>,
-    pub archived: std::collections::HashSet<SessionRef>,
     pub(crate) focus_sequence: u64,
     pub(crate) pending_focus: Option<(String, u64)>,
+}
+
+impl Screen {
+    pub fn known(&self, target: &SessionRef) -> Option<&str> {
+        self.chats.get(target)?.title.best()
+    }
+    pub fn is_closed(&self, target: &SessionRef) -> bool {
+        self.chats
+            .get(target)
+            .is_some_and(agstui_projection::ChatState::closed)
+    }
+    pub fn is_archived(&self, target: &SessionRef) -> bool {
+        self.chats
+            .get(target)
+            .is_some_and(agstui_projection::ChatState::archived)
+    }
+    pub fn reopen_request(&self, target: &SessionRef) -> Option<&str> {
+        self.chats.get(target)?.reopening()
+    }
+    pub fn change_availability(
+        &mut self,
+        target: &SessionRef,
+        event: agstui_projection::AvailabilityEvent,
+    ) -> bool {
+        self.chats.entry(target.clone()).or_default().change(event)
+    }
 }

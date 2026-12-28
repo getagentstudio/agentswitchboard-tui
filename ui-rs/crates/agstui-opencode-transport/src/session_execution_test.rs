@@ -443,3 +443,73 @@ async fn empty_and_recovered_choices_do_not_announce_a_switch() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_second_turn_does_not_report_the_old_turn_outcome_as_its_own() {
+    let (t, _, feed, mut events) = attached().await;
+    feed.send(live(1, started("one"))).unwrap();
+    feed.send(live(2, ended("one", stopped(StopReason::Refusal))))
+        .unwrap();
+    assert_eq!(execution_frames(&mut events).len(), 2);
+    assert_eq!(info(&t).await["outcome"], "failed");
+    feed.send(live(3, started("two"))).unwrap();
+    assert_eq!(execution_frames(&mut events).len(), 1);
+    assert!(info(&t).await.get("outcome").is_none());
+}
+
+#[tokio::test]
+async fn an_empty_report_shows_the_last_known_mode_and_model_without_offering_stale_choices() {
+    let (t, _, _, mut events) = attached().await;
+    let target = t.lock().focused.clone().unwrap();
+    let full = crate::session_settings::tests::driver().catalog.unwrap();
+    let mut cold = full.clone();
+    cold.models.clear();
+    cold.modes.clear();
+    cold.current.mode = Some("default".into());
+    cold.current.model = Some("default".into());
+    t.install_choices(&mut t.lock(), &target, full.clone(), false);
+    t.install_choices(&mut t.lock(), &target, cold, false);
+    let notice = t.recovery_notice().unwrap_or_default();
+    assert!(
+        notice.contains("Last known") && notice.contains("Code") && notice.contains("A"),
+        "{notice}"
+    );
+    assert!(
+        t.lock()
+            .selection
+            .current
+            .as_ref()
+            .unwrap()
+            .1
+            .modes
+            .is_empty()
+    );
+    t.install_choices(&mut t.lock(), &target, full, false);
+    assert!(
+        !t.recovery_notice()
+            .unwrap_or_default()
+            .contains("Last known")
+    );
+    assert!(execution_frames(&mut events).is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_turn_has_a_reason_in_place_of_ready() {
+    let (t, _, feed, mut events) = attached().await;
+    feed.send(live(1, started("turn"))).unwrap();
+    feed.send(live(
+        2,
+        ended(
+            "turn",
+            TurnOutcome::Lost {
+                reason: TurnLostReason::ProviderTurnFailed,
+            },
+        ),
+    ))
+    .unwrap();
+    assert_eq!(execution_frames(&mut events).len(), 2);
+    assert_eq!(
+        t.recovery_notice().as_deref(),
+        Some("The provider reported the turn failed")
+    );
+}

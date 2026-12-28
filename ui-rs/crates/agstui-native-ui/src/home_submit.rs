@@ -246,6 +246,7 @@ pub(super) fn install(
             });
             if let Some(send) = cancelled
                 && send.wait.finish()
+                && !source.relay_is_closed()
                 && let Some(reason) = reason
                 && matches!(&*ui.route(), Route::Home)
                 && !ui.dialogs.is_open()

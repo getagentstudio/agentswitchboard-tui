@@ -133,7 +133,7 @@ impl SwitchboardTransport {
             .as_ref()
             .filter(|(active, _)| active == target)?;
         if bytes > caps.attachments.max_bytes
-            || screen.archived.contains(target)
+            || screen.is_archived(target)
             || !refused_by_type("application/pdf", caps)
         {
             return None;
@@ -296,7 +296,7 @@ impl SwitchboardTransport {
                 .clone()
                 .filter(|t| t.session_id == id)
                 .ok_or_else(|| denied(words::DISCONNECTED))?;
-            if screen.archived.contains(&target) {
+            if screen.is_archived(&target) {
                 return Err(denied(words::ARCHIVED));
             }
             if !screen.connection.live()

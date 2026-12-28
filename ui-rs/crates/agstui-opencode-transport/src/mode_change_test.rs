@@ -117,6 +117,12 @@ async fn escape_pins_previous_mode_to_the_submitted_prompt() {
         Some(json!({"text":"keep me"})),
     )
     .await;
+    assert!(
+        transport.sending_previous_mode("ses_demo"),
+        "the prompt reached the peer before the UI restored the mode"
+    );
+    assert!(transport.take_selection_refusal("ses_demo"));
+    assert!(!transport.sending_previous_mode("ses_demo"));
     let calls = backend.commands.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(

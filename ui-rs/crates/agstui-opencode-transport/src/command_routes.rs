@@ -167,7 +167,7 @@ impl SwitchboardTransport {
             if let Some(reason) = state.selection.send_block(target) {
                 return Err(crate::client_catalog::denied(reason));
             }
-            if state.archived.contains(target) {
+            if state.is_archived(target) {
                 return Err(refusal(409, words::ARCHIVED));
             }
             prompt.text = crate::skill_prompt::prompt_text(
@@ -225,7 +225,7 @@ impl SwitchboardTransport {
                     json!({"message":words::DISCONNECTED,"error":words::DISCONNECTED}),
                 ));
             }
-            if state.archived.contains(&target) {
+            if state.is_archived(&target) {
                 return Err(refusal(409, words::ARCHIVED));
             }
             if state

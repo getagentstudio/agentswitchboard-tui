@@ -52,7 +52,11 @@ fn setup_requires_a_scoped_binding_and_registers_controls() {
         "session.composer.top"
     );
     assert!(commands.contains(&"switchboard.waiting_prompts"));
-    let keys = registry.layers()[0]
+    let keys = registry
+        .layers()
+        .iter()
+        .find(|(layer, _)| layer.keys.iter().any(|b| b.key == "f8"))
+        .unwrap()
         .0
         .keys
         .iter()
@@ -98,8 +102,15 @@ fn f8_uses_the_displayed_loss_before_the_command_palette_wakes() {
     // The command was disabled at setup. A render can see loss before
     // the separate command-enable effect has reached the host.
     let key = serde_json::from_value(serde_json::json!({"type":"key","key":"f8"})).unwrap();
-    let press =
-        || (fixture.registry.layers()[0].1)(Registered::new("host", None).setup().host(), &key);
+    let press = || {
+        (fixture
+            .registry
+            .layers()
+            .iter()
+            .find(|(layer, _)| layer.keys.iter().any(|b| b.key == "f8"))
+            .unwrap()
+            .1)(Registered::new("host", None).setup().host(), &key)
+    };
     assert_eq!(press(), Handled::Consume);
     assert!(fixture.actions.try_recv().is_err());
     let mut chat = active();
@@ -116,4 +127,15 @@ fn f8_uses_the_displayed_loss_before_the_command_palette_wakes() {
     fixture.screen.lock().unwrap().active = Some(chat);
     assert_eq!(press(), Handled::Consume);
     assert!(fixture.actions.try_recv().is_err());
+}
+
+#[test]
+fn relay_loss_ends_the_wait_before_a_plugin_wake() {
+    let fixture = crate::fixture::Fixture::new(ScreenSnapshot::default());
+    let state = fixture.handle.state();
+    let ticket = state.show_prompt_wait(None, "Mac".into());
+    assert!(state.waiting_for_prompt(&ticket));
+    fixture.screen.lock().unwrap().closed_relay_at_ms = Some(1);
+    assert!(state.prompt_wait_line(None, 80).is_none());
+    assert!(!state.waiting_for_prompt(&ticket));
 }

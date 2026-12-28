@@ -28,8 +28,8 @@ impl SwitchboardTransport {
                 if !state.connection.live()
                     || !Arc::ptr_eq(&revision, &state.focus_revision)
                     || state.focused.as_ref() != Some(&target)
-                    || state.archived.contains(&target)
-                    || state.closed.contains(&target)
+                    || state.is_archived(&target)
+                    || state.is_closed(&target)
                 {
                     return;
                 }
@@ -173,6 +173,31 @@ impl SwitchboardTransport {
             .filter(|(session, _)| session == target)
             .map(|(_, caps)| caps);
         let changed = previous != Some(&capabilities);
+        let mode = capabilities
+            .current
+            .mode
+            .as_ref()
+            .and_then(|id| capabilities.modes.iter().find(|m| m.id == *id));
+        let model = capabilities
+            .current
+            .model
+            .as_ref()
+            .and_then(|id| capabilities.models.iter().find(|m| m.id == *id));
+        if let (Some(mode), Some(model)) = (mode, model) {
+            let label = agstui_projection::SanitizedText::sanitize(&format!(
+                "Last known · {} · {}",
+                mode.name, model.name
+            ));
+            screen
+                .selection
+                .last_known
+                .insert(target.clone(), label.as_str().to_owned());
+            screen.selection.stale_choices = None;
+        } else if capabilities.models.is_empty() && capabilities.modes.is_empty() {
+            screen.selection.stale_choices = Some(target.clone());
+        } else {
+            screen.selection.stale_choices = None;
+        }
         let (changed_mode, changed_model) = previous.map_or((false, false), |prior| {
             selection_changes(prior, &capabilities, local_change)
         });

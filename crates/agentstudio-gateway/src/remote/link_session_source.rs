@@ -121,6 +121,11 @@ impl SessionSource for LinkSessionSource {
         cancellation: CancellationToken,
     ) -> Result<ObservationStream, SessionSourceError> {
         use futures_util::StreamExt;
+        // A standalone source represents a single screen. Its next watch
+        // explicitly replaces its previous watch (R6).
+        let Some(open) = &self.2 else {
+            return self.0.observe(request, cancellation).await;
+        };
         if let Ok(permit) = self.1.clone().try_acquire_owned() {
             let stream = self.0.observe(request, cancellation).await?;
             return Ok(Box::pin(stream.map(move |event| {
@@ -128,7 +133,6 @@ impl SessionSource for LinkSessionSource {
                 event
             })));
         }
-        let open = self.2.as_ref().ok_or(SessionSourceError::Unavailable)?;
         let link = tokio::select! {
             biased;
             ()=cancellation.cancelled()=>return Err(SessionSourceError::Unavailable),

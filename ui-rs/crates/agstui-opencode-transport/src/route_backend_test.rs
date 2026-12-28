@@ -49,6 +49,7 @@ pub struct Backend {
     pub capability_ending: Option<&'static str>,
     pub page_calls: AtomicUsize,
     pub hold_page: AtomicBool,
+    pub router_run: Mutex<Option<String>>,
     pub fail_dial: AtomicBool,
     pub hold_dial: AtomicBool,
     pub first_approval_release: Option<tokio::sync::Notify>,
@@ -210,6 +211,9 @@ impl GatewayBackendPort for Backend {
                 "messages":[],"older":{"kind":"exhausted"},"newer":{"kind":"exhausted"},
                 "pinId":"test","asOf":{"kind":"savedHistory","historyId":"h","event":"0"}
             });
+            if let Some(run) = self.router_run.lock().unwrap().as_ref() {
+                page["asOf"] = json!({"kind":"inMemoryRun","routerRunId":run,"event":"0"});
+            }
             let newest = self.newest_order.load(Ordering::SeqCst);
             if newest > 0 {
                 use agentstudio_gateway_contract::session_read_wire::{

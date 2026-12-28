@@ -56,7 +56,7 @@ impl SwitchboardTransport {
         .map_err(|_| "The question couldn't be prepared.")?;
         let effect = {
             let mut state = self.lock();
-            if state.archived.contains(target)
+            if state.is_archived(target)
                 || state.connection.relay_closed()
                 || state
                     .attachment

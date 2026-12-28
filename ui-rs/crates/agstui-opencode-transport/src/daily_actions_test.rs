@@ -52,7 +52,7 @@ async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
         if kind == "reopenSession" {
             let mut state = t.lock();
             let target = state.focused.clone().unwrap();
-            state.closed.insert(target);
+            state.change_availability(&target, agstui_projection::AvailabilityEvent::Closed);
         }
         assert_eq!(
             action(&t, method, path, body.clone()).await,
@@ -81,7 +81,7 @@ async fn daily_routes_require_matching_endings_and_decode_native_compaction() {
         if kind == "reopenSession" {
             let mut state = t.lock();
             let target = state.focused.clone().unwrap();
-            state.closed.insert(target);
+            state.change_availability(&target, agstui_projection::AvailabilityEvent::Closed);
         }
         let (status, unknown) = action(&t, method, path, body.clone()).await;
         assert_eq!(status, 409);
@@ -243,7 +243,8 @@ async fn reopening_needs_no_fresh_page_and_a_matching_ended_status_restarts_the_
     super::open(&t).await;
     let target = t.lock().focused.clone().unwrap();
     let generation = t.lock().generation;
-    t.lock().closed.insert(target.clone());
+    t.lock()
+        .change_availability(&target, agstui_projection::AvailabilityEvent::Closed);
     t.apply_event(generation, SessionObservation::Ended(EndReason::StartAgain))
         .unwrap();
     assert!(t.reopen_chat("ses_demo").await.is_err());

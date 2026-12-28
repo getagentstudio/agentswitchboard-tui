@@ -232,3 +232,31 @@ async fn joined_setting_hints_correct_the_running_answer_and_leave_past_turns_al
     );
     assert!(backend.tools.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_known_model_survives_detach_and_return_to_the_same_chat() {
+    let (transport, _) = setup_with_backend(driver());
+    open(&transport).await;
+    {
+        let mut screen = transport.lock();
+        let caps = screen.selection.current.as_ref().unwrap().1.clone();
+        screen
+            .attachment
+            .as_mut()
+            .unwrap()
+            .labels
+            .observe_start("remember", Some(&caps));
+    }
+    transport.detach();
+    open(&transport).await;
+    let screen = transport.lock();
+    let models = screen
+        .attachment
+        .as_ref()
+        .unwrap()
+        .labels
+        .models()
+        .map(|m| m.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(models, ["a"]);
+}

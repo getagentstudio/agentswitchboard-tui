@@ -23,7 +23,6 @@ impl SwitchboardTransport {
     pub(crate) fn remember_fork(&self, parent: &SessionRef, child: SessionRef) {
         let mut screen = self.lock();
         let name = screen
-            .names
             .known(parent)
             .map(str::to_owned)
             .or_else(|| {

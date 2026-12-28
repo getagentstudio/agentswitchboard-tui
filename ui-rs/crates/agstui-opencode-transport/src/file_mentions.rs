@@ -74,7 +74,7 @@ impl SwitchboardTransport {
                 &screen.selection.catalog_notice
             {
                 Some(message.clone())
-            } else if screen.archived.contains(&target) {
+            } else if screen.is_archived(&target) {
                 Some(words::ARCHIVED.into())
             } else {
                 caps.and_then(|c| match c.can.find_files {

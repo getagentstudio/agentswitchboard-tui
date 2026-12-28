@@ -66,9 +66,9 @@ fn rejection(cmd: &TrackedCommand) -> Option<String> {
 }
 
 fn can_poll(screen: &Screen, args: &Status) -> bool {
-    let reopening = screen.reopen_requests.get(&args.target) == Some(&args.command_id);
+    let reopening = screen.reopen_request(&args.target) == Some(args.command_id.as_str());
     !screen.connection.relay_closed()
-        && !screen.archived.contains(&args.target)
+        && !screen.is_archived(&args.target)
         && !screen.attachment.as_ref().is_some_and(|a| {
             a.target == args.target
                 && (a.projection.revoked() || (!reopening && !screen.connection.live()))
@@ -218,7 +218,7 @@ impl SwitchboardTransport {
         let target = state
             .focused
             .as_ref()
-            .filter(|t| t.session_id == id && !state.archived.contains(*t))?;
+            .filter(|t| t.session_id == id && !state.is_archived(t))?;
         if state
             .attachment
             .as_ref()

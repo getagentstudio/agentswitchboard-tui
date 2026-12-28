@@ -156,6 +156,18 @@ impl Drop for Wait<'_> {
     }
 }
 
+pub(crate) enum SelectionRecovery {
+    Escape(SessionRef),
+    Refusal(SessionRef),
+}
+impl SelectionRecovery {
+    pub fn target(&self) -> &SessionRef {
+        match self {
+            Self::Escape(target) | Self::Refusal(target) => target,
+        }
+    }
+}
+
 pub(crate) enum ChangeResult {
     Reply(SettingsChange),
     SendPrevious,
@@ -186,9 +198,9 @@ impl SwitchboardTransport {
     pub fn sending_previous_mode(&self, id: &str) -> bool {
         self.lock()
             .selection
-            .previous_mode
+            .restore_selection
             .as_ref()
-            .is_some_and(|(session, _)| session.session_id == id)
+            .is_some_and(|selection|matches!(selection,SelectionRecovery::Escape(target) if target.session_id==id))
     }
     pub fn take_selection_refusal(&self, id: &str) -> bool {
         let mut screen = self.lock();
@@ -196,7 +208,7 @@ impl SwitchboardTransport {
         screen
             .selection
             .restore_selection
-            .take_if(|t| Some(&*t) == target.as_ref() && t.session_id == id)
+            .take_if(|t| Some(t.target()) == target.as_ref() && t.target().session_id == id)
             .is_some()
     }
     pub fn mode_requires_approval(&self, label: &str) -> bool {

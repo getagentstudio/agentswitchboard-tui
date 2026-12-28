@@ -462,6 +462,16 @@ mod native_controls {
         gateway.finish_follow.notify_one();
         let ended = event(&mut events).await;
         assert_eq!(ended.tag(), "switchboard.observation.ended");
+        assert!(host.status(&registry, (48, 12)).contains("Reconnect"));
+        assert!(!host.command_enabled("switchboard.reconnect"));
+        let (_, palette) = registry
+            .layers()
+            .iter()
+            .find(|(layer, _)| layer.keys.iter().any(|b| b.key == "ctrl+p"))
+            .unwrap();
+        let key = serde_json::from_value(serde_json::json!({"type":"key","key":"ctrl+p"})).unwrap();
+        assert_eq!(palette(&host, &key), Handled::Pass);
+        assert!(host.command_enabled("switchboard.reconnect"));
         host.deliver(&registry, &ended);
         assert!(host.status(&registry, (48, 12)).contains("Reconnect"));
         host.command(&registry, "switchboard.reconnect");

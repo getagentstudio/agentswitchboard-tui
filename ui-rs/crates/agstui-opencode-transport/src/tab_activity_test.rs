@@ -303,10 +303,10 @@ async fn home_alias_resolves_before_tracking_a_departing_turn() {
     source.lock().selection.alias = Some(("alias".into(), target.clone()));
     source
         .lock()
-        .executions
-        .entry(target.session_id.clone())
+        .chats
+        .entry(target.clone())
         .or_default()
-        .start();
+        .start("one");
     let ids = ["alias".into(), "ses_1".into()];
     source.watch_tabs(&ids, Some("alias".into()));
     source.watch_tabs(&ids, Some("ses_1".into()));

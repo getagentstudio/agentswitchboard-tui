@@ -222,3 +222,62 @@ fn tools_follow_only_the_observed_turn_or_items_newer_than_its_start() {
     current.turn_id = Some("live".into());
     assert_eq!(lost.inactive_label(&current), Some("Status unknown"));
 }
+
+#[test]
+fn a_blank_answer_has_no_row_but_a_draft_keeps_its_words() {
+    let mut row = message(
+        1,
+        None,
+        ProjectedItem::AssistantMessage {
+            item_id: "a".into(),
+            text: text(""),
+        },
+    );
+    assert!(
+        message_row(&row, OPENED_MS).is_none(),
+        "blank assistant row"
+    );
+    row.items.push(ProjectedItem::AssistantThinking {
+        item_id: "draft".into(),
+        text: text("draft words"),
+    });
+    let draft = message_row(&row, OPENED_MS).unwrap();
+    assert_eq!(draft["content"][0]["type"], "text");
+    assert_eq!(draft["content"][0]["text"], "draft words");
+}
+
+#[test]
+fn live_and_reloaded_answer_report_the_same_start_end_and_model() {
+    let (source, _) = crate::opencode_transport::tests::setup();
+    let mut frames = source.events.subscribe();
+    let mut message = answer(1, Some((NOV_2023_MS, NOV_2023_MS + 30)));
+    message.turn_id = Some("turn".into());
+    let mut labels = crate::answer_labels::AnswerLabels::new("Claude");
+    let caps = crate::session_settings::tests::driver().catalog.unwrap();
+    labels.observe_start("turn", Some(&caps));
+    source.emit_message_change("ses_demo", &labels, &message, None, false, OPENED_MS);
+    let mut reload = labels.message_row(&message, OPENED_MS).unwrap();
+    labels.label(&mut reload, &message);
+    let mut compared = 0;
+    while let Ok(bytes) = frames.try_recv() {
+        let raw = std::str::from_utf8(&bytes)
+            .unwrap()
+            .trim()
+            .strip_prefix("data: ")
+            .unwrap();
+        let frame: Value = serde_json::from_str(raw).unwrap();
+        match frame["type"].as_str().unwrap() {
+            "session.step.started" => {
+                assert_eq!(frame["data"]["started"], reload["time"]["created"]);
+                assert_eq!(frame["data"]["model"], reload["model"]);
+                compared += 1;
+            }
+            "session.step.ended" => {
+                assert_eq!(frame["created"], reload["time"]["completed"]);
+                compared += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(compared, 2);
+}

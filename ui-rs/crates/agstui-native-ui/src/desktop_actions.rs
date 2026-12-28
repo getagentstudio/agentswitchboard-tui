@@ -53,33 +53,47 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
         SwitchboardPluginState::from_transport(
             transport,
             |transport| {
-                let mut screen = transport.read_chat(|core, projection, connection, revision| {
-                    let mut screen =
-                        ScreenSnapshot::from_filtered_core(core, transport.list_arguments(), None);
-                    if let Some(projection) = projection {
-                        screen.apply_projection(projection);
-                    }
-                    let connection = connection.local_time(|ms| {
-                        i64::try_from(ms)
-                            .ok()
-                            .and_then(|ms| opencode_util::time::Zone::Local.at(ms))
-                            .map_or(0, |civil| {
-                                u64::from(civil.hour * 60 + civil.minute) * 60_000
-                            })
+                let mut screen =
+                    transport.read_chat(|core, projection, connection, revision, chat| {
+                        let mut screen = ScreenSnapshot::from_filtered_core(
+                            core,
+                            transport.list_arguments(),
+                            None,
+                        );
+                        if let Some(projection) = projection {
+                            screen.apply_projection(projection);
+                        }
+                        let connection = connection.local_time(|ms| {
+                            i64::try_from(ms)
+                                .ok()
+                                .and_then(|ms| opencode_util::time::Zone::Local.at(ms))
+                                .map_or(0, |civil| {
+                                    u64::from(civil.hour * 60 + civil.minute) * 60_000
+                                })
+                        });
+                        if connection.relay_closed() {
+                            screen.closed_relay_at_ms = connection.since();
+                        }
+                        if let Some(active) = screen.active.as_mut() {
+                            active.connection = connection;
+                            active.live_revision = revision;
+                            if let Some(chat) = chat {
+                                active.closed = chat.closed();
+                                active.archived = chat.archived();
+                                if let Some(turn) = active.running_turn_id.as_deref()
+                                    && chat.running_turn_id() != Some(turn)
+                                {
+                                    active.running_turn_id = None;
+                                }
+                            }
+                        }
+                        screen
                     });
-                    if connection.relay_closed() {
-                        screen.closed_relay_at_ms = connection.since();
-                    }
-                    if let Some(active) = screen.active.as_mut() {
-                        active.connection = connection;
-                        active.live_revision = revision;
-                    }
-                    screen
-                });
                 screen.set_background(transport.background_marks());
                 screen.fork_parent = transport.fork_parent();
                 screen.file_line = transport.file_line();
                 screen.mode_wait = transport.mode_wait_line();
+                screen.recovery_notice = transport.recovery_notice();
                 screen.workspace_name = screen
                     .filters
                     .workspace_id
@@ -93,8 +107,6 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                 if let Some(active) = screen.active.as_mut() {
                     screen.send_block = transport.send_block(&active.target.session_id);
                     active.catalog_notice = transport.catalog_notice();
-                    active.closed = transport.chat_closed(&active.target.session_id);
-                    active.archived = transport.chat_archived(&active.target);
                     active.approvals_slow = transport.approvals_slow();
                 }
                 screen

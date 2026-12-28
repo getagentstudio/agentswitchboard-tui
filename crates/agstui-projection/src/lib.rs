@@ -1,4 +1,8 @@
 //! Portable, bounded transcript projection for one gateway attachment.
+mod chat_title;
+pub use chat_title::{ChatTitle, NameSource, title_line};
+mod chat_state;
+pub use chat_state::{Availability, AvailabilityEvent, ChatState, ChatTurn, ExecutionOutcome};
 mod item_decoder;
 mod live_parts;
 mod pending_page;

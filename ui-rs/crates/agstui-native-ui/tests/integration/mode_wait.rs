@@ -86,6 +86,8 @@ fn exercise(escape: bool) {
         None,
         |tui| {
             let mut phase = 0;
+            let progress = Rc::new(Cell::new(phase));
+            let record = progress.clone();
             let weak = tui.weak();
             tui.app.on_headless_frame(move |cx, frame| {
                 let ui = weak.upgrade().unwrap();
@@ -131,6 +133,7 @@ fn exercise(escape: bool) {
                     _ => return,
                 };
                 phase += 1;
+                record.set(phase);
                 cx.app().defer(move |cx| {
                     for key in keys {
                         cx.app()
@@ -138,8 +141,12 @@ fn exercise(escape: bool) {
                     }
                 });
             });
-            let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| {
-                eprintln!("{}", cx.app().capture().unwrap().text());
+            let _watchdog = tui.app.set_timeout(Duration::from_secs(5), move |cx| {
+                eprintln!(
+                    "phase {}\n{}",
+                    progress.get(),
+                    cx.app().capture().unwrap().text()
+                );
                 cx.quit()
             });
         },

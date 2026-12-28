@@ -58,7 +58,7 @@ fn approvals_visible(
     }
     Ok(state.connection.live()
         && state.selection.send_block(target).is_none()
-        && !state.archived.contains(target)
+        && !state.is_archived(target)
         && state
             .attachment
             .as_ref()

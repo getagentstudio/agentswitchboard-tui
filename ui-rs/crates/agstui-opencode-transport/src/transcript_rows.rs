@@ -79,11 +79,31 @@ pub(crate) fn render_row(
             compact,
             completed: epoch_ms(completed),
         };
+        use adapter_api::generated::SessionMessageAssistantContentItem as Part;
+        let mut content = assistant_content(&message.items, time);
+        content.retain(|part| match part {
+            Part::Text(body) => !body.text.trim().is_empty(),
+            Part::Reasoning(body) => !body.text.trim().is_empty(),
+            Part::Tool(_) | Part::Unknown(_) => true,
+        });
+        if content.is_empty() {
+            return None;
+        }
+        if content
+            .iter()
+            .all(|part| matches!(part, Part::Reasoning(_)))
+        {
+            for part in &mut content {
+                if let Part::Reasoning(body) = part {
+                    *part = crate::plain_rows::text_part(std::mem::take(&mut body.text));
+                }
+            }
+        }
         return Some(json!({
             "id":message.stable_id, "type":"assistant", "agent":"Agent",
             "model":unreported_model(),
             "time":{"created":created,"completed":completed},
-            "content":assistant_content(&message.items, time)
+            "content":content
         }));
     }
     let mut user = false;

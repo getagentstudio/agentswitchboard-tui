@@ -54,6 +54,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "state-machine-core",
  "thiserror",
 ]
 
@@ -116,6 +117,7 @@ dependencies = [
  "agentstudio-gateway-contract",
  "serde",
  "serde_json",
+ "state-machine-core",
  "switchboard-session-calls",
  "switchboard-session-payloads",
  "thiserror",

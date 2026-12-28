@@ -302,7 +302,13 @@ fn named_call(call: &ProjectedToolCall, mut input: Fields) -> Call {
         .title
         .as_ref()
         .map_or("", |title| title.text.as_str().trim());
-    let mut drawn = if active {
+    let mut drawn = if active
+        || (!title.is_empty()
+            && !title.eq_ignore_ascii_case("tool")
+            && (name.is_empty()
+                || name.eq_ignore_ascii_case("tool")
+                || ToolKind::of_ignore_ascii_case(&name) != ToolKind::Other))
+    {
         // Streaming parts expose only their name. Keep the call generic even
         // when the source uses the name of an OpenCode built-in.
         let mut label = if name.eq_ignore_ascii_case("tool") {
@@ -311,6 +317,9 @@ fn named_call(call: &ProjectedToolCall, mut input: Fields) -> Call {
             name.clone()
         };
         if !title.is_empty() && title != label && !title.eq_ignore_ascii_case("tool") {
+            if title.starts_with(&format!("{label} ")) {
+                label.clear();
+            }
             if !label.is_empty() {
                 label.push_str(" · ");
             }

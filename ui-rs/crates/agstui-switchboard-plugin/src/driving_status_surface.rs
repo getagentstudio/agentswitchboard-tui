@@ -24,7 +24,7 @@ const COMMANDS: [(&str, &str); 5] = [
     (STOP, "Interrupt turn"),
     (CHECK, "Check status"),
     (RESTORE, "Restore composer"),
-    (LATEST, "Reload live tail"),
+    (LATEST, "Reload live tail · End"),
     (RECONNECT, "Reconnect (F8)"),
 ];
 
@@ -334,6 +334,25 @@ pub(crate) fn reconnect_from_key(host: &dyn Host, state: &SwitchboardPluginState
 pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     // Setup::slot accepts first-generation nodes. Keep its clickable actions
     // beside a keyed v2 claim for the changing command label.
+    let latest = handle.clone();
+    setup.layer(
+        crate::dialog_layout::layer(
+            opencode_plugin_abi::interact::LayerScope::Global,
+            &["end", "ctrl+l", "ctrl+p"],
+        ),
+        move |host, event| {
+            match crate::dialog_layout::key_name(event) {
+                Some("end" | "ctrl+l") => activate(host, latest.state(), LATEST),
+                Some("ctrl+p") => {
+                    // The loss can paint before its wake. The palette takes a
+                    // snapshot of enabled commands as it opens.
+                    update_commands(host, latest.state());
+                    Handled::Pass
+                }
+                _ => Handled::Pass,
+            }
+        },
+    );
     let status = handle.clone();
     let slot = Placement::append("session.composer.top");
     setup.surface(Surface::new(
@@ -358,8 +377,16 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     .with_id("switchboard.status")
                     .visible(false);
             };
+            if snapshot.file_line.is_some() {
+                return v2::Node::column(vec![])
+                    .with_id("switchboard.status")
+                    .visible(false);
+            }
             if let Some(line) = snapshot.mode_wait {
                 return status_line(line.into());
+            }
+            if let Some(line) = snapshot.recovery_notice {
+                return status_line(line);
             }
             // Refusals already reach the user through the route's notice.
             if active
@@ -374,15 +401,21 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             active
                 .commands
                 .retain(|c| !matches!(c.kind, CommandKind::SideChat | CommandKind::CloseSideChat));
-            // The cached tab keeps running until OpenCode has applied the new cut.
-            // Read the same store bit its interrupt footer reads during that handoff.
-            let running = active.running_turn_id.is_some()
-                || view
+            // Wait for the host to retire its previous tab's activity before
+            // advertising Ready. Only the projection can announce Running.
+            let running = active.running_turn_id.is_some();
+            if !running
+                && view
                     .read
                     .session(&active.target.session_id)
                     .is_some_and(|session| {
                         session.status == opencode_plugin_abi::SessionStatus::Running
-                    });
+                    })
+            {
+                return v2::Node::column(vec![])
+                    .with_id("switchboard.status")
+                    .visible(false);
+            }
             let Some(command) = active.commands.last() else {
                 if running {
                     return status_line("Running".into());
@@ -508,7 +541,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     setup.slot(Placement::append("home.footer"), move |read, _, _| {
         let screen = home.state().snapshot();
         if let Some(at) = screen.closed_relay_at_ms {
-            Render::Show(Node::column(loss_rows(at, true)))
+            let mut rows=loss_rows(at,true);
+            if read.composer().is_some_and(|composer|!composer.text.is_empty()){
+                rows.push(Node::text([Span::new(agstui_projection::router_reason_words::DISCONNECTED)]));
+            }
+            Render::Show(Node::column(rows))
         } else if let Some(line) = home.state().prompt_wait_line(None, read.info().size.0) {
             Render::Show(Node::text([Span::new(line).bold()]))
         } else if let Some(label) = screen.start_location {
