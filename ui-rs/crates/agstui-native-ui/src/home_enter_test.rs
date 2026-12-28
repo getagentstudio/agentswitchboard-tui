@@ -303,7 +303,7 @@ fn generated_program_changes_keep_the_shown_offer() {
             } else {
                 "antigravity"
             };
-            program_history(end, count, expected);
+            program_history(end, count, expected, false);
             reach.mark(expected);
         }
     })
@@ -312,7 +312,11 @@ fn generated_program_changes_keep_the_shown_offer() {
     reach.assert_all_reached();
 }
 
-fn program_history(turns: usize, count: usize, expected: &'static str) {
+#[test]
+fn program_cycle_across_first_folder() {
+    program_history(2, 1, "claude", true);
+}
+fn program_history(turns: usize, count: usize, expected: &'static str, remount: bool) {
     ENDINGS.take();
     shell_at(
         peer(Order::Programs(false)),
@@ -366,10 +370,24 @@ fn program_history(turns: usize, count: usize, expected: &'static str) {
                         && source.start_folder().is_some() =>
                     {
                         phase = 1;
+                        let transport = source.clone();
                         cx.app().defer(move |_| {
+                            if remount {
+                                let mut launch = opencode_tui::features::location::active(&ui);
+                                launch.directory =
+                                    agstui_opencode_transport::UNREPORTED_FOLDER.into();
+                                opencode_tui::features::location::navigate_home(
+                                    &ui,
+                                    Some(transport.record_home(launch)),
+                                );
+                            }
                             let mut model = ui.local.current().unwrap();
                             model.model_id = "opus".into();
                             ui.local.set(&model, false);
+                            if remount {
+                                assert_eq!(ui.local.current().unwrap().model_id, "opus");
+                                crate::shell_assembly::home_location(&ui, &transport);
+                            }
                         });
                     }
                     1 if screen.contains(if step % 2 == 0 { "Opus" } else { "Gemini" }) => {
@@ -405,7 +423,7 @@ fn program_history(turns: usize, count: usize, expected: &'static str) {
                         phase = 3;
                         assert_eq!(ui.local.current().unwrap().provider_id, expected);
                         cx.app().defer(move |cx| {
-                            if turns % 2 == 0 {
+                            if turns.is_multiple_of(2) {
                                 cx.app().dispatch(Event::Paste("go".into()));
                             } else {
                                 type_text(cx.app(), "go");

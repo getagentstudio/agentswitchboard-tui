@@ -369,6 +369,7 @@ fn exercise(case: Case) {
                     });
                 }
                 11 if case == Case::ReopenEdit
+                    && screen.contains("Not sent")
                     && !screen.contains("Enter opens it again.")
                     && observed.lock().unwrap().observations.len() >= 2 =>
                 {

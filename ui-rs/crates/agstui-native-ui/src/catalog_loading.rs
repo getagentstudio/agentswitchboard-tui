@@ -46,7 +46,9 @@ pub(super) fn home_pickers(
                     if let Some(reason) = next.catalog_notice() {
                         ui.toasts.error(reason);
                     } else if ui.local.agent().is_some() {
-                        ui.keymap.dispatch(name, None);
+                        if !ui.dialogs.is_open() {
+                            crate::host_commands::dispatch(&ui, name);
+                        }
                     } else {
                         ui.toasts.error(READ_FAILED);
                     }
@@ -77,7 +79,7 @@ pub(super) fn load(
     let mut layer = Layer::new().priority(6).enabled(Condition::when(move || {
         window
             .upgrade()
-            .is_some_and(|ui| Rc::ptr_eq(&current, &ui.route()))
+            .is_some_and(|ui| crate::host_commands::at_place(&ui, &current))
     }));
     for name in PICKERS {
         let pending = requested.clone();
@@ -96,7 +98,7 @@ pub(super) fn load(
     let gate = crate::prompt_delivery::bind(
         tui,
         5,
-        move |ui| Rc::ptr_eq(&active, &ui.route()),
+        move |ui| crate::host_commands::at_place(ui, &active),
         move |ui, delivery| {
             if let Route::Session { id } = &*ui.route()
                 && let Some(reason) = source.prompt_loss_reason(Some(id.as_str()))
@@ -108,6 +110,8 @@ pub(super) fn load(
                     delivery,
                     crate::prompt_wait::PromptWait::begin(ui, &source, &handle, area.text()),
                 )));
+            } else {
+                ui.toasts.error(READ_FAILED);
             }
             true
         },
@@ -121,7 +125,7 @@ pub(super) fn load(
         move |_, info| {
             let Some(tui) = window
                 .upgrade()
-                .filter(|ui| Rc::ptr_eq(&ui.route(), &route))
+                .filter(|ui| crate::host_commands::at_place(ui, &route))
             else {
                 return;
             };
@@ -154,9 +158,11 @@ pub(super) fn load(
                     if let Some(name) = requested.take()
                         && let Some(ui) = window
                             .upgrade()
-                            .filter(|ui| Rc::ptr_eq(&ui.route(), &route))
+                            .filter(|ui| crate::host_commands::at_place(ui, &route))
                     {
-                        ui.keymap.dispatch(name, None);
+                        if !ui.dialogs.is_open() {
+                            crate::host_commands::dispatch(&ui, name);
+                        }
                         return;
                     }
                     let Some((delivery, wait)) = draft.take() else {
@@ -164,18 +170,21 @@ pub(super) fn load(
                     };
                     let Some(ui) = window
                         .upgrade()
-                        .filter(|ui| Rc::ptr_eq(&ui.route(), &route))
+                        .filter(|ui| crate::host_commands::at_place(ui, &route))
                     else {
                         return;
                     };
-                    if !wait.finish()
-                        || !ui
-                            .textarea
-                            .borrow()
-                            .as_ref()
-                            .is_some_and(|area| area.text() == wait.text)
-                        || ui.dialogs.is_open()
+                    if !wait.finish() || ui.dialogs.is_open() {
+                        return;
+                    }
+                    if !ui
+                        .textarea
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|area| area.text() == wait.text)
                     {
+                        ui.toasts
+                            .error("Not sent. Check the draft and press Enter again.");
                         return;
                     }
                     if let Some(reason) = notices.prompt_loss_reason(Some(&target)) {

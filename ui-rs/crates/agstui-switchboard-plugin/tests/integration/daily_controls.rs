@@ -17,6 +17,89 @@ fn screen(session: &str) -> ScreenSnapshot {
 }
 
 #[test]
+fn stale_session_row_keeps_the_picker_and_explains_the_refusal() {
+    use agentstudio_gateway_contract::session_list_wire::ListedSession;
+    use agstui_driving_core::SessionListViewState;
+    const PICKER: &str = "switchboard.sessions";
+    let host = Desktop::default();
+    host.toasts.replace(Some(vec![]));
+    let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let current = generation.clone();
+    let handle = PluginHandle::new(SwitchboardPluginState::new(
+        move || ScreenSnapshot {
+            sessions: SessionListViewState::Loaded {
+                generation: current.load(std::sync::atomic::Ordering::Relaxed),
+                sessions: vec![ListedSession {
+                    session_id: "ses_one".into(),
+                    machine_id: "m".into(),
+                    title: "First".into(),
+                    session_state: None,
+                    registered_at_ms: None,
+                    machine_label: None,
+                    endpoint: None,
+                    workspace_id: None,
+                }],
+                partial: false,
+                workspace_filter_applied: None,
+            },
+            ..Default::default()
+        },
+        |_| panic!("a stale row must not open a chat"),
+    ));
+    let mut registry = Registered::new(plugin().id, None);
+    with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
+    host.open(&registry, "sessions", PICKER);
+    let view = host.render(&registry, PICKER, (120, 36));
+    assert!(super::plugin_host::view_text(&view).contains("First"));
+    generation.store(2, std::sync::atomic::Ordering::Relaxed);
+    host.key(&registry, PICKER, "enter");
+    registry
+        .commands()
+        .find(|(c, _)| c.name == "switchboard.open_row")
+        .unwrap()
+        .1(&host, Some("1:false:0"));
+    assert_eq!(host.opened.borrow().as_deref(), Some(PICKER));
+    let notices = host.toasts.take().unwrap();
+    assert_eq!(notices.len(), 2);
+    assert!(
+        notices
+            .iter()
+            .all(|notice| notice.message.contains("list changed"))
+    );
+    registry.dispose(Some(&host));
+}
+
+#[test]
+fn unreadable_queue_choice_explains_why_no_request_was_sent() {
+    use opencode_plugin_abi::Action;
+    let mut host = Desktop::default();
+    host.route = Route::Session {
+        id: "ses_one".into(),
+    };
+    host.fetches.replace(Some(vec![]));
+    host.toasts.replace(Some(vec![]));
+    let handle = PluginHandle::new(SwitchboardPluginState::new(
+        || {
+            let mut snapshot = screen("ses_one");
+            snapshot.active.as_mut().unwrap().unreadable_waiting = std::num::NonZeroU32::new(1);
+            snapshot
+        },
+        |_| panic!("unexpected action"),
+    ));
+    let mut registry = Registered::new(plugin().id, None);
+    with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
+    host.command(&registry, "switchboard.waiting_prompts");
+    let Action::Command { name, .. } = host.select.take().unwrap().action;
+    registry.commands().find(|(c, _)| c.name == name).unwrap().1(&host, Some(""));
+    assert!(host.fetches.borrow().as_ref().unwrap().is_empty());
+    assert_eq!(
+        host.toasts.borrow().as_ref().unwrap()[0].message,
+        "That queued prompt couldn't be read."
+    );
+    registry.dispose(Some(&host));
+}
+
+#[test]
 fn side_question_reserves_one_fork_until_delivery_finishes() {
     let mut host = Desktop::default();
     host.route = Route::Session {

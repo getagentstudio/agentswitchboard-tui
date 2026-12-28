@@ -36,7 +36,14 @@ fn project_choice_wide_tap_and_narrow_enter() {
     exercise(38, 60, "projects", false);
 }
 
+#[test]
+fn projects_survive_home_remount() {
+    exercise_with_remount(120, 60, "projects", false, true);
+}
 fn exercise(width: u16, count: usize, word: &'static str, tap: bool) {
+    exercise_with_remount(width, count, word, tap, false);
+}
+fn exercise_with_remount(width: u16, count: usize, word: &'static str, tap: bool, remount: bool) {
     let order = Order::Picker(1);
     crate::shell_schedule::one_worker!();
     let app = App::headless(opentui::app::HeadlessOptions {
@@ -194,6 +201,9 @@ fn exercise(width: u16, count: usize, word: &'static str, tap: bool) {
                             }
                             if text != "notebooks" {
                                 press("enter");
+                                if remount && text == word {
+                                    ui.navigate(Route::Home);
+                                }
                             }
                         }
                     }

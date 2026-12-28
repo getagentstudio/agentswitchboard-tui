@@ -3,7 +3,7 @@ use agentstudio_gateway_contract::session_contract::SessionRef;
 use agstui_opencode_transport::SwitchboardTransport;
 use agstui_switchboard_plugin::PluginHandle;
 use opencode_tui::{Route, Tui};
-use std::{rc::Rc, sync::Arc};
+use std::sync::Arc;
 
 use crate::composer_navigation::edit_epoch;
 
@@ -37,6 +37,12 @@ pub(super) fn send(
                 return;
             }
             SideQuestion::Made { child, notice } => {
+                if !transport.can_open_fork(&child) {
+                    ui.toasts.error(notice.unwrap_or_else(|| {
+                        "The side chat was created but couldn't be opened.".into()
+                    }));
+                    return;
+                }
                 if let Some(message) = notice {
                     ui.toasts.error(message);
                 }
@@ -44,9 +50,6 @@ pub(super) fn send(
             }
         };
         let same_parent = matches!(&*route,Route::Session{id} if id.as_str()==parent.session_id);
-        if !transport.can_open_fork(&child) {
-            return;
-        }
         let untouched = epoch.is_some()
             && edit_epoch(&ui) == epoch
             && ui
@@ -54,7 +57,11 @@ pub(super) fn send(
                 .borrow()
                 .as_ref()
                 .is_some_and(|area| area.text().is_empty());
-        if Rc::ptr_eq(&route, &ui.route()) && same_parent && untouched && !ui.dialogs.is_open() {
+        if crate::host_commands::at_place(&ui, &route)
+            && same_parent
+            && untouched
+            && !ui.dialogs.is_open()
+        {
             // Publish the route now. The normal route watcher owns the asynchronous focus.
             ui.show_session(child.session_id.into());
         } else {

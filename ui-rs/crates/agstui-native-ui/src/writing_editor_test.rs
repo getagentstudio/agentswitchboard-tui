@@ -193,6 +193,12 @@ fn exercise_editor(case: Scenario) {
                     }
                     assert_eq!(editor_state(&ui).unwrap().0, "current writing", "{case:?}");
                     if case != Scenario::Investigate {
+                        assert!(
+                            ui.toasts
+                                .current()
+                                .is_some_and(|toast| toast.message.contains("Clear the composer")),
+                            "{shown}"
+                        );
                         assert_eq!(ui.prompt.stash.list()[0]["prompt"]["text"], "older writing");
                     }
                     done.set(true);

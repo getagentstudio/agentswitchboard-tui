@@ -6,7 +6,7 @@ use crate::{
 use agstui_driving_core::SessionListViewState;
 use agstui_projection::SanitizedText;
 use opencode_plugin_abi::{
-    Click, Command, Setup,
+    Click, Command, Setup, Toast, Variant,
     interact::{Event, Handled, LayerScope},
     v2::{Node, Place, Surface},
 };
@@ -264,19 +264,26 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
     let clicked = picker.clone();
     let controls = handle.clone();
     setup.command(Command::new(OPEN_ROW), move |host, input| {
+        let stale = || {
+            host.toast(Toast::new(
+                Variant::Info,
+                "The session list changed. Choose again.",
+            ));
+            Handled::Consume
+        };
         let picker = clicked.borrow();
         let Some(generation) = picker.generation else {
-            return Handled::Pass;
+            return stale();
         };
         let prefix = format!("{generation}:{}:", picker.show_archived);
         let Some(index) = input
             .and_then(|s| s.strip_prefix(&prefix))
             .and_then(|s| s.parse().ok())
         else {
-            return Handled::Pass;
+            return stale();
         };
         let Some(action) = picker.selected(&controls.state().snapshot(), index) else {
-            return Handled::Pass;
+            return stale();
         };
         drop(picker);
         controls.state().send(action);
@@ -328,6 +335,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     if let Some(action) = action {
                         handle.state().send(action);
                         close(host, NAME);
+                    } else if !picker.borrow().painted.is_empty() {
+                        host.toast(Toast::new(
+                            Variant::Info,
+                            "The session list changed. Choose again.",
+                        ));
                     }
                 }
                 _ if picker.borrow_mut().cursor.navigate(key) => {}

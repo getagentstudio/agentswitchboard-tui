@@ -21,9 +21,10 @@ fn resume_enter(ui: &Tui, source: &SwitchboardTransport, waiting: &RefCell<Optio
     let Route::Session { id } = &*draft.route else {
         return;
     };
-    if !Rc::ptr_eq(&draft.route, &ui.route())
-        || ui.dialogs.is_open()
-        || crate::composer_navigation::edit_epoch(ui) != Some(draft.epoch)
+    if !crate::host_commands::at_place(ui, &draft.route) || ui.dialogs.is_open() {
+        return;
+    }
+    if crate::composer_navigation::edit_epoch(ui) != Some(draft.epoch)
         || !ui
             .textarea
             .borrow()
@@ -31,6 +32,8 @@ fn resume_enter(ui: &Tui, source: &SwitchboardTransport, waiting: &RefCell<Optio
             .is_some_and(|field| field.text() == draft.text)
         || source.chat_closed(id.as_str())
     {
+        ui.toasts
+            .error("Not sent. Check the chat and press Enter again.");
         return;
     }
     let connection = source.read_chat(|_, _, connection, _, _, accepted| {
@@ -45,7 +48,9 @@ fn resume_enter(ui: &Tui, source: &SwitchboardTransport, waiting: &RefCell<Optio
         Some(agstui_driving_core::ChatConnection::Live) => {
             crate::prompt_delivery::Delivery::Submit.replay(ui)
         }
-        _ => {}
+        _ => ui
+            .toasts
+            .error("Not sent. Check the connection and press Enter again."),
     }
 }
 
@@ -129,7 +134,10 @@ pub(super) fn bind(tui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
             async move { client.reopen_chat(&id).await },
             move |_, result| {
                 pending.set(false);
-                let Some(ui) = weak.upgrade().filter(|ui| Rc::ptr_eq(&route, &ui.route())) else {
+                let Some(ui) = weak
+                    .upgrade()
+                    .filter(|ui| crate::host_commands::at_place(ui, &route))
+                else {
                     return;
                 };
                 if let Err(reason) = result {
@@ -145,6 +153,8 @@ pub(super) fn bind(tui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {
                         text: draft,
                     }));
                     resume_enter(&ui, &follow, &resume);
+                } else if !draft.trim().is_empty() {
+                    ui.toasts.error("Not sent. Press Enter again.");
                 }
             },
         );

@@ -3,6 +3,17 @@
 use opencode_tui::{Route, Tui, features::location};
 use opentui::keymap::{Command, CommandQuery, Visibility};
 
+// OpenCode allocates a new route even when it remounts the same editor.
+pub(super) fn at_place(ui: &Tui, origin: &Route) -> bool {
+    ui.route().as_ref() == origin
+}
+
+pub(super) fn dispatch(ui: &Tui, name: &str) {
+    if ui.keymap.dispatch(name, None) != opentui::keymap::RunResult::Ok {
+        ui.toasts.error("That command isn't available here.");
+    }
+}
+
 pub(super) fn replace(ui: &Tui, action: Command<u32>) -> Command<u32> {
     let declared = ui.keymap.keymap().commands(&CommandQuery {
         names: Some(vec![action.name.clone()]),
@@ -60,7 +71,7 @@ fn navigation(ui: &Tui) -> opentui::keymap::Disposer {
             layer = layer.command(
                 Command::new(host.name.clone(), move |_| {
                     if let Some(ui) = window.upgrade() {
-                        ui.keymap.dispatch(&id, None);
+                        dispatch(&ui, &id);
                     }
                 })
                 .data(displaced),
@@ -219,7 +230,7 @@ fn project_menu(
                     let Some(ui) = weak.upgrade() else {
                         return;
                     };
-                    if !std::rc::Rc::ptr_eq(&route, &ui.route()) || ui.dialogs.is_open() {
+                    if !at_place(&ui, &route) || ui.dialogs.is_open() {
                         return;
                     }
                     match result
@@ -227,6 +238,7 @@ fn project_menu(
                         .and_then(|rows| source.publish_projects(&ui.data, rows))
                     {
                         Ok(truncated) => {
+                            ui.toasts.dismiss();
                             opencode_tui::dialogs::open::show(&ui);
                             if truncated {
                                 use opencode_tui_ui::toast::{ToastOptions, Variant};

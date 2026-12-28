@@ -119,10 +119,9 @@ fn install_form_exit(app: &App) -> Rc<std::cell::OnceCell<std::rc::Weak<Tui>>> {
             previous = None;
             return;
         }
-        let route = tui.route();
         if previous
-            .replace(route.clone())
-            .is_some_and(|last| Rc::ptr_eq(&last, &route))
+            .replace(tui.route())
+            .is_some_and(|last| crate::host_commands::at_place(&tui, &last))
         {
             cx.prevent_default();
             cx.stop_propagation();
@@ -167,6 +166,7 @@ pub(super) fn home_location(tui: &Tui, transport: &SwitchboardTransport) {
         return;
     }
     if location.directory != directory {
+        let starting_location = location.clone();
         location.directory = directory;
         // Preserve the active Home catalog while loading a different folder.
         // An immediate Enter retry must still use the same operation.
@@ -182,7 +182,8 @@ pub(super) fn home_location(tui: &Tui, transport: &SwitchboardTransport) {
             },
             move |_, ()| {
                 if let Some(tui) = owner.upgrade()
-                    && Rc::ptr_eq(&route, &tui.route())
+                    && crate::host_commands::at_place(&tui, &route)
+                    && opencode_tui::features::location::active(&tui) == starting_location
                     && next.home_is_current()
                     && next.start_folder().as_ref() == Some(&location.directory)
                 {

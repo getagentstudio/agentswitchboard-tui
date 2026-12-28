@@ -40,7 +40,7 @@ pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Di
         String,
         opencode_tui::local::Selection,
     >::new());
-    let active = std::cell::RefCell::new(None::<String>);
+    let active = std::cell::RefCell::new(None::<(String, String)>);
     let restoring = std::cell::Cell::new(false);
     tui.local.subscribe(move || {
         if restoring.get() {
@@ -62,8 +62,15 @@ pub(super) fn keep_effort(tui: &Tui, transport: Arc<SwitchboardTransport>) -> Di
                     return;
                 };
                 let provider = configured.provider_id.0;
-                let changed = active.replace(Some(agent.id.to_string())).as_deref()
-                    != Some(agent.id.as_str());
+                // OpenCode keys new-session models by location and agent. Resolving
+                // the launch placeholder gives the same offer a fresh key.
+                let directory = opencode_tui::features::location::active(&tui).directory;
+                let previous = active.replace(Some((agent.id.to_string(), directory.clone())));
+                let changed = previous.is_none_or(|(prior, folder)| {
+                    prior != agent.id.as_str()
+                        || (folder == agstui_opencode_transport::UNREPORTED_FOLDER
+                            && folder != directory)
+                });
                 if transport.home_offers_agent(agent.id.as_str()) != Some(true) {
                     return;
                 }

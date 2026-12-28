@@ -165,7 +165,7 @@ pub(super) fn install(ui: &Tui, client: Arc<SwitchboardTransport>) {
                 let owner = ui.weak();
                 cx.app().defer(move |_| {
                     if let Some(ui) = owner.upgrade()
-                        && Rc::ptr_eq(&route, &ui.route())
+                        && crate::host_commands::at_place(&ui, &route)
                         && ui
                             .textarea
                             .borrow()
@@ -188,7 +188,7 @@ pub(super) fn install(ui: &Tui, client: Arc<SwitchboardTransport>) {
         let pending = pending.clone();
         cx.app().defer(move |_| {
             if let Some(ui) = owner.upgrade()
-                && Rc::ptr_eq(&route, &ui.route())
+                && crate::host_commands::at_place(&ui, &route)
             {
                 restore_available(&ui, &client);
             }
@@ -211,7 +211,10 @@ pub(super) fn install(ui: &Tui, client: Arc<SwitchboardTransport>) {
             {
                 return false;
             }
-            if name == "prompt.stash.list" {
+            if name == "prompt.stash.pop" {
+                ui.toasts
+                    .error("Clear the composer before restoring a draft.");
+            } else {
                 // Keep browsing and deletion available. The vendor removes a
                 // selection before calling us, so put it back if the field was busy.
                 let owner = ui.weak();
@@ -220,14 +223,18 @@ pub(super) fn install(ui: &Tui, client: Arc<SwitchboardTransport>) {
                     Rc::new(move |entry| {
                         let Some(ui) = owner.upgrade() else { return };
                         let Some(prompt) = entry.get("prompt").cloned() else {
+                            ui.toasts.error("That draft couldn't be read.");
                             return;
                         };
                         let owner = ui.weak();
                         ui.prompt.stash.push(&ui, prompt, move |result| {
-                            if let Err(message) = result
-                                && let Some(ui) = owner.upgrade()
-                            {
-                                ui.toasts.error(message);
+                            if let Some(ui) = owner.upgrade() {
+                                match result {
+                                    Err(message) => ui.toasts.error(message),
+                                    Ok(_) => ui
+                                        .toasts
+                                        .error("Clear the composer before restoring a draft."),
+                                }
                             }
                         });
                     }),

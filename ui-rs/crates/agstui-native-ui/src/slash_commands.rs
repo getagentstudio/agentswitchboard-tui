@@ -46,7 +46,7 @@ pub(super) fn bind(
                     ui.keymap.dispatch("prompt.autocomplete.hide", None);
                 }
                 if name.is_empty() {
-                    ui.keymap.dispatch("prompt.submit", None);
+                    crate::host_commands::dispatch(&ui, "prompt.submit");
                     return;
                 }
                 if let Some(cmd) = ui.keymap.commands().into_iter().find(|cmd| {
@@ -55,10 +55,10 @@ pub(super) fn bind(
                         .is_some_and(|s| s.name == name || s.aliases.contains(&name))
                 }) {
                     if cmd.slash.is_some_and(|s| s.arguments) {
-                        ui.keymap.dispatch("prompt.submit", None);
+                        crate::host_commands::dispatch(&ui, "prompt.submit");
                     } else if bare {
                         ui.keymap.dispatch("prompt.clear", None);
-                        ui.keymap.dispatch(&cmd.id, None);
+                        crate::host_commands::dispatch(&ui, &cmd.id);
                     } else {
                         ui.toasts.error(format!("/{name} takes no arguments."));
                     }
@@ -66,7 +66,7 @@ pub(super) fn bind(
                 }
                 if !matches!(&*ui.route(),opencode_tui::Route::Session{id} if source.offers_slash(id.as_str(),&name)==Some(false)) {
                     // A pending catalog owns the send until it can check the exact name.
-                    ui.keymap.dispatch("prompt.submit", None);
+                    crate::host_commands::dispatch(&ui, "prompt.submit");
                 } else {
                     ui.toasts
                         .error(format!("No command or skill called /{name}."));

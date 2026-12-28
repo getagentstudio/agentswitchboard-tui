@@ -20,10 +20,7 @@ pub(super) fn show(ui: &Tui) {
     let whole = SelectOption::new("Full session", ())
         .description("Forking at a message is unavailable")
         .on_select(move |_| {
-            let Some(ui) = weak
-                .upgrade()
-                .filter(|ui| std::rc::Rc::ptr_eq(&ui.route(), &route))
-            else {
+            let Some(ui) = weak.upgrade().filter(|ui| super::at_place(ui, &route)) else {
                 return;
             };
             let input = SessionForkInput {

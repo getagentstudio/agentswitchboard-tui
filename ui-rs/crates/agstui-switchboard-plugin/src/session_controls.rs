@@ -284,11 +284,18 @@ async fn request(cx: &Cx, active: &ActiveSession, name: &str, title: &str) -> Op
                 let selected = cx.select(Select::ask(title, options)).await?;
                 entries.iter().find(|e| e.entry_id == selected)?
             };
-            if !entry
-                .entry_id
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || c == '-')
+            if entry.entry_id.is_empty()
+                || !entry
+                    .entry_id
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || c == '-')
             {
+                cx.with(|host| {
+                    host.toast(Toast::new(
+                        Variant::Error,
+                        "That queued prompt couldn't be read.",
+                    ))
+                });
                 return None;
             }
             fetch
@@ -329,7 +336,15 @@ async fn choose_waiting(cx: &Cx, active: &mut ActiveSession) -> Option<&'static 
         return Some(RESUME);
     }
     active.waiting_prompts.retain(|e| e.entry_id == id);
-    let entry = active.waiting_prompts.first()?;
+    let Some(entry) = active.waiting_prompts.first() else {
+        cx.with(|host| {
+            host.toast(Toast::new(
+                Variant::Info,
+                "That queued prompt couldn't be read.",
+            ))
+        });
+        return None;
+    };
     let mut actions = vec![
         SelectOption::new("Take back", PULL),
         SelectOption::new("Delete", DELETE),
@@ -462,10 +477,20 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 let fetch = request(&cx, &active, name, title).await;
                 let Some(fetch) = fetch else { return };
                 if !still_active(&source, &active) {
+                    cx.with(|host| {
+                        if matches!(host.route(), Route::Session{id} if id == active.target.session_id) {
+                            host.toast(Toast::new(Variant::Error, "The chat changed. Try again."));
+                        }
+                    });
                     return;
                 }
                 let reply = cx.fetch(fetch).await;
                 if !still_active(&source, &active) {
+                    cx.with(|host| {
+                        if matches!(host.route(), Route::Session{id} if id == active.target.session_id) {
+                            host.toast(Toast::new(Variant::Info, "The result is unknown. Check this chat."));
+                        }
+                    });
                     return;
                 }
                 cx.with(|host| match reply {
