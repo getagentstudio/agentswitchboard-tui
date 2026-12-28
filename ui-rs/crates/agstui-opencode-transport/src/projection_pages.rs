@@ -206,6 +206,12 @@ impl PageJob {
             if !shown(&state) {
                 return Err(refusal(409, "session changed"));
             }
+            let codex_disconnected = state
+                .selection
+                .current
+                .as_ref()
+                .filter(|(session, _)| session == &target)
+                .map(|(_, caps)| crate::client_selection::codex_disconnected(caps));
             let a = state
                 .attachment
                 .as_mut()
@@ -226,7 +232,7 @@ impl PageJob {
                     if a.projection.as_of().is_some() || !matches!(self.goal, PageGoal::Newest) {
                         return Err(refusal(502, "page unavailable"));
                     }
-                    a.mark_unavailable(&error);
+                    a.mark_unavailable(&error, codex_disconnected);
                     let response =
                         a.unavailable_page(a.unavailable_reason.as_deref().unwrap_or_default());
                     let lost = a.projection.observation_lost();

@@ -30,10 +30,13 @@ const actions = {
   "agent-skill": "Choose a skill and send text. A single slash prompt reaches the session.",
   "agent-command": "Run an agent command. The slash prompt appears in the session.",
   "older-router": "Try compact on a version-one Router. The notice calls for an update.",
-  "codex-catalog": "Open models with Codex attached. The notice explains the missing catalog.",
+  "codex-catalog": "Open /models in Codex. The notice explains how to continue.",
 };
 const baseCaptions = Object.entries(actions);
-export const clientCaptions = [...baseCaptions, ...attachmentCaptions];
+export const clientCaptions: [string, string][] = [...baseCaptions, ...attachmentCaptions,
+  ["codex-open", "Read a Codex session while the Router is disconnected."],
+  ["codex-draft", "The draft stays in the composer when sending is unavailable."],
+];
 // Observe every PTY update so that a warning cleared on the next redraw
 // fails the journey just like one still present when Home settles.
 export async function openHomeWithoutNotice(
@@ -67,7 +70,7 @@ export async function openHomeWithoutNotice(
 async function captureWaiting(
   rig: JourneyRig,
   screen: NativeScreen,
-  grid: typeof grids[number],
+  grid: typeof grids[number] | "80x24",
   text: string,
 ): Promise<void> {
   const gateway = rig.gateway;
@@ -88,7 +91,7 @@ async function captureWaiting(
   }
 }
 
-function scenario(state: string, outcome: string, grid: typeof grids[number]): Scenario {
+function scenario(state: string, outcome: string, grid: typeof grids[number] | "80x24"): Scenario {
   const id = `${state.startsWith("mention-") ? "C3" : "C2"}.${state}.${grid}`;
   const clientScenario = new Map([
     ["mention-older", "legacy"], ["empty-machine", "emptyMachine"], ["one-workspace", "oneWorkspace"], ["start-refused","startRefused"],
@@ -194,9 +197,29 @@ function scenario(state: string, outcome: string, grid: typeof grids[number]): S
             await screen.visible("first",text);
             adopted((rig.gatewayLog().slice(offset).match(/action=autoPrompt/g) ?? []).length === 1,"first prompt was not sent exactly once");
           }
-        } else if (state === "older-router" || state === "codex-catalog") {
-          await screen.command(state === "older-router" ? "Compact session" : "Switch model");
-          await screen.visible("reason",state === "older-router" ? "is older" : "Codex doesn't tell");
+        } else if (state === "codex-catalog") {
+          const reason = "The Router isn't connected to Codex yet. Open this chat in Codex.";
+          await screen.visible("codex-open", "Codex", reason);
+          await rig.capture(screen, "codex-open");
+          await screen.type("/models");
+          await screen.visible("models-command", "Switch model");
+          screen.send("Enter");
+          await screen.observe("models-notice", (_, raw) =>
+            noticeText(raw.split("\n")).some((notice) => notice.includes(reason)));
+          await rig.capture(screen, state, true);
+          await screen.gone("models-command-closed", "Switch model");
+          const draft = "Keep this draft";
+          await screen.type(draft);
+          await screen.visible("draft", draft);
+          screen.send("Enter", "C-x", "Enter");
+          const frame = await screen.settle("send-disabled");
+          adopted(frame.includes(draft), "Codex lost the draft");
+          adopted(!rig.gatewayLog().slice(offset).includes("session_command_submit"), "Codex submitted a prompt");
+          await rig.capture(screen, "codex-draft");
+          return;
+        } else if (state === "older-router") {
+          await screen.command("Compact session");
+          await screen.visible("reason","is older");
         } else if (state === "agent-command" || state === "agent-skill") {
           if (state === "agent-skill") {
             await screen.type("@code-review");
@@ -249,5 +272,5 @@ function scenario(state: string, outcome: string, grid: typeof grids[number]): S
   };
 }
 export const clientJourneys = baseCaptions.flatMap(([state,outcome]) =>
-  grids.map((grid) => scenario(state,outcome,grid)),
+  (state === "codex-catalog" ? [...grids, "80x24" as const] : grids).map((grid) => scenario(state,outcome,grid)),
 ).concat(attachmentJourneys);

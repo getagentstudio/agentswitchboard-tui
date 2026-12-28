@@ -88,3 +88,38 @@ pub(super) fn bind(
     let popup = layer("autocomplete").command(queue);
     [base, popup].map(|layer| ui.keymap.keymap().register_layer(layer))
 }
+
+// Shadow both host commands without advertising Queue in the palette.
+// Autocomplete still owns Enter for local commands such as /models.
+pub(super) fn block_disconnected(
+    ui: &Tui,
+    source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
+) -> [Disposer; 2] {
+    let window = ui.weak();
+    let disconnected = move || {
+        window.upgrade().is_some_and(|ui| {
+            matches!(&*ui.route(), opencode_tui::Route::Session {id} if source.send_block(id.as_str()).is_some())
+        })
+    };
+    // The host builds the palette after it moves focus to the dialog.
+    let commands = Layer::new()
+        .priority(7)
+        .enabled(Condition::when(disconnected.clone()))
+        .command(Command::new("prompt.submit", |_| true))
+        .command(Command::new("prompt.queue", |_| true));
+    let editor = ui.weak();
+    let enter = Layer::new()
+        .priority(7)
+        .enabled(Condition::when(move || {
+            disconnected()
+                && editor.upgrade().is_some_and(|ui| {
+                    !ui.dialogs.is_open()
+                        && ui.keymap.mode() == "base"
+                        && ui.textarea.borrow().as_ref().is_some_and(|area| {
+                            ui.app.focused().is_some_and(|focus| focus.is(area))
+                        })
+                })
+        }))
+        .binding(Binding::new("enter").cmd("prompt.submit"));
+    [commands, enter].map(|layer| ui.keymap.keymap().register_layer(layer))
+}

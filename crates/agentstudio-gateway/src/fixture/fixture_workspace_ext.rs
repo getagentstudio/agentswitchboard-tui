@@ -155,7 +155,14 @@ impl FixtureWorkspaceExt {
             .values()
             .find(|entry| entry.target == *target)
             .map(|c| &c.args);
-        let agent = args.map_or(SessionAgentProgram::Claude, |a| a.agent_program);
+        let agent = args.map_or_else(
+            || match self.source.client_scenario {
+                ClientScenario::Antigravity => SessionAgentProgram::Antigravity,
+                ClientScenario::Codex => SessionAgentProgram::Codex,
+                _ => SessionAgentProgram::Claude,
+            },
+            |a| a.agent_program,
+        );
         let directory = args.map_or(ROOT, |a| a.working_directory.as_str());
         let current = self
             .settings
@@ -225,14 +232,14 @@ impl FixtureWorkspaceExt {
                 .collect(),
             skills_note: None,
             attachments: client::AttachmentLimits {
-                media_types: strings([
-                    "image/png",
-                    "image/jpeg",
-                    "image/webp",
-                    "image/gif",
-                    "application/pdf",
-                ]),
-                max_bytes: 3_000_000,
+                media_types: {
+                    let mut types = strings(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+                    if agent == SessionAgentProgram::Antigravity {
+                        types.push("application/pdf".into());
+                    }
+                    types
+                },
+                max_bytes: switchboard_session_payloads::session_client::MAX_ATTACHMENT_BYTES,
                 max_count: 32,
                 measured: false,
             },
@@ -264,22 +271,25 @@ impl FixtureWorkspaceExt {
                         caps.can.attach =
                             client::ActionAvailability::No(client::ActionReason::AgentCannot)
                     }
-                    ClientScenario::UploadLimit => caps.attachments.max_bytes = 5_000_000,
-                    ClientScenario::UploadType => {
-                        caps.attachments.media_types = vec!["application/pdf".into()]
-                    }
                     _ => {}
                 }
                 if self.source.client_scenario == ClientScenario::Codex {
-                    caps.agent_program = client::AgentProgram::Codex;
+                    caps.attachments.media_types.clear();
                     caps.models.clear();
                     caps.modes.clear();
                     caps.skills.clear();
                     caps.commands.clear();
                     caps.working_directory = None;
                     caps.current = client::SessionChoices::default();
-                    caps.can.change_settings =
-                        client::ActionAvailability::No(client::ActionReason::NoCatalogue);
+                    let blocked =
+                        client::ActionAvailability::No(client::ActionReason::RouterNotConnected);
+                    caps.can = client::SessionActions {
+                        change_settings: blocked,
+                        fork: blocked,
+                        compact: blocked,
+                        attach: blocked,
+                        find_files: blocked,
+                    };
                 }
                 json!(caps)
             }

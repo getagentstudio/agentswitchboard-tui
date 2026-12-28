@@ -76,6 +76,7 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                 }
                 if let Some(active) = screen.active.as_mut() {
                     active.relay_closed = screen.closed_relay_at_ms.is_some();
+                    screen.send_block = transport.send_block(&active.target.session_id);
                     active.catalog_notice = transport.catalog_notice();
                     active.lost_at_ms = lost_at_ms;
                 }

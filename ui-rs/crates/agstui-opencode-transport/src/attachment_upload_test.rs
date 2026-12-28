@@ -14,7 +14,7 @@ fn backend() -> Backend {
         catalog:Some(serde_json::from_value(json!({
             "agentProgram":"claude","state":"notLoaded","workingDirectory":"/demo","current":{},
             "models":[],"modes":[],"skills":[],"commands":[],
-            "attachments":{"mediaTypes":["image/png","application/pdf"],"maxBytes":5000000,"maxCount":32,"measured":true},
+            "attachments":{"mediaTypes":["image/png"],"maxBytes":10485760,"maxCount":32,"measured":true},
             "can":{"changeSettings":{"yes":true},"attach":{"no":"notLoaded"},"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}
         })).unwrap()),..Default::default()
     }
@@ -77,8 +77,12 @@ async fn bad_second_file_or_too_many_files_prevents_any_stage() {
             words::FILE_TYPE,
         ),
         (
-            vec![good.clone(), file("big.png", "image/png", 12533336)],
-            "is 9.4 MB. Claude takes up to 5 MB.",
+            vec![good.clone(), file("big.png", "image/png", 15333336)],
+            "is 11.5 MB. Claude takes up to 10.5 MB.",
+        ),
+        (
+            vec![good.clone(), file("report.pdf", "application/pdf", 4)],
+            "Claude can't take PDF files.",
         ),
         (vec![good; 33], words::TOO_MANY_FILES),
     ] {
@@ -155,7 +159,14 @@ async fn returned_files_are_session_scoped_expire_or_are_consumed_once() {
 
 #[tokio::test]
 async fn a_refusal_after_the_first_file_never_submits_a_partial_prompt() {
-    let (t, b) = setup().await;
+    let mut peer = backend();
+    let caps = peer.catalog.as_mut().unwrap();
+    caps.agent_program =
+        agentstudio_gateway_contract::session_commands_ext_wire::client::AgentProgram::Antigravity;
+    caps.attachments.media_types.push("application/pdf".into());
+    let (t, b) = setup_with_backend(peer);
+    let t = t.with_attachment_digest(|_| "a".repeat(64));
+    open(&t).await;
     let denied = json!({"kind":"refused"});
     b.upload_replies.lock().unwrap().extend([
         Some(stage(0)),
@@ -295,11 +306,11 @@ async fn attachment_refusal_names_the_session_mac() {
 fn attachment_notices_clean_and_bound_all_names() {
     let name = format!("bad\u{202e}\u{2066}{}.png", "a".repeat(180));
     let caps = backend().catalog.unwrap();
-    for (media, bytes) in [
-        ("image/foo", 1),
-        ("image/png", u64::MAX),
-        ("image/webp", 12),
-    ] {
+    assert_eq!(
+        validate(&name, "image/webp", 12, &caps).unwrap_err(),
+        "Claude can't take WebP files."
+    );
+    for (media, bytes) in [("image/foo", 1), ("image/png", u64::MAX)] {
         let line = validate(&name, media, bytes, &caps).unwrap_err();
         assert!(
             line.contains("bad")

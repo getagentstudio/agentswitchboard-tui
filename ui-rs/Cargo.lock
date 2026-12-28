@@ -1609,8 +1609,8 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "switchboard-session-calls"
-version = "0.1.259"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=86f9f47f584d93d16754b58da585af5714f7ba9c#86f9f47f584d93d16754b58da585af5714f7ba9c"
+version = "0.1.273"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=5884bf28281d5442729ee47972e0399f711d2009#5884bf28281d5442729ee47972e0399f711d2009"
 dependencies = [
  "schemars",
  "serde",
@@ -1621,8 +1621,8 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-payloads"
-version = "0.1.259"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=86f9f47f584d93d16754b58da585af5714f7ba9c#86f9f47f584d93d16754b58da585af5714f7ba9c"
+version = "0.1.273"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=5884bf28281d5442729ee47972e0399f711d2009#5884bf28281d5442729ee47972e0399f711d2009"
 dependencies = [
  "schemars",
  "serde",
@@ -2513,8 +2513,8 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "workspace-capability-ticket"
-version = "0.1.259"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=86f9f47f584d93d16754b58da585af5714f7ba9c#86f9f47f584d93d16754b58da585af5714f7ba9c"
+version = "0.1.273"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=5884bf28281d5442729ee47972e0399f711d2009#5884bf28281d5442729ee47972e0399f711d2009"
 dependencies = [
  "base64 0.22.1",
  "thiserror",
@@ -2523,8 +2523,8 @@ dependencies = [
 
 [[package]]
 name = "workspace-ids"
-version = "0.1.259"
-source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=86f9f47f584d93d16754b58da585af5714f7ba9c#86f9f47f584d93d16754b58da585af5714f7ba9c"
+version = "0.1.273"
+source = "git+https://github.com/agentswitchboard/agent-collaboration?rev=5884bf28281d5442729ee47972e0399f711d2009#5884bf28281d5442729ee47972e0399f711d2009"
 dependencies = [
  "schemars",
  "serde",

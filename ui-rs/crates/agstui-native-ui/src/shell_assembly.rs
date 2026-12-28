@@ -300,6 +300,7 @@ fn run_with_adapter(
                 }))
                 .command(crate::host_commands::replace(&tui, copy)),
         );
+        let _disabled = crate::prompt_delivery::block_disconnected(&tui, transport.clone());
         let unavailable = transport.clone();
         let _explain_missing_catalog = crate::prompt_delivery::bind(
             &tui,

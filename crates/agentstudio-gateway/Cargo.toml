@@ -55,7 +55,7 @@ tokio-util.workspace = true
 
 [dev-dependencies]
 agstui-projection = { path = "../agstui-projection" }
-collaboration-protocol = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "86f9f47f584d93d16754b58da585af5714f7ba9c" }
+collaboration-protocol = { git = "https://github.com/agentswitchboard/agent-collaboration", rev = "5884bf28281d5442729ee47972e0399f711d2009" }
 aws-lc-rs.workspace = true
 agentstudio-router-broker = { path = "../agentstudio-router-broker", features = ["fixture-broker"] }
 rcgen.workspace = true

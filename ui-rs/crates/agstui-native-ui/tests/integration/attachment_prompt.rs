@@ -130,12 +130,17 @@ impl relay_server::Script for Peer {
                 let limit = if self.case == Case::TooLarge {
                     2
                 } else {
-                    20000
+                    10 * 1024 * 1024
+                };
+                let (agent, types) = if self.case == Case::Two {
+                    ("antigravity", json!(["image/png", "application/pdf"]))
+                } else {
+                    ("claude", json!(["image/png"]))
                 };
                 Some(
-                    json!({"agentProgram":"claude","state":"notLoaded","workingDirectory":"/demo","current":{},
+                    json!({"agentProgram":agent,"state":"notLoaded","workingDirectory":"/demo","current":{},
                     "models":[],"modes":[],"skills":[],"commands":[],
-                    "attachments":{"mediaTypes":["image/png","application/pdf"],"maxBytes":limit,"maxCount":32,"measured":true},
+                    "attachments":{"mediaTypes":types,"maxBytes":limit,"maxCount":32,"measured":true},
                     "can":{"changeSettings":{"yes":true},"attach":attach,"findFiles":{"yes":true},"fork":{"yes":true},"compact":{"yes":true}}}),
                 )
             }
@@ -347,6 +352,8 @@ fn run(case: Case, order: Order) {
                 if phase == 1 && !home {
                     let expected = if case == Case::Older {
                         "Codex · The agent's own choice"
+                    } else if case == Case::Two {
+                        "Antigravity · Auto"
                     } else {
                         "Claude · Auto"
                     };

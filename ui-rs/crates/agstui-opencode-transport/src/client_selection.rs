@@ -43,6 +43,22 @@ pub(crate) fn with_machine_labels(mut list: SessionListReply) -> SessionListRepl
     list
 }
 
+pub(crate) fn codex_disconnected(caps: &SessionCapabilities) -> bool {
+    use agentstudio_gateway_contract::session_commands_ext_wire::client::{
+        ActionAvailability, ActionReason,
+    };
+    let can = &caps.can;
+    caps.agent_program == AgentProgram::Codex
+        && [
+            can.change_settings,
+            can.find_files,
+            can.compact,
+            can.fork,
+            can.attach,
+        ]
+        .contains(&ActionAvailability::No(ActionReason::RouterNotConnected))
+}
+
 pub(crate) enum CatalogNotice {
     OlderRouter(String),
     ChoicesUnavailable(String),
@@ -153,6 +169,13 @@ pub(crate) fn selection(caps: &SessionCapabilities) -> (String, Value) {
     )
 }
 impl ClientSelection {
+    pub(crate) fn send_block(&self, target: &SessionRef) -> Option<&'static str> {
+        self.current
+            .as_ref()
+            .filter(|(id, caps)| id == target && codex_disconnected(caps))
+            .map(|_| agstui_projection::router_reason_words::CODEX_DISCONNECTED)
+    }
+
     pub fn leave_provisional_tab(&mut self) {
         self.provisional = match self.provisional.take() {
             Some(ProvisionalTab::Starting(id) | ProvisionalTab::Returning(id)) => {

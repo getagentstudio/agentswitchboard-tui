@@ -502,3 +502,50 @@ async fn home_lists_only_the_selected_machines_workspaces() {
         );
     }
 }
+
+#[tokio::test]
+async fn codex_disconnection_has_one_reason_and_never_sends() {
+    use agentstudio_gateway_contract::session_commands_ext_wire::client::{
+        ActionAvailability, ActionReason, AgentProgram,
+    };
+    let mut peer = driver();
+    let caps = peer.catalog.as_mut().unwrap();
+    caps.agent_program = AgentProgram::Codex;
+    assert!(!crate::client_selection::codex_disconnected(caps));
+    let blocked = ActionAvailability::No(ActionReason::RouterNotConnected);
+    caps.can.change_settings = blocked;
+    caps.can.find_files = blocked;
+    caps.can.fork = blocked;
+    caps.can.compact = blocked;
+    caps.can.attach = blocked;
+    let (t, b) = setup_with_backend(peer);
+    open(&t).await;
+    let reason = "The Router isn't connected to Codex yet. Open this chat in Codex.";
+    assert_eq!(t.catalog_notice().as_deref(), Some(reason));
+    assert_eq!(t.send_block("ses_demo"), Some(reason));
+    let mut notices = t.events.subscribe();
+    let _ = send(&t, "fs/find?query=main", None).await;
+    let notice = notices.try_recv().unwrap();
+    assert!(std::str::from_utf8(&notice).unwrap().contains(reason));
+    for (verb, body) in [
+        ("compact", json!({})),
+        ("fork", json!({})),
+        ("agent", json!({"agent":"Codex · Plan"})),
+        ("model", json!({"model":{"providerID":"codex","id":"a"}})),
+        ("prompt", json!({"text":"draft"})),
+        ("prompt", json!({"text":"draft","delivery":"queue"})),
+        (
+            "prompt",
+            json!({"text":"draft","files":[{"name":"doc.png","uri":"data:image/png;base64,YWJj"}]}),
+        ),
+    ] {
+        let response = send(&t, &format!("session/ses_demo/{verb}"), Some(body)).await;
+        assert!(response.status >= 400, "{verb}");
+        let value: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(value["message"], reason, "{verb}");
+    }
+    assert!(b.commands.lock().unwrap().is_empty());
+    assert!(b.tools.lock().unwrap().is_empty());
+    t.show_home();
+    assert_eq!(t.send_block("ses_demo"), None);
+}

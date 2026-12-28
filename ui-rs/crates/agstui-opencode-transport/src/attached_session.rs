@@ -76,7 +76,7 @@ pub(crate) fn window_rows(
 }
 
 impl Attachment {
-    pub(crate) fn mark_unavailable(&mut self, error: &str) {
+    pub(crate) fn mark_unavailable(&mut self, error: &str, codex_disconnected: Option<bool>) {
         let clean = agstui_projection::SanitizedText::sanitize(error);
         let detail = clean
             .as_str()
@@ -84,12 +84,14 @@ impl Attachment {
             .collect::<Vec<_>>()
             .join(" ");
         let lower = detail.to_ascii_lowercase();
-        let reason = if self.target.endpoint.endpoint_id == "codex-local"
-            && ["notfound", "not found", "unavailable", "404"]
-                .iter()
-                .any(|part| lower.contains(part))
-        {
-            "Codex native sessions are not yet bridged to Switchboard live transcripts (use Claude sessions in agstui for now)".to_owned()
+        // Only a legacy or still-pending catalog needs the untyped fallback.
+        let reason = if codex_disconnected.unwrap_or_else(|| {
+            self.target.endpoint.endpoint_id == "codex-local"
+                && ["notfound", "not found", "unavailable", "404"]
+                    .iter()
+                    .any(|part| lower.contains(part))
+        }) {
+            agstui_projection::router_reason_words::CODEX_DISCONNECTED.to_owned()
         } else {
             format!("Live transcript unavailable: {detail}")
                 .chars()

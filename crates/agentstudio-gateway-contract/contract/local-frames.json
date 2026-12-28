@@ -287,7 +287,8 @@
         "agentCannot",
         "notDriver",
         "notOwner",
-        "noCatalogue"
+        "noCatalogue",
+        "routerNotConnected"
       ]
     },
     "AgentCommand": {

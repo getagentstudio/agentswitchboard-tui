@@ -318,6 +318,15 @@ impl SwitchboardTransport {
             self.invalidate_lists();
         }
     }
+    pub fn send_block(&self, id: &str) -> Option<&'static str> {
+        let screen = self.lock();
+        let target = screen
+            .focused
+            .as_ref()
+            .filter(|target| target.session_id == id)?;
+        screen.selection.send_block(target)
+    }
+
     pub fn catalog_notice(&self) -> Option<String> {
         self.lock()
             .selection
@@ -387,7 +396,11 @@ impl SwitchboardTransport {
             }
         };
         screen.selection.catalog_notice =
-            if capabilities.models.is_empty() && capabilities.modes.is_empty() {
+            if crate::client_selection::codex_disconnected(&capabilities) {
+                Some(CatalogNotice::ChoicesUnavailable(
+                    words::CODEX_DISCONNECTED.into(),
+                ))
+            } else if capabilities.models.is_empty() && capabilities.modes.is_empty() {
                 Some(CatalogNotice::ChoicesUnavailable(words::action(
                     client::ActionReason::NoCatalogue,
                     program(capabilities.agent_program).1,

@@ -290,11 +290,9 @@ async fn initial_page_failure_is_one_readable_notice_until_reconnect() {
         let row = &page["data"][0];
         assert_eq!(row["type"], "system");
         assert_eq!(row["text"], row["description"]);
-        assert!(
-            row["description"]
-                .as_str()
-                .unwrap()
-                .contains("Codex native sessions")
+        assert_eq!(
+            row["description"],
+            agstui_projection::router_reason_words::CODEX_DISCONNECTED
         );
     }
     assert_eq!(backend.page_calls.load(Ordering::SeqCst), 1);

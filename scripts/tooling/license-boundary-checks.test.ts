@@ -121,7 +121,7 @@ package = "fleet-signin"
   expect(directCollaborationCrates(manifest)).toEqual(["fleet-signin"]);
 });
 
-const pinnedRevision = "86f9f47f584d93d16754b58da585af5714f7ba9c";
+const pinnedRevision = "5884bf28281d5442729ee47972e0399f711d2009";
 const gitSource = "git+https://github.com/agentswitchboard/agent-collaboration";
 const pinnedSource = `${gitSource}?rev=${pinnedRevision}#${pinnedRevision}`;
 const otherRevision = "0".repeat(40);

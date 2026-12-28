@@ -206,6 +206,9 @@ pub(super) fn install(
         if !key.matches("enter") {
             return;
         }
+        if matches!(&*ui.route(), Route::Session {id} if sender.send_block(id.as_str()).is_some()) {
+            return;
+        }
         if sender.uploading() {
             cx.prevent_default();
             cx.stop_propagation();

@@ -146,6 +146,9 @@ impl SwitchboardTransport {
                 .as_ref()
                 .filter(|t| t.session_id == id)
                 .ok_or_else(|| refusal(409, "session is not focused"))?;
+            if let Some(reason) = state.selection.send_block(target) {
+                return Err(crate::client_catalog::denied(reason));
+            }
             if state.archived.contains(target) {
                 return Err(refusal(409, words::ARCHIVED));
             }
@@ -188,6 +191,11 @@ impl SwitchboardTransport {
                 .clone()
                 .filter(|t| t.session_id == id)
                 .ok_or_else(|| refusal(409, "session is not focused"))?;
+            if body.is_some()
+                && let Some(reason) = state.selection.send_block(&target)
+            {
+                return Err(crate::client_catalog::denied(reason));
+            }
             if body.is_some()
                 && state
                     .attachment

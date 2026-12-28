@@ -15,6 +15,8 @@ pub const DISCONNECTED: &str = "Not connected. Your text is still here.";
 pub const FILE_TYPE: &str = "Only images and PDF can be sent. Mention a text file with @.";
 pub const TOO_MANY_FILES: &str = "A prompt takes up to 32 files.";
 pub const START_UNKNOWN: &str = "The session may have been started. Press Enter to ask again.";
+pub const CODEX_DISCONNECTED: &str =
+    "The Router isn't connected to Codex yet. Open this chat in Codex.";
 pub const CODEX_START: &str = "Codex sessions can't be started from here yet.";
 
 pub fn command(reason: CommandRefusalCode) -> &'static str {
@@ -173,6 +175,18 @@ pub fn file_notice(name: &str, message: &str) -> String {
     format!("{} · {message}", bounded(name, room.min(24)))
 }
 
+pub fn unsupported_attachment(agent: &str, media: &str) -> String {
+    let kind = match media {
+        "application/pdf" => "PDF",
+        "image/png" => "PNG",
+        "image/jpeg" => "JPEG",
+        "image/gif" => "GIF",
+        "image/webp" => "WebP",
+        _ => return FILE_TYPE.into(),
+    };
+    format!("{} can't take {kind} files.", bounded(agent, 62))
+}
+
 pub fn refused_file(name: &str) -> String {
     file_notice(name, command(CommandRefusalCode::ContentUnsupported))
 }
@@ -206,6 +220,7 @@ pub fn setting(reason: SettingReason, value: &str) -> String {
 }
 pub fn action(reason: ActionReason, agent: &str) -> String {
     match reason {
+        ActionReason::RouterNotConnected => CODEX_DISCONNECTED.into(),
         ActionReason::NotOwner => "Only the owner of this Mac can do that here.".into(),
         ActionReason::NotDriver => "You may read this session, not drive it.".into(),
         ActionReason::AgentCannot => format!("{} can't do that.", bounded(agent, 72)),

@@ -486,6 +486,21 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 return Render::Show(Node::text([Span::new(line).bold()]));
             }
             let screen = files.state().snapshot();
+            if let Some(reason) = screen.send_block
+                && screen.active.as_ref().is_some_and(|a| {
+                    input
+                        .session_id
+                        .as_ref()
+                        .is_none_or(|id| *id == a.target.session_id)
+                })
+            {
+                return Render::Show(Node::column(
+                    reason
+                        .split_inclusive(". ")
+                        .map(|line| Node::text([Span::new(line.trim_end().to_owned()).bold()]))
+                        .collect(),
+                ));
+            }
             if let Some(line) = screen.file_line
                 && screen.active.is_some_and(|a| {
                     input

@@ -73,6 +73,9 @@ impl SwitchboardTransport {
                     switch_model(body)
                 });
             };
+            if let Some(reason) = screen.selection.send_block(&target) {
+                return Err(denied(reason));
+            }
             if agent {
                 let requested = serde_json::from_slice::<Mode>(body)
                     .map_err(|_| denied("Failed to switch agent: Choose an agent."))?;

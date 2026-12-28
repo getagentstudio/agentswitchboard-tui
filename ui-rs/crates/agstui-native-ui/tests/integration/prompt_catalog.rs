@@ -143,9 +143,11 @@ impl relay_server::Script for Scenario {
                         caps["current"] = json!({"mode":"code","model":"previous"});
                         if matches!(self.catalog, Catalog::Codex) {
                             caps["current"] = json!({});
-                        }
-                        if matches!(self.catalog, Catalog::Codex) {
                             caps["agentProgram"] = json!("codex");
+                            for key in ["changeSettings", "attach", "compact", "findFiles", "fork"]
+                            {
+                                caps["can"][key] = json!({"no":"routerNotConnected"});
+                            }
                             caps["workingDirectory"] = Value::Null;
                         }
                     }
@@ -232,6 +234,7 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
         }
     });
     let no_send = match catalog {
+        Catalog::Codex => Some("The Router isn't connected to Codex yet."),
         Catalog::MissingFile => Some("No matching files"),
         Catalog::LegacyFiles => Some("is older"),
         _ => None,
@@ -256,8 +259,18 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
                 let screen = (0..frame.height).map(|y| frame.row(y)).collect::<String>();
                 if phase == 2
                     && no_send.is_some_and(|reason| screen.contains(reason))
-                    && screen.contains("@zzzz")
+                    && screen.contains(if matches!(catalog, Catalog::Codex) {
+                        "check"
+                    } else {
+                        "@zzzz"
+                    })
                 {
+                    if matches!(catalog, Catalog::Codex) {
+                        let ui = window.upgrade().unwrap();
+                        assert!(screen.contains("Open this chat in Codex."));
+                        assert_eq!(ui.textarea.borrow().as_ref().unwrap().text(), "check");
+                        assert!(!screen.contains("Queue prompt"));
+                    }
                     seen.set(true);
                     cx.quit();
                     return;
@@ -472,6 +485,8 @@ fn submit(catalog: Catalog, input: &'static str, expected: &str, order: Order) {
         }
     );
 }
+#[path = "codex_composer.rs"]
+mod codex_composer;
 #[path = "home_journey.rs"]
 mod home_journey;
 use home_journey::home_journey;
@@ -483,7 +498,7 @@ orders::cases! {
     queue_shortcut_submits_a_waiting_prompt => submit(Catalog::Queued, "first parked\x18\n", "first parked");
     loaded_folder => submit(Catalog::Loaded, "check\n", "check");
     empty => submit(Catalog::Empty, "check\n", "check");
-    codex => submit(Catalog::Codex, "check\n", "check");
+    codex => submit(Catalog::Codex, "check\n", "");
     older => submit(Catalog::Older, "check\n", "check");
     refused => submit(Catalog::Refused, "check\n", "check");
     malformed => submit(Catalog::Malformed, "check\n", "check");

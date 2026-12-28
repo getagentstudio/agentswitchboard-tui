@@ -405,3 +405,7 @@ impl SwitchboardTransport {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "session_start_test.rs"]
+mod tests;

@@ -177,9 +177,10 @@ test("every case has one owner, and --only selects or refuses", (): void => {
 test("each client journey has all three required widths and distinct capture names", (): void => {
   const selected = selectScenarios(["client"]);
   const names = new Set(selected.map((scenario) => scenario.name));
-  for (const name of ["file-home","file-home-refused","file-png","file-pdf","file-pair","file-large","file-type","file-older","file-clipboard","file-load","file-refused","file-cut","file-escape","file-ctrl-c","file-retry","file-return","file-expiry","mention-file", "mention-folder", "mention-missing", "mention-older", "empty-machine", "choose-on-enter", "start-first", "start-refused", "start-retry", "one-workspace", "many-workspaces", "attached-agents", "attached-models", "attached-effort", "home-agents", "home-models", "home-effort", "agent-skill", "agent-command", "older-router", "setting-refused", "codex-catalog"]) {
+  for (const name of ["file-home","file-home-refused","file-png","file-pdf","file-pdf-refused","file-pair","file-large","file-type","file-older","file-clipboard","file-load","file-refused","file-cut","file-escape","file-ctrl-c","file-retry","file-return","file-expiry","mention-file", "mention-folder", "mention-missing", "mention-older", "empty-machine", "choose-on-enter", "start-first", "start-refused", "start-retry", "one-workspace", "many-workspaces", "attached-agents", "attached-models", "attached-effort", "home-agents", "home-models", "home-effort", "agent-skill", "agent-command", "older-router", "setting-refused", "codex-catalog"]) {
     for (const grid of ["48x24", "80x30", "120x36"]) expect(names.has(`${name}-${grid}`)).toBe(true);
   }
+  expect(names.has("codex-catalog-80x24")).toBe(true);
   expect(names.size).toBe(selected.length);
 });
 

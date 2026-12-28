@@ -92,7 +92,14 @@ async fn picker_sessions_have_distinct_create_targets_and_file_search_is_bounded
             capabilities.working_directory.as_deref(),
             Some("/workspace/demo")
         );
-        assert_eq!(capabilities.attachments.max_bytes, 3000000);
+        assert_eq!(capabilities.attachments.max_bytes, 10 * 1024 * 1024);
+        assert!(
+            !capabilities
+                .attachments
+                .media_types
+                .iter()
+                .any(|m| m == "application/pdf")
+        );
         let options = ext
             .answer_client(ClientTool::SessionStartOptions {
                 workspace_id: row.workspace_id.unwrap(),
@@ -168,4 +175,35 @@ fn file_completion_at_the_root_lists_only_immediate_files_and_folders() {
         find(client::FileFilter::Any, "nothing-matches")["entries"],
         serde_json::json!([])
     );
+}
+
+#[test]
+fn fixture_advertises_codex_disconnection_and_antigravity_pdf() {
+    for scenario in [ClientScenario::Codex, ClientScenario::Antigravity] {
+        let mut source = FixtureSessionSource::default();
+        source.client_scenario = scenario;
+        let ext =
+            FixtureWorkspaceExt::new(Arc::new(source), Arc::new(TrackedClock::default())).unwrap();
+        let caps = ext
+            .answer_client(ClientTool::SessionCapabilities {
+                target: fixture_target(),
+            })
+            .unwrap();
+        assert_eq!(caps["attachments"]["maxBytes"], 10 * 1024 * 1024);
+        if scenario == ClientScenario::Codex {
+            assert_eq!(caps["agentProgram"], "codex");
+            for key in ["changeSettings", "attach", "findFiles", "compact", "fork"] {
+                assert_eq!(caps["can"][key]["no"], "routerNotConnected");
+            }
+        } else {
+            assert_eq!(caps["agentProgram"], "antigravity");
+            assert!(
+                caps["attachments"]["mediaTypes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m == "application/pdf")
+            );
+        }
+    }
 }

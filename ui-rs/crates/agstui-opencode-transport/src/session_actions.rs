@@ -327,6 +327,11 @@ impl SwitchboardTransport {
             if a.projection.revoked() {
                 return Err(refusal(403, "attachment revoked"));
             }
+            if matches!(route, ActionRoute::Compact | ActionRoute::Fork)
+                && let Some(reason) = state.selection.send_block(&a.target)
+            {
+                return Err(action_refusal(route, reason));
+            }
             if a.projection.needs_fresh_cut() {
                 return Err(action_refusal(route, "Refresh session first"));
             }

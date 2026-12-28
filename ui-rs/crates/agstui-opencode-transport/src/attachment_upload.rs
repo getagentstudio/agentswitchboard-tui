@@ -49,7 +49,7 @@ fn validate(name: &str, media: &str, bytes: u64, caps: &SessionCapabilities) -> 
         return Err(words::file_notice(name, words::FILE_TYPE));
     }
     if !caps.attachments.media_types.iter().any(|m| m == media) {
-        return Err(words::refused_file(name));
+        return Err(words::unsupported_attachment(agent, media));
     }
     if bytes > caps.attachments.max_bytes {
         return Err(words::file_size_notice(

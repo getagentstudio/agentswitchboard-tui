@@ -63,8 +63,7 @@ pub enum ClientScenario {
     UploadPaused,
     UploadCutOff,
     UploadNotLoaded,
-    UploadLimit,
-    UploadType,
+    Antigravity,
     LostFinalize,
     ExpiredReturn,
 }

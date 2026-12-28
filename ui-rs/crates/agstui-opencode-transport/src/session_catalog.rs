@@ -77,6 +77,9 @@ impl SwitchboardTransport {
     // Loading temporarily hides the rows. Only a settled list can tell us
     // that the destination is gone. A closed relay is conclusive on its own.
     pub fn prompt_loss_reason(&self, session: Option<&str>) -> Option<String> {
+        if let Some(reason) = session.and_then(|id| self.send_block(id)) {
+            return Some(reason.into());
+        }
         if self.relay_is_closed() || (session.is_some() && self.lost_at_ms().is_some()) {
             return Some(crate::DISCONNECTED.into());
         }
