@@ -280,7 +280,7 @@ impl SwitchboardTransport {
                 let target = state
                     .focused
                     .as_ref()
-                    .filter(|t| t.session_id == id && !state.is_archived(*t))?;
+                    .filter(|t| t.session_id == id && !state.is_archived(t))?;
                 if state
                     .attachment
                     .as_ref()
