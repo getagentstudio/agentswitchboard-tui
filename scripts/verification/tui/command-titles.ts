@@ -5,10 +5,10 @@ export const commands = {
   "search": "Search sessions",
   "compact": "Compact session",
   "resume": "Resume queue",
-  "send": "Send queued prompt now",
+  "send": "Send now",
   "delete": "Delete queued prompt",
-  "pull": "Pull back queued prompt",
+  "pull": "Take back",
   "rename": "Rename Switchboard session",
-  "reconnect": "Reconnect"
+  "reconnect": "Refresh · Reconnect"
 } as const;
 export type CommandTitle = (typeof commands)[keyof typeof commands];
