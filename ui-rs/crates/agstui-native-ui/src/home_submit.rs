@@ -9,6 +9,9 @@ use std::{
 };
 
 struct Pending {
+    route: Rc<Route>,
+    shown: Option<ShownChoice>,
+    epoch: Option<u64>,
     wait: Rc<crate::prompt_wait::PromptWait>,
     target: Option<HomeTarget>,
 }
@@ -21,6 +24,7 @@ struct HomeSend {
     handle: agstui_switchboard_plugin::PluginHandle,
     pending: RefCell<Option<Rc<Pending>>>,
     replaying: Cell<bool>,
+    rejected: RefCell<Option<RejectedChoice>>,
 }
 type Hold = Rc<HomeSend>;
 
@@ -40,7 +44,12 @@ fn apply_home_agent(ui: &Tui, source: &SwitchboardTransport, hold: &HomeSend) {
         hold.agent.replace(Some(agent));
         return;
     }
-    if agent.target.is_some() && agent.target != target {
+    if agent
+        .target
+        .as_ref()
+        .zip(target.as_ref())
+        .is_some_and(|(before, now)| !before.permits(now))
+    {
         return;
     }
     match source.home_offers_agent(&agent.id) {
@@ -60,6 +69,150 @@ fn apply_home_agent(ui: &Tui, source: &SwitchboardTransport, hold: &HomeSend) {
     }
 }
 
+struct RejectedChoice {
+    reason: String,
+    agent: String,
+    epoch: Option<u64>,
+}
+
+// The host also accepts model changes outside its picker. A change and
+// Enter may arrive together. Never submit the fallback for that gesture.
+fn guard_program(ui: &Tui, hold: &Hold) {
+    if !matches!(&*ui.route(), Route::Home) {
+        return;
+    }
+    let Some(row) = ui.local.agent() else { return };
+    let Some(agent) = row.model else {
+        return;
+    };
+    let Some(mut model) = ui.local.current() else {
+        return;
+    };
+    if agent.id != "default" || model.provider_id == agent.provider_id.as_str() {
+        hold.rejected
+            .borrow_mut()
+            .take_if(|rejected| rejected.agent != row.id.as_str() || model.model_id != "default");
+        return;
+    }
+    let other = ui.local.provider(&model.provider_id);
+    model.provider_id = agent.provider_id.0;
+    model.model_id = agent.id;
+    if ui.local.model_info(&model).is_none() {
+        return;
+    }
+    let reason = other.map_or_else(
+        || "Choose a model from this session's agent.".to_owned(),
+        |row| format!("This model is {0}'s. Choose {0} first.", row.name),
+    );
+    ui.local.set(&model, false);
+    hold.rejected.replace(Some(RejectedChoice {
+        reason,
+        agent: row.id.to_string(),
+        epoch: crate::composer_navigation::edit_epoch(ui),
+    }));
+}
+
+struct ShownChoice {
+    agent: String,
+    selection: Option<opencode_tui::local::Selection>,
+}
+
+impl ShownChoice {
+    fn capture(ui: &Tui, source: &SwitchboardTransport) -> Option<Self> {
+        let agent = ui.local.agent()?;
+        if source.home_offers_agent(agent.id.as_str()) != Some(true)
+            || agent
+                .model
+                .as_ref()
+                .is_none_or(|model| model.id != "default")
+        {
+            return None;
+        }
+        Some(Self {
+            agent: agent.id.to_string(),
+            selection: ui.local.selection().filter(|current| {
+                ui.local.models(|models| {
+                    models.iter().any(|m| {
+                        m.provider_id.as_str() == current.model.provider_id && m.id == "default"
+                    })
+                })
+            }),
+        })
+    }
+
+    fn restore(&self, ui: &Tui, source: &SwitchboardTransport) -> Result<(), String> {
+        if source.home_offers_agent(&self.agent) != Some(true)
+            || !ui
+                .local
+                .agents()
+                .iter()
+                .any(|a| a.id.as_str() == self.agent)
+        {
+            return Err(format!(
+                "{} isn't available on this Mac now. Choose again.",
+                self.agent
+            ));
+        }
+        if ui.local.agent().is_none_or(|a| a.id.as_str() != self.agent) {
+            ui.local.set_agent(&self.agent);
+        }
+        if let Some(selected) = &self.selection {
+            if ui.local.model_info(&selected.model).is_none() {
+                return Err("That model isn't available now. Choose again.".into());
+            }
+            if ui.local.current().as_ref() != Some(&selected.model) {
+                ui.local.set(&selected.model, false);
+            }
+            if ui.local.selection().as_ref() != Some(selected) {
+                ui.local.set_variant(selected.variant.as_deref());
+                if ui.local.selection().as_ref() != Some(selected) {
+                    return Err("That effort isn't available now. Choose again.".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HomeEnd {
+    Sent,
+    Replaced,
+    LeftByPerson,
+    Refused(String),
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ENDINGS: RefCell<Vec<HomeEnd>> = const { RefCell::new(Vec::new()) };
+}
+
+impl HomeEnd {
+    fn report(self, ui: Option<&Tui>) {
+        #[cfg(test)]
+        ENDINGS.with_borrow_mut(|events| events.push(self.clone()));
+        if let (Some(ui), Self::Refused(reason)) = (ui, self) {
+            ui.toasts.error(reason);
+        }
+    }
+}
+
+impl HomeSend {
+    fn end(&self, ui: Option<&Tui>, end: HomeEnd) {
+        if let Some(send) = self.pending.take() {
+            send.wait.finish();
+            end.report(ui);
+        }
+    }
+
+    fn owns(&self, send: &Rc<Pending>) -> bool {
+        self.pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| Rc::ptr_eq(p, send))
+    }
+}
+
 fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
     if !matches!(&*ui.route(), Route::Home) {
         return;
@@ -71,26 +224,47 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
     if text.trim().is_empty() {
         return;
     }
-    if let Some(reason) = source.prompt_loss_reason(None) {
-        ui.toasts.error(reason);
-        return;
-    }
-    let target = source.home_target();
-    if hold
+    let replaced = hold
         .pending
         .borrow()
         .as_ref()
-        .is_some_and(|held| held.wait.active() && held.wait.text == text && held.target == target)
+        .is_some_and(|send| send.wait.active());
+    hold.end(
+        Some(ui),
+        if replaced {
+            HomeEnd::Replaced
+        } else {
+            HomeEnd::LeftByPerson
+        },
+    );
+    if let Some(reason) = hold
+        .rejected
+        .borrow()
+        .as_ref()
+        .filter(|choice| choice.epoch == crate::composer_navigation::edit_epoch(ui))
+        .map(|choice| choice.reason.clone())
+        .or_else(|| source.prompt_loss_reason(None))
     {
-        return;
+        return HomeEnd::Refused(reason).report(Some(ui));
     }
-    let route = ui.route();
-    let epoch = crate::composer_navigation::edit_epoch(ui);
     let pending = Rc::new(Pending {
         wait: crate::prompt_wait::PromptWait::begin(ui, source, &hold.handle, text),
-        target,
+        target: source.home_target(),
+        shown: ShownChoice::capture(ui, source),
+        route: ui.route(),
+        epoch: crate::composer_navigation::edit_epoch(ui),
     });
     hold.pending.replace(Some(pending.clone()));
+    read_choices(ui, source, hold, pending, source.home_list_deadline());
+}
+
+fn read_choices(
+    ui: &Tui,
+    source: &Arc<SwitchboardTransport>,
+    hold: &Hold,
+    pending: Rc<Pending>,
+    mut deadline: agentstudio_link_core::LinkSleep,
+) {
     let mut at = location::active(ui);
     if let Some(folder) = source.start_folder() {
         at.directory = folder;
@@ -109,85 +283,90 @@ fn enter(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &Hold) {
     let window = ui.weak();
     let source = source.clone();
     let hold = hold.clone();
-    ui.app.spawn(ready, move |_, complete| {
-        if !hold
-            .pending
-            .borrow()
-            .as_ref()
-            .is_some_and(|active| Rc::ptr_eq(active, &pending))
-        {
-            return;
-        }
-        hold.pending.take();
-        if !pending.wait.finish() {
-            return;
-        }
-        let Some(ui) = window.upgrade() else { return };
-        if !matches!(&*ui.route(), Route::Home) || ui.dialogs.is_open() {
-            return;
-        }
-        let Some(text) = ui.textarea.borrow().as_ref().map(|area| area.text()) else {
-            ui.toasts.error(READ_FAILED);
-            return;
-        };
-        // Resolving the first folder remounts Home and creates a new buffer.
-        // Epochs are comparable only within the original editor.
-        if text != pending.wait.text
-            || (Rc::ptr_eq(&route, &ui.route())
-                && (epoch.is_none() || epoch != crate::composer_navigation::edit_epoch(&ui)))
-        {
-            return;
-        }
-        if let Some(reason) = source.prompt_loss_reason(None) {
-            ui.toasts.error(reason);
-            return;
-        }
-        if let Some(target) = &pending.target
-            && source.home_target().as_ref() != Some(target)
-        {
-            if source.home_target().is_none() {
-                ui.toasts.error(
-                    source
-                        .catalog_notice()
-                        .unwrap_or_else(|| READ_FAILED.into()),
-                );
+    ui.app.spawn(
+        async move {
+            tokio::select! {
+                biased;
+                () = &mut deadline => None,
+                complete = ready => Some((complete, deadline)),
             }
-            return;
-        }
-        if !complete || source.catalog_notice().is_some() {
-            ui.toasts.error(
-                source
-                    .catalog_notice()
-                    .unwrap_or_else(|| READ_FAILED.into()),
-            );
-            source.retry_home_catalog();
-            return;
-        }
-        if waiting || !source.home_is_current() {
-            // Re-read Home's choices only after the old focus has released them.
-            enter(&ui, &source, &hold);
-            return;
-        }
-        if let Some(folder) = source.start_folder()
-            && folder != at.directory
-        {
-            // The options just supplied the first folder.
-            enter(&ui, &source, &hold);
-            return;
-        }
-        if at != location::active(&ui) {
-            location::navigate_home(&ui, Some(source.record_home(at)));
-        }
-        apply_home_agent(&ui, &source, &hold);
-        if ui.local.catalog_ready() && ui.local.agent().is_some() && ui.local.selection().is_some()
-        {
-            hold.replaying.set(true);
-            crate::prompt_delivery::Delivery::Submit.replay(&ui);
-            hold.replaying.set(false);
-        } else {
-            ui.toasts.error(READ_FAILED);
-        }
-    });
+        },
+        move |_, answer| {
+            if hold.owns(&pending) {
+                let Some(ui) = window.upgrade() else {
+                    return hold.end(None, HomeEnd::LeftByPerson);
+                };
+                let text = ui.textarea.borrow().as_ref().map(|area| area.text());
+                let end = if !pending.wait.active()
+                    || !matches!(&*ui.route(), Route::Home)
+                    || ui.dialogs.is_open()
+                    || text.as_ref().is_some_and(|text| text != &pending.wait.text)
+                    || (Rc::ptr_eq(&pending.route, &ui.route())
+                        && pending.epoch != crate::composer_navigation::edit_epoch(&ui))
+                {
+                    HomeEnd::LeftByPerson
+                } else if let Some(reason) = source.prompt_loss_reason(None) {
+                    HomeEnd::Refused(reason)
+                } else if text.is_none() {
+                    HomeEnd::Refused(READ_FAILED.into())
+                } else if let Some((complete, deadline)) = answer {
+                    if !complete || source.catalog_notice().is_some() {
+                        let reason = source
+                            .catalog_notice()
+                            .unwrap_or_else(|| READ_FAILED.into());
+                        source.retry_home_catalog();
+                        HomeEnd::Refused(reason)
+                    } else if waiting
+                        || !source.home_is_current()
+                        || source
+                            .start_folder()
+                            .is_some_and(|folder| folder != at.directory)
+                    {
+                        return read_choices(&ui, &source, &hold, pending, deadline);
+                    } else if pending.target.as_ref().is_some_and(|before| {
+                        source
+                            .home_target()
+                            .as_ref()
+                            .is_none_or(|now| !before.permits(now))
+                    }) {
+                        HomeEnd::Refused("The destination changed. Choose again.".into())
+                    } else {
+                        if at != location::active(&ui) {
+                            location::navigate_home(&ui, Some(source.record_home(at)));
+                        }
+                        return submit_ready(&ui, &source, &hold, &pending);
+                    }
+                } else {
+                    HomeEnd::Refused(READ_FAILED.into())
+                };
+                hold.end(Some(&ui), end);
+            }
+        },
+    );
+}
+
+fn submit_ready(ui: &Tui, source: &SwitchboardTransport, hold: &HomeSend, pending: &Pending) {
+    apply_home_agent(ui, source, hold);
+    if let Some(shown) = &pending.shown
+        && let Err(reason) = shown.restore(ui, source)
+    {
+        return hold.end(Some(ui), HomeEnd::Refused(reason));
+    }
+    if !ui.local.catalog_ready() || ui.local.agent().is_none() || ui.local.selection().is_none() {
+        return hold.end(Some(ui), HomeEnd::Refused(READ_FAILED.into()));
+    }
+    // Dispatch can synchronously leave Home. Detach before the route observer runs.
+    hold.pending.take();
+    pending.wait.finish();
+    hold.replaying.set(true);
+    let sent = ui.keymap.dispatch("prompt.submit", None);
+    hold.replaying.set(false);
+    let outcome = if sent == opentui::keymap::RunResult::Ok {
+        HomeEnd::Sent
+    } else {
+        HomeEnd::Refused(READ_FAILED.into())
+    };
+    outcome.report(Some(ui));
 }
 
 pub(super) fn install(
@@ -200,18 +379,18 @@ pub(super) fn install(
         agent: Default::default(),
         pending: Default::default(),
         replaying: Default::default(),
+        rejected: Default::default(),
     });
     let window = tui.weak();
     let cancel = hold.clone();
     let leave = tui.keymap.keymap().on_state(move || {
         if window
             .upgrade()
-            .is_none_or(|ui| !matches!(&*ui.route(), Route::Home))
+            .is_none_or(|ui| !matches!(&*ui.route(), Route::Home) || ui.dialogs.is_open())
         {
-            cancel.pending.take();
+            cancel.end(None, HomeEnd::LeftByPerson);
             cancel.agent.take();
-        } else if window.upgrade().is_some_and(|ui| ui.dialogs.is_open()) {
-            cancel.agent.take();
+            cancel.rejected.take();
         }
     });
     let window = tui.weak();
@@ -220,6 +399,7 @@ pub(super) fn install(
     let catalog = tui.local.subscribe(move || {
         if let Some(ui) = window.upgrade() {
             apply_home_agent(&ui, &source, &carry);
+            guard_program(&ui, &carry);
         }
     });
     // A lost relay cannot finish the list reads. A changed destination no
@@ -234,24 +414,22 @@ pub(super) fn install(
             if pending.pending.borrow().is_none() {
                 return;
             }
-            let reason = source.prompt_loss_reason(None);
-            let current = source.home_target();
-            let cancelled = pending.pending.borrow_mut().take_if(|send| {
-                reason.is_some()
-                    || send
-                        .target
-                        .as_ref()
-                        .zip(current.as_ref())
-                        .is_some_and(|(before, now)| before != now)
-            });
-            if let Some(send) = cancelled
-                && send.wait.finish()
-                && !source.relay_is_closed()
-                && let Some(reason) = reason
-                && matches!(&*ui.route(), Route::Home)
-                && !ui.dialogs.is_open()
-            {
-                ui.toasts.error(reason);
+            if let Some(reason) = source.prompt_loss_reason(None) {
+                if source.relay_is_closed()
+                    || ui.dialogs.is_open()
+                    || !matches!(&*ui.route(), Route::Home)
+                {
+                    pending.end(None, HomeEnd::Refused(reason));
+                } else {
+                    pending.end(Some(&ui), HomeEnd::Refused(reason));
+                }
+            } else if pending.pending.borrow().as_ref().is_some_and(|send| {
+                send.target
+                    .as_ref()
+                    .zip(source.home_target().as_ref())
+                    .is_some_and(|(before, now)| before.chosen_another(now))
+            }) {
+                pending.end(None, HomeEnd::LeftByPerson);
             }
         });
     // On Home there is no running turn. Queue does what Enter would do,
@@ -294,6 +472,24 @@ pub(super) fn install(
                     enter(&ui, &transport, &hold);
                 }
             }));
+    let window = tui.weak();
+    commands = commands.command(crate::host_commands::replace(
+        tui,
+        Command::new("model.list", move |_| {
+            let Some(ui) = window
+                .upgrade()
+                .filter(|ui| matches!(&*ui.route(), Route::Home))
+            else {
+                return false;
+            };
+            if let Some(model) = ui.local.agent().and_then(|agent| agent.model) {
+                opencode_tui::dialogs::model::show(&ui.local, Some(model.provider_id.0));
+            } else {
+                ui.toasts.error("The agent is not known yet.");
+            }
+            true
+        }),
+    ));
     // Preserve the host's bindings and metadata. A keyboard or named cycle
     // is an explicit choice even when it doesn't open a dialog.
     for name in ["agent.cycle", "agent.cycle.reverse"] {

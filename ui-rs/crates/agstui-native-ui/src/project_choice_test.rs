@@ -104,6 +104,16 @@ fn exercise(width: u16, count: usize, word: &'static str, tap: bool) {
                         if tap { "palette" } else { word }
                     }
                     2 if tap && screen.contains("Open session") => "menu",
+                    2 if tap && width == 38 && screen.contains("Open sessio Session · ctrl+o") => {
+                        assert!(
+                            ui.keymap
+                                .commands()
+                                .iter()
+                                .any(|entry| entry.id == "open.menu"
+                                    && entry.title.as_deref() == Some("Open session or project"))
+                        );
+                        "narrow menu"
+                    }
                     2 if ui.dialogs.key().as_deref() == Some("open")
                         && ui.data.read(|store| store.projects().len()) == count =>
                     {
@@ -156,7 +166,7 @@ fn exercise(width: u16, count: usize, word: &'static str, tap: bool) {
                     }
                     _ => return,
                 };
-                if keys != "menu" {
+                if !matches!(keys, "menu" | "narrow menu") {
                     phase += 1;
                 }
                 cx.app().defer(move |cx| {
@@ -171,6 +181,7 @@ fn exercise(width: u16, count: usize, word: &'static str, tap: bool) {
                                 press(&ch.to_string());
                             }
                         }
+                        "narrow menu" => crate::shell_schedule::tap_word(cx.app(), "Open sessio"),
                         "menu" => crate::shell_schedule::tap_word(cx.app(), "Open session"),
                         "tap" => crate::shell_schedule::tap_word(cx.app(), "notebooks"),
                         "escape" | "enter" => press(keys),

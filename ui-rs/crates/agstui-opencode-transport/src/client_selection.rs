@@ -285,18 +285,43 @@ impl ClientSelection {
     }
 }
 pub(crate) struct HomeCatalog {
+    pub first_folder: Option<String>,
+    pub machine: String,
     pub endpoint: EndpointRef,
     pub workspace: String,
     pub result: std::sync::Arc<tokio::sync::OnceCell<Result<StartOptions, String>>>,
 }
 
-/// The destination of a Home submission, before a default folder is resolved.
+/// The destination shown on Home, including defaults already resolved.
 #[derive(PartialEq, Eq)]
 pub struct HomeTarget {
+    pub(crate) origin: Option<String>,
+    pub(crate) chosen_workspace: Option<String>,
+    pub(crate) chosen_folder: Option<String>,
     pub(crate) machine: String,
     pub(crate) endpoint: EndpointRef,
     pub(crate) workspace: Option<String>,
     pub(crate) folder: Option<String>,
+}
+
+impl HomeTarget {
+    pub fn chosen_another(&self, now: &Self) -> bool {
+        self.origin != now.origin
+            || self.chosen_workspace != now.chosen_workspace
+            || self.chosen_folder != now.chosen_folder
+    }
+
+    pub fn permits(&self, now: &Self) -> bool {
+        self.machine == now.machine
+            && self
+                .workspace
+                .as_ref()
+                .is_none_or(|id| Some(id) == now.workspace.as_ref())
+            && self
+                .folder
+                .as_ref()
+                .is_none_or(|path| Some(path) == now.folder.as_ref())
+    }
 }
 
 pub(crate) struct Home {

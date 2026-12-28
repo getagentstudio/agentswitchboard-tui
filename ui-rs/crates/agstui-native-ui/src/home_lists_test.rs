@@ -51,6 +51,7 @@ enum Order {
     Unchosen,
     SameAgent,
     Mismatch,
+    Programs(bool),
 }
 #[derive(Debug)]
 pub(super) struct StartPeer {
@@ -68,6 +69,7 @@ impl StartPeer {
             "session_list" if matches!(self.order, Order::Picker(_) | Order::Projects(_)) => {
                 picker_commands::list(self.order, endpoint)
             }
+            "session_list" if self.order == Order::Programs(true) => home_enter::two_macs(endpoint),
             "session_list" if self.order == Order::Gone => {
                 json!({"sessions":[],"machines":[],"workspaces":[]})
             }
@@ -91,7 +93,13 @@ impl StartPeer {
             }
             "session_capabilities" => {
                 let first = args["target"]["sessionId"] == FIRST;
-                let (agent, model) = if first {
+                let (agent, model) = if !first && matches!(self.order, Order::Programs(_)) {
+                    let created = self.creates.last()?;
+                    (
+                        created["agentProgram"].as_str()?,
+                        created["model"].as_str()?,
+                    )
+                } else if first {
                     (
                         if self.order == Order::SameAgent {
                             "claude"
@@ -142,6 +150,10 @@ impl StartPeer {
                 }
                 if self.order == Order::CycleAgent {
                     agents[0]["modes"] = json!([{"id":"code","name":"Code"},{"id":"plan","name":"Plan"},{"id":"ask","name":"Ask"}]);
+                }
+                if matches!(self.order, Order::Programs(_)) {
+                    agents.push(json!({"agentProgram":"antigravity","endpoint":endpoint,"modes":[],
+                        "models":[{"id":"gemini","name":"Gemini","efforts":[]}],"catalogue":"lastSeen"}));
                 }
                 if self.order == Order::Mismatch {
                     agents.push(json!({"agentProgram":"cursor","endpoint":endpoint,"modes":[],"models":[{"id":"cursor-pick","name":"Cursor pick","efforts":[]}],"catalogue":"lastSeen"}));
@@ -239,25 +251,9 @@ fn editor_state(ui: &opencode_tui::Tui) -> Option<(String, u32)> {
         .map(|area| (area.text(), area.cursor_offset()))
 }
 
-fn choose_model(ui: &opencode_tui::Tui, order: Order) {
-    if order == Order::Mismatch {
-        ui.local.set_agent("Claude · Auto");
-        let mut choice = ui.local.current().unwrap();
-        choice.provider_id = "cursor".into();
-        choice.model_id = "cursor-pick".into();
-        ui.local.set(&choice, false);
-    } else if order == Order::Explicit {
-        let mut choice = ui.local.current().unwrap();
-        choice.model_id = "opus".into();
-        ui.local.set_agent("Claude · Code");
-        ui.local.set(&choice, false);
-        ui.local.set_variant(Some("high"));
-        ui.local.set_agent("Claude · Plan");
-        let now = ui.local.selection().unwrap();
-        assert_eq!(now.model.model_id, "opus");
-        assert_eq!(now.variant.as_deref(), Some("high"));
-    }
-}
+#[path = "home_enter_test.rs"]
+mod home_enter;
+use home_enter::choose_model;
 
 fn exercise(order: Order, early: bool) {
     crate::shell_schedule::one_worker!();

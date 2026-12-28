@@ -262,12 +262,30 @@ impl SwitchboardTransport {
     }
 
     pub fn home_target(&self) -> Option<crate::HomeTarget> {
-        let home = self.home_context()?;
+        let state = self.lock();
+        let home = self.home_context_on(&state)?;
+        let folder = home.folder.or_else(|| {
+            let cache = state.selection.home.as_ref()?;
+            if home.machine != cache.machine
+                || home.workspace.as_ref() != Some(&cache.workspace)
+                || home.endpoint != cache.endpoint
+            {
+                return None;
+            }
+            cache.first_folder.clone()
+        });
         Some(crate::HomeTarget {
+            origin: state
+                .selection
+                .last
+                .as_ref()
+                .map(|row| row.session_id.clone()),
+            chosen_workspace: state.selection.workspace.clone(),
+            chosen_folder: state.selection.folder.clone(),
             machine: home.machine,
             endpoint: home.endpoint,
             workspace: home.workspace,
-            folder: home.folder,
+            folder,
         })
     }
 
