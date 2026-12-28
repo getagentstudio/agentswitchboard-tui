@@ -574,3 +574,6 @@ async fn codex_disconnection_has_one_reason_and_never_sends() {
     t.show_home();
     assert_eq!(t.send_block("ses_demo"), None);
 }
+
+#[path = "mode_change_test.rs"]
+mod mode_change;

@@ -570,3 +570,6 @@ async fn unconfigured_person_feed_listens_but_rejects_a_real_gateway_ticket() {
             .any(|line| line.contains("authority-ready"))
     );
 }
+
+#[path = "parallel_observers.rs"]
+mod parallel_observers;

@@ -290,11 +290,7 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
             let Some(turn) = controls.turn else {
                 return Handled::Pass;
             };
-            state.interaction().interrupted = Some((active.target.clone(), turn.into()));
-            state.send(PluginAction::Interrupt {
-                target: active.target.clone(),
-                turn_id: turn.into(),
-            });
+            crate::stop_confirmation::open(host, state, &active, turn);
         }
         CHECK => {
             for command in active.commands.iter().filter(|c| pollable(&c.lifecycle)) {
@@ -349,7 +345,8 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 .slot
                 .as_ref()
                 .and_then(|slot| slot.session_id.as_ref());
-            let active = status.state().snapshot().active.filter(|a| {
+            let snapshot = status.state().snapshot();
+            let active = snapshot.active.filter(|a| {
                 !a.closed
                     && !a.archived
                     && a.connection.live()
@@ -361,6 +358,9 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                     .with_id("switchboard.status")
                     .visible(false);
             };
+            if let Some(line) = snapshot.mode_wait {
+                return status_line(line.into());
+            }
             // Refusals already reach the user through the route's notice.
             if active
                 .commands

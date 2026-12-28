@@ -297,9 +297,44 @@ pub(super) fn install(
     // is an explicit choice even when it doesn't open a dialog.
     for name in ["agent.cycle", "agent.cycle.reverse"] {
         let preference = choice.clone();
+        let window = tui.weak();
+        let catalog = destination.clone();
         let action = Command::new(name, move |_| {
             preference.agent.take();
-            false
+            let Some(ui) = window.upgrade() else {
+                return false;
+            };
+            let choices = ui.local.agents();
+            let Some(current) = ui.local.agent() else {
+                return false;
+            };
+            let Some(index) = choices.iter().position(|item| item.id == current.id) else {
+                return false;
+            };
+            let step = if name == "agent.cycle" {
+                1
+            } else {
+                choices.len() - 1
+            };
+            let next = (index + step) % choices.len();
+            if !choices
+                .get(next)
+                .is_some_and(|choice| catalog.mode_requires_approval(choice.id.as_str()))
+            {
+                return false;
+            }
+            if catalog.catalog_notice().is_some() {
+                return false;
+            }
+            for distance in 2..=choices.len() {
+                if let Some(choice) = choices.get((index + step * distance) % choices.len())
+                    && !catalog.mode_requires_approval(choice.id.as_str())
+                {
+                    ui.local.set_agent(choice.id.as_str());
+                    break;
+                }
+            }
+            true
         });
         commands = commands.command(crate::host_commands::replace(tui, action));
     }

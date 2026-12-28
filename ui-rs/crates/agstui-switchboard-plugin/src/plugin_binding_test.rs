@@ -40,7 +40,13 @@ fn setup_requires_a_scoped_binding_and_registers_controls() {
             "{name}"
         );
     }
-    assert_eq!(registry.surfaces().len(), 4);
+    assert_eq!(registry.surfaces().len(), 5);
+    assert!(
+        registry
+            .surfaces()
+            .iter()
+            .any(|s| s.name == "switchboard.confirm_stop")
+    );
     assert_eq!(
         registry.renders().next().unwrap().1.path,
         "session.composer.top"

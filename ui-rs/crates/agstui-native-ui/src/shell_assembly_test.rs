@@ -514,8 +514,10 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
                         clock.advance(std::time::Duration::from_millis(700));
                         phase = 4;
                         cx.app().defer(|cx| {
-                            cx.app()
-                                .dispatch(Event::Key(KeyEvent::from_shortcut("a").unwrap()))
+                            for key in ["down", "enter"] {
+                                cx.app()
+                                    .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                            }
                         });
                     }
                     4 if text.contains("Approval decision could not be submitted")
@@ -523,8 +525,10 @@ fn mounted_native_tab_return_refocuses_cached_transcript_and_f7() {
                     {
                         phase = 5;
                         cx.app().defer(|cx| {
-                            cx.app()
-                                .dispatch(Event::Key(KeyEvent::from_shortcut("r").unwrap()))
+                            for key in ["down", "enter"] {
+                                cx.app()
+                                    .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                            }
                         });
                     }
                     5 if evidence.lock().unwrap().attempts.len() == 2

@@ -78,7 +78,9 @@ export const reviewedCollaborationLicenses: Readonly<Record<string, string>> = {
   "workspace-model": reviewedCollaborationLicense,
 };
 const rootResolved = Object.keys(reviewedCollaborationLicenses);
+const uiDirect = ["state-machine-core"];
 const uiResolved = [
+  ...uiDirect,
   "switchboard-session-calls",
   "switchboard-session-payloads",
   "workspace-capability-ticket",
@@ -243,7 +245,7 @@ export function checkAgentCollaborationGitDeps(root: string): void {
       dependencies: collaborationDependencies(readFileSync(join(cwd, file), "utf8")),
     }));
     const names = manifests.flatMap(({ dependencies }) => dependencies.map(({ name }) => name));
-    checkCrateSet(`${workspace} direct`, names, manifest === "Cargo.toml" ? rootDirect : []);
+    checkCrateSet(`${workspace} direct`, names, manifest === "Cargo.toml" ? rootDirect : uiDirect);
     for (const { scope, dependencies } of manifests) checkManifestCollaborationPins(scope, dependencies);
 
     const packages = resolvedCollaborationPackages(readFileSync(join(cwd, "Cargo.lock"), "utf8"));

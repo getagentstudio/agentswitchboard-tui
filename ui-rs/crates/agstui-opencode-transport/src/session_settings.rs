@@ -93,6 +93,7 @@ impl SwitchboardTransport {
                 .as_ref()
                 .is_some_and(|t| t.session_id == screen.selection.resolve(id))
             {
+                screen.selection.restore_selection = screen.focused.clone();
                 screen.selection.effort = Default::default();
                 screen.selection.model = Default::default();
             }
@@ -109,6 +110,10 @@ impl SwitchboardTransport {
         let (target, caps, mode, model, effort) = {
             let mut screen = self.lock();
             let real = screen.selection.resolve(id);
+            screen
+                .selection
+                .restore_selection
+                .take_if(|target| target.session_id == real);
             if let Some(reason) = screen
                 .focused
                 .as_ref()
@@ -150,6 +155,11 @@ impl SwitchboardTransport {
                 });
             };
             if agent {
+                screen
+                    .selection
+                    .previous_mode
+                    .take_if(|(session, _)| *session == target);
+                screen.selection.mode = None;
                 let requested = serde_json::from_slice::<Mode>(body)
                     .map_err(|_| denied("Failed to switch agent: Choose an agent."))?;
                 let mode = mode_id(
@@ -162,6 +172,11 @@ impl SwitchboardTransport {
                     let reason = words::setting(SettingReason::NotOffered, "");
                     denied(&format!("Failed to switch agent: {reason}"))
                 })?;
+                if crate::client_selection::needs_approval(caps.agent_program, mode)
+                    && caps.current.mode.as_deref() != Some(mode)
+                {
+                    return Err(denied(&words::setting(SettingReason::NeedsApproval, "")));
+                }
                 screen.selection.mode = Some((target, mode.to_owned()));
                 return Ok(unchanged());
             }
@@ -200,14 +215,36 @@ impl SwitchboardTransport {
         {
             return Err(denied(&words::action(reason, name)));
         }
+        let changing_mode = mode.is_some();
         let call = ClientTool::SessionSettingsChange {
             target: target.clone(),
             model,
             effort,
             mode,
         };
-        let reply: SettingsChange = match self.router_tool(call, &self.session_mac(&target)).await {
-            Ok(reply) => reply,
+        use crate::mode_change::ChangeResult;
+        let result = if changing_mode {
+            self.change_mode(&target, call).await
+        } else {
+            self.router_tool(call, &self.session_mac(&target))
+                .await
+                .map(ChangeResult::Reply)
+        };
+        let reply: SettingsChange = match result {
+            Ok(ChangeResult::SendPrevious) => {
+                let Some(previous) = caps.current.mode else {
+                    return Err(denied(
+                        "The previous mode isn't known. Your prompt is still here.",
+                    ));
+                };
+                let mut screen = self.lock();
+                screen.selection.previous_mode = Some((target.clone(), previous));
+                screen.selection.restore_selection = Some(target);
+                drop(screen);
+                self.notify_change();
+                return Ok(unchanged());
+            }
+            Ok(ChangeResult::Reply(reply)) => reply,
             Err(reason) => {
                 return Err(denied(&reason));
             }
@@ -240,7 +277,7 @@ impl SwitchboardTransport {
                     .map(|m| m.name.clone()),
                 ClientSetting::Effort => updated.current.effort,
             };
-            if refusal.reason == SettingReason::NotOffered {
+            if !changing_mode && refusal.reason == SettingReason::NotOffered {
                 self.refresh_choices(target, true).await;
             }
             return Err(denied(&words::setting(
@@ -248,7 +285,17 @@ impl SwitchboardTransport {
                 old.as_deref().unwrap_or_default(),
             )));
         }
-        self.refresh_choices(target, true).await;
+        if changing_mode {
+            // The new mode can change the provider's model. A slow follow-up
+            // read must not hold the prompt for the full metadata budget.
+            let refresh = self.refresh_choices(target, true);
+            let until = self
+                .clock
+                .sleep_until(self.clock.now().after(std::time::Duration::from_secs(2)));
+            tokio::select! { biased; _=refresh=>{}, _=until=>{} }
+        } else {
+            self.refresh_choices(target, true).await;
+        }
         Ok(unchanged())
     }
 }

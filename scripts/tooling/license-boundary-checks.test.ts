@@ -77,7 +77,7 @@ describe("verbatim Apache-2.0 texts", () => {
 
 for (const [workspace, count, direct, resolved] of [
   [".", 14, 10, 19],
-  ["ui-rs", 3, 0, 4],
+  ["ui-rs", 3, 1, 5],
 ] as const) {
   test(`${workspace} declares Apache-2.0 and all ${count} crates inherit it`, () => {
     const manifest = Bun.TOML.parse(read(join(workspace, "Cargo.toml"))) as {

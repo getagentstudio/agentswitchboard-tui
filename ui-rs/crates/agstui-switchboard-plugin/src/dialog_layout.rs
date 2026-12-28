@@ -37,6 +37,14 @@ pub fn close(host: &dyn Host, name: &str) {
     host.dialog(Dialog::Close { key: name.into() });
 }
 
+pub fn tappable(id: &str, line: Node) -> Node {
+    let mut row = Node::column(vec![line]).with_id(id);
+    if let Node::Box { interact, .. } = &mut row {
+        interact.pointer = true;
+    }
+    row
+}
+
 pub fn key_name(event: &Event) -> Option<&str> {
     if let Event::Key(key) = event {
         Some(&key.key)

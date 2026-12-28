@@ -22,6 +22,7 @@ mod daemon_return;
 mod list_order;
 mod live_claude;
 mod live_prompt;
+mod mode_wait;
 mod prompt_catalog;
 mod reconnect_history;
 mod relay_server;
@@ -112,7 +113,7 @@ mod native_shell {
                     let key = match step {
                         0 if screen.contains("Native test") => "enter",
                         1 if screen.contains("Native transcript") && screen.contains("F7 Review requests") => "f7",
-                        2 if screen.contains("Read notebook") && screen.contains("[a] Allow once") => {
+                        2 if screen.contains("Read notebook") && screen.contains("Allow once") => {
                             // A second pending prompt is also absent from the next authoritative list.
                             let question: V2Event = serde_json::from_value(serde_json::json!({
                                 "id":"evt_question","created":1,"type":"form.created",
@@ -126,9 +127,10 @@ mod native_shell {
                                 assert!(!s.forms(SESSION,None).is_empty());
                             });
                             decisions.advance(std::time::Duration::from_millis(700));
-                            "a"
+                            "down"
                         }
-                        3 if tui.data.read(|s|s.forms(SESSION,None).is_empty()) => {
+                        3 if screen.contains("> Allow once") => "enter",
+                        4 if tui.data.read(|s|s.forms(SESSION,None).is_empty()) => {
                             cleared.set(true);
                             cx.quit();
                             return;
@@ -348,18 +350,19 @@ mod native_shell {
                 (false, 2)
                     if screen.contains("Approval 1/2")
                         && screen.contains("Read notebook")
-                        && screen.contains("[a] Allow once")
+                        && screen.contains("Allow once")
                         && !screen.contains("Allow always") =>
                 {
-                    &["right"]
+                    &["f7"]
                 }
                 (false, 3)
-                    if screen.contains("Which notebook?") && screen.contains("Tab edit #1") =>
+                    if screen.contains("Which notebook?") && screen.contains("Question 1 of 1") =>
                 {
                     &["escape"]
                 }
                 (false, 4)
-                    if screen.contains("Native transcript") && !screen.contains("Tab edit #1") =>
+                    if screen.contains("Native transcript")
+                        && !screen.contains("Question 1 of 1") =>
                 {
                     &["f6"]
                 }

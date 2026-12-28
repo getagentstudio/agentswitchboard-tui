@@ -313,6 +313,9 @@ impl SwitchboardTransport {
                 mode_id(&input.agent, agent.agent_program, &agent.modes, None).map(|id| (agent, id))
             })
             .ok_or_else(|| denied("Choose an agent."))?;
+        if crate::client_selection::needs_approval(agent.agent_program, mode) {
+            return Err(denied("Bypass needs an approval in Switchboard."));
+        }
         let selected = program(agent.agent_program).0;
         if input.model.provider_id.as_str() != selected {
             let name = [

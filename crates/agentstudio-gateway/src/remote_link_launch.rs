@@ -195,7 +195,7 @@ pub(crate) async fn serve_remote_link(
         }
     };
 
-    let link = open_machine_link(machine_id, ticket, directory, clock.clone()).await?;
+    let link = open_machine_link(machine_id, ticket, directory.clone(), clock.clone()).await?;
     let gateway = link.gateway;
     // The link lives as long as this gateway serves.
     let _connection = link.open_connection;
@@ -216,6 +216,22 @@ pub(crate) async fn serve_remote_link(
         Arc::new(addresses.clone()),
         clock.clone(),
     );
+    let tickets = match &mode {
+        TicketMode::Central(reader) => ReconnectTicketSource::Central {
+            client: reader.client.clone(),
+            scope: reader.scope.clone(),
+        },
+        TicketMode::ConfigFile(latest) => ReconnectTicketSource::ConfigFile(latest.subscribe()),
+    };
+    let source = crate::remote::observation_dialer::ObservationDialer {
+        machine: machine_id,
+        tickets,
+        directory,
+        clock: clock.clone(),
+        addresses: Arc::new(addresses.clone()),
+        diagnostics: diagnostics.clone(),
+    }
+    .install(source);
     let mut server = GatewayServer::bind_on_clock(
         &socket,
         source,

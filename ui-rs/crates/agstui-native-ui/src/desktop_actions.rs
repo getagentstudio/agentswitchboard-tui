@@ -79,6 +79,7 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                 screen.set_background(transport.background_marks());
                 screen.fork_parent = transport.fork_parent();
                 screen.file_line = transport.file_line();
+                screen.mode_wait = transport.mode_wait_line();
                 screen.workspace_name = screen
                     .filters
                     .workspace_id

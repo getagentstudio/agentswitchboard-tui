@@ -1,0 +1,106 @@
+//! One extra admitted QUIC connection per concurrent observation. The
+//! existing connection still carries commands, page reads and one observer.
+use super::gateway_link_reconnector::ReconnectTicketSource;
+use super::link_session_addresses::LinkSessionAddresses;
+use super::link_session_source::ObservationLink;
+use super::machine_link_tasks::{
+    MachineLinkRefusal, OwnedTask, keep_link_ticket_fresh, link_session_source, open_machine_link,
+};
+use crate::desktop_link_dialer::QuichePeerDirectoryAdapter;
+use agentstudio_gateway_core::ports::{
+    central_endpoint::CentralEndpointTarget, diagnostic_sink::DiagnosticSink,
+};
+use agentstudio_link_quiche::{GatewayCommand, LinkClock};
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use workspace_capability_ticket::MachineId;
+
+pub(crate) struct ObservationDialer<T: CentralEndpointTarget> {
+    pub machine: MachineId,
+    pub tickets: ReconnectTicketSource<T>,
+    pub directory: QuichePeerDirectoryAdapter,
+    pub clock: Arc<dyn LinkClock>,
+    pub addresses: Arc<dyn LinkSessionAddresses>,
+    pub diagnostics: Arc<dyn DiagnosticSink>,
+}
+
+impl<T: CentralEndpointTarget> ObservationDialer<T> {
+    pub fn install(
+        self,
+        source: super::link_session_source::LinkSessionSource,
+    ) -> super::link_session_source::LinkSessionSource {
+        let shared = Arc::new(self);
+        source.with_observation_links(Arc::new(move || {
+            let dialer = shared.clone();
+            Box::pin(async move {
+                dialer
+                    .open()
+                    .await
+                    .map_err(|_| crate::session::session_source::SessionSourceError::Unavailable)
+            })
+        }))
+    }
+    async fn open(&self) -> Result<ObservationLink, MachineLinkRefusal> {
+        let (ticket, expires) = match &self.tickets {
+            ReconnectTicketSource::ConfigFile(current) => (current.borrow().clone(), None),
+            ReconnectTicketSource::Central { client, scope } => {
+                let issued = client
+                    .issue_machine_capability_ticket(
+                        scope.machine_id.clone(),
+                        scope.workspace_ids.clone(),
+                    )
+                    .await?;
+                (issued.ticket, Some(issued.expires_at_ms))
+            }
+        };
+        let link = open_machine_link(
+            self.machine,
+            ticket,
+            self.directory.clone(),
+            self.clock.clone(),
+        )
+        .await?;
+        let gateway = link.gateway;
+        // A loss ends this stream. Its client owns the backoff and the next
+        // dial, so an abandoned observation can never redial in the background.
+        let refresh = match (&self.tickets, expires) {
+            (ReconnectTicketSource::Central { client, scope }, Some(expires)) => {
+                let (_, updates) = mpsc::channel(1);
+                keep_link_ticket_fresh(
+                    gateway.clone(),
+                    client.clone(),
+                    self.diagnostics.clone(),
+                    self.clock.clone(),
+                    scope.clone(),
+                    expires,
+                    updates,
+                )
+            }
+            (ReconnectTicketSource::ConfigFile(current), _) => {
+                let mut updates = current.clone();
+                let sender = gateway.clone();
+                OwnedTask(tokio::spawn(async move {
+                    while updates.changed().await.is_ok() {
+                        let ticket = updates.borrow_and_update().clone();
+                        sender.send(GatewayCommand::RefreshWorkspaceTicket(ticket));
+                    }
+                }))
+            }
+            _ => return Err(MachineLinkRefusal::TicketUnanswered),
+        };
+        let outputs = futures_util::stream::unfold(link.outputs, |mut outputs| async move {
+            outputs.recv().await.map(|output| (output, outputs))
+        });
+        let source = link_session_source(
+            gateway,
+            link.connection,
+            outputs,
+            self.addresses.clone(),
+            self.clock.clone(),
+        );
+        Ok(ObservationLink {
+            source,
+            lifetime: Box::new((refresh, link.handoff, link.open_connection)),
+        })
+    }
+}

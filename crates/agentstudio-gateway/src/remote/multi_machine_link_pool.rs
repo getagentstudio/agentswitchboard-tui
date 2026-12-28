@@ -116,13 +116,24 @@ impl MultiMachineLinkPool {
             machine_id: machine_id.clone(),
             opened,
         };
-        let source = Arc::new(link_session_source(
+        let dialer = super::observation_dialer::ObservationDialer {
+            machine: dialed,
+            tickets: ReconnectTicketSource::Central {
+                client: client.clone(),
+                scope: scope.clone(),
+            },
+            directory: QuichePeerDirectoryAdapter(self.directory.clone()),
+            clock: self.clock.clone(),
+            addresses: Arc::new(self.router.addresses().clone()),
+            diagnostics: self.diagnostics.clone(),
+        };
+        let source = Arc::new(dialer.install(link_session_source(
             link.gateway.clone(),
             link.connection,
             outputs.follow(link.outputs),
             Arc::new(self.router.addresses().clone()),
             self.clock.clone(),
-        ));
+        )));
         let (reconnect_wake, wake) = watch::channel(0);
         let tickets = ReconnectTicketSource::Central {
             client: client.clone(),

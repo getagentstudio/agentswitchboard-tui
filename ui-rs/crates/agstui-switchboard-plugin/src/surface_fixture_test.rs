@@ -131,6 +131,18 @@ impl Fixture {
     pub fn key(&self, name: &str, key: &str) -> Handled {
         self.event(name, json!({"type":"key","key":key}))
     }
+    pub fn tap_and_confirm(&self, name: &str, choice: &str) {
+        self.event(
+            name,
+            json!({"type":"pointer","kind":"down","button":"left",
+            "node":format!("choice-{choice}"),"x":0,"y":0,"screen_x":0,"screen_y":0}),
+        );
+        assert!(
+            self.actions.try_recv().is_err(),
+            "tap submitted without Enter"
+        );
+        self.key(name, "enter");
+    }
     pub fn command(&self, name: &str) -> Handled {
         let (_, run) = self
             .registry

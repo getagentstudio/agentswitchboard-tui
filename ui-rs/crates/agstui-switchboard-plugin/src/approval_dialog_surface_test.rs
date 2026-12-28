@@ -44,7 +44,7 @@ fn persistent_decision_requires_explicit_permission_at_display_and_dispatch() {
             text(&fixture.view(NAME, (48, 12))).contains("Allow always"),
             allowed
         );
-        fixture.key(NAME, "w");
+        fixture.tap_and_confirm(NAME, "always");
         if allowed {
             assert!(matches!(
                 fixture.actions.try_recv(),
@@ -73,7 +73,7 @@ fn persistent_decision_requires_explicit_permission_at_display_and_dispatch() {
         generation: 2,
         reason: "offline".into(),
     };
-    fixture.key(NAME, "w");
+    fixture.tap_and_confirm(NAME, "always");
     assert!(fixture.actions.try_recv().is_err());
     assert!(text(&fixture.view(NAME, (32, 24))).contains("Approvals unavailable:offline"));
 }
@@ -102,7 +102,7 @@ fn pending_disables_new_answers_and_retry_keeps_the_operation() {
         .pending
         .push(pending);
     assert!(text(&fixture.view(NAME, (48, 12))).contains("Decision pending"));
-    fixture.key(NAME, "r");
+    fixture.tap_and_confirm(NAME, "retry");
     assert!(fixture.actions.try_recv().is_err());
     fixture
         .screen
@@ -114,8 +114,8 @@ fn pending_disables_new_answers_and_retry_keeps_the_operation() {
         .pending[0]
         .in_flight = false;
     assert!(text(&fixture.view(NAME, (48, 12))).contains("Retry decision"));
-    fixture.key(NAME, "a");
-    fixture.key(NAME, "r");
+    fixture.tap_and_confirm(NAME, "once");
+    fixture.tap_and_confirm(NAME, "retry");
     assert!(
         matches!(fixture.actions.try_recv(),Ok(PluginAction::RetryPendingDecision(p)) if p.operation_id=="original"&&p.answer==Answer::Approval{option_id:1})
     );
@@ -154,7 +154,7 @@ fn both_offers_expose_every_row_and_url_byte_at_six_grids() {
                         all.insert(index.parse::<usize>().unwrap(), agent.to_owned());
                     }
                 }
-                fixture.key(NAME, "j");
+                fixture.key(NAME, "pagedown");
             }
             let shown = all.into_values().collect::<String>();
             let shown = shown.strip_prefix("Read").unwrap_or(&shown);
@@ -187,7 +187,7 @@ fn retry_cannot_approve_a_withdrawn_persistent_option() {
         .pending
         .push(pending);
     let view = fixture.view(NAME, (32, 24));
-    fixture.key(NAME, "r");
+    fixture.tap_and_confirm(NAME, "retry");
     assert!(fixture.actions.try_recv().is_err());
     assert!(!text(&view).contains("Retry decision"));
     assert!(text(&view).contains("Answer no longer offered"));
@@ -217,20 +217,20 @@ fn focused_enter_passes_to_the_input_and_only_submit_advances_the_question() {
         .unwrap();
     let focused = |event| handler(&AnswerFocused, &serde_json::from_value(event).unwrap());
     let enter = || focused(json!({"type":"key","key":"enter"}));
-    assert!(frame().contains("Tab edit #1"));
+    assert!(frame().contains("Question 1 of 3"));
     focused(json!({"type":"change","node":"answer","text":"v1.0"}));
 
     assert_eq!(enter(), Handled::Pass);
-    assert!(frame().contains("Editing #1"));
+    assert!(frame().contains("Question 1 of 3"));
     focused(json!({"type":"submit","node":"answer","text":"v1.0"}));
-    assert!(frame().contains("Editing #2"));
+    assert!(frame().contains("Question 2 of 3"));
     // A surface key delivered after the submit must also leave the optional field alone.
     assert_eq!(enter(), Handled::Pass);
     let second = frame();
-    assert!(second.contains("Editing #2") && !second.contains("Editing #3"));
+    assert!(second.contains("Question 2 of 3") && !second.contains("Question 3 of 3"));
 
     fixture.key(NAME, "enter");
-    assert!(frame().contains("Editing #3"));
+    assert!(frame().contains("Question 3 of 3"));
     assert!(fixture.actions.try_recv().is_err());
 }
 
@@ -298,8 +298,11 @@ fn question_validates_choices_and_keeps_input_separate_from_commands() {
         fixture.key(NAME, "enter");
         assert!(fixture.actions.try_recv().is_err());
     }
-    assert!(text(&fixture.view(NAME, (48, 12))).contains("Invalid #2"));
+    assert!(text(&fixture.view(NAME, (48, 12))).contains("Check answer"));
     fixture.event(NAME, json!({"type":"submit","node":"answer","text":"3,1"}));
+    assert!(text(&fixture.view(NAME, (80, 30))).contains("Review answers"));
+    assert!(fixture.actions.try_recv().is_err());
+    fixture.key(NAME, "enter");
     let PluginAction::Decide { answer, .. } = fixture.actions.try_recv().unwrap() else {
         panic!("missing answer")
     };
@@ -331,10 +334,10 @@ fn decline_never_selects_a_persistent_or_unknown_option() {
             .unwrap(),
         );
         assert_eq!(
-            text(&fixture.view(NAME, (48, 12))).contains("[d] Decline"),
+            text(&fixture.view(NAME, (48, 12))).contains("Decline"),
             offered
         );
-        fixture.key(NAME, "d");
+        fixture.tap_and_confirm(NAME, "decline");
         let action = fixture.actions.try_recv();
         if offered {
             assert!(matches!(
@@ -362,6 +365,9 @@ fn invalid_reply_reopens_question_for_correction() {
     );
     fixture.view(NAME, (48, 12));
     fixture.event(NAME, json!({"type":"submit","node":"answer","text":"old"}));
+    assert!(text(&fixture.view(NAME, (80, 30))).contains("Review answers"));
+    assert!(fixture.actions.try_recv().is_err());
+    fixture.key(NAME, "enter");
     let PluginAction::Decide { key, answer } = fixture.actions.try_recv().unwrap() else {
         panic!("missing first submission")
     };
@@ -401,11 +407,16 @@ fn invalid_reply_reopens_question_for_correction() {
     assert!(
         frame.contains(r"\x1b[31mname taken")
             && !frame.contains('\x1b')
-            && frame.contains("Tab edit #1")
+            && frame.contains("Type your answer")
+            && frame.contains("old")
     );
     fixture.key(NAME, "enter");
     assert!(fixture.actions.try_recv().is_err());
+    fixture.key(NAME, "left");
     fixture.event(NAME, json!({"type":"submit","node":"answer","text":"new"}));
+    assert!(text(&fixture.view(NAME, (80, 30))).contains("Review answers"));
+    assert!(fixture.actions.try_recv().is_err());
+    fixture.key(NAME, "enter");
     let PluginAction::Decide { answer, .. } = fixture.actions.try_recv().unwrap() else {
         panic!("missing correction")
     };
@@ -453,18 +464,18 @@ fn a_request_can_be_allowed_only_after_its_end_was_on_the_screen() {
         .unwrap(),
     );
     for grid in GRIDS {
-        for allow in ["a", "w"] {
+        for allow in ["once", "always"] {
             let fixture = fixture_for(offer.clone());
             let mut pages = 0;
             while !text(&fixture.view(NAME, grid)).contains("last step") {
                 let frame = text(&fixture.view(NAME, grid));
                 assert!(frame.contains("more below"), "{grid:?} {frame}");
                 assert!(
-                    frame.contains("[a] Allow once ·") && frame.contains("[w] Allow always ·"),
+                    frame.contains("Allow once ·") && frame.contains("Allow always ·"),
                     "{grid:?} {frame}"
                 );
-                assert!(frame.contains("[d] Decline"));
-                fixture.key(NAME, allow);
+                assert!(frame.contains("Decline"));
+                fixture.tap_and_confirm(NAME, allow);
                 assert!(fixture.actions.try_recv().is_err(), "{grid:?}");
                 fixture.key(NAME, "pagedown");
                 pages += 1;
@@ -476,7 +487,7 @@ fn a_request_can_be_allowed_only_after_its_end_was_on_the_screen() {
             // What was read stays read when the person looks at the start again.
             fixture.key(NAME, "home");
             fixture.view(NAME, grid);
-            fixture.key(NAME, allow);
+            fixture.tap_and_confirm(NAME, allow);
             assert!(matches!(
                 fixture.actions.try_recv(),
                 Ok(PluginAction::Decide { .. })
@@ -484,7 +495,7 @@ fn a_request_can_be_allowed_only_after_its_end_was_on_the_screen() {
         }
         let fixture = fixture_for(offer.clone());
         fixture.view(NAME, grid);
-        fixture.key(NAME, "d");
+        fixture.tap_and_confirm(NAME, "decline");
         assert!(matches!(
             fixture.actions.try_recv(),
             Ok(PluginAction::Decide {
@@ -523,7 +534,7 @@ fn a_changed_request_has_to_be_read_again() {
         items: vec![long("second")].into(),
     };
     fixture.view(NAME, (48, 24));
-    fixture.key(NAME, "a");
+    fixture.tap_and_confirm(NAME, "once");
     assert!(fixture.actions.try_recv().is_err());
 }
 
@@ -566,7 +577,7 @@ fn agent_text_never_stands_where_switchboard_writes() {
                         unbarred.insert(id.to_owned(), text(row));
                     }
                 }
-                fixture.key(NAME, "j");
+                fixture.key(NAME, "pagedown");
             }
             assert_eq!(unbarred.len(), labels, "{grid:?} {unbarred:?}");
             assert!(unbarred.values().all(|row| ours.contains(&row.as_str())));
@@ -579,3 +590,6 @@ mod fences;
 
 #[path = "approval_speed_test.rs"]
 mod speed;
+
+#[path = "approval_input_test.rs"]
+mod input;

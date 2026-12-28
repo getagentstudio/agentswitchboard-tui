@@ -1,0 +1,159 @@
+//! Native input, the real submit chain and a peer that never returns the settings response.
+use super::{
+    relay_server::{self, Script},
+    selection_relay::{Choice, Peer},
+};
+use agentstudio_test_support::ManualLinkClock;
+use agstui_native_ui::{CliOptions, run_with_stream};
+use opentui::{
+    app::{App, AppProxy},
+    input::{Event, KeyEvent},
+};
+use serde_json::{Value, json};
+use std::{cell::Cell, os::unix::net::UnixStream, rc::Rc, sync::Arc, time::Duration};
+
+struct Asked;
+struct SilentMode {
+    proxy: AppProxy,
+    peer: Peer,
+    hold: bool,
+    escape: bool,
+}
+impl Script for SilentMode {
+    fn take_hold(&mut self) -> bool {
+        std::mem::take(&mut self.hold)
+    }
+    fn reply(&mut self, name: &str, args: &Value) -> Option<Value> {
+        if name == "session_settings_change" {
+            self.hold = true;
+            assert!(self.proxy.send(Asked).is_ok());
+        }
+        if name == "session_command_submit" {
+            let expected = if self.escape {
+                json!({"mode":"code"})
+            } else {
+                json!({})
+            };
+            assert_eq!(args["request"]["action"]["settings"], expected);
+        }
+        let mut response = self.peer.reply(name, args)?;
+        if name == "session_capabilities" {
+            let Some(modes) = response["modes"].as_array_mut() else {
+                panic!("the test peer lost its modes")
+            };
+            modes.insert(
+                1,
+                json!({"id":"bypassPermissions","name":"Bypass Permissions"}),
+            );
+        }
+        Some(response)
+    }
+}
+fn exercise(escape: bool) {
+    crate::shell_schedule::one_worker!();
+    let app = App::headless(Default::default()).unwrap();
+    crate::shell_schedule::schedule_ui(&app);
+    let sent = relay_server::prompt_count(&app);
+    let clock = Arc::new(ManualLinkClock::new());
+    let timer = clock.clone();
+    app.on_message(move |cx, _: &Asked| {
+        timer.advance(Duration::from_secs(2));
+        cx.app().request_redraw();
+    });
+    let proxy = app.proxy();
+    let (ui, relay) = UnixStream::pair().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut state = SilentMode {
+            peer: Peer::new(Choice::Mode, proxy.clone()),
+            proxy,
+            hold: false,
+            escape,
+        };
+        relay_server::serve_ordered(relay, Arc::default(), false, None, Some(&mut state), None);
+        (state.peer.settings, state.peer.prompts)
+    });
+    let done = Rc::new(Cell::new(false));
+    let observed = done.clone();
+    let result = run_with_stream(
+        app,
+        ui,
+        CliOptions {
+            machine: None,
+            session: None,
+            workspace: Some(relay_server::WORKSPACE.parse().unwrap()),
+        },
+        clock.clone(),
+        None,
+        |tui| {
+            let mut phase = 0;
+            let weak = tui.weak();
+            tui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                let screen = frame.text();
+                let keys: &[&str] = match phase {
+                    0 if screen.contains("Native test") => &["enter"],
+                    1 if screen.contains("Claude · Code") && screen.contains("Sonnet 4") => {
+                        assert!(
+                            ui.local
+                                .agents()
+                                .iter()
+                                .any(|a| a.id.as_str().contains("needs owner approval"))
+                        );
+                        &["shift+tab"]
+                    }
+                    2 if screen.contains("Claude · Plan") => &["g", "o", "enter"],
+                    3 if screen.contains("Waiting for the mode change") => {
+                        assert!(screen.contains("Esc sends with the mode before"));
+                        assert_eq!(sent.get(), 0);
+                        if escape {
+                            &["escape"]
+                        } else {
+                            clock.advance(Duration::from_secs(13));
+                            &[]
+                        }
+                    }
+                    4 if !escape
+                        && screen.contains("Not changed")
+                        && screen.contains("Claude · Code")
+                        && ui
+                            .textarea
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|a| a.text() == "go") =>
+                    {
+                        &["enter"]
+                    }
+                    4 | 5 if sent.get() == 1 && screen.contains("Claude · Code") => {
+                        observed.set(true);
+                        cx.quit();
+                        return;
+                    }
+                    _ => return,
+                };
+                phase += 1;
+                cx.app().defer(move |cx| {
+                    for key in keys {
+                        cx.app()
+                            .dispatch(Event::Key(KeyEvent::from_shortcut(key).unwrap()));
+                    }
+                });
+            });
+            let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |cx| {
+                eprintln!("{}", cx.app().capture().unwrap().text());
+                cx.quit()
+            });
+        },
+    );
+    assert_eq!(result, Ok(()));
+    let counts = server.join().unwrap();
+    assert_eq!(counts, (1, 1));
+    assert!(done.get());
+}
+#[test]
+fn escape_sends_once_with_the_previous_mode() {
+    exercise(true);
+}
+#[test]
+fn timeout_restores_the_choice_and_retry_sends_once() {
+    exercise(false);
+}

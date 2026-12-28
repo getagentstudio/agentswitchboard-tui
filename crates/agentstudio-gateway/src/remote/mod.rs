@@ -15,6 +15,7 @@ pub mod link_session_source;
 pub(crate) mod machine_link_tasks;
 pub mod multi_machine_link_pool;
 pub mod multi_machine_link_router;
+pub(crate) mod observation_dialer;
 pub mod person_link_approvals;
 pub mod person_link_session_create;
 pub mod person_link_session_list;

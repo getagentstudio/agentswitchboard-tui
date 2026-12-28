@@ -92,7 +92,7 @@ fn an_earlier_allow_is_sent_again_only_for_a_request_read_to_its_end() {
                 last_error: None,
             });
         }
-        assert!(text(&fixture.view(NAME, (48, 24))).contains("[r] Retry decision"));
+        assert!(text(&fixture.view(NAME, (48, 24))).contains("Retry decision"));
         {
             let mut screen = fixture.screen.lock().unwrap();
             let session = screen.active.as_mut().unwrap();
@@ -102,12 +102,12 @@ fn an_earlier_allow_is_sent_again_only_for_a_request_read_to_its_end() {
             };
         }
         let frame = text(&fixture.view(NAME, (48, 24)));
-        assert_eq!(frame.contains("[r] Retry decision ·"), waits, "{frame}");
-        fixture.key(NAME, "r");
+        assert_eq!(frame.contains("Retry decision ·"), waits, "{frame}");
+        fixture.tap_and_confirm(NAME, "retry");
         assert_eq!(fixture.actions.try_recv().is_err(), waits);
         fixture.key(NAME, "end");
         fixture.view(NAME, (48, 24));
-        fixture.key(NAME, "r");
+        fixture.tap_and_confirm(NAME, "retry");
         assert!(matches!(
             fixture.actions.try_recv(),
             Ok(crate::PluginAction::RetryPendingDecision(_))
@@ -208,7 +208,11 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
             }
             let frame = || text(&fixture.view(NAME, (120, 36)));
             let original = frame();
-            assert!(original.contains(if retry { "[r]" } else { "[a]" }));
+            assert!(original.contains(if retry {
+                "Retry decision"
+            } else {
+                "Allow once"
+            }));
             {
                 let mut screen = fixture.screen.lock().unwrap();
                 match trigger {
@@ -248,8 +252,8 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
                     }
                 }
             }
-            for key in ["a", "w", "d", "r"] {
-                fixture.key(NAME, key);
+            for choice in ["once", "always", "decline", "retry"] {
+                fixture.tap_and_confirm(NAME, choice);
             }
             assert!(fixture.actions.try_recv().is_err());
             let paused = frame();
@@ -260,8 +264,8 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
             } else {
                 "The connection is lost."
             }));
-            assert!(!paused.contains("[r] Retry decision"));
-            for key in ["[a]", "[w]", "[d]"] {
+            assert!(!paused.contains("Retry decision"));
+            for key in ["Allow once", "Allow always", "Decline"] {
                 assert_eq!(
                     paused.contains(key),
                     trigger == "refresh" && original.contains(key)
@@ -353,19 +357,19 @@ fn a_refresh_keeps_the_document_and_a_withdrawal_replaces_it_immediately() {
         };
     }
     assert!(frame().contains("Approvals unavailable") && frame().contains("Read"));
-    fixture.key(NAME, "a");
+    fixture.tap_and_confirm(NAME, "once");
     assert!(fixture.actions.try_recv().is_err());
     update(Some(vec![other.clone(), initial]));
     assert!(frame().contains("Read") && !frame().contains("Replacement"));
     update(Some(vec![other]));
     let next = text(&fixture.view_now(NAME, (80, 24)));
     assert!(next.contains("Replacement") && next.contains("Answered elsewhere."));
-    fixture.key(NAME, "a");
+    fixture.tap_and_confirm(NAME, "once");
     assert!(fixture.actions.try_recv().is_err());
     fixture
         .now
         .fetch_add(700, std::sync::atomic::Ordering::SeqCst);
-    fixture.key(NAME, "a");
+    fixture.tap_and_confirm(NAME, "once");
     assert!(
         matches!(fixture.actions.try_recv(),Ok(crate::PluginAction::Decide{key,..}) if key.request_id=="second")
     );

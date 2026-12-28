@@ -259,9 +259,14 @@ impl SwitchboardTransport {
                             .map(|id| json!({"kind":"attachment","attachmentId":id})),
                     );
                 }
+                let settings = state
+                    .selection
+                    .previous_mode
+                    .take_if(|(session, _)| session == &target)
+                    .map_or_else(|| json!({}), |(_, mode)| json!({"mode":mode}));
                 let request = json!({
                     "requestId":command_id,"displayAlias":alias,"expiresAtMs":expires,
-                    "action":{"kind":kind,"parts":parts,"settings":{}}
+                    "action":{"kind":kind,"parts":parts,"settings":settings}
                 });
                 let request = ValidatedCommandRequest::parse(
                     serde_json::from_value(request).map_err(|_| refusal(400, "invalid command"))?,

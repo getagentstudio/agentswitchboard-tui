@@ -224,7 +224,7 @@ fn exercise_navigation(case: Case) {
                 1 if case == Case::MissingMac && home && arrived.get() == BOTH => {
                     &["g", "o", "enter"]
                 }
-                2 if screen.contains("Waiting for ") => {
+                2 if (session || case == Case::MissingMac) && screen.contains("Waiting for ") => {
                     let client = source.clone();
                     let peer = recorded.clone();
                     ui.app.spawn(
@@ -246,7 +246,7 @@ fn exercise_navigation(case: Case) {
                     phase += 1;
                     return;
                 }
-                3 if case != Case::LateSuccess && !screen.contains("Waiting for ") => {
+                3 if (session || case == Case::MissingMac) && !screen.contains("Waiting for ") => {
                     assert_eq!(editor_state(&ui).unwrap().0, "go");
                     let reason = ui
                         .toasts
