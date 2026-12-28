@@ -486,24 +486,33 @@ fn program_history(turns: usize, count: usize, expected: &'static str, remount: 
 
 #[test]
 fn carry_into_an_occupied_chat_keeps_order_and_caret() {
-    carry_case(false);
+    carry_case(false, false);
 }
 #[test]
 fn missing_chat_editor_keeps_continuation_until_mount() {
-    carry_case(true);
+    carry_case(true, false);
 }
-fn carry_case(missing: bool) {
+#[test]
+fn recovery_normalized_prefix_only_once() {
+    carry_case(false, true);
+}
+fn carry_case(missing: bool, odd: bool) {
     super::super::dialog_input::shell(
         TabCalls {
             no_approvals: true,
             ..Default::default()
         },
-        |ui, source, _, _| {
+        move |ui, source, _, _| {
             let weak = ui.weak();
             let mut scheduled = false;
-            ui.app.on_headless_frame(move |cx, _| {
+            ui.app.on_headless_frame(move |cx, frame| {
                 let ui = weak.upgrade().unwrap();
-                if scheduled || ui.textarea.borrow().is_none() {
+                if scheduled
+                    || ui.textarea.borrow().is_none()
+                    || (odd
+                        && (!frame.text().contains("Transcript ses_one")
+                            || !ui.local.catalog_ready()))
+                {
                     return;
                 }
                 scheduled = true;
@@ -511,6 +520,9 @@ fn carry_case(missing: bool) {
                 cx.app().defer(move |cx| {
                     let field = ui.textarea.borrow().clone().unwrap();
                     field.insert("!");
+                    if odd {
+                        field.set_cursor_offset(0);
+                    }
                     if missing {
                         ui.textarea.borrow_mut().take();
                     }
@@ -518,8 +530,16 @@ fn carry_case(missing: bool) {
                         &ui,
                         source.clone(),
                         FIRST,
-                        " second".into(),
+                        "first".into(),
+                        if odd {
+                            "a\r\nb".into()
+                        } else {
+                            " second".into()
+                        },
                     );
+                    if odd {
+                        assert_eq!(source.waiting_writing(Some(FIRST)).unwrap().text, "a\r\nb");
+                    }
                     cx.app().defer(move |cx| {
                         if missing {
                             assert_eq!(
@@ -529,7 +549,13 @@ fn carry_case(missing: bool) {
                             ui.textarea.replace(Some(field));
                             crate::chat_recovery::restore_available(&ui, &source);
                         }
+                        crate::chat_recovery::restore_available(&ui, &source);
                         assert!(source.waiting_writing(Some(FIRST)).is_none());
+                        if odd {
+                            assert_eq!(editor_state(&ui), Some(("a\nb!".into(), 3)));
+                            cx.quit();
+                            return;
+                        }
                         assert_eq!(editor_state(&ui), Some((" second!".into(), 8)));
                         cx.quit();
                     });

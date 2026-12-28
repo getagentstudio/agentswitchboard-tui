@@ -15,6 +15,10 @@ enum Scenario {
 }
 
 fn exercise_retry(case: Scenario) {
+    exercise_writing(case, None);
+}
+fn exercise_writing(case: Scenario, continuation: Option<String>) {
+    let generated = continuation.is_some();
     crate::shell_schedule::one_worker!();
     let app = App::headless(Default::default()).unwrap();
     crate::shell_schedule::schedule_ui(&app);
@@ -64,7 +68,7 @@ fn exercise_retry(case: Scenario) {
     let recovered = Rc::new(Cell::new(false));
     let checked = recovered.clone();
     let mounted = move |tui: &Rc<Tui>| {
-        if with_next {
+        if with_next || generated {
             tui.app.set_timeout(super::super::WATCHDOG, |cx| cx.quit());
         }
         let window = tui.weak();
@@ -95,6 +99,15 @@ fn exercise_retry(case: Scenario) {
                 {
                     if let Route::Session { id } = &*tui.route() {
                         provisional = Some(id.clone());
+                        if let Some(text) = &continuation {
+                            crate::prompt_delivery::carry_typing(
+                                &tui,
+                                client.clone(),
+                                id.as_str(),
+                                "go".into(),
+                                text.clone(),
+                            );
+                        }
                     }
                     let answer = release.take().unwrap();
                     phase += 1;
@@ -130,6 +143,18 @@ fn exercise_retry(case: Scenario) {
                         cx.app()
                             .dispatch(Event::Key(KeyEvent::from_shortcut("backspace").unwrap()))
                     });
+                    return;
+                }
+                3 | 6 if generated && home && (phase == 6 || !with_next) => {
+                    let expected =
+                        format!("go{}", continuation.as_ref().unwrap().replace("\r\n", "\n"));
+                    if editor_state(&tui).is_some_and(|(text, _)| text == expected) {
+                        crate::chat_recovery::restore_available(&tui, &client);
+                        assert_eq!(editor_state(&tui).unwrap().0, expected);
+                        assert!(client.waiting_writing(None).is_none());
+                        checked.set(true);
+                        cx.quit();
+                    }
                     return;
                 }
                 6 if home && editor_state(&tui).is_some_and(|(text, _)| text == "go") => {
@@ -187,6 +212,12 @@ fn exercise_retry(case: Scenario) {
     server.abort();
     let calls = calls.lock().unwrap();
     let peer = calls.home.as_ref().unwrap();
+    if generated {
+        assert!(recovered.get(), "continuation lost after {case:?}");
+        assert_eq!(peer.creates.len(), 1);
+        assert!(peer.prompts.is_empty());
+        return;
+    }
     if with_next {
         assert!(
             recovered.get(),
@@ -278,4 +309,33 @@ fn refusal_does_not_focus_the_neighbour() {
 #[test]
 fn late_neighbour_answer_releases_the_retry_once() {
     exercise_retry(Scenario::LateFocus);
+}
+
+#[test]
+fn generated_writing_recovery_histories() {
+    use agentstudio_test_support::{ReachTracker, campaign_settings};
+    use hegel::{Hegel, generators as draw};
+    const ENDS: [&str; 4] = ["refused", "unknown", "occupied", "empty"];
+    let mut reach = ReachTracker::new(&ENDS);
+    Hegel::new(|case| {
+        let n = case.draw(draw::integers::<u8>());
+        let text = format!(" {n}\r\n\t界\u{1}!");
+        for (index, scenario) in [
+            Scenario::Refusal,
+            Scenario::ReplyFirst,
+            Scenario::RefusalWithNext,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            exercise_writing(scenario, Some(text.clone()));
+            reach.mark(ENDS[index]);
+            if index != 2 {
+                reach.mark("empty");
+            }
+        }
+    })
+    .settings(campaign_settings("failed Home typing", 5))
+    .run();
+    reach.assert_all_reached();
 }

@@ -89,6 +89,11 @@ impl SwitchboardTransport {
         }
         screen.selection.choices_read = Default::default();
         screen.selection.slash_complete = false;
+        if !matches!(&reply, Ok(Ok(_)))
+            && let Some(pending) = screen.selection.confirmations.get_mut(&target)
+        {
+            pending.failed_mode_read(self, &target);
+        }
         if !returning
             && let Err(error) = &reply
             && let Some(cause) = crate::follow_recovery::loss_cause(error)
@@ -147,21 +152,30 @@ impl SwitchboardTransport {
         } else {
             None
         };
+        let named = capabilities.current.mode.as_ref().is_some_and(|id| {
+            id == "auto"
+                || capabilities
+                    .modes
+                    .iter()
+                    .any(|m| m.id == *id && !m.name.is_empty())
+        });
         let confirmed = screen.connection.live()
-            && capabilities.current.mode.as_ref().is_some_and(|id| {
-                id == "auto"
-                    || capabilities
-                        .modes
-                        .iter()
-                        .any(|m| m.id == *id && !m.name.is_empty())
-            })
             && screen
                 .selection
                 .confirmations
                 .get(&target)
-                .is_some_and(|pending| pending.readable());
+                .is_some_and(|pending| pending.readable() || !pending.blocks());
         if confirmed {
-            screen.selection.confirmations.remove(&target);
+            if named {
+                screen.selection.confirmations.remove(&target);
+            } else {
+                screen.selection.confirmations.insert(
+                    target.clone(),
+                    crate::mode_change::Confirmation::Unknown(
+                        "The agent doesn't name its mode. Press Enter to send, or choose a mode.",
+                    ),
+                );
+            }
             screen.selection.model = Default::default();
             screen.selection.effort = Default::default();
         }

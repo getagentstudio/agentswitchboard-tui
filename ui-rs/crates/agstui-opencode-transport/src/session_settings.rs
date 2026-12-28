@@ -289,7 +289,13 @@ impl SwitchboardTransport {
                 .take()
                 .filter(|(t, _)| t == &target)
                 .map(|(_, m)| m)
-                .filter(|m| m != caps.current.mode.as_deref().unwrap_or("auto"));
+                .filter(|m| {
+                    m != caps.current.mode.as_deref().unwrap_or("auto")
+                        || matches!(
+                            screen.selection.confirmations.get(&target),
+                            Some(crate::mode_change::Confirmation::Unknown(_))
+                        )
+                });
             let request = serde_json::from_slice::<Selection>(body)
                 .map_err(|_| denied("Choose a model."))?
                 .model;

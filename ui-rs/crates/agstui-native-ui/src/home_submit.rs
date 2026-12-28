@@ -370,7 +370,13 @@ fn submit_ready(ui: &Tui, source: &Arc<SwitchboardTransport>, hold: &HomeSend, p
                 .into_iter()
                 .find(|id| !before.contains(id))
             {
-                crate::prompt_delivery::carry_typing(ui, source.clone(), &id, rest.to_owned());
+                crate::prompt_delivery::carry_typing(
+                    ui,
+                    source.clone(),
+                    &id,
+                    pending.wait.text.clone(),
+                    rest.to_owned(),
+                );
             } else {
                 area.insert(rest);
             }
