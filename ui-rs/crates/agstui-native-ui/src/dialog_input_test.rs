@@ -348,7 +348,7 @@ fn next_question_field_keeps_keys_and_tab_preserves_each_answer() {
                             let wire = answer.to_string();
                             for id in 1..=count {
                                 if count == 4 && id == 2 {
-                                    assert!(wire.contains("selectedOptionIds"));
+                                    assert!(wire.contains(r#""selectedOptionIds":[1]"#), "{wire}");
                                 } else {
                                     assert!(wire.contains(&format!("field{id}")), "{wire}");
                                 }
@@ -370,7 +370,7 @@ fn next_question_field_keeps_keys_and_tab_preserves_each_answer() {
                         editing = true;
                         cx.app().defer(move |cx| {
                             if count == 4 && index == 2 {
-                                type_text(cx.app(), "1");
+                                key(cx.app(), "down");
                             } else {
                                 type_text(cx.app(), "field");
                                 type_text(cx.app(), &index.to_string());
@@ -388,4 +388,86 @@ fn next_question_field_keeps_keys_and_tab_preserves_each_answer() {
             },
         );
     }
+}
+
+#[test]
+fn agent_can_own_a_hidden_slash_name() {
+    shell(
+        TabCalls {
+            no_approvals: true,
+            ..Default::default()
+        },
+        |ui, _, calls, _| {
+            let weak = ui.weak();
+            let mut typed = false;
+            ui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                if !typed && frame.text().contains("Transcript ses_one") && ui.local.catalog_ready()
+                {
+                    assert!(
+                        !ui.keymap
+                            .commands()
+                            .iter()
+                            .any(|c| c.slash.as_ref().is_some_and(|s| s.name == "diff"))
+                    );
+                    typed = true;
+                    cx.app().defer(|cx| {
+                        type_text(cx.app(), "/diff drafts");
+                        key(cx.app(), "enter");
+                    });
+                } else if typed {
+                    let recorded = calls.lock().unwrap();
+                    if let Some(action) = recorded.actions.first() {
+                        assert_eq!(action["kind"], "autoPrompt");
+                        assert_eq!(action["parts"][0]["text"], "/diff drafts");
+                        assert_eq!(recorded.actions.len(), 1);
+                        cx.quit();
+                    }
+                }
+            });
+        },
+    );
+}
+
+#[test]
+fn plugin_manager_cannot_disable_the_switchboard_client() {
+    shell(
+        TabCalls {
+            no_approvals: true,
+            ..Default::default()
+        },
+        |ui, _, _, _| {
+            let weak = ui.weak();
+            let mut phase = 0;
+            ui.app.on_headless_frame(move |cx, frame| {
+                let ui = weak.upgrade().unwrap();
+                let screen = frame.text();
+                match phase {
+                    0 if screen.contains("Transcript ses_one") && ui.local.catalog_ready() => {
+                        phase = 1;
+                        cx.app().defer(|cx| {
+                            type_text(cx.app(), "/plugins");
+                            key(cx.app(), "enter");
+                        });
+                    }
+                    1 if ui.dialogs.is_open() && screen.contains("Plugins") => {
+                        phase = 2;
+                        cx.app().defer(|cx| key(cx.app(), "ctrl+a"));
+                    }
+                    2 if screen.contains("Plugin management is disabled.") => {
+                        assert!(
+                            ui.plugins
+                                .entries()
+                                .iter()
+                                .any(|e| e.id == agstui_switchboard_plugin::PLUGIN_ID
+                                    && e.status == opencode_plugin::Status::Active)
+                        );
+                        assert!(!screen.contains("switchboard.agstui"));
+                        cx.quit();
+                    }
+                    _ => {}
+                }
+            });
+        },
+    );
 }

@@ -418,11 +418,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 .commands
                 .iter()
                 .rev()
-                .find(|c| {
-                    c.kind == CommandKind::Interrupt
-                        && c.turn_id == active.running_turn_id
-                        && pending(&c.lifecycle)
-                })
+                .find(|c| c.stopping_turn(&active.target, active.running_turn_id.as_deref()))
                 .map_or_else(
                     || command_label(command, running, cols <= 48),
                     |c| {

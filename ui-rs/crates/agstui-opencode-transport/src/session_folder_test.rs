@@ -8,7 +8,11 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 fn answer(path: &str) -> Value {
-    let Route::Static(response) = route("GET", path) else {
+    let (Route::Static(response)
+    | Route::Catalog {
+        initial: response, ..
+    }) = route("GET", path)
+    else {
         panic!("{path} is not a fixed answer")
     };
     let bytes = response.bytes().now_or_never().unwrap().unwrap();
@@ -41,4 +45,17 @@ fn the_project_folder_exists() {
     assert_ne!(project["directory"], "/", "OpenCode skips this one");
     assert!(Path::new(project["directory"].as_str().unwrap()).is_dir());
     assert_eq!(project["directory"], project["canonical"]);
+}
+
+#[test]
+fn project_identity_separates_machines_and_folders_without_a_synthetic_directory() {
+    use super::{UNKNOWN_PROJECT, project_id};
+    let id = project_id("desktop", "/work/book");
+    assert_eq!(
+        serde_json::from_str::<[String; 2]>(&id).unwrap(),
+        ["desktop", "/work/book"]
+    );
+    assert_ne!(id, project_id("laptop", "/work/book"));
+    assert_ne!(id, project_id("desktop", "/work/notes"));
+    assert_eq!(project_id("desktop", UNREPORTED_FOLDER), UNKNOWN_PROJECT);
 }

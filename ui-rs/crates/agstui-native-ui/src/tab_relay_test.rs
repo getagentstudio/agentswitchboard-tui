@@ -49,10 +49,17 @@ pub(super) async fn serve_tabs(
             let _ = started.send(());
             let _ = resume.await;
         }
-        let mut frame = id.to_le_bytes().to_vec();
-        frame.push(2);
-        frame.extend(u32::try_from(reply.len()).unwrap().to_le_bytes());
-        frame.extend(reply.as_bytes());
+        let mut frame = Vec::new();
+        // Match the launcher's maximum relay payload, including large session lists.
+        for chunk in reply
+            .as_bytes()
+            .chunks(agstui_opencode_transport::MAX_CHUNK_BYTES)
+        {
+            frame.extend(id.to_le_bytes());
+            frame.push(2);
+            frame.extend(u32::try_from(chunk.len()).unwrap().to_le_bytes());
+            frame.extend(chunk);
+        }
         if !reply.contains("text/event-stream") {
             frame.extend(id.to_le_bytes());
             frame.extend([3, 0, 0, 0, 0]);

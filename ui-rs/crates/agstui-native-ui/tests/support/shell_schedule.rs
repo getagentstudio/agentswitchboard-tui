@@ -129,11 +129,20 @@ pub fn tap_word(app: &opentui::app::App, word: &str) {
     use opentui::input::{Event, Modifiers, MouseButton, MouseEvent, MouseEventKind};
     let frame = app.last_frame().expect("tap requires a painted frame");
     let (x, y) = (0..frame.height)
-        .rev()
+        .map(|index| {
+            if word == "Reload live tail" {
+                index
+            } else {
+                frame.height - 1 - index
+            }
+        })
         .find_map(|y| {
             let row = frame.row(y);
             let start = row.find(word)?;
-            Some((u16::try_from(row[..start].chars().count()).unwrap() + 1, y))
+            Some((
+                u16::try_from(row.get(..start)?.chars().count()).unwrap() + 1,
+                y,
+            ))
         })
         .unwrap_or_else(|| panic!("missing {word}: {}", frame.text()));
     for kind in [

@@ -94,7 +94,7 @@ pub(crate) fn session_info(session: &ListedSession, execution: Option<&ChatState
     let title = crate::session_names::display_title(session);
     let mut info = json!({
         "id":session.session_id, "title":title,
-        "projectID":"switchboard", "location":{"directory":UNREPORTED_FOLDER},
+        "projectID":crate::session_folder::UNKNOWN_PROJECT, "location":{"directory":UNREPORTED_FOLDER},
         "cost":0, "time":{"created":0,"updated":0},
         "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
     });
@@ -496,7 +496,7 @@ impl SwitchboardTransport {
                 && state.core.active_focus() == Some(&target)
                 && matches!(state.core.focus_result(), Some(Ok(result)) if result.accepted)
             {
-                let info = session_info(&session, state.chats.get(&target));
+                let info = state.listed_info(&session);
                 return Ok(json_response(200, json!({"data":info})));
             }
             state

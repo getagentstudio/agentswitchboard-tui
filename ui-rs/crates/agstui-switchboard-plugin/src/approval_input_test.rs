@@ -172,7 +172,7 @@ fn each_request_retains_its_own_answer_and_other_stays_with_its_question() {
     fixture.tap(NAME, "next-request");
     let beta = view();
     assert!(beta.contains("beta") && !beta.contains("research"));
-    field("1");
+    fixture.tap(NAME, "choice-0");
     fixture.tap(NAME, "next-request");
     assert!(view().contains("research"));
     fixture.key(NAME, "enter");
@@ -255,5 +255,54 @@ fn choosing_next_keeps_the_offer_unanswered() {
         f.tap(NAME, "next-request");
         assert!(text(&f.view(NAME, (width, 24))).contains("Approval 1/2"));
         assert!(f.actions.try_recv().is_err());
+    }
+}
+
+#[test]
+fn choice_rows_send_only_confirmed_option_ids() {
+    for width in [38, 120] {
+        for multiple in [false, true] {
+            let mut field = json!({"kind":"singleChoice","fieldId":4,"label":"Pick","required":true,"options":[{"optionId":89,"label":"Garden"},{"optionId":97,"label":"Kitchen"}]});
+            if multiple {
+                field["kind"] = "multiChoice".into();
+                field["min"] = 1.into();
+                field["max"] = 2.into();
+            }
+            let fixture=fixture_for(serde_json::from_value(json!({"kind":"providerQuestion","requestId":"q","prompt":"Rooms","fields":[field]})).unwrap());
+            let view = || text(&fixture.view(NAME, (width, 24)));
+            let screen = view();
+            assert!(
+                screen.contains("Garden")
+                    && screen.contains("Kitchen")
+                    && !screen.contains("89")
+                    && !screen.contains("97")
+                    && !screen.contains("Type"),
+                "{screen}"
+            );
+            fixture.event(NAME, json!({"type":"change","node":"answer","text":"89"}));
+            fixture.key(NAME, "down");
+            if multiple {
+                assert!(screen.contains("multiple"), "{screen}");
+                fixture.key(NAME, "right");
+                fixture.tap(NAME, "choice-0");
+            } else if width == 38 {
+                fixture.tap(NAME, "choice-1");
+            }
+            assert!(fixture.actions.try_recv().is_err());
+            assert!(view().contains("Kitchen"));
+            fixture.key(NAME, "enter");
+            let PluginAction::Decide { answer, .. } = fixture.actions.try_recv().unwrap() else {
+                panic!("missing choice")
+            };
+            assert_eq!(
+                json!(answer)["answer"]["fields"][0]["value"]["selectedOptionIds"],
+                if multiple {
+                    json!([97, 89])
+                } else {
+                    json!([97])
+                }
+            );
+            assert!(fixture.actions.try_recv().is_err());
+        }
     }
 }

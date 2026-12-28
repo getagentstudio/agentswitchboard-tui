@@ -376,6 +376,10 @@ impl SwitchboardTransport {
         self.invalidate_lists();
         self.notify_change();
     }
+    pub fn set_local_commands(&self, names: std::collections::BTreeSet<String>) {
+        self.lock().selection.local_commands = names;
+    }
+
     pub(crate) async fn catalog_response(&self, path: &str, url: &url::Url) -> Option<Response> {
         // OpenCode stores each returned collection under the response location.
         let requested = url
@@ -428,9 +432,12 @@ impl SwitchboardTransport {
                     lists.add_history(caps.agent_program, labels);
                 }
                 lists.skills=caps.skills.iter().map(|s|json!({"id":s.name,"name":s.name,"description":s.description,"path":format!("/{}",s.name),"content":""})).collect();
-                let mut names = std::collections::BTreeSet::from([
-                    "compact", "fork", "btw", "new", "clear", "close", "archive",
-                ]);
+                let mut names = screen
+                    .selection
+                    .local_commands
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<std::collections::BTreeSet<_>>();
                 lists.commands = caps
                     .commands
                     .iter()
@@ -452,6 +459,12 @@ impl SwitchboardTransport {
             {
                 screen.selection.catalog_notice =
                     Some(CatalogNotice::ChoicesUnavailable(READ_FAILED.to_owned()));
+                if matches!(
+                    screen.core.session_list(),
+                    SessionListViewState::Error { .. }
+                ) {
+                    return Some(denied(READ_FAILED));
+                }
                 return Lists::default().response(path, directory);
             }
             return None;
@@ -496,14 +509,16 @@ impl SwitchboardTransport {
         }
         let options = match result {
             Ok(options) if !options.agents.is_empty() => options,
-            failed => {
-                state.selection.catalog_notice = Some(CatalogNotice::ChoicesUnavailable(
-                    failed
-                        .as_ref()
-                        .err()
-                        .cloned()
-                        .unwrap_or_else(|| READ_FAILED.into()),
-                ));
+            Err(reason) => {
+                state.selection.catalog_notice =
+                    Some(CatalogNotice::ChoicesUnavailable(reason.clone()));
+                drop(state);
+                self.notify_change();
+                return Some(denied(reason));
+            }
+            Ok(_) => {
+                state.selection.catalog_notice =
+                    Some(CatalogNotice::ChoicesUnavailable(READ_FAILED.into()));
                 drop(state);
                 self.notify_change();
                 return lists.response(path, directory);

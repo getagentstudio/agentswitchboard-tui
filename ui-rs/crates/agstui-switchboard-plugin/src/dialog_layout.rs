@@ -23,7 +23,9 @@ pub fn register_dialog(setup: &mut Setup<'_>, name: &'static str, title: &str) {
     if name == crate::search_dialog_surface::NAME {
         command = command.slash("search").aliases(vec!["find".to_owned()]);
     } else {
-        command = command.slash("sessions");
+        command = command
+            .slash("sessions")
+            .aliases(["session", "resume", "continue"].map(String::from).to_vec());
     }
     setup.command(command, move |host, _| open(host, name));
 }

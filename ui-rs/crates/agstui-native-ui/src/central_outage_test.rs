@@ -125,6 +125,18 @@ fn exercise(fault: Fault, running: bool, drafting: bool) {
                     "{fault:?}: {text}"
                 );
             }
+            // The scripted peer responds immediately. Do not jump thirty seconds
+            // over its five-second call budget while the reply crosses the relay.
+            if matches!(phase, 5 | 6)
+                && source.with_driving_core(|core| {
+                    core.active_focus()
+                        .and_then(|target| core.approvals(target))
+                        .is_some_and(|slot| slot.is_refreshing())
+                })
+            {
+                cx.app().request_redraw();
+                return;
+            }
             match phase {
                 0 if text.contains("Transcript ses_one")
                     && text.contains(if running { "Running" } else { "Ready" })

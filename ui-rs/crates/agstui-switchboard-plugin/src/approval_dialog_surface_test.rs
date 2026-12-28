@@ -299,7 +299,9 @@ fn question_validates_choices_and_keeps_input_separate_from_commands() {
         assert!(fixture.actions.try_recv().is_err());
     }
     assert!(text(&fixture.view(NAME, (48, 12))).contains("Check answer"));
-    fixture.event(NAME, json!({"type":"submit","node":"answer","text":"3,1"}));
+    fixture.tap(NAME, "choice-1");
+    fixture.tap(NAME, "choice-0");
+    fixture.key(NAME, "enter");
     assert!(text(&fixture.view(NAME, (80, 30))).contains("Review answers"));
     assert!(fixture.actions.try_recv().is_err());
     fixture.key(NAME, "enter");

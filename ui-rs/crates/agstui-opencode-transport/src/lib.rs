@@ -44,6 +44,7 @@ mod missed_messages;
 mod mode_change;
 mod model_draft;
 mod opencode_route_table;
+pub use opencode_route_table::{Answer, Capability};
 mod opencode_transport;
 mod page_cursors;
 mod page_exchange;

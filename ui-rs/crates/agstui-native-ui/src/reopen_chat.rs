@@ -71,10 +71,11 @@ fn in_closed_editor(ui: &Tui, source: &SwitchboardTransport) -> bool {
     };
     // Local commands still own their own Enter. An offered skill is a prompt.
     source.offers_slash(id.as_str(), name) == Some(true)
-        && !matches!(
-            name,
-            "compact" | "fork" | "btw" | "new" | "clear" | "close" | "archive"
-        )
+        && !ui.keymap.commands().iter().any(|cmd| {
+            cmd.slash
+                .as_ref()
+                .is_some_and(|s| s.name == name || s.aliases.iter().any(|alias| alias == name))
+        })
 }
 
 pub(super) fn bind(tui: &Tui, source: Arc<SwitchboardTransport>) -> Disposer {

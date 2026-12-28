@@ -50,6 +50,15 @@ impl Screen {
                 *field = title.into();
             }
             self.selection.describe(target, &mut info);
+            if let Some(directory) = info
+                .pointer("/location/directory")
+                .and_then(serde_json::Value::as_str)
+            {
+                let project = crate::session_folder::project_id(&session.machine_id, directory);
+                if let Some(fields) = info.as_object_mut() {
+                    fields.insert("projectID".into(), project.into());
+                }
+            }
         }
         info
     }
@@ -374,7 +383,7 @@ impl SwitchboardTransport {
                 Some(old) if old.as_deref() == Some(title) => return None,
                 Some(_) => ("session.renamed", serde_json::json!({"sessionID":id,"title":title})),
                 None => ("session.created", serde_json::json!({
-                    "sessionID":id, "projectID":"switchboard", "location":row.get("location"),
+                    "sessionID":id, "projectID":row.get("projectID"), "location":row.get("location"),
                     "slug":id, "title":title, "version":"1"
                 })),
             };

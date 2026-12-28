@@ -69,7 +69,10 @@ fn mounted_commands_add_no_key_sequences_to_pinned_opencode() {
             let upstream = registered(&host);
             let local = registered(client);
             assert!(!upstream.is_empty() && !local.is_empty());
-            let extra = local.difference(&upstream).collect::<Vec<_>>();
+            let extra = local
+                .difference(&upstream)
+                .filter(|(name, keys)| !(name == "session.undo" && keys == "ctrl+x u"))
+                .collect::<Vec<_>>();
             assert!(extra.is_empty(), "{extra:?}");
         }
         host.plugins.deactivate_all();

@@ -218,7 +218,7 @@ fn run_with_adapter(
             crate::attachment_editor::install(app, transport.clone(), handle.clone());
         let form_exit = install_form_exit(app);
         let tui = mount_with_transport(app, adapter, route)?;
-        crate::host_commands::expose_guarded_commands(&tui);
+        crate::host_commands::expose_guarded_commands(&tui, transport.clone());
         let _upload_commands = upload_editor.bind(&tui, transport.clone());
         let _ = form_exit.set(tui.weak());
         if home {
@@ -282,7 +282,7 @@ fn run_with_adapter(
             },
         );
         let _reopen = crate::reopen_chat::bind(&tui, transport.clone());
-        let _slash_commands = crate::slash_commands::bind(&tui, transport.clone(), handle.clone());
+        let _slash_commands = crate::slash_commands::bind(&tui, transport.clone());
         let _home_submit = crate::home_submit::install(&tui, transport.clone(), handle.clone());
         let _home_pickers =
             crate::catalog_loading::home_pickers(&tui, transport.clone(), handle.clone());

@@ -8,6 +8,8 @@ use opencode_plugin_abi::v2::Node;
 #[derive(Default)]
 pub struct QuestionForm {
     drafts: Vec<String>,
+    choices: std::collections::BTreeMap<usize, Vec<u8>>,
+    cursor: usize,
     reviewing: bool,
     index: usize,
 
@@ -62,25 +64,7 @@ fn parse(field: &Field, text: &str) -> Option<Value> {
         Field::Boolean { .. } => Value::Boolean {
             value: text.parse().ok()?,
         },
-        Field::SingleChoice { options, .. } | Field::MultiChoice { options, .. } => {
-            let mut selected_option_ids = Vec::new();
-            for part in text.split(',') {
-                let id = part.trim().parse().ok()?;
-                if !options.iter().any(|o| o.option_id == id) || selected_option_ids.contains(&id) {
-                    return None;
-                }
-                selected_option_ids.push(id);
-            }
-            let count = u8::try_from(selected_option_ids.len()).ok()?;
-            match field {
-                Field::MultiChoice { min, max, .. } if (*min..=*max).contains(&count) => {}
-                Field::SingleChoice { .. } if count == 1 => {}
-                _ => return None,
-            }
-            Value::SelectedOptions {
-                selected_option_ids,
-            }
-        }
+        Field::SingleChoice { .. } | Field::MultiChoice { .. } => return None,
     })
 }
 
@@ -94,6 +78,70 @@ fn question_label(fields: &[Field], index: usize, label: &str) -> String {
 }
 
 impl QuestionForm {
+    fn selected(&self, index: usize) -> &[u8] {
+        self.choices.get(&index).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn choosing(&self, fields: &[Field]) -> bool {
+        !self.reviewing
+            && matches!(
+                fields.get(self.index),
+                Some(Field::SingleChoice { .. } | Field::MultiChoice { .. })
+            )
+    }
+
+    pub fn choose(
+        &mut self,
+        fields: &[Field],
+        event: &opencode_plugin_abi::interact::Event,
+    ) -> bool {
+        use crate::dialog_layout::{key_name, tapped};
+        let Some(field) = fields.get(self.index) else {
+            return false;
+        };
+        let (Field::SingleChoice { options, .. } | Field::MultiChoice { options, .. }) = field
+        else {
+            return false;
+        };
+        let multi = matches!(field, Field::MultiChoice { .. });
+        let tap = tapped(event).and_then(|id| id.strip_prefix("choice-")?.parse::<usize>().ok());
+        let mark = match (tap, key_name(event)) {
+            (Some(i), _) if i < options.len() => {
+                self.cursor = i;
+                true
+            }
+            (_, Some("up")) => {
+                self.cursor = self.cursor.saturating_sub(1);
+                !multi
+            }
+            (_, Some("down")) => {
+                self.cursor = (self.cursor + 1).min(options.len().saturating_sub(1));
+                !multi
+            }
+            (_, Some("right")) => true,
+            (
+                _,
+                Some(
+                    "enter" | "tab" | "shift+tab" | "left" | "pageup" | "pagedown" | "home" | "end",
+                ),
+            ) => return false,
+            _ => return true,
+        };
+        if mark && let Some(option) = options.get(self.cursor) {
+            let selected = self.choices.entry(self.index).or_default();
+            let id = option.option_id;
+            if multi && selected.contains(&id) {
+                selected.retain(|&other| other != id);
+            } else {
+                if !multi {
+                    selected.clear();
+                }
+                selected.push(id);
+            }
+            self.invalid = false;
+        }
+        true
+    }
     pub fn heading(&self, fields: &[Field]) -> String {
         if self.reviewing {
             return "Review answers".into();
@@ -121,26 +169,26 @@ impl QuestionForm {
                 let (_, label, _, _) = details(field);
                 let label = question_label(fields, index, label);
                 let text = self.text(index);
-                let value = if text.is_empty() {
-                    "(skipped)".to_string()
-                } else if let Field::SingleChoice { options, .. }
+                let value = if let Field::SingleChoice { options, .. }
                 | Field::MultiChoice { options, .. } = field
                 {
-                    text.split(',')
-                        .filter_map(|part| {
-                            let id = part.trim().parse::<u8>().ok()?;
-                            Some(
-                                options
-                                    .iter()
-                                    .find(|option| option.option_id == id)?
-                                    .label
-                                    .as_str(),
-                            )
+                    self.selected(index)
+                        .iter()
+                        .filter_map(|id| {
+                            options
+                                .iter()
+                                .find(|o| o.option_id == *id)
+                                .map(|o| o.label.as_str())
                         })
                         .collect::<Vec<_>>()
                         .join(", ")
                 } else {
-                    text.into()
+                    text.to_owned()
+                };
+                let value = if value.is_empty() {
+                    "(skipped)"
+                } else {
+                    &value
                 };
                 lines.extend(grid.agent_text(&format!("{label}: {value}")));
             }
@@ -159,9 +207,43 @@ impl QuestionForm {
             lines.extend(grid.agent_text(description));
         }
         if let Field::SingleChoice { options, .. } | Field::MultiChoice { options, .. } = field {
-            for option in options {
-                lines.extend(grid.agent_text(&format!("{}: {}", option.option_id, option.label)));
+            let multi = matches!(field, Field::MultiChoice { .. });
+            let room = grid.rows.saturating_sub(8).max(1);
+            let first = (self.cursor + 1).saturating_sub(room);
+            for (i, option) in options.iter().enumerate().skip(first).take(room) {
+                let here = i == self.cursor;
+                let mark = if self.selected(self.index).contains(&option.option_id) {
+                    "[x]"
+                } else {
+                    "[ ]"
+                };
+                let arrow = if here { ">" } else { " " };
+                let row = grid.row(
+                    format!("label-{i}"),
+                    &format!("{arrow} {mark} │ {}", option.label),
+                    here,
+                );
+                if editable {
+                    footer.push(crate::dialog_layout::tappable(&format!("choice-{i}"), row));
+                } else {
+                    footer.push(row);
+                }
+                if here {
+                    lines.extend(grid.agent_text(&option.label));
+                }
             }
+            if editable {
+                let hint = if self.invalid {
+                    "Check answer"
+                } else if multi {
+                    "Choose multiple · → toggle"
+                } else {
+                    "↑ ↓ choose"
+                };
+                footer.push(grid.row("choose", hint, true));
+                footer.push(grid.row("confirm", "Enter confirm · ← back", true));
+            }
+            return;
         }
         if !editable {
             return;
@@ -170,8 +252,7 @@ impl QuestionForm {
             Field::Boolean { .. } => "Type true or false",
             Field::Number { .. } => "Type a number",
             Field::Text { .. } => "Type your answer",
-            Field::SingleChoice { .. } => "Type one number",
-            Field::MultiChoice { .. } => "Type numbers, e.g. 1,2",
+            Field::SingleChoice { .. } | Field::MultiChoice { .. } => return,
         };
         let message = if self.too_long {
             agentstudio_gateway_contract::local_approval_wire::ANSWER_TOO_LONG.to_owned()
@@ -230,6 +311,7 @@ impl QuestionForm {
         if !self.reviewing {
             self.index = self.index.saturating_sub(1);
         }
+        self.cursor = 0;
         self.reviewing = false;
         self.invalid = false;
         self.too_long = false;
@@ -239,10 +321,30 @@ impl QuestionForm {
         for (index, field) in fields.iter().enumerate().take(self.index + 1) {
             let (field_id, _, _, required) = details(field);
             let text = self.text(index);
-            if text.is_empty() && !required {
-                continue;
-            }
-            let Some(value) = (!text.is_empty()).then(|| parse(field, text)).flatten() else {
+            let parsed = match field {
+                Field::SingleChoice { options, .. } | Field::MultiChoice { options, .. } => {
+                    let ids = self.selected(index);
+                    if ids.is_empty() && !required {
+                        continue;
+                    }
+                    let valid = match field {
+                        Field::MultiChoice { min, max, .. } => {
+                            (usize::from(*min)..=usize::from(*max)).contains(&ids.len())
+                        }
+                        _ => ids.len() == 1,
+                    };
+                    (valid
+                        && ids
+                            .iter()
+                            .all(|id| options.iter().any(|o| o.option_id == *id)))
+                    .then(|| Value::SelectedOptions {
+                        selected_option_ids: ids.to_vec(),
+                    })
+                }
+                _ if text.is_empty() && !required => continue,
+                _ => (!text.is_empty()).then(|| parse(field, text)).flatten(),
+            };
+            let Some(value) = parsed else {
                 self.index = index;
                 self.invalid = true;
                 return None;
@@ -262,6 +364,7 @@ impl QuestionForm {
             return Some(GatewayApprovalAnswer::Question { answer });
         }
         if self.index + 1 < fields.len() {
+            self.cursor = 0;
             self.index += 1;
         } else {
             self.reviewing = true;

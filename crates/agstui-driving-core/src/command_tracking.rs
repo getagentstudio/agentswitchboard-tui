@@ -48,6 +48,16 @@ fn command_progress(entry: &TrackedCommand) -> Progress {
     }
 }
 
+impl TrackedCommand {
+    pub fn stopping_turn(&self, target: &SessionRef, turn: Option<&str>) -> bool {
+        self.kind == CommandKind::Interrupt
+            && self.target == *target
+            && turn.is_some()
+            && self.turn_id.as_deref() == turn
+            && is_unresolved(self)
+    }
+}
+
 fn is_unresolved(entry: &TrackedCommand) -> bool {
     !matches!(command_progress(entry), Progress::Settled)
 }

@@ -8,47 +8,36 @@ use adapter_api::transport::Request;
 use serde_json::{Value, json};
 impl SwitchboardTransport {
     pub(crate) async fn dispatch(&self, request: Request) -> Reply {
-        if request.method == "GET" && request.url.path() == "/api/fs/find" {
-            return self.find_mentions(&request.url).await;
-        }
-        if request.method == "GET"
-            && let Some(path) = request.url.path().strip_prefix("/api/")
-            && matches!(
-                path,
-                "agent" | "model" | "model/default" | "provider" | "command" | "skill"
-            )
-            && let Some(reply) = self.catalog_response(path, &request.url).await
-        {
-            return Ok(reply);
-        }
         if request.method == "POST" && self.relay_is_closed() {
             return Err(crate::client_catalog::denied(
                 agstui_projection::router_reason_words::DISCONNECTED,
             ));
         }
         let body = request.body.as_deref().unwrap_or_default();
-        if request.url.path() == "/api/switchboard/folder" {
-            return self.folders(body).await;
-        }
-        let starting = request.method == "POST" && request.url.path() == "/api/session";
         let route = route(request.method, request.url.path());
-        if (starting
-            || matches!(
-                &route,
-                Route::Prompt(_) | Route::Command(_) | Route::Action(..) | Route::FormAnswer { .. }
-            ))
-            && let Some(dismiss) = self
-                .before_action
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
+        if matches!(
+            &route,
+            Route::StartSession
+                | Route::Prompt(_)
+                | Route::Command(_)
+                | Route::Action(..)
+                | Route::FormAnswer { .. }
+        ) && let Some(dismiss) = self
+            .before_action
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
         {
             dismiss();
         }
-        if starting {
-            return self.start_session(body).await;
-        }
         match route {
+            Route::FindFiles => self.find_mentions(&request.url).await,
+            Route::StartSession => self.start_session(body).await,
+            Route::Folders => self.folders(body).await,
+            Route::Catalog { name, initial } => Ok(self
+                .catalog_response(name, &request.url)
+                .await
+                .unwrap_or(initial)),
             Route::Static(response) => Ok(response),
             Route::Events => Ok(self.event_stream()),
             Route::Sessions if request.url.query_pairs().any(|(key, _)| key == "parentID") => {

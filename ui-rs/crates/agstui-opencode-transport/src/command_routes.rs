@@ -251,7 +251,22 @@ impl SwitchboardTransport {
                 if let Some(batch) = &batch {
                     batch.commit(&mut state)?;
                 }
-                let delivery = prompt.delivery.as_deref().unwrap_or("steer");
+                // The Router refuses both start and steer until this turn settles.
+                let turn = state
+                    .attachment
+                    .as_ref()
+                    .filter(|a| a.target == target)
+                    .and_then(|a| a.projection.running_turn_id());
+                let delivery = if state
+                    .core
+                    .commands()
+                    .values()
+                    .any(|c| c.stopping_turn(&target, turn))
+                {
+                    "queue"
+                } else {
+                    prompt.delivery.as_deref().unwrap_or("steer")
+                };
                 let kind = match delivery {
                     "queue" => "queuePrompt",
                     "steer" => "autoPrompt",

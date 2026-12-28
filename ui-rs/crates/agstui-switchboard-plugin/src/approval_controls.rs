@@ -172,6 +172,17 @@ fn route_input(
         }
         return Handled::Consume;
     }
+    let choosing = question
+        && matches!(&dialog.display, Display::Showing{request,..} if matches!(&request.offer,Offer::ProviderQuestion{fields,..} if request.form.choosing(fields)));
+    if choosing
+        && let Display::Showing { request, .. } = &mut dialog.display
+        && let Offer::ProviderQuestion { fields, .. } = &request.offer
+        && request.form.choose(fields, event)
+    {
+        dialog.selected = None;
+        handle.state().refresh();
+        return Handled::Consume;
+    }
     if (!question || matches!(event, Event::Pointer(_))) && dialog.select(event) {
         handle.state().refresh();
         return Handled::Consume;
@@ -208,7 +219,7 @@ fn route_input(
             }
             key = "enter";
         } else if !matches!(key, "down" | "pageup" | "pagedown" | "home" | "end") {
-            if focused && !reviewing {
+            if focused && !reviewing && !choosing {
                 return Handled::Pass;
             }
             if let Some(text) = crate::approval_visibility::printable(event) {

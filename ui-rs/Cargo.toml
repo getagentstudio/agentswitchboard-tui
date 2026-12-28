@@ -60,6 +60,7 @@ opencode-plugin-abi = { path = "../vendors/opencode/packages/cli-rs/crates/plugi
 opencode-store = { path = "../vendors/opencode/packages/cli-rs/crates/store", default-features = false }
 opencode-util = { path = "../vendors/opencode/packages/cli-rs/crates/util", default-features = false }
 opencode-tui = { path = "../vendors/opencode/packages/cli-rs/crates/tui", default-features = false }
+opencode-tui-ui = { path = "../vendors/opencode/packages/cli-rs/crates/ui", default-features = false }
 opentui = "=0.9.18"
 futures-timer = "3"
 local-peer-auth = { path = "../crates/local-peer-auth" }

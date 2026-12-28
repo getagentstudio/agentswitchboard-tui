@@ -20,6 +20,56 @@ pub(super) fn replace(ui: &Tui, action: Command<u32>) -> Command<u32> {
     command
 }
 
+// Resolve collisions before OpenCode removes plugin aliases in unshadow().
+// Keep the host ID for its own key bindings, but expose just the local picker.
+fn navigation(ui: &Tui) -> opentui::keymap::Disposer {
+    use opencode_tui_ui::keymap::TuiCommand;
+    use opentui::keymap::Layer;
+    let map = ui.keymap.keymap();
+    let registered = map.commands(&CommandQuery::visibility(Visibility::Registered));
+    let mut layer = Layer::new().priority(5);
+    for entry in &registered {
+        let Some(local) = entry.data_as::<TuiCommand>() else {
+            continue;
+        };
+        let Some(word) = local
+            .slash
+            .as_ref()
+            .filter(|_| entry.name.starts_with("switchboard."))
+        else {
+            continue;
+        };
+        for host in &registered {
+            let Some(other) = host.data_as::<TuiCommand>().and_then(|c| c.slash.as_ref()) else {
+                continue;
+            };
+            if host.name.starts_with("switchboard.")
+                || !std::iter::once(&word.name)
+                    .chain(&word.aliases)
+                    .any(|s| s == &other.name || other.aliases.contains(s))
+            {
+                continue;
+            }
+            let window = ui.weak();
+            let id = entry.name.clone();
+            let Some(mut displaced) = host.data_as::<TuiCommand>().cloned() else {
+                continue;
+            };
+            displaced.slash = None;
+            displaced.palette = opentui::keymap::Condition::Never;
+            layer = layer.command(
+                Command::new(host.name.clone(), move |_| {
+                    if let Some(ui) = window.upgrade() {
+                        ui.keymap.dispatch(&id, None);
+                    }
+                })
+                .data(displaced),
+            );
+        }
+    }
+    map.register_layer(layer)
+}
+
 // OpenCode's clear::new_location is private. Resolve its location before
 // closing the tab, then restore the agent without copying the old model.
 pub(super) fn new_session(ui: &Tui, close: bool, folder: Option<String>) -> Option<String> {
@@ -58,11 +108,25 @@ pub(super) fn new_session(ui: &Tui, close: bool, folder: Option<String>) -> Opti
 // A plugin command binding adds an untitled command of the same name.
 // Keep the host declaration visible above that layer, then pass execution
 // straight through to the plugin guard and its original fallback.
-pub(super) fn expose_guarded_commands(ui: &Tui) {
+pub(super) fn expose_guarded_commands(
+    ui: &Tui,
+    source: std::sync::Arc<agstui_opencode_transport::SwitchboardTransport>,
+) {
     use opentui::keymap::Layer;
     use std::rc::Rc;
     let window = ui.weak();
     let mut installed = None;
+    let mut initial = Some([
+        navigation(ui),
+        ui.keymap
+            .keymap()
+            .register_layer(crate::command_access::restrict(
+                ui,
+                &source,
+                Layer::new().priority(8),
+            )),
+    ]);
+    source.set_local_commands(crate::command_access::local_words(ui));
     ui.app.on_layout_changed(move |_, _, _| {
         let Some(ui) = window.upgrade() else {
             return;
@@ -75,6 +139,9 @@ pub(super) fn expose_guarded_commands(ui: &Tui) {
             return;
         }
         drop(installed.take());
+        // The session view mounts its own commands lazily after Home.
+        drop(initial.take());
+        let navigation_layer = navigation(&ui);
         let mut layer = Layer::new().priority(2);
         for name in [
             "model.list",
@@ -84,7 +151,6 @@ pub(super) fn expose_guarded_commands(ui: &Tui) {
             "variant.list",
             "variant.cycle",
             "prompt.skills",
-            "session.undo",
             "session.interrupt",
         ] {
             let command = replace(&ui, Command::new(name, |_| false));
@@ -92,6 +158,16 @@ pub(super) fn expose_guarded_commands(ui: &Tui) {
                 layer = layer.command(command);
             }
         }
-        installed = Some((route, ui.keymap.keymap().register_layer(layer)));
+        let map = ui.keymap.keymap();
+        let admission = crate::command_access::restrict(&ui, &source, Layer::new().priority(8));
+        source.set_local_commands(crate::command_access::local_words(&ui));
+        installed = Some((
+            route,
+            [
+                navigation_layer,
+                map.register_layer(layer),
+                map.register_layer(admission),
+            ],
+        ));
     });
 }

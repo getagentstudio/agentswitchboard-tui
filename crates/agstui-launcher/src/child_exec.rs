@@ -14,6 +14,8 @@ use std::ffi::{CString, OsString};
 use std::os::fd::OwnedFd;
 use std::os::unix::{ffi::OsStringExt, net::UnixStream};
 use std::{env, io, time::Duration};
+pub(crate) const FORWARDED_ENV: &str = "TERM COLORTERM LANG LC_ALL LC_CTYPE COLUMNS LINES NO_COLOR FORCE_COLOR \
+        VISUAL EDITOR TERM_PROGRAM TERM_PROGRAM_VERSION TERMINFO TERMINFO_DIRS OSC7577_TOKEN";
 pub fn spawn_ui_and_relay(mut args: Vec<OsString>, clock: impl Fn() -> Duration) -> io::Result<()> {
     let launcher = env::current_exe()?.canonicalize()?;
     let ui = launcher.with_file_name("agstui-ui");
@@ -37,9 +39,7 @@ pub fn spawn_ui_and_relay(mut args: Vec<OsString>, clock: impl Fn() -> Duration)
     home.push(current_user_home().map_err(io::Error::other)?);
     let mut environment = vec![encode(home)?];
     // Terminal settings, plus Rex's OSC 7577 resume token, which agstui-ui takes and unsets.
-    let forwarded = "TERM COLORTERM LANG LC_ALL LC_CTYPE COLUMNS LINES NO_COLOR FORCE_COLOR \
-        TERM_PROGRAM TERM_PROGRAM_VERSION TERMINFO TERMINFO_DIRS OSC7577_TOKEN";
-    for key in forwarded.split_ascii_whitespace() {
+    for key in FORWARDED_ENV.split_ascii_whitespace() {
         if let Some(value) = env::var_os(key) {
             let mut entry = OsString::from(format!("{key}="));
             entry.push(value);

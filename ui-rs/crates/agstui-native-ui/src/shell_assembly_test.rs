@@ -268,7 +268,7 @@ fn tab_response(rpc: &serde_json::Value, calls: &mut TabCalls) -> String {
         "session_capabilities" => json!({
             "agentProgram":"codex", "state":"loaded","current":{},
             "models":[], "modes":[], "skills":[{"name":"echo-tag","description":"Repeat a tag"},{"name":"compact","description":"Compact"}],
-            "commands":[{"name":"auto-mode-setup","description":"Use echo"},{"name":"compact","description":"Compact"}],
+            "commands":[{"name":"diff","description":"Compare drafts"},{"name":"auto-mode-setup","description":"Use echo"},{"name":"compact","description":"Compact"}],
             "attachments":{"mediaTypes":[],"maxBytes":0,"maxCount":32,"measured":false},
             "can":{"changeSettings":{"no":"noCatalogue"},"attach":{"no":"agentCannot"},
                    "findFiles":{"no":"agentCannot"},"fork":{"yes":true},"compact":{"yes":true}}

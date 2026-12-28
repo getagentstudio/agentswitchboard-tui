@@ -9,7 +9,7 @@ use agentstudio_gateway_contract::session_read_wire::{
     SearchScope, SearchWords,
 };
 use opencode_plugin_abi::{
-    Action, Click, Setup,
+    Setup,
     interact::{Event, Handled, LayerScope},
     v2::{Node, Place, Surface},
 };
@@ -85,10 +85,10 @@ fn render(state: &SwitchboardPluginState, cursor: &mut Cursor, grid: Grid<'_>) -
         }
     }
     if latest {
-        rows.push(
-            grid.row("latest", "Reload live tail", true)
-                .on_click(Click::new(Action::command(LATEST))),
-        );
+        rows.push(crate::dialog_layout::tappable(
+            "reload-tail",
+            grid.row("latest", "Reload live tail", true),
+        ));
     }
     let keys = if matches!(ui.search, SearchState::Idle) {
         "Enter to search · Esc close"
@@ -217,6 +217,11 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 if !matches!(event, Event::Submit { .. }) {
                     return Handled::Consume;
                 }
+            }
+            if crate::dialog_layout::tapped(event) == Some("reload-tail") {
+                host.dispatch(LATEST, None);
+                close(host, NAME);
+                return Handled::Consume;
             }
             if crate::dialog_layout::tapped(event) == Some("through-hit") {
                 if submit(state, cursor.borrow().position, true) {

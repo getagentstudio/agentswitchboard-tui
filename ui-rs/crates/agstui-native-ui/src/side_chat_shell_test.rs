@@ -415,26 +415,22 @@ fn exercise(case: Case) {
                         ui.keymap.dispatch("prompt.clear", None);
                     });
                     phase = 1;
-                    let bindings: Vec<_> = tui
-                        .keymap
-                        .commands()
-                        .into_iter()
-                        .filter(|cmd| cmd.slash.as_ref().is_some_and(|slash| slash.name == "btw"))
-                        .map(|cmd| cmd.id)
-                        .collect();
-                    assert_eq!(bindings, ["switchboard.btw"]);
+                    assert!(!tui.keymap.commands().iter().any(|cmd|cmd.slash.as_ref().is_some_and(|slash|slash.name=="btw")));
                     cx.app().defer(move |cx| {
                         type_text(cx.app(), "/btw");
                         key(cx.app(), "enter");
                     });
                 }
-                1 if screen.contains("Write your question after /btw.") => {
+                1 if screen.contains("No command or skill called /btw.") => {
                     assert!(observed.lock().unwrap().actions.is_empty());
                     assert_eq!(tui.textarea.borrow().as_ref().unwrap().text(), "/btw");
                     phase = 2;
-                    cx.app().defer(move |cx| {
-                        type_text(cx.app(), " quick question");
-                        key(cx.app(), "enter");
+                    // The owner retired slash access. Exercise the underlying fork lifecycle
+                    // directly to retain lost-reply, archive and concurrent-edit coverage.
+                    let ui=tui;
+                    cx.app().defer(move |_| {
+                        ui.keymap.dispatch("prompt.clear",None);
+                        cases::exercise_internal_fork(&ui);
                     });
                 }
                 2 if matches!(case, Case::Typing | Case::Erased)

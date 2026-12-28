@@ -86,6 +86,7 @@ pub struct Backend {
     pub fail: AtomicBool,
     pub stall: AtomicBool,
     pub expected_action: Option<&'static str>,
+    pub next_prompt_action: Mutex<Option<&'static str>>,
     /// Confirm each rename with the title it asked for.
     pub echo_rename: bool,
     pub status_reply: Mutex<Option<SessionCommandResult>>,
@@ -288,7 +289,14 @@ impl GatewayBackendPort for Backend {
         args: SessionCommandArguments,
     ) -> BoxFuture<'_, Result<SessionCommandResult, BackendError>> {
         Box::pin(async move {
-            let reply = self.record_command(args, self.expected_action.unwrap_or("autoPrompt"));
+            let expected = self
+                .next_prompt_action
+                .lock()
+                .unwrap()
+                .take()
+                .or(self.expected_action)
+                .unwrap_or("autoPrompt");
+            let reply = self.record_command(args, expected);
             if let Some(gate) = &self.release_command {
                 gate.notified().await;
             }

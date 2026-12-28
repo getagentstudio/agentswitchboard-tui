@@ -8,6 +8,8 @@ mod video_decoder;
 
 mod attachment_prompt;
 mod daemon_return;
+#[path = "form_navigation_test.rs"]
+mod form_navigation;
 mod list_order;
 mod live_claude;
 mod live_prompt;
@@ -19,6 +21,8 @@ mod reported_choices;
 mod scripted_gateway;
 mod selection_recovery;
 mod selection_relay;
+#[path = "stopping_prompt_test.rs"]
+mod stopping_prompt;
 mod turn_footer;
 mod watched_approvals;
 mod watched_turn;
@@ -137,76 +141,6 @@ mod native_shell {
         server.join().unwrap();
         assert_eq!(replies.get(), 0);
         assert!(done.get(), "OpenCode's question list must clear");
-    }
-
-    #[test]
-    fn the_navigation_commands_work_while_an_inline_form_owns_input() {
-        use adapter_api::generated::V2Event;
-        use opencode_tui::routes::session::form::{FORM_MODE, FormPrompt};
-        use opentui::widget::Container;
-        use relay_server::SESSION;
-
-        crate::shell_schedule::one_worker!();
-        let (ui, relay) = UnixStream::pair().unwrap();
-        let server = std::thread::spawn(move || relay_server::serve(relay, Arc::default(), false));
-        let options = CliOptions {
-            machine: None,
-            session: Some(SESSION.parse().unwrap()),
-            workspace: Some(WORKSPACE.parse().unwrap()),
-        };
-        let result = run_with_stream(
-            crate::shell_schedule::default_app(),
-            ui,
-            options,
-            Arc::new(ManualLinkClock::new()),
-            None,
-            |tui| {
-                // Hold the question-first ordering until every key has been routed.
-                let question: V2Event = serde_json::from_value(serde_json::json!({
-                    "id":"evt_question", "created":1, "type":"form.created",
-                    "location":{"directory":agstui_opencode_transport::UNREPORTED_FOLDER},
-                    "data":{"form":{"id":"frm_question","sessionID":SESSION,
-                        "title":"Which notebook?","fields":[{"key":"name","type":"string","title":"Name"}]}}
-                })).unwrap();
-                tui.data.apply([question]);
-                let form = tui.data.read(|state| state.forms(SESSION, None)[0].clone());
-                let prompt = FormPrompt::new(tui, form);
-                tui.app.root().add(prompt.root());
-                for (key, dialog) in [
-                    (
-                        "switchboard.sessions",
-                        "switchboard.agstui/switchboard.sessions",
-                    ),
-                    (
-                        "switchboard.search",
-                        "switchboard.agstui/switchboard.search",
-                    ),
-                    (
-                        "switchboard.approvals",
-                        "switchboard.agstui/switchboard.approvals",
-                    ),
-                ] {
-                    assert_eq!(tui.keymap.mode(), FORM_MODE, "{key}");
-                    assert!(!tui.dialogs.is_open(), "{key}");
-                    tui.keymap.dispatch(key, None);
-                    assert_eq!(tui.dialogs.key().as_deref(), Some(dialog), "{key}");
-                    tui.dialogs.clear();
-                }
-                // The exit key must still work after the Switchboard dialog closes.
-                tui.app.defer(move |cx| {
-                    let _mounted = prompt;
-                    cx.app()
-                        .dispatch(Event::Key(KeyEvent::from_shortcut("ctrl+c").unwrap()));
-                    cx.app()
-                        .dispatch(Event::Key(KeyEvent::from_shortcut("ctrl+c").unwrap()));
-                });
-                let _watchdog = tui.app.set_timeout(Duration::from_secs(5), |_| {
-                    panic!("empty inline form swallowed both exit keys")
-                });
-            },
-        );
-        assert_eq!(result, Ok(()));
-        server.join().unwrap();
     }
 
     #[test]
@@ -404,12 +338,6 @@ mod native_shell {
                     &["tap:Reload live tail"]
                 }
                 (false, 12)
-                    if screen.contains("Search sessions")
-                        && !screen.contains("Reload live tail") =>
-                {
-                    &["escape"]
-                }
-                (false, 13)
                     if !screen.contains("Search sessions")
                         && screen.contains("Native transcript")
                         && !screen.contains("Reload live tail") =>
@@ -422,8 +350,8 @@ mod native_shell {
                     );
                     &["d", "r", "a", "f", "t"]
                 }
-                (true, 2) | (false, 14) if screen.contains("draft") => &[],
-                (true, 3) | (false, 15)
+                (true, 2) | (false, 13) if screen.contains("draft") => &[],
+                (true, 3) | (false, 14)
                     if screen.contains("Connection lost at")
                         && screen.contains("What you see is from then.")
                         && screen.contains("Close this window and open it again.") =>

@@ -24,6 +24,7 @@ const MODELS: u8 = 2;
 const BOTH: u8 = AGENTS | MODELS;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Order {
+    Picker(usize),
     LateEvents,
     LateRetry,
     CarryAgent,
@@ -62,6 +63,9 @@ impl StartPeer {
             json!({"endpointId":"codex-local","serviceId":"00000000-0000-0000-0000-000000000001"});
         let address = json!({"machineId":WORKSPACE,"sessionId":SECOND,"attachmentGeneration":1});
         Some(match name {
+            "session_list" if matches!(self.order, Order::Picker(_)) => {
+                picker_commands::list(self.order, endpoint)
+            }
             "session_list" if self.order == Order::Gone => {
                 json!({"sessions":[],"machines":[],"workspaces":[]})
             }
@@ -590,3 +594,5 @@ mod writing_editor;
 
 #[path = "held_prompt_test.rs"]
 mod held_prompt;
+#[path = "picker_commands_test.rs"]
+mod picker_commands;
