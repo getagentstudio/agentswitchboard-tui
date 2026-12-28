@@ -59,7 +59,7 @@ impl SwitchboardTransport {
             self.mark_router_down(&target);
             return;
         }
-        let codex = screen.relay_lost.is_none() && screen.selection.reachable_codex(&target);
+        let codex = !screen.connection.relay_closed() && screen.selection.reachable_codex(&target);
         let capabilities = match reply {
             Ok(Ok(capabilities)) => capabilities,
             other => {
@@ -93,7 +93,7 @@ impl SwitchboardTransport {
                 return;
             }
         };
-        screen.selection.catalog_notice = if screen.relay_lost.is_none()
+        screen.selection.catalog_notice = if !screen.connection.relay_closed()
             && screen.selection.listed_codex(&target)
             && crate::client_selection::codex_disconnected(&capabilities)
         {

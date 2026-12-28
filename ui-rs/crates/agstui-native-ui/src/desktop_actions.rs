@@ -53,17 +53,29 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
         SwitchboardPluginState::from_transport(
             transport,
             |transport| {
-                let mut screen = transport.with_driving_core(|core| {
-                    ScreenSnapshot::from_filtered_core(core, transport.list_arguments(), None)
+                let mut screen = transport.read_chat(|core, projection, connection, revision| {
+                    let mut screen =
+                        ScreenSnapshot::from_filtered_core(core, transport.list_arguments(), None);
+                    if let Some(projection) = projection {
+                        screen.apply_projection(projection);
+                    }
+                    let connection = connection.local_time(|ms| {
+                        i64::try_from(ms)
+                            .ok()
+                            .and_then(|ms| opencode_util::time::Zone::Local.at(ms))
+                            .map_or(0, |civil| {
+                                u64::from(civil.hour * 60 + civil.minute) * 60_000
+                            })
+                    });
+                    if connection.relay_closed() {
+                        screen.closed_relay_at_ms = connection.since();
+                    }
+                    if let Some(active) = screen.active.as_mut() {
+                        active.connection = connection;
+                        active.live_revision = revision;
+                    }
+                    screen
                 });
-                transport.with_projection(|projection| screen.apply_projection(projection));
-                let lost_at_ms = transport
-                    .lost_at_ms()
-                    .and_then(|ms| opencode_util::time::Zone::Local.at(i64::try_from(ms).ok()?))
-                    .map(|civil| u64::from(civil.hour * 60 + civil.minute) * 60_000);
-                if transport.relay_is_closed() {
-                    screen.closed_relay_at_ms = lost_at_ms;
-                }
                 screen.set_background(transport.background_marks());
                 screen.fork_parent = transport.fork_parent();
                 screen.file_line = transport.file_line();
@@ -78,11 +90,8 @@ pub fn bind(app: &App, transport: Arc<SwitchboardTransport>) -> PluginHandle {
                     screen.empty_home_catalogs = transport.empty_home_catalogs();
                 }
                 if let Some(active) = screen.active.as_mut() {
-                    active.relay_closed = screen.closed_relay_at_ms.is_some();
                     screen.send_block = transport.send_block(&active.target.session_id);
                     active.catalog_notice = transport.catalog_notice();
-                    active.lost_at_ms = lost_at_ms;
-                    active.router_unreachable = transport.router_unreachable();
                     active.closed = transport.chat_closed(&active.target.session_id);
                     active.archived = transport.chat_archived(&active.target);
                     active.approvals_slow = transport.approvals_slow();
@@ -252,15 +261,7 @@ pub(crate) fn install(
                 focus(&tui, transport, handle, session.session_id, None)
             }
             PluginAction::Reconnect(target) => {
-                if transport.relay_is_closed() {
-                    return;
-                }
-                if transport.retry_lost(&target) {
-                    return;
-                }
-                transport.detach();
-                handle.state().finish_reconnect(&target);
-                focus(&tui, transport, handle, target.session_id, None);
+                transport.retry_lost(&target);
             }
             PluginAction::Around { target, hit } => jump(
                 &tui,

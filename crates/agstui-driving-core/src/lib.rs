@@ -45,3 +45,6 @@ mod session_history;
 
 mod tab_mark;
 pub use tab_mark::TabMark;
+
+mod chat_connection;
+pub use chat_connection::{ChatConnection, LossCause};

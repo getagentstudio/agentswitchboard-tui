@@ -148,7 +148,6 @@ struct Controls<'a> {
     active: &'a ActiveSession,
     turn: Option<&'a str>,
     restore: Option<(CommandKind, &'a str, &'a str)>,
-    reconnect: bool,
 }
 
 impl<'a> Controls<'a> {
@@ -157,7 +156,7 @@ impl<'a> Controls<'a> {
         Self {
             active,
             turn: interrupt_turn(active).filter(|id| {
-                ui.reconnect.as_ref() != Some(&active.target)
+                active.connection.live()
                     && !ui
                         .interrupted
                         .as_ref()
@@ -167,34 +166,31 @@ impl<'a> Controls<'a> {
                 recoverable(command, &ui.restored_pull_backs)
                     .map(|text| (command.kind, command.command_id.as_str(), text))
             }),
-            reconnect: ui.reconnect.as_ref() == Some(&active.target),
         }
     }
 
     fn enabled(&self, name: &str) -> bool {
-        if self.active.lost_at_ms.is_some() {
-            return name == RECONNECT && !self.active.relay_closed;
+        if !self.active.connection.live() {
+            return name == RECONNECT && !self.active.connection.relay_closed();
         }
         match name {
             STOP => self.turn.is_some(),
             RESTORE => self.restore.is_some(),
             CHECK => self.active.commands.iter().any(|c| pollable(&c.lifecycle)),
             LATEST => self.active.newer_trimmed,
-            RECONNECT => {
-                (self.reconnect || self.active.newest_too_large) && !self.active.relay_closed
-            }
+            RECONNECT => self.active.newest_too_large && !self.active.connection.relay_closed(),
             _ => false,
         }
     }
 
     fn approval_label(&self) -> Option<&'static str> {
-        if self.active.lost_at_ms.is_some() || self.active.approvals_fenced || self.reconnect {
+        if self.active.approvals_paused() {
             return None;
         }
         let slot = self.active.approvals.as_ref()?;
         match &slot.state {
             ApprovalListState::Unavailable { reason, .. }
-                if self.active.lost_at_ms.is_none() && reason != NO_APPROVAL_SOURCE =>
+                if self.active.connection.live() && reason != NO_APPROVAL_SOURCE =>
             {
                 Some("F7 Requests not readable")
             }
@@ -208,12 +204,23 @@ impl<'a> Controls<'a> {
     }
 
     fn actions(&self) -> Render {
-        if self.active.closed && !self.active.relay_closed {
+        if self.active.closed && !self.active.connection.relay_closed() {
             return Render::Hide;
         }
         let mut rows = Vec::new();
-        if let Some(ms) = self.active.lost_at_ms {
-            rows.extend(if self.active.router_unreachable {
+        if matches!(
+            self.active.connection,
+            agstui_driving_core::ChatConnection::Returning { .. }
+        ) {
+            return Render::Show(Node::column(vec![Node::text([Span::new(
+                crate::connection_notice::RETURNING,
+            )
+            .bold()])]));
+        }
+        if let agstui_driving_core::ChatConnection::Lost { since: ms, cause } =
+            self.active.connection
+        {
+            rows.extend(if cause == agstui_driving_core::LossCause::Router {
                 router_rows(
                     ms,
                     self.active
@@ -223,7 +230,7 @@ impl<'a> Controls<'a> {
                         .count(),
                 )
             } else {
-                loss_rows(ms, self.active.relay_closed)
+                loss_rows(ms, self.active.connection.relay_closed())
             });
         }
         if let Some(label) = self.approval_label() {
@@ -236,8 +243,7 @@ impl<'a> Controls<'a> {
             if self.enabled(name) {
                 let title = if name == RECONNECT
                     && self.active.newest_too_large
-                    && self.active.lost_at_ms.is_none()
-                    && !self.reconnect
+                    && self.active.connection.live()
                 {
                     "F8 Refresh"
                 } else if name == RECONNECT {
@@ -312,9 +318,7 @@ fn activate(host: &dyn Host, state: &SwitchboardPluginState, name: &str) -> Hand
             _ => return Handled::Pass,
         },
         LATEST => state.send(PluginAction::JumpLatest(active.target)),
-        RECONNECT
-            if active.newest_too_large && active.lost_at_ms.is_none() && !controls.reconnect =>
-        {
+        RECONNECT if active.newest_too_large && active.connection.live() => {
             state.send(PluginAction::JumpLatest(active.target))
         }
         RECONNECT => state.send(PluginAction::Reconnect(active.target)),
@@ -341,7 +345,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             let active = status.state().snapshot().active.filter(|a| {
                 !a.closed
                     && !a.archived
-                    && a.lost_at_ms.is_none()
+                    && a.connection.live()
                     && !a.turn_unresolved
                     && id.is_none_or(|id| *id == a.target.session_id)
             });
@@ -376,7 +380,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
                 if running {
                     return status_line("Running".into());
                 }
-                if !active.approvals_fenced {
+                if !active.approvals_paused() {
                     return status_line("Ready".into());
                 }
                 return v2::Node::column(vec![])
@@ -532,31 +536,8 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             "switchboard.transcript.stale",
             "switchboard.turn.changed",
         ],
-        move |host, event| {
+        move |host, _| {
             let state = handle.state();
-            if event.tag() == "switchboard.observation.restored"
-                && let Some(active) = state.snapshot().active
-                && active.lost_at_ms.is_none()
-            {
-                state.finish_reconnect(&active.target);
-            }
-            if matches!(
-                event.tag(),
-                "switchboard.events.lagged"
-                    | "switchboard.observation.ended"
-                    | "switchboard.transcript.stale"
-            ) && let Some(active) = state.snapshot().active
-            {
-                let session = match event {
-                    opencode_plugin_abi::types::V2Event::Unknown(value) => {
-                        value.pointer("/data/sessionID").and_then(|v| v.as_str())
-                    }
-                    _ => None,
-                };
-                if session.is_none_or(|id| id == active.target.session_id) {
-                    state.interaction().reconnect = Some(active.target);
-                }
-            }
             crate::interrupt_gesture::reset_if_changed(host, state);
             update_commands(host, state);
         },

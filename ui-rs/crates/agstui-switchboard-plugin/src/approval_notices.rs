@@ -14,7 +14,7 @@ struct WaitingNotices {
 
 impl WaitingNotices {
     fn announce(&mut self, host: &dyn Host, active: Option<&ActiveSession>) {
-        let Some(session) = active.filter(|session| !session.approvals_fenced) else {
+        let Some(session) = active.filter(|session| !session.approvals_paused()) else {
             return;
         };
         let Some(items) = session

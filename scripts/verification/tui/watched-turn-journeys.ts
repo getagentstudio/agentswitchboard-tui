@@ -198,5 +198,39 @@ const backgroundTabs: Scenario = {
     await screen.exitCleanly();
   },
 };
+const returningApproval: Scenario = {
+  name: "returning-approval",
+  outcomes: { "returning-approval": "An open approval survives a link cut and becomes actionable without F8" },
+  async run(rig, cases) {
+    const file = rig.writeFixture("returning.json", { ...fixtureOf(numberedHistory(2)),
+      liveScript: [[running], [{ kind: "raiseApproval", request }], [{ kind: "disconnectFollow" }]] });
+    await rig.startGateway(["--fixture-file", file, ...twoSessions]);
+    const screen = await rig.openScreen("ui", "120x36");
+    await screen.pickSession(primaryTitle);
+    await cases.check("returning-approval", async () => {
+      await screen.visible("ready", "Ready", "Message #2");
+      await rig.publish();
+      await screen.visible("running", "Running", "Interrupt turn");
+      await rig.publish();
+      await screen.visible("waiting", "F7 Review requests");
+      screen.send("F7");
+      await screen.visible("before-cut", "Read guide", "[a] Allow once");
+      const offset = rig.gatewayLog().length;
+      await rig.publish();
+      const lost = await screen.visible("lost", "The connection is lost.", "Read guide");
+      adopted(!lost.includes("[a] Allow once"), "offline decision offered");
+      await rig.capture(screen, "approval-lost", true);
+      await rig.logged("whole return", offset, /fixture-observe-open[\s\S]*fixture-read-page[\s\S]*tool=session_approvals_list/);
+      const live = await screen.visible("returned", "Read guide", "[a] Allow once");
+      adopted(!/connection is lost|Reading what happened|Trying again/.test(live), "incomplete return");
+      adopted(!rig.gatewayLog().slice(offset).includes("tool=approval_decide"), "return submitted an answer");
+      await rig.capture(screen, "approval-returned", true);
+      screen.send("Escape");
+      await screen.gone("box-closed", "Read guide");
+      await screen.visible("still-waiting", "Running", "F7 Review requests");
+    });
+    await screen.exitCleanly();
+  },
+};
 export const watchedTurnJourneys = (Object.keys(scripts) as (keyof typeof scripts)[])
-  .flatMap((kind) => grids.map((grid) => journey(kind, grid))).concat(backgroundTabs);
+  .flatMap((kind) => grids.map((grid) => journey(kind, grid))).concat(backgroundTabs, returningApproval);

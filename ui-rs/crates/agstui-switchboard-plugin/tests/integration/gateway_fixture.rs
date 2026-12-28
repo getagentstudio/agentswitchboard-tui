@@ -30,6 +30,8 @@ use std::sync::{
 
 #[derive(Default)]
 pub struct Gateway {
+    pub directory_rows: AtomicUsize,
+    pub watches: AtomicUsize,
     pub decisions: Mutex<Vec<ApprovalDecideArguments>>,
     pub sent: Mutex<Vec<String>>,
     pub submitted_actions: Mutex<Vec<serde_json::Value>>,
@@ -54,8 +56,17 @@ impl GatewayBackendPort for Gateway {
         &self,
         _: SessionListArguments,
     ) -> BoxFuture<'_, Result<SessionListReply, BackendError>> {
-        Box::pin(async {
-            Ok(serde_json::from_value(json!({"sessions":[{"sessionId":"ses_demo","machineId":"m","endpoint":target().endpoint,"title":"Demo"}],"partial":true})).unwrap())
+        Box::pin(async move {
+            let count = self.directory_rows.load(Ordering::SeqCst).max(1);
+            let sessions = (0..count)
+                .map(|index| {
+                    json!({
+                        "sessionId":if index==0{"ses_demo".to_owned()}else{format!("ses_{index}")},
+                        "machineId":"m","endpoint":target().endpoint,"title":"Demo"
+                    })
+                })
+                .collect::<Vec<_>>();
+            Ok(serde_json::from_value(json!({"sessions":sessions,"partial":true})).unwrap())
         })
     }
     fn focus_session(
@@ -108,6 +119,16 @@ impl GatewayBackendPort for Gateway {
     ) -> BoxFuture<'_, Result<ObservationStream, BackendError>> {
         Box::pin(async move {
             assert_eq!(session, target());
+            if self.watches.fetch_add(1, Ordering::SeqCst) > 0 {
+                let returned: ObservationStream =
+                    stream::iter([Ok(SessionObservation::SnapshotEnd(Cursor {
+                        epoch: 1,
+                        sequence: 1,
+                    }))])
+                    .chain(stream::pending())
+                    .boxed();
+                return Ok(returned);
+            }
             let turn = SessionObservation::Live {
                 cursor: Cursor {
                     epoch: 1,
@@ -137,6 +158,12 @@ impl GatewayBackendPort for Gateway {
     ) -> BoxFuture<'_, Result<SessionApprovalsReply, BackendError>> {
         Box::pin(async move {
             assert_eq!(args.target, target());
+            if self.directory_rows.load(Ordering::SeqCst) > 0 {
+                return Ok(SessionApprovalsReply::Ready{items:serde_json::from_value(json!([{
+                    "kind":"providerQuestion","requestId":"release-label","prompt":"What release label should I use?",
+                    "fields":[{"kind":"text","fieldId":1,"label":"Release label","required":true}]
+                }])).unwrap()});
+            }
             if self.empty_next_list.swap(false, Ordering::SeqCst) {
                 return Ok(SessionApprovalsReply::Ready { items: vec![] });
             }

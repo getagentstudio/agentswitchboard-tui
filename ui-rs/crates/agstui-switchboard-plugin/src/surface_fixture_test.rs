@@ -25,16 +25,17 @@ pub fn active() -> ActiveSession {
     ActiveSession {
         target,
         approvals: None,
-        approvals_fenced: false,
+        connection: Default::default(),
+        live_revision: 0,
+        transcript_ready: true,
         pending: vec![],
         commands: vec![],
         catalog_notice: None,
-        relay_closed: false,
-        lost_at_ms: None,
+
         closed: false,
         archived: false,
         approvals_slow: false,
-        router_unreachable: false,
+
         unreadable_waiting: None,
         waiting_prompts: vec![],
         queue_paused: None,

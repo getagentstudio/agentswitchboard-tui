@@ -63,6 +63,9 @@ mod native_controls {
     fn snapshot(transport: &SwitchboardTransport) -> ScreenSnapshot {
         let mut screen = transport.with_driving_core(ScreenSnapshot::from_core);
         transport.with_projection(|p| screen.apply_projection(p));
+        if let Some(active) = screen.active.as_mut() {
+            active.connection = transport.connection();
+        }
         screen
     }
 
@@ -125,6 +128,51 @@ mod native_controls {
             .unwrap(),
         );
         (gateway, transport)
+    }
+
+    #[tokio::test]
+    async fn a_large_directory_can_lag_the_ui_without_hiding_the_live_question() {
+        for count in [72, 81, 83, 84] {
+            let (gateway, transport) = desktop_transport();
+            gateway.directory_rows.store(count, Ordering::SeqCst);
+            let mut events = request(&transport, "event", None).await;
+            event(&mut events).await;
+            assert!(transport.refresh_sessions().await);
+            assert!(transport.open_session("ses_demo").await);
+            assert_eq!(
+                request(&transport, "session/ses_demo/message", None)
+                    .await
+                    .status,
+                200
+            );
+            let lag = event(&mut events).await;
+            assert_eq!(lag.tag(), "switchboard.events.lagged");
+            let handle = PluginHandle::new(SwitchboardPluginState::from_transport(
+                transport.clone(),
+                snapshot,
+                |_, _| {},
+            ));
+            let host = Desktop::default();
+            let mut registry = Registered::new(plugin().id, None);
+            with_bound_state(handle, || (plugin().setup)(&mut registry.setup_with(&host))).unwrap();
+            host.deliver(&registry, &lag);
+            assert!(!host.status(&registry, (120, 36)).contains("F8"));
+            transport.refresh_approvals().await;
+            host.wake(&registry);
+            let labels = host.status(&registry, (120, 36));
+            assert!(
+                labels.contains("F7 Review requests") && !labels.contains("F8"),
+                "{count}: {labels}"
+            );
+            host.open(&registry, "f7", APPROVALS);
+            let question = view_text(&host.render(&registry, APPROVALS, (120, 36)));
+            assert!(
+                question.contains("What release label should I use?")
+                    && !question.contains("connection is lost"),
+                "{question}"
+            );
+            registry.dispose(Some(&host));
+        }
     }
 
     #[tokio::test]
@@ -389,9 +437,14 @@ mod native_controls {
         store.data().message_invalidate(&session);
         store.data().message_sync(&session).await.unwrap();
         assert_eq!(gateway.pages.load(Ordering::SeqCst), before + 1);
-        handle.state().finish_reconnect(&target);
-        assert!(!host.status(&registry, (48, 12)).contains("Reconnect"));
+        assert!(
+            host.status(&registry, (48, 12)).contains("Reconnect"),
+            "a page alone must not restore the follow"
+        );
 
+        assert!(transport.retry_lost(&target));
+        while event(&mut events).await.tag() != "switchboard.observation.restored" {}
+        assert!(!host.status(&registry, (48, 12)).contains("Reconnect"));
         host.open(&registry, "ctrl+f", SEARCH);
         host.input(&registry, SEARCH, "needle");
         let PluginAction::Search {

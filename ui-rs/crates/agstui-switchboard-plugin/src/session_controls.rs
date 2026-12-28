@@ -106,7 +106,7 @@ fn reason(entry: &WaitingPromptSummary, paused: Option<QueuePauseReason>) -> Opt
         })
 }
 fn bar(active: &ActiveSession, width: u16) -> Render {
-    if active.closed && !active.archived && !active.relay_closed {
+    if active.closed && !active.archived && !active.connection.relay_closed() {
         return Render::Show(Node::text([Span::new(
             "This chat is closed. Enter opens it again.",
         )

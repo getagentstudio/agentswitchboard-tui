@@ -458,15 +458,16 @@ async fn status_after_router_loss_uses_the_original_id_and_never_resubmits() {
                 || json!({"kind":"answered","ending":{"kind":"refused","reason":"sessionClosed"}}),
             ),
         });
-        t.apply_event(
-            gen_id,
-            Event::SnapshotEnd(Cursor {
+        let mut stream: agstui_driving_core::ObservationStream =
+            stream::iter([Ok(Event::SnapshotEnd(Cursor {
                 epoch: 10,
                 sequence: 1,
-            }),
-        )
-        .unwrap();
-        t.reconcile_chat(gen_id, target).await;
+            }))])
+            .chain(stream::pending())
+            .boxed();
+        t.restore_follow(gen_id, &target, &mut stream, &Arc::new(Default::default()))
+            .await
+            .unwrap();
         tokio::task::yield_now().await;
         assert!(b.status_reply.lock().unwrap().is_none());
         assert_eq!(b.commands.lock().unwrap().len(), 1);

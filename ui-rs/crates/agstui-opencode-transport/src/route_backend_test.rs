@@ -48,6 +48,9 @@ pub struct Backend {
     pub oversized_newest: AtomicBool,
     pub capability_ending: Option<&'static str>,
     pub page_calls: AtomicUsize,
+    pub hold_page: AtomicBool,
+    pub fail_dial: AtomicBool,
+    pub hold_dial: AtomicBool,
     pub first_approval_release: Option<tokio::sync::Notify>,
     pub approval_calls: AtomicUsize,
     pub hold_next_list: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
@@ -180,6 +183,9 @@ impl GatewayBackendPort for Backend {
     ) -> BoxFuture<'_, Result<ReadPageReply, BackendError>> {
         Box::pin(async move {
             self.page_calls.fetch_add(1, Ordering::SeqCst);
+            if self.hold_page.load(Ordering::SeqCst) {
+                return std::future::pending().await;
+            }
             if let Some(pages) = &self.scripted_pages
                 && args.target.session_id == "ses_demo"
             {
@@ -480,6 +486,12 @@ impl GatewayBackendPort for Backend {
         })
     }
     fn observe(&self, _: SessionRef) -> BoxFuture<'_, Result<ObservationStream, BackendError>> {
+        if self.hold_dial.load(Ordering::SeqCst) {
+            return Box::pin(std::future::pending());
+        }
+        if self.fail_dial.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(offline()) });
+        }
         if let Some(stream) = self.observation.lock().unwrap().take() {
             return Box::pin(async move { Ok(stream) });
         }

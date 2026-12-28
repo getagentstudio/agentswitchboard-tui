@@ -18,7 +18,6 @@ use serde_json::{Value, json};
 
 pub(crate) struct Attachment {
     pub target: SessionRef,
-    pub settled: bool,
     pub labels: AnswerLabels,
     pub projection: SessionProjection,
     pub cursors: PageCursors,
@@ -37,9 +36,6 @@ pub(crate) struct Attachment {
     /// When this attachment opened: the time shown for saved rows that report none.
     pub opened_at_ms: u64,
     pub approval_slow: bool,
-    pub reopening: bool,
-    pub router_unreachable: bool,
-    pub lost_at_ms: Option<u64>,
     /// One queued wake behind any in-flight read. Installed at the follow cut.
     pub approval_wake: Option<std::sync::Arc<tokio::sync::Notify>>,
     pub pending_approval_read: Option<ApprovalTrigger>,
@@ -62,7 +58,6 @@ impl Attachment {
         opened_at_ms: u64,
     ) -> Self {
         Self {
-            settled: false,
             labels: AnswerLabels::new(
                 crate::client_selection::endpoint_program(&target.endpoint)
                     .map_or("Agent", |agent| crate::client_selection::program(agent).1),
@@ -81,9 +76,6 @@ impl Attachment {
             unavailable_reason: None,
             opened_at_ms,
             approval_slow: false,
-            reopening: false,
-            router_unreachable: false,
-            lost_at_ms: None,
             approval_wake: None,
             pending_approval_read: None,
             replayed_end: None,

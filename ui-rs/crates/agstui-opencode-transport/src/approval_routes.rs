@@ -18,7 +18,7 @@ use agstui_driving_core::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-fn reserve_read(
+pub(crate) fn reserve_read(
     state: &mut Screen,
     target: SessionRef,
 ) -> Result<(SessionApprovalsArguments, std::time::Duration, u64), adapter_api::transport::Response>
@@ -56,7 +56,8 @@ fn approvals_visible(
     {
         return Err(refusal(403, "revoked"));
     }
-    Ok(state.selection.send_block(target).is_none()
+    Ok(state.connection.live()
+        && state.selection.send_block(target).is_none()
         && !state.archived.contains(target)
         && state
             .attachment

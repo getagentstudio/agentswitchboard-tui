@@ -161,6 +161,9 @@ impl SessionProjection {
     pub fn observation_lost(&self) -> bool {
         self.observation_lost
     }
+    pub fn snapshot_received(&self) -> bool {
+        self.snapshot_received
+    }
     pub fn newest_too_large(&self) -> bool {
         self.newest_too_large
     }

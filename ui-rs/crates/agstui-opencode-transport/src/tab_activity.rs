@@ -40,9 +40,9 @@ impl SwitchboardTransport {
         let mut local = Vec::new();
         let mut marks = HashMap::new();
         let disconnected =
-            state.relay_lost.is_some()
+            state.connection.relay_closed()
                 || state.attachment.as_ref().is_some_and(|a| {
-                    (a.lost_at_ms.is_some() || a.router_unreachable)
+                    !state.connection.live()
                         && self.listed_on(&state, &a.target.session_id).is_ok_and(
                             |(target, row)| target == a.target && local_machine(&row.machine_id),
                         )

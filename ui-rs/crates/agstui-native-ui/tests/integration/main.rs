@@ -14,6 +14,7 @@ fn decoder_reports_unavailable() {
 }
 
 mod attachment_prompt;
+mod daemon_return;
 mod list_order;
 mod live_claude;
 mod live_prompt;

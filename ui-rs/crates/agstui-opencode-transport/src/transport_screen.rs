@@ -41,7 +41,8 @@ pub(crate) struct PromptRecovery {
 
 #[derive(Default)]
 pub(crate) struct Screen {
-    pub relay_lost: Option<u64>,
+    pub connection: agstui_driving_core::ChatConnection,
+    pub live_revision: u64,
     pub selection: crate::client_selection::ClientSelection,
     pub core: DrivingCore,
     pub attachment: Option<Attachment>,

@@ -22,7 +22,7 @@ fn paused_dialog_consumes_actions_navigation_and_edits_but_allows_dismissal() {
             let mut screen = fixture.screen.lock().unwrap();
             match state {
                 "absent" => screen.active = None,
-                "paused" => screen.active.as_mut().unwrap().approvals_fenced = true,
+                "paused" => screen.active.as_mut().unwrap().transcript_ready = false,
                 _ => {
                     screen
                         .active
@@ -148,7 +148,7 @@ fn focus_without_projection_fails_closed_and_link_loss_retains_the_queue() {
         }),
     });
     let mut screen = ScreenSnapshot::from_core(&core);
-    assert!(screen.active.as_ref().unwrap().approvals_fenced);
+    assert!(screen.active.as_ref().unwrap().approvals_paused());
     let mut p = projection(true);
     let entry=serde_json::from_value(json!({"entryId":"01900000-0000-7000-8000-000000000001","version":7,"order":1,"state":"paused","preview":"draft"})).unwrap();
     p.apply_observation(
@@ -170,12 +170,12 @@ fn focus_without_projection_fails_closed_and_link_loss_retains_the_queue() {
     )
     .unwrap();
     screen.apply_projection(&p);
-    assert!(!screen.active.as_ref().unwrap().approvals_fenced);
+    assert!(!screen.active.as_ref().unwrap().approvals_paused());
     p.apply_observation(1, SessionObservation::Ended(EndReason::Lost))
         .unwrap();
     screen.apply_projection(&p);
     let session = screen.active.unwrap();
-    assert!(session.approvals_fenced);
+    assert!(session.approvals_paused());
     assert_eq!(session.waiting_prompts[0].preview, "draft");
     assert_eq!(session.queue_paused, Some(QueuePauseReason::Unspecified));
 }
@@ -222,9 +222,12 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
                             .unwrap()
                             .latest_generation += 1
                     }
-                    "reconnect" => {
-                        fixture.handle.state().interaction().reconnect = Some(active().target)
-                    }
+                    "reconnect" => screen
+                        .active
+                        .as_mut()
+                        .unwrap()
+                        .connection
+                        .lose(0, agstui_driving_core::LossCause::Link),
                     "initial" => screen.apply_projection(&projection(false)),
                     _ => {
                         let mut p = projection(true);
@@ -236,6 +239,12 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
                         p.apply_observation(1, SessionObservation::Ended(reason))
                             .unwrap();
                         screen.apply_projection(&p);
+                        screen
+                            .active
+                            .as_mut()
+                            .unwrap()
+                            .connection
+                            .lose(0, agstui_driving_core::LossCause::Link);
                     }
                 }
             }
@@ -246,12 +255,17 @@ fn stale_keyboard_events_and_retries_are_blocked_before_repaint() {
             let paused = frame();
             assert!(paused.contains(if trigger == "refresh" {
                 "Refreshing approvals"
+            } else if trigger == "initial" {
+                "Loading approvals..."
             } else {
                 "The connection is lost."
             }));
             assert!(!paused.contains("[r] Retry decision"));
             for key in ["[a]", "[w]", "[d]"] {
-                assert_eq!(paused.contains(key), original.contains(key));
+                assert_eq!(
+                    paused.contains(key),
+                    trigger == "refresh" && original.contains(key)
+                );
             }
         }
     }
@@ -287,7 +301,7 @@ fn temporary_fences_preserve_question_draft_and_scroll_position() {
                     *generation = slot.latest_generation;
                 }
             } else {
-                session.approvals_fenced = paused;
+                session.transcript_ready = !paused;
             }
         };
         set(true);
@@ -428,11 +442,11 @@ fn refused_newest_uses_the_live_baseline_for_turn_controls() {
     )
     .unwrap();
     screen.apply_projection(&p);
-    assert!(screen.active.as_ref().unwrap().approvals_fenced);
+    assert!(screen.active.as_ref().unwrap().approvals_paused());
     p.apply_observation(1, SessionObservation::SnapshotEnd(cursor))
         .unwrap();
     screen.apply_projection(&p);
     let shown = screen.active.unwrap();
-    assert!(shown.newest_too_large && !shown.approvals_fenced);
+    assert!(shown.newest_too_large && !shown.approvals_paused());
     assert_eq!(shown.running_turn_id.as_deref(), Some("turn"));
 }

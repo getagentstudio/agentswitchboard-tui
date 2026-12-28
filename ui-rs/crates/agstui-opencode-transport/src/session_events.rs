@@ -146,27 +146,29 @@ impl SwitchboardTransport {
             let mut next = updates.borrow_and_update().clone();
             let mut pause = 1;
             while let Some((generation, target)) = next.take() {
+                let ready_revision = self.live_revision();
                 let Some(retrying) = self.may_follow(generation, &target) else {
                     break;
                 };
                 tokio::select! {
+                    biased;
                     _ = updates.changed() => {
                         next = updates.borrow_and_update().clone();
                         pause = 1;
                         continue;
                     }
-                    _ = async {
-                        let page_missing=retrying && self.recover_page(generation,&target).await.is_err();
-                        self.observe_session(generation, target.clone(),page_missing).await
-                    } => {},
+                    _ = self.observe_session(generation, target.clone(), retrying) => {},
                 };
                 let Some(lost) = self.may_follow(generation, &target) else {
                     break;
                 };
-                if !lost {
+                if !matches!(
+                    self.connection(),
+                    agstui_driving_core::ChatConnection::Lost { .. }
+                ) {
                     self.apply_event(generation, Event::Ended(EndReason::Lost))?;
                 }
-                if !retrying || !lost {
+                if !retrying || !lost || self.live_revision() != ready_revision {
                     pause = 1
                 }
                 let deadline = self.clock.now().after(Duration::from_secs(pause));
@@ -188,7 +190,7 @@ impl SwitchboardTransport {
         &self,
         generation: u64,
         target: SessionRef,
-        page_missing: bool,
+        retrying: bool,
     ) -> Result<(), String> {
         let mut stream = run_with_budget(
             self.clock.as_ref(),
@@ -202,12 +204,14 @@ impl SwitchboardTransport {
             }
             e.to_string()
         })?;
-        if page_missing {
-            return Err("Waiting for the newest page".into());
-        }
+
         // The subscription owns this reader. Switching sessions or losing
         // the stream drops its in-flight request along with the follow.
         let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+        if retrying {
+            self.restore_follow(generation, &target, &mut stream, &wake)
+                .await?;
+        }
         let reader = self.follow_approvals(generation, &wake);
         tokio::pin!(reader);
         while let Some(item) = tokio::select! {
@@ -244,15 +248,7 @@ impl SwitchboardTransport {
                     return self.apply_event(generation, Event::Ended(reason));
                 }
                 Event::SnapshotEnd(cursor) => {
-                    let recovered = self.may_follow(generation, &target) == Some(true);
                     self.apply_event(generation, Event::SnapshotEnd(cursor))?;
-                    if recovered {
-                        let owner = self.clone();
-                        let chat = target.clone();
-                        tokio::spawn(async move {
-                            owner.reconcile_chat(generation, chat).await;
-                        });
-                    }
                     let mut state = self.lock();
                     if state.generation == generation
                         && let Some(a) = state.attachment.as_mut()
@@ -264,7 +260,14 @@ impl SwitchboardTransport {
                         }
                     }
                 }
-                observation => self.apply_event(generation, observation)?,
+                observation => {
+                    self.apply_event(generation, observation)?;
+                    // A gap in the transcript needs a new cut even if the socket is open.
+                    // A lagged UI receiver or a trimmed search window does not.
+                    if self.with_projection(|p| p.needs_fresh_cut()) == Some(true) {
+                        return Err("transcript needs a fresh cut".into());
+                    }
+                }
             }
         }
         Ok(())
@@ -279,17 +282,19 @@ impl SwitchboardTransport {
         let Some(a) = screen.attachment.as_mut() else {
             return Ok(());
         };
-        if matches!(observation, Event::Ended(EndReason::Lost)) {
-            a.lost_at_ms.get_or_insert_with(|| self.clock.now_unix_ms());
-        } else if matches!(observation, Event::SnapshotEnd(_))
-            && (a.lost_at_ms.take().is_some() | std::mem::take(&mut a.reopening))
-        {
-            a.router_unreachable = false;
-            a.unavailable_reason = None;
-            self.emit(
-                "switchboard.observation.restored",
-                json!({"sessionID":a.target.session_id}),
+        if matches!(
+            observation,
+            Event::Ended(EndReason::Lost) | Event::Gap { .. }
+        ) {
+            screen.connection.lose(
+                self.clock.now_unix_ms(),
+                agstui_driving_core::LossCause::Link,
             );
+            screen.focus_revision = Default::default();
+            a.approval_wake = None;
+            a.pending_approval_read = None;
+            a.approval_slow = false;
+            a.abandon_page();
         }
         let settings_hint = matches!(&observation,Event::Live{record,..} if matches!(&record.event,TranscriptEvent::SessionItem{item}
             if serde_json::from_str::<ItemAddress>(item.as_str()).is_ok_and(|address|address.body.kind=="session" && address.body.body.is_some_and(|body|body.kind=="settingChange"))));
@@ -347,7 +352,7 @@ impl SwitchboardTransport {
                         | ObservationDelta::NeedsFreshCut { .. }
                 ))
         {
-            self.update_tool_activity(a);
+            self.update_tool_activity(a, screen.connection);
         } else if projection.revoked() {
             a.labels.pending_rows.take();
             screen
@@ -550,7 +555,9 @@ impl SwitchboardTransport {
             ObservationDelta::SnapshotEnded { .. } | ObservationDelta::Ignored => {}
         }
         let named = item_applied && self.name_from_history(&mut state);
-        self.track_execution(&mut state, &session_id, signal);
+        if state.connection.live() || matches!(signal, ExecutionSignal::LinkLost) {
+            self.track_execution(&mut state, &session_id, signal);
+        }
         let refresh = refresh.map(|target| (target, state.selection.choices_read.clone()));
         drop(state);
         if let Some((target, gate)) = refresh
@@ -575,3 +582,7 @@ mod retry_tests;
 #[cfg(test)]
 #[path = "refused_page_test.rs"]
 mod refused_page_tests;
+
+#[cfg(test)]
+#[path = "return_history_test.rs"]
+mod return_history;

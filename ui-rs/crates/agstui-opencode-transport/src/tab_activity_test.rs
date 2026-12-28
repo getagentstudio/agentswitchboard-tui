@@ -214,7 +214,10 @@ async fn activity_disconnect_invalidates_a_late_sample_and_reconnect_wakes_once(
     let worker = source.follow_tab_activity();
     tokio::pin!(worker);
     assert!(poll!(&mut worker).is_pending());
-    source.lock().relay_lost = Some(1);
+    source
+        .lock()
+        .connection
+        .lose(1, agstui_driving_core::LossCause::Relay);
     source.watch_tabs(&ids, Some(ids[0].clone()));
     backend.block_activity.store(false, Ordering::SeqCst);
     backend.release_activity.notify_one();
@@ -226,7 +229,7 @@ async fn activity_disconnect_invalidates_a_late_sample_and_reconnect_wakes_once(
         source.background_marks().values().next(),
         Some(&TabMark::Unknown)
     );
-    source.lock().relay_lost = None;
+    source.lock().connection = Default::default();
     source.watch_tabs(&ids, Some(ids[0].clone()));
     assert!(poll!(&mut worker).is_pending());
     assert_eq!(backend.samples.lock().unwrap().len(), 2);
@@ -337,7 +340,10 @@ async fn remote_attachment_loss_does_not_pause_local_sampling() {
         endpoints: vec![],
         reachable: true,
     }]);
-    source.lock().attachment.as_mut().unwrap().lost_at_ms = Some(3);
+    source
+        .lock()
+        .connection
+        .lose(3, agstui_driving_core::LossCause::Link);
     source.watch_tabs(
         &["ses_demo".into(), "ses_far".into()],
         Some("ses_far".into()),

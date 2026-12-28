@@ -299,10 +299,11 @@ impl SwitchboardTransport {
             if screen.archived.contains(&target) {
                 return Err(denied(words::ARCHIVED));
             }
-            if screen.relay_lost.is_some()
-                || screen.attachment.as_ref().is_some_and(|a| {
-                    a.target == target && (a.lost_at_ms.is_some() || a.projection.revoked())
-                })
+            if !screen.connection.live()
+                || screen
+                    .attachment
+                    .as_ref()
+                    .is_some_and(|a| a.target == target && a.projection.revoked())
             {
                 return Err(denied(words::DISCONNECTED));
             }

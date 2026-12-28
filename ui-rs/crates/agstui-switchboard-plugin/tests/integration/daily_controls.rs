@@ -7,7 +7,7 @@ use serde_json::json;
 fn screen(session: &str) -> ScreenSnapshot {
     let active = ActiveSession {
         target:serde_json::from_value(json!({"sessionId":session,"endpoint":{"serviceId":"00000000-0000-7000-8000-000000000001","endpointId":"codex-local"}})).unwrap(),
-        approvals:None, approvals_fenced:false, pending:vec![],commands:vec![],catalog_notice:None,relay_closed:false,lost_at_ms:None, closed:false,archived:false,approvals_slow:false,router_unreachable:false,unreadable_waiting:None,waiting_prompts:vec![],queue_paused:None,
+        approvals:None, connection:Default::default(),live_revision:0,transcript_ready:true, pending:vec![],commands:vec![],catalog_notice:None, closed:false,archived:false,approvals_slow:false,unreadable_waiting:None,waiting_prompts:vec![],queue_paused:None,
         turn_unresolved:false,        running_turn_id:Some("main-turn".into()),newer_trimmed:false,newest_too_large:false,
     };
     ScreenSnapshot {

@@ -218,7 +218,7 @@ impl SwitchboardTransport {
                 && state
                     .attachment
                     .as_ref()
-                    .is_some_and(|a| a.target == target && a.lost_at_ms.is_some())
+                    .is_some_and(|a| a.target == target && !state.connection.live())
             {
                 return Err(json_response(
                     409,

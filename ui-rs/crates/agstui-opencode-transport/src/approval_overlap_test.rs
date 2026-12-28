@@ -349,3 +349,136 @@ fn every_request_published_by_the_final_successful_read_is_visible() {
     reached.assert_all_reached();
     assert!(counts.iter().all(|n| *n >= 10), "{counts:?}");
 }
+
+#[tokio::test]
+async fn settings_then_prompt_after_a_large_directory_keeps_the_question_and_stops_only_on_change()
+{
+    use crate::opencode_transport::tests::{event, get, send, setup_with_backend};
+    use agentstudio_gateway_contract::observation_records::{OrderedRecord, TranscriptEvent};
+    use serde_json::json;
+    for delayed in [false, true] {
+        let mut backend = crate::session_settings::tests::driver();
+        backend.extra_sessions = 82;
+        let (mut client, central) = setup_with_backend(backend);
+        let clock = Arc::new(ManualLinkClock::new());
+        client.clock = clock.clone();
+        let (feed, rx) = mpsc::unbounded_channel();
+        *central.observation.lock().unwrap() = Some(
+            stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|frame| (Ok(frame), rx))
+            })
+            .boxed(),
+        );
+        let mut events = send(&client, "event", None).await;
+        event(&mut events, "server.connected").await;
+        assert!(client.refresh_sessions().await);
+        assert!(client.open_session("ses_demo").await);
+        assert_eq!(
+            send(
+                &client,
+                "session/ses_demo/prompt",
+                Some(json!({"text":"first"}))
+            )
+            .await
+            .status,
+            200
+        );
+        assert!(client.refresh_sessions().await);
+        get(&client, "session/ses_demo/message").await;
+        central
+            .approval_replies
+            .lock()
+            .unwrap()
+            .push_back(Some(ready(&[])));
+        feed.send(Event::SnapshotEnd(Cursor {
+            epoch: 9,
+            sequence: 0,
+        }))
+        .unwrap();
+        event(&mut events, "switchboard.events.lagged").await;
+        assert_eq!(central.approval_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            send(
+                &client,
+                "session/ses_demo/agent",
+                Some(json!({"agent":"Claude · Plan"}))
+            )
+            .await
+            .status,
+            204
+        );
+        assert_eq!(
+            send(
+                &client,
+                "session/ses_demo/model",
+                Some(json!({"model":{"providerID":"claude","id":"a"}}))
+            )
+            .await
+            .status,
+            204
+        );
+        assert_eq!(
+            send(
+                &client,
+                "session/ses_demo/prompt",
+                Some(json!({"text":"ask me a question"}))
+            )
+            .await
+            .status,
+            200
+        );
+        assert_eq!(central.commands.lock().unwrap().len(), 2);
+        assert_eq!(central.tools.lock().unwrap().len(), 1);
+        feed.send(Event::Live {
+            cursor: Cursor {
+                epoch: 9,
+                sequence: 1,
+            },
+            record: OrderedRecord {
+                sequence: 1,
+                event: TranscriptEvent::TurnStarted {
+                    turn_id: "asked".into(),
+                    input_id: "second".into(),
+                },
+            },
+        })
+        .unwrap();
+        let question=SessionApprovalsReply::Ready{items:serde_json::from_value(json!([{"kind":"providerQuestion","requestId":"label","prompt":"Release label?","fields":[{"kind":"text","fieldId":1,"label":"Name","required":true}]}])).unwrap()};
+        {
+            let mut replies = central.approval_replies.lock().unwrap();
+            if delayed {
+                for _ in 0..5 {
+                    replies.push_back(Some(ready(&[])));
+                }
+            }
+            replies.push_back(Some(question));
+        }
+        feed.send(hint(2)).unwrap();
+        let mut drain = || {
+            while let Some(Some(frame)) = events.body.next().now_or_never() {
+                frame.unwrap();
+            }
+        };
+        // The 83 buffered rows can exhaust a single Tokio poll budget. Let the UI
+        // yield before advancing the injected clock to the next deadline.
+        tokio::task::yield_now().await;
+        drain();
+        assert_eq!(central.approval_calls.load(Ordering::SeqCst), 2);
+        for (index, delay) in [1, 2, 4, 8, 15].into_iter().enumerate() {
+            tokio::task::yield_now().await;
+            clock.advance(Duration::from_secs(delay));
+            drain();
+            assert_eq!(
+                central.approval_calls.load(Ordering::SeqCst),
+                if delayed { 3 + index } else { 2 }
+            );
+        }
+        assert!(client.connection().live());
+        let state = client.lock();
+        let slot = state
+            .core
+            .approvals(state.focused.as_ref().unwrap())
+            .unwrap();
+        assert_eq!(slot.fresh_items().unwrap()[0].request_id(), "label");
+    }
+}

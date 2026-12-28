@@ -235,15 +235,10 @@ impl SwitchboardTransport {
     }
     pub fn relay_closed(&self) {
         let mut screen = self.lock();
-        let at = screen
-            .attachment
-            .as_ref()
-            .and_then(|a| a.lost_at_ms)
-            .unwrap_or_else(|| self.clock.now_unix_ms());
-        screen.relay_lost = Some(at);
-        if let Some(a) = screen.attachment.as_mut() {
-            a.lost_at_ms = Some(at);
-        }
+        screen.connection.lose(
+            self.clock.now_unix_ms(),
+            agstui_driving_core::LossCause::Relay,
+        );
         let generation = screen.generation;
         self.attached.send_replace(None);
         screen.recovery.recent.clear();
@@ -258,22 +253,35 @@ impl SwitchboardTransport {
         self.notify_change();
     }
     pub fn relay_is_closed(&self) -> bool {
-        self.lock().relay_lost.is_some()
+        self.connection().relay_closed()
+    }
+    pub fn connection(&self) -> agstui_driving_core::ChatConnection {
+        self.lock().connection
+    }
+    pub fn live_revision(&self) -> u64 {
+        self.lock().live_revision
     }
     pub fn retry_lost(&self, target: &SessionRef) -> bool {
-        if self.relay_is_closed() {
-            return false;
-        }
-        let state = self.lock();
-        if !state
-            .attachment
-            .as_ref()
-            .is_some_and(|a| &a.target == target && a.lost_at_ms.is_some())
+        let mut state = self.lock();
+        if state.connection.relay_closed()
+            || state.closed.contains(target)
+            || state.archived.contains(target)
+            || state
+                .attachment
+                .as_ref()
+                .is_none_or(|a| a.target != *target || a.projection.revoked())
         {
             return false;
         }
+        let generation = state.generation;
+        if state.connection.live() {
+            state.connection.returning(self.clock.now_unix_ms());
+        }
+        state.focus_revision = Default::default();
         self.attached
-            .send_replace(Some((state.generation, target.clone())));
+            .send_replace(Some((generation, target.clone())));
+        drop(state);
+        self.notify_change();
         true
     }
     pub fn set_before_action(&self, listener: ChangeListener) {
@@ -283,10 +291,7 @@ impl SwitchboardTransport {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
     pub fn lost_at_ms(&self) -> Option<u64> {
-        let screen = self.lock();
-        screen
-            .relay_lost
-            .or_else(|| screen.attachment.as_ref()?.lost_at_ms)
+        self.connection().since()
     }
     pub fn monotonic_ms(&self) -> u64 {
         self.clock.now().as_millis()

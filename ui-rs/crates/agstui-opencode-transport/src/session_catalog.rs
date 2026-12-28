@@ -155,7 +155,7 @@ impl SwitchboardTransport {
                 && a.target.session_id == id
                 && screen.selection.listed_codex(&a.target)
                 && screen.selection.send_block(&a.target).is_none()
-                && screen.relay_lost.is_none()
+                && !screen.connection.relay_closed()
                 && a.projection.as_of().is_some()
                 && !a.projection.revoked()
                 && self.attached.borrow().is_none()
@@ -170,7 +170,8 @@ impl SwitchboardTransport {
     // Loading temporarily hides the rows. Only a settled list can tell us
     // that the destination is gone. A closed relay is conclusive on its own.
     pub fn prompt_loss_reason(&self, session: Option<&str>) -> Option<String> {
-        if self.relay_is_closed() || (session.is_some() && self.lost_at_ms().is_some()) {
+        let connection = self.connection();
+        if connection.relay_closed() || (session.is_some() && !connection.live()) {
             return Some(crate::DISCONNECTED.into());
         }
         if let Some(reason) = session.and_then(|id| self.send_block(id)) {

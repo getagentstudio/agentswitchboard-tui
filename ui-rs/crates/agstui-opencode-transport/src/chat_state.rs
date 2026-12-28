@@ -33,6 +33,9 @@ impl SwitchboardTransport {
         let visible = screen.focused.as_ref() == Some(target);
         if closed {
             screen.closed.insert(target.clone());
+            if visible && !screen.connection.relay_closed() {
+                screen.connection = Default::default();
+            }
             screen.reopen_requests.remove(target);
             if visible {
                 self.attached.send_replace(None);
@@ -41,17 +44,15 @@ impl SwitchboardTransport {
             screen.closed.remove(target);
             screen.reopen_requests.remove(target);
             if visible
-                && screen.relay_lost.is_none()
+                && !screen.connection.relay_closed()
                 && !screen.archived.contains(target)
                 && let Some(a) = screen
                     .attachment
                     .as_mut()
                     .filter(|a| a.target == *target && !a.projection.revoked())
             {
-                a.reopening = true;
-                a.lost_at_ms = None;
-                a.router_unreachable = false;
                 a.unavailable_reason = None;
+                screen.connection.returning(self.clock.now_unix_ms());
                 self.attached
                     .send_replace(Some((screen.generation, target.clone())));
             }
@@ -88,7 +89,7 @@ impl crate::opencode_transport::Screen {
         if !self.closed.contains(target) {
             return Err("This chat is already open.");
         }
-        if self.relay_lost.is_some() {
+        if self.connection.relay_closed() {
             return Err("The connection is lost. Open the app again.");
         }
         if self

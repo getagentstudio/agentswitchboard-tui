@@ -205,3 +205,50 @@ fn explicit_f7_while_loading_needs_only_the_read_interval() {
         matches!(f.actions.try_recv(),Ok(PluginAction::Decide{key,..}) if key.request_id=="arrived")
     );
 }
+
+#[test]
+fn a_visible_offer_cannot_be_answered_until_repainted_after_return() {
+    use agstui_driving_core::{ChatConnection, LossCause};
+    let f = fixture_for(offer("held"));
+    let frame = || text(&f.view_now(NAME, (80, 30)));
+    assert!(frame().contains("[a] Allow"));
+    f.now.store(3000, Ordering::SeqCst);
+    for connection in [
+        ChatConnection::Lost {
+            since: 1,
+            cause: LossCause::Link,
+        },
+        ChatConnection::Returning { since: 1 },
+    ] {
+        f.screen.lock().unwrap().active.as_mut().unwrap().connection = connection;
+        let paused = frame();
+        assert!(
+            paused.contains("Read held") && !paused.contains("[a]") && !paused.contains("[d]"),
+            "{paused}"
+        );
+        if matches!(connection, ChatConnection::Returning { .. }) {
+            assert!(
+                paused.contains(crate::connection_notice::RETURNING) && !paused.contains("lost")
+            );
+        }
+        f.key(NAME, "a");
+        assert!(f.actions.try_recv().is_err());
+    }
+    {
+        let mut screen = f.screen.lock().unwrap();
+        let active = screen.active.as_mut().unwrap();
+        active.connection = ChatConnection::Live;
+        active.live_revision += 1;
+    }
+    f.key(NAME, "a");
+    assert!(f.actions.try_recv().is_err());
+    assert!(frame().contains("Read held"));
+    f.now.fetch_add(699, Ordering::SeqCst);
+    f.key(NAME, "a");
+    assert!(f.actions.try_recv().is_err());
+    f.now.fetch_add(1, Ordering::SeqCst);
+    f.key(NAME, "a");
+    assert!(
+        matches!(f.actions.try_recv(),Ok(PluginAction::Decide{key,..}) if key.request_id=="held")
+    );
+}

@@ -228,7 +228,7 @@ fn restored_draft_and_interrupt_are_bound_to_the_actual_outcome_and_turn() {
 }
 
 #[test]
-fn lag_and_ended_require_explicit_refresh() {
+fn late_end_events_cannot_override_the_current_connection() {
     let fixture = Fixture::new(ScreenSnapshot {
         active: Some(active()),
         ..Default::default()
@@ -242,11 +242,8 @@ fn lag_and_ended_require_explicit_refresh() {
             .find(|(types, _)| types.iter().any(|s| s == kind))
             .unwrap();
         handler(Registered::new("host", None).setup().host(), &event);
-        assert_eq!(fixture.command(RECONNECT), Handled::Consume);
-        assert!(
-            matches!(fixture.actions.try_recv(),Ok(PluginAction::Reconnect(t)) if t==active().target)
-        );
-        fixture.handle.state().finish_reconnect(&active().target);
+        assert_eq!(fixture.command(RECONNECT), Handled::Pass);
+        assert!(fixture.actions.try_recv().is_err());
     }
 }
 
@@ -384,13 +381,13 @@ fn recorded_state_distinguishes_refusal_queue_running_and_only_counts_pending() 
 #[test]
 fn an_ended_observation_cannot_offer_to_reconnect_a_dead_relay() {
     let mut session = active();
-    session.relay_closed = true;
-    session.lost_at_ms = Some(0);
+    session
+        .connection
+        .lose(0, agstui_driving_core::LossCause::Relay);
     let fixture = Fixture::new(ScreenSnapshot {
         active: Some(session),
         ..Default::default()
     });
-    fixture.handle.state().interaction().reconnect = Some(active().target);
     assert_eq!(fixture.command(RECONNECT), Handled::Pass);
     assert!(fixture.actions.try_recv().is_err());
 }
@@ -447,10 +444,10 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
             _ => panic!("unexpected slot"),
         }
     };
-    let update = |state, fenced| {
+    let update = |state, fenced: bool| {
         let mut screen = fixture.screen.lock().unwrap();
         let session = screen.active.as_mut().unwrap();
-        session.approvals_fenced = fenced;
+        session.transcript_ready = !fenced;
         session.approvals.as_mut().unwrap().state = state;
     };
     let failed = |reason: &str| ApprovalListState::Unavailable {
@@ -462,7 +459,7 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
     assert!(labels().is_empty());
     update(failed("Central's reply could not be read"), false);
     assert_eq!(labels(), ["F7 Requests not readable"]);
-    let loss = |at| {
+    let loss = |at: Option<u64>| {
         fixture
             .screen
             .lock()
@@ -470,7 +467,12 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
             .active
             .as_mut()
             .unwrap()
-            .lost_at_ms = at
+            .connection = at.map_or(agstui_driving_core::ChatConnection::Live, |since| {
+            agstui_driving_core::ChatConnection::Lost {
+                since,
+                cause: agstui_driving_core::LossCause::Link,
+            }
+        })
     };
     loss(Some(0));
     let disconnected = labels();
@@ -484,9 +486,17 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
     update(failed("Too many requests"), true);
     assert!(labels().is_empty());
     update(failed("timeout"), false);
-    fixture.handle.state().interaction().reconnect = Some(active().target);
-    assert_eq!(labels(), ["F8 Refresh · Reconnect"]);
-    fixture.handle.state().finish_reconnect(&active().target);
+    fixture
+        .screen
+        .lock()
+        .unwrap()
+        .active
+        .as_mut()
+        .unwrap()
+        .connection
+        .returning(0);
+    assert_eq!(labels(), [crate::connection_notice::RETURNING]);
+    loss(None);
     assert_eq!(labels(), ["F7 Requests not readable"]);
     update(
         ApprovalListState::Ready {
@@ -538,7 +548,9 @@ fn unreadable_list_warns_in_the_f7_slot_until_recovery_unless_disconnected() {
 fn lost_link_hides_ready_and_running_until_observed_again() {
     for turn in [None, Some("active".to_owned())] {
         let mut session = active();
-        session.lost_at_ms = Some(480_000);
+        session
+            .connection
+            .lose(480_000, agstui_driving_core::LossCause::Link);
         session.running_turn_id = turn;
         session.commands = vec![command(Life::Wire(Outcome::OnRecord { receipt: 1 }))];
         let fixture = Fixture::new(ScreenSnapshot {

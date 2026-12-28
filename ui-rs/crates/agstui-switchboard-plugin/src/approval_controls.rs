@@ -1,8 +1,8 @@
-use super::{ApprovalListState, NAME, PluginAction, PluginHandle, approval_input_paused, open};
+use super::{ApprovalListState, NAME, PluginAction, PluginHandle, open};
 pub(crate) fn open_approvals(host: &dyn opencode_plugin_abi::Host, handle: &PluginHandle) {
     let state = handle.state();
     if let Some(active) = state.snapshot().active
-        && !approval_input_paused(&active, state)
+        && !active.approvals_paused()
         && active
             .approvals
             .as_ref()
@@ -52,7 +52,7 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             } => {
                 key.target == active.target
                     && !observer.state().has_refusal(key)
-                    && !approval_input_paused(&active, observer.state())
+                    && !active.approvals_paused()
                     && active
                         .approvals
                         .as_ref()
@@ -95,6 +95,16 @@ pub fn register(setup: &mut Setup<'_>, handle: PluginHandle) {
             if matches!(event, Event::Closed { .. }) {
                 *dialog = ApprovalDialog::default();
                 return Handled::Pass;
+            }
+            if key_name(event) == Some("f8")
+                && let Some(session) = &active
+                && !session.connection.live()
+                && !session.connection.relay_closed()
+            {
+                handle
+                    .state()
+                    .send(PluginAction::Reconnect(session.target.clone()));
+                return Handled::Consume;
             }
             let bound = matches!(event, Event::Change { .. } | Event::Submit { .. })
                 || key_name(event).is_some_and(|k| keys.contains(&k));

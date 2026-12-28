@@ -149,6 +149,9 @@ impl QuestionForm {
             true,
         ));
     }
+    pub fn draft(&self) -> &str {
+        &self.draft
+    }
     pub fn append(&mut self, text: &str) {
         self.edit("answer", &format!("{}{text}", self.draft));
     }

@@ -124,9 +124,10 @@ struct ApprovalDialog {
     refusal: Option<String>,
     previous_notice: Option<&'static str>,
     editing_answer: bool,
+    live_revision: u64,
 }
 
-use super::approval_visibility::{approval_input_paused, pending_for};
+use super::approval_visibility::pending_for;
 impl ApprovalDialog {
     // Only a paint can start the decision interval. A read in progress has no
     // authority to replace the visible document or its draft.
@@ -149,8 +150,14 @@ impl ApprovalDialog {
         let Some(items) = slot.fresh_items() else {
             return;
         };
-        if approval_input_paused(session, state) {
+        if session.approvals_paused() {
             return;
+        }
+        if self.live_revision != session.live_revision {
+            self.live_revision = session.live_revision;
+            if let Display::Showing { since, .. } = &mut self.display {
+                *since = state.clock.as_ref().map_or(0, |now| now());
+            }
         }
         let navigate = self.move_to.take();
         let mut index = navigate.unwrap_or(self.index);
@@ -203,6 +210,7 @@ impl ApprovalDialog {
             },
             index,
             previous_notice,
+            live_revision: session.live_revision,
             ..Self::default()
         };
     }
@@ -215,7 +223,7 @@ impl ApprovalDialog {
     ) -> Node {
         self.reconcile(active, state_handle);
         let slot = active.and_then(|a| a.approvals.as_ref());
-        let paused = active.is_some_and(|s| approval_input_paused(s, state_handle));
+        let paused = active.is_some_and(|s| s.approvals_paused());
         let refreshing = slot.is_some_and(|s| s.is_refreshing());
         let mut lines = Vec::new();
         let mut choices = Vec::new();
@@ -224,15 +232,29 @@ impl ApprovalDialog {
         let mut suffix = Vec::new();
         let mut divided = false;
         if paused {
-            lines.extend(
-                grid.wrap("The connection is lost. Requests appear again when it is back."),
+            let message = match active.map(|s| s.connection) {
+                Some(agstui_driving_core::ChatConnection::Returning { .. }) => {
+                    crate::connection_notice::RETURNING
+                }
+                Some(agstui_driving_core::ChatConnection::Lost { .. }) => {
+                    "The connection is lost. Requests appear again when it is back."
+                }
+                _ => "Loading approvals...",
+            };
+            footer.extend(
+                grid.wrap(message)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, line)| grid.row(format!("connection-{i}"), &line, true)),
             );
         } else if active.is_some_and(|s| s.approvals_slow) {
             lines.extend(grid.wrap("The requests can't be read now. Trying again. The list has taken more than 10 seconds."));
         } else if refreshing {
             lines.extend(grid.wrap("Refreshing approvals..."));
         }
-        if let Some(ApprovalListState::Unavailable { reason, .. }) = slot.map(|s| &s.state) {
+        if !paused
+            && let Some(ApprovalListState::Unavailable { reason, .. }) = slot.map(|s| &s.state)
+        {
             lines.extend(grid.wrap("Approvals unavailable:"));
             lines.extend(grid.wrap_literal(reason));
         }
@@ -245,7 +267,7 @@ impl ApprovalDialog {
         {
             let item = offer.as_ref();
             divided = true;
-            if let Some(notice) = self.previous_notice {
+            if !paused && let Some(notice) = self.previous_notice {
                 lines.extend(grid.wrap(notice));
             }
             if self.wrapped_width != grid.width {
@@ -266,13 +288,13 @@ impl ApprovalDialog {
                 self.refusal = Some(reason);
             }
             self.was_pending = pending.is_some();
-            if let Some(reason) = &self.refusal {
+            if !paused && let Some(reason) = &self.refusal {
                 lines.extend(grid.wrap_literal(reason));
             }
             let kind = match item {
                 Offer::ProviderApproval { options, .. }
                 | Offer::ProviderToolRequest { options, .. } => {
-                    if pending.is_none() {
+                    if !paused && pending.is_none() {
                         choices.extend(
                             CHOICES
                                 .into_iter()
@@ -291,12 +313,22 @@ impl ApprovalDialog {
                 }
                 Offer::NotShown { .. } => "Approval",
                 Offer::ProviderQuestion { fields, .. } => {
-                    self.form
-                        .render(fields, grid, &mut suffix, &mut footer, pending.is_none());
+                    if paused && !self.form.draft().is_empty() {
+                        footer.push(grid.row("kept-draft", self.form.draft(), false));
+                    }
+                    self.form.render(
+                        fields,
+                        grid,
+                        &mut suffix,
+                        &mut footer,
+                        pending.is_none() && !paused,
+                    );
                     "Question"
                 }
             };
-            if let Some(pending) = pending.filter(|_| !matches!(item, Offer::NotShown { .. })) {
+            if !paused
+                && let Some(pending) = pending.filter(|_| !matches!(item, Offer::NotShown { .. }))
+            {
                 if pending.in_flight {
                     footer.push(grid.row("pending", "Decision pending...", true));
                 } else if slot
@@ -323,10 +355,10 @@ impl ApprovalDialog {
             if let Offer::ProviderToolRequest { tool_kind, .. } = item {
                 heading.push_str(category(*tool_kind));
             }
-            if *count > 1 {
+            if !paused && *count > 1 {
                 heading.push_str("  ← →");
             }
-        } else if lines.is_empty() {
+        } else if !paused && lines.is_empty() {
             let empty = slot
                 .and_then(|s| s.fresh_items())
                 .is_some_and(<[_]>::is_empty)
@@ -383,7 +415,7 @@ impl ApprovalDialog {
         state_handle: &crate::SwitchboardPluginState,
         key: &str,
     ) -> Option<PluginAction> {
-        if approval_input_paused(session, state_handle) {
+        if session.approvals_paused() {
             return None;
         }
         let Display::Showing {
@@ -395,7 +427,10 @@ impl ApprovalDialog {
         else {
             return None;
         };
-        if self.move_to.is_some() || state_handle.clock.as_ref()?().saturating_sub(*since) < 700 {
+        if self.live_revision != session.live_revision
+            || self.move_to.is_some()
+            || state_handle.clock.as_ref()?().saturating_sub(*since) < 700
+        {
             return None;
         }
         let offer = offer.as_ref();

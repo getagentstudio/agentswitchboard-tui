@@ -38,6 +38,9 @@ impl SwitchboardTransport {
         state.selection.choices_read = Default::default();
         state.selection.codex_probe = Default::default();
         state.focus_revision = Default::default();
+        if !state.connection.relay_closed() {
+            state.connection = Default::default();
+        }
         if let Some(a) = state.attachment.take() {
             let target = a.projection.detach();
             state.core.apply(DriveEvent::SessionDetached { target });
@@ -251,7 +254,8 @@ impl PageJob {
             let codex_disconnected = state.selection.send_block(&target).is_some();
             let can_follow = !codex_disconnected
                 && !state.selection.awaiting_codex(&target)
-                && state.relay_lost.is_none();
+                && !state.connection.relay_closed();
+            let live = state.connection.live();
             let a = state
                 .attachment
                 .as_mut()
@@ -262,7 +266,7 @@ impl PageJob {
             let reply = match answer {
                 Ok(reply) => reply,
                 Err(err) => {
-                    a.router_unreachable |= crate::follow_recovery::router_down(&err);
+                    let router = crate::follow_recovery::router_down(&err);
                     let error = err.to_string();
                     let failed = a.projection.fail_in_flight(pending.ticket.clone(), error);
                     if matches!(failed, WindowDelta::IgnoredStale) {
@@ -280,7 +284,7 @@ impl PageJob {
                         a.unavailable_reason = Some(reason.into());
                     }
                     let response = a.unavailable_page(reason);
-                    let lost = a.projection.observation_lost();
+                    let lost = !live;
                     if codex_disconnected {
                         transport.attached.send_replace(None);
                     } else if can_follow && transport.attached.borrow().is_none() {
@@ -289,10 +293,10 @@ impl PageJob {
                             .send_replace(Some((open_id, target.clone())));
                     }
                     drop(state);
-                    if !lost && !codex_disconnected {
-                        transport.apply_event(open_id, agentstudio_gateway_contract::observation_records::SessionObservation::Ended(
-                            agentstudio_gateway_contract::observation_records::EndReason::Lost
-                        )).map_err(|_|refusal(502,"invalid attachment"))?;
+                    if !lost && !codex_disconnected && router {
+                        transport.mark_router_down(&target);
+                    } else if !lost && !codex_disconnected {
+                        transport.mark_link_down(&target);
                     }
                     return Ok(response);
                 }
@@ -322,7 +326,7 @@ impl PageJob {
             let newer_trimmed = a.projection.newer_trimmed();
             let restart_follow = needed_fresh_cut && !a.projection.needs_fresh_cut();
             if can_follow
-                && a.lost_at_ms.is_none()
+                && live
                 && (restart_follow || transport.attached.borrow().is_none() && next.is_ok())
             {
                 // The page replaces messages. Only a fresh observation replays the paused queue.

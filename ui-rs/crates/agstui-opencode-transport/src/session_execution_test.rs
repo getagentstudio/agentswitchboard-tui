@@ -321,25 +321,26 @@ async fn a_turn_started_elsewhere_refreshes_the_composer_once() {
 #[tokio::test]
 async fn only_an_observed_end_settles_a_turn_after_link_loss() {
     for resumed in [true, false] {
-        let (t, _, feed, mut events) = attached().await;
+        let (t, backend, feed, mut events) = attached().await;
         feed.send(live(1, started("watched"))).unwrap();
         feed.send(SessionObservation::Ended(EndReason::Lost))
             .unwrap();
         assert_eq!(execution_frames(&mut events).len(), 1);
-        let generation = t.lock().generation;
-        t.apply_event(
-            generation,
-            history(
+        let resumed_feed = feed_into(&backend);
+        resumed_feed
+            .send(history(
                 1,
                 TranscriptEvent::TurnBaseline {
                     open_turn_id: resumed.then(|| "watched".into()),
                 },
-            ),
-        )
-        .unwrap();
-        t.apply_event(generation, snapshot_end(1)).unwrap();
+            ))
+            .unwrap();
+        resumed_feed.send(snapshot_end(1)).unwrap();
+        let target = t.lock().focused.clone().unwrap();
+        assert!(t.retry_lost(&target));
+        let restored = execution_frames(&mut events);
         assert_eq!(t.with_projection(|p| p.turn_unresolved()), Some(false));
-        assert_eq!(execution_frames(&mut events).len(), usize::from(resumed));
+        assert_eq!(restored.len(), usize::from(resumed));
         assert!(info(&t).await.get("outcome").is_none());
         if !resumed {
             assert_eq!(
@@ -348,17 +349,15 @@ async fn only_an_observed_end_settles_a_turn_after_link_loss() {
             );
             continue;
         }
-        t.apply_event(
-            generation,
-            live(
+        resumed_feed
+            .send(live(
                 2,
                 TranscriptEvent::TurnActivity {
                     turn_id: "watched".into(),
                     activity: TurnActivity::Ended,
                 },
-            ),
-        )
-        .unwrap();
+            ))
+            .unwrap();
         assert_eq!(
             execution_frames(&mut events)[0].0,
             "session.execution.succeeded"
@@ -369,23 +368,24 @@ async fn only_an_observed_end_settles_a_turn_after_link_loss() {
 
 #[tokio::test]
 async fn a_replayed_end_after_the_idle_baseline_supplies_the_real_outcome() {
-    let (t, _, feed, mut events) = attached().await;
+    let (t, backend, feed, mut events) = attached().await;
     feed.send(live(1, started("watched"))).unwrap();
     feed.send(SessionObservation::Ended(EndReason::Lost))
         .unwrap();
     assert_eq!(execution_frames(&mut events).len(), 1);
-    let generation = t.lock().generation;
-    t.apply_event(
-        generation,
-        history(1, TranscriptEvent::TurnBaseline { open_turn_id: None }),
-    )
-    .unwrap();
-    t.apply_event(
-        generation,
-        history(2, ended("watched", stopped(StopReason::Cancelled))),
-    )
-    .unwrap();
-    t.apply_event(generation, snapshot_end(2)).unwrap();
+    let resumed = feed_into(&backend);
+    resumed
+        .send(history(
+            1,
+            TranscriptEvent::TurnBaseline { open_turn_id: None },
+        ))
+        .unwrap();
+    resumed
+        .send(history(2, ended("watched", stopped(StopReason::Cancelled))))
+        .unwrap();
+    resumed.send(snapshot_end(2)).unwrap();
+    let target = t.lock().focused.clone().unwrap();
+    assert!(t.retry_lost(&target));
     assert_eq!(
         execution_frames(&mut events)[0].0,
         "session.execution.interrupted"

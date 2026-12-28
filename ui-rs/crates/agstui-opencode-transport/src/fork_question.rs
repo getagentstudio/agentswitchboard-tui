@@ -57,7 +57,7 @@ impl SwitchboardTransport {
         let effect = {
             let mut state = self.lock();
             if state.archived.contains(target)
-                || state.relay_lost.is_some()
+                || state.connection.relay_closed()
                 || state
                     .attachment
                     .as_ref()

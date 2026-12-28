@@ -44,3 +44,5 @@ pub(super) fn router_rows(ms: u64, count: usize) -> Vec<Node> {
         .map(|line| Node::text([Span::new(line).bold()]))
         .collect()
 }
+
+pub(crate) const RETURNING: &str = "Connection is back. Reading what happened …";

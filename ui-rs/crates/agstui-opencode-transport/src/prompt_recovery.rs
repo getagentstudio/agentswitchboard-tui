@@ -67,11 +67,11 @@ fn rejection(cmd: &TrackedCommand) -> Option<String> {
 
 fn can_poll(screen: &Screen, args: &Status) -> bool {
     let reopening = screen.reopen_requests.get(&args.target) == Some(&args.command_id);
-    screen.relay_lost.is_none()
+    !screen.connection.relay_closed()
         && !screen.archived.contains(&args.target)
         && !screen.attachment.as_ref().is_some_and(|a| {
             a.target == args.target
-                && (a.projection.revoked() || (!reopening && a.lost_at_ms.is_some()))
+                && (a.projection.revoked() || (!reopening && !screen.connection.live()))
         })
         && screen
             .core

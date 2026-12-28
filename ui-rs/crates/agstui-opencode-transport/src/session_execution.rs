@@ -47,7 +47,6 @@ impl SwitchboardTransport {
                 return;
             }
             ExecutionSignal::SnapshotSettled { running } => {
-                attachment.settled = true;
                 let replayed = replayed.take();
                 if running {
                     None
@@ -109,14 +108,18 @@ impl SwitchboardTransport {
 
     /// Stop OpenCode's activity indicator without publishing an execution outcome.
     pub fn clear_lost_activity(&self, data: &opencode_store::Data) {
-        let lost = self
-            .lock()
-            .attachment
-            .as_ref()
-            .filter(|a| {
-                a.lost_at_ms.is_some() || (a.settled && a.projection.running_turn_id().is_none())
-            })
-            .map(|a| a.target.session_id.clone());
+        let lost = {
+            let state = self.lock();
+            state
+                .attachment
+                .as_ref()
+                .filter(|a| {
+                    !state.connection.live()
+                        || (a.projection.snapshot_received()
+                            && a.projection.running_turn_id().is_none())
+                })
+                .map(|a| a.target.session_id.clone())
+        };
         if let Some(id) = lost {
             data.set_status(&id.into(), opencode_store::SessionStatus::Idle);
         }

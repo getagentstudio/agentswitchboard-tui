@@ -338,7 +338,7 @@ impl SwitchboardTransport {
             .focused
             .as_ref()
             .filter(|target| target.session_id == id)?;
-        if screen.relay_lost.is_some() {
+        if screen.connection.relay_closed() {
             return None;
         }
         screen.selection.send_block(target)

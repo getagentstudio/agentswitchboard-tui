@@ -30,7 +30,9 @@ fn queued_session(paused: Option<QueuePauseReason>) -> ActiveSession {
         }))
         .unwrap(),
         approvals: None,
-        approvals_fenced: true,
+        connection: Default::default(),
+        live_revision: 0,
+        transcript_ready: false,
         pending: vec![],
         commands: vec![],
         turn_unresolved: false,
@@ -39,12 +41,11 @@ fn queued_session(paused: Option<QueuePauseReason>) -> ActiveSession {
         newest_too_large: false,
         queue_paused: paused,
         catalog_notice: None,
-        relay_closed: false,
-        lost_at_ms: None,
+
         closed: false,
         archived: false,
         approvals_slow: false,
-        router_unreachable: false,
+
         unreadable_waiting: None,
         waiting_prompts: vec![
             serde_json::from_value(json!({

@@ -59,13 +59,12 @@ pub struct ActiveSession {
     pub closed: bool,
     pub archived: bool,
     pub approvals_slow: bool,
-    pub router_unreachable: bool,
-    pub approvals_fenced: bool,
+    pub connection: agstui_driving_core::ChatConnection,
+    pub live_revision: u64,
+    pub transcript_ready: bool,
     pub pending: Vec<PendingDecision>,
     pub commands: Vec<TrackedCommand>,
     pub catalog_notice: Option<String>,
-    pub relay_closed: bool,
-    pub lost_at_ms: Option<u64>,
     pub unreadable_waiting: Option<std::num::NonZeroU32>,
     pub waiting_prompts: Vec<WaitingPromptSummary>,
     pub queue_paused: Option<QueuePauseReason>,
@@ -159,8 +158,10 @@ impl ScreenSnapshot {
                 closed: false,
                 archived: false,
                 approvals_slow: false,
-                router_unreachable: false,
-                approvals_fenced: true,
+
+                connection: Default::default(),
+                live_revision: 0,
+                transcript_ready: false,
                 pending: core
                     .pending_decisions()
                     .values()
@@ -174,8 +175,7 @@ impl ScreenSnapshot {
                     .cloned()
                     .collect(),
                 catalog_notice: None,
-                relay_closed: false,
-                lost_at_ms: None,
+
                 unreadable_waiting: None,
                 waiting_prompts: vec![],
                 queue_paused: None,
@@ -220,7 +220,7 @@ impl ScreenSnapshot {
                 active.queue_paused = None;
             }
             active.turn_unresolved = projection.turn_unresolved();
-            active.approvals_fenced = projection.approvals_fenced();
+            active.transcript_ready = !projection.approvals_fenced();
             active.newest_too_large = projection.newest_too_large();
             active.newer_trimmed = projection.newer_trimmed();
         }
@@ -253,7 +253,6 @@ pub(crate) struct Interaction {
     pub generation: u64,
     pub armed: Option<crate::interrupt_gesture::FirstPress>,
     pub interrupted: Option<(SessionRef, String)>,
-    pub reconnect: Option<SessionRef>,
     pub questions: std::collections::HashSet<SessionRef>,
     pub checking_approvals: Option<SessionRef>,
     pub waker: Option<Waker>,
@@ -440,13 +439,10 @@ impl SwitchboardPluginState {
             .take_if(|current| current == target);
         self.refresh();
     }
-    pub fn finish_reconnect(&self, target: &SessionRef) {
-        let mut ui = self.interaction();
-        if ui.reconnect.as_ref() == Some(target) {
-            ui.reconnect = None;
-            drop(ui);
-            self.refresh();
-        }
+}
+impl ActiveSession {
+    pub fn approvals_paused(&self) -> bool {
+        !self.connection.live() || !self.transcript_ready
     }
 }
 

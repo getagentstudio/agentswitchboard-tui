@@ -19,10 +19,11 @@ pub(crate) fn reset_if_changed(host: &dyn Host, state: &SwitchboardPluginState) 
     let screen = state.snapshot();
     let mut ui = state.interaction();
     if let Some(first) = &ui.armed
-        && (ui.reconnect.as_ref() == Some(&first.target)
-            || screen.active.as_ref().is_none_or(|a| {
-                a.target != first.target || a.running_turn_id.as_ref() != Some(&first.turn)
-            }))
+        && (screen.active.as_ref().is_none_or(|a| {
+            !a.connection.live()
+                || a.target != first.target
+                || a.running_turn_id.as_ref() != Some(&first.turn)
+        }))
     {
         ui.armed = None;
         drop(ui);
@@ -39,7 +40,7 @@ fn press(host: &dyn Host, state: &SwitchboardPluginState, session: &str, now: u6
     let first = ui.armed.take();
     let Some(active) = screen
         .active
-        .filter(|a| a.target.session_id == session && ui.reconnect.as_ref() != Some(&a.target))
+        .filter(|a| a.target.session_id == session && a.connection.live())
     else {
         return Handled::Pass;
     };

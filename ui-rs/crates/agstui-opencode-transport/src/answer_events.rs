@@ -236,12 +236,13 @@ impl SwitchboardTransport {
 }
 
 impl SwitchboardTransport {
-    pub(crate) fn update_tool_activity(&self, a: &mut crate::attached_session::Attachment) {
+    pub(crate) fn update_tool_activity(
+        &self,
+        a: &mut crate::attached_session::Attachment,
+        connection: agstui_driving_core::ChatConnection,
+    ) {
         use agstui_projection::{ProjectedItem, ProjectedToolState as State};
-        let current = a
-            .labels
-            .tools
-            .observed(&a.projection, a.lost_at_ms.is_some());
+        let current = a.labels.tools.observed(&a.projection, !connection.live());
         if a.labels.tools == current {
             return;
         }

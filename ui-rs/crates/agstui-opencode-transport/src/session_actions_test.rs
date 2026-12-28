@@ -227,7 +227,9 @@ async fn follow_notices_update_title_and_inbox_without_placing_messages() {
 async fn fresh_cut_after_resync_reopens_follow_and_restores_paused_inbox() {
     use futures_util::{FutureExt, stream};
 
-    let (t, backend) = setup();
+    let (mut t, backend) = setup();
+    let clock = Arc::new(ManualLinkClock::new());
+    t.clock = clock.clone();
     open(&t).await;
     let snapshot = |turn: &str, version: u64| {
         let queue = serde_json::from_value(json!({
@@ -282,20 +284,33 @@ async fn fresh_cut_after_resync_reopens_follow_and_restores_paused_inbox() {
     })
     .unwrap();
 
-    *backend.observation.lock().unwrap() =
-        Some(snapshot("second", 8).chain(stream::pending()).boxed());
+    *backend.observation.lock().unwrap() = Some(
+        snapshot("second", 8)
+            .chain(stream::iter([Ok(SessionObservation::SnapshotEnd(
+                Cursor {
+                    epoch: 9,
+                    sequence: 2,
+                },
+            ))]))
+            .chain(stream::pending())
+            .boxed(),
+    );
     let changes = Arc::new(AtomicU64::new(0));
     let counter = changes.clone();
     t.set_on_change(Arc::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
     }));
-    get(&t, "session/ses_demo/message").await;
+    assert!(!t.connection().live());
+    event(&mut events, "switchboard.observation.ended").await;
+    let before = backend.page_calls.load(Ordering::SeqCst);
+    clock.advance(Duration::from_secs(1));
+    while let Some(Some(frame)) = events.body.next().now_or_never() {
+        frame.unwrap();
+    }
+    assert!(t.connection().live());
+    assert_eq!(backend.page_calls.load(Ordering::SeqCst), before + 1);
     assert_eq!(t.with_projection(|p| p.needs_fresh_cut()), Some(false));
     assert!(changes.load(Ordering::SeqCst) > 0);
-    // The SSE reader drives follow. Both the new snapshot and turn are ready now.
-    event(&mut events, "switchboard.turn.changed")
-        .now_or_never()
-        .expect("follow did not consume the replacement stream");
     assert!(backend.observation.lock().unwrap().is_none());
     t.with_projection(|p| {
         assert_eq!(p.running_turn_id(), Some("second"));
